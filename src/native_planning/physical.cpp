@@ -277,11 +277,24 @@ struct NativePlanningSession::Impl {
         // Source columns may already have been pruned by DuckDB. Scale using
         // the complete physical source schema, not a SQL alias or source count.
         p::Columns full_columns;
-        for (const auto &field : definition.schema) {
-            p::PhysicalColumn column; column.type = decode_duckdb_type(field.type); full_columns.push_back(column);
+        for (size_t position = 0; position < definition.schema.size(); ++position) {
+            const auto &field = definition.schema[position];
+            p::PhysicalColumn column; column.type = decode_duckdb_type(field.type);
+            const auto projected = std::find(positions.begin(), positions.end(), position);
+            column.value = projected == positions.end() ? allocate_id<p::ValueId>(next_value) :
+                columns[static_cast<size_t>(projected - positions.begin())].value;
+            column.nullable = field.nullable;
+            column.comparison = comparison(column.type);
+            if (fixed.statistics) {
+                const auto statistics = fixed.statistics->columns.find(field.id);
+                if (statistics != fixed.statistics->columns.end() && statistics->second.type == field.type &&
+                    statistics->second.average_width)
+                    estimate.average_widths[column.value] = *statistics->second.average_width;
+            }
+            full_columns.push_back(std::move(column));
         }
         estimate = p::project_physical_estimate(estimate, full_columns, columns, false);
-        estimate.origin = "fixed-source/spark-4.0.1-size-only";
+        estimate.origin = "fixed-source/" + estimate.origin;
         draft.set_estimate({id, 0}, std::move(estimate));
         source_bindings.push_back({source_id, definition, std::move(positions)});
         NativeLogicalPlan body;
@@ -633,7 +646,21 @@ struct NativePlanningSession::Impl {
         if (node->kind() == p::PhysicalNodeKind::GroupingSetsAggregate)
             regions.at(description.regions.front().region).info.grouping_sets =
                 dynamic_cast<const p::GroupingSetsAggregateNode &>(*node).parameters();
-        draft.add_node(std::move(node)); return result;
+        draft.add_node(std::move(node));
+        if (type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            const auto join_type = op.Cast<d::LogicalComparisonJoin>().join_type;
+            // Spark SizeInBytesOnlyStatsPlanVisitor.visitJoin: Semi/Anti cannot
+            // multiply the preserved side. Keep its size estimate, not its exact count.
+            if (join_type == d::JoinType::SEMI || join_type == d::JoinType::ANTI ||
+                join_type == d::JoinType::RIGHT_SEMI || join_type == d::JoinType::RIGHT_ANTI) {
+                const size_t side = join_type == d::JoinType::RIGHT_SEMI || join_type == d::JoinType::RIGHT_ANTI ? 1 : 0;
+                const auto estimate = draft.plan().estimates().find(parents[side]);
+                if (estimate != draft.plan().estimates().end())
+                    draft.set_estimate(result, p::project_physical_estimate(estimate->second,
+                        draft.plan().output(parents[side]).columns, draft.plan().output(result).columns, true));
+            }
+        }
+        return result;
     }
     p::OutputRef local(d::LogicalOperator &op, p::OutputRef parent, p::DraftPhysicalPlan &draft,
                        const std::vector<uint32_t> &path) {

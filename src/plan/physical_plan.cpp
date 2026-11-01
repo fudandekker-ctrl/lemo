@@ -3,6 +3,7 @@
 #include <set>
 #include <limits>
 #include <numeric>
+#include <cmath>
 
 namespace cspark::physical {
 namespace {
@@ -227,32 +228,104 @@ PhysicalEstimate project_physical_estimate(const PhysicalEstimate &input, const 
         if (result.rows) result.row_upper = result.rows;
         result.rows.reset(); // A filter does not prove its output count.
     }
-    auto width = [](const Columns &columns) -> std::optional<uint64_t> {
-        uint64_t total = 8; // Spark EstimationUtils.getSizePerRow generic row overhead.
-        for (const auto &column : columns) {
-            uint64_t size;
-            switch (column.type.id()) {
-            case duckdb::LogicalTypeId::BOOLEAN: case duckdb::LogicalTypeId::TINYINT: case duckdb::LogicalTypeId::UTINYINT: size = 1; break;
-            case duckdb::LogicalTypeId::SMALLINT: case duckdb::LogicalTypeId::USMALLINT: size = 2; break;
-            case duckdb::LogicalTypeId::INTEGER: case duckdb::LogicalTypeId::UINTEGER: case duckdb::LogicalTypeId::FLOAT: case duckdb::LogicalTypeId::DATE: size = 4; break;
-            case duckdb::LogicalTypeId::BIGINT: case duckdb::LogicalTypeId::UBIGINT: case duckdb::LogicalTypeId::DOUBLE:
-            case duckdb::LogicalTypeId::TIMESTAMP: case duckdb::LogicalTypeId::TIMESTAMP_TZ: case duckdb::LogicalTypeId::TIME: size = 8; break;
-            case duckdb::LogicalTypeId::DECIMAL: size = duckdb::DecimalType::GetWidth(column.type) <= 18 ? 8 : 16; break;
-            case duckdb::LogicalTypeId::UUID: size = 16; break;
-            default: return {}; // Do not invent missing variable-length widths.
+    // Spark v4.0.1 DataType.defaultSize / EstimationUtils.getSizePerRow.
+    // Variable-size defaults are planning heuristics, not payload measurements.
+    auto add = [](uint64_t a, uint64_t b) -> std::optional<uint64_t> {
+        if (b > std::numeric_limits<uint64_t>::max() - a) return {};
+        return a + b;
+    };
+    auto type_width = [&](const auto &self, const duckdb::LogicalType &type) -> std::optional<uint64_t> {
+        using T = duckdb::LogicalTypeId;
+        switch (type.id()) {
+        case T::SQLNULL: case T::BOOLEAN: case T::TINYINT: case T::UTINYINT: return 1;
+        case T::SMALLINT: case T::USMALLINT: return 2;
+        case T::INTEGER: case T::UINTEGER: case T::FLOAT: case T::DATE: return 4;
+        case T::BIGINT: case T::UBIGINT: case T::DOUBLE: case T::TIMESTAMP:
+        case T::TIMESTAMP_TZ: case T::TIMESTAMP_SEC: case T::TIMESTAMP_MS:
+        case T::TIMESTAMP_NS: case T::TIME: case T::TIME_TZ: return 8;
+        case T::DECIMAL: return duckdb::DecimalType::GetWidth(type) <= 18 ? 8 : 16;
+        case T::UUID: case T::HUGEINT: case T::UHUGEINT: case T::INTERVAL: return 16;
+        case T::VARCHAR: return 20;
+        case T::BLOB: return 100;
+        case T::LIST: return self(self, duckdb::ListType::GetChildType(type));
+        case T::ARRAY: {
+            const auto child = self(self, duckdb::ArrayType::GetChildType(type));
+            const auto count = duckdb::ArrayType::GetSize(type);
+            if (!child || (count && *child > std::numeric_limits<uint64_t>::max() / count)) return {};
+            return *child * count;
+        }
+        case T::MAP: {
+            const auto key = self(self, duckdb::MapType::KeyType(type));
+            const auto value = self(self, duckdb::MapType::ValueType(type));
+            return key && value ? add(*key, *value) : std::optional<uint64_t>{};
+        }
+        case T::STRUCT: {
+            uint64_t total = 0;
+            for (const auto &field : duckdb::StructType::GetChildTypes(type)) {
+                const auto child = self(self, field.second);
+                const auto sum = child ? add(total, *child) : std::optional<uint64_t>{};
+                if (!sum) return {};
+                total = *sum;
             }
-            if (size > std::numeric_limits<uint64_t>::max() - total) return {};
-            total += size;
+            return total;
+        }
+        default: return {};
+        }
+    };
+    auto width = [&](const Columns &columns) -> std::optional<uint64_t> {
+        uint64_t total = 8; // Generic row overhead, independent of DuckDB's physical layout.
+        for (const auto &column : columns) {
+            if (column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue) return {};
+            auto size = type_width(type_width, column.type);
+            const auto average = input.average_widths.find(column.value);
+            if (average != input.average_widths.end() &&
+                (column.type.id() == duckdb::LogicalTypeId::VARCHAR || column.type.id() == duckdb::LogicalTypeId::BLOB) &&
+                std::isfinite(average->second) && average->second >= 0) {
+                if (static_cast<long double>(average->second) >= static_cast<long double>(UINT64_MAX) - 12)
+                    return {};
+                size = static_cast<uint64_t>(std::ceil(average->second));
+                if (column.type.id() == duckdb::LogicalTypeId::VARCHAR) size = add(*size, 12);
+            }
+            const auto sum = size ? add(total, *size) : std::optional<uint64_t>{};
+            if (!sum) return {};
+            total = *sum;
         }
         return total;
     };
+    // Retain lengths only for identities actually carried by this output.
+    result.average_widths.clear();
+    for (const auto &column : after) {
+        const auto average = input.average_widths.find(column.value);
+        if (average != input.average_widths.end()) result.average_widths.emplace(*average);
+    }
     const auto denominator = width(before), numerator = width(after);
     result.bytes.reset();
     if (!input.bytes) {
-        if (result.bytes_unavailable.empty()) result.bytes_unavailable = "missing-input";
+        if (!input.rows) { result.bytes_unavailable = "missing-input"; return result; }
+        if (!numerator) { result.bytes_unavailable = "unsupported-width"; return result; }
+        if (*input.rows && *numerator > UINT64_MAX / *input.rows) {
+            result.bytes_unavailable = "overflow"; return result;
+        }
+        result.bytes = std::max<uint64_t>(1, *input.rows * *numerator);
+        result.origin = "spark-4.0.1-row-count/type-model";
+        result.bytes_unavailable.clear();
         return result;
     }
-    if (!denominator || !numerator) { result.bytes_unavailable = "unsupported-width"; return result; }
+    if (!denominator || !numerator) {
+        // A pure subset/reorder can retain the base size without inventing a
+        // width for an unsupported type. New or duplicated expressions cannot.
+        auto remaining = before;
+        for (const auto &column : after) {
+            const auto found = std::find_if(remaining.begin(), remaining.end(),
+                [&](const PhysicalColumn &candidate) { return same_value(candidate, column); });
+            if (found == remaining.end()) { result.bytes_unavailable = "unsupported-width"; return result; }
+            remaining.erase(found);
+        }
+        result.bytes = std::max<uint64_t>(1, *input.bytes);
+        result.origin = "size-only/unscaled-input";
+        result.bytes_unavailable.clear();
+        return result;
+    }
     // Reduce before multiplying; never wrap a planning estimate into a small candidate.
     auto a = *input.bytes, b = *numerator, divisor = *denominator;
     auto common = std::gcd(a, divisor); a /= common; divisor /= common;

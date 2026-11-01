@@ -1,4 +1,5 @@
 #include "cspark/plan/physical_lowering.hpp"
+#include <duckdb/common/optional_idx.hpp>
 #include <functional>
 #include <iostream>
 #include <type_traits>
@@ -637,14 +638,39 @@ void statistics_contract() {
     check(p::project_physical_estimate(input, one, one, false).bytes == 1,
         "known zero lost Spark size-only minimum");
     one.front().type = duckdb::LogicalType::VARCHAR;
-    check(!p::project_physical_estimate(input, one, two, false).bytes,
-        "missing variable width was invented");
+    input.bytes = 280;
+    check(p::project_physical_estimate(input, one, two, false).bytes == 240,
+        "variable-width source lost the default-size projection estimate");
+    input.average_widths[one.front().value] = 80;
+    const auto average = p::project_physical_estimate(input, one, one, false);
+    check(average.bytes == 280 && average.average_widths.size() == 1,
+        "average length was lost through a direct projection");
+    auto key = columns(2, true);
+    check(p::project_physical_estimate(input, one, key, false).bytes == 44,
+        "measured string payload did not override the type-default width");
+    input.average_widths.clear();
+    input.bytes.reset(); input.rows = 7;
+    const auto row_model = p::project_physical_estimate(input, one, key, false);
+    check(row_model.bytes == 112 && row_model.rows == 7,
+        "known rows could not supply a missing size estimate");
+    input.rows = UINT64_MAX;
+    check(!p::project_physical_estimate(input, one, key, false).bytes,
+        "row-count model overflow became a small broadcast candidate");
+    input.rows.reset(); input.bytes = 200;
+    auto opaque = one; opaque.front().type = duckdb::LogicalTypeId::ANY;
+    check(p::project_physical_estimate(input, opaque, opaque, false).bytes == 200,
+        "unsupported unchanged output lost its base size");
+    check(!p::project_physical_estimate(input, opaque, key, false).bytes,
+        "unsupported computed output invented a size");
     using T=duckdb::LogicalType;
     const std::vector<std::pair<T,uint64_t>> widths{
         {T::BOOLEAN,1},{T::TINYINT,1},{T::UTINYINT,1},{T::SMALLINT,2},{T::USMALLINT,2},
         {T::INTEGER,4},{T::UINTEGER,4},{T::FLOAT,4},{T::DATE,4},
         {T::BIGINT,8},{T::UBIGINT,8},{T::DOUBLE,8},{T::TIMESTAMP,8},{T::TIMESTAMP_TZ,8},{T::TIME,8},
-        {T::DECIMAL(18,2),8},{T::DECIMAL(38,2),16},{T::UUID,16}};
+        {T::DECIMAL(18,2),8},{T::DECIMAL(38,2),16},{T::UUID,16},
+        {T::VARCHAR,20},{T::BLOB,100},{T::LIST(T::VARCHAR),20},
+        {T::MAP(T::BIGINT,T::VARCHAR),28},{T::STRUCT({{"a",T::BIGINT},{"b",T::VARCHAR}}),28},
+        {T::ARRAY(T::VARCHAR,duckdb::optional_idx(3)),60}};
     const auto base=columns(1,true);
     p::PhysicalEstimate native_input;native_input.bytes=16; // 8-byte row overhead + BIGINT.
     for(const auto &entry:widths){

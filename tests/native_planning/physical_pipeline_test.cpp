@@ -1609,8 +1609,8 @@ void verify_statistics_handoff(TableCatalog tables) {
     for (const auto &entry : scan.plan.plan().nodes()) {
         if (entry.second->kind() != p::PhysicalNodeKind::Source) continue;
         const auto &estimate = scan.plan.plan().estimates().at({entry.first,0});
-        check(estimate.rows == 0 && !estimate.bytes && !estimate.stored_bytes,
-            "independently unknown bytes were filled from rows"); checked = true;
+        check(estimate.rows == 0 && estimate.bytes == 1 && !estimate.stored_bytes,
+            "known empty rows lost the model minimum or invented stored bytes"); checked = true;
     }
     check(checked, "statistics fixture lost Source");
     tables.at("l").statistics->rows_known = false;
@@ -1878,6 +1878,75 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
             check(actual==expected,"Hash reuse changed NULL or duplicate row semantics");
         }
     }
+}
+void verify_variable_size_broadcast(const fs::path &root, WorkerServer &first,
+    WorkerServer &second, DuckDBExecutor &db) {
+    namespace p = cspark::physical;
+    const auto left = root/"size-left.parquet", right = root/"size-right.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,'one'::VARCHAR,'x'::BLOB),(1,'duplicate','y'),(2,'two','z'),(NULL,'null','n')) t(k,v,payload)) TO " + sql_string(left.string()) + " (FORMAT PARQUET)");
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,'match'::VARCHAR,'p'::BLOB),(1,'again','q'),(3,'other','r')) t(k,v,payload)) TO " + sql_string(right.string()) + " (FORMAT PARQUET)");
+    TableCatalog tables{{"l",discover_parquet_table({left,left})},{"r",discover_parquet_table({right})}};
+    tables.at("l").statistics->data_bytes = 100000000;
+    tables.at("r").statistics->data_bytes = 20000;
+    ColumnStatistics text; text.type = tables.at("r").schema[1].type; text.average_width = 80;
+    tables.at("r").statistics->columns[2] = text;
+    auto scan = build_native_physical_query(test::scan_query_fixture("r",tables.at("r")),tables);
+    const auto &scan_estimate = scan.plan.plan().estimates().at(scan.plan.plan().result().root);
+    check(scan_estimate.average_widths.size() == 1 && scan_estimate.average_widths.begin()->second == 80,
+        "provided source average length did not reach the physical estimate");
+    for (bool enabled : {false,true}) {
+        auto query = test::join_query_fixture(tables,"l","r");
+        test::query_outputs(query,{{"k",test::query_column(query,1,"k")},
+            {"lv",test::query_column(query,1,"v")},{"rv",test::query_column(query,2,"v")}});
+        NativePlanningOptions options; options.auto_broadcast = enabled;
+        options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+        const auto plan = compile_native_query(query,tables,3,options);
+        size_t broadcasts = 0;
+        for (const auto &stage : plan.stages) if (stage.native_fragment &&
+            stage.native_fragment->partitioning.scope == NativePartitionScope::BroadcastJoin) ++broadcasts;
+        check(broadcasts == (enabled ? 1U : 0U),"VARCHAR/BLOB source did not respect automatic broadcast selection");
+        test::RegisteredCoordinator coordinator(root/(enabled ? "variable-broadcast-on" : "variable-broadcast-off"),
+            {first.endpoint(),second.endpoint()});
+        const auto output = coordinator.execute(plan);
+        auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+        auto expected = rows(db,"SELECT l.k,l.v,r.v FROM read_parquet(["+sql_string(left.string())+","+
+            sql_string(left.string())+"]) l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
+        std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
+        check(actual == expected,"variable-size broadcast changed NULL/duplicate result bag");
+    }
+    // An IN subquery creates a real native Semi Join. Its result must retain a
+    // usable estimate without claiming that every preserved-side row matched.
+    auto query = test::join_query_fixture(tables,"l","r");
+    auto owner = query.native_blocks.front();
+    NativeQueryBlock inner; inner.parent = 2; inner.inputs = {owner.inputs[1]};
+    inner.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; inner.join_root = 1;
+    inner.projections = {{"k",bind_column(1,"r",tables.at("r").schema,"k")}};
+    inner.output_schema = {{1,"k",{TypeKind::BigInt},true}};
+    owner.inputs.resize(1); owner.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; owner.join_root = 1;
+    BoundExpression rhs{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    rhs.name = "__cspark_native_subquery_column"; rhs.integer = 1;
+    owner.subqueries = {{NativeQuerySubqueryKind::Any,1,comparison_expression("=",
+        test::query_column(query,1,"k"),std::make_shared<const BoundExpression>(rhs))}};
+    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::Boolean},true};
+    reference.name = "__cspark_native_subquery"; reference.integer = 1;
+    owner.filter = std::make_shared<const BoundExpression>(reference);
+    query.native_blocks = {inner,owner}; query.native_root = 2; query.native_query_version = 20;
+    PhysicalBuildOptions options;
+    options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+    options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+    auto build = build_native_physical_query(query,tables,options);
+    bool semi = false;
+    for (const auto &entry : build.plan.plan().nodes()) {
+        if (entry.second->kind() != p::PhysicalNodeKind::HashPartitionedJoin) continue;
+        const auto &join = dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second).parameters();
+        if (join.type != p::JoinType::LeftSemi && join.type != p::JoinType::RightSemi) continue;
+        const auto &estimate = build.plan.plan().estimates().at({entry.first,0});
+        check(estimate.bytes && !estimate.rows && estimate.row_upper == 8,
+            "Semi Join lost its size or invented an exact output count");
+        semi = true;
+    }
+    check(semi,"IN-subquery statistics fixture did not produce a Semi Join");
 }
 void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
@@ -2498,6 +2567,7 @@ int main() {
             verify_hash_partition_reuse(tables,root,first,second,db,left);
             verify_physical_coalesce(tables,root,first,second,db,left);
             verify_automatic_broadcast_execution(tables,root,first,second,db,left);
+            verify_variable_size_broadcast(root,first,second,db);
             verify_computed_join_keys(root,first,second,db);
             namespace p = cspark::physical;
             {
