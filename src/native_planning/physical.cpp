@@ -1977,6 +1977,97 @@ NativePlanningSession::Impl &NativePlanningSession::state() const {
 }
 physical::PlanIdentity NativePlanningSession::identity() const { return state().identity; }
 physical::SessionId NativePlanningSession::id() const { return state().session; }
+std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSession &session,
+    const NativeTaskFragment &producer, const NativeTaskFragment &consumer, uint32_t consumed) {
+    const bool local = consumer.partitioning.scope == NativePartitionScope::RowLocal && consumer.sources.size() == 1;
+    const bool partial = consumer.partitioning.scope == NativePartitionScope::PartialAggregate &&
+        consumer.partitioning.keys.empty() && consumer.sources.size() == 1;
+    const bool broadcast = consumer.partitioning.scope == NativePartitionScope::BroadcastJoin &&
+        consumer.partitioning.broadcast && consumer.partitioning.broadcast->probe_port == consumed;
+    if ((!local && !broadcast && !partial) || (broadcast && producer.state_codec) || producer.topn || producer.range || consumer.topn || consumer.range ||
+        producer.partitioning.scope == NativePartitionScope::SkewJoin ||
+        producer.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin) return {};
+    // Optional composition must preserve a legal bounded, unfused fallback.
+    if (producer.sources.size() + consumer.sources.size() > 129 ||
+        producer.payload.size() + consumer.payload.size() > 512 * 1024) return {};
+    const auto input = std::find_if(consumer.sources.begin(), consumer.sources.end(),
+        [&](const NativeTaskSource &source) { return source.port == consumed; });
+    require(input != consumer.sources.end(), "composition consumer port missing");
+    const auto same_schema = [](const Schema &a, const Schema &b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].id != b[i].id || a[i].name != b[i].name || a[i].type != b[i].type || a[i].nullable != b[i].nullable)
+                return false;
+        return true;
+    };
+    require(same_schema(input->schema, producer.output_schema), "composition changes intermediate schema");
+    const auto ps = producer.partitioning.scope;
+    if ((broadcast || partial) && ps != NativePartitionScope::RowLocal && ps != NativePartitionScope::BroadcastJoin &&
+        ps != NativePartitionScope::MapPipeline) return {};
+    auto &impl = session.state();
+    d::Connection parent_connection(*impl.database), child_connection(*impl.database), encoding(*impl.database);
+    auto parent = restore_native_task_plan(parent_connection, producer);
+    auto child = restore_native_task_plan(child_connection, consumer);
+    const auto height = [](const auto &self, const d::LogicalOperator &op) -> size_t {
+        size_t result = 1;
+        for (const auto &child : op.children) result = std::max(result,1 + self(self,*child));
+        return result;
+    };
+    // Rebinding adds projection adapters. Keep the existing legal boundary
+    // when a combined tree could exceed the codec's fixed depth budget.
+    if (height(height,*parent.root) + height(height,*child.root) + 8 >= 128) return {};
+    if (parent.root->HasSideEffects() || parent.root->HasVolatileExpressions() ||
+        child.root->HasSideEffects() || child.root->HasVolatileExpressions()) return {};
+    p::FusedPhysicalFragment result;
+    std::vector<NativeTaskSource> sources;
+    uint32_t next = 1;
+    auto external = [&](const NativeTaskSource &source, auto &mapping) {
+        auto target = source; target.port = next++;
+        mapping.emplace(source.port, target.port); sources.push_back(target);
+        register_native_fragment_source(encoding, native_source_definition(target));
+        return encoding.TableFunction(native_source_function(target.port))->GetQueryNode();
+    };
+    std::vector<NativeFragmentInput> parent_inputs;
+    for (const auto &source : producer.sources)
+        parent_inputs.push_back({native_source_definition(source), external(source, result.producer_ports)});
+    rebind_native_fragment_inputs(encoding, parent, parent_inputs);
+    auto upstream = std::make_shared<NativeLogicalPlan>(std::move(parent));
+    std::vector<NativeFragmentInput> child_inputs;
+    for (const auto &source : consumer.sources) {
+        NativeFragmentInput binding; binding.source = native_source_definition(source);
+        if (source.port == consumed) binding.logical = upstream;
+        else binding.query = external(source, result.consumer_ports);
+        child_inputs.push_back(std::move(binding));
+    }
+    rebind_native_fragment_inputs(encoding, child, child_inputs);
+    uint32_t probe = 0;
+    std::vector<uint32_t> builds;
+    auto inherited = [&](const NativeTaskFragment &value, const auto &ports) {
+        const auto &contract = value.partitioning;
+        if (contract.scope == NativePartitionScope::MapPipeline) {
+            probe = ports.at(contract.probe_port);
+            for (auto port : contract.build_ports) builds.push_back(ports.at(port));
+        } else if (contract.scope == NativePartitionScope::BroadcastJoin) {
+            probe = ports.at(contract.broadcast->probe_port);
+            builds.push_back(ports.at(contract.broadcast->build_port));
+        } else if (contract.scope == NativePartitionScope::RowLocal && value.sources.size() == 1)
+            probe = ports.at(value.sources.front().port);
+    };
+    inherited(producer, result.producer_ports);
+    if (broadcast) builds.push_back(result.consumer_ports.at(consumer.partitioning.broadcast->build_port));
+    NativeFragment fragment;
+    if (!builds.empty()) {
+        if (!probe) return {};
+        fragment = serialize_native_map_fragment(encoding, child, probe, builds);
+    } else if (!consumer.output_lineage.empty())
+        fragment = serialize_native_hash_lineage_fragment(encoding, child);
+    else if (ps == NativePartitionScope::HashAggregate)
+        fragment = serialize_native_complete_aggregate_fragment(encoding, child);
+    else fragment = serialize_native_fragment(encoding, child);
+    result.fragment = native_task_fragment(fragment, std::move(sources), consumer.output_schema);
+    validate_native_task_fragment(result.fragment);
+    return result;
+}
 const NativeRegionInfo &NativePlanningSession::region(p::RegionRef ref) const { return state().get(ref).info; }
 const std::vector<NativePhysicalSource> &NativePlanningSession::source_bindings() const { return state().source_bindings; }
 std::vector<NativeValueBinding> NativePlanningSession::bindings_for(p::RegionRef ref, p::ValueId value) const {

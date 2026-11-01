@@ -9,6 +9,7 @@
 #include <vector>
 #include "cspark/protocol/native_fragment.hpp"
 #include <optional>
+#include <memory>
 
 namespace cspark {
 // Compile-time input contract, not a table location or an execution snapshot resolver.
@@ -71,6 +72,8 @@ NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_nested_loop_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
 NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
+NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t probe,
+    const std::vector<uint32_t> &builds);
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 
@@ -79,6 +82,8 @@ struct NativeFragmentInput {
     // Explicit caller-owned input query, in the declared source column order.
     // A caller can supply an upstream fragment's result without SQL reconstruction.
     duckdb::unique_ptr<duckdb::QueryNode> query;
+    // Compiler-only owned input composition; never a runtime callback or wire handle.
+    std::shared_ptr<NativeLogicalPlan> logical;
 };
 // Rebind an already owned tree without decoding old source registrations in
 // the receiving connection. Input.source identifies the old proxy exactly;

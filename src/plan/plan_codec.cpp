@@ -107,8 +107,13 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     const bool table_headers=table_intent || range_shuffle || native;
     bool task_fragments=table_headers;
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)task_fragments|=task.local_plan.has_value();
-    const bool physical_read = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
-    out << "CSPARK_EXECUTION_PLAN " << (physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3)))))))))) << "\nquery " << std::quoted(query_id)
+    bool native_variants = false;
+    for (const auto &stage : plan.stages) {
+        native_variants |= !stage.native_variants.empty();
+        for (const auto &task : stage.tasks) native_variants |= task.native_variant || task.partition_id.has_value();
+    }
+    const bool physical_read = native_variants || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
+    out << "CSPARK_EXECUTION_PLAN " << (native_variants?15:(physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3))))))))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -138,6 +143,11 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         schema(out, {}); schema(out, {}); schema(out, {});
         {
             if (native) out << "native_plan " << std::quoted(s.native_fragment ? encode_native_task_fragment(*s.native_fragment) : std::string{}) << '\n';
+            if (native_variants) {
+                out << "native_variants " << s.native_variants.size() << '\n';
+                for (const auto &variant : s.native_variants)
+                    out << "native_variant " << std::quoted(encode_native_task_fragment(variant)) << '\n';
+            }
             out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
                 << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field << '\n';
@@ -146,6 +156,8 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         for (const auto &t : s.tasks) {
             out << "task " << t.id << " 0 0 " << t.inputs.size() << '\n';
             if(task_fragments)out << "task_plan " << std::quoted(t.local_plan ? encode_local_plan(*t.local_plan) : std::string{}) << '\n';
+            if (native_variants) out << "native_task_variant " << t.native_variant << ' ' << bool(t.partition_id)
+                << ' ' << t.partition_id.value_or(0) << '\n';
             for (const auto &i : t.inputs) {
                 if (i.producer) {
                     out << "producer " << i.producer->stage_id << ' ' << i.producer->task_id << ' ' << i.producer->partition;
@@ -182,7 +194,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(14); require(version >= 3 && version != 4, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(15); require(version >= 3 && version != 4, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -219,6 +231,12 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             require(r.schema().empty(), "retired SQL-stage schema must be empty");
         if (version >= 13) { r.field("native_plan"); const auto payload = r.quoted();
             if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload); }
+        if (version >= 15) {
+            r.field("native_variants"); const auto count = r.number(128);
+            for (uint64_t j = 0; j < count; ++j) {
+                r.field("native_variant"); s.native_variants.push_back(decode_native_task_fragment(r.quoted()));
+            }
+        }
         r.field("local_plan"); const auto fragment = r.quoted();
         if (s.native_fragment) require(fragment.empty(), "mixed native/local Stage");
         else s.local_plan = decode_local_plan(fragment);
@@ -234,6 +252,12 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             require(r.number() == 0 && r.number() == 0, "retired task fields must be zero");
             const auto inputs = r.count();
             if(version>=10){r.field("task_plan");const auto fragment=r.quoted();if(!fragment.empty())t.local_plan=decode_local_plan(fragment);}
+            if (version >= 15) {
+                r.field("native_task_variant"); t.native_variant = r.number(128);
+                const bool has_partition = r.number(1); const auto partition = r.number();
+                if (has_partition) t.partition_id = partition;
+                else require(!partition, "logical partition without domain flag");
+            }
             for (uint64_t k = 0; k < inputs; ++k) {
                 PlanInput input; const auto kind = r.token();
                 if (kind == "empty") input.empty = true;

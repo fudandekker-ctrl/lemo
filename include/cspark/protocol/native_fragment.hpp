@@ -4,9 +4,10 @@
 #include <string>
 #include <optional>
 #include <vector>
+#include <algorithm>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort, PartitionedNestedLoopJoin };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort, PartitionedNestedLoopJoin, MapPipeline };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -30,9 +31,22 @@ struct NativePartitionContract {
     NativePartitionScope scope = NativePartitionScope::Single;
     std::vector<NativeHashKey> keys;
     std::optional<NativeBroadcastJoin> broadcast = {};
+    // A narrow Map tree has one partition-local probe and complete build inputs.
+    uint32_t probe_port = 0;
+    std::vector<uint32_t> build_ports;
 };
 inline bool operator==(const NativePartitionContract &a, const NativePartitionContract &b) {
-    return a.scope == b.scope && a.keys == b.keys && a.broadcast == b.broadcast;
+    return a.scope == b.scope && a.keys == b.keys && a.broadcast == b.broadcast &&
+        a.probe_port == b.probe_port && a.build_ports == b.build_ports;
+}
+inline bool native_build_port(const NativePartitionContract &contract, uint32_t port) {
+    if (contract.scope == NativePartitionScope::MapPipeline)
+        return std::find(contract.build_ports.begin(), contract.build_ports.end(), port) != contract.build_ports.end();
+    return contract.broadcast && contract.broadcast->build_port == port;
+}
+inline bool native_probe_port(const NativePartitionContract &contract, uint32_t port) {
+    return contract.scope == NativePartitionScope::MapPipeline ? contract.probe_port == port :
+        contract.broadcast && contract.broadcast->probe_port == port;
 }
 enum class NativeTopNRole { Local, Global };
 struct NativeTopNKey {

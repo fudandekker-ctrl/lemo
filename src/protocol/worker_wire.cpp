@@ -107,6 +107,8 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value) {
     auto *partition=out.mutable_partitioning();partition->set_scope(static_cast<wire::NativePartitionScopeValue>(value.partitioning.scope));
     for(const auto &key:value.partitioning.keys){auto *item=partition->add_keys();item->set_port(key.port);item->set_field(key.field);}
     if(value.partitioning.broadcast){auto *broadcast=partition->mutable_broadcast();broadcast->set_build_port(value.partitioning.broadcast->build_port);broadcast->set_probe_port(value.partitioning.broadcast->probe_port);}
+    partition->set_probe_port(value.partitioning.probe_port);
+    for (auto port : value.partitioning.build_ports) partition->add_build_ports(port);
     for(const auto &lineage:value.output_lineage){auto *item=out.add_output_lineage();item->set_output(lineage.output);item->mutable_source()->set_port(lineage.source.port);item->mutable_source()->set_field(lineage.source.field);}
     out.set_state_codec(value.state_codec);out.set_composition(value.composition);out.set_window(value.window);out.set_window_frames(value.window_frames);out.set_any_join(value.any_join);out.set_set_operations(value.set_operations);out.set_window_values(value.window_values);out.set_subqueries(value.subqueries);out.set_values(value.values);out.set_window_ranges(value.window_ranges);out.set_generators(value.generators);out.set_join_keys(value.join_keys);
     if(value.topn){auto *topn=out.mutable_topn();topn->set_role(static_cast<wire::NativeTopNRoleValue>(value.topn->role));topn->set_limit(value.topn->limit);topn->set_offset(value.topn->offset);for(const auto &key:value.topn->keys)native_key_to_wire(key,*topn->add_keys());}
@@ -115,11 +117,13 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value) {
 }
 NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
-    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>128 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
+    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>128 || value.partitioning().build_ports_size()>127 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
     NativeTaskFragment out;out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
     for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
     for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));
     out.partitioning.scope=static_cast<NativePartitionScope>(value.partitioning().scope());for(const auto &key:value.partitioning().keys())out.partitioning.keys.push_back({key.port(),key.field()});
+    out.partitioning.probe_port = value.partitioning().probe_port();
+    for (auto port : value.partitioning().build_ports()) out.partitioning.build_ports.push_back(port);
     if(value.partitioning().has_broadcast())out.partitioning.broadcast=NativeBroadcastJoin{value.partitioning().broadcast().build_port(),value.partitioning().broadcast().probe_port()};
     for(const auto &lineage:value.output_lineage()){if(!lineage.has_source())throw std::invalid_argument("native lineage missing source");out.output_lineage.push_back({lineage.output(),{lineage.source().port(),lineage.source().field()}});}
     out.state_codec=value.state_codec();out.composition=value.composition();out.window=value.window();out.window_frames=value.window_frames();out.any_join=value.any_join();out.set_operations=value.set_operations();out.window_values=value.window_values();out.subqueries=value.subqueries();out.values=value.values();out.window_ranges=value.window_ranges();out.generators=value.generators();out.join_keys=value.join_keys();

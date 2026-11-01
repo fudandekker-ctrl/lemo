@@ -22,6 +22,7 @@ struct NativePlanningOptions {
     JoinStrategy join_strategy = JoinStrategy::Auto;
     NativeOptimizerOptions optimizer;
     bool auto_broadcast = true;
+    bool narrow_pipeline = true;
     bool reuse_hash_partitioning = true;
     bool exchange_reuse = true;
     bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.

@@ -56,6 +56,8 @@ std::string describe_plan(const ExecutionPlan &plan) {
                 << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
             for (const auto &task : stage.tasks) {
                 out << "task " << task.id << '\n';
+                if (task.native_variant) out << "native_variant " << task.native_variant << '\n';
+                if (task.partition_id) out << "logical_partition " << *task.partition_id << '\n';
                 if(task.local_plan)out << "task_fragment " << std::quoted(encode_local_plan(*task.local_plan)) << '\n';
                 for (const auto &port : task.input_ports) {
                     out << "read_port " << port.port << " kind " << unsigned(port.kind) << " exchange " << port.exchange;
