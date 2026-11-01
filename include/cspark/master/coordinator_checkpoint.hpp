@@ -4,7 +4,6 @@
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
-class AdaptiveDiagnostics;
 struct CoalescedResultPlan;
 struct Materialization;
 // Live query authority: validates adaptive revisions without recovery records.
@@ -14,7 +13,7 @@ public:
     ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
     bool append(const ExecutionPlan &current, const Materialization &source,
         const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
-        AqeTelemetry *telemetry = nullptr, AdaptiveDiagnostics *diagnostics = nullptr);
+        AqeTelemetry *telemetry = nullptr);
 private:
     std::string query_, original_sha256_;
     ExecutionPlan current_state_;

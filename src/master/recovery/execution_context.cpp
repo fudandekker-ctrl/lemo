@@ -72,7 +72,7 @@ AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string 
 }
 bool AdaptivePlanState::append(const ExecutionPlan &current, const Materialization &source,
     const CoalescedResultPlan &decision, const Materialization *secondary,
-    AqeTelemetry *telemetry, AdaptiveDiagnostics *) {
+    AqeTelemetry *telemetry) {
     if (revisions_ >= 64) return false;
     require(decision.query_id == query_ && same_adaptive_plan(current, current_state_), "adaptive current plan differs from live state");
     ExecutionPlan next;

@@ -490,7 +490,7 @@ struct NetworkCoordinator::Impl {
             {
                 AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
                 AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
-                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry,&adaptive_diagnostics)) {
+                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry)) {
                     adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);
                     return;
                 }
