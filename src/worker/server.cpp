@@ -691,9 +691,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto request = *call.task;
             validate_task_spec(request.spec);
             require(request.spec.output_ports.size() == 1, "task execution requires one output port");
-            (void)encode_remote_task(request);
-            require(!request.publication, "retired table publication task");
             auto canonical = encode_remote_task(request);
+            require(!request.publication, "retired table publication task");
             const auto key = remote_task_key(request.spec.identity);
             {
                 std::lock_guard<std::mutex> lock(mutex);
