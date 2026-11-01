@@ -97,10 +97,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 }
                 bindings.push_back(std::move(binding));
             }
-            if (spec.native_fragment)
-                manifest.outputs = worker_detail::execute_native_fragment(*spec.native_fragment, bindings,
-                    spec.output_ports.front(), executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
-            else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports.front(),
+            manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
                 executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
         }
         if (hdfs) {

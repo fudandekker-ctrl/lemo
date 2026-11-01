@@ -77,7 +77,7 @@ native Join AQE Inspector 不由 CLI 注入新链；分支/兼容输入 coalesce
 `native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
 供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。`native_planning/row_domains.hpp` 是同一桥接模块的私有行域构造，保留零列行袋的内部载体；一次闭合求值标记仍由 PP 校验和 RDD 展开，不新增 Worker 协议或模块依赖。详见[行域合同](../design/physical-plan.md#零列空输入与一次求值的行域)。
 新原生范围合同与验证范围见
-[RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
+[RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `fragment_execution.cpp` 已接入它，
 普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不再直接决定 Stage 或调用 master。物理节点模板还包含同目录的 physical_shared/subquery/aggregate/range.inc 私有实现片段，仍编入同一个 cspark_duckdb_planning。W06/W07 已完成源码切换与旧分派删除；首次编译范围与未运行验证边界见[物理计划当前状态](../design/physical-plan.md)。此前直接 split/partial、Broadcast、范围排序及状态聚合的验证记录不代表这些能力已恢复到新链。`state.cpp`、`distribution.cpp` 和 codec 的既有检查继续为独立消费者服务，不构成新链的策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
@@ -268,7 +268,7 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，旧 SQL Task 与其测试 Worker 变体均已删除；所有测试使用同一生产 Worker，表输出沿 LocalPlan/NativeFragment 的 table_output 合同执行；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 通过 storage_base 的增量指纹 API 在最终字节写出时生成 SHA256；该单一头文件依赖受模块检查白名单约束，不开放 executor 到 storage 执行适配层的依赖。Writer 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 统一原生片段与保留 LocalPlan 的 Writer、取消回调和收尾；两类计划分别绑定，原生输出资格校验保持，按端口与 Single/Hash 布局写出正常片段和表候选文件，旧 SQL Task 与其测试 Worker 变体均已删除；所有测试使用同一生产 Worker，表输出沿 LocalPlan/NativeFragment 的 table_output 合同执行；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 通过 storage_base 的增量指纹 API 在最终字节写出时生成 SHA256；该单一头文件依赖受模块检查白名单约束，不开放 executor 到 storage 执行适配层的依赖。Writer 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 
@@ -298,7 +298,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `plan/rdd.hpp` 定义生产 `PhysicalRDDGraph`、固定来源切片、逐端口读取及依赖域；共享 `DependencyKind` 保留。DatasetId 是物理输出身份，Dataset/RDD/Stage/Task 职责继续存在。旧 DatasetGraph/RDDGraph 及 LocalPlan Stage 编译器已清退，正常 PG 导出 NativeQuery，经 DuckDB LP、PhysicalPlan，再由 master 展开 PhysicalRDD/Stage/Task；SourceBinding 独立承载来源元数据。ExecutionPlan/Task 和独立 LocalPlan 读取合同不变，输出选择、Attempt 及恢复权威不变。
 
-`protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
+`protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::bind_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
 
 旧独立来源分区 helper、专属类型、配置与测试已删除；生产固定范围 provider 仍归 `physical_rdd.cpp`，入口不解析扫描大小 CLI 参数。`master/planning/dataset.cpp` 中的运行中 AQE 变换及 `plan/typed_execution.cpp` 的 ExecutionPlan 校验继续保留。旧字段来源追踪只服务已退役图校验，已随图校验删除。见[物理计划设计](../design/physical-plan.md)。
 新 `physical_reuse.cpp` 校验并安装证明充分的代表引用，任务展开沿引用裁剪重复独占分支。

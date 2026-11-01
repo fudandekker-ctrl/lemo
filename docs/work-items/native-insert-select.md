@@ -34,7 +34,7 @@ Worker的NativeTableWriter仍为Hudi已有Parquet完成后回调，不引入第�
 
 本项目调用链：`src/frontend/pg/plan_adapter.c` → `src/plan/statement.cpp` →
 `src/cli/cluster.cpp`写入resolver → `src/master/planning/output.cpp` →
-`src/protocol/task.cpp` → `src/worker/native_fragment.cpp` → 既有选中清单与内部事务。
+`src/protocol/task.cpp` → `src/worker/fragment_execution.cpp` → 既有选中清单与内部事务。
 
 ## 验证状态
 

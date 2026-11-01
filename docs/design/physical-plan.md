@@ -282,7 +282,7 @@ ClosedSubquery、Range 和 Shared 参数保护已补齐；Union 按选定分支�
 
 | 路径 | 实际控制流/现有保护 | 结论边界 |
 |---|---|---|
-| 普通 Project/Filter→Limit | `physical.cpp::build/local` 递归构造独立区域；`physical_stages.cpp::computation` 逐节点物化；`DAGScheduler::parents_ready` 等全部父 Stage Completed；`worker/native_fragment.cpp` 的消费回调始终返回 true | Limit 可以在自己的原生片段内早停，但不能撤销已完成的父区域求值；普通链没有通用 CanThrow/效果分析与切分证明 |
+| 普通 Project/Filter→Limit | `physical.cpp::build/local` 递归构造独立区域；`physical_stages.cpp::computation` 逐节点物化；`DAGScheduler::parents_ready` 等全部父 Stage Completed；`worker/fragment_execution.cpp` 的消费回调始终返回 true | Limit 可以在自己的原生片段内早停，但不能撤销已完成的父区域求值；普通链没有通用 CanThrow/效果分析与切分证明 |
 | Worker Fetch/停止 | `executor/native_plan.cpp` Fetch 至 EOF，消费回调 false 会取消本任务 | 当前任务取消不是消费者“需求已满足”的成功完成合同；不能借取消机制发布任意截断的父输出 |
 | ClosedSubquery | 保留 scalar FIRST/count/CASE/error guard；`closed_input` 在非 full demand 下保守拒绝 CanThrow/IsVolatile 子树切出；无外部叶有独立 seed | 保护闭合体内部切分，不证明外部已物化 Shared/普通 producer 保持相同需求 |
 | Shared CTE | `physical_shared.inc` 先构造 producer，并固定 `complete_production=true`；occurrence/值身份、一次生产及完整文件读取已保护 | 没有按所有消费者需求决定完成模式、完成/退订或提前停止生产的合同；“生产一次”不等于“仅求值所需部分” |
@@ -475,7 +475,7 @@ Join、Aggregate、Window、Set、Distinct 等关系域停止继承输入顺序�
 
 运行边界通过 `pg_resident --case physical-runtime-boundaries` 验证（`runs/test-runner/20261030T103035Z-b74cae7b/report.json`，逐场景 `runs/pg-resident-ex1dn1_m/physical-runtime-boundaries.json`）：真实 PG、常驻 master、一个注册 Worker，观察运行中 CancelRequest、保存点内 statement_timeout、Join 后 BIGINT 溢出和 Scalar 多行错误；错误返回后没有结果行，查询登记和 Worker running/queued 清空，清理后无最终结果文件，同连接可继续读取。它不证明所有取消时序、资源额度归还或从未短暂产生候选文件。首次连接复用探针 `COUNT(*)` 曾遇到 `result descriptor mismatch`；当时改用已验证读取隔离运行边界。其公共可空性与内部证明不一致的问题现由下述公共结果边界统一修复。
 
-本轮只增加验证代码，未改变现有取消/错误机制。固定 DuckDB v2.0.0 的 `duckdb_interrupt → Connection::Interrupt → ClientContext::Interrupt/InterruptCheck` 及 `pipeline_executor.cpp` 中断检查，与 `test_query_result_stream.cpp`、`test_query_result.cpp`、`test_pending_query.cpp` 的中断及后续连接使用场景已做源码核对，未运行上游测试。静态审查另见 `native_fragment.cpp` 的 writer 停止回调覆盖 `task_execution.cpp` 注册的 HDFS bridge 回调；普通本地 Parquet 场景不经过该旁支，HDFS 取消接线另行修复，不能由本轮通过推断无缺口。
+本轮只增加验证代码，未改变现有取消/错误机制。固定 DuckDB v2.0.0 的 `duckdb_interrupt → Connection::Interrupt → ClientContext::Interrupt/InterruptCheck` 及 `pipeline_executor.cpp` 中断检查，与 `test_query_result_stream.cpp`、`test_query_result.cpp`、`test_pending_query.cpp` 的中断及后续连接使用场景已做源码核对，未运行上游测试。静态审查另见 `fragment_execution.cpp` 的 writer 停止回调覆盖 `task_execution.cpp` 注册的 HDFS bridge 回调；普通本地 Parquet 场景不经过该旁支，HDFS 取消接线另行修复，不能由本轮通过推断无缺口。
 
 具体已知支持与拒绝仍由上方实现表及[能力矩阵](../development/capabilities.md)维护，不在后续事项中另抄一套能力清单。架构收尾仅复用既有验证证据，文档变更不触发引擎回归。
 

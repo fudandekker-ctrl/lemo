@@ -1347,7 +1347,7 @@ int main(int argc,char **argv) {
             }
             expected+=" FROM read_parquet("+sql_string(source.string())+")";
             plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            ParquetOutputWriter writer(executor,project.schema,{output});executor.check_stopped();executor.query(bind_local_output(plan,{{1,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"native DATE field/ISO week/NULL/duplicate mismatch");
         }
@@ -1613,7 +1613,7 @@ int main(int argc,char **argv) {
             auto hash=scalar_expression("__cspark_partition_hash",project.expressions);
             project.schema.push_back({4,"h",hash->type,false});project.expressions.push_back(hash);plan.nodes={input,project};plan.outputs={{0,1,true}};
             const auto saved=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(saved,{{0,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            ParquetOutputWriter writer(executor,project.schema,{output});executor.check_stopped();executor.query(bind_local_output(saved,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
             const auto expected="SELECT *,CAST(hash(k,s,d) AS DECIMAL(20,0)) h FROM read_parquet("+sql_string(source.string())+")";
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"composite partition hash NULL/NaN/UTF8/chunk mismatch");
@@ -1629,7 +1629,7 @@ int main(int argc,char **argv) {
                 project.schema.push_back({mode+2,"b"+std::to_string(mode),{},false});project.expressions.push_back(key);}
             plan.nodes={input,project};plan.outputs={{0,1,true}};
             auto saved=decode_local_plan(encode_local_plan(plan));ParquetOutputWriter writer(executor,project.schema,{output});
-            execute_local_output(saved,{{0,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            executor.check_stopped();executor.query(bind_local_output(saved,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
             const auto scan="read_parquet("+sql_string(output.string())+")";
             for(unsigned mode=0;mode<4;++mode){const auto name="b"+std::to_string(mode);const auto order=mode%2?"d DESC NULLS FIRST":"d ASC NULLS LAST";
                 require(executor.query("SELECT * FROM (SELECT "+name+" b,lag("+name+") OVER(ORDER BY "+order+") p FROM "+scan+") WHERE p>b").rows==0,"Range buckets are not monotone across NULL/NaN/infinity");
@@ -1725,7 +1725,7 @@ int main(int argc,char **argv) {
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"repeat dynamic count/NULL/Unicode/duplicate/chunk mismatch");
             for(const auto count:{int64_t(2147483647),int64_t(2147483648LL)}){
                 auto bad=plan;auto e=scalar_expression("repeat",{literal("你好"),integer_expression(count)});bad.nodes.back().expressions={e};bad.nodes.back().schema={{1,"v",e->type,e->nullable}};
-                bool failed=false;try{execute_local_output(bad,{{1,{source.string()},false}},0,executor,[](duckdb_data_chunk){return true;});}catch(const std::exception &){failed=true;}
+                bool failed=false;try{executor.check_stopped();executor.query(bind_local_output(bad,{{1,{source.string()},false}},0),[](duckdb_data_chunk){return true;});}catch(const std::exception &){failed=true;}
                 require(failed,"repeat oversized result/count did not fail");
             }
         }
@@ -1834,7 +1834,7 @@ int main(int argc,char **argv) {
                     auto legacy=text_plan;legacy.nodes.back().expressions.clear();
                     for(const auto &projection:projections)legacy.nodes.back().expressions.push_back(projection.expression);
                     legacy.nodes.back().schema=fields;ParquetOutputWriter writer(executor,fields,{result});
-                    execute_local_output(legacy,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                    executor.check_stopped();executor.query(bind_local_output(legacy,{{1,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
                 } else {
                     test::query_outputs(query,projections);
                     write_native_query_fixture(query,"padding_input",fixed,source,fields,result);
