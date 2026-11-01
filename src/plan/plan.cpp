@@ -95,7 +95,7 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
 
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     require(plan.partition_count > 0 && plan.partition_count <= 10000 &&
-            (plan.partition_rule == PartitionRule::DuckDBHash || plan.partition_rule == PartitionRule::FileRoundRobin), "unsupported partition specification");
+            plan.partition_rule == PartitionRule::DuckDBHash, "unsupported partition specification");
     for (const auto &snapshot : plan.snapshots)
         require(!snapshot.table_id.empty() && snapshot.catalog_revision > 0 && snapshot.snapshot_id >= 0 &&
                 !snapshot.metadata_uri.empty(), "invalid source snapshot reference");
@@ -105,7 +105,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
 std::string describe_plan(const ExecutionPlan &plan) {
     const auto order = validate_plan(plan);
     std::ostringstream out;
-    out << "CSPARK_PLAN 1\npartitions " << plan.partition_count << "\nrule " << (plan.partition_rule == PartitionRule::FileRoundRobin ? "file_round_robin" : "duckdb_hash_2_0_0") << "\nresult_stage " << plan.result_stage << '\n';
+    out << "CSPARK_PLAN 1\npartitions " << plan.partition_count << "\nrule " << "duckdb_hash_2_0_0" << "\nresult_stage " << plan.result_stage << '\n';
     if (!plan.strategy_reason.empty()) out << "strategy " << std::quoted(plan.strategy_reason) << '\n';
     for (const auto &snapshot : plan.snapshots)
         out << "source_snapshot " << std::quoted(snapshot.table_id) << ' ' << snapshot.catalog_revision << ' '

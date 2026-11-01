@@ -8,7 +8,7 @@
 
 namespace cspark {
 
-enum class PartitionRule { DuckDBHash, FileRoundRobin };
+enum class PartitionRule { DuckDBHash };
 
 struct ProducerPartition {
     uint32_t stage_id = 0;

@@ -14,7 +14,7 @@ constexpr size_t max_bytes = 8 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
 const std::vector<std::pair<TaskOperation, std::string>> operations{{TaskOperation::LocalPlan, "local_plan"}};
 const std::vector<std::pair<PartitionRule, std::string>> rules{
-    {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}, {PartitionRule::FileRoundRobin, "file_round_robin"}};
+    {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
     {TypeKind::BigInt, "bigint"}, {TypeKind::Decimal, "decimal"},
     {TypeKind::Boolean, "boolean"}, {TypeKind::Varchar, "varchar"},
@@ -82,30 +82,6 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     validate_plan(plan);
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
-    bool ranged = false;
-    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
-        ranged |= input.range.has_value();
-    bool skew = false;
-    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
-        skew |= port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild;
-    bool paired = false;
-    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
-        paired |= port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight;
-    bool skew_consumers = false;
-    for (const auto &stage : plan.stages) {
-        bool pair_stage = false;
-        for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
-            pair_stage |= port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight;
-        skew_consumers |= pair_stage && (stage.id != plan.result_stage || !stage.exchanges.empty());
-    }
-    bool grouped=false;
-    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)
-        grouped|=port.read_group.has_value();
-    const bool table_intent = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){ return s.table_output.has_value(); });
-    bool range_shuffle=false;for(const auto &s:plan.stages)for(const auto &e:s.exchanges)range_shuffle|=e.kind==ExchangeKind::Range;
-    const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
-    const bool table_headers=table_intent || range_shuffle || native;
-    bool task_fragments=table_headers;
     bool native_variants = false;
     for (const auto &stage : plan.stages) {
         native_variants |= !stage.native_variants.empty();
@@ -114,7 +90,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     const bool shuffle_reads = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return !stage.shuffle_reads.empty();});
     native_variants |= shuffle_reads;
     const bool physical_read = native_variants || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
-    out << "CSPARK_EXECUTION_PLAN " << (shuffle_reads?16:native_variants?15:(physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3))))))))))) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (shuffle_reads ? 16 : native_variants ? 15 : physical_read ? 14 : 13) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted("SELECT * FROM input")
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -146,14 +122,12 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
             }
         }
         out << "explicit_read_sets 0 dataset_input none\n";
-        if (table_headers) {
-            out << "table_output " << bool(s.table_output) << '\n';
-            if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); }
-        }
+        out << "table_output " << bool(s.table_output) << '\n';
+        if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); }
         // Reserved empty fields preserve current typed-plan wire positions.
         schema(out, {}); schema(out, {}); schema(out, {});
         {
-            if (native) out << "native_plan " << std::quoted(s.native_fragment ? encode_native_task_fragment(*s.native_fragment) : std::string{}) << '\n';
+            out << "native_plan " << std::quoted(encode_native_task_fragment(*s.native_fragment)) << '\n';
             if (native_variants) {
                 out << "native_variants " << s.native_variants.size() << '\n';
                 for (const auto &variant : s.native_variants)
@@ -166,7 +140,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
             out << "task " << t.id << " 0 0 " << t.inputs.size() << '\n';
-            if(task_fragments)out << "task_plan " << std::quoted(std::string{}) << '\n';
+            out << "task_plan " << std::quoted(std::string{}) << '\n';
             if (native_variants) out << "native_task_variant " << t.native_variant << ' ' << bool(t.partition_id)
                 << ' ' << t.partition_id.value_or(0) << '\n';
             for (const auto &i : t.inputs) {
@@ -177,10 +151,8 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
                 else if (i.empty) out << "empty";
                 else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
                 else out << "file " << std::quoted(i.file.string());
-                if (ranged || skew || paired || grouped || task_fragments) {
-                    out << " range " << i.range.has_value();
-                    if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
-                }
+                out << " range " << i.range.has_value();
+                if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
                 out << '\n';
             }
             {
@@ -188,7 +160,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
                 for (const auto &port : t.input_ports) {
                     out << "input_port " << port.port << ' ' << unsigned(port.kind) << ' ' << port.exchange << ' ' << port.inputs.size();
                     for (auto index : port.inputs) out << ' ' << index;
-                    if(grouped || task_fragments)out << ' ' << bool(port.read_group) << ' ' << port.read_group.value_or(0);
+                    out << ' ' << bool(port.read_group) << ' ' << port.read_group.value_or(0);
                     out << '\n';
                 }
                 out << "output_ports " << t.output_ports.size() << '\n';
@@ -205,7 +177,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(16); require(version >= 3 && version != 4, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(16); require(version >= 13, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -251,14 +223,12 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         }
         r.field("explicit_read_sets"); require(r.number(1) == 0, "retired read-set field");
         r.field("dataset_input"); r.field("none");
-        if (version >= 11) {
-            r.field("table_output");
-            if (r.number(1)) { r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema(); s.table_output = std::move(table); }
-        }
+        r.field("table_output");
+        if (r.number(1)) { r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema(); s.table_output = std::move(table); }
         for (unsigned reserved = 0; reserved < 3; ++reserved)
             require(r.schema().empty(), "retired SQL-stage schema must be empty");
-        if (version >= 13) { r.field("native_plan"); const auto payload = r.quoted();
-            if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload); }
+        r.field("native_plan"); const auto payload = r.quoted();
+        if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload);
         if (version >= 15) {
             r.field("native_variants"); const auto count = r.number(128);
             for (uint64_t j = 0; j < count; ++j) {
@@ -271,7 +241,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         r.field("exchanges"); auto count = r.count();
         for (uint64_t j = 0; j < count; ++j) {
             r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
-            exchange.kind = static_cast<ExchangeKind>(r.number(version>=12?3:2)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
+            exchange.kind = static_cast<ExchangeKind>(r.number(3)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
             s.exchanges.push_back(exchange);
         }
         r.field("tasks"); const auto tasks = r.count();
@@ -279,7 +249,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
             require(r.number() == 0 && r.number() == 0, "retired task fields must be zero");
             const auto inputs = r.count();
-            if(version>=10){r.field("task_plan");const auto fragment=r.quoted();require(fragment.empty(), "retired task LocalPlan payload");}
+            r.field("task_plan");const auto fragment=r.quoted();require(fragment.empty(), "retired task LocalPlan payload");
             if (version >= 15) {
                 r.field("native_task_variant"); t.native_variant = r.number(128);
                 const bool has_partition = r.number(1); const auto partition = r.number();
@@ -297,28 +267,26 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     input.producer = ProducerPartition{stage, task, static_cast<uint32_t>(r.number())};
                     input.producer->port = r.number();
                 } else throw std::runtime_error("saved plan: unknown source");
-                if (version >= 5) {
-                    r.field("range");
-                    if (r.number(1)) {
-                        const auto begin = r.number(INT64_MAX), end = r.number(INT64_MAX);
-                        input.range = ParquetReadRange{begin, end};
-                    }
+                r.field("range");
+                if (r.number(1)) {
+                    const auto begin = r.number(INT64_MAX), end = r.number(INT64_MAX);
+                    input.range = ParquetReadRange{begin, end};
                 }
                 t.inputs.push_back(input);
             }
             r.field("input_ports"); auto count = r.count();
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("input_port"); PlanInputPort port; port.port = r.number();
-                port.kind = static_cast<PartitionReadKind>(r.number(version >= 7 ? 8 : (version >= 6 ? 6 : 4))); port.exchange = r.number();
+                port.kind = static_cast<PartitionReadKind>(r.number(8)); port.exchange = r.number();
                 auto size = r.count();
                 for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
-                if(version>=9){const bool grouped=r.number(1);const auto group=r.number();if(grouped)port.read_group=group;else require(!group,"group on ungrouped read");}
+                const bool grouped=r.number(1);const auto group=r.number();if(grouped)port.read_group=group;else require(!group,"group on ungrouped read");
                 t.input_ports.push_back(std::move(port));
             }
             r.field("output_ports"); count = r.count();
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("output_port"); TaskOutputPort port; port.port = r.number();
-                port.layout = static_cast<OutputLayout>(r.number(version>=12?2:1)); port.buckets = r.number(max_entries);
+                port.layout = static_cast<OutputLayout>(r.number(2)); port.buckets = r.number(max_entries);
                 port.partition = r.number(); port.key_field = r.number(); t.output_ports.push_back(port);
             }
             s.tasks.push_back(std::move(t));
@@ -326,10 +294,6 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         plan.stages.push_back(std::move(s));
     }
     r.in >> std::ws; require(r.in.eof(), "trailing data");
-    if (version < 8) for (const auto &stage : plan.stages)
-        for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
-            require((port.kind != PartitionReadKind::SkewPairLeft && port.kind != PartitionReadKind::SkewPairRight) ||
-                    (stage.id == plan.result_stage && stage.exchanges.empty()), "nonterminal skew requires plan v8");
     validate_plan(plan);
     return plan;
 }

@@ -28,7 +28,6 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
     const bool paired = std::any_of(stage.tasks.front().input_ports.begin(), stage.tasks.front().input_ports.end(), [](const auto &p) {
         return p.kind == PartitionReadKind::SkewPairLeft || p.kind == PartitionReadKind::SkewPairRight;
     });
-    const bool native = stage.native_fragment.has_value();
     std::array<uint32_t, 2> ports{}, key_fields{};
     std::array<DataType, 2> key_types{};
 
@@ -68,8 +67,8 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
     std::map<std::set<Block>, std::set<Block>> pair_groups;
     std::map<Block, const std::set<Block> *> left_owners;
     for (const auto &task : stage.tasks) {
-        require(task.input_ports.size() == 2 && task.output_ports.size() == 1 && ((paired && !native) || task.output_ports[0].layout == OutputLayout::Single) &&
-                (task.output_ports[0].layout != OutputLayout::Single || task.output_ports[0].partition == 0), "invalid skew Join task shape");
+        require(task.input_ports.size() == 2 && task.output_ports.size() == 1 && task.output_ports[0].layout == OutputLayout::Single &&
+                task.output_ports[0].partition == 0, "invalid skew Join task shape");
         std::optional<uint32_t> bucket;
         std::array<std::set<Block>, 2> parts;
         for (uint32_t side = 0; side < 2; ++side) {
@@ -135,10 +134,6 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
 }
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
-    const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
-    if (native) require(std::all_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
-        return s.native_fragment.has_value();
-    }), "native Stage graph cannot mix local computation");
     std::map<uint32_t, const PlanStage *> stages;
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
@@ -271,7 +266,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         complete_tasks.emplace(key,complete);
         return complete;
     };
-    if (native) {
+    {
         // A local candidate fragment never exposes a terminal result. Its sole
         // edge must be paired with the exact global ordering and complete domain.
         for(const auto &stage:plan.stages)if(stage.native_fragment->topn) {
