@@ -408,13 +408,34 @@ struct NetworkCoordinator::Impl {
             if(!checked_stages.insert(id).second){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::AlreadyChecked);return;}
             adaptive_diagnostics.context(id,activated_revision+1);
             AdaptiveDiagnostics::Scope preparation(&adaptive_diagnostics,AdaptivePhase::Preparation);
+            // Independent branches are separate AQE read groups. Each revision
+            // is validated and installed against its own complete source pair.
+            const auto &initial = find_stage(id);
+            std::set<std::pair<uint32_t,uint32_t>> source_groups;
+            for (const auto &read : initial.shuffle_reads) {
+                if (read.revision || read.tasks.size() < 2) continue;
+                const auto task = std::find_if(initial.tasks.begin(),initial.tasks.end(),[&](const auto &t){return t.id == read.tasks.front();});
+                std::set<uint32_t> sources;
+                for (const auto &input : read.inputs) {
+                    const auto port = std::find_if(task->input_ports.begin(),task->input_ports.end(),[&](const auto &p){return p.port == input.port;});
+                    sources.insert(task->inputs.at(port->inputs.front()).producer->stage_id);
+                }
+                if (!sources.empty() && sources.size() <= 2) source_groups.emplace(*sources.begin(),sources.size()==2 ? *sources.rbegin() : UINT32_MAX);
+                else adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape,AdaptiveRule::Coalesce,{},0,0,"unsupported-compatible-source-count");
+            }
+            const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || (!sink.local_plan && !sink.native_fragment) || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
-            if (sink.native_fragment && sink.physical_read) {
+            if (!sink.shuffle_reads.empty()) {
+                if (!adaptive_rules.coalesce) {
+                    adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled,AdaptiveRule::Coalesce); return;
+                }
+                materialized = read_source; secondary = read_secondary;
+            } else if (sink.native_fragment && sink.physical_read) {
                 if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
                 materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
             } else if (sink.native_fragment) {
@@ -459,13 +480,13 @@ struct NetworkCoordinator::Impl {
                     if (side == 0) materialized = value; else secondary = value;
                 }
             } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            if (!materialized || ((sink.native_fragment ? !sink.physical_read : sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
+            if (!materialized || ((sink.native_fragment ? (sink.shuffle_reads.empty() && !sink.physical_read) : sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
             auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice,options.native_adaptive_inspector);
             const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
-            for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1));
+            for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1),{},0,0,i==2?choice.coalesce_reason.c_str():nullptr);
             decision_timer.stop();
             if (!decision) return;
             for (const auto stage_id : decision->revised_stages) {
@@ -516,7 +537,19 @@ struct NetworkCoordinator::Impl {
             stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
-            plan = decision->plan;coordinator_scope.complete();activation_scope.complete();preparation.complete();
+            plan = decision->plan;coordinator_scope.complete();activation_scope.complete();
+            };
+            if (initial.shuffle_reads.empty()) prepare_one(nullptr,nullptr);
+            else for (const auto &sources : source_groups) {
+                const auto *left = outputs->materialization(sources.first);
+                const auto *right = sources.second == UINT32_MAX ? nullptr : outputs->materialization(sources.second);
+                if (!left || (sources.second != UINT32_MAX && !right)) {
+                    adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization,AdaptiveRule::Coalesce); continue;
+                }
+                adaptive_diagnostics.context(id,activated_revision+1);
+                prepare_one(left,right);
+            }
+            preparation.complete();
         };
         dag_callbacks.make_task = make_request;
         dag_callbacks.worker_lost = [&](const SchedulingWorker &worker) {

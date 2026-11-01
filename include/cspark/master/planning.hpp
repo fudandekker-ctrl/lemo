@@ -44,6 +44,11 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
+// General Shuffle read groups. Independent groups are revised from their own
+// selected source; compatible two-input groups use both complete snapshots.
+std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, uint32_t stage,
+    const Materialization &, const Materialization *secondary = nullptr,
+    uint64_t target_bytes = 64ULL * 1024 * 1024, std::string *reason = nullptr);
 // Paired Hash Join candidate; activation requires supplying both source
 // materializations to the live plan owner for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,

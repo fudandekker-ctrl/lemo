@@ -4,7 +4,7 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由 master 安装代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的单输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助代码的选中输出与摘要证明保留，不表示运行时广播/skew 已接入新物理链。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由 master 安装代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助代码的选中输出与摘要证明保留，不表示运行时广播/skew 已接入新物理链。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
 ## 可选优化的独立开关
 
 每项可选优化必须能独立关闭；关闭后仍由必要物理准备生成合法的保守计划。不能关闭输入要求、Exchange 补齐、冻结计算核验或实际分区域校验，也不能让 RDD/Stage 重新选择策略。开关作用于新查询，不撤销运行中的已选计划。
@@ -13,9 +13,9 @@
 
 `analyze_native_exchange_reuse` 在必要准备及实际分区具体化后，为同一编译会话的已有 Hash/Broadcast Exchange 形成等价候选及字段映射；master `select_physical_exchange_reuse` 将重新验证的候选安装为只读 `PhysicalExchangeReusePlan`。`NativePlanningOptions::exchange_reuse` / master `--exchange-reuse on|off` 默认开启，独立于默认开启的 `reuse_hash_partitioning`。开启命中后，任务展开沿代表 Exchange 引用前进，复用其实际 Stage/Exchange/输出坐标，不生成重复独占祖先的任务；仍被其他路径使用的祖先保持执行。诊断为 `exchange-reuse applied=N pruned-nodes=M`，只计实际访问的共享引用。关闭输出 disabled、跳过候选及共享安装，各分支保持原独立执行；必要准备与正确性校验始终保留。
 
-首批证明覆盖固定来源、单步直接列/常量 Project、无顺序要求的 Filter，以及固定内核比较工厂和 AND/OR 的可证明表达式。来源比较完整身份、已有快照、文件/URI/行范围及重复次数、物理文件 Schema/列位置和实际扫描分区切分；没有快照不编造快照，也不提供外部文件稳定性的额外保证。生产计算、输入槽及域、完整输出类型/NULL/比较语义/角色、Hash版本/算法/映射/桶数/键位置均参与规范化。只有原生输入绑定、字段显示名和局部编号可消除；不使用统计、SQL文本、RegionId、原生整段payload或摘要碰撞来证明等价。规范化记录按完整值比较，固定类型及常量使用固定 DuckDB 编码。
+计算等价由 `analyze_native_computations` 统一生成查询内规范化类，Exchange 规则只消费该结果及布局合同，不再自行解释表达式语义。当前覆盖固定来源、单步 PartitionLocal Filter/Project、普通 Hash/Broadcast 比较 Join 和 Hash/Broadcast Exchange。输入引用规范为端口/列位置；固定 DuckDB v2.0.0 的完整 Expression::Equals 比较类型、函数身份/bind-data、常量和子表达式；Hash 仅索引候选，不能授权等价。Join 类型、完整条件（含残余/NULL 模式）、输出字段映射、选中 Hash 合同/键/桶数和广播角色均参与。只有显示别名和局部绑定编号可消除，不用 SQL、RegionId、统计或整个 payload 摘要证明等价。
 
-未支持算子/表达式、易变或可失败表达式、有副作用的生产图、未知祖先及预算耗尽均不形成候选；损坏的绑定或外来编译会话仍拒绝。默认累计证明记录上限16MiB、表达式100000步、深度64。Gather/完整聚合、Join生产者、排序/切片/窗口、共享CTE、Range、跨桶数/源重打包和跨查询缓存未准入。这些只是首项证明范围，不是永久语义限制；完整聚合与可失败纯表达式需后续补完整求值边界证明。
+来源继续比较完整身份、已有快照、文件/URI/行范围及重复次数、物理文件 Schema/列位置和实际扫描切分；无快照不编造稳定性保证。未支持算子、易变/不一致或可失败表达式、副作用、相关/非局部求值、未知祖先和预算耗尽不形成证明；诊断保留原因。表达式无法序列化用于预算核算时也保守跳过，不能使可选复用成为查询合法性的条件。默认证明记录16MiB、表达式100000步、深度64。Gather/完整聚合、排序/切片/窗口、共享CTE、Range、跨桶数/源重打包和跨查询缓存仍未准入；这是计算身份适配范围，不是 SQL 特判。
 
 分析结果携带 PlanIdentity/SessionId，候选保留代表方和请求方各自的 OutputRef/ValueId，按输出位置保留重复字段；`remap_exchange_reuse_properties` 严格校验类型/NULL/比较域，重绑主分区、全部候选分区和排序键。可修改的诊断记录不能直接授权共享：选择和最终展开都通过同步原生 proof 回调，针对当时实际 PreparedPhysicalPlan/PartitionedPhysicalPlan 重新计算等价性，并核对类型、NULL、字段覆盖、Hash/桶域、输出属性和有效依赖无环。外来会话、旧来源版本/范围、缺少证明及篡改映射均拒绝。回调只在编译栈上借用会话，不进入返回计划或 Task。
 

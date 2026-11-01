@@ -6,6 +6,8 @@
 #include <optional>
 #include <ostream>
 #include <vector>
+#include <string>
+#include <iomanip>
 
 namespace cspark {
 enum class AdaptiveRule { None, Skew, Broadcast, Coalesce };
@@ -13,6 +15,7 @@ enum class AdaptiveCandidateResult { Disabled, NoCandidate, SparseRejected, Sele
 struct AdaptiveDecisionDiagnostic {
     uint32_t stage = 0;
     bool paired = false;
+    std::string coalesce_reason;
     // Fixed policy order. A null transform result does not expose which of its
     // internal shape/resource checks rejected it; do not invent that reason.
     std::array<AdaptiveCandidateResult,3> candidates{{AdaptiveCandidateResult::NotReached,AdaptiveCandidateResult::NotReached,AdaptiveCandidateResult::NotReached}};
@@ -27,15 +30,15 @@ enum class AdaptiveOutcome { Started, Completed, Failed, Disabled, RecoveryBypas
 // Bounded best-effort records; never consulted for selection, fencing or replay.
 class AdaptiveDiagnostics {
 public:
-    struct Event { uint32_t stage; uint64_t revision; AdaptivePhase phase; AdaptiveOutcome outcome; AdaptiveRule rule; std::optional<uint32_t> source_stage; uint64_t generation=0, blocks=0; };
+    struct Event { uint32_t stage; uint64_t revision; AdaptivePhase phase; AdaptiveOutcome outcome; AdaptiveRule rule; std::optional<uint32_t> source_stage; uint64_t generation=0, blocks=0; std::string reason; };
     explicit AdaptiveDiagnostics(bool enabled=true,size_t limit=1024) noexcept:enabled_(enabled),limit_(limit) {}
     static bool configured() noexcept {const auto *v=std::getenv("CSPARK_AQE_DIAGNOSTICS");return !v || v[0]!='0' || v[1]!='\0';}
     bool enabled() const noexcept {return enabled_;}
     void context(uint32_t stage,uint64_t revision) noexcept {stage_=stage;revision_=revision;}
-    void record(AdaptivePhase phase,AdaptiveOutcome outcome,AdaptiveRule rule=AdaptiveRule::None, std::optional<uint32_t> source_stage={},uint64_t generation=0,uint64_t blocks=0) noexcept {
+    void record(AdaptivePhase phase,AdaptiveOutcome outcome,AdaptiveRule rule=AdaptiveRule::None, std::optional<uint32_t> source_stage={},uint64_t generation=0,uint64_t blocks=0,const char *reason=nullptr) noexcept {
         if(!enabled_)return;
         ++counts_[size_t(phase)][size_t(outcome)];
-        try {if(events_.size()<limit_)events_.push_back({stage_,revision_,phase,outcome,rule,source_stage,generation,blocks});else ++omitted_;}
+        try {if(events_.size()<limit_)events_.push_back({stage_,revision_,phase,outcome,rule,source_stage,generation,blocks,reason?reason:""});else ++omitted_;}
         catch(...) {++omitted_;}
     }
     class Scope {
@@ -71,7 +74,7 @@ public:
             if(!first)out<<',';first=false;
             out<<"{\"stage\":"<<e.stage<<",\"revision\":"<<e.revision<<",\"phase\":\""<<phase_name(e.phase)<<"\",\"outcome\":\""<<outcome_name(e.outcome)<<"\",\"rule\":\""<<rule_name(e.rule)<<"\",\"source_stage\":";
             if(e.source_stage)out<<*e.source_stage;else out<<"null";
-            out<<",\"generation\":"<<e.generation<<",\"blocks\":"<<e.blocks<<"}";
+            out<<",\"generation\":"<<e.generation<<",\"blocks\":"<<e.blocks<<",\"reason\":"<<std::quoted(e.reason)<<"}";
         }
         out<<"],\"counts\":[";first=true;
         for(size_t p=0;p<size_t(AdaptivePhase::Count);++p)for(size_t o=0;o<size_t(AdaptiveOutcome::Count);++o)if(counts_[p][o]) {

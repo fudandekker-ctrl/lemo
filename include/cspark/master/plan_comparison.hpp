@@ -95,7 +95,7 @@ struct Comparison {
     static bool same(const PlanTask &a, const PlanTask &b) {
         return a.id == b.id && sequence(a.inputs, b.inputs) &&
             sequence(a.input_ports, b.input_ports) && sequence(a.output_ports, b.output_ports) &&
-            optional(a.local_plan, b.local_plan);
+            optional(a.local_plan, b.local_plan) && a.native_variant == b.native_variant && a.partition_id == b.partition_id;
     }
     static bool same(const PlanExchange &a, const PlanExchange &b) {
         return a.id == b.id && a.port == b.port && a.kind == b.kind && a.buckets == b.buckets && a.key_field == b.key_field;
@@ -103,11 +103,15 @@ struct Comparison {
     static bool same(const TableOutput &a, const TableOutput &b) {
         return a.port == b.port && a.schema == b.schema;
     }
+    static bool same(const NativeTaskFragment &a, const NativeTaskFragment &b) {
+        return encode_native_task_fragment(a) == encode_native_task_fragment(b);
+    }
     static bool same(const PlanStage &a, const PlanStage &b) {
         return a.id == b.id && a.operation == b.operation &&
             sequence(a.tasks, b.tasks) && optional(a.local_plan, b.local_plan) &&
             sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output) &&
-            a.physical_read == b.physical_read && bool(a.native_fragment) == bool(b.native_fragment) &&
+            a.physical_read == b.physical_read && a.shuffle_reads == b.shuffle_reads &&
+            sequence(a.native_variants,b.native_variants) && bool(a.native_fragment) == bool(b.native_fragment) &&
             (!a.native_fragment || encode_native_task_fragment(*a.native_fragment) == encode_native_task_fragment(*b.native_fragment));
     }
     static bool same(const ExecutionPlan &a, const ExecutionPlan &b) {

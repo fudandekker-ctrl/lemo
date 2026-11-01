@@ -456,6 +456,21 @@ Join、Aggregate、Window、Set、Distinct 等关系域停止继承输入顺序�
 
 实际阅读的固定上游为 Spark v4.0.1 的 DAGScheduler::getShuffleDependenciesAndResourceProfiles、MapPartitionsRDD::compute、UnionRDD::getDependencies/compute，以及 DAGSchedulerSuite 的 trivial shuffle with fetch failure、RDDSuite 的 SparkContext.union 重复分支/分区测试；DuckDB v2.0.0 的 LogicalOperatorDeepCopy（含绑定替换）和 CTE inlining、full outer join union 测试。采用窄依赖连续执行和 Union 父分区映射，保留 C++ master 的现有 Attempt/恢复权威与 DuckDB 局部执行；未迁移 Spark JVM、whole-stage codegen，也未执行上游测试。
 
+## 可组合的计算身份与 Shuffle 读取修订
+
+状态：通用机制已实现；本机聚焦、AQE on 原始99条及三机 Q60 四组对照已完成。本节扩展既有执行区域和单输入读取修订，不增加优化器、调度或恢复权威。
+
+- 计算身份由 native bridge 独立分析，Exchange 复用消费分析结果。按固定来源袋、原生表达式、输入端口/列位置、节点语义和输出映射自底向上规范化；使用固定 DuckDB 的表达式 Equals 比较规范化输入引用，不以 SQL、表名、payload 摘要或统计证明等价。Join 类型、全部条件（含残余/NULL 比较）及输出映射参与身份；未知、易变、副作用或求值边界不共享。完整值比较避免摘要碰撞授权。
+- Shuffle 读取以输入端口、Exchange、分支读取域和原始桶区间描述，计算变体与 Task 编号不充当分布证明。同一计算的协同分区输入必须共用区间，完整广播输入不参与桶合并；Union 分支独立形成组。Stage 后接输出 Exchange 不影响读取资格，原输出 Hash 规则和桶数保持不变。
+- 读取合同从组合后的真实计算与输入图统一推导、保存并严格校验；不因窄链/Union 变换清除优化资格。未知算子、缺失分区证明、局部 Top-N/Range 等计算给出明确跳过原因。关闭 AQE/coalesce 仍保留合法原始桶和执行路径。
+- 独立组按各自完整选中物化逐次修订，兼容组一起修订。每次候选仍经现有纯选择器和 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划与未启动域，再沿现有安装流程生效；不改已运行 Task。输出 Exchange 的生产 Task 减少后，所有未启动消费者引用按真实剩余生产 Task 重映射并去重，原桶身份不变。无法保持 Narrow 消费域时保守拒绝。
+
+运行证据：`runs/composable-exchange-aqe-20261101/report.html` 汇总源码/制品身份和实际结果。原始99条在 SF0.01、本机双 Worker、AQE on 下全部与 oracle 一致；末次仅增加表达式序列化不可用时的保守跳过，之后两平台聚焦验证及三机最终二进制 Q60 完成。四组 Q60 各4轮均为相同100行：复用关闭/开启时初始 Stage 18→10；开启合并后，实际 Task 115→23，每轮4次修订激活。后三轮中位数：两项都关4.135秒、仅复用3.189秒、仅合并4.523秒、两项都开3.691秒。合并本次没有额外性能收益；另一次单轮诊断的 AQE 决策/记录核验/激活约0.640秒，保留现有逐组修订及完整核验的代价，不把任务减少等同于性能提升。详细范围和限制以报告为准，不外推全99三机或完整Spark策略。
+
+固定依据：Spark v4.0.1 QueryPlan.doCanonicalize/sameResult、ReuseExchangeAndSubquery、CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads、AQEShuffleReadExec.partitionSpecs；测试依据为 ReuseExchangeAndSubquerySuite 的重复 Join/CTE 引用及 AdaptiveQueryExecSuite 的合并读取/复用/开关断言。DuckDB v2.0.0 BoundColumnRefExpression/Expression::Equals、ExpressionIterator 和 LogicalComparisonJoin 提供固定绑定及表达式比较。采用计算规范化、输入兼容组及读取安排独立于输出 Exchange；保留本项目 C++ master、文件 Shuffle 与逐候选核验，不迁移 JVM 或完整 Catalyst 规则系统。上游测试仅阅读，不执行。
+
+改动归属：native_planning 的计算身份与复用；公共 plan 的分支读取合同/编码/校验；master planning 的按统计合并和输出引用重映射；Coordinator 的独立组激活与诊断。Worker Task 计算和输出协议不扩展。验证覆盖独立与协同输入、重复/NULL/空桶、变体/输出 Exchange、开关组合、损坏/陈旧证明、真实 Worker 结果与安装围栏；最后用三机原始 Q60 比较优化命中和性能，不按其编号选择任何路径。
+
 ## 2. 计划分层与职责
 
 ```text
@@ -968,7 +983,7 @@ LoweringResult lower_physical_stages(
 | `master/planning/relational.cpp` | 原生入口不绕经旧关系优化图；不要求适配历史图，可直接删除旧生产链，不新增第二份计划权威 |
 | `master/planning/rdd.cpp`、StagePlanner、`native_planning/stage.cpp` | 复用来源/依赖/任务展开设施，生产原生路径退出直接 Stage 构造；有界历史 fixture 不成为隐式后备链 |
 | `fragment.cpp`、`task.cpp` | 保留固定 codec、原生区域封装和 Worker 输入重建，核验物理选择而不重选方案 |
-| 原生 Inspector 与 master AQE | 旧 Join Inspector 不注入；单输入 coalesce 由物理 lowering 声明读取域，并先形成显式桶区间修订再展开 Task；其他运行时物理改写仍待恢复 |
+| 原生 Inspector 与 master AQE | 旧 Join 算法 Inspector 不注入；组合后的分支/兼容输入组以显式桶区间修订驱动 coalesce；其他运行时算法改写仍待恢复 |
 | Worker / Executor | 继续固定输入、LogicalPlanStatement 提交、批次与输出发布；不引入全局物理规划或跨进程 DuckDB PhysicalOperator |
 
 owned 计划描述和结构校验归 `plan/`，物理决策与公共 lowering 归 master 规划，DuckDB 树遍历/改写/codec 归 `native_planning/`。入口层通过 owned 描述和回调组合，原生区域持有者必须覆盖构建和片段编码生命周期；异常和重复编译不能留下悬挂引用。公共 plan、frontend、transport 和调度不能引入 DuckDB 内部类型，桥接不反向链接 master 角色。实施时核对[模块归属](../reference/modules.md)和 include/CMake 边界。
@@ -1018,13 +1033,15 @@ W00/W01 的退出标准是全部概念和目录定义完整，而不是所有节
 
 ### 单输入 Shuffle coalesce 的物理读取修订
 
-初始 PreparedPhysicalPlan 的算子、表达式、Schema 和 Exchange 布局保持固定。`physical_stages.cpp` 为直接读取 Hash Shuffle 的 CompleteAggregate/PartitionLocal 节点生成 `PhysicalCoalesceRead`，绑定物理 plan/node 身份、原桶数和初始单桶边界。这是运行时物理读取安排的显式扩展，不代表已接通任意 PhysicalPlan 重优化。
+初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。旧 v14 `physical_read` 只保留编码与独立合同兼容，普通 SQL 使用 v16 分支读取组。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
 
-Coordinator 在上游完整物化、消费者尚未启动时读取选中输出统计。入口将总开关与 coalesce 子开关的合取传入物理 lowering；关闭时不生成读取描述、不进入新增读取校验，保留原 v13 编码及初始任务合同。运行时总开关和 coalesce 子开关再控制候选生成；候选采用连续原桶区间，先更新读取修订，再具体化 Task 输入。保留原 Hash 模数、完整块集合及原生计算片段；不得用合并后的 Task 数重新 Hash。仅支持单输入原生 HashAggregate/RowLocal 消费者，以及到结果的唯一、无 Exchange 的 RowLocal 窄链；排序、窗口、Join、共享分支、表输出和其他链形保持原方案。每个读取域只合并一次。
+兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
 
-大小策略适配 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoalesceShufflePartitions.apply`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）及 `AQEShuffleReadExec.outputPartitioning`：按实际字节连续装箱，小分区优先与较小邻居合并。沿用项目 64MiB 目标，最小分区为 min(1MiB, target)，暂不引入 Spark defaultParallelism、多个 Shuffle 的协同分组或 skew 混合布局。Parquet 空块含文件头，仍读取并完整覆盖，不复制 Spark 对零字节 Shuffle 块的省略。
+Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，下游对合并生产者的引用去重；无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 
-实际核对了固定上游 `ShufflePartitionsUtilSuite` 的单 Shuffle、空分区、大分区及最小尺寸场景和 `CoalesceShufflePartitionsSuite` 的聚合结果/分区数量断言；没有运行上游测试，也没有审计或迁移完整 AQE 重规划和失败恢复。候选继续按当前物化 generation/选中 Attempt 重算核验；安装沿既有输出/Stage/Coordinator 串行流程，异常使查询失败并清理，不新增回滚或 master 重启接续保证。
+大小策略适配 Spark v4.0.1 的 `CoalesceShufflePartitions.collectCoalesceGroups/updateShuffleReads`、`ShufflePartitionsUtil.coalescePartitions`（无 skew）和 `AQEShuffleReadExec.partitionSpecs`：按实际字节连续装箱，小分区优先与较小邻居合并。沿用项目 64MiB 目标和 min(1MiB,target) 最小分区；尚不迁移 Spark defaultParallelism 分配策略。Parquet 空块含文件头，仍完整覆盖，不复制 Spark 对零字节块的省略。读取组编码/校验见[ExecutionPlan v16](../reference/protocols/execution-plan.md#编码格式与兼容)。
+
+实际阅读 ReuseExchangeAndSubquerySuite 的重复 Join/CTE 引用、AdaptiveQueryExecSuite 的合并读取与 SPARK-42101 Union 独立合并断言；上游测试未运行。EXPLAIN 的 `shuffle_read_group`/`shuffle_read_skipped` 说明初始合同/拒绝原因；AQE advisory 的 coalesce candidate reason 区分选中、没有缩减/缺少协同来源、输入预算及未证明的消费域。诊断不授权共享或替代当前物化证明。安装仍是既有串行流程，不新增原子回滚、master 重启接续或完整 Spark AQE 保证。
 
 ### 7.2 文件与旧决策退出清单
 
@@ -1037,7 +1054,7 @@ Coordinator 在上游完整物化、消费者尚未启动时读取选中输出�
 | `dataset.cpp::prepare_dataset_physical/prepare_exchange_reuse` | W03 唯一 prepare | 替换旧图依赖；复用未恢复可删除入口，不为其保存旧图 |
 | 旧 `plan_rdds` / `compile_rdd_graph` | physical_rdd.cpp / physical_stages.cpp | 旧图模型与编译器已删除；只展开 Prepared 的显式物理布局 |
 | `compile_native_query` 直接产 ExecutionPlan | W02 构建接口 + W06 组合入口 | 统一委托新链或删除旧签名，raw SQL 不能成为另一条分布式路径 |
-| 原生 AQE Inspector/任务图改写入口 | 旧 Join Inspector 保持断开；单输入 coalesce 使用显式物理读取修订 | lowering 固定消费节点和原 Hash 桶域，运行时先生成连续桶边界，再展开 Task；不重新选择 Join 算法 |
+| 原生 AQE Inspector/任务图改写入口 | 旧 Join 算法 Inspector 保持断开；coalesce 使用显式分支/兼容输入读取修订 | lowering 固定消费节点和原 Hash 桶域，运行时先生成连续桶边界，再展开 Task；不重新选择 Join 算法 |
 
 退出依据必须包含调用方，不以“某文件已删除”代替全部生产路径已切换。保留与物理规划无关的元信息绑定、事务和来源解析职责，不按函数名批量删除整个模块。接口可以破坏兼容，但不能误把源解析或最终写入组合当作旧优化器。
 
