@@ -1244,13 +1244,24 @@ int main(int argc,char **argv) {
             const auto source=directory/"null-if.parquet",output=directory/"null-if-output.parquet";
             executor.query("COPY (SELECT i::INTEGER AS id,CASE WHEN i%7=0 THEN NULL ELSE i%4 END::INTEGER AS a,CASE WHEN i%5=0 THEN NULL ELSE i%3 END::BIGINT AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{TypeKind::Integer},false},{2,"a",{TypeKind::Integer},true},{3,"b",{TypeKind::BigInt},true}};
-            LocalPlan plan;plan.version=28;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
-            auto a=column(0,schema[1]),b=column(0,schema[2]);
-            project.expressions={a,scalar_expression("null_if",{a,b}),a,scalar_expression("null_if",{a,a}),scalar_expression("null_if",{integer_expression(2),b})};
-            for(const auto &e:project.expressions)project.schema.push_back({uint32_t(project.schema.size()+1),"f"+std::to_string(project.schema.size()),e->type,e->nullable});
-            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            Schema output_schema;std::vector<Expression> expressions;
+            auto a=bind_column(1,"s",schema,schema[1].name),b=bind_column(1,"s",schema,schema[2].name);
+            expressions={a,scalar_expression("null_if",{a,b}),a,scalar_expression("null_if",{a,a}),scalar_expression("null_if",{integer_expression(2),b})};
+            for(const auto &e:expressions)output_schema.push_back({uint32_t(output_schema.size()+1),"f"+std::to_string(output_schema.size()),e->type,e->nullable});
+            const TableDefinition fixed({source},schema);
+            auto query=test::scan_query_fixture("null_if_input",fixed);
+            std::vector<BoundProjection> projections;
+            for(size_t i=0;i<expressions.size();++i)projections.push_back({output_schema[i].name,expressions[i]});
+            test::query_outputs(query,projections);query.native_blocks.front().output_schema=output_schema;
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(query,{{"null_if_input",fixed}})));
+            require(fragment.sources.size()==1,"NULLIF lost its single scan dependency");
+            NativeFileInput input;input.port=fragment.sources.front().port;input.locations={source.string()};
+            const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{input});
+            }};
+            DuckDBExecutor null_if_executor(instance);
+            {ParquetOutputWriter writer(null_if_executor,output_schema,{output});null_if_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT a,NULLIF(a,b),a,NULLIF(a,a),NULLIF(2::BIGINT,b) FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"NULLIF mixed types/NULL/sibling validity/constant vector mismatch");
@@ -1574,34 +1585,48 @@ int main(int argc,char **argv) {
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(3),(NULL)) t(k)) TO " + sql_string(right_file) + " (FORMAT PARQUET)");
         const Schema schema{{17, "k", {}, true}};
         {
-            LocalPlan scan; scan.inputs = {{3, schema}};
-            LocalPlanNode input; input.id = 1; input.input_port = 3; input.schema = schema;
-            scan.nodes = {input}; scan.outputs = {{0, 1, true}};
-            LocalInputBinding first{3, {left_file}, false, {ParquetReadRange{0, 2}}};
-            require(executor.query(bind_local_output(scan, {first}, 0)).rows == 2, "range reads outside assigned rows");
-            LocalInputBinding all{3, {left_file, left_file}, false, {ParquetReadRange{0, 2}, ParquetReadRange{2, 4}}};
-            require(executor.query(bind_local_output(scan, {all}, 0)).rows == 4, "range union lost duplicates or NULL rows");
-            LocalInputBinding mixed{3, {left_file, right_file}, false, {ParquetReadRange{0, 2}, {}}};
-            require(executor.query(bind_local_output(scan, {mixed}, 0)).rows == 6, "mixed whole/range binding changed bag semantics");
+            DuckDBExecutor range_executor(instance);
+            const TableDefinition source({left_file},schema);
+            auto query=test::scan_query_fixture("range_contract",source);query.native_blocks.front().output_schema=schema;
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(query,{{"range_contract",source}})));
+            require(fragment.sources.size()==1,"range contract lost its single scan dependency");
+            const auto port=fragment.sources.front().port;
+            const auto bind_input=[&](NativeFileInput input) {
+                return DuckDBPlan{[fragment,input](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,{input});
+                }};
+            };
+            NativeFileInput first{port, {left_file}, false, {ParquetReadRange{0, 2}}};
+            require(range_executor.query(bind_input(first)).rows == 2, "range reads outside assigned rows");
+            NativeFileInput all{port, {left_file, left_file}, false, {ParquetReadRange{0, 2}, ParquetReadRange{2, 4}}};
+            require(range_executor.query(bind_input(all)).rows == 4, "range union lost duplicates or NULL rows");
+            NativeFileInput mixed{port, {left_file, right_file}, false, {ParquetReadRange{0, 2}, {}}};
+            require(range_executor.query(bind_input(mixed)).rows == 6, "mixed whole/range binding changed bag semantics");
         }
         {
-            // Arithmetic, narrowing CAST and non-root aggregate stay in one
-            // native query. A regular file cannot host checked intermediates.
-            LocalPlan fused;fused.inputs={{0,schema}};
-            LocalPlanNode input;input.schema=schema;
-            auto value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+            // Arithmetic, narrowing CAST and the final aggregate projection
+            // stay in one native fragment, without intermediate files.
+            const TableDefinition source({left_file},schema);
+            auto query=test::scan_query_fixture("fused_contract",source);
+            auto value=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
             value=cast_expression(value,{TypeKind::Decimal,7,2});
-            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
-            project.schema={{18,"v",value->type,true}};project.expressions={value};
-            LocalPlanNode sum;sum.id=2;sum.kind=LocalNodeKind::Aggregate;sum.children={1};
-            sum.schema={{19,"s",{TypeKind::Decimal,38,2},true}};
-            sum.aggregates={{LocalAggregateKind::Sum,column(0,project.schema[0])}};
-            LocalPlanNode result;result.id=3;result.kind=LocalNodeKind::Project;result.children={2};
-            result.schema=sum.schema;result.expressions={column(0,sum.schema[0])};
-            fused.nodes={input,project,sum,result};fused.outputs={{0,3,true}};
+            const Schema result_schema{{19,"s",{TypeKind::Decimal,38,2},true}};
+            auto &block=query.native_blocks.front();block.aggregation=true;
+            block.aggregates={{"sum",result_schema[0].type,{value}}};
+            test::query_outputs(query,{{"s",test::aggregate_reference(result_schema[0].type,1)}});
+            block.output_schema=result_schema;
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(query,{{"fused_contract",source}})));
+            require(fragment.sources.size()==1,"fused arithmetic acquired an intermediate input");
+            NativeFileInput input;input.port=fragment.sources.front().port;input.locations={left_file};
+            const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{input});
+            }};
+            DuckDBExecutor fused_executor(instance);
             std::string actual;
-            execute_local_output(fused,{{0,{left_file},false}},0,executor,[&](duckdb_data_chunk chunk){
-                validate_chunk(chunk,result.schema);
+            fused_executor.query(plan,[&](duckdb_data_chunk chunk){
+                validate_chunk(chunk,result_schema);
                 actual=reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).ToString();return true;
             });
             require(actual=="7.00","fused arithmetic/CAST/SUM changed result or required temporary materialization");
