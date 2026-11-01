@@ -1588,7 +1588,23 @@ int main(int argc,char **argv) {
             project.expressions={scalar_expression("repeat",{column(0,schema[0]),column(0,schema[1])}),scalar_expression("repeat",{literal(""),integer_expression(2147483647)}),scalar_expression("repeat",{column(0,schema[0]),integer_expression(-2147483648LL)})};
             for(const auto &e:project.expressions)project.schema.push_back({uint32_t(project.schema.size()+1),"f"+std::to_string(project.schema.size()),e->type,e->nullable});
             plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            // Keep the legacy payload for the oversized result/count guards below.
+            // Normal dynamic/NULL/Unicode execution uses a production native fragment.
+            const TableDefinition repeat_source({source},schema);
+            auto repeat_query=test::scan_query_fixture("repeat_input",repeat_source);
+            test::query_outputs(repeat_query,{{"f0",scalar_expression("repeat",{test::query_column(repeat_query,1,"s"),test::query_column(repeat_query,1,"n")})},
+                {"f1",scalar_expression("repeat",{literal(""),integer_expression(2147483647)})},
+                {"f2",scalar_expression("repeat",{test::query_column(repeat_query,1,"s"),integer_expression(-2147483648LL)})}});
+            repeat_query.native_blocks.front().output_schema=project.schema;
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(repeat_query,{{"repeat_input",repeat_source}})));
+            require(fragment.sources.size()==1,"repeat lost its single scan dependency");
+            NativeFileInput binding;binding.port=fragment.sources.front().port;binding.locations={source.string()};
+            const DuckDBPlan native_plan{[fragment,binding](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{binding});
+            }};
+            DuckDBExecutor repeat_executor(instance);
+            {ParquetOutputWriter writer(repeat_executor,project.schema,{output});repeat_executor.query(native_plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT repeat(s,n),'',CASE WHEN s IS NULL THEN NULL ELSE '' END FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"repeat dynamic count/NULL/Unicode/duplicate/chunk mismatch");
