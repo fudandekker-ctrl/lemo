@@ -128,10 +128,12 @@ def main():
     if args.case == 'tpcds-local':
         root = Path(tempfile.mkdtemp(prefix='tpcds-local-', dir=ROOT/'runs'))
         print('artifacts='+str(root), flush=True)
+        tpcds_aqe = os.environ.get('CSPARK_TPCDS_AQE', 'off')
+        assert tpcds_aqe in ('on', 'off'), 'CSPARK_TPCDS_AQE must be on or off'
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
                         '--dataset', os.environ.get('CSPARK_TPCDS_DATASET', str(root/'dataset')), '--output', str(root/'observation'),
-                        '--scale', '0.01', '--aqe', 'off']
+                        '--scale', '0.01', '--aqe', tpcds_aqe]
         if os.environ.get('CSPARK_TPCDS_QUERIES'):
             command += ['--queries-dir', os.environ['CSPARK_TPCDS_QUERIES']]
         if os.environ.get('CSPARK_TPCDS_TELEMETRY') == '1':

@@ -96,8 +96,149 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     const Materialization &producer, uint64_t target_bytes) {
     return coalesce_stage_partitions(plan, plan.result_stage, producer, target_bytes);
 }
+std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason) {
+    validate_plan(plan);
+    auto skip = [&](const char *value) -> std::optional<CoalescedResultPlan> { if (reason) *reason = value; return {}; };
+    require(target_bytes > 0,"zero adaptive target size");
+    const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
+    require(sink != plan.stages.end(),"unknown adaptive consumer");
+    if (sink->shuffle_reads.empty()) return skip("no-declared-read-groups");
+    using Block = std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+    std::map<Block,uint64_t> sizes;
+    std::set<uint32_t> sources;
+    for (const auto *source : {&producer,secondary}) if (source) {
+        require(source->generation > 0,"unversioned materialization");
+        require(source->statistics.query_id == producer.statistics.query_id &&
+            source->statistics.plan_sha256 == producer.statistics.plan_sha256,"mixed adaptive source snapshots");
+        const auto parent = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == source->statistics.stage_id;});
+        require(parent != plan.stages.end() && sources.insert(parent->id).second,"duplicate/foreign adaptive source");
+        std::map<uint32_t,ResultManifest> manifests;
+        for (const auto &block : source->blocks) {
+            const auto &identity = block.producer;
+            require(identity.stage_id == parent->id,"foreign adaptive block");
+            auto manifest = manifests.emplace(identity.task_id,ResultManifest{identity,parent->operation,{}});
+            require(manifest.first->second.identity == identity,"mixed adaptive producer attempts");
+            manifest.first->second.outputs.push_back(block.output);
+            require(sizes.emplace(Block{parent->id,identity.task_id,block.output.port,block.output.partition},block.output.bytes).second,
+                "duplicate adaptive block");
+        }
+        std::vector<ResultManifest> selected; for (const auto &entry : manifests) selected.push_back(entry.second);
+        const auto checked = summarize_stage(plan,source->statistics.query_id,source->statistics.plan_sha256,parent->id,selected);
+        require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
+            "adaptive statistics differ from complete selected blocks");
+    }
+    CoalescedResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
+        producer.statistics.plan_sha256,producer.statistics.selected,{}};
+    result.target_bytes = target_bytes; result.consumer_stage = stage_id; result.revised_stages = {stage_id};
+    if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,secondary->generation,secondary->statistics.selected};
+    auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
+    std::map<uint32_t,const PlanTask *> originals;
+    for (const auto &task : sink->tasks) originals.emplace(task.id,&task);
+    std::map<uint32_t,std::vector<uint32_t>> merges;
+    std::set<uint32_t> removed;
+    bool changed = false;
+    for (auto &read : updated.shuffle_reads) {
+        if (read.revision || read.tasks.size() < 2) continue;
+        bool applicable = true, uses_primary = false;
+        std::vector<uint64_t> bytes;
+        for (auto id : read.tasks) {
+            const auto &task = *originals.at(id); uint64_t size = 0;
+            for (const auto &input : read.inputs) {
+                const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port == input.port;});
+                require(port != task.input_ports.end(),"declared Shuffle input missing");
+                for (auto index : port->inputs) {
+                    const auto &ref = *task.inputs.at(index).producer;
+                    uses_primary |= ref.stage_id == producer.statistics.stage_id;
+                    if (!sources.count(ref.stage_id)) { applicable = false; break; }
+                    const auto found = sizes.find(Block{ref.stage_id,ref.task_id,ref.port,ref.partition});
+                    require(found != sizes.end() && found->second <= UINT64_MAX-size,"missing/oversized adaptive input");
+                    size += found->second;
+                }
+            }
+            bytes.push_back(size);
+        }
+        if (!applicable || !uses_primary) continue;
+        const auto splits = coalesce_shuffle_boundaries(bytes,target_bytes,std::min<uint64_t>(target_bytes,1024*1024));
+        if (splits.size() == read.tasks.size()+1) continue;
+        const auto old_tasks = read.tasks, old_boundaries = read.boundaries;
+        read.tasks.clear(); read.boundaries.clear(); read.boundaries.push_back(0); read.revision = 1;
+        for (size_t i = 0; i+1 < splits.size(); ++i) {
+            const auto first = old_tasks.at(splits[i]); auto &members = merges[first];
+            for (uint32_t j = splits[i]; j < splits[i+1]; ++j) {
+                members.push_back(old_tasks[j]); if (j != splits[i]) removed.insert(old_tasks[j]);
+            }
+            read.tasks.push_back(first); read.boundaries.push_back(old_boundaries.at(splits[i+1]));
+        }
+        changed = true;
+    }
+    if (!changed) return skip("no-reduction-or-missing-compatible-source");
+    updated.tasks.clear();
+    for (const auto &original : sink->tasks) {
+        if (removed.count(original.id)) continue;
+        auto member = merges.find(original.id);
+        const auto ids = member == merges.end() ? std::vector<uint32_t>{original.id} : member->second;
+        PlanTask task = original; task.inputs.clear();
+        for (auto &port : task.input_ports) {
+            port.inputs.clear(); std::set<Block> unique;
+            for (auto id : ids) {
+                const auto &other = *originals.at(id);
+                require(other.native_variant == task.native_variant,"merged different computations");
+                const auto input = std::find_if(other.input_ports.begin(),other.input_ports.end(),[&](const auto &p){return p.port == port.port;});
+                require(input != other.input_ports.end(),"incompatible merged input ports");
+                for (auto index : input->inputs) {
+                    const auto &value = other.inputs.at(index); require(value.producer.has_value(),"coalesce requires immutable producer blocks");
+                    const auto &ref = *value.producer;
+                    if (!unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
+                    port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(value);
+                }
+            }
+        }
+        if (task.inputs.size() > 10000) return skip("input-binding-budget");
+        updated.tasks.push_back(std::move(task)); result.task_groups.push_back(ids);
+    }
+    if (sink->exchanges.empty()) {
+        if (!remap_consumer_chain(plan,result)) return skip("unproved-narrow-consumer-domain");
+    } else {
+        // The writer keeps its immutable Hash modulus/layout. Consumers read
+        // each surviving map task's bucket once, even if several old tasks merged.
+        std::map<uint32_t,uint32_t> mapping;
+        for (const auto &ids : result.task_groups) for (auto id : ids) mapping.emplace(id,ids.front());
+        for (auto &child : result.plan.stages) if (child.id != stage_id) {
+            bool revised = false;
+            for (auto &task : child.tasks) {
+                const auto old = task.inputs; std::vector<PlanInput> inputs;
+                for (auto &port : task.input_ports) {
+                    const auto indices = port.inputs; port.inputs.clear(); std::set<Block> unique;
+                    for (auto index : indices) {
+                        auto input = old.at(index);
+                        if (input.producer && input.producer->stage_id == stage_id) {
+                            if (port.kind == PartitionReadKind::Narrow) return skip("unproved-narrow-output-exchange-consumer");
+                            const auto exchange = std::find_if(sink->exchanges.begin(),sink->exchanges.end(),[&](const auto &e){return e.id == port.exchange && e.port == input.producer->port;});
+                            if (exchange == sink->exchanges.end()) return skip("consumer-exchange-identity-mismatch");
+                            input.producer->task_id = mapping.at(input.producer->task_id); revised = true;
+                        }
+                        if (input.producer) {
+                            const auto &ref = *input.producer;
+                            if (!unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
+                        }
+                        port.inputs.push_back(static_cast<uint32_t>(inputs.size())); inputs.push_back(std::move(input));
+                    }
+                }
+                task.inputs = std::move(inputs);
+            }
+            if (revised) result.revised_stages.push_back(child.id);
+        }
+    }
+    validate_plan(result.plan);
+    if (reason) *reason = "selected-read-groups";
+    return result;
+}
+
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &producer, uint64_t target_bytes) {
+    const auto general = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
+    if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes);
     validate_plan(plan);
     for (const auto &stage : plan.stages) if (stage.table_output) return {};
     // Producers and unrelated branches remain unchanged. Only stages whose
@@ -634,6 +775,14 @@ std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &pla
     trace.candidates={{options.skew?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled,
         options.broadcast?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled,
         options.coalesce?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled}};
+    const auto consumer = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage;});
+    if (consumer != plan.stages.end() && !consumer->shuffle_reads.empty()) {
+        trace.candidates[0] = trace.candidates[1] = AdaptiveCandidateResult::NotApplicable;
+        if (!options.coalesce) return {};
+        auto decision = coalesce_shuffle_reads(plan,stage,left,right,64ULL*1024*1024,&trace.coalesce_reason);
+        trace.candidates[2] = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
+        return decision;
+    }
     if(!right) {
         trace.candidates[0]=trace.candidates[1]=AdaptiveCandidateResult::NotApplicable;
         if(!options.coalesce)return std::nullopt;

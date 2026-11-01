@@ -106,6 +106,15 @@ struct ExchangeReuseOptions {
     size_t maximum_expression_nodes = 100000;
     unsigned maximum_expression_depth = 64;
 };
+// Query-local canonical computation classes. These are compiler proofs, not
+// persisted hashes or runtime output identities. Unsupported nodes keep a reason.
+struct NativeComputationAnalysis {
+    std::map<physical::OutputRef, size_t> classes;
+    std::map<physical::OutputRef, std::string> skipped;
+};
+NativeComputationAnalysis analyze_native_computations(const NativePlanningSession &,
+    const physical::PreparedPhysicalPlan &, const physical::PartitionedPhysicalPlan &,
+    const ExchangeReuseOptions & = {});
 using ExchangeReuseField = physical::ExchangeReuseField;
 using ExchangeReuseCandidate = physical::ExchangeReuseCandidate;
 using ExchangeReuseAnalysis = physical::ExchangeReuseAnalysis;

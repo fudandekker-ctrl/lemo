@@ -854,6 +854,11 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         colors[id] = 2; order.push_back(id);
     };
     visit(plan.result_stage,0); require(order.size() == stages.size(), "unreachable stage");
+    for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty()) {
+        require(!stage.physical_read && stage.native_fragment.has_value(),"ambiguous physical Shuffle reads");
+        const auto actual = analyze_physical_shuffle_reads(plan,stage);
+        require(actual.groups == stage.shuffle_reads,"Shuffle read groups differ from frozen computation/input domains");
+    }
     return order;
 }
 } // namespace cspark

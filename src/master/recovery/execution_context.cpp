@@ -1,6 +1,7 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/planning.hpp"
 #include <iomanip>
+#include <algorithm>
 #include <sstream>
 
 namespace cspark {
@@ -18,7 +19,9 @@ std::string adaptive_text(const ExecutionPlan &original,
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
     AqeTelemetry::Scope candidate_timer(telemetry, AqeTelemetry::RecordCandidate);
-    const auto candidate = decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
+    const auto consumer = std::find_if(original.stages.begin(),original.stages.end(),[&](const auto &s){return s.id == decision.consumer_stage;});
+    const auto candidate = consumer != original.stages.end() && !consumer->shuffle_reads.empty() ?
+        coalesce_shuffle_reads(original,decision.consumer_stage,source,secondary,decision.target_bytes) : decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :
         decision.broadcast_right ? broadcast_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes, inspector) :

@@ -32,6 +32,7 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         if (updated == plan.stages.end() || previous == expected.stages.end()) throw std::runtime_error("adaptive stage missing");
         previous->tasks = updated->tasks;
         previous->physical_read = updated->physical_read;
+        previous->shuffle_reads = updated->shuffle_reads;
         // A native algorithm change requires the live candidate proof, rather
         // than treating a task-domain replacement as permission to change it.
         if (validated) previous->native_fragment = updated->native_fragment;

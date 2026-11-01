@@ -885,6 +885,12 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         compose_narrow_stages(context.result, prepared, options.compose);
         compose_union_stages(context.result, prepared, options.compose);
     }
+    // Re-derive after every Stage composition. Optional read metadata is not
+    // inherited by shape and cannot disappear merely because a writer is fused.
+    if (options.adaptive_coalesce) for (auto &stage : context.result.execution.stages) {
+        stage.physical_read.reset();
+        stage.shuffle_reads = analyze_physical_shuffle_reads(context.result.execution,stage).groups;
+    }
     validate_plan(context.result.execution);
     return std::move(context.result);
 }
