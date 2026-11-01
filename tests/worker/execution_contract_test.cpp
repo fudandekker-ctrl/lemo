@@ -1358,16 +1358,37 @@ int main(int argc,char **argv) {
             executor.query("COPY (SELECT i::BIGINT id,CASE i%6 WHEN 0 THEN 1 WHEN 1 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 1 WHEN 4 THEN NULL ELSE 999 END::DOUBLE y,CASE i%6 WHEN 2 THEN 3 WHEN 4 THEN 999 WHEN 5 THEN NULL ELSE 1 END::DOUBLE x FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{},false},{2,"y",{TypeKind::Double},true},{3,"x",{TypeKind::Double},true}};
             for(int mode=0;mode<6;++mode){
-                LocalPlan plan;plan.version=37;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-                LocalPlanNode agg;agg.id=2;agg.children={1};agg.kind=(mode==3 || mode==5)?LocalNodeKind::WindowRows:LocalNodeKind::Aggregate;
-                if(mode==3 || mode==5){agg.schema=schema;agg.sort_keys={{column(0,schema[0]),false,false}};agg.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};}
-                for(auto kind:{LocalAggregateKind::RegressionAvgX,LocalAggregateKind::RegressionAvgY}){
-                    agg.aggregates.push_back({kind,{},mode==1,{column(0,schema[1]),mode==2?null_expression({TypeKind::Double}):column(0,schema[2])}});
-                    agg.schema.push_back({uint32_t(agg.schema.size()+1),kind==LocalAggregateKind::RegressionAvgX?"mx":"my",{TypeKind::Double},true});
+                const auto output=directory/("regression-means-"+std::to_string(mode)+".parquet");
+                // Keep moving-window semantics isolated from the native global aggregates.
+                if(mode==3 || mode==5) {
+                    LocalPlan plan;plan.version=37;plan.inputs={{1,schema}};
+                    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                    LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
+                    window.sort_keys={{column(0,schema[0]),false,false}};window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};
+                    for(auto kind:{LocalAggregateKind::RegressionAvgX,LocalAggregateKind::RegressionAvgY}){
+                        window.aggregates.push_back({kind,{},false,{column(0,schema[1]),column(0,schema[2])}});
+                        window.schema.push_back({uint32_t(window.schema.size()+1),kind==LocalAggregateKind::RegressionAvgX?"mx":"my",{TypeKind::Double},true});
+                    }
+                    plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                    ParquetOutputWriter writer(executor,window.schema,{output});execute_local_output(plan,{{1,mode==5?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==5}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                } else {
+                    const TableDefinition fixed({source},schema);
+                    auto query=test::scan_query_fixture("statistics_input",fixed);query.native_query_version=21;
+                    auto &block=query.native_blocks.front();block.aggregation=true;
+                    const auto left=test::query_column(query,1,"y"),right=mode==2?null_expression({TypeKind::Double}):test::query_column(query,1,"x");
+                    block.aggregates={{"regr_avgx",{TypeKind::Double},{left,right},mode==1},{"regr_avgy",{TypeKind::Double},{left,right},mode==1}};
+                    test::query_outputs(query,{{"mx",test::aggregate_reference({TypeKind::Double},1)},{"my",test::aggregate_reference({TypeKind::Double},2)}});
+                    const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                        test::fixed_task_fragment(query,{{"statistics_input",fixed}})));
+                    require(fragment.sources.size()<=1,"statistics fixture acquired an intermediate source");
+                    std::vector<NativeFileInput> inputs;
+                    for(const auto &input:fragment.sources)inputs.push_back({input.port,mode==4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==4});
+                    const DuckDBPlan plan{[fragment,inputs](duckdb::Connection &connection) {
+                        return restore_native_task(connection,fragment,inputs);
+                    }};
+                    DuckDBExecutor statistics_executor(instance);
+                    ParquetOutputWriter writer(statistics_executor,fragment.output_schema,{output});statistics_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
                 }
-                plan.nodes={input,agg};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-                const auto output=directory/("regression-means-"+std::to_string(mode)+".parquet");ParquetOutputWriter writer(executor,agg.schema,{output});
-                execute_local_output(plan,{{1,mode>=4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode>=4}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 std::string expected;
                 if(mode==3 || mode==5)expected="SELECT *,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN x END) OVER w AS mx,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN y END) OVER w AS my FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
@@ -1382,21 +1403,45 @@ int main(int argc,char **argv) {
             executor.query("COPY (SELECT i::BIGINT AS id,CASE WHEN i%7=0 THEN NULL ELSE i%17 END::DOUBLE AS a,CASE WHEN i%11=0 THEN NULL ELSE 2*(i%17) END::DOUBLE AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{},false},{2,"a",{TypeKind::Double},true},{3,"b",{TypeKind::Double},true}};
             for(int mode=0;mode<6;++mode){
-                LocalPlan plan;plan.version=34;plan.inputs={{1,schema}};
-                LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-                LocalPlanNode aggregate;aggregate.id=2;aggregate.children={1};aggregate.kind=(mode==3 || mode==5)?LocalNodeKind::WindowRows:LocalNodeKind::Aggregate;
-                if(mode==3 || mode==5){aggregate.schema=schema;aggregate.sort_keys={{column(0,schema[0]),false,false}};aggregate.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};}
-                for(auto kind:{LocalAggregateKind::CovarianceSamp,LocalAggregateKind::CovariancePop}){
-                    aggregate.aggregates.push_back({kind,{},mode==1,{column(0,schema[1]),mode==2?null_expression({TypeKind::Double}):column(0,schema[2])}});
-                    aggregate.schema.push_back({uint32_t(aggregate.schema.size()+1),kind==LocalAggregateKind::CovarianceSamp?"samp":"pop",{TypeKind::Double},true});
-                }
-                aggregate.aggregates.push_back({LocalAggregateKind::Correlation,{},mode==1,{column(0,schema[1]),mode==2?null_expression({TypeKind::Double}):column(0,schema[2])}});
-                aggregate.schema.push_back({uint32_t(aggregate.schema.size()+1),"corr",{TypeKind::Double},true});
-                aggregate.aggregates.push_back({LocalAggregateKind::Correlation,{},false,{column(0,schema[1]),cast_expression(integer_expression(1),{TypeKind::Double})}});
-                aggregate.schema.push_back({uint32_t(aggregate.schema.size()+1),"zero_corr",{TypeKind::Double},true});
-                plan.nodes={input,aggregate};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
                 const auto output=directory/("covariance-"+std::to_string(mode)+".parquet");
-                ParquetOutputWriter writer(executor,aggregate.schema,{output});execute_local_output(plan,{{1,mode>=4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode>=4}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                // Keep moving-window semantics isolated from the native global aggregates.
+                if(mode==3 || mode==5) {
+                    LocalPlan plan;plan.version=34;plan.inputs={{1,schema}};
+                    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                    LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
+                    window.sort_keys={{column(0,schema[0]),false,false}};window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};
+                    for(auto kind:{LocalAggregateKind::CovarianceSamp,LocalAggregateKind::CovariancePop,LocalAggregateKind::Correlation}){
+                        window.aggregates.push_back({kind,{},false,{column(0,schema[1]),column(0,schema[2])}});
+                        const auto name=kind==LocalAggregateKind::CovarianceSamp?"samp":kind==LocalAggregateKind::CovariancePop?"pop":"corr";
+                        window.schema.push_back({uint32_t(window.schema.size()+1),name,{TypeKind::Double},true});
+                    }
+                    window.aggregates.push_back({LocalAggregateKind::Correlation,{},false,{column(0,schema[1]),cast_expression(integer_expression(1),{TypeKind::Double})}});
+                    window.schema.push_back({uint32_t(window.schema.size()+1),"zero_corr",{TypeKind::Double},true});
+                    plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                    ParquetOutputWriter writer(executor,window.schema,{output});execute_local_output(plan,{{1,mode==5?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==5}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                } else {
+                    const TableDefinition fixed({source},schema);
+                    auto query=test::scan_query_fixture("statistics_input",fixed);query.native_query_version=21;
+                    auto &block=query.native_blocks.front();block.aggregation=true;
+                    const auto left=test::query_column(query,1,"a"),right=mode==2?null_expression({TypeKind::Double}):test::query_column(query,1,"b");
+                    block.aggregates={{"covar_samp",{TypeKind::Double},{left,right},mode==1},{"covar_pop",{TypeKind::Double},{left,right},mode==1},
+                        {"corr",{TypeKind::Double},{left,right},mode==1},{"corr",{TypeKind::Double},{left,cast_expression(integer_expression(1),{TypeKind::Double})}}};
+                    const auto nan=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"NaN",0,{}});
+                    // The retained contract returns NULL for undefined correlation.
+                    const auto correlation=[&](uint32_t slot){return scalar_expression("null_if",{test::aggregate_reference({TypeKind::Double},slot),nan});};
+                    test::query_outputs(query,{{"samp",test::aggregate_reference({TypeKind::Double},1)},{"pop",test::aggregate_reference({TypeKind::Double},2)},
+                        {"corr",correlation(3)},{"zero_corr",correlation(4)}});
+                    const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                        test::fixed_task_fragment(query,{{"statistics_input",fixed}})));
+                    require(fragment.sources.size()<=1,"statistics fixture acquired an intermediate source");
+                    std::vector<NativeFileInput> inputs;
+                    for(const auto &input:fragment.sources)inputs.push_back({input.port,mode==4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==4});
+                    const DuckDBPlan plan{[fragment,inputs](duckdb::Connection &connection) {
+                        return restore_native_task(connection,fragment,inputs);
+                    }};
+                    DuckDBExecutor statistics_executor(instance);
+                    ParquetOutputWriter writer(statistics_executor,fragment.output_schema,{output});statistics_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                }
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 // y=2*x: independent two-pass formula, never a covariance oracle.
                 std::string valid="SELECT "+std::string(mode==1?"DISTINCT ":"")+"a,b FROM read_parquet("+sql_string(source.string())+") WHERE a IS NOT NULL AND b IS NOT NULL";
