@@ -1734,46 +1734,106 @@ int main(int argc,char **argv) {
             auto text=column(0,text_schema[0]);
             auto literal=[](const std::string &value){return std::make_shared<const BoundExpression>(BoundExpression{
                 ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},value,0,{}});};
-            std::vector<std::string> expected;
-            auto add=[&](const std::string &name,std::vector<Expression> args,const std::string &oracle){
-                auto e=scalar_expression(name,std::move(args));project.expressions.push_back(e);
-                project.schema.push_back({static_cast<uint32_t>(project.schema.size()+1),"v"+std::to_string(project.schema.size()),e->type,e->nullable});expected.push_back(oracle);};
-            add("upper",{text},"translate(s,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')");
-            add("length",{text},"CAST(length(s) AS INTEGER)");
-            add("char_length",{text},"CAST(length(s) AS INTEGER)");
-            add("octet_length",{text},"CAST(strlen(s) AS INTEGER)");
-            for(const auto &name:{"btrim","ltrim","rtrim"}){
-                const std::string native=std::string(name)=="btrim"?"trim":name;
-                add(name,{text},native+"(s,' ')");add(name,{text,literal("xé")},native+"(s,'xé')");
+            struct TextCase {Expression value;std::string oracle;bool compatibility;};
+            auto cases=[&](Expression text) {
+                std::vector<TextCase> values;
+                auto add=[&](const std::string &name,std::vector<Expression> args,const std::string &oracle,bool compatibility=false) {
+                    values.push_back({scalar_expression(name,std::move(args)),oracle,compatibility});
+                };
+                add("upper",{text},"translate(s,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')",true);
+                add("length",{text},"CAST(length(s) AS INTEGER)");
+                add("char_length",{text},"CAST(length(s) AS INTEGER)");
+                add("octet_length",{text},"CAST(strlen(s) AS INTEGER)");
+                for(const auto &name:{"btrim","ltrim","rtrim"}) {
+                    const std::string native=std::string(name)=="btrim"?"trim":name;
+                    add(name,{text},native+"(s,' ')",true);
+                    add(name,{text,literal("xé")},native+"(s,'xé')");
+                }
+                add("replace",{text,literal("a"),literal("你好")},"replace(s,'a','你好')");
+                add("replace",{text,literal(""),literal("x")},"replace(s,'','x')");
+                add("strpos",{text,literal("好")},"CAST(strpos(s,'好') AS INTEGER)");
+                add("reverse",{text},"reverse(s)");
+                for(const auto &name:{"left","right"})for(int n:{-10,-1,0,2,20})
+                    add(name,{text,integer_expression(n)},std::string(name)+"(s,"+std::to_string(n)+")");
+                return values;
+            };
+            // Retain the complete historical codec/version fixture; ordinary
+            // execution below binds independent NativeQuery source expressions.
+            for(const auto &entry:cases(text)) {
+                project.expressions.push_back(entry.value);
+                project.schema.push_back({uint32_t(project.schema.size()+1),"v"+std::to_string(project.schema.size()),entry.value->type,entry.value->nullable});
             }
-            add("replace",{text,literal("a"),literal("你好")},"replace(s,'a','你好')");
-            add("replace",{text,literal(""),literal("x")},"replace(s,'','x')");
-            add("strpos",{text,literal("好")},"CAST(strpos(s,'好') AS INTEGER)");
-            add("reverse",{text},"reverse(s)");
-            for(const auto &name:{"left","right"})for(int n:{-10,-1,0,2,20})add(name,{text,integer_expression(n)},std::string(name)+"(s,"+std::to_string(n)+")");
             text_plan.nodes={input,project};text_plan.outputs={{0,2,true}};
             text_plan=decode_local_plan(encode_local_plan(text_plan));
             auto obsolete=text_plan;obsolete.version=15;bool rejected=false;
             try{validate_local_plan(obsolete);}catch(const std::exception &){rejected=true;}
             require(rejected,"text functions accepted by old protocol");
-            ParquetOutputWriter writer(executor,project.schema,{output});
-            executor.query(bind_local_output(text_plan,{{1,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
-            std::string oracle="SELECT ";for(size_t i=0;i<expected.size();++i){if(i)oracle+=",";oracle+=expected[i];}
-            oracle+=" FROM read_parquet("+sql_string(source.string())+")";
-            auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-            require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"text function values, NULL or duplicate bags differ");
-            text_plan.version=27;project.expressions.clear();project.schema.clear();expected.clear();
-            for(const auto &name:{"lpad","rpad"})for(int n:{-10,0,1,4,12})for(const auto &fill:{"","é😀"}){
+            const TableDefinition fixed({source},text_schema);
+            for(bool compatibility:{false,true}) {
+                auto query=test::scan_query_fixture("text_input",fixed);
+                const auto values=cases(compatibility?text:test::query_column(query,1,"s"));
+                std::vector<BoundProjection> projections;Schema fields;std::string oracle="SELECT ";
+                for(size_t index=0;index<values.size();++index) {
+                    const auto &entry=values[index];if(entry.compatibility!=compatibility)continue;
+                    const auto field=project.schema[index];fields.push_back(field);
+                    projections.push_back({field.name,entry.value});
+                    if(oracle!="SELECT ")oracle+=",";oracle+=entry.oracle;
+                }
+                // Keep the source value in each bag so splitting compatibility
+                // fields cannot hide correlations between different input rows.
+                fields.push_back({uint32_t(project.schema.size()+1),"source_s",{TypeKind::Varchar},true});
+                projections.push_back({"source_s",compatibility?text:test::query_column(query,1,"s")});oracle+=",s";
+                const auto result=compatibility?directory/"text-compatibility.parquet":output;
+                if(compatibility) {
+                    auto legacy=text_plan;legacy.nodes.back().expressions.clear();
+                    for(const auto &projection:projections)legacy.nodes.back().expressions.push_back(projection.expression);
+                    legacy.nodes.back().schema=fields;
+                    ParquetOutputWriter writer(executor,fields,{result});
+                    executor.query(bind_local_output(legacy,{{1,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                } else {
+                    test::query_outputs(query,projections);
+                    write_native_query_fixture(query,"text_input",fixed,source,fields,result);
+                }
+                oracle+=" FROM read_parquet("+sql_string(source.string())+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"text function values, NULL or duplicate bags differ");
+            }
+            text_plan.version=27;project.expressions.clear();project.schema.clear();
+            // Empty-fill padding is a legacy semantic contract. Keep its codec
+            // coverage together with the nonempty-fill fields before splitting execution.
+            for(const auto &name:{"lpad","rpad"})for(int n:{-10,0,1,4,12})for(const auto &fill:{"","é😀"}) {
                 auto value=scalar_expression(name,{text,integer_expression(n),literal(fill)});
                 project.expressions.push_back(value);project.schema.push_back({uint32_t(project.schema.size()+1),"pad"+std::to_string(project.schema.size()),value->type,value->nullable});
-                expected.push_back(std::string(fill).empty()?"left(s,"+std::to_string(std::max(0,n))+")":std::string(name)+"(s,"+std::to_string(n)+",'é😀')");
             }
             text_plan.nodes={input,project};text_plan=decode_local_plan(encode_local_plan(text_plan));
-            const auto padded=directory/"padding-output.parquet";ParquetOutputWriter padding_writer(executor,project.schema,{padded});
-            execute_local_output(text_plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){padding_writer.append(chunk);return true;});padding_writer.finish();
-            oracle="SELECT ";for(size_t i=0;i<expected.size();++i){if(i)oracle+=",";oracle+=expected[i];}oracle+=" FROM read_parquet("+sql_string(source.string())+")";
-            actual="SELECT * FROM read_parquet("+sql_string(padded.string())+")";
-            require(executor.query("("+actual+" EXCEPT ALL ("+oracle+")) UNION ALL (("+oracle+") EXCEPT ALL "+actual+")").rows==0,"padding Unicode/empty fill/negative lengths mismatch");
+            for(bool compatibility:{false,true}) {
+                auto query=test::scan_query_fixture("padding_input",fixed);
+                const auto value=compatibility?text:test::query_column(query,1,"s");
+                std::vector<BoundProjection> projections;Schema fields;std::string oracle="SELECT ";
+                size_t index=0;
+                for(const auto &name:{"lpad","rpad"})for(int n:{-10,0,1,4,12}) {
+                    const auto expression=scalar_expression(name,{value,integer_expression(n),literal(compatibility?"":"é😀")});
+                    const auto field=project.schema[2*index+(compatibility?0:1)];++index;fields.push_back(field);
+                    projections.push_back({field.name,expression});
+                    if(oracle!="SELECT ")oracle+=",";
+                    oracle+=compatibility?"left(s,"+std::to_string(std::max(0,n))+")":std::string(name)+"(s,"+std::to_string(n)+",'é😀')";
+                }
+                fields.push_back({uint32_t(project.schema.size()+1),"source_s",{TypeKind::Varchar},true});
+                projections.push_back({"source_s",value});oracle+=",s";
+                const auto result=directory/(compatibility?"padding-compatibility.parquet":"padding-output.parquet");
+                if(compatibility) {
+                    auto legacy=text_plan;legacy.nodes.back().expressions.clear();
+                    for(const auto &projection:projections)legacy.nodes.back().expressions.push_back(projection.expression);
+                    legacy.nodes.back().schema=fields;ParquetOutputWriter writer(executor,fields,{result});
+                    execute_local_output(legacy,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                } else {
+                    test::query_outputs(query,projections);
+                    write_native_query_fixture(query,"padding_input",fixed,source,fields,result);
+                }
+                oracle+=" FROM read_parquet("+sql_string(source.string())+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                require(executor.query("("+actual+" EXCEPT ALL ("+oracle+")) UNION ALL (("+oracle+") EXCEPT ALL "+actual+")").rows==0,"padding Unicode/empty fill/negative lengths mismatch");
+            }
             for(const auto &name:{"length","upper","reverse","btrim"}){rejected=false;try{scalar_expression(name,{integer_expression(1)});}catch(const std::exception &){rejected=true;}require(rejected,"text function accepted numeric argument");}
         }
 
