@@ -1762,17 +1762,35 @@ int main(int argc,char **argv) {
         rejected=false;
         try {execute_task(retired,&executor);}catch(const std::invalid_argument &){rejected=true;}
         require(rejected && !fs::exists(retired.output_directory),"retired multi-output Task reached execution");
-        execute_task(decode_task_spec(wire), &executor);
-        const auto manifest = accept_result(task);
+        // Historical encoding and rejection tests retain task's LocalPlan.
+        // Direct execution and packing share this native request and Manifest.
+        auto execution_task=task;
+        const TableCatalog direct_inputs{{"direct_left",TableDefinition({left_file},schema)},
+            {"direct_right",TableDefinition({right_file},schema)}};
+        auto direct_query=test::join_query_fixture(direct_inputs,"direct_left","direct_right");
+        test::query_outputs(direct_query,{{"joined",test::query_column(direct_query,1,"k")}});
+        execution_task.local_plan.reset();
+        execution_task.native_fragment=test::fixed_task_fragment(direct_query,direct_inputs);
+        execution_task.input_ports.clear();
+        for(const auto &source:execution_task.native_fragment->sources) {
+            require(source.identity=="direct_left" || source.identity=="direct_right","unknown direct Join source");
+            execution_task.input_ports.push_back({source.port,{source.identity=="direct_left"?0u:1u}});
+        }
+        execution_task.output_ports={{0,OutputLayout::Hash,3,0,1}};
+        {
+            DuckDBExecutor task_connection(instance);
+            execute_task(decode_task_spec(encode_task_spec(execution_task)), &task_connection);
+        }
+        const auto manifest = accept_result(execution_task);
         require(manifest.outputs.size() == 3, "complete Hash output layout");
         require(encode_result_manifest(decode_result_manifest(encode_result_manifest(manifest))) == encode_result_manifest(manifest), "typed result codec roundtrip");
         uint64_t join_rows = 0;
         for (const auto &file : manifest.outputs) {
-            if (file.port == 5) join_rows += file.rows;
+            if (file.port == execution_task.output_ports.front().port) join_rows += file.rows;
         }
         require(join_rows == 4, "typed Hash output bag");
         {
-            auto packed_spec = task;
+            auto packed_spec = execution_task;
             packed_spec.output_directory = directory / "pack-contract" / "output";
             fs::create_directories(packed_spec.output_directory);
             auto candidate = manifest;
@@ -1854,7 +1872,7 @@ int main(int argc,char **argv) {
         }
 
         int64_t published_sum = 0;
-        for (const auto &file : manifest.outputs) if (file.port == 5) {
+        for (const auto &file : manifest.outputs) if (file.port == execution_task.output_ports.front().port) {
             executor.query("SELECT joined FROM read_parquet(" + sql_string(file.path.string()) + ")", [&](duckdb_data_chunk chunk) {
                 auto values = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) published_sum += values[row];
@@ -1863,10 +1881,10 @@ int main(int argc,char **argv) {
         }
         require(published_sum == 4, "native direct Parquet output values");
         auto incomplete = manifest; incomplete.outputs.pop_back(); rejected = false;
-        try { validate_result_layout(task, incomplete); } catch (const std::exception &) { rejected = true; }
+        try { validate_result_layout(execution_task, incomplete); } catch (const std::exception &) { rejected = true; }
         require(rejected, "partial required port selected");
         auto crossed = manifest; ++crossed.outputs.back().port; rejected = false;
-        try { validate_result_layout(task, crossed); } catch (const std::exception &) { rejected = true; }
+        try { validate_result_layout(execution_task, crossed); } catch (const std::exception &) { rejected = true; }
         require(rejected, "foreign output port selected");
         {
             setenv("CSPARK_SHUFFLE_STORAGE","consolidated",1);
