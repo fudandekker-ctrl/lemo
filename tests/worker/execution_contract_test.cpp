@@ -1168,17 +1168,17 @@ int main(int argc,char **argv) {
             const Schema schema{{1,"id",{},false},{2,"peer",{TypeKind::Integer},true}};
             const auto source=directory/"fraction-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            LocalPlan plan;plan.version=46;plan.inputs={{0,schema}};
-            LocalPlanNode input;input.id=1;input.schema=schema;
-            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
-            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});
-            window.sort_keys={{column(0,schema[1]),true,true}};
-            window.window_rankings={LocalNodeKind::WindowPercentRank,LocalNodeKind::WindowCumeDist};
-            window.schema.push_back({4,"p",{TypeKind::Double},false});window.schema.push_back({5,"c",{TypeKind::Double},false});
-            plan.nodes={input,window};plan.outputs={{0,2,true}};
-            plan=decode_local_plan(encode_local_plan(plan));
+            const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("fraction_rank",fixed);
+            auto &block=query.native_blocks.front();auto output_schema=schema;
+            const std::vector<std::string> functions{"count_star","percent_rank","cume_dist"},names{"n","p","c"};
+            for(size_t index=0;index<functions.size();++index) {
+                NativeQueryWindow window;window.function=functions[index];window.type=index?DataType{TypeKind::Double}:DataType{};
+                window.order={{test::query_column(query,1,"peer"),true,true}};
+                block.windows.push_back(window);block.projections.push_back({names[index],native_window_reference(window.type,index+1,false)});
+                output_schema.push_back({static_cast<uint32_t>(3+index),names[index],window.type,false});
+            }
             const auto output=directory/"fraction-output.parquet";
-            {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            write_native_window_fixture(query,"fraction_rank",fixed,source,output_schema,output);
             const auto expected="SELECT *,COUNT(*) OVER(ORDER BY peer DESC NULLS FIRST ROWS UNBOUNDED PRECEDING) n,PERCENT_RANK() OVER(ORDER BY peer DESC NULLS FIRST) p,CUME_DIST() OVER(ORDER BY peer DESC NULLS FIRST) c FROM read_parquet("+sql_string(source.string())+")";
             // Count's peer-row order is unspecified; compare the peer-invariant rankings by id.
             const auto actual="SELECT id,peer,p,c FROM read_parquet("+sql_string(output.string())+")";
@@ -1266,16 +1266,21 @@ int main(int argc,char **argv) {
             const Schema schema{{1,"id",{},false},{2,"v",{TypeKind::Varchar},true},{3,"step",{TypeKind::Integer},true}};
             const auto source=directory/"lag-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE 'text-'||i END v,CASE WHEN i=1 THEN 2 WHEN i%5=0 THEN NULL ELSE (i%5-2)::INTEGER END step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
-            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
-            window.sort_keys={{column(0,schema[0]),false,false}};
-            window.window_rankings={LocalNodeKind::WindowRowNumber};window.schema.push_back({4,"n",{},false});
-            auto fallback=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"fallback",0,{}});
-            window.window_offsets={{false,column(0,schema[1]),column(0,schema[2]),fallback},{true,column(0,schema[1]),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{}, {},1,{}}),null_expression({TypeKind::Varchar})}};
-            window.schema.push_back({5,"previous",{TypeKind::Varchar},true});window.schema.push_back({6,"next_value",{TypeKind::Varchar},true});
-            plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("lag_input",fixed);
+            auto &block=query.native_blocks.front();
+            const auto value=test::query_column(query,1,"v"),step=test::query_column(query,1,"step");
+            const auto fallback=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"fallback",0,{}});
+            NativeQueryWindow row_number;row_number.function="row_number";row_number.type={};
+            row_number.order={{test::query_column(query,1,"id"),false,false}};row_number.end=NativeWindowBoundary::UnboundedFollowing;
+            auto lag=row_number;lag.function="lag";lag.type={TypeKind::Varchar};lag.arguments={value,step,fallback};
+            auto lead=lag;lead.function="lead";lead.arguments={value,integer_expression(1),null_expression({TypeKind::Varchar})};
+            block.windows={row_number,lag,lead};
+            block.projections.push_back({"n",native_window_reference({},1,false)});
+            block.projections.push_back({"previous",native_window_reference(lag.type,2,true)});
+            block.projections.push_back({"next_value",native_window_reference(lead.type,3,true)});
+            auto output_schema=schema;output_schema.push_back({4,"n",{},false});output_schema.push_back({5,"previous",lag.type,true});output_schema.push_back({6,"next_value",lead.type,true});
             const auto output=directory/"lag-output.parquet";
-            {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            write_native_window_fixture(query,"lag_input",fixed,source,output_schema,output);
             const auto expected="SELECT *,ROW_NUMBER() OVER(ORDER BY id) n,LAG(v,step,'fallback') OVER(ORDER BY id) previous,LEAD(v) OVER(ORDER BY id) AS next_value FROM read_parquet("+sql_string(source.string())+")";
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"LAG/LEAD dynamic offset/NULL/default/shared ranking/chunk mismatch");

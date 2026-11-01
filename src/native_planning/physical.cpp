@@ -40,6 +40,7 @@
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/function/window_function.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_any_join.hpp>
@@ -735,10 +736,20 @@ struct NativePlanningSession::Impl {
                         const auto &window = op.expressions.at(index)->Cast<d::BoundWindowExpression>();
                         const auto &aggregate = window.AggregateFunction();
                         // The bound kernel COUNT finalizes to zero for empty frames.
-                        // Other window functions keep their conservative NULL contract.
+                        // Only proven built-in results override the conservative NULL contract.
                         if (aggregate && types[i] == d::LogicalType::BIGINT) {
                             const auto name = aggregate->GetName().GetIdentifierName();
                             nullable = name != "count" && name != "count_star";
+                        }
+                        const auto &ranking = window.WindowFunction();
+                        if (ranking) {
+                            const auto name = ranking->GetName().GetIdentifierName();
+                            const bool row_number = ranking->window_enum == d::ExpressionType::WINDOW_ROW_NUMBER &&
+                                name == "row_number" && types[i] == d::LogicalType::BIGINT;
+                            const bool fraction = types[i] == d::LogicalType::DOUBLE &&
+                                ((ranking->window_enum == d::ExpressionType::WINDOW_PERCENT_RANK && name == "percent_rank") ||
+                                 (ranking->window_enum == d::ExpressionType::WINDOW_CUME_DIST && name == "cume_dist"));
+                            if (row_number || fraction) nullable = false;
                         }
                     }
                     columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),

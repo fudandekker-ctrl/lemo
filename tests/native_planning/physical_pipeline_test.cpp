@@ -2476,28 +2476,36 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
-void window_count_nullability_contracts(const TableCatalog &tables) {
-    for(const auto &function:{"count_star","count","sum","first_value"}) {
+void window_nonnull_output_contracts(const TableCatalog &tables) {
+    for(const auto &function:{"count_star","count","row_number","percent_rank","cume_dist","sum","first_value","ntile"}) {
+        const std::string name=function;
+        const bool count=name=="count" || name=="count_star";
+        const bool ranking=name=="row_number" || name=="percent_rank" || name=="cume_dist";
         auto query=test::scan_query_fixture("l",tables.at("l"));
-        NativeQueryWindow window;window.function=function;window.type={};
-        if(std::string(function)!="count_star")window.arguments={test::query_column(query,1,"v")};
-        if(std::string(function)=="sum") {
+        NativeQueryWindow window;window.function=name;window.type={};
+        if(name=="percent_rank" || name=="cume_dist")window.type={TypeKind::Double};
+        if(name=="count" || name=="first_value")window.arguments={test::query_column(query,1,"v")};
+        if(name=="sum") {
             window.type={TypeKind::Double};window.arguments={cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})};
         }
+        if(name=="ntile"){window.type={TypeKind::Integer};window.arguments={null_expression({TypeKind::Integer})};}
         window.order={{test::query_column(query,1,"k"),false,false}};
         window.start=NativeWindowBoundary::Following;window.start_offset=2;
         window.end=NativeWindowBoundary::Following;window.end_offset=3;
         query.native_blocks.front().windows={window};
         BoundExpression reference{ExpressionKind::Scalar,window.type,false};reference.name="__cspark_native_window";reference.integer=1;
-        // Keep one public BIGINT boundary while testing the bound window's NULL proof.
-        BoundExpression cast{ExpressionKind::Cast,{},false};cast.children={std::make_shared<const BoundExpression>(reference)};
-        test::query_outputs(query,{{"n",std::make_shared<const BoundExpression>(cast)}});
+        Expression result=std::make_shared<const BoundExpression>(reference);
+        if(name=="sum") {
+            BoundExpression cast{ExpressionKind::Cast,{},false};cast.children={result};
+            result=std::make_shared<const BoundExpression>(cast);
+        }
+        test::query_outputs(query,{{"n",result}});
         bool accepted=false;
         try{(void)build_native_physical_query(query,tables);accepted=true;}
         catch(const physical::PhysicalCapabilityUnavailable &error){
             check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"window rejection lost NULL proof identity");
         }
-        check(accepted==(std::string(function)=="count" || std::string(function)=="count_star"),"window NULL proof admitted a nullable function or rejected COUNT");
+        check(accepted==(count || ranking),"window NULL proof admitted a nullable function or rejected a proven built-in");
     }
 }
 
@@ -2520,7 +2528,7 @@ int main() {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
-        window_count_nullability_contracts(tables);
+        window_nonnull_output_contracts(tables);
         const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
         write(allnull,"(1,NULL),(2,NULL)");
         write(wide_a,"(1,9223372036854775807),(2,NULL)");
