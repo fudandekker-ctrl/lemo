@@ -580,6 +580,27 @@ void native_adaptive_contracts() {
     const auto coalesced=coalesce_join_partitions(plan,3,views[0],views[1],1000,inspector);
     check(coalesced && coalesced->plan.stages.back().tasks.size()==1);
     check(encode_native_task_fragment(*coalesced->plan.stages.back().native_fragment)==encode_native_task_fragment(fragment));
+    check(coalesced->secondary_source && coalesced->secondary_source->selected == views[1].statistics.selected);
+    rejects([&] { check_adaptive_revision(plan,views[0],*coalesced,nullptr,inspector); });
+    auto wrong_binding = *coalesced; ++wrong_binding.secondary_source->generation;
+    rejects([&] { check_adaptive_revision(plan,views[0],wrong_binding,&views[1],inspector); });
+    check_adaptive_revision(plan,views[0],*coalesced,&views[1],inspector);
+    check(!coalesce_join_partitions(plan, 3, views[0], views[1], 1, inspector));
+    auto bad = views[1]; bad.statistics.port_partitions.begin()->second.stored_bytes++;
+    rejects([&] { coalesce_join_partitions(plan, 3, views[0], bad, 1000, inspector); });
+    bad = views[1]; bad.blocks.pop_back();
+    rejects([&] { coalesce_join_partitions(plan, 3, views[0], bad, 1000, inspector); });
+    bad = views[1]; bad.statistics.plan_sha256 = std::string(64, 'b');
+    rejects([&] { coalesce_join_partitions(plan, 3, views[0], bad, 1000, inspector); });
+    auto mispaired = plan;
+    auto &j = *std::find_if(mispaired.stages.begin(), mispaired.stages.end(), [&](const auto &s) { return s.id == 3; });
+    const auto right_port = j.tasks[0].input_ports[1].port;
+    const auto &a = *std::find_if(j.tasks[0].input_ports.begin(), j.tasks[0].input_ports.end(), [&](const auto &p) { return p.port == right_port; });
+    const auto &b = *std::find_if(j.tasks[1].input_ports.begin(), j.tasks[1].input_ports.end(), [&](const auto &p) { return p.port == right_port; });
+    check(a.inputs.size() == b.inputs.size());
+    for (size_t i = 0; i < a.inputs.size(); ++i) std::swap(j.tasks[0].inputs[a.inputs[i]], j.tasks[1].inputs[b.inputs[i]]);
+    // Native Join ownership rejects mismatched buckets before considering AQE.
+    rejects([&] { coalesce_join_partitions(mispaired, 3, views[0], views[1], 1000, inspector); });
     const auto broadcast=broadcast_join_partitions(plan,3,views[0],views[1],1000,inspector);check(broadcast && broadcast->broadcast_right);
     check(broadcast->plan.stages[0].exchanges[0].kind==ExchangeKind::Hash && broadcast->plan.stages[1].exchanges[0].kind==ExchangeKind::Hash);
     check(broadcast->task_groups.size() == plan.stages.back().tasks.size() &&
@@ -708,11 +729,9 @@ void legacy_adaptive_join_contracts() {
     save_plan(directory / "execution.plan", plan, "join-adaptive");
     const auto digest = fingerprint_local_file(directory / "execution.plan").sha256;
     std::vector<Materialization> views;
-    size_t producers = 0;
     for (const auto &port : join->tasks[0].input_ports) {
         const auto id = join->tasks[0].inputs[port.inputs[0]].producer->stage_id;
         const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
-        producers += parent->tasks.size();
         std::vector<ResultManifest> manifests;
         for (const auto &task : parent->tasks) {
             ResultManifest manifest{{"join-adaptive", id, task.id, 0}, parent->operation, {}};
@@ -724,7 +743,6 @@ void legacy_adaptive_join_contracts() {
         MaterializationState state(plan, "join-adaptive", digest);
         views.push_back(state.commit(id, manifests));
     }
-    const auto decision = coalesce_join_partitions(plan, join->id, views[0], views[1], producers*20+1);
     {
         AdaptiveDecisionDiagnostic diagnostic;
         const auto sparse_plan=cspark::test::native_join_tasks({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
@@ -1001,35 +1019,7 @@ void legacy_adaptive_join_contracts() {
             }
         }
     }
-    check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
-        decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
-    rejects([&] { check_adaptive_revision(plan,views[0],*decision); });
-    auto wrong_binding = *decision; ++wrong_binding.secondary_source->generation;
-    rejects([&] { check_adaptive_revision(plan,views[0],wrong_binding,&views[1]); });
-    check_adaptive_revision(plan,views[0],*decision,&views[1]);
-    const auto revised = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
-    check(revised->tasks.size() == 2);
-    for (const auto &task : revised->tasks) {
-        std::set<uint32_t> left, right;
-        for (auto index : task.input_ports[0].inputs) left.insert(task.inputs[index].producer->partition);
-        for (auto index : task.input_ports[1].inputs) right.insert(task.inputs[index].producer->partition);
-        check(left == right && left.size() == 2);
-    }
-    check(!coalesce_join_partitions(plan, join->id, views[0], views[1], 1));
-    auto bad = views[1]; bad.statistics.port_partitions.begin()->second.stored_bytes++;
-    rejects([&] { coalesce_join_partitions(plan, join->id, views[0], bad, producers*20+1); });
-    bad = views[1]; bad.blocks.pop_back();
-    rejects([&] { coalesce_join_partitions(plan, join->id, views[0], bad, producers*20+1); });
-    bad = views[1]; bad.statistics.plan_sha256 = std::string(64, 'b');
-    rejects([&] { coalesce_join_partitions(plan, join->id, views[0], bad, producers*20+1); });
-    auto mispaired = plan;
-    auto &j = *std::find_if(mispaired.stages.begin(), mispaired.stages.end(), [&](const auto &s) { return s.id == join->id; });
-    const auto right_port = j.tasks[0].input_ports[1].port;
-    const auto &a = *std::find_if(j.tasks[0].input_ports.begin(), j.tasks[0].input_ports.end(), [&](const auto &p) { return p.port == right_port; });
-    const auto &b = *std::find_if(j.tasks[1].input_ports.begin(), j.tasks[1].input_ports.end(), [&](const auto &p) { return p.port == right_port; });
-    check(a.inputs.size() == b.inputs.size());
-    for (size_t i = 0; i < a.inputs.size(); ++i) std::swap(j.tasks[0].inputs[a.inputs[i]], j.tasks[1].inputs[b.inputs[i]]);
-    check(!coalesce_join_partitions(mispaired, join->id, views[0], views[1], producers*20+1));
+
 }
 int main() {
     try {
