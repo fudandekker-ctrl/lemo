@@ -244,14 +244,23 @@ int main(int argc, char **argv) {
     try {
         fs::create_directories(root);
         {
-            Schema schema{{1,"v",{},false}};LocalPlan source;source.version=52;
-            LocalPlanNode values;values.id=1;values.schema=schema;source.inputs={{0,schema}};
-            source.nodes={values};source.outputs={{0,1,true}};auto producer=typed(0,source);
-            for(uint32_t i=0;i<2;++i){PlanTask task;task.id=i;task.inputs={{{root/("coverage-"+std::to_string(i)+".parquet")},{}}};task.input_ports={{0,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};producer.tasks.push_back(task);}
-            LocalPlan window;window.version=52;window.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
-            LocalPlanNode count;count.id=2;count.kind=LocalNodeKind::WindowAggregate;count.children={1};count.schema=schema;count.schema.push_back({2,"n",{},false});count.aggregates={{LocalAggregateKind::CountStar,{}}};
-            window.nodes={input,count};window.outputs={{0,2,true}};auto consumer=typed(1,window);PlanTask task;
-            task.inputs={{{},ProducerPartition{0,0,0,0}},{{},ProducerPartition{0,1,0,0}}};task.input_ports={{0,{0,1},PartitionReadKind::Narrow,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
+            const Schema schema{{1,"v",{},false}};
+            const TableDefinition source({root/"coverage-0.parquet",root/"coverage-1.parquet"},schema);
+            auto query=test::scan_query_fixture("coverage_input",source);query.native_blocks.front().output_schema=schema;
+            PlanStage producer;producer.id=0;producer.native_fragment=test::fixed_task_fragment(query,{{"coverage_input",source}});
+            require(producer.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,"coverage producer lost RowLocal proof");
+            const auto source_port=producer.native_fragment->sources.at(0).port;
+            for(uint32_t i=0;i<2;++i){PlanTask task;task.id=i;task.inputs={{{root/("coverage-"+std::to_string(i)+".parquet")},{}}};task.input_ports={{source_port,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};producer.tasks.push_back(task);}
+            NativeQueryWindow count;count.function="count_star";count.type={};count.end=NativeWindowBoundary::UnboundedFollowing;
+            query.native_blocks.front().windows={count};
+            BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;
+            query.native_blocks.front().projections.push_back({"n",std::make_shared<const BoundExpression>(reference)});
+            query.native_blocks.front().output_schema.push_back({2,"n",{},false});
+            PlanStage consumer;consumer.id=1;consumer.native_fragment=test::fixed_task_fragment(query,{{"coverage_input",source}});
+            require(consumer.native_fragment->partitioning.scope==NativePartitionScope::Single,"coverage window lost complete-input proof");
+            PlanTask task;task.inputs={{{},ProducerPartition{0,0,0,0}},{{},ProducerPartition{0,1,0,0}}};
+            task.input_ports={{consumer.native_fragment->sources.at(0).port,{0,1},PartitionReadKind::Narrow,0}};
+            task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
             ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);
             for(unsigned fault=0;fault<3;++fault){auto bad=plan;auto &read=bad.stages.back().tasks[0];
                 if(fault==0)read.input_ports[0].inputs.pop_back();
