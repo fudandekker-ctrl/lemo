@@ -1069,11 +1069,19 @@ int main() {
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
         ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
-        PlanStage map;map.id=7;map.local_plan=cspark::test::identity_fragment(schema);map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
-        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back(cspark::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1}));
-        PlanStage merge;merge.id=11;merge.local_plan=cspark::test::identity_fragment(schema);
+        const TableDefinition source({inputs[0].file,inputs[1].file},schema);
+        const auto fragment=cspark::test::fixed_task_fragment(
+            cspark::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
+        check(fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.size()==1);
+        const auto input_port=fragment.sources.front().port;
+        PlanStage map;map.id=7;map.native_fragment=fragment;map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
+        for(uint32_t i=0;i<inputs.size();++i) {
+            auto task=cspark::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
+            task.input_ports.front().port=input_port;map.tasks.push_back(std::move(task));
+        }
+        PlanStage merge;merge.id=11;merge.native_fragment=fragment;
         for(uint32_t i=0;i<2;++i) {
-            PlanTask task;task.id=i;PlanInputPort port;port.port=0;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
+            PlanTask task;task.id=i;PlanInputPort port;port.port=input_port;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
             for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2}) {
                 port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));task.inputs.push_back({{},ProducerPartition{7,producer,bucket,0}});
             }
