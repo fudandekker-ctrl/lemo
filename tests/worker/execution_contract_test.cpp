@@ -1835,15 +1835,15 @@ int main(int argc,char **argv) {
             NetworkClient client(server.endpoint(), 1000);
             const auto transfers_before=client.stats().files_sent;
             for(uint32_t part=0;part<5;++part) {
-                LocalPlan range_plan;range_plan.inputs={{0,schema}};
-                LocalPlanNode input;input.schema=schema;
-                range_plan.nodes={input};range_plan.outputs={{0,0,true}};
+                const TableDefinition source({left_file},schema);
+                const auto bound=test::scan_query_fixture("range_input",source);
                 RemoteTask range;range.spec.identity={"range-source-query",0,part,0};
-                range.spec.operation=TaskOperation::LocalPlan;range.spec.local_plan=range_plan;
+                range.spec.operation=TaskOperation::LocalPlan;
+                range.spec.native_fragment=test::fixed_task_fragment(bound,{{"range_input",source}});
                 range.spec.output_directory="/network/range-output";
                 range.spec.inputs={{"/network/source",fs::file_size(left_file)}};
                 range.spec.inputs[0].range=ParquetReadRange{(part%2)*2,(part%2)*2+2};
-                range.spec.input_ports={{0,{0}}};
+                range.spec.input_ports={{range.spec.native_fragment->sources.at(0).port,{0}}};
                 range.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
                 range.files={{server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::CoordinatorSource}};
                 if(part>=2) {
@@ -2055,14 +2055,14 @@ int main(int argc,char **argv) {
             }
             require(hashes == metadata_hashes, "Worker output digests differ from downloaded files");
             {
-                LocalPlan plan; plan.inputs = {{0,join.schema}};
-                LocalPlanNode scan; scan.schema = join.schema;
-                plan.nodes = {scan}; plan.outputs = {{0,0,true}};
+                const TableDefinition source({"/fixture/packed-input.parquet"},join.schema);
+                const auto bound=test::scan_query_fixture("packed_input",source);
                 RemoteTask consumer; consumer.spec.identity = {"packed-consumer",0,0,0};
-                consumer.spec.operation = TaskOperation::LocalPlan; consumer.spec.local_plan = plan;
+                consumer.spec.operation = TaskOperation::LocalPlan;
+                consumer.spec.native_fragment=test::fixed_task_fragment(bound,{{"packed_input",source}});
                 consumer.spec.output_directory = "/network/packed-consumer";
                 consumer.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
-                TaskInputPort port; port.port = 0;
+                TaskInputPort port; port.port = consumer.spec.native_fragment->sources.at(0).port;
                 for (const auto &file : status.result->outputs) {
                     if (file.port != 5) continue;
                     const auto index=static_cast<uint32_t>(consumer.spec.inputs.size());
