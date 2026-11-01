@@ -41,7 +41,16 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
             catch(const p::InvalidPhysicalPlan &){rejected=true;}
             check(rejected,"state region omitted its selected snapshot");
         }
-        return encode_native_region(*built.session,request);
+        auto encoded = encode_native_region(*built.session,request);
+        if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead) {
+            const bool private_value = std::any_of(request.node.outputs.front().columns.begin(),
+                request.node.outputs.front().columns.end(), [](const auto &column) {
+                    return column.role == p::ValueRole::AggregateState || column.role == p::ValueRole::NativeValue;
+                });
+            if (private_value) check(!encoded.fragment.state_codec,
+                "shared carrier projection decoded and re-encoded private values");
+        }
+        return encoded;
     });
     validate_plan(lowered.execution);
 }

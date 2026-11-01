@@ -12,6 +12,9 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include <duckdb/main/database.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -45,6 +48,40 @@ namespace fs = std::filesystem;
 using Rows = std::vector<std::vector<std::optional<std::string>>>;
 void check(bool value, const std::string &message) {
     if (!value) throw std::runtime_error(message);
+}
+// These fixtures have no business BLOBs. Every codec must belong to an
+// external file column; a typed internal edge must contribute no codecs.
+void verify_task_boundary_codecs(const ExecutionPlan &plan) {
+    for (const auto &stage : plan.stages) {
+        const auto verify = [&](const NativeTaskFragment &fragment) {
+            duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+            auto body = restore_native_task_plan(connection, fragment);
+            size_t packs = 0, unpacks = 0, input_blobs = 0, output_blobs = 0;
+            const auto expression = [&](const auto &self, const duckdb::Expression &value) -> void {
+                if (value.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION) {
+                    const auto name = value.Cast<duckdb::BoundFunctionExpression>().Function().GetName().GetIdentifierName();
+                    packs += name == native_state_pack || name == native_value_pack;
+                    unpacks += name == native_state_unpack || name == native_value_unpack;
+                }
+                duckdb::ExpressionIterator::EnumerateChildren(value,
+                    [&](const duckdb::Expression &child) { self(self, child); });
+            };
+            const auto visit = [&](const auto &self, const duckdb::LogicalOperator &op) -> void {
+                duckdb::LogicalOperatorVisitor::EnumerateExpressions(op,
+                    [&](const duckdb::unique_ptr<duckdb::Expression> *value) { expression(expression, **value); });
+                for (const auto &child : op.children) self(self, *child);
+            };
+            visit(visit, *body.root);
+            for (const auto &source : fragment.sources) for (const auto &field : source.schema)
+                input_blobs += field.type.kind == TypeKind::Blob;
+            for (const auto &field : fragment.output_schema) output_blobs += field.type.kind == TypeKind::Blob;
+            check(packs <= output_blobs && unpacks <= input_blobs,
+                "Task contains transport codecs on an internal typed edge: stage=" + std::to_string(stage.id) +
+                " pack=" + std::to_string(packs) + " unpack=" + std::to_string(unpacks));
+        };
+        if (stage.native_fragment) verify(*stage.native_fragment);
+        for (const auto &variant : stage.native_variants) verify(variant);
+    }
 }
 Rows rows(DuckDBExecutor &db, const std::string &sql) {
     Rows result;
@@ -429,17 +466,20 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
                 typed_control |= column.role==p::ValueRole::NativeValue;
         check(typed_control,"finite grouped finalization has neither a demand guard nor an exact wide-value control edge");
     }
-    // Native wide types may remain in PP; the explicit state selection must
-    // still be rejected when an unsupported value would enter a Task edge.
-    NativePlanningOptions states; states.state_aggregates=true; rejected=false;
-    try { (void)compile_native_query(query,tables,3,states); }
-    catch (const p::PhysicalCapabilityUnavailable &error) {
-        rejected=std::string(error.what()).find("aggregate has no selected native state codec")!=std::string::npos;
+    // Check the actual selected phases, rather than requiring the old wide
+    // transport limitation to reject every otherwise supported query.
+    PhysicalBuildOptions states; states.state_aggregates = true;
+    try {
+        auto selected = build_native_physical_query(query, tables, states);
+        std::set<p::PhysicalNodeKind> phases;
+        for (const auto &entry : selected.plan.plan().nodes()) phases.insert(entry.second->kind());
+        check(phases.count(p::PhysicalNodeKind::PartialAggregate) && phases.count(p::PhysicalNodeKind::MergeAggregate) &&
+            phases.count(p::PhysicalNodeKind::FinalAggregate),
+            "grouped finalization overrode an explicit state-aggregate selection");
+    } catch (const p::PhysicalCapabilityUnavailable &error) {
+        if (std::string(error.what()).find("aggregate has no selected native state codec") == std::string::npos) throw;
     }
-    catch (const std::invalid_argument &error) {
-        rejected=std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT")==0;
-    }
-    check(rejected,"grouped finalization overrode an explicit state-aggregate selection");
+
 }
 
 NativeQuery aggregate_demand_query(const TableCatalog &tables, bool shared, const std::string &right="r",
@@ -576,6 +616,10 @@ void verify_nested_grouping_states(const TableCatalog &tables) {
     outer.output_schema = inner.output_schema;
     query.native_blocks.push_back(std::move(outer)); query.native_root = 2; query.native_query_version = 20;
     test::verify_private_state_contracts(query,tables);
+    for (bool enabled : {false, true}) {
+        NativePlanningOptions options; options.narrow_pipeline = enabled;
+        verify_task_boundary_codecs(compile_native_query(query, tables, 3, options));
+    }
     auto &windowed = query.native_blocks.back();
     NativeQueryWindow rank; rank.function = "rank"; rank.type = {TypeKind::BigInt};
     rank.partitions = {windowed.projections[0].expression};
@@ -1990,6 +2034,7 @@ void verify_narrow_map_execution(TableCatalog tables, const fs::path &root,
                 check(map,"narrow pipeline did not encode a proven Map tree");
                 check(!aggregate || partial,"map-side aggregate still writes a separate Join result\n"+describe_plan(plan));
             }
+            verify_task_boundary_codecs(plan);
             std::string query_id = "map-contract";
             const auto wire = encode_plan(plan,query_id);
             plan = decode_plan(wire,query_id);
@@ -2814,6 +2859,24 @@ int main() {
         scenarios.push_back({"grouped_finalize_wide",grouped_finalize_query(tables,"wide"),
             "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM read_parquet(["+
                 sql_string(wide_a.string())+","+sql_string(wide_b.string())+"]) GROUP BY k"});
+        NativePlanningOptions typed_states; typed_states.state_aggregates = true;
+        for (const auto &source : {std::string("l"), std::string("allnull"), std::string("empty"), std::string("wide")}) {
+            const auto &definition = tables.at(source);
+            std::string files = "[";
+            for (const auto &file : definition.files) { if (files.size() > 1) files += ","; files += sql_string(file.string()); }
+            files += "]";
+            auto typed = aggregate_query(definition, true, true);
+            typed.relational->relations.front().table = source;
+            // Match the oracle's explicit cast. The nominal reference type is
+            // Decimal, but DuckDB's actual SUM result is still HUGEINT.
+            BoundExpression checked{ExpressionKind::Cast, {TypeKind::Decimal,38,0}, true};
+            checked.children = {typed.native_blocks[0].projections.back().expression};
+            typed.native_blocks[0].projections.back().expression = std::make_shared<const BoundExpression>(checked);
+            scenarios.push_back({"typed_integer_phase_" + source, std::move(typed),
+                "SELECT k,sum(v)::DECIMAL(38,0) FROM " +
+                    (definition.files.empty() ? left + " WHERE false" : "read_parquet(" + files + ")") +
+                    " GROUP BY k", false, typed_states});
+        }
         auto grouped_zero=grouped; grouped_zero.native_blocks[0].has_slice=true; grouped_zero.native_blocks[0].limit=0;
         scenarios.push_back({"grouped_finalize_zero",grouped_zero,
             "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k LIMIT 0"});

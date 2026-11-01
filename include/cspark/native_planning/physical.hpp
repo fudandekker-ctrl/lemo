@@ -54,7 +54,8 @@ struct NativePhysicalBuild;
 
 // Single-owner compilation session. Native objects never enter the owned plan.
 // Metadata is frozen once construction finishes; native copies are serialized
-// against the private connection. This is not a task executor or Stage compiler.
+// against the private connection. Typed Task bodies stay here; Stage placement
+// and runtime execution remain owned by master and Worker respectively.
 class NativePlanningSession {
 public:
     ~NativePlanningSession();

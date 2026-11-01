@@ -84,12 +84,16 @@ std::optional<p::OutputRef> build_shared(d::LogicalOperator &op, p::DraftPhysica
     // Every CTE reference is a distinct relation binding. Equal source columns
     // remain equal within this occurrence, but not across independently read rows.
     std::map<p::ValueId, p::ValueId> read_values;
-    for (auto &column : columns) {
+    for (size_t i = 0; i < columns.size(); ++i) {
+        auto &column = columns[i];
         const auto source_value = column.value;
         auto found_value = read_values.find(source_value);
         if (found_value == read_values.end())
             found_value = read_values.emplace(source_value, allocate_id<p::ValueId>(next_value)).first;
         column.value = found_value->second;
+        const auto inserted = computational_types.emplace(column.value, op.types[i]);
+        require(inserted.second || inserted.first->second.EqualsIncludingCollation(op.types[i]),
+            "CTE occurrence changes computational type");
     }
     auto description = shared_description(binding.producer, std::move(columns), draft,
         p::InputKind::Shared, "native materialized CTE read occurrence " + std::to_string(occurrence));

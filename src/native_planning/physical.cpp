@@ -138,6 +138,191 @@ struct NativePlanningSession::Impl {
         NativeLogicalPlan plan;
         p::PhysicalNodePtr frozen_node = {};
     };
+    // Compiler-owned, typed Task body. Wire adapters are never composed.
+    struct TaskProgram {
+        NativeLogicalPlan body;
+        std::vector<NativeTaskSource> sources;
+        Schema output_schema;
+        bool hash_lineage = false, complete_aggregate = false, single_domain = false;
+        bool nested_loop = false;
+        std::optional<NativeBroadcastJoin> broadcast;
+        std::optional<NativeRangeContract> range;
+        std::optional<NativeTopNRole> topn;
+        uint32_t probe = 0;
+        std::vector<uint32_t> builds;
+    };
+
+    d::LogicalType computational_type(const p::PhysicalColumn &column) const {
+        if (column.role != p::ValueRole::AggregateState && column.role != p::ValueRole::NativeValue)
+            return column.type;
+        const auto cached = computational_types.find(column.value);
+        if (cached != computational_types.end()) return cached->second;
+        std::optional<d::LogicalType> result;
+        for (const auto &entry : regions) {
+            const auto &region = entry.second;
+            for (const auto &binding : region.info.bindings) {
+                if (binding.direction != NativeBindingDirection::Output || binding.value.value != column.value) continue;
+                const auto &type = region.plan.types.at(binding.ordinal);
+                require(native_value_codec_type(type), "private value lost its computational type");
+                require(!result || result->EqualsIncludingCollation(type), "ValueId has conflicting computational types");
+                result = type;
+            }
+        }
+        require(bool(result), "private value has no frozen computational type");
+        return *result;
+    }
+
+    NativeLogicalPlan copy_program(const TaskProgram &program) const {
+        // Program ports are local to their Task, unlike frozen region proxies.
+        d::Connection context(*database);
+        for (const auto &source : native_fragment_sources(*program.body.root))
+            register_native_fragment_source(context, source);
+        NativeLogicalPlan body;
+        context.context->RunFunctionInTransaction([&] {
+            body.root = program.body.root->Copy(*context.context);
+            body.root->ResolveOperatorTypes();
+        });
+        body.names = program.body.names; body.types = program.body.types;
+        return body;
+    }
+    std::optional<std::vector<uint32_t>> wire_projection(const TaskProgram &program) const {
+        if (program.sources.size() != 1 || program.hash_lineage || program.complete_aggregate ||
+            program.single_domain || program.broadcast || program.range || program.topn || !program.builds.empty()) return {};
+        auto *node = program.body.root.get();
+        auto wanted = node->GetColumnBindings();
+        while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size() == 1) {
+            // All expressions must be direct references, including unused ones:
+            // this must never erase computation, failures or row selection.
+            for (const auto &expression : node->expressions)
+                if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+                    expression->Cast<d::BoundColumnRefExpression>().Depth()) return {};
+            const auto outputs = node->GetColumnBindings();
+            for (auto &binding : wanted) {
+                const auto found = std::find(outputs.begin(), outputs.end(), binding);
+                require(found != outputs.end(), "projection lineage binding missing");
+                binding = node->expressions.at(found - outputs.begin())->Cast<d::BoundColumnRefExpression>().Binding();
+            }
+            node = node->children.front().get();
+        }
+        if (node->type != d::LogicalOperatorType::LOGICAL_GET || !node->children.empty()) return {};
+        auto &get = node->Cast<d::LogicalGet>();
+        if (get.table_filters.HasFilters() || !get.expressions.empty()) return {};
+        const auto sources = native_fragment_sources(get);
+        if (sources.size() != 1 || sources.front().port != program.sources.front().port) return {};
+        const auto available = get.GetColumnBindings();
+        std::vector<uint32_t> slots;
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            require(std::find(available.begin(), available.end(), wanted[i]) != available.end(),
+                "projection source binding missing");
+            const auto index = wanted[i].column_index.GetIndexUnsafe();
+            if (index >= get.GetColumnIds().size()) return {};
+            const auto &column = get.GetColumnIds()[index];
+            if (!column.HasPrimaryIndex() || column.IsVirtualColumn() || column.HasChildren()) return {};
+            const auto slot = column.GetPrimaryIndex();
+            if (slot >= program.sources.front().schema.size() ||
+                program.output_schema.at(i).type != program.sources.front().schema[slot].type ||
+                !program.body.types[i].EqualsIncludingCollation(sources.front().types[slot])) return {};
+            slots.push_back(static_cast<uint32_t>(slot));
+        }
+        return slots;
+    }
+    NativeTaskFragment materialize(const std::shared_ptr<TaskProgram> &program) {
+        auto body = copy_program(*program);
+        d::Connection encoding(*database);
+        register_native_state_functions(encoding);
+        const auto forwarded = wire_projection(*program);
+        if (forwarded) {
+            // A carrier projection preserves the existing envelope verbatim.
+            // DuckDB's reference projection forwards vectors without decoding.
+            const auto &source = program->sources.front();
+            register_native_fragment_source(encoding, native_source_definition(source));
+            auto query = encoding.TableFunction(native_source_function(source.port))->GetQueryNode();
+            auto &select = query->Cast<d::SelectNode>(); select.select_list.clear();
+            for (size_t i = 0; i < forwarded->size(); ++i) {
+                auto expression = state_column(source.schema.at(forwarded->at(i)).name);
+                expression->SetAlias(program->body.names.at(i));
+                select.select_list.push_back(std::move(expression));
+            }
+            encoding.context->RunFunctionInTransaction([&] {
+                auto binder = d::Binder::CreateBinder(*encoding.context);
+                auto bound = binder->Bind(*query);
+                body.root = std::move(bound.plan); body.root->ResolveOperatorTypes();
+                body.names = std::move(bound.names); body.types = body.root->types;
+                d::Planner::VerifyPlan(*encoding.context, body.root);
+            });
+        } else {
+            const auto typed_sources = native_fragment_sources(*body.root);
+            std::vector<NativeFragmentInput> replacements;
+            for (const auto &source : program->sources) {
+                const auto typed = std::find_if(typed_sources.begin(), typed_sources.end(),
+                    [&](const auto &value) { return value.port == source.port; });
+                require(typed != typed_sources.end(), "Task program source missing");
+                register_native_fragment_source(encoding, native_source_definition(source));
+                auto query = encoding.TableFunction(native_source_function(source.port))->GetQueryNode();
+                auto &select = query->Cast<d::SelectNode>();
+                select.select_list.clear();
+                require(typed->types.size() == source.schema.size(), "Task input boundary width differs");
+                for (size_t i = 0; i < source.schema.size(); ++i) {
+                    d::unique_ptr<d::ParsedExpression> expression = state_column(source.schema[i].name);
+                    if (native_value_codec_type(typed->types[i])) {
+                        require(source.schema[i].type.kind == TypeKind::Blob, "private Task input is not a transport envelope");
+                        d::vector<d::unique_ptr<d::ParsedExpression>> args;
+                        args.push_back(std::move(expression));
+                        args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(typed->types[i])));
+                        expression = state_function(typed->types[i].IsAggregateState() ? native_state_unpack : native_value_unpack,
+                            std::move(args));
+                    }
+                    expression->SetAlias(d::Identifier(typed->names[i]));
+                    select.select_list.push_back(std::move(expression));
+                }
+                replacements.push_back({*typed, std::move(query)});
+            }
+            rebind_native_fragment_inputs(encoding, body, replacements);
+            if (std::any_of(body.root->types.begin(), body.root->types.end(),
+                    [](const auto &type) { return native_value_codec_type(type); })) {
+                encoding.context->RunFunctionInTransaction([&] {
+                    auto binder = d::Binder::CreateBinder(*encoding.context);
+                    const auto bindings = body.root->GetColumnBindings();
+                    d::FunctionBinder functions(*encoding.context);
+                    d::vector<d::unique_ptr<d::Expression>> expressions;
+                    for (size_t i = 0; i < bindings.size(); ++i) {
+                        d::unique_ptr<d::Expression> expression = d::make_uniq<d::BoundColumnRefExpression>(body.root->types[i], bindings[i]);
+                        if (native_value_codec_type(body.root->types[i])) {
+                            auto &codec = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*encoding.context,
+                                d::QualifiedName("system", "main", d::Identifier(body.root->types[i].IsAggregateState() ?
+                                    native_state_pack : native_value_pack)));
+                            d::vector<d::unique_ptr<d::Expression>> args; args.push_back(std::move(expression));
+                            d::ErrorData error;
+                            expression = functions.BindScalarFunction(codec, std::move(args), error, false, binder.get());
+                            if (!expression) error.Throw();
+                        }
+                        expressions.push_back(std::move(expression));
+                    }
+                    auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
+                    projection->children.push_back(std::move(body.root)); projection->ResolveOperatorTypes();
+                    body.root = std::move(projection);
+                    d::Planner::VerifyPlan(*encoding.context, body.root);
+                });
+            }
+        }
+        body.types = body.root->types;
+        NativeFragment fragment;
+        if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
+        else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
+        else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
+        else if (program->broadcast) fragment = program->nested_loop ?
+            serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
+            serialize_native_broadcast_fragment(encoding, body, *program->broadcast);
+        else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
+        else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
+        else fragment = serialize_native_fragment(encoding, body);
+        if (program->single_domain) fragment.partitioning = NativePartitionContract{};
+        auto result = native_task_fragment(fragment, program->sources, program->output_schema);
+        const auto inserted = task_programs.emplace(encode_native_task_fragment(result), program);
+        require(inserted.second || inserted.first->second->output_schema == program->output_schema,
+            "Task program payload has conflicting output contracts");
+        return result;
+    }
     p::PlanIdentity identity{p::PlanId(compilation_identity()), 0};
     p::SessionId session{compilation_identity()};
     // Destruction order: regions/logical plan, connection, then database.
@@ -145,6 +330,8 @@ struct NativePlanningSession::Impl {
     std::unique_ptr<d::Connection> connection;
     NativeLogicalPlan logical;
     std::map<p::RegionId, Region> regions;
+    std::map<std::string, std::shared_ptr<TaskProgram>> task_programs;
+    std::map<p::ValueId, d::LogicalType> computational_types;
     std::map<p::NodeId, p::PhysicalNodePtr> shared_snapshots;
     std::map<uint32_t, NativeTaskSource> proxies;
     std::map<uint32_t, TableDefinition> fixed_sources;
@@ -1511,8 +1698,11 @@ struct NativePlanningSession::Impl {
                     declared->columns.size() == input.columns.size(), "fragment input lineage differs");
                 require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "fragment proxy port exhausted");
                 NativeTaskSource source{next_proxy++, "physical-stage-input-" + std::to_string(session.value) + "-" +
-                    std::to_string(input.port), input.schema};
-                register_native_fragment_source(*connection, native_source_definition(source));
+                    std::to_string(request.node.id.value) + "-" + std::to_string(input.port), input.schema};
+                auto typed_source = native_source_definition(source);
+                for (size_t i = 0; i < input.source_columns.size(); ++i)
+                    typed_source.types[i] = computational_type(input.source_columns[i]);
+                register_native_fragment_source(*connection, typed_source);
                 result.ports.push_back({input.port, source.port}); inputs.push_back(std::move(source));
             }
             const bool compound = request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
@@ -1543,14 +1733,9 @@ struct NativePlanningSession::Impl {
                                 b.port == input.port && b.value.value == value.value; });
                         if (frozen != info.bindings.end()) {
                             const auto &type = info.inputs.at(side).proxy.types.at(frozen->ordinal);
-                            if (native_value_codec_type(type)) {
+                            if (native_value_codec_type(type))
                                 require(value.role == boundary_role(type) && value.type.id() == d::LogicalTypeId::BLOB &&
                                     value.comparison.domain == comparison(type).domain, "state input signature differs");
-                                d::vector<d::unique_ptr<d::ParsedExpression>> args;
-                                args.push_back(std::move(column));
-                                args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(type)));
-                                column = state_function(type.IsAggregateState()?native_state_unpack:native_value_unpack, std::move(args));
-                            }
                         }
                     }
                     column->SetAlias(d::Identifier(name)); select.select_list.push_back(std::move(column));
@@ -1598,19 +1783,12 @@ struct NativePlanningSession::Impl {
             if (compound) {
                 const auto &info = get(request.node.regions.front()).info;
                 require(info.inputs.size() == inputs.size(), "compound region input arity");
-                auto fragment = [&] {
-                    if (!request.range) return serialize_native_fragment(*connection, body);
-                    auto range = *request.range;
-                    range.data_port = info.inputs.at(range.data_port).proxy.port;
-                    if (range.role == NativeRangeRole::Route) range.bounds_port = info.inputs.at(range.bounds_port).proxy.port;
-                    return serialize_native_range_fragment(*connection, body, range);
-                }();
                 std::vector<NativeFragmentInput> replacements;
                 for (size_t side = 0; side < inputs.size(); ++side) {
                     auto &query = proxy_queries[side];
                     replacements.push_back({info.inputs[side].proxy, std::move(query)});
                 }
-                body.root = restore_native_fragment(*connection, fragment, replacements);
+                rebind_native_fragment_inputs(*connection, body, replacements);
             } else {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
@@ -1774,39 +1952,11 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context,body.root);
             });
         }
-        // Encode only at the materialization boundary; state-valued expressions
-        // inside the region retain DuckDB's original type and combine semantics.
-        if (std::any_of(body.root->types.begin(), body.root->types.end(),
-                [](const d::LogicalType &type) { return native_value_codec_type(type); })) {
-            register_native_state_functions(*connection);
-            connection->context->RunFunctionInTransaction([&] {
-                auto binder = d::Binder::CreateBinder(*connection->context);
-                const auto bindings = body.root->GetColumnBindings();
-                d::FunctionBinder functions(*connection->context);
-                auto &pack = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
-                    d::QualifiedName("system", "main", d::Identifier(native_state_pack)));
-                d::vector<d::unique_ptr<d::Expression>> expressions;
-                for (size_t i = 0; i < bindings.size(); ++i) {
-                    d::unique_ptr<d::Expression> expression = d::make_uniq<d::BoundColumnRefExpression>(body.root->types[i], bindings[i]);
-                    if (native_value_codec_type(body.root->types[i])) {
-                        require(!request.public_result && request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]),
-                            "private aggregate state cannot be a public result");
-                        d::vector<d::unique_ptr<d::Expression>> args; args.push_back(std::move(expression));
-                        d::ErrorData error;
-                        auto &codec=body.root->types[i].IsAggregateState()?pack:
-                            d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
-                                d::QualifiedName("system","main",d::Identifier(native_value_pack)));
-                        expression = functions.BindScalarFunction(codec, std::move(args), error, false, binder.get());
-                        if (!expression) error.Throw();
-                    }
-                    expressions.push_back(std::move(expression));
-                }
-                auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
-                projection->children.push_back(std::move(body.root)); projection->ResolveOperatorTypes();
-                body.root = std::move(projection);
-                d::Planner::VerifyPlan(*connection->context, body.root);
-            });
-        }
+        // The compiler keeps original computational types through composition.
+        for (size_t i = 0; i < body.root->types.size(); ++i)
+            if (native_value_codec_type(body.root->types[i]))
+                require(!request.public_result && request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]),
+                    "private aggregate state cannot be a public result");
         body.types = body.root->types; body.names.clear();
         for (const auto &field : request.output_schema) body.names.emplace_back(field.name);
         // Session proxy identities name immutable region templates. Wire ports
@@ -1816,54 +1966,56 @@ struct NativePlanningSession::Impl {
         d::Connection encoding_connection(*database);
         std::vector<NativeFragmentInput> local_inputs;
         std::map<uint32_t, uint32_t> local_ports;
+        const auto typed_sources = native_fragment_sources(*body.root);
         for (size_t side = 0; side < result.fragment.sources.size(); ++side) {
             auto &source = result.fragment.sources[side];
-            const auto original = native_source_definition(source);
+            const auto found = std::find_if(typed_sources.begin(), typed_sources.end(),
+                [&](const auto &value) { return value.port == source.port; });
+            require(found != typed_sources.end(), "typed Task source missing");
+            const auto original = *found;
             const auto port = static_cast<uint32_t>(side + 1);
             require(local_ports.emplace(source.port, port).second, "duplicate fragment source identity");
             source.port = port;
-            register_native_fragment_source(encoding_connection, native_source_definition(source));
+            auto local_source = original; local_source.port = port;
+            register_native_fragment_source(encoding_connection, local_source);
             local_inputs.push_back({original,
                 encoding_connection.TableFunction(native_source_function(port))->GetQueryNode()});
         }
         rebind_native_fragment_inputs(encoding_connection, body, local_inputs);
         for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
-        auto fragment = [&] {
-            if (request.range) {
-                auto range = *request.range;
-                auto native_port = [&](uint32_t physical) {
-                    const auto port = std::find_if(result.ports.begin(), result.ports.end(),
-                        [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
-                    require(port != result.ports.end(), "unknown Range physical port"); return port->native_port;
-                };
-                range.data_port = native_port(range.data_port);
-                if (range.role == NativeRangeRole::Route) range.bounds_port = native_port(range.bounds_port);
-                return serialize_native_range_fragment(encoding_connection, body, range);
-            }
-            if (request.kind == p::PhysicalNodeKind::TopN)
-                return serialize_native_topn_fragment(encoding_connection, body, NativeTopNRole::Global);
-            if (request.hash_lineage) return serialize_native_hash_lineage_fragment(encoding_connection, body);
-            if (request.kind == p::PhysicalNodeKind::CompleteAggregate)
-                return serialize_native_complete_aggregate_fragment(encoding_connection,body);
-            if (!request.broadcast) return serialize_native_fragment(encoding_connection, body);
-            auto native_port = [&](uint32_t physical) {
-                const auto port = std::find_if(result.ports.begin(), result.ports.end(),
-                    [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
-                require(port != result.ports.end(), "unknown Broadcast physical port"); return port->native_port;
-            };
-            if (request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin)
-                return serialize_native_partitioned_nested_loop_fragment(encoding_connection,body,
-                    NativeBroadcastJoin{native_port(request.broadcast->build_port),native_port(request.broadcast->probe_port)});
-            return serialize_native_broadcast_fragment(encoding_connection, body,
-                NativeBroadcastJoin{native_port(request.broadcast->build_port), native_port(request.broadcast->probe_port)});
-        }();
-        if (request.kind == p::PhysicalNodeKind::Distinct || request.kind == p::PhysicalNodeKind::OrderedDistinct ||
-            request.kind == p::PhysicalNodeKind::Window) {
-            // This selected implementation consumes a complete Single domain.
-            // The codec accepts this stronger requirement for keyed operators.
-            fragment.partitioning = NativePartitionContract{};
+        auto program = std::make_shared<TaskProgram>();
+        program->body = std::move(body);
+        program->sources = std::move(result.fragment.sources);
+        program->output_schema = request.output_schema;
+        program->hash_lineage = request.hash_lineage;
+        program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
+        program->single_domain = request.kind == p::PhysicalNodeKind::Distinct ||
+            request.kind == p::PhysicalNodeKind::OrderedDistinct || request.kind == p::PhysicalNodeKind::Window;
+        auto native_port = [&](uint32_t physical) {
+            const auto port = std::find_if(result.ports.begin(), result.ports.end(),
+                [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
+            require(port != result.ports.end(), "unknown physical input port"); return port->native_port;
+        };
+        if (request.range) {
+            program->range = request.range;
+            program->range->data_port = native_port(program->range->data_port);
+            if (program->range->role == NativeRangeRole::Route)
+                program->range->bounds_port = native_port(program->range->bounds_port);
         }
-        result.fragment = native_task_fragment(fragment, std::move(result.fragment.sources), request.output_schema);
+        if (request.kind == p::PhysicalNodeKind::TopN) program->topn = NativeTopNRole::Global;
+        if (request.broadcast) {
+            program->broadcast = NativeBroadcastJoin{native_port(request.broadcast->build_port), native_port(request.broadcast->probe_port)};
+            program->nested_loop = request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin;
+        }
+        if (!request.public_result)
+            for (size_t i = 0; i < request.node.outputs.front().columns.size(); ++i) {
+                const auto value = request.node.outputs.front().columns[i].value;
+                const auto &type = program->body.types.at(i);
+                const auto inserted = computational_types.emplace(value, type);
+                require(inserted.second || inserted.first->second.EqualsIncludingCollation(type),
+                    "ValueId changes computational type during Task construction");
+            }
+        result.fragment = materialize(program);
         return result;
     }
     p::DraftPhysicalPlan finish(const Schema *public_schema = nullptr) {
@@ -2010,9 +2162,21 @@ std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSes
     if ((broadcast || partial) && ps != NativePartitionScope::RowLocal && ps != NativePartitionScope::BroadcastJoin &&
         ps != NativePartitionScope::MapPipeline) return {};
     auto &impl = session.state();
-    d::Connection parent_connection(*impl.database), child_connection(*impl.database), encoding(*impl.database);
-    auto parent = restore_native_task_plan(parent_connection, producer);
-    auto child = restore_native_task_plan(child_connection, consumer);
+    const auto parent_program = impl.task_programs.find(encode_native_task_fragment(producer));
+    const auto child_program = impl.task_programs.find(encode_native_task_fragment(consumer));
+    require(parent_program != impl.task_programs.end() && child_program != impl.task_programs.end(),
+        "composition requires compiler-owned typed Task programs");
+    d::Connection encoding(*impl.database);
+    auto parent = impl.copy_program(*parent_program->second);
+    auto child = impl.copy_program(*child_program->second);
+    const auto parent_sources = native_fragment_sources(*parent.root);
+    const auto child_sources = native_fragment_sources(*child.root);
+    const auto definition = [&](const NativeTaskSource &source, const auto &typed) {
+        const auto found = std::find_if(typed.begin(), typed.end(),
+            [&](const auto &value) { return value.port == source.port; });
+        require(found != typed.end(), "composition typed source missing");
+        return *found;
+    };
     const auto height = [](const auto &self, const d::LogicalOperator &op) -> size_t {
         size_t result = 1;
         for (const auto &child : op.children) result = std::max(result,1 + self(self,*child));
@@ -2026,22 +2190,24 @@ std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSes
     p::FusedPhysicalFragment result;
     std::vector<NativeTaskSource> sources;
     uint32_t next = 1;
-    auto external = [&](const NativeTaskSource &source, auto &mapping) {
+    auto external = [&](const NativeTaskSource &source, const NativeFragmentSource &typed, auto &mapping) {
         auto target = source; target.port = next++;
         mapping.emplace(source.port, target.port); sources.push_back(target);
-        register_native_fragment_source(encoding, native_source_definition(target));
+        auto local = typed; local.port = target.port;
+        register_native_fragment_source(encoding, local);
         return encoding.TableFunction(native_source_function(target.port))->GetQueryNode();
     };
     std::vector<NativeFragmentInput> parent_inputs;
     for (const auto &source : producer.sources)
-        parent_inputs.push_back({native_source_definition(source), external(source, result.producer_ports)});
+        parent_inputs.push_back({definition(source, parent_sources),
+            external(source, definition(source, parent_sources), result.producer_ports)});
     rebind_native_fragment_inputs(encoding, parent, parent_inputs);
     auto upstream = std::make_shared<NativeLogicalPlan>(std::move(parent));
     std::vector<NativeFragmentInput> child_inputs;
     for (const auto &source : consumer.sources) {
-        NativeFragmentInput binding; binding.source = native_source_definition(source);
+        NativeFragmentInput binding; binding.source = definition(source, child_sources);
         if (source.port == consumed) binding.logical = upstream;
-        else binding.query = external(source, result.consumer_ports);
+        else binding.query = external(source, binding.source, result.consumer_ports);
         child_inputs.push_back(std::move(binding));
     }
     rebind_native_fragment_inputs(encoding, child, child_inputs);
@@ -2060,16 +2226,19 @@ std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSes
     };
     inherited(producer, result.producer_ports);
     if (broadcast) builds.push_back(result.consumer_ports.at(consumer.partitioning.broadcast->build_port));
-    NativeFragment fragment;
+    auto program = std::make_shared<NativePlanningSession::Impl::TaskProgram>();
+    program->body = std::move(child);
+    program->sources = std::move(sources);
+    program->output_schema = consumer.output_schema;
     if (!builds.empty()) {
         if (!probe) return {};
-        fragment = serialize_native_map_fragment(encoding, child, probe, builds);
-    } else if (!consumer.output_lineage.empty())
-        fragment = serialize_native_hash_lineage_fragment(encoding, child);
-    else if (ps == NativePartitionScope::HashAggregate)
-        fragment = serialize_native_complete_aggregate_fragment(encoding, child);
-    else fragment = serialize_native_fragment(encoding, child);
-    result.fragment = native_task_fragment(fragment, std::move(sources), consumer.output_schema);
+        program->probe = probe; program->builds = std::move(builds);
+    } else {
+        program->hash_lineage = !consumer.output_lineage.empty();
+        program->complete_aggregate = parent_program->second->complete_aggregate || ps == NativePartitionScope::HashAggregate;
+        program->single_domain = parent_program->second->single_domain;
+    }
+    result.fragment = impl.materialize(program);
     validate_native_task_fragment(result.fragment);
     return result;
 }

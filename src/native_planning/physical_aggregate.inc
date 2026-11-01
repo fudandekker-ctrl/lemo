@@ -32,6 +32,8 @@ NativeRegionInput state_input(p::OutputRef parent, const p::DraftPhysicalPlan &d
     NativeTaskSource source{next_proxy++, "physical-state-input-" + std::to_string(session.value) + "-" +
         std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
     auto proxy = native_source_definition(source);
+    const auto &columns = draft.plan().output(parent).columns;
+    for (size_t i = 0; i < columns.size(); ++i) proxy.types[i] = computational_type(columns[i]);
     register_native_fragment_source(*connection, proxy);
     return {0, parent, std::move(proxy)};
 }
@@ -86,18 +88,20 @@ NativeLogicalPlan state_consumer(const NativeRegionInput &input, size_t groups,
         if (merge) query->groups.group_expressions.push_back(state_column(input.proxy.names[i]));
     }
     for (size_t i = 0; i < state_types.size(); ++i) {
-        d::vector<d::unique_ptr<d::ParsedExpression>> arguments;
-        arguments.push_back(state_column(input.proxy.names[groups + i]));
-        arguments.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(state_types[i])));
-        auto expression = state_function(native_state_unpack, std::move(arguments));
+        require(input.proxy.types[groups + i].EqualsIncludingCollation(state_types[i]),
+            "aggregate phase input state type differs");
+        auto expression = state_column(input.proxy.names[groups + i]);
         if (merge) {
             d::vector<d::unique_ptr<d::ParsedExpression>> combine;
             combine.push_back(std::move(expression));
             expression = state_function("combine_aggr", std::move(combine));
         }
-        d::vector<d::unique_ptr<d::ParsedExpression>> consume;
-        consume.push_back(std::move(expression));
-        query->select_list.push_back(state_function(merge ? native_state_pack : "finalize", std::move(consume)));
+        if (!merge) {
+            d::vector<d::unique_ptr<d::ParsedExpression>> consume;
+            consume.push_back(std::move(expression));
+            expression = state_function("finalize", std::move(consume));
+        }
+        query->select_list.push_back(std::move(expression));
     }
     NativeLogicalPlan result;
     connection->context->RunFunctionInTransaction([&] {
@@ -149,24 +153,9 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
             state_types.push_back(expression->GetReturnType());
         }
         local->ResolveOperatorTypes();
-        const auto bindings = local->GetColumnBindings();
-        d::vector<d::unique_ptr<d::Expression>> expressions;
-        d::FunctionBinder functions(*connection->context);
-        auto &pack = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection->context,
-            d::QualifiedName("system", "main", d::Identifier(native_state_pack)));
-        for (size_t i = 0; i < bindings.size(); ++i) {
-            d::unique_ptr<d::Expression> expression = d::make_uniq<d::BoundColumnRefExpression>(local->types[i],bindings[i]);
-            if (i >= groups) {
-                d::vector<d::unique_ptr<d::Expression>> arguments; arguments.push_back(std::move(expression));
-                d::ErrorData error;
-                expression = functions.BindScalarFunction(pack,std::move(arguments),error,false,binder.get());
-                if (!expression) error.Throw();
-            }
-            expressions.push_back(std::move(expression));
-        }
-        auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(expressions));
-        projection->children.push_back(std::move(local)); projection->ResolveOperatorTypes();
-        partial.root = std::move(projection); partial.types = partial.root->types;
+        // Aggregate phases exchange native state values inside a Task. The
+        // Task materialization adapter owns the transport envelope.
+        partial.root = std::move(local); partial.types = partial.root->types;
         for (size_t i = 0; i < partial.types.size(); ++i) partial.names.emplace_back("__physical_state_" + std::to_string(i));
         d::Planner::VerifyPlan(*connection->context, partial.root);
     });
@@ -179,7 +168,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     }
     for (size_t i = 0; i < state_types.size(); ++i) {
         p::PhysicalColumn column{allocate_id<p::ValueId>(next_value), "__state_" + std::to_string(i),
-            d::LogicalType::BLOB, false, p::ValueRole::AggregateState, comparison(d::LogicalType::BLOB)};
+            d::LogicalType::BLOB, false, p::ValueRole::AggregateState, comparison(state_types[i])};
         state_columns.push_back(column);
         const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
         d::vector<d::LogicalType> arguments;
@@ -227,7 +216,8 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
         const auto name = aggregate.expressions[i-groups]->Cast<d::BoundAggregateExpression>()
             .Function().GetName().GetIdentifierName();
         final_columns.push_back({allocate_id<p::ValueId>(next_value),"__aggregate_" + std::to_string(i-groups),
-            final_types[i],name != "count" && name != "count_star",p::ValueRole::Business,comparison(op.types[i])});
+            native_value_codec_type(final_types[i]) ? d::LogicalType::BLOB : final_types[i],
+            name != "count" && name != "count_star", boundary_role(final_types[i]), comparison(op.types[i])});
     }
     auto final_description = state_description(merge_ref,std::move(final_columns),
         groups ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete,draft);
