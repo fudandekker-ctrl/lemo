@@ -1,7 +1,6 @@
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
-#include "../task_plan_fixture.hpp"
-#include "../native_task_fragment_fixture.hpp"
+#include "../native_resource_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include <transport.grpc.pb.h>
@@ -186,6 +185,60 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     return task;
 }
 
+// The fixture owns this fixed Stage/Task topology; only computation is bound
+// and encoded by production APIs. No distributed strategy is selected here.
+cspark::NativeQuery aggregate_query(const cspark::TableDefinition &source, bool final = false) {
+    using namespace cspark;
+    auto query=test::scan_query_fixture("task_input",source);
+    auto &block=query.native_blocks.front();block.aggregation=true;
+    const auto key=test::query_column(query,1,"user_id");block.groups={key};
+    const DataType decimal{TypeKind::Decimal,38,0};
+    block.aggregates={{"sum",decimal,{cast_expression(test::query_column(query,1,source.schema[1].name),decimal)}}};
+    test::query_outputs(query,{{"user_id",key},{final?"total":"partial_sum",test::aggregate_reference(decimal,1)}});
+    return query;
+}
+cspark::ExecutionPlan aggregate_plan(const std::vector<fs::path> &files, uint32_t partitions = 2) {
+    using namespace cspark;
+    const TableDefinition input({"/fixture/input.parquet"},raw_schema());
+    const TableDefinition partial({"/fixture/partial.parquet"},partial_sum_schema());
+    ExecutionPlan plan;plan.partition_count=partitions;
+    PlanStage map;map.native_fragment=test::fixed_task_fragment(aggregate_query(input),{{"task_input",input}});
+    map.exchanges={{1,0,ExchangeKind::Hash,partitions,1}};
+    for(const auto &file:files) {
+        PlanTask task;task.id=map.tasks.size();task.inputs={{fs::absolute(file).lexically_normal(), {}}};
+        task.input_ports={{map.native_fragment->sources.at(0).port,{0}}};
+        task.output_ports={{0,OutputLayout::Hash,partitions,0,1}};map.tasks.push_back(std::move(task));
+    }
+    PlanStage reduce;reduce.id=1;
+    reduce.native_fragment=test::fixed_task_fragment(aggregate_query(partial,true),{{"task_input",partial}});
+    for(uint32_t bucket=0;bucket<partitions;++bucket) {
+        PlanTask task;task.id=bucket;
+        PlanInputPort port;port.port=reduce.native_fragment->sources.at(0).port;port.kind=PartitionReadKind::Shuffle;port.exchange=1;
+        for(const auto &producer:map.tasks) {
+            port.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ProducerPartition{0,producer.id,bucket,0}});
+        }
+        task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};reduce.tasks.push_back(std::move(task));
+    }
+    plan.stages={map,reduce};plan.result_stage=1;return plan;
+}
+cspark::NativeTaskFragment combined_fragment() {
+    using namespace cspark;
+    const TableDefinition source({"/fixture/partial.parquet"},partial_sum_schema());
+    auto query=test::scan_query_fixture("left",source);
+    auto right=query.native_blocks.front();right.inputs[0].source=2;
+    query.relational->relations.push_back({2,"right","s",TableDefinition({},source.schema)});
+    NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;
+    combined.left=1;combined.right=2;combined.output_schema=source.schema;
+    NativeQueryBlock result;result.inputs={{0,3,"u",source.schema}};
+    result.joins={{1,0,0,NativeJoinKind::Inner,{}}};result.join_root=1;result.aggregation=true;
+    const auto key=bind_column(1,"u",source.schema,"user_id");result.groups={key};
+    const DataType decimal{TypeKind::Decimal,38,0};
+    result.aggregates={{"sum",decimal,{bind_column(1,"u",source.schema,"partial_sum")}}};
+    result.projections={{"user_id",key},{"total",test::aggregate_reference(decimal,1)}};result.output_schema=total_schema();
+    query.native_blocks={query.native_blocks.front(),right,combined,result};query.native_root=4;
+    return test::fixed_task_fragment(query,{{"left",source},{"right",source}});
+}
+
 void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     fs::create_directories(root);
     cspark::DuckDBExecutor db((root/"spill").string());
@@ -195,24 +248,34 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     Worker worker(executable,root/"worker");
     cspark::NetworkClient client(worker.endpoint);
     const auto instance=client.health();
-    auto plan=cspark::test::aggregate_tasks({a,b},1);
+    auto plan=aggregate_plan({a,b},1);
     auto source=plan.stages[0], sibling=plan.stages[0], sink=plan.stages[1];
     source.tasks={source.tasks[0]};
     sibling.id=2; sibling.tasks={sibling.tasks[1]}; sibling.tasks[0].id=0;
-    cspark::test::slow_fragment(*sibling.local_plan,200000000);
-    sibling.exchanges={{3,0,cspark::ExchangeKind::Hash,1,1}};
+    const cspark::TableDefinition raw({"/fixture/input.parquet"},cspark::raw_schema());
+    auto delayed=cspark::test::delayed_query_fixture(aggregate_query(raw),200000000);
+    auto &work=delayed.native_blocks[1].aggregates[0];
+    work.arguments[0]=cspark::cast_expression(work.arguments[0],work.type);
+    sibling.native_fragment=cspark::test::fixed_task_fragment(delayed,{{"task_input",raw}});
+    sibling.tasks[0].input_ports[0].port=sibling.native_fragment->sources.at(0).port;
+    // The Union aggregate needs the complete sibling bag. One Gather file
+    // preserves the old single-bucket edge without changing the Stage graph.
+    sibling.exchanges={{3,0,cspark::ExchangeKind::Gather,1,0}};
+    sibling.tasks[0].output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
     cspark::PlanStage middle;middle.id=1;
-    middle.local_plan=cspark::test::identity_fragment(cspark::partial_sum_schema());
-    cspark::PlanTask task=cspark::test::source_task(0,{{{},cspark::ProducerPartition{0,0,0}}});
-    task.input_ports[0].kind=cspark::PartitionReadKind::Shuffle;task.input_ports[0].exchange=1;middle.tasks={task};
-    sink.id=3;
-    auto fragment=cspark::test::aggregate_fragment(true);fragment.inputs.push_back({1,cspark::partial_sum_schema()});
-    cspark::LocalPlanNode peer=fragment.nodes[0];peer.id=2;peer.input_port=1;
-    cspark::LocalPlanNode combine;combine.id=3;combine.kind=cspark::LocalNodeKind::UnionAll;
-    combine.children={0,2};combine.schema=cspark::partial_sum_schema();
-    fragment.nodes[1].children={3};fragment.nodes.insert(fragment.nodes.end(),{peer,combine});sink.local_plan=fragment;
+    const cspark::TableDefinition partial({"/fixture/partial.parquet"},cspark::partial_sum_schema());
+    middle.native_fragment=cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("middle",partial),{{"middle",partial}});
+    cspark::PlanTask task;task.id=0;task.inputs={{{},cspark::ProducerPartition{0,0,0}}};
+    task.input_ports={{middle.native_fragment->sources.at(0).port,{0},cspark::PartitionReadKind::Shuffle,1}};
+    task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};middle.tasks={task};
+    sink.id=3;sink.native_fragment=combined_fragment();
     sink.tasks[0].inputs={{{},cspark::ProducerPartition{1,0,0}},{{},cspark::ProducerPartition{2,0,0}}};
-    sink.tasks[0].input_ports={{0,{0},cspark::PartitionReadKind::Narrow,0},{1,{1},cspark::PartitionReadKind::Shuffle,3}};
+    sink.tasks[0].input_ports.clear();
+    for(const auto &input:sink.native_fragment->sources) {
+        check(input.identity=="left" || input.identity=="right","unknown combined source");
+        const bool left=input.identity=="left";
+        sink.tasks[0].input_ports.push_back({input.port,{left?0u:1u},left?cspark::PartitionReadKind::Narrow:cspark::PartitionReadKind::Gather,left?0u:3u});
+    }
     plan.stages={source,middle,sibling,sink};plan.result_stage=3;
     cspark::ClusterRegistry registry(3600000);cspark::FifoTaskQueue fifo;
     registry.register_worker(client.inventory(instance).worker_id,instance,worker.endpoint);
@@ -318,7 +381,7 @@ void run_memory_state(const fs::path &root) {
     db.query("COPY (SELECT i::BIGINT user_id, i::BIGINT amount FROM range(100) t(i)) TO "+cspark::sql_string(source.string())+" (FORMAT PARQUET)");
     cspark::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
     cspark::test::RegisteredCoordinator query(root/"query",{server.endpoint()});
-    const auto output=query.execute(cspark::test::aggregate_tasks({source},4));
+    const auto output=query.execute(aggregate_plan({source},4));
     int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
     check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
     check(!query.request_cancel(),"late cancellation overwrote successful publication");
@@ -327,7 +390,7 @@ void run_memory_state(const fs::path &root) {
         check(ext!=".reservation" && ext!=".remote" && ext!=".selected" && name!="execution.context" && name!="stage-rounds" && name!="coordinator.lock","memory query persisted recovery state");
     }
     cspark::test::RegisteredCoordinator failed(root/"failed",{server.endpoint()});
-    rejects([&]{failed.execute(cspark::test::aggregate_tasks({root/"missing.parquet"}));},"missing input");
+    rejects([&]{failed.execute(aggregate_plan({root/"missing.parquet"}));},"missing input");
     check(!fs::exists(root/"failed/query.failed") && !fs::exists(root/"failed/tasks"),"failed query wrote recovery authority");
     check(!failed.request_cancel(true),"pre-commit cancellation overwrote failed execution");
     cspark::NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"replay-source");

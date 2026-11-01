@@ -503,6 +503,8 @@ if(BUILD_TESTING)
   set_tests_properties(network_cluster PROPERTIES TIMEOUT 60)
   add_test(NAME network_lifecycle COMMAND network_test --lifecycle $<TARGET_FILE:cspark>)
   set_tests_properties(network_lifecycle PROPERTIES TIMEOUT 60)
+  add_test(NAME network_concurrent_recovery COMMAND network_test --dag-recovery $<TARGET_FILE:cspark>)
+  set_tests_properties(network_concurrent_recovery PROPERTIES TIMEOUT 60)
   include(cmake/TestLabels.cmake)
 endif()
 
