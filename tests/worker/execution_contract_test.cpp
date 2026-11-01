@@ -992,20 +992,43 @@ int main(int argc,char **argv) {
             require(rejected,"out-of-range DATE converted to TIMESTAMP");
         }
         {
+            DuckDBExecutor values_executor(instance);
             const Schema fields{{1,"v",{},true}};const auto source=directory/"input-values.parquet",empty=directory/"input-values-empty.parquet",output=directory/"input-values-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE i%17 END::BIGINT v FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-            LocalPlan plan;plan.version=57;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
-            LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.children={0};values.schema={{2,"cell",{},true}};values.expressions={column(0,fields[0]),integer_expression(7)};
-            plan.nodes={input,values};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
-            {ParquetOutputWriter writer(executor,values.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const Schema output_schema{{2,"cell",{},true}};
+            const TableDefinition values_source({source},fields);
+            const auto fragment_for=[&](bool constants) {
+                auto query=test::scan_query_fixture("input_values",values_source);query.native_query_version=21;
+                NativeQueryInput templates;templates.kind=NativeQueryInputKind::Values;templates.alias="template";
+                templates.schema={{1,"ordinal",{},false}};templates.rows={{integer_expression(0)},{integer_expression(1)}};
+                auto &block=query.native_blocks.front();block.inputs.push_back(std::move(templates));
+                block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+                block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",integer_expression(1),integer_expression(1))});block.join_root=3;
+                // Keep a real input product even when both templates are constant.
+                BoundExpression selected{ExpressionKind::Case,{},true};
+                selected.children={comparison_expression("=",test::query_column(query,2,"ordinal"),integer_expression(0)),
+                    constants?integer_expression(7):test::query_column(query,1,"v"),integer_expression(constants?8:7)};
+                test::query_outputs(query,{{"cell",std::make_shared<const BoundExpression>(std::move(selected))}});
+                block.output_schema=output_schema;
+                return decode_native_task_fragment(encode_native_task_fragment(test::fixed_task_fragment(query,{{"input_values",values_source}})));
+            };
+            const auto bind_input=[](NativeTaskFragment fragment,const fs::path &file) {
+                require(fragment.sources.size()==1,"input VALUES lost its single scan dependency");
+                NativeFileInput input;input.port=fragment.sources.at(0).port;input.locations={file.string()};
+                return DuckDBPlan{[fragment=std::move(fragment),input](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,{input});
+                }};
+            };
+            const auto plan=fragment_for(false);
+            {ParquetOutputWriter writer(values_executor,output_schema,{output});values_executor.query(bind_input(plan,source),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto scan="read_parquet("+sql_string(source.string())+")";const auto expected="SELECT v FROM "+scan+" UNION ALL SELECT 7::BIGINT FROM "+scan;
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"input VALUES row expansion/NULL/duplicate/chunk mismatch");
-            require(executor.query(bind_local_output(plan,{{0,{empty}}},0)).rows==0,"empty input VALUES emitted literal rows");
-            auto constants=plan;constants.nodes[1].expressions={integer_expression(7),integer_expression(8)};
-            require(executor.query(bind_local_output(constants,{{0,{source}}},0)).rows==12000,"constant VALUES ignored input cardinality");
-            require(executor.query(bind_local_output(constants,{{0,{empty}}},0)).rows==0,"constant VALUES ignored empty input");
+            require(values_executor.query(bind_input(plan,empty)).rows==0,"empty input VALUES emitted literal rows");
+            const auto constants=fragment_for(true);
+            require(values_executor.query(bind_input(constants,source)).rows==12000,"constant VALUES ignored input cardinality");
+            require(values_executor.query(bind_input(constants,empty)).rows==0,"constant VALUES ignored empty input");
         }
         {
             DuckDBExecutor values_executor(instance);
