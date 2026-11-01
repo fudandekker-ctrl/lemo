@@ -24,9 +24,9 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 独立验收边界在当前 Worker 任务内实现，不以额外切 Stage 代替。失败或未选中 Attempt 的贡献不能累加，固定来源不随重试或 HAVING 改变。
 
-### 可选原生规划的状态路径
+### 原生规划的状态路径
 
-`cspark.native_planning` 对已证明的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX
+原生规划对已证明的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX
 使用 DuckDB `EXPORT_STATE`、`combine_aggr`、`finalize`。AVG 合并原生 count/sum 状态，
 不平均分区均值；不为此路径重新实现聚合 buffer。文本/BLOB 等变长 MIN/MAX、缺少状态
 类型或 combine callback 的实现，以及其他未证明组合，保持原完整组 Hash/Gather。

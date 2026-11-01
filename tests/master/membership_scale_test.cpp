@@ -1,3 +1,4 @@
+#include "../worker_inventory_fixture.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/master/scheduler_backend.hpp"
 #include "cspark/transport/server.hpp"
@@ -28,7 +29,7 @@ void registration_storms() {
             ++entered;std::unique_lock<std::mutex> lock(mutex);
             check(wake.wait_for(lock,std::chrono::seconds(3),[&]{return released;}),"registration gate deadline");
         }
-        return decode_worker_inventory(inventory(incarnation=="old" || incarnation=="new" ? "replace" : incarnation));
+        return test_fixture::decode_fixture_worker_inventory(inventory(incarnation=="old" || incarnation=="new" ? "replace" : incarnation));
     };
     ClusterRegistry registry(500,1000,reader);
     const Endpoint endpoint{"127.0.0.1",12345};
@@ -42,7 +43,7 @@ void registration_storms() {
         try {registry.register_worker("overflow","overflow",{"127.0.0.1",12348});}catch(const WorkerBusy &){busy=true;}
         check(busy && entered==2,"join storm exceeded verification budget");
         for (unsigned i=0;i<8;++i) {
-            check(registry.heartbeat_report("healthy","healthy",healthy,decode_worker_inventory(inventory("healthy"))),"join storm blocked established heartbeat");
+            check(registry.heartbeat_report("healthy","healthy",healthy,test_fixture::decode_fixture_worker_inventory(inventory("healthy"))),"join storm blocked established heartbeat");
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
         }
     } catch (...) {{std::lock_guard<std::mutex> lock(mutex);released=true;}wake.notify_all();throw;}
@@ -58,24 +59,24 @@ void registration_storms() {
     const auto replacement=registry.register_worker("replace","new",{"127.0.0.1",12349});
     {std::lock_guard<std::mutex> lock(mutex);released=true;}wake.notify_all();
     check(old.get(),"late old verification replaced the new process");
-    check(registry.heartbeat_report("replace","new",replacement,decode_worker_inventory(inventory("replace"))),"new process was fenced by old verification");
+    check(registry.heartbeat_report("replace","new",replacement,test_fixture::decode_fixture_worker_inventory(inventory("replace"))),"new process was fenced by old verification");
 }
 void history_gc() {
-    ClusterRegistry registry(500,1000,[](const Endpoint &,const std::string &id){return decode_worker_inventory(inventory(id));});
+    ClusterRegistry registry(500,1000,[](const Endpoint &,const std::string &id){return test_fixture::decode_fixture_worker_inventory(inventory(id));});
     const Endpoint endpoint{"127.0.0.1",12345};
     const auto old=registry.register_worker("old","old",endpoint);
     auto hooks=registry.scheduling();const auto node=hooks.discover()[0];
     std::this_thread::sleep_for(std::chrono::milliseconds(550));
     const auto replacement=registry.register_worker("new","new",endpoint);
-    check(!hooks.valid(node) && !registry.heartbeat_report("old","old",old,decode_worker_inventory(inventory("old"))),"endpoint reuse revived old identity");
-    check(registry.heartbeat_report("new","new",replacement,decode_worker_inventory(inventory("new"))),"lost endpoint could not be reused");
+    check(!hooks.valid(node) && !registry.heartbeat_report("old","old",old,test_fixture::decode_fixture_worker_inventory(inventory("old"))),"endpoint reuse revived old identity");
+    check(registry.heartbeat_report("new","new",replacement,test_fixture::decode_fixture_worker_inventory(inventory("new"))),"lost endpoint could not be reused");
     // Exercise production retention (60 seconds), without shortening the clock.
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(63);
     while (!registry.members().empty()) {
         check(std::chrono::steady_clock::now()<deadline,"lost history was not reclaimed");
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    check(!hooks.valid(node) && !registry.heartbeat_report("old","old",old,decode_worker_inventory(inventory("old"))),"reclaimed generation accepted stale report");
+    check(!hooks.valid(node) && !registry.heartbeat_report("old","old",old,test_fixture::decode_fixture_worker_inventory(inventory("old"))),"reclaimed generation accepted stale report");
     const auto again=registry.register_worker("old","old",endpoint);
     check(again!=old,"history reclamation reused an old token");
     std::cout<<"PASS production retention, endpoint reuse, stale reports and old output fencing\n";
@@ -91,7 +92,7 @@ int main(int argc,char **argv) {
         // aliases. Real reverse RPC and TCP acceptance are covered separately.
         std::atomic<size_t> probes{0};
         ClusterRegistry registry(60000,1000,[&](const Endpoint &,const std::string &id) {
-            ++probes;return decode_worker_inventory(inventory(id));
+            ++probes;return test_fixture::decode_fixture_worker_inventory(inventory(id));
         });
         constexpr unsigned count=12000;
         std::vector<SchedulingWorker> workers;workers.reserve(count);
@@ -107,7 +108,7 @@ int main(int argc,char **argv) {
         check(hooks.discover().size()==count,"members above 1024 were rejected");
         for (unsigned i=0;i<count;++i) {
             const auto id="node-"+std::to_string(i);
-            check(registry.heartbeat_report(id,id,workers[i].registration,decode_worker_inventory(inventory(id))),"report rejected");
+            check(registry.heartbeat_report(id,id,workers[i].registration,test_fixture::decode_fixture_worker_inventory(inventory(id))),"report rejected");
             check(hooks.valid(workers[i]),"valid identity lost");
             check(hooks.reserve(workers[i],{"scale",0,i,0}),"reservation failed");
         }
@@ -127,7 +128,7 @@ int main(int argc,char **argv) {
         auto stale=workers.back();stale.registration="stale-generation";
         check(!hooks.valid(stale) && !hooks.reserve(stale,{"stale",0,0,0}),"stale generation admitted");
         check(!registry.heartbeat_report("node-11999","node-11999",stale.registration,
-            decode_worker_inventory(inventory("node-11999"))),"stale report renewed a lease");
+            test_fixture::decode_fixture_worker_inventory(inventory("node-11999"))),"stale report renewed a lease");
         for (unsigned i=0;i<count;++i) hooks.release(workers[i],{"scale",0,i,0});
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();
         std::cout<<"PASS "<<count<<" logical members; "<<probes<<" fixture inventory verifications; report/reserve/refresh/fences; elapsed_ms="<<elapsed<<"\n";

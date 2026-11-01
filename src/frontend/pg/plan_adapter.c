@@ -1631,7 +1631,6 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     if(!q->externalFunctionChecksSet)cspark_pg_unsupported("business query lacks original function permission metadata");
     check_function_permissions(q->externalFunctionChecks);
-    if(!cspark_native_planning)cspark_pg_unsupported("new business preparation requires native planning; legacy planning is retired");
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("native business reads require READ COMMITTED");
     if(IsTransactionBlock() && !XactReadOnly)

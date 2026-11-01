@@ -336,6 +336,8 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 ### 查询载体与历史测试隔离
 
+Worker inventory 的旧文本解码仅归 `tests/worker_inventory_fixture.hpp`，供故障宿主和测试消息转换使用；生产协议库不再公开该解码入口。生产仍使用类型化 protobuf inventory。
+
 生产查询载体为 `plan/native_query.hpp` 的 NativeQuery；元数据绑定为 `plan/source_binding.hpp` 的 SourceBinding。Cluster SubmitPlan/SubmitWritePlan 与 ReadContext 分别使用这两种 protobuf 消息。Statement v2 的 INSERT 目标不含查询图，旧 Statement v1/BoundPlan 不作为运行兼容入口。
 
 旧 BoundPlan codec、关系优化/lowering、线性演示规划及两个 BUILD_TESTING 兼容库均已删除。PG adapter 和原生规划测试直接使用查询块 NativeQuery/SourceBinding；NativeQuery v1–v8 平面查询字段、编解码和 master 构造分支已删除，PG ABI 只接受查询块。调度、Shuffle、Dataset/RDD 与 AQE 测试直接构造现有 LocalPlan/Stage 值。现有 LocalPlan、ExecutionPlan 与 Task 契约继续保留，不能将测试构造器的保留理解为生产有第二套查询规划器。

@@ -18,9 +18,7 @@ psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, 
 
 ### 原生路径的选择与诊断
 
-`cspark.native_planning` 默认开启，所有新业务准备使用原生路径。
-`SET cspark.native_planning=off` 拒绝新的业务准备；有效的缓存原生 generic 计划仍可执行，
-缓存失效或 custom-plan 重新规划时仍需开启。非业务系统查询不受此门禁影响。
+所有新业务准备和缓存失效后的重新规划均使用原生路径，不再提供规划路径切换开关。
 查询形状、Join、聚合、窗口帧和切片的当前准入范围见[能力矩阵](../development/capabilities.md)，
 WITH TIES、RANGE 偏移及求值边界见[SQL 转换契约](../reference/sql-foundations.md)。
 不支持的形状明确拒绝，不自动改走旧规划器；Stage 数量和分布策略以当前 `EXPLAIN` 为准。
@@ -29,7 +27,6 @@ WITH TIES、RANGE 偏移及求值边界见[SQL 转换契约](../reference/sql-fo
 例如已有两个来源都绑定同类型整数 `user_id` 时：
 
 ```sql
-SET cspark.native_planning=on;
 EXPLAIN SELECT l.user_id, count(*)
 FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id
 GROUP BY l.user_id HAVING count(*)>0;

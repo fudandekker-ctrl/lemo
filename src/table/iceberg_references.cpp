@@ -105,8 +105,4 @@ std::vector<std::string> collect_iceberg_references(const std::string &metadata_
     }
     return {references.begin(), references.end()};
 }
-std::vector<std::string> collect_local_iceberg_references(const std::string &metadata_uri,
-    const std::string &table_id, const fs::path &extension_directory) {
-    return collect_iceberg_references(metadata_uri, table_id, extension_directory, LocalFileIO{});
-}
 } // namespace cspark

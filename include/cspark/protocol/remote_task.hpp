@@ -25,7 +25,6 @@ struct WorkerInventory {
     uint64_t snapshot_sequence = 0;
 };
 
-WorkerInventory decode_worker_inventory(const std::string &wire);
 
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
 struct RemoteFile {

@@ -1,3 +1,4 @@
+#include "../worker_inventory_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
@@ -80,7 +81,7 @@ void cleanup_isolation(const fs::path &root) {
     });fixture.start();
     ClusterRegistry registry(500,1000);const auto registration=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
     auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
-    auto inventory=decode_worker_inventory(wire);
+    auto inventory=test_fixture::decode_fixture_worker_inventory(wire);
     check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"initial report rejected");
     check(hooks.reserve(node,{"cleanup",0,0,0}),"cleanup reservation failed");
     hooks.finish_query(node,"cleanup",false);
@@ -385,9 +386,9 @@ int main(int argc,char **argv) {
             set_wire(pushed+" 1 1");check(client.inventory(fixture.incarnation()).task_status_protocol==1,"inventory v4 lost task status capability");
             set_wire(pushed+" 1");rejects([&]{client.inventory(fixture.incarnation());});
             auto sequenced=pushed;sequenced.replace(sequenced.find(" 4 ")+1,1,"5");
-            check(decode_worker_inventory(sequenced+" 1 1 17").snapshot_sequence==17,"inventory v5 lost snapshot order");
-            rejects([&]{decode_worker_inventory(sequenced+" 1 1 0");});
-            rejects([&]{decode_worker_inventory(sequenced+" 1 1");});
+            check(test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 17").snapshot_sequence==17,"inventory v5 lost snapshot order");
+            rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 0");});
+            rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1");});
             set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
             ClusterRegistry registry(5000,1000);
             auto old_task = prefix.str(); const auto capability = old_task.find(" 5 8 ");

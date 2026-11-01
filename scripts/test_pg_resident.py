@@ -1173,7 +1173,6 @@ print(json.dumps(result))
             print('PASS resident PG physical-operators-first-batch',root)
             return
         if args.case=='physical-pipeline':
-            query('SET cspark.native_planning=on')
             scenarios=[
                 ('read','SELECT user_id,amount FROM business.orders',False),
                 ('filter','SELECT user_id,amount FROM business.orders WHERE amount>995',False),
@@ -1202,27 +1201,27 @@ print(json.dumps(result))
             print('PASS resident PG physical-pipeline',root)
             return
         if args.case=='native-default':
-            assert query('SHOW cspark.native_planning')==[['on']]
             assert query('SELECT 1')==[['1']]
             query('SET plan_cache_mode=force_generic_plan')
             query('PREPARE native_default_cached(bigint) AS SELECT count(*) FROM business.orders WHERE user_id>$1')
             assert query('EXECUTE native_default_cached(997)')==[['2']]
             before=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
             assert before['Planning Path']=='native' and before['Fallback'].startswith('disabled'),before
-            query('SET cspark.native_planning=off')
             assert query('EXECUTE native_default_cached(998)')==[['1']]
             after=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
             assert after['Planning Path']=='native' and after['Distributed Plan']==before['Distributed Plan'],after
-            for sql in ['SELECT count(*) FROM business.orders','PREPARE native_default_denied AS SELECT count(*) FROM business.orders']:
-                failed(sql,'0A000')
-            assert query('SELECT 1')==[['1']]
-            query('SET cspark.native_planning=on; DEALLOCATE native_default_cached; SET plan_cache_mode=auto')
             assert query('SELECT count(*) FROM business.orders')==[['1000']]
-            (root/'native-default.json').write_text(json.dumps({'default':'on','off_new_business_refused':True,'cached_generic_native_preserved':True,'system_sql_preserved':True},indent=2)+'\n')
-            print('PASS default native planning/new preparation fence/cached native Portal',root)
+            assert query('SELECT 1')==[['1']]
+            query('DEALLOCATE native_default_cached; SET plan_cache_mode=force_custom_plan')
+            query('PREPARE native_default_custom(bigint) AS SELECT count(*) FROM business.orders WHERE user_id>$1')
+            assert query('EXECUTE native_default_custom(997)')==[['2']]
+            assert query('EXECUTE native_default_custom(998)')==[['1']]
+            query('DEALLOCATE native_default_custom; SET plan_cache_mode=auto')
+            assert query('SELECT count(*) FROM business.orders')==[['1000']]
+            (root/'native-default.json').write_text(json.dumps({'planning_path':'native','cached_generic_native_preserved':True,'custom_replanning_preserved':True,'system_sql_preserved':True},indent=2)+'\n')
+            print('PASS native planning/fresh preparation/cached native Portal',root)
             return
         if args.case=='native-set-scope':
-            query('SET cspark.native_planning=on')
             prefix='WITH x AS MATERIALIZED (SELECT user_id AS k FROM business.orders WHERE user_id<$1) '
             bodies=[
                 prefix+'SELECT u.k,u.v FROM (SELECT a.k,(SELECT AVG(b.k) FROM x b WHERE b.k<=a.k) AS v FROM x a UNION ALL SELECT a.k,CAST(NULL AS double precision) FROM x a) u ORDER BY 1,2 NULLS LAST',
@@ -1258,7 +1257,6 @@ print(json.dumps(result))
             print('PASS native set probe lexical CTE/SubLinks/generic/custom scopes',root)
             return
         if args.case=='native-analyzer':
-            query('SET cspark.native_planning=on')
             evidence=[]
             for sql,expected,oid in [
                 ('SELECT id/2 AS value FROM business.items WHERE id=3',[['1.5']],701),
@@ -1289,7 +1287,7 @@ print(json.dumps(result))
             print('PASS unified native Analyzer arithmetic/aggregate/public parameter provenance',root)
             return
         if args.case=='native-lifecycle':
-            query('SET cspark.native_planning=on; SET cspark.batch_rows=4')
+            query('SET cspark.batch_rows=4')
             rows,errors,average_desc,_=client.query('SELECT AVG(amount) AS mean FROM business.orders')
             assert not errors and math.isclose(float(rows[0][0]),db.execute('SELECT AVG(amount) FROM read_parquet('+literal(file)+')').fetchone()[0],rel_tol=1e-12),(rows,errors)
             at=average_desc.index(b'\0',2)+1;assert struct.unpack_from('!I',average_desc,at+6)[0]==701,average_desc
@@ -1309,8 +1307,8 @@ print(json.dumps(result))
             assert len(query('FETCH FORWARD 2 FROM native_cursor'))==2
             assert len(query('FETCH FORWARD ALL FROM native_cursor'))==21
             query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM native_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch; CLOSE native_cursor; COMMIT')
-            # Independent native clients use a per-connection option, never a server default.
-            options='-c cspark.native_planning=on'
+            # Independent clients use the same native planning path.
+            options=''
             environment=dict(os.environ,PGOPTIONS=options)
             result=subprocess.run(list(map(str,[install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders'])),env=environment,capture_output=True,text=True,timeout=30)
             assert result.returncode==0 and result.stdout.strip()=='1000',(result.stdout,result.stderr)
@@ -1364,7 +1362,7 @@ print(json.dumps(result))
             # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
             def suspended():
                 c=Client(sockets/'.s.PGSQL.55439');clients.append(c)
-                assert not c.query('SET cspark.native_planning=on; SET cspark.batch_rows=4')[1]
+                assert not c.query('SET cspark.batch_rows=4')[1]
                 parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
                 c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
                 rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
@@ -1374,7 +1372,7 @@ print(json.dumps(result))
             while True:
                 try:replacement=Client(sockets/'.s.PGSQL.55439');break
                 except (OSError,RuntimeError):assert time.monotonic()<deadline;time.sleep(.05)
-            client=replacement;clients.append(client);query('SET cspark.native_planning=on');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            client=replacement;clients.append(client);assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
             held=suspended()
             master_process.kill();master_process.wait(timeout=5)
             held.socket.sendall(packet(b'E',b'held_portal\0'+struct.pack('!I',0))+packet(b'H'))
@@ -1387,7 +1385,6 @@ print(json.dumps(result))
             print('PASS native resident Portal/parameters/cancel/lease/Worker replacement/master loss',root)
             return
         if args.case=='native-with-ties':
-            query('SET cspark.native_planning=on')
             peers="(VALUES (1,10),(1,11),(1,12),(2,20),(2,21),(NULL::integer,30)) v(k,n)"
             evidence=[]
             def ties_check(sql,wanted):
@@ -1422,7 +1419,7 @@ print(json.dumps(result))
             print('PASS native WITH TIES peers/offset/parameters/correlation/Describe/ACL',root)
             return
         if args.case=='native-generators':
-            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            query('SET cspark.partitions=5')
             evidence=[]
             def generator_check(sql,reference=None,expected=None):
                 rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
@@ -1507,7 +1504,7 @@ print(json.dumps(result))
             (root/'native-generators-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'native streaming integer series; retained single-SRF frontend scope'},indent=2)+'\n')
             print('PASS native streaming integer series and ProjectSet phases',flush=True);return
         if args.case=='native-subqueries':
-            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            query('SET cspark.partitions=5')
             evidence=[]
             def subquery_check(sql,reference=None):
                 rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
@@ -1600,7 +1597,7 @@ print(json.dumps(result))
             print('PASS native subqueries, lexical correlation, NULL/empty and cardinality',flush=True)
             return
         if args.case=='native-relations':
-            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            query('SET cspark.partitions=5')
             evidence=[]
             def relation_check(sql):
                 rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
@@ -1654,7 +1651,7 @@ print(json.dumps(result))
             print('PASS native CROSS/USING/NATURAL/DISTINCT ON and Describe/cache',flush=True)
             return
         if args.case=='native-values':
-            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            query('SET cspark.partitions=5')
             evidence=[]
             def native_values_check(sql,reference=None):
                 rows,errors,description,_=client.query(sql)
@@ -1708,7 +1705,7 @@ print(json.dumps(result))
             print('PASS native VALUES Binder types, Describe/cache and Worker execution',flush=True)
             return
         if args.case=='native-query':
-            query('SET cspark.native_planning=on; SET cspark.partitions=5')
+            query('SET cspark.partitions=5')
             sql='SELECT l.user_id AS "Key",r.amount AS "value" FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<100 AND (r.amount IS NOT NULL OR l.amount IS NULL)'
             expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders',"read_parquet("+literal(file)+")")).fetchall()]
             rows,errors,desc,_=client.query(sql)
@@ -1769,10 +1766,8 @@ print(json.dumps(result))
             assert not errors and duplicate_rows==[['1','1']] and description.count(b'same\0')==2,(errors,description)
             query('PREPARE native_cached AS '+sql)
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
-            query('SET cspark.native_planning=off')
             assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
             assert distributed_explain('EXECUTE native_cached')==join_explain
-            query('SET cspark.native_planning=on')
             # CROSS is now admitted. Exercise this former negative through
             # read-only planning; execution/bag semantics belong to native-relations.
             cross_plan=distributed_explain('SELECT l.user_id FROM business.orders l CROSS JOIN business.orders r')
@@ -1890,10 +1885,9 @@ print(json.dumps(result))
             assert query('EXECUTE native_single(998)')==[['999']]
             assert query('EXECUTE native_single(NULL)')==[]
             single_cached_explain=distributed_explain('EXECUTE native_single(998)')
-            query('SET cspark.native_planning=off')
             assert query('EXECUTE native_single(998)')==[['999']]
             assert distributed_explain('EXECUTE native_single(998)')==single_cached_explain
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             native_distinct_count='SELECT count(DISTINCT user_id) FROM business.orders'
             assert Counter(map(tuple,query(native_distinct_count)))==native_expected(native_distinct_count)
             assert_composition(query('SELECT cspark_compile('+literal(native_distinct_count)+')')[0][0])
@@ -1943,10 +1937,9 @@ print(json.dumps(result))
                 assert query('EXECUTE native_order_constant('+argument+')')==[['999'],['998']]
             failed('EXECUTE native_order(-1,0)','2201W')
             failed('EXECUTE native_order(1,-1)','2201X')
-            query('SET cspark.native_planning=off')
             assert query('EXECUTE native_order(2,1)')==[['998'],['997']]
             assert 'Gather' in distributed_explain('EXECUTE native_order(2,1)')
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             assert query('SELECT user_id FROM business.orders ORDER BY user_id FETCH FIRST 1 ROW WITH TIES')==[['0']]
             left_from=' FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id'
             left_cases=[
@@ -1997,10 +1990,9 @@ print(json.dumps(result))
                 actual=query('EXECUTE native_left('+value+')')
                 expected_left=native_ordered_expected(left_parameter,[None if value=='NULL' else value=='TRUE'])
                 assert [tuple(None if cell is None else Decimal(cell) for cell in row) for row in actual]==expected_left,(value,actual)
-            query('SET cspark.native_planning=off')
             assert query('EXECUTE native_left(FALSE)')
             assert_eliminated_outer(distributed_explain('EXECUTE native_left(FALSE)'),ordered=True)
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             for outer_kind in ['RIGHT','FULL']:
                 outer_from=' FROM business.orders l '+outer_kind+' JOIN business.native_values r ON l.user_id=r.user_id'
                 outer_cases=[
@@ -2036,10 +2028,9 @@ print(json.dumps(result))
                     actual=query('EXECUTE '+prepared_name+'('+argument+')')
                     expected_outer=native_ordered_expected(prepared_outer,[None if argument=='NULL' else argument=='TRUE'])
                     assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==expected_outer,(outer_kind,argument,actual)
-                query('SET cspark.native_planning=off')
                 assert query('EXECUTE '+prepared_name+'(TRUE)')
                 assert 'planning_path native' in distributed_explain('EXECUTE '+prepared_name+'(FALSE)')
-                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+                query('SET plan_cache_mode=auto')
             # Non-Hash Join domains are complete native regions, never a
             # per-file approximation or an automatic retry through the old route.
             complete_join_from=' FROM business.native_values l {kind} JOIN business.native_values r ON '
@@ -2094,12 +2085,11 @@ print(json.dumps(result))
                 # A forced custom plan is rebuilt on every Execute; only the
                 # cached generic PlannedStmt has a retained native payload.
                 if complete_join_cache=='force_generic_plan':
-                    query('SET cspark.native_planning=off')
                     complete_join_actual=query('EXECUTE '+complete_join_name+'(0,TRUE)')
                     assert [tuple(None if value is None else Decimal(value) for value in row) for row in complete_join_actual]==native_ordered_expected(complete_join_parameter,[0,True]),(complete_join_cache,complete_join_actual)
                     complete_join_cached_physical=distributed_explain('EXECUTE '+complete_join_name+'(0,TRUE)')
                     assert 'scope 0' in complete_join_cached_physical and ('Gather' in complete_join_cached_physical or 'kind 2 buckets 1' in complete_join_cached_physical),complete_join_cached_physical
-                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+                query('SET plan_cache_mode=auto')
             print('PASS native complete Join regions: non-equi/computed/non-integer domains, outer NULL/duplicates/empty, ON/WHERE, aggregate/Top-N and generic/custom parameter rebinding',flush=True)
             # Each FROM leaf has its own identity, including repeated base mappings.
             multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'
@@ -2148,10 +2138,9 @@ print(json.dumps(result))
                 actual=query('EXECUTE native_multi('+args_text+')')
                 assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(multi_parameter,list(values)),(values,actual)
             multi_cache=distributed_explain('EXECUTE native_multi(TRUE,5,2)')
-            query('SET cspark.native_planning=off')
             assert distributed_explain('EXECUTE native_multi(TRUE,5,2)')==multi_cache
             assert query('EXECUTE native_multi(TRUE,5,2)')
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             # Native query scopes retain bag, dedup and local ordering boundaries.
             composition_cases=[
                 'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',
@@ -2224,18 +2213,17 @@ print(json.dumps(result))
             native_set_parameter='SELECT user_id,amount FROM business.native_values WHERE user_id<=$1 OR user_id IS NULL EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE user_id<4 AND $2 ORDER BY user_id NULLS LAST,amount NULLS FIRST'
             for native_set_cache in ['force_generic_plan','force_custom_plan']:
                 native_set_name='native_set_'+native_set_cache
-                query('SET cspark.native_planning=on; SET plan_cache_mode='+native_set_cache+'; PREPARE '+native_set_name+'(bigint,boolean) AS '+native_set_parameter)
+                query('SET plan_cache_mode='+native_set_cache+'; PREPARE '+native_set_name+'(bigint,boolean) AS '+native_set_parameter)
                 for native_set_limit,native_set_enabled in [(2,True),(4,True),(None,True),(2,False),(2,None)]:
                     native_set_args=('NULL' if native_set_limit is None else str(native_set_limit))+','+('NULL' if native_set_enabled is None else 'TRUE' if native_set_enabled else 'FALSE')
                     native_set_rows=query('EXECUTE '+native_set_name+'('+native_set_args+')')
                     native_set_expected=native_ordered_expected(native_set_parameter,[native_set_limit,native_set_enabled])
                     assert [tuple(None if value is None else Decimal(value) for value in row) for row in native_set_rows]==native_set_expected,(native_set_cache,native_set_args,native_set_rows,native_set_expected)
                 if native_set_cache=='force_generic_plan':
-                    query('SET cspark.native_planning=off')
                     native_set_rows=query('EXECUTE '+native_set_name+'(2,TRUE)')
                     assert [tuple(None if value is None else Decimal(value) for value in row) for row in native_set_rows]==native_ordered_expected(native_set_parameter,[2,True]),native_set_rows
                     assert 'planning_path native' in distributed_explain('EXECUTE '+native_set_name+'(2,TRUE)')
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             print('PASS native INTERSECT/EXCEPT DISTINCT/ALL: complete tuples, duplicate counts, NULL/empty domains, nested consumers and cached parameter rebinding',flush=True)
             # Distributed set operations retain complete key groups without a central merge.
             distributed_sets=[
@@ -2287,10 +2275,9 @@ print(json.dumps(result))
                 actual=query('EXECUTE native_composition('+args_text+')')
                 assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(composition_parameter,list(values)),(values,actual)
             composition_cache=distributed_explain('EXECUTE native_composition(6,3,1)')
-            query('SET cspark.native_planning=off')
             assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
             assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             # Ranking peers use an exact peer key. ROW_NUMBER and ROWS frames
             # add a unique tie-breaker so distribution cannot change row identity.
             window_order=' ORDER BY user_id NULLS LAST,amount NULLS FIRST'
@@ -2365,10 +2352,9 @@ print(json.dumps(result))
                 actual=query('EXECUTE native_groups('+arguments+')')
                 assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(groups_parameter,list(values)),(values,actual)
             groups_cached=distributed_explain('EXECUTE native_groups(1,2,5)')
-            query('SET cspark.native_planning=off')
             assert distributed_explain('EXECUTE native_groups(1,2,5)')==groups_cached
             assert numeric_bag(query('EXECUTE native_groups(1,2,5)'))==numeric_bag(native_expected(groups_parameter,[1,2,5]).elements())
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             native_frame_boundaries('native_groups',groups_parameter)
             window_filter='SELECT user_id,amount,n FROM (SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values) d WHERE n<=1 ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 4'
             window_rank_order='SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values ORDER BY n,amount NULLS FIRST LIMIT 4 OFFSET 1'
@@ -2382,10 +2368,9 @@ print(json.dumps(result))
                 actual=query('EXECUTE native_window('+arguments+')')
                 assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(window_parameter,list(values)),(values,actual)
             window_cached=distributed_explain('EXECUTE native_window(1,2,5)')
-            query('SET cspark.native_planning=off')
             assert distributed_explain('EXECUTE native_window(1,2,5)')==window_cached
             assert numeric_bag(query('EXECUTE native_window(1,2,5)'))==numeric_bag(native_expected(window_parameter,[1,2,5]).elements())
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             native_frame_boundaries('native_window',window_parameter)
             for body in [
                 'SELECT count(DISTINCT user_id,amount) OVER (PARTITION BY user_id) FROM business.native_values']:
@@ -2456,9 +2441,8 @@ print(json.dumps(result))
                     native_advanced_actual=query('EXECUTE '+native_advanced_name+'('+native_advanced_arguments+')')
                     native_advanced_check(native_advanced_parameter,[native_advanced_limit,native_advanced_flag],native_advanced_actual)
                 if native_advanced_cache=='force_generic_plan':
-                    query('SET cspark.native_planning=off')
                     native_advanced_check(native_advanced_parameter,[10,True],query('EXECUTE '+native_advanced_name+'(10,TRUE)'))
-                query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+                query('SET plan_cache_mode=auto')
             # Permission checks use the original aggregate OID, including its
             # cached plan dependency, rather than only the exported descriptor.
             query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_advanced_acl AS SELECT stddev_pop(amount::DOUBLE PRECISION) FROM business.native_values')
@@ -2797,9 +2781,8 @@ print(json.dumps(result))
             for value in [None,500,0,1000]:
                 argument='NULL' if value is None else str(value)
                 assert Counter(map(tuple,query('EXECUTE native_group_parameter('+argument+')')))==native_expected(grouped_parameter,[value])
-            query('SET cspark.native_planning=off')
             assert Counter(map(tuple,query('EXECUTE native_group_parameter(500)')))==native_expected(grouped_parameter,[500])
-            query('SET cspark.native_planning=on; SET plan_cache_mode=auto')
+            query('SET plan_cache_mode=auto')
             overflow_sql='SELECT CAST(sum(l.amount) AS SMALLINT)'+aggregate_from
             overflow_before=native_stats()
             _,overflow_errors,_,_=client.query(overflow_sql);assert overflow_errors,overflow_sql
@@ -2994,11 +2977,7 @@ print(json.dumps(result))
             assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected))
             stats=dict(item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())
             assert stats['executor_entries']=='0' and stats['custom_scan_plans']=='0',stats
-            query('SET cspark.native_planning=off')
-            for denied in ['SELECT COUNT(*) FROM business.orders','EXPLAIN SELECT COUNT(*) FROM business.orders','EXPLAIN (FORMAT JSON, ANALYZE) SELECT COUNT(*) FROM business.orders']:
-                failed(denied,'0A000')
             assert query('SELECT 1')==[['1']]
-            query('SET cspark.native_planning=on')
             assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
             print('PASS native PG Query -> DuckDB nodes -> automatic Hash Stages; ACL/cache/Describe/Portal',flush=True)
             return
@@ -7581,7 +7560,6 @@ print(json.dumps(result))
             print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
         if args.case in ('native-sql-udf','sql-udf-contract','extension-assessment'):
-            if args.case=='native-sql-udf':query('SET cspark.native_planning=on')
             query('CREATE SEQUENCE public.udf_calls')
             definitions=[
                 "CREATE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+1'",

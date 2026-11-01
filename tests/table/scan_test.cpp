@@ -320,7 +320,7 @@ int main(int argc, char **argv) {
                     plan_uris.push_back(input.uri);
                 }
             check(plan_uris == mapped.table.object_uris, "compiled plan lost durable identity");
-            auto expected = collect_local_iceberg_references(second, id, argv[2]);
+            auto expected = collect_iceberg_references(second, id, argv[2], LocalFileIO{});
             for (auto &uri : expected) uri = aliased.canonical_uri(uri);
             const auto refs = collect_iceberg_references(aliased.canonical_uri(second), id, argv[2], aliased);
             check(refs == expected, "reference traversal persisted read locations or failed to resolve canonical URIs");

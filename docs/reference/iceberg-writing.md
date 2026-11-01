@@ -56,7 +56,7 @@ CatalogStore 与独立服务现已提供持久写入意图、中止状态和提�
 
 ## 本地引用遍历与封存
 
-`collect_local_iceberg_references(metadata_uri, table_id, extensions)`从目标元信息开始，遍历所有snapshot的manifest list、每个manifest的全部data_file.file_path，以及statistics/partition-statistics对象，并递归读取metadata-log中的旧元信息。返回规范化、去重、排序的本地URI集合。包括所有历史快照和manifest条目，保守保留已删除条目的文件引用；不会仅收集当前可见数据。统计/数据文件作为引用叶子登记，不要求其仍存在，也不据此证明数据完整性。
+`collect_iceberg_references(metadata_uri, table_id, extensions, io)`从目标元信息开始，遍历所有snapshot的manifest list、每个manifest的全部data_file.file_path，以及statistics/partition-statistics对象，并递归读取metadata-log中的旧元信息。返回规范化、去重、排序的规范URI集合。包括所有历史快照和manifest条目，保守保留已删除条目的文件引用；不会仅收集当前可见数据。统计/数据文件作为引用叶子登记，不要求其仍存在，也不据此证明数据完整性。
 
 元信息或Avro不可读取、非v2、UUID不符、重复JSON键、引用数组错误、缺失路径或refs指向不存在的snapshot时失败。限制1万唯一对象、1 MiB URI字节、10万条遍历边及64 MiB累计metadata JSON；重复历史对象只展开一次。当前只处理本地v2已知格式引用，不承诺识别非标准扩展字段里的外部对象或远程对象存储。
 

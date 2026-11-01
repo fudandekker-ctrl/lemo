@@ -46,7 +46,6 @@
 #include <utils/wait_event.h>
 
 extern char *cspark_master_endpoint;
-extern bool cspark_native_planning;
 extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
 void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
 void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
