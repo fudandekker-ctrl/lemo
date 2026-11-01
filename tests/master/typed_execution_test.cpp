@@ -331,6 +331,17 @@ int main(int argc, char **argv) {
         }
         const auto encoded=encode_plan(plan,"roundtrip");
         require(encoded.find("CSPARK_EXECUTION_PLAN 3")==0 && encode_plan(decode_plan(encoded,"roundtrip"),"roundtrip")==encoded,"plan v3 roundtrip");
+        // Saved plans retain the historical slot, but it cannot authorize master-side SQL.
+        const std::string identity_sql = "\"SELECT * FROM input\"";
+        const auto result_sql_offset = encoded.find(identity_sql);
+        require(result_sql_offset != std::string::npos, "missing reserved result SQL slot");
+        for (const auto replacement : {"\"SELECT count(*) FROM input\"", "\"\"", "\"SELECT * FROM input \""}) {
+            auto invalid = encoded;
+            invalid.replace(result_sql_offset, identity_sql.size(), replacement);
+            bool failed = false;
+            try { decode_plan(invalid, "roundtrip"); } catch (const std::exception &) { failed = true; }
+            require(failed, "retired result SQL accepted");
+        }
         auto rejects=[&](const std::function<void(ExecutionPlan &)> &change) {
             auto invalid=plan; change(invalid); bool failed=false;
             try { validate_plan(invalid); } catch(const std::exception &) { failed=true; }

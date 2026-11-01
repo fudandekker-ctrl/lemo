@@ -43,7 +43,6 @@ void project_target(LocalPlan &plan, uint32_t port, const Schema &target) {
 }
 void plan_table_output(ExecutionPlan &plan, const Schema &target) {
     validate_output_action(plan,false); validate_schema(target);
-    require(plan.result_sql == "SELECT * FROM input", "table output requires a typed result");
     // Build a complete candidate before replacing the caller's immutable work.
     auto candidate = plan;
     auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),[&](const auto &s){ return s.id == candidate.result_stage; });

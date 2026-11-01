@@ -362,7 +362,7 @@ void adaptive_coalescing() {
     changed_current([](auto &p) {p.strategy_reason += "changed";});
     changed_current([](auto &p) {++p.partition_count;});
     changed_current([](auto &p) {++p.result_port;});
-    changed_current([](auto &p) {p.result_sql += " ";});
+    changed_current([](auto &p) {++p.result_stage;});
     changed_current([](auto &p) {p.snapshots.push_back({"other",1,"file:/snapshot",1});});
     changed_current([](auto &p) {++p.stages.front().tasks.front().output_ports.front().buckets;});
     changed_current([](auto &p) {p.stages.front().tasks.front().input_ports.front().read_group=7;});
@@ -453,7 +453,7 @@ void adaptive_coalescing() {
         checked_state.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);
     };
     reject_activation([](auto &p) {p.strategy_reason += "changed";});
-    reject_activation([](auto &p) {p.result_sql += " ";});
+    reject_activation([](auto &p) {++p.result_stage;});
     reject_activation([](auto &p) {p.snapshots.push_back({"other",1,"file:/other",1});});
     reject_activation([](auto &p) {p.stages.front().tasks.front().inputs.front().file="/other";});
     reject_activation([](auto &p) {p.stages.front().local_plan->nodes.back().offset++;});
@@ -505,7 +505,7 @@ void adaptive_coalescing() {
 void native_range_contracts() {
     const Schema data{{1,"k",{},true}},bounds{{1,"lo",{},true},{2,"hi",{},true}},routed{{1,"k",{},true},{2,"bucket",{},false}};
     const auto fragment=[](Schema output,std::vector<NativeTaskSource> sources){NativeTaskFragment f;f.format_version=2;f.engine_version="v2.0.0";f.build_id=native_fragment_build_id;f.payload="range-master-contract";f.sources=std::move(sources);f.output_schema=std::move(output);f.partitioning={NativePartitionScope::RowLocal,{}};return f;};
-    ExecutionPlan plan;plan.partition_count=2;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=4;plan.result_sql="SELECT * FROM input";
+    ExecutionPlan plan;plan.partition_count=2;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=4;
     PlanStage evaluated;evaluated.id=1;evaluated.native_fragment=fragment(data,{{1,"evaluated",data}});evaluated.exchanges={{1,0,ExchangeKind::Gather,1,0}};
     for(uint32_t id=0;id<2;++id){PlanTask task;task.id=id;PlanInput input;input.file="/tmp/native-range-"+std::to_string(id);task.inputs={input};task.input_ports={{1,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};evaluated.tasks.push_back(task);}plan.stages.push_back(evaluated);
     PlanStage bound;bound.id=2;bound.native_fragment=fragment(bounds,{{2,"bounds-data",data}});bound.native_fragment->format_version=19;bound.native_fragment->partitioning={NativePartitionScope::Single,{}};
@@ -534,7 +534,7 @@ void native_range_contracts() {
 }
 void native_adaptive_contracts() {
     const Schema schema{{1,"k",{},true},{2,"v",{},true}};
-    ExecutionPlan plan;plan.partition_count=4;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=3;plan.result_sql="SELECT * FROM input";
+    ExecutionPlan plan;plan.partition_count=4;plan.partition_rule=PartitionRule::DuckDBHash;plan.result_stage=3;
     for(uint32_t side=1;side<=2;++side) {
         NativeTaskFragment fragment;fragment.format_version=2;fragment.engine_version="v2.0.0";fragment.build_id=native_fragment_build_id;
         fragment.payload="master-value-fixture";fragment.sources={{side,"source-"+std::to_string(side),schema}};fragment.output_schema=schema;

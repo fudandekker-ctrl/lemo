@@ -117,7 +117,7 @@ struct Comparison {
     static bool same(const ExecutionPlan &a, const ExecutionPlan &b) {
         return a.partition_count == b.partition_count && a.partition_rule == b.partition_rule &&
             a.strategy_reason == b.strategy_reason && a.result_stage == b.result_stage &&
-            a.result_sql == b.result_sql && a.result_port == b.result_port &&
+            a.result_port == b.result_port &&
             sequence(a.snapshots, b.snapshots) && sequence(a.stages, b.stages);
     }
 };

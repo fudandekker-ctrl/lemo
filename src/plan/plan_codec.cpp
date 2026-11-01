@@ -117,7 +117,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     const bool physical_read = native_variants || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
     out << "CSPARK_EXECUTION_PLAN " << (shuffle_reads?16:native_variants?15:(physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3))))))))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
-        << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
+        << "\nresult " << plan.result_stage << ' ' << std::quoted("SELECT * FROM input")
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
     out << "result_port " << plan.result_port << '\n';
     for (const auto &s : plan.snapshots)
@@ -210,7 +210,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
-    r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); plan.result_sql = r.quoted();
+    r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); require(r.quoted() == "SELECT * FROM input", "retired result SQL must be identity");
     r.field("strategy"); plan.strategy_reason = r.quoted();
     r.field("snapshots"); const auto snapshots = r.count();
     r.field("result_port"); plan.result_port = r.number();

@@ -352,6 +352,8 @@ Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 S
 
 ### 单一查询提交合同
 
+ExecutionPlan 不再携带可变 `result_sql`；结果投影由末端片段完成，Coordinator 只收集选中结果。旧保存槽固定写入恒等值、读取时严格核对，不构成 master 计算入口。
+
 ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标），不再提供 ClusterCompiler/SubmitSql 分支。CLI 的 cluster-submit/cluster-sql 均要求 --native-query 和 --principal；业务 SQL 的解析、权限及绑定仍由常驻 PG 完成。Query 始终持有有效原生计划，消费租约和结果 Schema 沿同一 typed 路径处理；状态查询续租，取消、Attempt 选择和发布裁决保持既有机制。
 
 调度服务 fixture 通过测试身份选择慢任务、门闩与任务数场景，提交有效 NativeQuery，不解析场景 SQL；FIFO、资源重叠、Worker 丢失与取消断言保留。已失效的 test_typed_recovery.py 及两个控制台转发脚本已删除；当前查询不支持重启恢复，活查询的依赖修复测试继续保留。

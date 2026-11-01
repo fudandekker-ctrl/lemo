@@ -328,15 +328,14 @@ struct NetworkCoordinator::Impl {
         validate_output_action(plan, table_mode);
         stage_executions = std::make_unique<StageExecutionState>(plan, query);
         if (remote_result) {
-            check(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity final projection");
             for (const auto &stage : plan.stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
         }
 
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
-            check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
-                "table handoff requires table-output result stage and identity final projection");
+            check(sink != plan.stages.end() && is_table_output(*sink),
+                "table handoff requires table-output result stage");
         }
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
@@ -615,7 +614,7 @@ struct NetworkCoordinator::Impl {
         const auto &result_stage = find_stage(plan.result_stage);
         const bool ordered_result=(result_stage.native_fragment && result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort) || (result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}));
         const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
-                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_sql, plan.result_port,ordered_result));
+                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_port,ordered_result));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final
@@ -813,14 +812,14 @@ struct NetworkCoordinator::Impl {
         terminal=true;
         return job/"result-remote.txt";
     }
-    fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port,bool ordered) {
+    fs::path finish(const std::vector<Selected> &reduced, uint32_t port,bool ordered) {
         check_cancelled();
         std::vector<fs::path> files;
         for (const auto &result : reduced) for (const auto &file : result.local.outputs) {
             if (file.port == port) files.push_back(file.path);
         }
         const auto temporary = job / "result.tmp.parquet";
-        if (result_sql == "SELECT * FROM input" && files.size() == 1) {
+        if (files.size() == 1) {
             // The selected payload is already a complete, validated result. Keep
             // the ordinary staged name so interrupted publication replays through
             // the same receipt path. Publication makes its own immutable copy.
@@ -847,7 +846,7 @@ struct NetworkCoordinator::Impl {
             }
             scan += "])";
             executor->query("CREATE TEMP VIEW input AS SELECT * FROM " + scan);
-            executor->query("COPY (" + result_sql + ") TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
+            executor->query("COPY (SELECT * FROM input) TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
         }
         const auto result = job / "result.parquet";
         // Cancel acceptance and publication share one linearization point.

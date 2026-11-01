@@ -114,8 +114,6 @@ struct ExecutionPlan {
     PartitionRule partition_rule = PartitionRule::DuckDBHash;
     std::vector<PlanStage> stages;
     uint32_t result_stage = 0;
-    // Final projection over the collected result view named input.
-    std::string result_sql = "SELECT * FROM input";
     uint32_t result_port = 0;
 };
 

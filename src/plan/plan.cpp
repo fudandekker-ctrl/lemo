@@ -110,7 +110,7 @@ std::string describe_plan(const ExecutionPlan &plan) {
     for (const auto &snapshot : plan.snapshots)
         out << "source_snapshot " << std::quoted(snapshot.table_id) << ' ' << snapshot.catalog_revision << ' '
             << snapshot.snapshot_id << ' ' << std::quoted(snapshot.metadata_uri) << '\n';
-    out << "result_sql " << std::quoted(plan.result_sql) << '\n';
+    out << "result_sql " << std::quoted("SELECT * FROM input") << '\n';
     for (auto id : order) {
         const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
         if (stage.table_output) out << "table_output port " << stage.table_output->port << " schema "

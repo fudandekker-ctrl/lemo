@@ -857,7 +857,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
                 require(stage!=plan.stages.end(),"missing result stage");
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
-                require(plan.result_sql=="SELECT * FROM input","typed result projection must be in plan");
             }
             std::vector<RemoteResultFile> remote_files;
             fs::path result;

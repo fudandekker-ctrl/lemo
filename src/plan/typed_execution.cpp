@@ -137,7 +137,6 @@ void validate_output_action(const ExecutionPlan &plan, bool table_files) {
     require(sink != plan.stages.end() && is_table_output(*sink) == table_files, "output action does not match plan");
     for (const auto &stage : plan.stages)
         require(!is_table_output(stage) || (table_files && stage.id == plan.result_stage), "nonterminal table output");
-    require(!table_files || plan.result_sql == "SELECT * FROM input", "table output cannot compute result SQL");
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
@@ -167,7 +166,6 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
 }
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
-    require(plan.result_sql == "SELECT * FROM input", "typed result collection cannot compute SQL");
     const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
     if (native) require(std::all_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
         return s.native_fragment && !s.local_plan;
