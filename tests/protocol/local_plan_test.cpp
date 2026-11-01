@@ -2,6 +2,7 @@
 #include "cspark/duckdb/expression.hpp"
 #include <functional>
 #include <iostream>
+#include <thread>
 
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -13,6 +14,20 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
 int main() {
     using namespace cspark;
     try {
+        // Descriptor binding on short-lived caller threads must release its
+        // DuckDB instance before the kernel's thread-local allocator is torn down.
+        for (unsigned i=0;i<8;++i) {
+            std::exception_ptr failure;
+            std::thread caller([&] {
+                try {
+                    const auto value=scalar_expression("mod",{integer_expression(10000),integer_expression(997)});
+                    require(value->type==DataType{},"threaded scalar binding changed type");
+                    require(sum_type(value->type)==DataType{TypeKind::Decimal,38,0},"threaded SUM binding changed type");
+                } catch (...) { failure=std::current_exception(); }
+            });
+            caller.join();
+            if(failure)std::rethrow_exception(failure);
+        }
         {
             const DataType wide{TypeKind::Decimal,38,0},narrow{TypeKind::Decimal,7,2};
             const auto null_cast=cast_expression(null_expression(wide),narrow);

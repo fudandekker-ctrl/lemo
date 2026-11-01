@@ -39,7 +39,10 @@ template <class Function> auto with_binding(Function &&function) {
     if (binding_context) return function(*binding_context);
     // Normal execution borrows its existing context; this fallback is only
     // for descriptor builders outside an execution connection (e.g. fixtures).
-    thread_local MetadataBinding metadata;
+    // DuckDB's allocator also owns TLS, which may be initialized after this
+    // database. Destroy the database while that TLS is still alive, rather
+    // than depending on cross-library thread-exit destructor order.
+    MetadataBinding metadata;
     using Result = decltype(function(*metadata.connection->context));
     std::optional<Result> result;
     metadata.connection->context->RunFunctionInTransaction([&] {

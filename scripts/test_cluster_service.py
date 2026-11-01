@@ -22,6 +22,7 @@ children=[]
 
 def cli(*args,ok=True):
     result=subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True,timeout=40)
+    assert coor.poll() is None,('coordinator exited',coor.returncode,coor.args)
     if ok and result.returncode:
         raise AssertionError((args,result.stdout,result.stderr))
     if not ok:
