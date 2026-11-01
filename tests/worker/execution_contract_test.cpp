@@ -224,7 +224,7 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
         LocalPlan plan;plan.version=62;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
         LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
         window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
-        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=LocalCalendarOffset{0,0,1,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
+        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=CalendarOffset{0,0,1,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
         plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
         {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
         const auto table="read_parquet("+sql_string(source.string())+")",actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -378,7 +378,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         LocalPlan plan;plan.version=59;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
         LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
         window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"count",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
-        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Following;frame.end=LocalWindowBoundary::Following;frame.start_calendar=LocalCalendarOffset{};frame.end_calendar=LocalCalendarOffset{};window.range_frame=frame;
+        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Following;frame.end=LocalWindowBoundary::Following;frame.start_calendar=CalendarOffset{};frame.end_calendar=CalendarOffset{};window.range_frame=frame;
         plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
         {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT *,1::BIGINT count FROM read_parquet("+sql_string(source.string())+")";
@@ -392,7 +392,7 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
         window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});window.window_values={{LocalValueWindowKind::Last,column(0,fields[1]),{}}};window.schema.push_back({4,"v",{TypeKind::Time},true});
         window.window_exclusion=huge?LocalWindowExclusion::NoOthers:LocalWindowExclusion::Ties;LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;
-        frame.start_calendar=LocalCalendarOffset{-2,-10,huge?INT64_MAX:0,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
+        frame.start_calendar=CalendarOffset{-2,-10,huge?INT64_MAX:0,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
         plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
         {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
         const auto table="read_parquet("+sql_string(source.string())+")",actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";

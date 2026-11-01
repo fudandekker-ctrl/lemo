@@ -94,7 +94,7 @@ int main() {
             Schema schema{{1,"key",{TypeKind::Timestamp},true}};LocalPlan plan;plan.version=59;plan.inputs={{0,schema}};
             LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
             window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"count",{},false});
-            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=LocalCalendarOffset{1,-30,7,0};frame.end_calendar=LocalCalendarOffset{0,0,0,1};window.range_frame=frame;
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=CalendarOffset{1,-30,7,0};frame.end_calendar=CalendarOffset{0,0,0,1};window.range_frame=frame;
             plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"calendar RANGE signed components roundtrip");
             for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
                 if(fault==0)bad.version=58;else if(fault==1)w.range_frame->start_offset=integer_expression(1);
@@ -109,7 +109,7 @@ int main() {
             Schema schema{{1,"key",{TypeKind::Time},true}};LocalPlan plan;plan.version=60;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
             LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;window.sort_keys={{column(0,schema[0]),false,true}};
             window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
-            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=LocalCalendarOffset{INT32_MIN,-3,1,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=CalendarOffset{INT32_MIN,-3,1,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIME RANGE v60 exact offsets roundtrip");
             plan.version=59;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"TIME RANGE accepted before v60");
         }
@@ -117,7 +117,7 @@ int main() {
             Schema schema{{1,"key",{TypeKind::TimestampTz},true}};LocalPlan plan;plan.version=62;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
             LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;window.sort_keys={{column(0,schema[0]),false,true}};
             window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
-            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=LocalCalendarOffset{0,0,13,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=CalendarOffset{0,0,13,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIMESTAMPTZ time-only RANGE v62 roundtrip");
             for(unsigned fault=0;fault<4;++fault){auto bad=plan;
                 if(!fault)bad.version=61;else if(fault==1)bad.nodes[1].range_frame->start_calendar->months=1;
@@ -158,7 +158,7 @@ int main() {
             Schema schema{{1,"key",{TypeKind::Date},true}};LocalPlan plan;plan.version=64;plan.inputs={{0,schema}};
             LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
             window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
-            LocalCalendarOffset tree;tree.operation=6;tree.arguments={{1,0,0,0}};tree.factor=cast_expression(integer_expression(12),{TypeKind::Double});
+            CalendarOffset tree;tree.operation=6;tree.arguments={{1,0,0,0}};tree.factor=cast_expression(integer_expression(12),{TypeKind::Double});
             LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=tree;window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"calendar expression v64 roundtrip");
             for(unsigned fault=0;fault<4;++fault){auto bad=plan;auto &value=*bad.nodes[1].range_frame->start_calendar;

@@ -210,8 +210,8 @@ struct Adapter {
                 if(w.filter)window.filter=native_expression(w.filter);
                 if(w.start_expression)window.start_expression=native_expression(w.start_expression);
                 if(w.end_expression)window.end_expression=native_expression(w.end_expression);
-                std::function<LocalCalendarOffset(const CsparkPgCalendarOffset *,unsigned)> calendar=[&](const CsparkPgCalendarOffset *v,unsigned depth){
-                    require(v && depth<64 && v->operation<=6 && v->arguments<=2 && (!v->arguments || v->args),"native calendar ABI dimensions");LocalCalendarOffset out{v->months,v->days,v->micros,v->infinity};out.operation=v->operation;if(v->factor)out.factor=native_expression(v->factor);for(uint32_t j=0;j<v->arguments;++j)out.arguments.push_back(calendar(v->args[j],depth+1));return out;
+                std::function<CalendarOffset(const CsparkPgCalendarOffset *,unsigned)> calendar=[&](const CsparkPgCalendarOffset *v,unsigned depth){
+                    require(v && depth<64 && v->operation<=6 && v->arguments<=2 && (!v->arguments || v->args),"native calendar ABI dimensions");CalendarOffset out{v->months,v->days,v->micros,v->infinity};out.operation=v->operation;if(v->factor)out.factor=native_expression(v->factor);for(uint32_t j=0;j<v->arguments;++j)out.arguments.push_back(calendar(v->args[j],depth+1));return out;
                 };
                 if(w.start_calendar)window.start_calendar=calendar(w.start_calendar,0);if(w.end_calendar)window.end_calendar=calendar(w.end_calendar,0);
                 if(window.start_expression || window.end_expression || window.start_calendar || window.end_calendar)result.native_query_version=std::max(result.native_query_version,17u);
@@ -330,8 +330,8 @@ int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgErro
         if(a->kind!=b->kind || a->name!=b->name || a->integer!=b->integer)return false;
         for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
     };
-    std::function<bool(const cspark::LocalCalendarOffset &,const cspark::LocalCalendarOffset &)> calendar_signature;
-    calendar_signature=[&](const cspark::LocalCalendarOffset &a,const cspark::LocalCalendarOffset &b){
+    std::function<bool(const cspark::CalendarOffset &,const cspark::CalendarOffset &)> calendar_signature;
+    calendar_signature=[&](const cspark::CalendarOffset &a,const cspark::CalendarOffset &b){
         if((a.operation<=1?0:a.operation)!=(b.operation<=1?0:b.operation) || a.arguments.size()!=b.arguments.size() || bool(a.factor)!=bool(b.factor))return false;
         if(a.factor && !range_signature(*a.factor,*b.factor))return false;
         for(size_t j=0;j<a.arguments.size();++j)if(!calendar_signature(a.arguments[j],b.arguments[j]))return false;return true;

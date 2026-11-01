@@ -185,16 +185,16 @@ void checked_window_result(d::DataChunk &arguments,d::ExpressionState &,d::Vecto
 }
 // PG17.4 timestamp.c interval arithmetic, evaluated only while binding a
 // reachable window task. INTERVAL remains frame metadata, never a row type.
-LocalCalendarOffset checked_calendar(__int128 months,__int128 days,__int128 micros) {
+CalendarOffset checked_calendar(__int128 months,__int128 days,__int128 micros) {
     if(months<INT32_MIN || months>INT32_MAX || days<INT32_MIN || days>INT32_MAX || micros<INT64_MIN || micros>INT64_MAX ||
        (months==INT32_MIN && days==INT32_MIN && micros==INT64_MIN) ||
        (months==INT32_MAX && days==INT32_MAX && micros==INT64_MAX))throw d::OutOfRangeException("interval out of range");
     return {int32_t(months),int32_t(days),int64_t(micros),0};
 }
-std::optional<LocalCalendarOffset> evaluate_calendar(const LocalCalendarOffset &tree,const std::function<d::Value(const Expression &)> &factor_value) {
+std::optional<CalendarOffset> evaluate_calendar(const CalendarOffset &tree,const std::function<d::Value(const Expression &)> &factor_value) {
     if(!tree.operation)return tree;
     if(tree.operation==1)return {};
-    std::vector<std::optional<LocalCalendarOffset>> children;
+    std::vector<std::optional<CalendarOffset>> children;
     for(const auto &child:tree.arguments)children.push_back(evaluate_calendar(child,factor_value));
     std::optional<double> factor;
     if(tree.factor){auto value=factor_value(*tree.factor);if(!value.IsNull())factor=value.GetValue<double>();}
@@ -202,14 +202,14 @@ std::optional<LocalCalendarOffset> evaluate_calendar(const LocalCalendarOffset &
     if(tree.factor && !factor)return {};
     auto a=*children[0];
     if(tree.operation==4){
-        if(a.infinity)return LocalCalendarOffset{0,0,0,-a.infinity};
+        if(a.infinity)return CalendarOffset{0,0,0,-a.infinity};
         return checked_calendar(-__int128(a.months),-__int128(a.days),-__int128(a.micros));
     }
     if(tree.operation==2 || tree.operation==3){
         auto b=*children[1];const int sign=tree.operation==2?1:-1;
         if(a.infinity || b.infinity){
             if(a.infinity && b.infinity && a.infinity!=sign*b.infinity)throw d::OutOfRangeException("interval out of range");
-            return LocalCalendarOffset{0,0,0,a.infinity?a.infinity:sign*b.infinity};
+            return CalendarOffset{0,0,0,a.infinity?a.infinity:sign*b.infinity};
         }
         return checked_calendar(__int128(a.months)+sign*__int128(b.months),__int128(a.days)+sign*__int128(b.days),__int128(a.micros)+sign*__int128(b.micros));
     }
@@ -218,12 +218,12 @@ std::optional<LocalCalendarOffset> evaluate_calendar(const LocalCalendarOffset &
     if(std::isnan(f))throw d::OutOfRangeException("interval out of range");
     if(a.infinity){
         if((divide && std::isinf(f)) || (!divide && f==0))throw d::OutOfRangeException("interval out of range");
-        return LocalCalendarOffset{0,0,0,f<0?-a.infinity:a.infinity};
+        return CalendarOffset{0,0,0,f<0?-a.infinity:a.infinity};
     }
     if(!divide && std::isinf(f)){
         const auto sign=(__int128(a.months)*30+a.days)*86400000000LL+a.micros;
         if(!sign)throw d::OutOfRangeException("interval out of range");
-        return LocalCalendarOffset{0,0,0,(sign<0)!=(f<0)?-1:1};
+        return CalendarOffset{0,0,0,(sign<0)!=(f<0)?-1:1};
     }
     const auto scale=[&](double value){return divide?value/f:value*f;};
     const double months=scale(a.months),days=scale(a.days);
@@ -1334,7 +1334,7 @@ private:
                 function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);function.SetErrorMode(d::FunctionErrors::CAN_THROW_RUNTIME_ERROR);
                 d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));return d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(function), std::move(args), nullptr);
             };
-            auto raw_calendar_bound=[&](const LocalCalendarOffset &offset,bool start,bool following)->d::unique_ptr<d::Expression>{
+            auto raw_calendar_bound=[&](const CalendarOffset &offset,bool start,bool following)->d::unique_ptr<d::Expression>{
                 d::vector<d::unique_ptr<d::Expression>> args;
                 args.push_back(calendar_key(node.sort_keys[0].expression));
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.months)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.days)));
@@ -1368,7 +1368,7 @@ private:
                 }
                 prefix->children.push_back(std::move(children[0].root));prefix->ResolveOperatorTypes();children[0].root=std::move(prefix);
             }
-            auto calendar_bound=[&](const LocalCalendarOffset &,bool start,bool)->d::unique_ptr<d::Expression>{
+            auto calendar_bound=[&](const CalendarOffset &,bool start,bool)->d::unique_ptr<d::Expression>{
                 auto key=calendar_key(node.sort_keys[0].expression);
                 auto bound=d::make_uniq<d::BoundColumnRefExpression>(calendar_type,*(start?calendar_start:calendar_end));
                 auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);absent->GetChildrenMutable().push_back(key->Copy());

@@ -61,7 +61,7 @@ std::set<uint32_t> requested_ids(const NativeQuery &query) {
         if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_analysis_expression")ids.insert(static_cast<uint32_t>(value->integer));
         for(const auto &child:value->children)visit(child);
     };
-    std::function<void(const LocalCalendarOffset &)> calendar=[&](const auto &offset) {
+    std::function<void(const CalendarOffset &)> calendar=[&](const auto &offset) {
         if(offset.factor)visit(*offset.factor);for(const auto &child:offset.arguments)calendar(child);
     };
     for(const auto &block:query.native_blocks) {

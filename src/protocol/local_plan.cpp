@@ -251,21 +251,8 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
-    require(node.kind==LocalNodeKind::IntegerSeries && node.expressions.size()==3,"integer series argument dimensions");
-    for(const auto &value:node.expressions){
-        require(value && (value->kind==ExpressionKind::Integer || value->kind==ExpressionKind::Null),"integer series requires bound literal arguments");
-    }
-    for(const auto &value:node.expressions)if(value->kind==ExpressionKind::Null)return uint64_t(0);
-    const auto start=node.expressions[0]->integer,end=node.expressions[1]->integer,step=node.expressions[2]->integer;
-    if(!step)return {};
-    if((step>0 && start>end) || (step<0 && start<end))return uint64_t(0);
-    const uint64_t distance=step>0?uint64_t(end)-uint64_t(start):uint64_t(start)-uint64_t(end);
-    const uint64_t stride=step>0?uint64_t(step):uint64_t(0)-uint64_t(step);
-    const auto last=distance/stride;
-    // Fixed DuckDB 1.4.3 casts its generated-row index through signed int64.
-    // Reject an unrepresentable complete domain instead of silently truncating.
-    require(last<uint64_t(INT64_MAX),"integer series exceeds native signed row-index contract");
-    return last+1;
+    require(node.kind==LocalNodeKind::IntegerSeries,"integer series argument dimensions");
+    return integer_series_cardinality(node.expressions);
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
     require(plan.version >= 1 && plan.version <= 70, "unsupported version");
@@ -348,7 +335,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             for(const auto &item:{std::make_pair(f.start,&f.start_calendar),std::make_pair(f.end,&f.end_calendar)}){
                 if(calendar)require(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following),"calendar RANGE offset arity");
                 if(*item.second){const auto &value=**item.second;require(value.infinity>=-1 && value.infinity<=1 && (!value.infinity || (!value.months && !value.days && !value.micros)),"invalid calendar infinity");
-                    std::function<void(const LocalCalendarOffset &,unsigned)> calendar=[&](const LocalCalendarOffset &v,unsigned depth){
+                    std::function<void(const CalendarOffset &,unsigned)> calendar=[&](const CalendarOffset &v,unsigned depth){
                         require(depth<64 && v.operation<=6 && (!v.operation || plan.version>=64),"calendar expression version/depth/operation");
                         require(v.operation==0 || (!v.months && !v.days && !v.micros && !v.infinity),"calendar expression literal metadata");
                         const unsigned arity=v.operation==2 || v.operation==3?2:v.operation>=4?1:0;

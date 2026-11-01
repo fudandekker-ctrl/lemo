@@ -30,7 +30,7 @@ void expression(std::ostream &out,const Expression &e) {
 void generator_tree(std::ostream &out,const NativeQueryGenerator &g){
     out<<"generator ";type(out,g.type);out<<' '<<g.ordinality<<'\n';expression(out,g.start);expression(out,g.end);expression(out,g.step);
 }
-void calendar_tree(std::ostream &out,const LocalCalendarOffset &v) {
+void calendar_tree(std::ostream &out,const CalendarOffset &v) {
     out<<"calendar_tree "<<v.operation<<' '<<v.months<<' '<<v.days<<' '<<v.micros<<' '<<v.infinity<<' '<<v.arguments.size()<<' '<<bool(v.factor)<<'\n';
     if(v.factor)expression(out,*v.factor);for(const auto &child:v.arguments)calendar_tree(out,child);
 }
@@ -60,8 +60,8 @@ struct Reader {
     }
     int64_t signed_value(){auto text=token();int64_t value=0;auto p=std::from_chars(text.data(),text.data()+text.size(),value);require(p.ec==std::errc{} && p.ptr==text.data()+text.size(),"invalid signed value");return value;}
     int32_t int32_value(){auto v=signed_value();require(v>=INT32_MIN && v<=INT32_MAX,"calendar int32 overflow");return int32_t(v);}
-    LocalCalendarOffset calendar(unsigned depth=0){
-        require(depth<64 && ++entries<=100000,"calendar tree limits");tag("calendar_tree");LocalCalendarOffset v;v.operation=number(6);v.months=int32_value();v.days=int32_value();v.micros=signed_value();v.infinity=int32_value();auto n=number(2);if(number(1))v.factor=expression();for(uint32_t i=0;i<n;++i)v.arguments.push_back(calendar(depth+1));return v;
+    CalendarOffset calendar(unsigned depth=0){
+        require(depth<64 && ++entries<=100000,"calendar tree limits");tag("calendar_tree");CalendarOffset v;v.operation=number(6);v.months=int32_value();v.days=int32_value();v.micros=signed_value();v.infinity=int32_value();auto n=number(2);if(number(1))v.factor=expression();for(uint32_t i=0;i<n;++i)v.arguments.push_back(calendar(depth+1));return v;
     }
     NativeQueryGenerator generator(){NativeQueryGenerator g;tag("generator");g.type=type();g.ordinality=number(1);g.start=expression();g.end=expression();g.step=expression();return g;}
     int64_t signed_bound(){return wire_text::integer(token(),INT64_MAX);}
@@ -308,7 +308,7 @@ void validate_native_composition(const NativeQuery &p) {
             std::set<uint32_t> no_sources;
             const auto numeric_offset=[&](const Expression &e){if(!e)return;allow_range_numeric=true;check(e,0,false,&no_sources);allow_range_numeric=false;require(e->type.kind==TypeKind::Decimal || e->type.kind==TypeKind::Double || e->type.kind==TypeKind::Float || e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt,"native RANGE numeric type");};
             numeric_offset(window.start_expression);numeric_offset(window.end_expression);
-            std::function<void(const LocalCalendarOffset &,unsigned)> calendar=[&](const LocalCalendarOffset &v,unsigned depth){
+            std::function<void(const CalendarOffset &,unsigned)> calendar=[&](const CalendarOffset &v,unsigned depth){
                 require(depth<64 && ++entries<=100000 && v.operation<=6 && !v.infinity,"native calendar metadata limit/infinity");
                 const auto arity=v.operation==2 || v.operation==3?2u:v.operation>=4?1u:0u;
                 require(v.arguments.size()==arity && bool(v.factor)==(v.operation==5 || v.operation==6),"native calendar arity/factor");

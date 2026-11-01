@@ -97,7 +97,7 @@ LocalRowsFrame from_wire(const wire::LocalRowsFrame &value) {
     if (value.has_end_expression()) decoded.end_expression = from_wire(value.end_expression());
     return decoded;
 }
-wire::LocalCalendarOffset to_wire(const LocalCalendarOffset &value) {
+wire::LocalCalendarOffset to_wire(const CalendarOffset &value) {
     wire::LocalCalendarOffset result;
     result.set_months(value.months);
     result.set_days(value.days);
@@ -108,8 +108,8 @@ wire::LocalCalendarOffset to_wire(const LocalCalendarOffset &value) {
     if (value.factor) *result.mutable_factor() = to_wire(*value.factor);
     return result;
 }
-LocalCalendarOffset from_wire(const wire::LocalCalendarOffset &value) {
-    LocalCalendarOffset decoded{};
+CalendarOffset from_wire(const wire::LocalCalendarOffset &value) {
+    CalendarOffset decoded{};
     decoded.months = value.months();
     decoded.days = value.days();
     decoded.micros = value.micros();
