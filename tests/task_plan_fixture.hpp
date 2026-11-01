@@ -1,9 +1,7 @@
 #pragma once
 #include "cspark/plan/plan.hpp"
-#include <algorithm>
 #include <stdexcept>
 #include <set>
-#include <limits>
 
 namespace cspark::test {
 // Small typed values for lifecycle tests; no SQL parser or retired task protocol.
@@ -29,44 +27,6 @@ inline LocalPlan aggregate_fragment(bool final = false, int64_t scale = 1) {
     aggregate.aggregates = {{LocalAggregateKind::Sum, argument}};
     plan.nodes.push_back(aggregate); plan.outputs[0].node = 1;
     return plan;
-}
-inline const Schema &output_schema(const LocalPlan &plan) {
-    const auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(),
-        [&](const auto &value) { return value.id == plan.outputs.at(0).node; });
-    if (node == plan.nodes.end()) throw std::invalid_argument("fixture output missing");
-    return node->schema;
-}
-inline void execution_error(LocalPlan &plan) {
-    const auto schema = output_schema(plan);
-    LocalPlanNode project; project.id = 1;
-    for (const auto &node : plan.nodes) project.id = std::max(project.id, node.id + 1);
-    project.kind = LocalNodeKind::Project; project.children = {plan.outputs[0].node}; project.schema = schema;
-    for (const auto &column : schema) project.expressions.push_back(field(column));
-    const auto overflow = arithmetic_expression(ExpressionKind::Add,
-        integer_expression(std::numeric_limits<int64_t>::max()), integer_expression(1));
-    project.expressions.back() = cast_expression(arithmetic_expression(ExpressionKind::Add,field(schema.back()),
-        cast_expression(overflow, schema.back().type)), schema.back().type);
-    plan.version = std::max(plan.version, 5u);
-    plan.outputs[0].node = project.id; plan.nodes.push_back(std::move(project));
-}
-// Consume a real generated relation before producing the same input rows. This
-// keeps cancellation/failure scenarios in the normal fragment executor.
-inline void slow_fragment(LocalPlan &plan, int64_t rows) {
-    if (rows <= 0) throw std::invalid_argument("invalid fixture workload");
-    const auto schema = output_schema(plan);
-    uint32_t id = 1; for (const auto &node : plan.nodes) id = std::max(id, node.id + 1);
-    LocalPlanNode series; series.id = id; series.kind = LocalNodeKind::IntegerSeries;
-    series.schema = {{1000, "value", {}, false}, {1001, "ordinality", {}, false}};
-    series.expressions = {integer_expression(0), integer_expression(rows - 1), integer_expression(1)};
-    LocalPlanNode aggregate; aggregate.id = id + 1; aggregate.kind = LocalNodeKind::Aggregate;
-    aggregate.children = {series.id}; aggregate.schema = {{1002, "work", {TypeKind::Decimal, 38, 0}, true}};
-    aggregate.aggregates = {{LocalAggregateKind::Sum, scalar_expression("mod", {field(series.schema[0]), integer_expression(997)})}};
-    LocalPlanNode join; join.id = id + 2; join.kind = LocalNodeKind::NestedLoopJoin;
-    join.children = {plan.outputs[0].node, aggregate.id}; join.schema = schema;
-    join.predicate = comparison_expression(">=", field(aggregate.schema[0], 1), cast_expression(integer_expression(0), aggregate.schema[0].type));
-    for (const auto &column : schema) join.expressions.push_back(field(column));
-    plan.version = std::max(plan.version, 63u);
-    plan.nodes.insert(plan.nodes.end(), {series, aggregate, join}); plan.outputs[0].node = join.id;
 }
 inline TaskSpec task(TaskIdentity identity, std::vector<TaskInput> inputs,
                      std::filesystem::path directory, LocalPlan fragment,

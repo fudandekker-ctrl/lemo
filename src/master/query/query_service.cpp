@@ -765,7 +765,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");require(request->updates_size()<=64,"too many status updates");std::vector<TaskStatusUpdate> updates;
             for(const auto &update:request->updates())updates.push_back(protobuf::from_wire(update));
-            (void)encode_task_status_updates(updates);
+            validate_task_status_updates(updates);
             const auto worker=registry.task_status_sender(request->worker_id(),request->incarnation(),request->registration());
             task_scheduler->status_updates(worker,updates);response->set_state("accepted");
         },true);

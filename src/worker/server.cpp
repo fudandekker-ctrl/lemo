@@ -166,15 +166,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.resource_config=resource_status.effective; value.result_lease_protocol=1; value.task_status_protocol=1;
         return value;
     }
-    std::string inventory() {
-        const auto value=inventory_value();
-        std::ostringstream out;
-        out << "CSPARK_WORKER_INVENTORY 5 " << std::quoted(value.worker_id) << ' ' << std::quoted(value.duckdb_version)
-            << ' ' << value.task_protocol << ' ' << value.remote_protocol << ' ' << std::quoted(value.hash_semantics) << ' ' << value.slots << ' ' << value.threads << ' ' << value.memory_bytes << ' ' << value.active_attempts.size();
-        for (const auto &key:value.active_attempts) out << ' ' << std::quoted(key);
-        out << ' ' << value.resource_revision << ' ' << value.resource_ready << ' ' << std::quoted(encode_worker_resources(value.resource_config)) << " 1 1 " << value.snapshot_sequence;
-        return out.str();
-    }
     struct Entry {
         RemoteTask request;
         std::string canonical;
@@ -1226,7 +1217,6 @@ WorkerServer::~WorkerServer() = default;
 Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }
 std::string WorkerServer::worker_id() const { return impl_->stable_worker_id; }
-std::string WorkerServer::inventory() const { return impl_->inventory(); }
 WorkerInventory WorkerServer::inventory_value() const { return impl_->inventory_value(); }
 void WorkerServer::set_cluster_registration(const std::string &registration) {
     require(registration.empty() || valid_key(registration), "invalid cluster registration");

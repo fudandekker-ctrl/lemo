@@ -76,6 +76,7 @@ struct TaskStatusUpdate {
     std::string state;
 };
 bool terminal_task_status(const std::string &state);
+void validate_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
 std::string encode_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
 std::vector<TaskStatusUpdate> decode_task_status_updates(const std::string &wire);
 

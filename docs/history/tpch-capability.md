@@ -54,21 +54,8 @@
 - AVG/除法若返回浮点，先固定输出类型及绝对/相对误差规则，独立校验 NULL/NaN；不能为通过而事后调大容差。
 - 每个步骤只跑相关测试；首批最终代码、文档和环境就绪后做一次完整回归。首批未完成前不发布 TPC-H 性能成绩。
 
-## 本轮复现
+## 历史复现材料
 
-探针仅链接已有库，不修改引擎或注册常驻服务。macOS 当前构建：
+旧占位关系 probe 及配套 audit 脚本已退役删除，不能用于当前 SQL 能力验收。固定查询 URL/SHA-256 清单继续保留在 `scripts/tpch/query-manifest.json`，供核对当时的查询来源。
 
-```sh
-mkdir -p .deps/tpch-audit
-c++ -std=c++17 -Iinclude -I.deps/duckdb -I.deps/pg_query \
-  scripts/tpch/frontend_probe.cpp \
-  build/libcspark_network.a build/libcspark_tasks.a build/libcspark_executor.a \
-  .deps/pg_query/libpg_query.a -L.deps/duckdb -lduckdb -lcurl -pthread \
-  -Wl,-rpath,"$PWD/.deps/duckdb" -o .deps/tpch-audit/frontend_probe
-python3 scripts/tpch/audit.py --probe .deps/tpch-audit/frontend_probe \
-  --output runs/tpch-capability-new
-```
-
-需先按 README 完成项目构建。Linux 链接还需 `-lcrypto`，本探针的 Linux 编译未验证。离线时加 `--queries .deps/tpch-audit/queries`，仍逐文件验证摘要；输出目录必须不存在。原始报告为 `runs/tpch-capability-baseline/report.json`，复制的原始查询保存在同目录 `queries/`。报告只记录最早结构拒绝，后续实现应使用真实 Schema 扩展探针，再把“未测试”推进为实际绑定/计划/执行结果。
-
-探针检查另覆盖可绑定的有效 SQL、无效语法及篡改查询摘要拒绝；证据与审计时源码/静态库摘要见 `runs/tpch-capability-baseline/audit-evidence.json`。本轮只增加盘点工具和文档，未修改引擎，未重复完整引擎回归。
+当时的原始报告为 `runs/tpch-capability-baseline/report.json`，查询副本位于同目录 `queries/`，探针及审计时源码/静态库摘要见 `audit-evidence.json`。这些属于历史解析与结构检查证据，不证明当前绑定、规划或执行能力。当前 SQL 验证使用真实 Schema 和常驻 PG frontend，入口见[测试规则](../testing/README.md)。

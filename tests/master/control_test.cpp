@@ -1647,6 +1647,18 @@ void indexed_status_queries(const fs::path &root) {
 }
 void pushed_task_status(const fs::path &root) {
     const TaskStatusUpdate sample{1,{"push-status",1,0,0},"running"};
+    validate_task_status_updates({});
+    validate_task_status_updates(std::vector<TaskStatusUpdate>(64,sample));
+    rejects([&]{validate_task_status_updates(std::vector<TaskStatusUpdate>(65,sample));});
+    auto invalid=sample;invalid.sequence=0;
+    rejects([&]{validate_task_status_updates({invalid});});
+    invalid=sample;invalid.state="unknown";
+    rejects([&]{validate_task_status_updates({invalid});});
+    for(const auto &query:{std::string{},std::string(81,'q'),std::string("q\0x",3)}) {
+        invalid=sample;invalid.identity.query_id=query;
+        rejects([&]{validate_task_status_updates({invalid});});
+        rejects([&]{encode_task_status_updates({invalid});});
+    }
     const auto decoded=decode_task_status_updates(encode_task_status_updates({sample}));
     check(decoded.size()==1 && decoded[0].identity==sample.identity && decoded[0].sequence==1 && decoded[0].state=="running","task status wire roundtrip");
     for(const auto &wire:{"CSPARK_TASK_STATUS_UPDATES 2 0","CSPARK_TASK_STATUS_UPDATES 1 65","CSPARK_TASK_STATUS_UPDATES 1 0 junk", "CSPARK_TASK_STATUS_UPDATES 1 1 0 \"q\" 1 0 0 succeeded"})

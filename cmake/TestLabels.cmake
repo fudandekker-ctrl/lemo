@@ -31,7 +31,7 @@ cspark_label_tests(integration
   pg_resident_catalog pg_resident pg_resident_uuid pg_resident_blob pg_resident_timestamp pg_resident_temporal pg_resident_integer_types cluster_service
     s3_write
   pg_custom_scan  scheduler_retry
-   network_lifecycle network_dag_recovery network_concurrent_recovery cluster_membership_gc)
+   network_lifecycle network_concurrent_recovery cluster_membership_gc)
 cspark_label_tests(system
   external_catalog hdfs_bridge    s3_scan iceberg_scan
   network_cluster
@@ -45,7 +45,7 @@ cspark_label_tests(master
        master_control cluster_registry cluster_membership_scale cluster_membership_gc stage_statistics dataset
   scheduler_scale cluster_service consumption result_cursor plan_service scheduler_retry
     network_cluster network_lifecycle
-  network_dag_recovery network_concurrent_recovery
+  network_concurrent_recovery
   )
 cspark_label_tests(worker
   pg_native_insert
@@ -57,7 +57,7 @@ cspark_label_tests(worker
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_native_sql_udf pg_native_with_ties pg_native_lifecycle pg_native_analyzer pg_native_set_scope pg_native_default pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
       worker_node worker_execution worker_resources  typed_execution executor native_plan
   task_protocol local_plan scheduler_retry
-   network_cluster network_lifecycle network_dag_recovery network_concurrent_recovery
+   network_cluster network_lifecycle network_concurrent_recovery
   )
 cspark_label_tests(frontend
   native_analysis_network
@@ -93,7 +93,7 @@ cspark_label_tests(protocol
 cspark_label_tests(console console_diagnostics console_resident)
 cspark_label_tests(tooling module_boundaries)
 cspark_label_tests(recovery
-  scheduler_retry network_dag_recovery network_concurrent_recovery
+  scheduler_retry network_concurrent_recovery
   network_cluster
    )
 cspark_label_tests(frontend pg_native_query pg_native_values pg_native_relations pg_native_subqueries)

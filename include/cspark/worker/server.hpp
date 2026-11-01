@@ -17,7 +17,6 @@ public:
     Endpoint endpoint() const;
     std::string incarnation() const;
     std::string worker_id() const;
-    std::string inventory() const;
     WorkerInventory inventory_value() const;
     uint64_t resource_revision() const;
     std::string resource_update_id() const;

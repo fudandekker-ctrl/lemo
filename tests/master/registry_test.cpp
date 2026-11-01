@@ -58,7 +58,7 @@ void reported_membership(const fs::path &root) {
         check(registrations<8,"outage caused an unbounded registration storm");
         const auto members=registry.members();const auto node=members.at(0).worker;
         check(node.registration==registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint()),"duplicate registration changed lease");
-        auto inventory=decode_worker_inventory(worker.inventory());
+        auto inventory=worker.inventory_value();
         auto broken=inventory;broken.resource_revision=0;
         rejects([&]{registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,broken);});
         registry.drain(worker.worker_id(),true);

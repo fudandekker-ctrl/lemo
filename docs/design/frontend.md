@@ -37,16 +37,9 @@ SEMI/ANTI 等其他 Join 前端、RLS/lateral 和写入仍明确拒绝，
 ORDER BY、LIMIT/OFFSET 接受既有单源/Join/聚合后的顶层全局语义：原生图保留排序、
 隐藏键、方向与 NULL 顺序，已有分布计算后 Gather 到完整输入的单 Task，再由 DuckDB 执行排序、
 Top-N 或切片。LIMIT/OFFSET 仅接受整数常量或外部参数（及已支持整数 widen/负号表示），
-NULL LIMIT 为无界、NULL OFFSET 为 0，负数保留 PG 错误；WITH TIES 明确拒绝。
-有限 LIMIT 已优化为可证明的 Top-N、下方末端有多个 Task 且输入域完整时，每个 Task
-保留 `LIMIT + OFFSET` 个候选，局部 OFFSET 为 0，末端继续全局排序和切片。
-Local/Global 合同保存同一完整候选 Schema 和排序键，并保留底层 Join/分组输入证明。
-不符合资格（单 Task、无界/零 LIMIT、加法越界、未知形状）则保留完整 Gather，Explain 给出原因。
-候选片段和对应全局片段需要格式 5 / Task v11，旧 Worker 在派发前拒绝；
-这不是 Range 分区排序或任意局部 LIMIT 下推，见[局部 Top-N 记录](../work-items/native-local-topn.md)。
-隐藏排序字段仍须符合既有中间 Schema 类型合同；例如未适配的 HUGEINT 聚合键须显式转换为可交付类型。
-无 ORDER BY 不承诺任意 LIMIT 子集的固定次序，优化掉的空切片或无来源图可保持单 Stage。
-排序/切片使用 Native Query v5，旧 v2/v3/v4 不变，见[排序切片记录](../work-items/native-order-limit.md)。
+NULL LIMIT 为无界、NULL OFFSET 为 0，负数保留 PG 错误；WITH TIES 的切片与同值行边界见[SQL 转换契约](../reference/sql-foundations.md)。
+当前物理链保留完整 Single 的全局排序、Top-N 和切片；局部候选优化的接入状态由[物理计划设计](physical-plan.md)维护，不能从早期[局部 Top-N 记录](../work-items/native-local-topn.md)推断当前生产已接通。
+隐藏排序字段须符合当前中间类型与传输合同。无 ORDER BY 不承诺任意 LIMIT 子集的固定次序。
 
 LEFT JOIN 使用独立 Native Query v6，ON 与 WHERE 分别保留，右侧表达式保守可空，
 来源 Schema/快照签名保持不变。Worker 执行 DuckDB 的补 NULL 语义；优化器可换成 RIGHT、
