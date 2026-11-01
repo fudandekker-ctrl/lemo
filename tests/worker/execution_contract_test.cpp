@@ -1383,17 +1383,36 @@ int main(int argc,char **argv) {
             executor.query("COPY (SELECT i::BIGINT AS id,i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::SMALLINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{},false},{2,"g",{},false},{3,"a",{TypeKind::SmallInt},true},{4,"b",{TypeKind::Varchar},true}};
             for(int mode=0;mode<6;++mode){
-                LocalPlan plan;plan.version=32;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-                LocalPlanNode window;window.id=2;window.kind=mode==1 || mode==3 || mode==4?LocalNodeKind::WindowRows:mode==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;window.expressions={column(0,schema[1])};
-                if(mode==1 || mode==3 || mode==4)window.sort_keys={{column(0,schema[0]),false,false}};
-                if(mode==2)window.sort_keys={{column(0,schema[2]),false,true}};
-                if(mode==3)window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};
-                if(mode==4)window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,2,3};
-                window.aggregates={{LocalAggregateKind::Count,{},false,{column(0,schema[2]),column(0,schema[3])}},{LocalAggregateKind::Count,{},false,{column(0,schema[2]),null_expression({TypeKind::Varchar})}},{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Count,column(0,schema[2])}};
-                for(const auto &name:{"n","zero","star","single"})window.schema.push_back({uint32_t(window.schema.size()+1),name,{},false});
-                plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                const TableDefinition fixed({source},schema);
+                auto query=test::scan_query_fixture("window_multi_count",fixed);query.native_query_version=21;
+                const auto id=test::query_column(query,1,"id"),g=test::query_column(query,1,"g"),a=test::query_column(query,1,"a"),b=test::query_column(query,1,"b");
+                auto &block=query.native_blocks.front();
+                const std::vector<std::string> names{"n","zero","star","single"};
+                const std::vector<std::vector<Expression>> arguments{{a,b},{a,null_expression({TypeKind::Varchar})},{},{a}};
+                for(size_t i=0;i<names.size();++i) {
+                    NativeQueryWindow window;window.function=i==2?"count_star":"count";window.type={};window.arguments=arguments[i];window.partitions={g};
+                    window.end=NativeWindowBoundary::UnboundedFollowing;
+                    if(mode==1 || mode==3 || mode==4)window.order={{id,false,false}};
+                    if(mode==2){window.order={{a,false,true}};window.frame_unit=NativeWindowFrameUnit::Range;}
+                    if(mode==1 || mode==2)window.end=NativeWindowBoundary::CurrentRow;
+                    if(mode==3){window.start=NativeWindowBoundary::Preceding;window.end=NativeWindowBoundary::Following;window.start_offset=1;window.end_offset=1;}
+                    if(mode==4){window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;window.start_offset=2;window.end_offset=3;}
+                    block.windows.push_back(std::move(window));
+                    BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=i+1;
+                    block.projections.push_back({names[i],std::make_shared<const BoundExpression>(reference)});
+                    block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),names[i],{},false});
+                }
+                const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                    test::fixed_task_fragment(query,{{"window_multi_count",fixed}})));
+                require(fragment.sources.size()==1,"window multi-count lost its single scan dependency");
+                NativeFileInput input;input.port=fragment.sources.front().port;input.empty=mode==5;
+                if(!input.empty)input.locations={source.string()};
+                const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,{input});
+                }};
+                DuckDBExecutor count_executor(instance);
                 const auto output=directory/("window-multi-count-"+std::to_string(mode)+".parquet");
-                ParquetOutputWriter writer(executor,window.schema,{output});execute_local_output(plan,{{1,mode==5?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==5}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                {ParquetOutputWriter writer(count_executor,fragment.output_schema,{output});count_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
                 std::string spec="PARTITION BY g";
                 if(mode==1)spec+=" ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";
                 if(mode==2)spec+=" ORDER BY a NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";

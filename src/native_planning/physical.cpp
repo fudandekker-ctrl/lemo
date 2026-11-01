@@ -728,8 +728,22 @@ struct NativePlanningSession::Impl {
             for (size_t i = 0; i < types.size(); ++i) {
                 if (type == d::LogicalOperatorType::LOGICAL_WINDOW && i < op.children[0]->types.size())
                     columns.push_back(draft.plan().output(parents[0]).columns.at(i));
-                else columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
-                    types[i], true, boundary_role(op.types[i]), comparison(op.types[i])});
+                else {
+                    bool nullable = true;
+                    if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
+                        const auto index = i - op.children[0]->types.size();
+                        const auto &window = op.expressions.at(index)->Cast<d::BoundWindowExpression>();
+                        const auto &aggregate = window.AggregateFunction();
+                        // The bound kernel COUNT finalizes to zero for empty frames.
+                        // Other window functions keep their conservative NULL contract.
+                        if (aggregate && types[i] == d::LogicalType::BIGINT) {
+                            const auto name = aggregate->GetName().GetIdentifierName();
+                            nullable = name != "count" && name != "count_star";
+                        }
+                    }
+                    columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
+                        types[i], nullable, boundary_role(op.types[i]), comparison(op.types[i])});
+                }
             }
         }
         auto description = describe(op, parents, std::move(columns), draft);

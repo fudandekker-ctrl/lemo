@@ -111,6 +111,12 @@ Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中
 
 源码依据为固定 DuckDB v2.0.0 的 `src/optimizer/compressed_materialization/compress_aggregate.cpp::CompressAggregate`、`compressed_materialization.cpp::CreateDecompressProjection` 和 `src/function/scalar/compressed_materialization/compress_string.cpp`、`compressed_materialization_utils.cpp`；已读取 `test/optimizer/compressed_materialization.test_slow` 的内部函数拒绝及压缩/解压计划断言、`compressed_materialization_grouping_sets.test` 的分组和 NULL 场景。适配只负责计算区域边界，节点内算法和调度/恢复合同不变；未运行上游测试。项目回归入口为 `native_physical_pipeline`，检查跨分区 Union、长字符串/NULL/重复/空输入及计算快照拒绝；原始 Q66 通过 `pg_resident --case tpcds-local` 按查询 ID 单独观察，不据单条结果外推其他宽整数查询。
 
+### 窗口 COUNT 的非空证明
+
+物理规划对原生绑定为 BIGINT `count` / `count_star` 的窗口聚合保留非空输出证明：空帧、全 NULL、FILTER 与排除边界仍由 DuckDB 内核计算，COUNT 返回计数值；其他窗口结果继续保守标记为可能 NULL。证明来自绑定后的函数身份和返回类型，不采信调用者要求的非空 Schema，也不改变窗口算法或执行分布。
+
+依据固定 DuckDB v2.0.0 的 [count.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/aggregate/distributive/count.cpp)（计数 finalize 与窗口零值）、[window_aggregate_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/window/window_aggregate_function.cpp)（窗口聚合选择）和 [test_empty_frames.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/window/test_empty_frames.test)（COUNT 空帧与排除边界）；未运行上游测试。项目通过 `native_physical_pipeline` 核对 COUNT 可证明、SUM／值窗口不可冒充非空，通过 `worker_execution` 核对多参数 COUNT、NULL、ROWS／RANGE、空帧与空输入。此证明不覆盖排名函数、标量非空推导或任意关闭区域。
+
 <a id="global-aggregate-finalize"></a>
 全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 选择 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
 
