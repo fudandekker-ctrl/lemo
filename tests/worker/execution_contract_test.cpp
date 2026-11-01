@@ -1008,15 +1008,25 @@ int main(int argc,char **argv) {
             require(executor.query(bind_local_output(constants,{{0,{empty}}},0)).rows==0,"constant VALUES ignored empty input");
         }
         {
-            LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
-            values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
+            DuckDBExecutor values_executor(instance);
+            const Schema schema{{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
+            NativeQueryInput values;values.kind=NativeQueryInputKind::Values;values.alias="v";values.schema=schema;
             for(int64_t i=0;i<4500;++i){
-                values.expressions.push_back(i%11==0?null_expression():integer_expression(i%17));
-                values.expressions.push_back(i%13==0?null_expression(values.schema[1].type):cast_expression(decimal_expression("123456789012345678901234567890123456.78"),values.schema[1].type));
+                values.rows.push_back({i%11==0?null_expression():integer_expression(i%17),
+                    i%13==0?null_expression(schema[1].type):cast_expression(decimal_expression("123456789012345678901234567890123456.78"),schema[1].type)});
             }
-            plan.nodes={values};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+            NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+            NativeQueryBlock block;block.inputs={std::move(values)};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+            block.output_schema=schema;
+            for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"v",schema,field.name)});
+            query.native_blocks={std::move(block)};
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(test::fixed_task_fragment(query,{})));
+            require(fragment.sources.empty(),"constant VALUES acquired an external source");
+            const DuckDBPlan plan{[fragment](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{});
+            }};
             const auto output=directory/"values-output.parquet";
-            {ParquetOutputWriter writer(executor,values.schema,{output});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(values_executor,schema,{output});values_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT CASE WHEN i%11=0 THEN NULL ELSE i%17 END::BIGINT k,CASE WHEN i%13=0 THEN NULL ELSE 123456789012345678901234567890123456.78 END::DECIMAL(38,2) v FROM range(4500) t(i)";
             require(executor.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES rows/chunks/NULL/precision/duplicates mismatch");
