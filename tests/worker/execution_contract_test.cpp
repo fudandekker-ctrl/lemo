@@ -2230,19 +2230,17 @@ int main(int argc,char **argv) {
         executor.query("COPY (SELECT k::BIGINT k, v::BIGINT v FROM (VALUES (1,NULL),(2,20)) t(k,v)) TO " +
             sql_string(source_file.string()) + " (FORMAT PARQUET)");
         const Schema source_schema{{1, "k", {}, false}, {2, "v", {}, false}};
-        LocalPlan source_plan; source_plan.inputs = {{0, source_schema}};
-        LocalPlanNode source_scan; source_scan.id = 0; source_scan.schema = source_schema;
-        LocalPlanNode source_filter; source_filter.id = 1; source_filter.kind = LocalNodeKind::Filter;
-        source_filter.children = {0}; source_filter.schema = source_schema;
-        source_filter.predicate = comparison_expression(">", column(0, source_schema[0]), integer_expression(1));
-        LocalPlanNode source_project; source_project.id = 2; source_project.kind = LocalNodeKind::Project;
-        source_project.children = {1}; source_project.schema = {source_schema[1]};
-        source_project.expressions = {column(0, source_schema[1])};
-        source_plan.nodes = {source_scan, source_filter, source_project}; source_plan.outputs = {{0,2,true}};
+        const TableDefinition contract_source({source_file},source_schema);
+        auto source_query=test::scan_query_fixture("contract_input",contract_source);
+        source_query.native_blocks.front().filter=comparison_expression(">",
+            test::query_column(source_query,1,"k"),integer_expression(1));
+        test::query_outputs(source_query,{{"v",test::query_column(source_query,1,"v")}});
         TaskSpec source_task; source_task.identity = {"source-contract",0,0,0};
-        source_task.operation = TaskOperation::LocalPlan; source_task.local_plan = source_plan;
+        source_task.operation = TaskOperation::LocalPlan;
+        source_task.native_fragment=test::fixed_task_fragment(source_query,{{"contract_input",contract_source}});
         source_task.inputs = {{source_file, fs::file_size(source_file)}};
-        source_task.input_ports = {{0,{0}}}; source_task.output_ports = {{0,OutputLayout::Single,1,0,0}};
+        source_task.input_ports = {{source_task.native_fragment->sources.at(0).port,{0}}};
+        source_task.output_ports = {{0,OutputLayout::Single,1,0,0}};
         source_task.output_directory = directory / "filtered-source";
         execute_task(source_task, &executor);
         require(accept_result(source_task).outputs[0].rows == 1, "filtered-out input NULL rejected");
@@ -2254,10 +2252,11 @@ int main(int argc,char **argv) {
             require(accept_result(streamed).outputs[0].rows == 2, "batch Filter/Project lost duplicate rows");
             auto hashed = streamed;
             auto nullable_schema = source_schema; nullable_schema[1].nullable = true;
-            LocalPlan nullable_plan; nullable_plan.inputs = {{0,nullable_schema}};
-            auto nullable_scan = source_scan; nullable_scan.schema = nullable_schema;
-            nullable_plan.nodes = {nullable_scan}; nullable_plan.outputs = {{0,0,true}};
-            hashed.local_plan = nullable_plan; hashed.output_ports = {{0,OutputLayout::Hash,3,0,1}};
+            const TableDefinition nullable_source({source_file},nullable_schema);
+            const auto hash_query=test::scan_query_fixture("contract_input",nullable_source);
+            hashed.native_fragment=test::fixed_task_fragment(hash_query,{{"contract_input",nullable_source}});
+            hashed.input_ports.front().port=hashed.native_fragment->sources.at(0).port;
+            hashed.output_ports = {{0,OutputLayout::Hash,3,0,1}};
             hashed.output_directory = directory / "batch-hash";
             execute_task(hashed, &executor);
             const auto result = accept_result(hashed); std::string files = "[";
@@ -2283,13 +2282,16 @@ int main(int argc,char **argv) {
                 return true;
             });
         require(filtered_value == 20, "filtered source result differs");
-        source_task.local_plan->nodes.erase(source_task.local_plan->nodes.begin() + 1);
-        auto &source_output = source_task.local_plan->nodes.back(); source_output.children = {0};
-        source_output.schema = {source_schema[0]}; source_output.expressions = {column(0,source_schema[0])};
+        source_query.native_blocks.front().filter.reset();
+        test::query_outputs(source_query,{{"k",test::query_column(source_query,1,"k")}});
+        source_task.native_fragment=test::fixed_task_fragment(source_query,{{"contract_input",contract_source}});
+        source_task.input_ports.front().port=source_task.native_fragment->sources.at(0).port;
         source_task.identity.attempt_id = 1; source_task.output_directory = directory / "pruned-source";
         execute_task(source_task, &executor);
         require(accept_result(source_task).outputs[0].rows == 2, "unused input NULL rejected");
-        source_output.schema = {source_schema[1]}; source_output.expressions = {column(0,source_schema[1])};
+        test::query_outputs(source_query,{{"v",test::query_column(source_query,1,"v")}});
+        source_task.native_fragment=test::fixed_task_fragment(source_query,{{"contract_input",contract_source}});
+        source_task.input_ports.front().port=source_task.native_fragment->sources.at(0).port;
         source_task.identity.attempt_id = 2; source_task.output_directory = directory / "invalid-source-output";
         rejected = false;
         try { execute_task(source_task, &executor); } catch (const std::exception &) { rejected = true; }
