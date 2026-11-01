@@ -169,7 +169,7 @@ public:
     bool close_draining = false, close_unreachable = false;
     std::vector<std::pair<SchedulingWorker, std::string>> close_requests;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
-    void initialize() override {}
+    void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     bool lose_worker = false, worker_lost = false;
     void refresh() override {
         std::lock_guard<std::mutex> lock(mutex);
@@ -266,19 +266,17 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
     auto definition = [](uint32_t id, std::vector<uint32_t> parents) {
         PlanStage stage; stage.id = id;
-        LocalPlan fragment; PlanTask task;task.id=0;
+        PlanTask task;task.id=0;
         const auto count=std::max<size_t>(1,parents.size());
-        std::vector<uint32_t> children;
+        stage.native_fragment=cspark::test::native_dependency_fragment(count);
         for(uint32_t i=0;i<count;++i) {
-            fragment.inputs.push_back({i,raw_schema()});LocalPlanNode node;
-            node.id=i;node.input_port=i;node.schema=raw_schema();fragment.nodes.push_back(node);children.push_back(i);
+            const auto source=std::find_if(stage.native_fragment->sources.begin(),stage.native_fragment->sources.end(),
+                [&](const auto &input){return input.identity=="dependency_"+std::to_string(i);});
+            check(source!=stage.native_fragment->sources.end(),"missing native DAG dependency binding");
             task.inputs.push_back(parents.empty()?PlanInput{{},{},{},true}:PlanInput{{},ProducerPartition{parents[i],0,0,0}});
-            task.input_ports.push_back({i,{i},parents.empty()?PartitionReadKind::Source:PartitionReadKind::Narrow,0});
+            task.input_ports.push_back({source->port,{i},parents.empty()?PartitionReadKind::Source:PartitionReadKind::Narrow,0});
         }
-        if(count>1) {LocalPlanNode merge;merge.id=count;merge.kind=LocalNodeKind::UnionAll;
-            merge.children=children;merge.schema=raw_schema();fragment.nodes.push_back(merge);}
-        fragment.outputs={{0,count>1?static_cast<uint32_t>(count):0,true}};
-        stage.local_plan=fragment;task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        task.output_ports={{0,OutputLayout::Single,1,0,0}};
         stage.tasks={task};return stage;
     };
     plan.stages = {definition(40, {20,30}), definition(30, {10}), definition(20, {}), definition(10, {})};

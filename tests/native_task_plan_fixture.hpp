@@ -16,6 +16,34 @@ inline NativeQuery grouped_sum_query_fixture(const std::string &name, const Tabl
     query_outputs(query, {{"user_id", key}, {final ? "total" : "partial_sum", aggregate_reference(decimal, 1)}});
     return query;
 }
+// Single-Task dependency fixtures retain the complete input of each branch.
+// Source identities dependency_0..N map to the caller's original parent order.
+inline NativeTaskFragment native_dependency_fragment(uint32_t inputs) {
+    if (!inputs || inputs > 3) throw std::invalid_argument("invalid native dependency fixture arity");
+    NativeQuery merged; merged.native_query_version = 19; merged.relational = LogicalPlan{};
+    const TableDefinition source({"/fixture/input.parquet"}, raw_schema());
+    TableCatalog tables;
+    for (uint32_t i = 0; i < inputs; ++i) {
+        const auto name = "dependency_" + std::to_string(i);
+        auto branch = scan_query_fixture(name, source);
+        auto relation = branch.relational->relations.front(); relation.id = i + 1;
+        merged.relational->relations.push_back(std::move(relation));
+        branch.native_blocks.front().inputs.front().source = i + 1;
+        merged.native_blocks.push_back(std::move(branch.native_blocks.front()));
+        tables.emplace(name, source);
+    }
+    merged.native_root = 1;
+    for (uint32_t branch = 2; branch <= inputs; ++branch) {
+        NativeQueryBlock combined; combined.kind = NativeQueryKind::UnionAll;
+        combined.left = merged.native_root; combined.right = branch; combined.output_schema = raw_schema();
+        merged.native_blocks.push_back(std::move(combined)); merged.native_root = merged.native_blocks.size();
+    }
+    auto fragment = fixed_task_fragment(merged, tables);
+    const auto scope = inputs == 1 ? NativePartitionScope::RowLocal : NativePartitionScope::Single;
+    if (fragment.sources.size() != inputs || fragment.partitioning.scope != scope)
+        throw std::invalid_argument("native dependency fixture changed its complete input contract");
+    return fragment;
+}
 // Preserve explicit file Tasks and Hash buckets; binding supplies RowLocal proof.
 inline ExecutionPlan native_partitioned_scan(const std::vector<std::filesystem::path> &files,
                                             uint32_t partitions = 2) {
