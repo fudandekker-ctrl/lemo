@@ -1,5 +1,6 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
+#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
@@ -500,12 +501,34 @@ int main(int argc, char **argv) {
                 "split Join aggregation result is missing");
         }
         {
-            auto broadcast=fixture({a,b},r);
-            broadcast.stages[1].exchanges={{21,10,ExchangeKind::Broadcast,1,0}};
-            broadcast.stages[1].tasks[0].output_ports={{10,OutputLayout::Single,1,0,0}};
+            auto broadcast=native_plan;
+            auto &join=*broadcast.stages[2].native_fragment;
+            const auto proof=inspect_native_adaptive_join(join);
+            require(proof.has_value(),"fixed Broadcast lacks a native Join proof");
+            const auto source_identity=[&](uint32_t port) {
+                const auto found=std::find_if(join.sources.begin(),join.sources.end(),[&](const auto &source){return source.port==port;});
+                require(found!=join.sources.end(),"Broadcast proof references an unknown source");
+                return found->identity;
+            };
+            require(source_identity(proof->build_port)=="native_right" &&
+                source_identity(proof->probe_port)=="native_left","Broadcast proof changed build/probe identities");
+            join=proof->broadcast_fragment;
+            broadcast.stages[1].exchanges={{21,0,ExchangeKind::Broadcast,1,0}};
+            broadcast.stages[1].tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};
             for(auto &task:broadcast.stages[2].tasks) {
-                task.input_ports[1].kind=PartitionReadKind::Broadcast;
-                task.inputs[task.input_ports[1].inputs.front()].producer->partition=0;
+                for(auto &port:task.input_ports) {
+                    const bool build=port.port==proof->build_port;
+                    require(build || port.port==proof->probe_port,"Broadcast Task has an unknown source port");
+                    require(port.kind==PartitionReadKind::Shuffle && port.exchange==(build?21u:20u),
+                        "Broadcast Task changed its original Exchange");
+                    for(auto index:port.inputs) {
+                        auto &input=task.inputs.at(index);
+                        require(input.producer && input.producer->stage_id==(build?1u:0u),
+                            "Broadcast Task changed its source Stage");
+                        if(build)input.producer->partition=0;
+                    }
+                    if(build)port.kind=PartitionReadKind::Broadcast;
+                }
             }
             validate_plan(broadcast);
             cspark::test::RegisteredCoordinator coordinator(root/"fixed-broadcast",{server.endpoint()});
