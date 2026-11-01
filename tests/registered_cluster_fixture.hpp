@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
-#include "task_plan_fixture.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/worker/client.hpp"
 #include <condition_variable>

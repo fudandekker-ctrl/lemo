@@ -1,6 +1,5 @@
 #pragma once
 #include "plan_task_fixture.hpp"
-#include "selected_partition_fixture.hpp"
 
 namespace cspark::test {
 // Retained LocalPlan values for protocol, AQE and explicit legacy execution contracts.

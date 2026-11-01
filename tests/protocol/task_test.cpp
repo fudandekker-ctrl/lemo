@@ -1,5 +1,6 @@
 #include <google/protobuf/unknown_field_set.h>
 #include "../task_plan_fixture.hpp"
+#include "../selected_partition_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/task_execution.hpp"
