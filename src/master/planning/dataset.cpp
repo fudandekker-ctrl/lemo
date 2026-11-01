@@ -244,9 +244,8 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     require(producer.generation > 0, "unversioned materialization");
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown adaptive consumer stage");
-    const bool physical = sink->native_fragment && sink->physical_read && !sink->physical_read->revision;
     if (sink->operation != TaskOperation::LocalPlan || sink->tasks.size() < 2 || !sink->exchanges.empty()) return {};
-    if (!physical) return {};
+    if (!sink->physical_read || sink->physical_read->revision) return {};
     const auto &first = sink->tasks.front();
     if (first.input_ports.size() != 1 || (first.input_ports[0].kind != PartitionReadKind::Shuffle && first.input_ports[0].kind != PartitionReadKind::Narrow) ||
         first.output_ports.size() != 1 || first.output_ports[0].layout != OutputLayout::Single ||
@@ -284,7 +283,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     result.revised_stages.push_back(stage_id);
     auto &tasks = std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == sink->id; })->tasks;
     std::set<uint32_t> physical_splits;
-    if (physical) {
+    {
         std::vector<uint64_t> partition_bytes;
         for (const auto &original : sink->tasks) {
             uint64_t size = 0;
@@ -305,13 +304,12 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
         ++read.revision; read.boundaries = boundaries;
     }
     tasks.clear();
-    uint64_t bytes = 0;
     PlanTask task;
     std::vector<uint32_t> group;
     const auto flush = [&] {
         if (group.empty()) return;
         tasks.push_back(std::move(task)); result.task_groups.push_back(std::move(group));
-        group.clear(); bytes = 0;
+        group.clear();
     };
     for (const auto &original : sink->tasks) {
         if (original.input_ports.size() != 1 || original.input_ports[0].kind != first.input_ports[0].kind ||
@@ -319,17 +317,8 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
             original.output_ports.size() != 1 || original.output_ports[0].layout != OutputLayout::Single ||
             original.output_ports[0].buckets != 1 || original.output_ports[0].partition != 0 ||
             original.output_ports[0].port != first.output_ports[0].port) return {};
-        uint64_t input_bytes = 0;
-        for (const auto &input : original.inputs) {
-            if (!input.producer || input.producer->stage_id != parent->id || input.producer->port != source_port) return {};
-            const auto &ref = *input.producer;
-            const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
-            require(found != sizes.end() && found->second <= UINT64_MAX - input_bytes, "missing or oversized adaptive input");
-            input_bytes += found->second;
-        }
-        if (physical && task.inputs.size() + original.inputs.size() > 10000 && !physical_splits.count(original.id)) return {};
-        if (!group.empty() && (physical ? physical_splits.count(original.id) != 0 :
-            (input_bytes > target_bytes || bytes > target_bytes - input_bytes || task.inputs.size() + original.inputs.size() > 10000))) flush();
+        if (task.inputs.size() + original.inputs.size() > 10000 && !physical_splits.count(original.id)) return {};
+        if (!group.empty() && physical_splits.count(original.id)) flush();
         if (group.empty()) {
             task = original; task.inputs.clear(); task.input_ports[0].inputs.clear();
         }
@@ -337,7 +326,6 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
             task.input_ports[0].inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(input);
         }
         group.push_back(original.id);
-        bytes = input_bytes > UINT64_MAX - bytes ? UINT64_MAX : bytes + input_bytes;
     }
     flush();
     if (tasks.size() == sink->tasks.size()) return {};
@@ -352,7 +340,7 @@ struct JoinReadProof {
     std::array<std::map<Block, uint64_t>, 2> sizes;
     std::array<uint32_t, 2> ports{}, exchanges{}, parents{};
     std::map<uint32_t, uint64_t> task_bytes;
-    std::optional<NativeAdaptiveJoinProof> native;
+    NativeAdaptiveJoinProof native;
 };
 std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &left, const Materialization &right, const NativeAdaptiveInspector &inspector = {}) {
@@ -366,28 +354,26 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
     const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     require(stage != plan.stages.end(), "unknown adaptive Join stage");
     if (stage->operation != TaskOperation::LocalPlan || stage->tasks.empty()) return {};
-    std::optional<NativeAdaptiveJoinProof> native;
-    if(stage->native_fragment) {
-        if (has_native_partition_domains(*stage)) return {};
-        if(stage_id!=plan.result_stage || !stage->exchanges.empty() || !inspector ||
-            stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin)return {};
-        native=inspector(*stage->native_fragment);if(!native)return {};
-        const auto &old=*stage->native_fragment;const auto &replacement=native->broadcast_fragment;
-        require(native->probe_port && native->build_port && native->probe_port!=native->build_port &&
-            native->probe_key.port==native->probe_port && native->build_key.port==native->build_port,
-            "native adaptive Join roles/keys mismatch");
-        require(replacement.partitioning==NativePartitionContract{NativePartitionScope::BroadcastJoin,old.partitioning.keys,
-            NativeBroadcastJoin{native->build_port,native->probe_port}} && replacement.join_keys,
-            "native adaptive Broadcast contract mismatch");
-        auto restored=replacement;restored.partitioning=old.partitioning;restored.format_version=old.format_version;restored.join_keys=old.join_keys;
-        require(encode_native_task_fragment(restored)==encode_native_task_fragment(old),"native adaptive computation changed");
-        const auto &skew=native->skew_fragment;
-        require(skew.partitioning==NativePartitionContract{NativePartitionScope::SkewJoin,old.partitioning.keys,{}} && skew.join_keys && skew.format_version==18,
-            "native adaptive skew contract mismatch");
-        restored=skew;restored.partitioning=old.partitioning;restored.format_version=old.format_version;restored.join_keys=old.join_keys;
-        require(encode_native_task_fragment(restored)==encode_native_task_fragment(old),"native adaptive skew computation changed");
-    }
-    JoinReadProof proof; proof.stage = &*stage;proof.native=native;
+    if (has_native_partition_domains(*stage)) return {};
+    if(stage_id!=plan.result_stage || !stage->exchanges.empty() || !inspector ||
+        stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin)return {};
+    const auto native=inspector(*stage->native_fragment);if(!native)return {};
+    const auto &old=*stage->native_fragment;const auto &replacement=native->broadcast_fragment;
+    require(native->probe_port && native->build_port && native->probe_port!=native->build_port &&
+        native->probe_key.port==native->probe_port && native->build_key.port==native->build_port,
+        "native adaptive Join roles/keys mismatch");
+    require(replacement.partitioning==NativePartitionContract{NativePartitionScope::BroadcastJoin,old.partitioning.keys,
+        NativeBroadcastJoin{native->build_port,native->probe_port}} && replacement.join_keys,
+        "native adaptive Broadcast contract mismatch");
+    auto restored=replacement;restored.partitioning=old.partitioning;restored.format_version=old.format_version;restored.join_keys=old.join_keys;
+    require(encode_native_task_fragment(restored)==encode_native_task_fragment(old),"native adaptive computation changed");
+    const auto &skew=native->skew_fragment;
+    require(skew.partitioning==NativePartitionContract{NativePartitionScope::SkewJoin,old.partitioning.keys,{}} && skew.join_keys && skew.format_version==18,
+        "native adaptive skew contract mismatch");
+    restored=skew;restored.partitioning=old.partitioning;restored.format_version=old.format_version;restored.join_keys=old.join_keys;
+    require(encode_native_task_fragment(restored)==encode_native_task_fragment(old),"native adaptive skew computation changed");
+
+    JoinReadProof proof; proof.stage = &*stage;proof.native=*native;
     auto &sizes = proof.sizes;
     auto &ports = proof.ports; auto &exchanges = proof.exchanges; auto &parents = proof.parents;
     uint32_t buckets = 0;
@@ -520,8 +506,7 @@ std::optional<CoalescedResultPlan> broadcast_join_impl(const ExecutionPlan &plan
     for (const auto &other : plan.stages) if (other.id != stage_id)
         for (const auto &task : other.tasks) total_inputs += task.inputs.size();
     auto &updated = *std::find_if(decision.plan.stages.begin(), decision.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
-    const bool native_binding=bool(binding->native);
-    if(native_binding)updated.native_fragment=binding->native->broadcast_fragment;
+    updated.native_fragment=binding->native.broadcast_fragment;
     for (auto &task : updated.tasks) {
         const auto original = task.inputs; task.inputs.clear();
         for (auto &binding : task.input_ports) {
@@ -530,7 +515,7 @@ std::optional<CoalescedResultPlan> broadcast_join_impl(const ExecutionPlan &plan
                 binding.kind = PartitionReadKind::Broadcast;
                 for (const auto &block : blocks) { binding.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(block); }
             } else {
-                if(native_binding){binding.kind=PartitionReadKind::Narrow;binding.exchange=0;}
+                binding.kind=PartitionReadKind::Narrow;binding.exchange=0;
                 for (auto index : indices) { binding.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(original.at(index)); }
             }
         }
@@ -558,8 +543,8 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     std::array<std::vector<uint64_t>, 2> weights;
     uint64_t next_id = 0;
     for (const auto &task : stage.tasks) {
-        if (task.output_ports.size() != 1 || ((!remap || proof->native) && task.output_ports[0].layout != OutputLayout::Single) ||
-            (task.output_ports[0].layout == OutputLayout::Single && task.output_ports[0].partition != 0)) return {};
+        if (task.output_ports.size() != 1 || task.output_ports[0].layout != OutputLayout::Single ||
+            task.output_ports[0].partition != 0) return {};
         std::set<uint32_t> buckets;
         for (uint32_t side = 0; side < 2; ++side) {
             uint64_t bytes = 0;
@@ -584,9 +569,9 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     decision.skew_left = !paired; decision.skew_pair = paired && !remap; decision.skew_consumers = remap;
     auto &tasks = std::find_if(decision.plan.stages.begin(), decision.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; })->tasks;
     tasks.clear();
-    if (proof->native) {
+    {
         auto revised=std::find_if(decision.plan.stages.begin(),decision.plan.stages.end(),[&](const auto &s){return s.id==stage_id;});
-        revised->native_fragment=proof->native->skew_fragment;
+        revised->native_fragment=proof->native.skew_fragment;
     }
     uint64_t replicated = 0, total_inputs = 0, total_blocks = 0;
     for (const auto &other : plan.stages) for (const auto &task : other.tasks) {
