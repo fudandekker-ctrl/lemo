@@ -89,7 +89,9 @@ cspark::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive
     const auto key=test::query_column(query,1,schema[0].name);
     block.groups={key};
     const DataType decimal{TypeKind::Decimal,38,0};
-    block.aggregates={{"sum",decimal,{test::query_column(query,1,schema[1].name)}}};
+    // Retry scenarios use the supported DECIMAL boundary; raw BIGINT SUM
+    // produces an internal HUGEINT, which is not a public fragment column.
+    block.aggregates={{"sum",decimal,{cast_expression(test::query_column(query,1,schema[1].name),decimal)}}};
     auto sum=test::aggregate_reference(decimal,1);
     if(fail)sum=cast_expression(arithmetic_expression(ExpressionKind::Add,cast_expression(sum,DataType{}),
         integer_expression(std::numeric_limits<int64_t>::max())),decimal);
