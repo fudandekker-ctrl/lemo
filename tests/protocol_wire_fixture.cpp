@@ -1,3 +1,4 @@
+#include "worker_inventory_fixture.hpp"
 #include "native_resource_fixture.hpp"
 #include <sstream>
 #include <iomanip>
@@ -34,7 +35,7 @@ int main(int argc,char **argv) {
         else if(mode=="encode-source-binding")encode<wire::SourceBinding>(data,encode_source_binding);
         else if(mode=="decode-manifest")decode<wire::ResultManifest>(data,decode_result_manifest);
         else if(mode=="encode-manifest")encode<wire::ResultManifest>(data,encode_result_manifest);
-        else if(mode=="decode-inventory")decode<wire::WorkerInventory>(data,decode_worker_inventory);
+        else if(mode=="decode-inventory")decode<wire::WorkerInventory>(data,test_fixture::decode_fixture_worker_inventory);
         else if(mode=="decode-resources")decode<wire::WorkerResourceConfig>(data,decode_worker_resources);
         else if(mode=="encode-resources")encode<wire::WorkerResourceConfig>(data,encode_worker_resources);
         else if(mode=="decode-resource-status")decode<wire::WorkerResourceStatus>(data,decode_worker_resource_status);

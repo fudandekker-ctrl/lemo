@@ -4,11 +4,13 @@
 
 ## 原生规划与类型化执行图
 
+结果投影属于末端计算片段。ExecutionPlan 仅选择结果 Stage/端口，不保存可执行结果 SQL；保存格式中的历史 SQL 槽固定为 `SELECT * FROM input`，读取非固定值立即拒绝。协调器只收集选中结果，单文件复用、多文件按既有规则合并，不增加结果计算步骤。
+
 正常查询由 NativeQuery 经 DuckDB LogicalPlan 构造 PhysicalPlan，再通过 `master/planning/physical_rdd.cpp` 和 `physical_stages.cpp` 展开为 ExecutionPlan。`plan/rdd.hpp` 的 PhysicalRDDGraph 保存已选物理输出的分区、来源切片与窄/宽依赖，不重新构造 LocalPlan 或选择分布策略。
 
-旧 DatasetGraph/RDDGraph、plan_rdds、compile_rdd_graph 及其 StagePlanner 已删除。旧独立来源分区 helper、配置与专属测试已删除；生产来源分区沿现有固定范围 provider 展开。ExecutionPlan、Stage/Task、逐端口 Schema、输入块覆盖和任务级片段覆盖保持原合同；LocalPlan 的单输出任务及历史解码合同保留；历史多输出值可解码但不能由 Worker 执行。测试用固定 ExecutionPlan 表达多输入、独立 Exchange 桶域、共享读取及故障合同，不再维护测试规划器。
+旧 DatasetGraph/RDDGraph、plan_rdds、compile_rdd_graph 及其 StagePlanner 已删除。旧独立来源分区 helper、配置与专属测试已删除；生产来源分区沿现有固定范围 provider 展开。ExecutionPlan、Stage/Task、逐端口 Schema、输入块覆盖和任务级片段覆盖保持原合同；仅保留原生片段；旧 LocalPlan 图和历史多输出图不再解码。测试用固定 ExecutionPlan 表达多输入、独立 Exchange 桶域、共享读取及故障合同，不再维护测试规划器。
 
-Worker 的 `execute_local_output` 直接通过固定 DuckDB 查询和批次回调执行任务内子树，
+Worker 通过 `restore_native_task` 恢复原生片段；统一片段执行器通过固定 DuckDB 查询和批次回调执行任务内子树，
 表达式可失败本身不要求另起查询或插入私有 Parquet 屏障。任务输出、广播/共享缓存、
 Shuffle、spill 和最终结果的用途应分别说明，不能把所有物化视为必要的算子边界。
 已声明共同可读的固定文件来源在完整域任务中也可直接读取，不需要先成为扫描 Stage 的文件输出；
@@ -29,37 +31,27 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 编码格式与兼容
 
-编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。编码按所需能力选择版本，当前最高 v16，不强制所有简单图写成最高版本。
+编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。编码按所需能力选择版本，当前仅接受 v13～v16，不强制所有简单图写成最高版本。
 
 | 格式 | 兼容内容 |
 |---|---|
-| v1/v2 | 已退役的 SQL Task 编码，拒绝解码 |
-| v3 | 类型化 Stage/LocalPlan 及原生执行 |
-| v4 | 已退役的专用 WriteTable 终端，拒绝解码；表输出使用 v11 的独立 TableOutput |
-| v5 | 物理输入附 `range 0/1 [begin end]`，保存单文件半开行号范围 |
-| v6 | 单侧倾斜读取 `SkewProbe/SkewBuild` 及其索引集合，保留输入范围字段 |
-| v7 | 双侧配对 `SkewPairLeft/SkewPairRight`，保持每个匹配对的唯一覆盖 |
-| v8 | 倾斜配对阶段可有下游消费者，不再仅限最终结果阶段；格式复用配对读取和范围字段 |
-| v9 | 依赖 read_group：按原 RDD 依赖组核验桶覆盖和消费身份 |
-| v10 | 每个 Task 的依赖映射与类型化片段覆盖 |
-| v11 | 独立 TableOutput 端口及目标 Schema |
-| v12 | Range 布局、桶路由与结果分区顺序 |
+| v1～v12 | 已退役的 SQL/LocalPlan 图，版本入口直接拒绝；原有末端校验已不允许这些格式执行 |
 | v13 | 原生 Stage 片段与分区执行合同，保留原 Stage/Task/Exchange/输入引用格式 |
 | v14 | Stage 可选 physical_read：物理 plan/node 身份、读取修订、原 Hash 桶数和连续区间边界；保留旧独立合同兼容 |
 | v15 | Stage 原生计算变体和 Task 变体选择、父逻辑分区身份，保留 Union 分支计算 |
 | v16 | Stage 的 Shuffle 读取兼容组：端口/Exchange/read_group、Task 列表、原桶数、连续边界与修订；从实际计算和读取域重推导精确核验 |
 
-现行类型化格式保留原空字段的位置，以免无关任务升级外壳：Stage 的两项旧 SQL/key 字符串、三项旧 Schema、read-set/dataset 标签和 Task 两项旧整数都只接受固定空值、0 或 none。内存值已移除这些字段；它们不能承载旧执行逻辑。旧模分区规则不再准入。
+现行类型化格式保留原空字段的位置，以免无关任务升级外壳：Stage 的两项旧 SQL/key 字符串、三项旧 Schema、read-set/dataset 标签和 Task 两项旧整数都只接受固定空值、0 或 none。内存值已移除这些字段；它们不能承载旧执行逻辑。旧模分区及 FileRoundRobin 规则均不再准入，当前只保留 DuckDBHash。
 
 不同格式保持原字段含义；未知版本和不能证明的读取布局应拒绝。旧源码中的类名和旧 SQL Task 格式不会恢复为第二套正常规划链路。
 
 ## 保存字段与校验边界
 
-源码核对：2026-10-27，运行源码基线 `c01c4db`。当前[保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、分区规则、结果 Stage/兼容 SQL、策略说明、固定 snapshots 和 Stage 集合；类型化格式另有 result_port。每个 Stage 保存身份/操作、兼容字段、Schema；v3 起有引号编码的 LocalPlan、Exchange 定义和逐 Task 输入/输出端口。
+[保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage/固定占位 SQL、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan；旧 LocalPlan/任务图槽、SQL/key、Schema 及其他已退役槽只接受固定空值。
 
-Task 保存 task ID、兼容分区字段与精确输入集合。输入按 producer（Stage/Task/partition，类型化图再带 port）、empty、uri 或 file 编码。v5 起每项保留 range 标志；输入端口记录读取 kind、Exchange 及输入索引；v9 起可带 read_group，v10 起可带独立 task_plan。v11/v12 的 Stage 先保存 table_output 标志及可选 table_port/目标 Schema，v12 再允许 Range Exchange/OutputLayout。
+Task 保存 task ID、固定空的 task_plan 槽和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty、uri 或 file 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。独立 TableOutput、Range 及倾斜读取继续由当前原生图合同校验，不再决定旧图格式版本。
 
-版本选择由实际特征决定，优先级为物理读取安排→原生 Stage→Range→TableOutput→Task 片段→依赖组→倾斜消费者→双侧配对→单侧倾斜→范围输入→类型化/旧扩展图；编码器不会把所有图无条件写成最高版本。空的 task_plan 表示沿用 Stage 片段，不是空计算。
+编码器仅选择四种现行外壳：普通原生图 v13、physical_read 图 v14、原生变体/逻辑分区域 v15、含 shuffle_reads 的图 v16。字段顺序和现行版本含义保持；空 task_plan 不表示存在可选旧图执行路径。删除旧版本特征探测与解析不改变当前输入完整性、分区证明或 AQE 修订校验。
 
 ## 原生 Stage
 
@@ -97,8 +89,7 @@ Stage 输出布局与 Exchange 一致，ResultManifest 仍须覆盖全部桶，�
 
 `native_planning/stage.hpp` 将显式编译好的两侧逐行片段和普通等值 Join 降低到现有
 ExecutionPlan，来源端口身份独立于优化器 Join 子树顺序。NetworkCoordinator、
-DAGScheduler、TaskScheduler 和选中输出链路保持；现有 AQE 仅处理旧 LocalPlan 图，
-原生图明确返回 UnsupportedShape，不解引用空 LocalPlan。
+DAGScheduler、TaskScheduler 和选中输出链路保持；AQE 针对当前原生片段的分区和读取证明进行修订；旧 LocalPlan 分支已删除。
 `lower_native_query` 另支持从一张完整原生图自动切出上述 Stage：单个等值 Join，
 两侧为 Filter/Project；上方可保留 Filter/Project、已证明共同定位的完整聚合
 或 EXPORT_STATE 局部聚合，
@@ -130,4 +121,4 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 
 ### 执行计划 v17：复合 Hash
 
-含复合 Hash 的执行图编码为 v17。`exchange` 和 Task 的 `output_port` 在原 `key_field` 后追加 `key_fields` 数量和有序字段 ID；其他字段沿 v16。无复合键的图继续使用原版本。仅 Hash 可携带至少两列的列表且标量字段必须为 0；Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。范围桶、广播、Gather 及结果布局不变。Task 派发能力另见 [Task v32](task.md#task-v32-复合-hash-键)。
+含复合 Hash 的执行图编码为 v17。`exchange` 和 Task 的 `output_port` 在原 `key_field` 后追加 `key_fields` 数量和有序字段 ID；其他字段沿 v16。无复合键的图继续使用原版本。仅 Hash 可携带至少两列的列表且标量字段必须为 0；Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。范围桶、广播、Gather 及结果布局不变。Task 派发能力另见 [Task v34](task.md#task-v34-复合-hash-键)。

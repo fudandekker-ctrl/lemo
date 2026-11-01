@@ -689,9 +689,121 @@ bool window_frames_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)if(window_frames_graph(*child))return true;
     return false;
 }
+bool union_local(d::LogicalOperator &op, std::set<uint32_t> &ports, bool &has_union) {
+    using K = d::LogicalOperatorType;
+    if (op.HasSideEffects() || op.HasVolatileExpressions()) return false;
+    if (op.type == K::LOGICAL_GET) {
+        auto &get = op.Cast<d::LogicalGet>();
+        return get.children.empty() && get.bind_data && get.function.bind == bind_source &&
+            ports.insert(get.bind_data->Cast<SourceData>().source.port).second;
+    }
+    if (op.type == K::LOGICAL_UNION) {
+        if (!op.Cast<d::LogicalSetOperation>().setop_all || op.children.size() < 2) return false;
+        has_union = true;
+        for (auto &child : op.children) if (!union_local(*child, ports, has_union)) return false;
+        return true;
+    }
+    return (op.type == K::LOGICAL_PROJECTION || op.type == K::LOGICAL_FILTER) &&
+        op.children.size() == 1 && union_local(*op.children[0], ports, has_union);
+}
+struct GroupedUnionStep {
+    d::LogicalOperatorType kind;
+    std::vector<size_t> slots;
+    std::vector<d::LogicalType> types;
+    d::vector<d::unique_ptr<d::Expression>> expressions;
+    bool same(const GroupedUnionStep &other) const {
+        if (kind != other.kind || slots != other.slots || !same_types(types, other.types) || expressions.size() != other.expressions.size()) return false;
+        for (size_t i=0;i<expressions.size();++i) if (!expressions[i]->Equals(*other.expressions[i])) return false;
+        return true;
+    }
+};
+using GroupedUnionRecipe = std::vector<std::shared_ptr<GroupedUnionStep>>;
+struct GroupedUnionProof {
+    struct Leaf {uint32_t port;GroupedUnionRecipe recipe;};
+    size_t nodes=0, expressions=0;
+    std::optional<NativeFragmentSource> source;
+    bool normalize(d::Expression &expression, const d::vector<d::ColumnBinding> &bindings, unsigned depth=0) {
+        if (depth>=64 || ++expressions>10000 || expression.IsVolatile() || !expression.IsConsistent() || expression.CanThrow() ||
+            expression.HasSubquery() || expression.HasParameter() || expression.IsAggregate() || expression.IsWindow() ||
+            expression.GetExpressionClass()==d::ExpressionClass::BOUND_REF) return false;
+        if (expression.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
+            auto &column=expression.Cast<d::BoundColumnRefExpression>();
+            const auto found=std::find(bindings.begin(),bindings.end(),column.Binding());
+            if(column.Depth() || found==bindings.end())return false;
+            column.BindingMutable()=d::ColumnBinding(d::TableIndex(0),d::ProjectionIndex(found-bindings.begin()));
+        }
+        bool valid=true;
+        d::ExpressionIterator::EnumerateChildren(expression,[&](d::Expression &child){valid=normalize(child,bindings,depth+1)&&valid;});
+        return valid;
+    }
+    bool visit(d::LogicalOperator &op, std::vector<Leaf> &leaves, unsigned depth=0) {
+        using K=d::LogicalOperatorType;
+        if(depth>=256 || ++nodes>10000 || op.HasSideEffects() || op.HasVolatileExpressions())return false;
+        auto step=std::make_shared<GroupedUnionStep>();step->kind=op.type;
+        step->types.assign(op.types.begin(),op.types.end());
+        if(op.type==K::LOGICAL_GET) {
+            auto &get=op.Cast<d::LogicalGet>();
+            if(!get.children.empty() || !get.bind_data || get.function.bind!=bind_source)return false;
+            const auto &actual=get.bind_data->Cast<SourceData>().source;
+            if(source && (source->names!=actual.names || !same_types(source->types,actual.types)))return false;
+            source=actual;
+            for(const auto &binding:get.GetColumnBindings()) {
+                const auto index=binding.column_index.GetIndex();
+                if(index>=get.GetColumnIds().size())return false;
+                const auto &column=get.GetColumnIds()[index];
+                if(!column.HasPrimaryIndex() || column.IsVirtualColumn() || column.HasChildren())return false;
+                step->slots.push_back(column.GetPrimaryIndex());
+            }
+            leaves.push_back({actual.port,{step}});return leaves.size()<=128;
+        }
+        if(op.type==K::LOGICAL_UNION) {
+            if(!op.Cast<d::LogicalSetOperation>().setop_all || op.children.size()<2)return false;
+            for(auto &child:op.children)if(!visit(*child,leaves,depth+1))return false;
+            return true;
+        }
+        if((op.type!=K::LOGICAL_PROJECTION && op.type!=K::LOGICAL_FILTER) || op.children.size()!=1)return false;
+        const auto bindings=op.children[0]->GetColumnBindings();
+        for(const auto &expression:op.expressions) {
+            auto copy=expression->Copy();if(!normalize(*copy,bindings))return false;step->expressions.push_back(std::move(copy));
+        }
+        if(op.type==K::LOGICAL_FILTER)for(const auto &binding:op.GetColumnBindings()) {
+            const auto found=std::find(bindings.begin(),bindings.end(),binding);
+            if(found==bindings.end())return false;step->slots.push_back(found-bindings.begin());
+        }
+        const auto first=leaves.size();if(!visit(*op.children[0],leaves,depth+1))return false;
+        for(size_t i=first;i<leaves.size();++i)leaves[i].recipe.push_back(step);
+        return true;
+    }
+    bool prove(d::LogicalOperator &root) {
+        std::vector<Leaf> leaves;if(!visit(root,leaves))return false;
+        std::map<uint32_t,std::vector<GroupedUnionRecipe>> recipes;
+        for(auto &leaf:leaves)recipes[leaf.port].push_back(std::move(leaf.recipe));
+        if(recipes.size()<2 || recipes.begin()->second.size()<2)return false;
+        const auto same=[](const auto &a,const auto &b) {
+            if(a.size()!=b.size())return false;
+            for(size_t i=0;i<a.size();++i)if(!a[i]->same(*b[i]))return false;
+            return true;
+        };
+        const auto &expected=recipes.begin()->second;
+        for(const auto &entry:recipes) {
+            if(entry.second.size()!=expected.size())return false;
+            std::vector<bool> used(expected.size());
+            for(const auto &recipe:entry.second) {
+                size_t index=0;while(index<expected.size() && (used[index] || !same(recipe,expected[index])))++index;
+                if(index==expected.size())return false;used[index]=true;
+            }
+        }
+        return true;
+    }
+};
 NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
+    std::set<uint32_t> union_ports; bool has_union = false;
+    if (union_local(root, union_ports, has_union) && has_union && union_ports.size() >= 2)
+        return {NativePartitionScope::UnionLocal, {}};
+    if (composition_graph(root) && GroupedUnionProof{}.prove(root))
+        return {NativePartitionScope::GroupedUnionLocal, {}};
     auto *op = &root;bool filtered=false;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
         op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
@@ -1022,8 +1134,19 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
 }
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
-bool native_values_graph(d::LogicalOperator &root) {return values_graph(root);}
 bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
+bool native_grouped_union_graph(d::LogicalOperator &root) {return GroupedUnionProof{}.prove(root);}
+bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
+    if (root.type != d::LogicalOperatorType::LOGICAL_GET) return false;
+    const auto &get = root.Cast<d::LogicalGet>();
+    if (!integer_series_get(get)) return false;
+    validate_integer_series(get);
+    const auto bindings = root.GetColumnBindings();
+    // Generated columns use this Get's binding; projected seed columns retain
+    // their child binding and cannot borrow the sequence's non-NULL guarantee.
+    return ordinal < bindings.size() && bindings[ordinal].table_index == get.table_index &&
+        root.types.at(ordinal) == d::LogicalType::BIGINT;
+}
 static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;
@@ -1045,7 +1168,7 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
         if(result.generators || result.values || result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
-        if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct)result.partitioning=NativePartitionContract{};
+        if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct && result.partitioning->scope!=NativePartitionScope::UnionLocal && result.partitioning->scope!=NativePartitionScope::GroupedUnionLocal)result.partitioning=NativePartitionContract{};
         const auto old_contract=partition_contract(*plan.root);
         if(result.partitioning->scope!=NativePartitionScope::HashJoin && !(old_contract==*result.partitioning))result.partitioning=old_contract;
         result.join_keys=result.partitioning->scope==NativePartitionScope::HashJoin && !(old_contract==*result.partitioning);
@@ -1175,7 +1298,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition && !fragment.state_codec))),"native window domain contract");
         require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
-            (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1)) && !fragment.topn),"native composition requires complete Single domain");
+            (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
+            ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root,fragment.join_keys);
@@ -1185,7 +1309,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(bool(complete),"complete state export has no proven grouping domain");
             actual_partition=*complete;
         }
-        if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct))actual_partition=NativePartitionContract{};
+        if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
             require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
             actual_partition = map_contract(*root, fragment.partitioning->probe_port, fragment.partitioning->build_ports);

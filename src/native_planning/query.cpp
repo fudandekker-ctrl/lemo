@@ -7,7 +7,7 @@
 #include "cspark/native_planning/task.hpp"
 #include "cspark/duckdb/types.hpp"
 #include "cspark/native_planning/optimizer.hpp"
-#include "cspark/protocol/local_plan.hpp"
+#include "cspark/common/integer_series.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
@@ -56,7 +56,7 @@ namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
 d::LogicalType value_type(DataType type) {return decode_duckdb_type(type);}
-d::unique_ptr<d::ParsedExpression> range_calendar(const LocalCalendarOffset &value,
+d::unique_ptr<d::ParsedExpression> range_calendar(const CalendarOffset &value,
     const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &factor) {
     require(value.infinity==0,"native RANGE interval infinity is unsupported");
     if(value.operation==0)return d::ConstantExpression::FromValue(d::Value::INTERVAL(value.months,value.days,value.micros));
@@ -365,7 +365,7 @@ void register_streaming_series(d::Connection &connection) {
 d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique_ptr<d::QueryNode> input,const std::vector<std::string> &columns,
     const NativeQueryGenerator &generator,const std::string &input_alias,const std::string &prefix,
     const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument) {
-    // Reuse the saved-plan signed-row admission, not its execution chain.
+    // Apply the shared signed-row admission without constructing a saved plan.
     // The fixed argument grammar has no sources or volatile operations. Let
     // the kernel bind/fold it; NULL and zero step remain native demand rules.
     connection.context->RunFunctionInTransaction([&]{
@@ -374,15 +374,15 @@ d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique
         auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
         d::Planner planner(*connection.context);planner.CreatePlan(std::move(statement));
         require(planner.plan && planner.plan->type==d::LogicalOperatorType::LOGICAL_PROJECTION,"native generator argument binding");
-        LocalPlanNode check;check.kind=LocalNodeKind::IntegerSeries;
+        std::vector<Expression> arguments;
         for(const auto &bound:planner.plan->expressions){
             d::Value value;
             // An evaluation error is not a cardinality proof: leave the actual
             // expression and its demand/error behavior to the native consumer.
             if(!d::ExpressionExecutor::TryEvaluateScalar(*connection.context,*bound,value))return;
-            check.expressions.push_back(value.IsNull()?null_expression():integer_expression(value.GetValue<int64_t>()));
+            arguments.push_back(value.IsNull()?null_expression():integer_expression(value.GetValue<int64_t>()));
         }
-        (void)integer_series_cardinality(check);
+        (void)integer_series_cardinality(arguments);
     });
     auto input_statement=d::make_uniq<d::SelectStatement>();input_statement->node=std::move(input);
     auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::SubqueryRef>(std::move(input_statement),d::Identifier(input_alias));
@@ -662,7 +662,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     for(const auto &argument:window.arguments)collect(argument,owner);collect(window.filter,owner);
                     for(const auto &key:window.partitions)collect(key,owner);for(const auto &order:window.order)collect(order.expression,owner);
                     collect(window.start_expression,owner);collect(window.end_expression,owner);
-                    std::function<void(const LocalCalendarOffset &)> calendar=[&](const auto &offset){if(offset.factor)collect(*offset.factor,owner);for(const auto &child:offset.arguments)calendar(child);};
+                    std::function<void(const CalendarOffset &)> calendar=[&](const auto &offset){if(offset.factor)collect(*offset.factor,owner);for(const auto &child:offset.arguments)calendar(child);};
                     if(window.start_calendar)calendar(*window.start_calendar);if(window.end_calendar)calendar(*window.end_calendar);
                 };
                 collect=[&](const Expression &value,uint32_t owner){

@@ -1,8 +1,6 @@
 #include "cspark/duckdb/expression.hpp"
 #include "cspark/duckdb/types.hpp"
 #include <duckdb.hpp>
-#include <duckdb/catalog/catalog.hpp>
-#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
@@ -10,7 +8,6 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
-#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <algorithm>
 #include <optional>
 
@@ -131,63 +128,13 @@ Expression arithmetic_expression(ExpressionKind kind, Expression left, Expressio
     left = cast(std::move(left),signature.arguments[0]); right = cast(std::move(right),signature.arguments[1]);
     return std::make_shared<const BoundExpression>(BoundExpression{kind,signature.result,nullable,0,0,{},{},0,{left,right}});
 }
-DataType sum_type(const DataType &argument) {
-    require(numeric(argument),"SUM requires numeric input");
-    return with_binding([&](d::ClientContext &context) {
-        d::vector<d::LogicalType> types{decode_duckdb_type(argument)};
-        auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,"system","main","sum");
-        auto function = entry.functions.GetFunctionByArguments(context,types);
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[0],d::ColumnBinding(d::TableIndex(1),d::ProjectionIndex(0))));
-        auto bound = d::FunctionBinder(context).BindAggregateFunction(function,std::move(arguments),nullptr,d::AggregateType::NON_DISTINCT);
-        // Explicit existing LocalPlan/PG public ABI, not a kernel promotion:
-        // native integer SUM remains HUGEINT before the checked public CAST.
-        if (bound->GetReturnType() == d::LogicalType::HUGEINT)
-            return encode_duckdb_type(d::LogicalType::DECIMAL(38,0));
-        return encode_duckdb_type(bound->GetReturnType());
-    });
-}
 
-Expression case_expression(std::vector<Expression> children) {
-    require(children.size()>=3 && children.size()%2==1,"CASE arity");
-    for(const auto &child:children)require(bool(child),"missing CASE child");
-    auto t=children.back()->type;bool nullable=children.back()->nullable;bool known=children.back()->kind!=ExpressionKind::Null;
-    for(size_t i=0;i+1<children.size();i+=2){require(children[i]->type==DataType{TypeKind::Boolean},"CASE condition must be boolean");
-        if(children[i+1]->kind!=ExpressionKind::Null){t=known?common_numeric_type(t,children[i+1]->type):children[i+1]->type;known=true;}
-        nullable|=children[i+1]->nullable;}
-    for(size_t i=1;i<children.size();i+=2)children[i]=cast(children[i],t);
-    children.back()=cast(children.back(),t);
-    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Case,t,nullable,0,0,{}, {},0,std::move(children)});
-}
 Expression scalar_expression(const std::string &name,std::vector<Expression> args) {
     auto contract=scalar_contract(name);
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::BoundSubquery || contract.family==ScalarFamily::BoundParameter){
-        require(args[0]->kind==ExpressionKind::Null && args[1]->kind==ExpressionKind::Integer && args[1]->type==DataType{} && args[1]->integer>0 && args[1]->integer<=10000,"bound semantic identity/type");
-        result=args[0]->type;nullable=name!="__cspark_bound_exists" && name!="__cspark_bound_mark_true" && name!="__cspark_bound_series_value";
-        require((name!="__cspark_bound_exists" && name!="__cspark_bound_mark" && name!="__cspark_bound_mark_true") || result==DataType{TypeKind::Boolean},"bound predicate subquery type");
-        if(name=="__cspark_bound_mark_output"){
-            require(args[2]->kind==ExpressionKind::BooleanLiteral && !args[2]->nullable && args[2]->type==DataType{TypeKind::Boolean},"bound output nullability");
-            nullable=args[2]->integer!=0;
-        }
-    }else if(contract.family==ScalarFamily::RegressionPair){
-        require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
-    }else if(contract.family==ScalarFamily::DeferredError){
-        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"deferred error state requires non-null BIGINT");result=args[0]->type;nullable=args[0]->nullable;
-    }else if(contract.family==ScalarFamily::SliceBounds){
-        require(args[1]->type==DataType{TypeKind::BigInt} && args[2]->type==DataType{TypeKind::BigInt},"slice bounds require BIGINT");result=args[0]->type;nullable=args[0]->nullable;
-    }else if(contract.family==ScalarFamily::ScalarSubqueryValue){
-        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"scalar row count requires non-NULL BIGINT");result=args[0]->type;nullable=true;
-    }else if(contract.family==ScalarFamily::RangeBucket){
-        require(args[0]->type==args[1]->type && args[0]->type==args[2]->type,"range bounds type mismatch");
-        require(args[3]->kind==ExpressionKind::Integer && args[3]->integer>0 && args[3]->integer<=10000,"range bucket count must be fixed");
-        require(args[4]->kind==ExpressionKind::BooleanLiteral && args[5]->kind==ExpressionKind::BooleanLiteral,"range sort flags must be fixed");
-        result={TypeKind::BigInt};nullable=false;
-    }else if(contract.family==ScalarFamily::PartitionHash){
-        result={TypeKind::Decimal,20,0};nullable=false;
-    }else if(contract.family==ScalarFamily::Extremum){
+    if(contract.family==ScalarFamily::Extremum){
         result=args[0]->type;nullable=true;for(const auto &arg:args){result=common_numeric_type(result,arg->type);nullable&=arg->nullable;}
         for(auto &arg:args)arg=cast_expression(arg,result);
     }else if(contract.family==ScalarFamily::NullIf){
@@ -254,17 +201,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
 }
-// Explicit PG FLOAT8 round compatibility: ties to even, unlike native round.
-Expression round_even_expression(Expression argument) {
-    require(argument && argument->type==DataType{TypeKind::Double},"round-even requires DOUBLE");
-    auto rounded=scalar_expression("round",{argument});
-    auto half=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
-    auto difference=arithmetic_expression(ExpressionKind::Subtract,argument,rounded);
-    auto reverse=arithmetic_expression(ExpressionKind::Subtract,rounded,argument);
-    auto tie=boolean_expression(ExpressionKind::Or,{comparison_expression("=",difference,half),comparison_expression("=",reverse,half)});
-    auto even=arithmetic_expression(ExpressionKind::Multiply,scalar_expression("round",{arithmetic_expression(ExpressionKind::Divide,argument,integer_expression(2))}),integer_expression(2));
-    return case_expression({tie,even,rounded});
-}
+
 void validate_duckdb_expression_signature(const Expression &value) {
     require(bool(value),"missing expression signature");
     Expression inferred;

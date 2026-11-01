@@ -19,10 +19,7 @@ struct CommonValueFrequency {
     int64_t value = 0;
     uint64_t count = 0;
 };
-inline bool statistics_frequency_type(DataType type) {
-    return type.kind==TypeKind::TinyInt || type.kind==TypeKind::SmallInt ||
-        type.kind==TypeKind::Integer || type.kind==TypeKind::BigInt;
-}
+
 constexpr size_t max_common_values = 16, max_frequency_columns = 16;
 struct ColumnStatistics {
     DataType type;

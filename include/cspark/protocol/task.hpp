@@ -1,7 +1,6 @@
 #pragma once
 
 #include "cspark/common/schema.hpp"
-#include "cspark/protocol/local_plan.hpp"
 #include "cspark/protocol/native_fragment.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -65,7 +64,6 @@ struct TaskSpec {
     TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<TaskInput> inputs;
     std::filesystem::path output_directory;
-    std::optional<LocalPlan> local_plan = {};
     std::vector<TaskInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
     std::optional<TableOutput> table_output = {};
@@ -112,12 +110,6 @@ void validate_task_spec(const TaskSpec &spec);
 TaskSpec read_task_spec(const std::filesystem::path &path);
 void write_result_manifest(const std::filesystem::path &path, const ResultManifest &manifest);
 ResultManifest read_result_manifest(const std::filesystem::path &path);
-
-// Restore only a completed execute_table handoff; verify the expected schema,
-// selected identities, confined paths and data fingerprints. No directory scan.
-// Requires trusted stable directories; does not itself authorize table commit.
-std::vector<ResultManifest> read_table_outputs(const std::filesystem::path &directory,
-    const Schema &expected_schema);
 
 // Match the exact dispatched attempt and require complete, uniquely partitioned files.
 ResultManifest accept_result(const TaskSpec &spec);

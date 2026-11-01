@@ -46,13 +46,27 @@ bool closed_grouping_nonnull(const Expression &expression, const NativeQueryBloc
     return aggregate.function == "count" || aggregate.function == "count_star";
 }
 
-// Keep native output proofs across a closed region's aliases. COUNT finalizes
-// to a value even for empty/all-NULL input. Do not infer this from the public
-// Schema, or carry it through joins that can null-extend an aggregate result.
-bool closed_output_nonnull(d::LogicalOperator &op, size_t ordinal) {
+// Preserve established input and intrinsic output proofs across direct aliases.
+// Exact leaf identity prevents a source binding from bypassing an internal Join
+// that can null-extend it. The public Schema is never a proof.
+using ClosedLeafProofs = std::map<const d::LogicalOperator *, p::Columns>;
+bool closed_output_nonnull(d::LogicalOperator &op, size_t ordinal, const ClosedLeafProofs &leaves) {
     using K = d::LogicalOperatorType;
     const auto outputs = op.GetColumnBindings();
     if (ordinal >= outputs.size()) return false;
+    const auto leaf = leaves.find(&op);
+    if (leaf != leaves.end())
+        return ordinal < leaf->second.size() && !leaf->second[ordinal].nullable &&
+            op.types.at(ordinal).EqualsIncludingCollation(leaf->second[ordinal].type);
+    if (op.type == K::LOGICAL_WINDOW && op.children.size() == 1) {
+        const auto prefix = op.children.front()->GetColumnBindings().size();
+        if (ordinal >= prefix) {
+            const auto index = ordinal - prefix;
+            return index < op.expressions.size() &&
+                op.expressions[index]->GetExpressionClass() == d::ExpressionClass::BOUND_WINDOW &&
+                window_nonnull(op.expressions[index]->Cast<d::BoundWindowExpression>());
+        }
+    }
     if (op.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
         const auto &aggregate = op.Cast<d::LogicalAggregate>();
         if (ordinal < aggregate.groups.size()) return false;
@@ -68,16 +82,17 @@ bool closed_output_nonnull(d::LogicalOperator &op, size_t ordinal) {
     auto binding = outputs[ordinal];
     if (op.type == K::LOGICAL_PROJECTION) {
         const auto &expression = *op.expressions.at(ordinal);
+        if (intrinsic_nonnull(expression)) return true;
         if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
         const auto &reference = expression.Cast<d::BoundColumnRefExpression>();
         if (reference.Depth()) return false;
         binding = reference.Binding();
     } else if (op.type != K::LOGICAL_FILTER && op.type != K::LOGICAL_LIMIT &&
-               op.type != K::LOGICAL_ORDER_BY && op.type != K::LOGICAL_TOP_N) return false;
+               op.type != K::LOGICAL_ORDER_BY && op.type != K::LOGICAL_TOP_N && op.type != K::LOGICAL_WINDOW) return false;
     auto &child = *op.children.front();
     const auto inputs = child.GetColumnBindings();
     const auto found = std::find(inputs.begin(), inputs.end(), binding);
-    return found != inputs.end() && closed_output_nonnull(child, found - inputs.begin());
+    return found != inputs.end() && closed_output_nonnull(child, found - inputs.begin(), leaves);
 }
 
 static bool consumes_all_rows(d::LogicalOperatorType kind) {
@@ -180,6 +195,19 @@ bool evaluation_closure(d::LogicalOperator &op) {
     inspect(op);
     return limits && (op.type == K::LOGICAL_LIMIT || op.type == K::LOGICAL_MATERIALIZED_CTE) &&
         !op.HasSideEffects() && !has_order(op) && closed_input(op, true, false, false, true);
+}
+
+// Ordering and windows over a self-contained root own one complete local row domain.
+// Retain its ordering, peer selection and final projection in that domain.
+bool independent_ordered(d::LogicalOperator &root) {
+    bool window = false;
+    const auto inspect = [&](const auto &self, d::LogicalOperator &node) -> void {
+        window |= node.type == d::LogicalOperatorType::LOGICAL_WINDOW;
+        for (auto &child : node.children) self(self, *child);
+    };
+    inspect(inspect, root);
+    return (window || has_order(root)) && !root.HasSideEffects() && !root.HasVolatileExpressions() &&
+        native_fragment_sources(root).empty() && closed_input(root, true, true, true);
 }
 
 // Preserve the upstream compress/aggregate/restore island as one computation.
@@ -456,7 +484,9 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                              bool grouping_private_state = false, bool grouping_private_input = false,
                              bool evaluation_domain = false, bool compression_domain = false,
                              bool aggregate_finalize_domain = false, bool grouped_finalize_domain = false,
-                             bool aggregate_demand_domain = false) {
+                             bool aggregate_demand_domain = false, bool independent_ordered_domain = false) {
+    require(!independent_ordered_domain || (path.empty() && independent_ordered(op)),
+        "unproven independent ordered region domain");
     require(!aggregate_demand_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
         !evaluation_domain && !compression_domain && !aggregate_finalize_domain && !grouped_finalize_domain &&
         aggregate_demand_closure(op)), "unproven aggregate demand domain");
@@ -500,6 +530,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         p::OutputRef producer;
         NativeFragmentSource proxy;
         d::vector<d::ColumnBinding> bindings;
+        const d::LogicalOperator *node;
     };
     std::vector<Leaf> leaves;
     struct GroupKernel {d::LogicalAggregate *node;std::vector<uint32_t> indices;};
@@ -669,7 +700,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                     proxy.types.push_back(node.types[i]);
                 }
                 register_native_fragment_source(*connection, proxy);
-                leaves.push_back({std::move(position), producer, std::move(proxy),node.GetColumnBindings()});
+                leaves.push_back({std::move(position), producer, std::move(proxy),node.GetColumnBindings(),&node});
                 return;
             }
             bool child_domain=input_domain;
@@ -715,9 +746,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             public_slots[found-bindings.begin()]=i;
         }
     }
+    ClosedLeafProofs leaf_proofs;
+    for (const auto &leaf : leaves) {
+        const auto &input = draft.plan().output(leaf.producer).columns;
+        require(input.size() == leaf.bindings.size(), "closed leaf NULL proof width differs");
+        require(leaf_proofs.emplace(leaf.node,input).second, "ambiguous closed leaf NULL proof");
+    }
     for (size_t i = 0; i < types.size(); ++i) {
         const auto slot=public_slots[i];
-        const bool nonnull=closed_output_nonnull(op,i) ||
+        const bool nonnull=closed_output_nonnull(op,i,leaf_proofs) ||
             (grouping && slot && !grouping->output_schema[*slot].nullable &&
              closed_grouping_nonnull(grouping->projections[*slot].expression,*grouping));
         columns.push_back({allocate_id<p::ValueId>(next_value), "__closed_" + std::to_string(i),
@@ -876,6 +913,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         for (const auto &order : grouping->order) grouping_functions(order.expression);
         regions.at(ref.region).info.grouping_sets = spec;
         draft.add_node(std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec)));
+    } else if (independent_ordered_domain) {
+        require(leaves.empty(), "independent ordered region has external inputs");
+        p::SingleRegionSpec spec;
+        spec.reason = p::SingleRegionReason::SourceFree;
+        spec.computation = ref;
+        spec.closure_reason = "self-contained native ordered root";
+        spec.semantic_families = {"source_free_ordered"};
+        auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
+        freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
     } else if(evaluation_domain || aggregate_demand_domain) {
         p::SingleRegionSpec spec;
         spec.reason = p::SingleRegionReason::ClosedEvaluation;

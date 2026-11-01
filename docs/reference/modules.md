@@ -71,13 +71,15 @@
 
 `native_planning/exchange_reuse.cpp` 在同一原生桥接模块内产生 owned Exchange 等价候选及字段映射；入口层独立开关调用；`master/planning/physical_reuse.cpp` 校验并安装代表引用，Stage 展开沿选中引用裁剪重复独占分支，不增加桥接层到角色库的依赖，见[候选证明](optimizer-framework.md#exchange-复用候选证明)。
 
-native Join AQE Inspector 不由 CLI 注入新链；分支/兼容输入 coalesce 由 `physical_stages.cpp` 的组合结果统一声明读取域、`dataset.cpp` 形成连续桶修订，Coordinator 按独立开关核验安装，边界见[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立任务仍保留 LocalPlan/ExecutionPlan 编解码和执行合同；旧 DatasetGraph/RDDGraph、plan_rdds/compile_rdd_graph 及专用校验/边界收集实现已删除，不作为普通 Query/SQL 的后备。详见[物理计划当前边界](../design/physical-plan.md)。
+native Join AQE Inspector 不由 CLI 注入新链；分支/兼容输入 coalesce 由 `physical_stages.cpp` 的组合结果统一声明读取域、`dataset.cpp` 形成连续桶修订，Coordinator 按独立开关核验安装，边界见[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)；扫描分区使用固定范围 provider，旧 source_partitioner/Join selector 注入已删除。独立任务仅保留原生片段/ExecutionPlan 编解码和执行合同；旧 DatasetGraph/RDDGraph、plan_rdds/compile_rdd_graph 及专用校验/边界收集实现已删除，不作为普通 Query/SQL 的后备。详见[物理计划当前边界](../design/physical-plan.md)。
+
+Join AQE 的内部 JoinReadProof 必须持有已核对的 NativeAdaptiveJoinProof；旧 LocalPlan 时代的可选计算证明和非原生广播/倾斜分支已删除。Inspector 缺失、图形不适用或证明无效时仍按原路径拒绝候选；分区/源身份、计算等价、复制预算及 live 安装围栏保持原合同，不扩大当前 SQL 的 AQE 接入范围。 单输入 coalesce 同样只处理已声明 physical_read 的原生图；旧非物理读取的贪心合并分支、专用字节累计及重复输入遍历已删除，分区字节核对和连续边界构造继续在当前物理读取路径完成。
 它依赖 `cspark_plan` 及值协议、基础辅助库，
 不依赖角色服务、`cspark_storage` 或 `cspark_executor`。
 `native_planning/range.cpp` 持有无运行状态的固定 min/max 范围桶 factory，
 供原生 bridge 与 Worker 旧局部计划共同调用；不增加角色反向依赖。`native_planning/row_domains.hpp` 是同一桥接模块的私有行域构造，保留零列行袋的内部载体；一次闭合求值标记仍由 PP 校验和 RDD 展开，不新增 Worker 协议或模块依赖。详见[行域合同](../design/physical-plan.md#零列空输入与一次求值的行域)。
 新原生范围合同与验证范围见
-[RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `native_fragment.cpp` 已接入它，
+[RangeSort 工作项](../work-items/native-range-sort.md)。Worker 的 `fragment_execution.cpp` 已接入它，
 普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不再直接决定 Stage 或调用 master。物理节点模板还包含同目录的 physical_shared/subquery/aggregate/range.inc 私有实现片段，仍编入同一个 cspark_duckdb_planning。W06/W07 已完成源码切换与旧分派删除；首次编译范围与未运行验证边界见[物理计划当前状态](../design/physical-plan.md)。此前直接 split/partial、Broadcast、范围排序及状态聚合的验证记录不代表这些能力已恢复到新链。`state.cpp`、`distribution.cpp` 和 codec 的既有检查继续为独立消费者服务，不构成新链的策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
@@ -268,7 +270,7 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，旧 SQL Task 与其测试 Worker 变体均已删除；所有测试使用同一生产 Worker，表输出沿 LocalPlan/NativeFragment 的 table_output 合同执行；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 通过 storage_base 的增量指纹 API 在最终字节写出时生成 SHA256；该单一头文件依赖受模块检查白名单约束，不开放 executor 到 storage 执行适配层的依赖。Writer 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
+Task 的输入由 WorkerServer 准备文件或固定 URI，`TaskInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中检查原生输出与目标契约，不增加 Stage；`fragment_execution.cpp` 拥有原生片段的 Writer、取消回调和收尾，保持原生输出资格校验，按端口与 Single/Hash 布局写出正常片段和表候选文件，旧 SQL Task 与其测试 Worker 变体均已删除；所有测试使用同一生产 Worker，表输出沿 NativeFragment 的 table_output 合同执行；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`worker/duckdb_shuffle_writer.hpp` / `duckdb_shuffle_writer.cpp` 是 Task 输出与 DuckDB 批次的明确适配层；`executor/output_writer.hpp` / `output_writer.cpp` 通过 storage_base 的增量指纹 API 在最终字节写出时生成 SHA256；该单一头文件依赖受模块检查白名单约束，不开放 executor 到 storage 执行适配层的依赖。Writer 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash、公共行索引工具和 Parquet copy 回调完成写出与统计；可选受管分区缓冲留在该适配内，按实例预算 spill 和逐批排空，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](../work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 
@@ -282,7 +284,7 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 
 `master/shuffle_manager.hpp` / `master/query/shuffle_manager.cpp` 持有查询级 Exchange 布局登记和 Active/Retiring/Released 状态；BlockResolver 通过 OutputTracker 解析生产任务、端口和桶，也提供生产者/桶集合的完整块范围接口。布局登记不复制有效输出权威，不改调度选择或 DAG 恢复。Coordinator 在关闭文件服务并等待在途读取退出后释放登记和运行输出元数据；远程 Worker 仍遵循原 close_query 确认及未知占用规则。
 
-`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。`shuffle_io` 不再包含编码 Writer；`worker/duckdb_shuffle_writer` 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
+`worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与原生任务输出 Writer。Reader 使用通用 RpcClient 下载并报告带输入索引的 FetchFailure；历史 Remote 描述可保留回退字段，正常中间输出不创建 master 镜像；URI 与空输入仍走原绑定。`shuffle_io` 不再包含编码 Writer；`worker/duckdb_shuffle_writer` 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](../work-items/S04-shuffle-handoff.md)；对应切片的未验证范围保留在该交付记录中。
 
 `worker/shuffle_io` 的 `materialize_shuffle_outputs` 在 Task 本地验收后、远程对象发布前，默认保留直接写出的桶文件；Worker 启动时显式选择 Consolidated 才将多桶 Hash/Range 端口的完整 Parquet payload 顺序合并为每端口一个容器。Worker Entry 持有按 manifest 下标排列的文件/offset/bytes 索引，Master 的选中块身份与 wire 不变；通用 transport 只提供不可变文件区间的 artifact 登记，不解释 Shuffle。Worker 摘要与结果保留读取同一索引，结果租约固定容器 inode 并按整个容器保守计费；查询关闭沿原发送/元数据读者排空后回收。详细布局、流式预留及限制见[Shuffle 设计](../design/distributed-execution.md#shuffle-materialization)。
 
@@ -296,9 +298,11 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 ## Dataset/RDD 框架收敛
 
-`plan/rdd.hpp` 定义生产 `PhysicalRDDGraph`、固定来源切片、逐端口读取及依赖域；共享 `DependencyKind` 保留。DatasetId 是物理输出身份，Dataset/RDD/Stage/Task 职责继续存在。旧 DatasetGraph/RDDGraph 及 LocalPlan Stage 编译器已清退，正常 PG 导出 NativeQuery，经 DuckDB LP、PhysicalPlan，再由 master 展开 PhysicalRDD/Stage/Task；SourceBinding 独立承载来源元数据。ExecutionPlan/Task 和独立 LocalPlan 读取合同不变，输出选择、Attempt 及恢复权威不变。
+物理节点目录仅维护 kind、名称及输入元数；早期未被调用的静态接线能力表已删除。实际构造、校验、展开和编码继续由各自节点实现裁决，不以静态列表代替能力检查或运行证据。
 
-`protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 将所选输出绑定为一个 DuckDB 原生计划，不按节点强制物化验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[框架交付](../work-items/dataset-rdd-framework.md)。
+`plan/rdd.hpp` 定义生产 `PhysicalRDDGraph`、固定来源切片、逐端口读取及依赖域；共享 `DependencyKind` 保留。DatasetId 是物理输出身份，Dataset/RDD/Stage/Task 职责继续存在。旧 DatasetGraph/RDDGraph 及 LocalPlan Stage 编译器已清退，正常 PG 导出 NativeQuery，经 DuckDB LP、PhysicalPlan，再由 master 展开 PhysicalRDD/Stage/Task；SourceBinding 独立承载来源元数据。ExecutionPlan/Task 保留原生片段编码，旧 LocalPlan 读取已退役，输出选择、Attempt 及恢复权威不变。
+
+原生片段经固定输入重绑定后交 DuckDB 执行；`task_execution.cpp` 负责完整输出和原子发布。`PlanInputPort::read_group`保留，Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。
 
 旧独立来源分区 helper、专属类型、配置与测试已删除；生产固定范围 provider 仍归 `physical_rdd.cpp`，入口不解析扫描大小 CLI 参数。`master/planning/dataset.cpp` 中的运行中 AQE 变换及 `plan/typed_execution.cpp` 的 ExecutionPlan 校验继续保留。旧字段来源追踪只服务已退役图校验，已随图校验删除。见[物理计划设计](../design/physical-plan.md)。
 新 `physical_reuse.cpp` 校验并安装证明充分的代表引用，任务展开沿引用裁剪重复独占分支。
@@ -336,25 +340,37 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 ### 查询载体与历史测试隔离
 
-生产查询载体为 `plan/native_query.hpp` 的 NativeQuery；元数据绑定为 `plan/source_binding.hpp` 的 SourceBinding。Cluster SubmitPlan/SubmitWritePlan 与 ReadContext 分别使用这两种 protobuf 消息。Statement v2 的 INSERT 目标不含查询图，旧 Statement v1/BoundPlan 不作为运行兼容入口。
+生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 只执行 NativeTaskFragment。LocalPlan 图类型、文本/protobuf codec、Worker Adapter、master 旧表投影及旧图 AQE 分支已删除；专属旧测试和 LocalPlan 测试注册一并删除，不建立测试转译器。当前原生故障 fixture 继续调用生产绑定和编码接口。
 
-旧 BoundPlan codec、关系优化/lowering、线性演示规划及两个 BUILD_TESTING 兼容库均已删除。PG adapter 和原生规划测试直接使用查询块 NativeQuery/SourceBinding；NativeQuery v1–v8 平面查询字段、编解码和 master 构造分支已删除，PG ABI 只接受查询块。调度、Shuffle、Dataset/RDD 与 AQE 测试直接构造现有 LocalPlan/Stage 值。现有 LocalPlan、ExecutionPlan 与 Task 契约继续保留，不能将测试构造器的保留理解为生产有第二套查询规划器。
+旧图专用的 protobuf Expression/ExpressionKindValue、IndexList 和无消费者的 DeferredErrorCode 已删除；ScalarContract 不再携带旧 LocalPlan 版本门槛；仅剩自调用的 expression_requires_acceptance 及专用 requires_acceptance 标记同步删除。当前 owned Expression、原生函数准入与求值边界继续保留。
 
-生产 Worker 仅由 join-worker 启动并向常驻 master 注册。Worker 的历史 S3 发布协调/释放回调在 cli/worker_host.cpp 组合，新任务上传回调及远端写入 Coordinator 已删除；已移除独立 serve 及直接指定 Worker 的 SQL/演示执行命令。测试中的 registered_cluster_fixture.hpp 为故障 Worker 提供 Registry 注册和续租，不是生产部署入口。
+无调用方的旧 sum_type、round_even_expression 及其专用 case_expression 构造器已删除，DuckDB 适配不再保留它们的聚合 Binder 和手工舍入模拟代码。当前原生聚合构造和 PG round_even→DuckDB round_even(value, 0) 映射继续沿 native_planning；这是删除死代码，不新增计算语义或上游机制。
 
-Worker 全部实现由 `cspark_worker` 拥有，不再构建公用对象库加 SQL 测试入口的变体。旧 Task/Stage SQL payload、专用操作枚举、旧模分区规则及 v1 Task/Result、v1/v2/v4 执行计划读取已移除。`tests/task_plan_fixture.hpp` 仅构造现有 LocalPlan、端口和 TableOutput 值，不解析 SQL，也不拥有执行器；资源、取消、重试、失联、Shuffle 修复与发布测试均使用当前合同。Worker 并发任务及失败清理、结果消费终态竞争与保留重试、调度规模测试的空输入任务、HDFS 过滤读取及本地/RPC 取消的计算载荷由生产 `compile_native_query` 生成原生片段，不再构造 LocalPlan；测试故障宿主和原有生命周期断言保留。HDFS 同一读取/取消场景不再分别重复调用两种计算载荷。`native_resource_fixture.hpp` 仅构造固定资源工作负载及延迟消费的 NativeQuery；`native_task_fragment_fixture.hpp` 复用生产绑定器、输入重绑定和原生 codec 保存完整 Task 片段，不选择分布策略、不转换 LocalPlan 或生成 Stage 图。资源、调度重试、注册围栏和服务慢场景保留单 Task 内的工作量及已有固定 Stage/端口合同；源端口读取生产编译合同，测试不另建规划器。Shuffle 文件/分段物化、普通 Exchange 摘要拒绝及丢失 Submit 回复后的幂等重放使用原生计算载荷。Worker 多输出执行与旧输入流水线已退役；通用并行下载、摘要/FetchFailed、重复输入及完整桶发布合同保留。多输出历史载荷继续解码和规范编码，但 Worker 接纳/执行明确拒绝；S3 历史发布恢复继续核对原请求与回执。网络内存状态及并发补算测试也使用生产绑定器生成原生片段，固定 Stage/Task 图、来源端口交接与故障断言仍由原测试拥有。Worker 合同测试中的网络范围源读取及合并 Shuffle 块消费使用原生扫描片段，保留来源下载复用、共享本地范围、摘要、行袋及关闭清理断言；过滤、列裁剪与 Hash 输出载荷同样使用原生片段，保留声明非空但实际含 NULL 的输入、按需消费/输出拒绝、重复行和失败目录清理断言；65 文件混合输入合同使用生产原生恢复入口，整文件集合的单扫描/无 Union 结构检查及重复行、NULL、范围和后续文件 Schema 拒绝断言保持。历史 LocalPlan 版本和复杂语义测试保持。协议执行测试的聚合、表输出、空源及失败计算载荷通过生产绑定器生成原生片段；LocalPlan 编解码专项保持。S3 退役发布入口的提交拒绝检查使用原生片段副本，落盘历史请求保留 LocalPlan 编码以继续验证旧回执恢复。LocalPlan 的 AQE、历史解码和其余单输出合同保持，AQE 实现与断言不在本次清理范围；载荷迁移不表示这些测试已经运行验收。进程故障宿主仍可注入退出/信号，执行时调用同一生产代码。`cli/worker_host.cpp` 由 cspark_entry 单独编译并链接生产 Worker，CLI 与测试进程宿主共用同一启动组合，不重复编译该源文件。
+无调用方的旧表交接读取器 read_table_outputs、物理绑定查找 values_for/NativeBindingSpace、统计类型便利判断、结果 Stage coalesce 便利入口和日期/NULL-test 构造助手已删除。旧 protobuf TableDefinition 及其转换函数也无消息字段或调用方，已移除；C++ TableDefinition、SourceBinding、固定快照和当前原生类型检查保留。当前表写入通过 execute_table 返回的选中集合交给 QueryService，不再提供从旧目录自动恢复交接的公共解析 API；selected.txt、清单、数据和发布围栏继续按现有路径生成，不删除已有文件。
 
-测试专用 `native_entry_fixture`、`compile_native_sql` 及手写 DuckDB SQL 准入器均已删除。PG 测试的计划说明调用生产 master 的 ExplainPlan；策略重放启动生产 master 与 join-worker，并用 cluster-sql 提交。Join、扫描和 AQE 合同测试构造显式 NativeQuery，调用当前生产编译器。少数 DuckDB 内核专用函数的 Stage 切分测试直接构造内核计划，不提供 SQL 准入、CLI 或查询提交入口。`tools/catalog.py` 仅解析挂接元信息，使用 SourceBinding 导出格式，不再拼装查询执行命令。
+旧 bound_subquery/exists/mark/parameter/series、regr_pair、range_bucket、partition_hash 及 scalar_value/slice_bounds/deferred_error 的标量注册和类型推导分支已删除。后三者的 PG 构造仍只能生成被 NativeQuery 拒绝的旧私有标量，PG 函数也只会报错；其 adapter 特判、resident 签名、安装注册已一并删除，sort_demand 的无调用签名同步退役。新初始化不创建这四个函数，不自动修改已有数据库中的旧函数定义。原生专用 subquery/outer_ref/series 表达式仍由当前 NativeQuery 合同处理。要求 LocalPlan 输出及直接调用旧 guard 的 25 个手工测试场景已删除，当前 native 注册测试保留。
 
-旧 `CSPARK_INSERT_CONTEXT`、InsertRecoveryContext 及其保存/读取、发布回调只剩自测，已与 cspark_legacy_entry_fixture 一并删除。原生表输出的计算/目标 Schema 分离、端口、字段 ID、格式往返和拒绝边界由 native_insert_contract 测试直接使用生产 master/native_planning 核对，不依赖旧规划器或事务恢复夹具；常驻 INSERT 的真实提交与持久回执仍由原有生产实现负责。
+`worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围的 owned 描述；原生片段直接恢复到 DuckDB，复用现有 Writer、取消及完整发布合同。`TaskOperation::LocalPlan = 9` 仅保留原生 Task 的稳定操作编号和编码拼写，不包含旧图执行能力。
+
+旧 Task v1～v5、携带 protobuf TaskSpec 字段 5/8 的载荷和非空旧执行图槽明确拒绝。旧 LocalPlan 发布请求因此不再支持核对/释放；失败保留原恢复目录与数据，不自动删除或迁移。其他原生历史请求、Catalog 和表格式恢复不由此改变。详见[Task 协议](protocols/task.md)。
+
+inventory 文本解码仅归测试夹具；任务状态通知测试直接接收 protobuf。单次 Attempt 计时在客户端和 Coordinator 间传 owned 值，日志只在诊断输出边界编码。测试故障宿主与 CLI 共用生产 Worker，故障注入不进入生产执行器。
 
 ### 单一查询提交合同
+
+单次 Attempt 计时在 Worker 客户端与 Coordinator 之间传递 `WorkerAttemptTimings` owned 值，不经文本往返。protobuf 与 `task-timings.log` 既有格式保持；日志只在诊断输出边界编码，不参与任务或输出裁决。
+
+ExecutionPlan 不再携带可变 `result_sql`；结果投影由末端片段完成，Coordinator 只收集选中结果。旧保存槽固定写入恒等值、读取时严格核对，不构成 master 计算入口。
+
+ExecutionPlan codec 仅保留 v13～v16 的原生外壳和当前读取安排；旧版本特征探测、解析及 FileRoundRobin 枚举已删除，历史空槽位置继续固定写出和严格校验。Stage 的原生片段要求不变，重复的非原生校验分叉已收敛。
+
+Task 编解码仅保留原生 v6～v33。已拒绝版本的可选原生载荷、旧 TableOutput 拼写、条件 range 字段分支已删除；plan_task_spec 在任务交接处要求有效原生 Stage，Worker 客户端始终执行原生能力核对。当前版本与片段格式、对象/范围/表输出的门禁和端口完整性校验继续保留。
 
 ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标），不再提供 ClusterCompiler/SubmitSql 分支。CLI 的 cluster-submit/cluster-sql 均要求 --native-query 和 --principal；业务 SQL 的解析、权限及绑定仍由常驻 PG 完成。Query 始终持有有效原生计划，消费租约和结果 Schema 沿同一 typed 路径处理；状态查询续租，取消、Attempt 选择和发布裁决保持既有机制。
 
 调度服务 fixture 通过测试身份选择慢任务、门闩与任务数场景，提交有效 NativeQuery，不解析场景 SQL；FIFO、资源重叠、Worker 丢失与取消断言保留。已失效的 test_typed_recovery.py 及两个控制台转发脚本已删除；当前查询不支持重启恢复，活查询的依赖修复测试继续保留。
 
-旧规划器的 compile-only LocalPlan 与独立表达式传输入口已删除；现有 LocalPlan 编解码始终执行完整校验。表写入的六个无调用方便利接口已删除，transaction 不再通过这些入口执行 SELECT；已确认历史日志的恢复、提交和回收沿原路径核对，不重新执行历史 SQL。
+旧 LocalPlan 及独立表达式传输入口已删除。表写入的六个无调用方便利接口已删除，transaction 不再通过这些入口执行 SELECT；已确认历史日志的恢复、提交和回收沿原路径核对，不重新执行历史 SQL。
 
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 的旧文本编解码已删除；生产继续使用原有 Protobuf 值与 gRPC 服务，PG C ABI 的 ResultError 解码保留。消费及容量测试直接核对生成消息，测试 RPC 适配器不再维护这些文本信封。旧 S3/Iceberg append/overwrite 新提交 API 已删除，历史恢复日志描述仅在 transaction 实现内部使用。
 

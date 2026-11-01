@@ -95,21 +95,6 @@ try:
             assert 'cspark-test-secret' not in result.stderr and 'test-session-token' not in result.stderr
             assert 'private error details' not in result.stderr
             return result
-        before_worker = len(observed)
-        run('worker-unreserved', source, 'worker-unreserved')
-        assert len(observed) == before_worker
-        run('worker-publish', source, 'worker-publish')
-        run('worker-restart', source, 'worker-restart')
-        run('worker-reconcile', source, 'worker-reconcile')
-        run('worker-uncertain', source, 'worker-uncertain')
-        assert observed.count('/cspark-test/worker-uncertain') == 1
-        assert len(s3.head_object(Bucket='cspark-test', Key='worker-uncertain')['Metadata']['cspark-publication']) == 64
-        assert observed.count('/cspark-test/worker-reconcile') == 1
-        run('worker-aborted', source, 'worker-aborted')
-        run('absent', source, 'worker-aborted')
-        data = s3.get_object(Bucket='cspark-test', Key='worker-publish')['Body'].read()
-        assert data[:4] == b'PAR1' and data[-4:] == b'PAR1'
-        assert observed.count('/cspark-test/worker-publish') == 1
         before_reserved = len(observed)
         for operation in ('reserved-missing', 'reserved-aborted', 'reserved-changed'):
             run(operation, source, operation, 1)

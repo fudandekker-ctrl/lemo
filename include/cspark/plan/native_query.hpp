@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/plan/logical.hpp"
-#include "cspark/protocol/local_plan.hpp"
+#include "cspark/common/calendar_offset.hpp"
 namespace cspark {
 enum class NativeJoinKind { Inner, Left, Right, Full };
 struct NativeJoinNode {
@@ -27,7 +27,7 @@ struct NativeQueryWindow {
     NativeWindowExclusion exclusion = NativeWindowExclusion::NoOthers;
     Expression filter;
     Expression start_expression, end_expression;
-    std::optional<LocalCalendarOffset> start_calendar, end_calendar;
+    std::optional<CalendarOffset> start_calendar, end_calendar;
 };
 struct NativeQueryAggregate {
     std::string function;

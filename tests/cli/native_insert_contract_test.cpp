@@ -28,7 +28,7 @@ int main() {
         const auto before=*writing.stages.back().native_fragment;Schema target{{501,"stored_value",{},false}};
         plan_table_output(writing,target);
         check(writing.stages.size()==native.stages.size() && writing.stages.back().tasks.size()==native.stages.back().tasks.size(),"native table output changed Stage/Task work");
-        check(writing.stages.back().native_fragment->payload==before.payload && writing.stages.back().native_fragment->output_schema==before.output_schema && !writing.stages.back().local_plan,"native target replaced computation signature");
+        check(writing.stages.back().native_fragment->payload==before.payload && writing.stages.back().native_fragment->output_schema==before.output_schema,"native target replaced computation signature");
         check(stage_output_schema(writing.stages.back(),0)==computed && table_output_schema(writing.stages.back())==target,"native computed and target Schema were conflated");
         validate_output_action(writing,true);rejects([&]{validate_output_action(writing,false);});
         const auto wire=encode_plan(writing,"native-insert");check(encode_plan(decode_plan(wire,"native-insert"),"native-insert")==wire,"native table intent saved-plan roundtrip");

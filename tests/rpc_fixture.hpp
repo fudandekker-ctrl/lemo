@@ -1,4 +1,5 @@
 #pragma once
+#include "worker_inventory_fixture.hpp"
 // Test-local command notation. Only generated typed messages cross the network.
 #include "cspark/client/cluster.hpp"
 #include "cspark/plan/native_query.hpp"
@@ -149,7 +150,7 @@ public:
     WorkerFixture(NetworkServer &server,std::function<RpcResponse(uint8_t,const std::string &)> handler):server_(server),handler_(std::move(handler)){server.add_service(this);}
     ~WorkerFixture(){server_.stop();server_.join();}
     grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *c,const wire::WorkerSession *q,wire::WorkerInventory *r) override {
-        return dispatch(c,[=]{*r=protobuf::to_wire(decode_worker_inventory(call(worker_rpc::inventory_command,q->incarnation())));});
+        return dispatch(c,[=]{*r=protobuf::to_wire(test_fixture::decode_fixture_worker_inventory(call(worker_rpc::inventory_command,q->incarnation())));});
     }
     grpc::ServerUnaryReactor *Capacity(grpc::CallbackServerContext *c,const wire::WorkerSession *q,wire::WorkerCapacity *r) override {
         return dispatch(c,[=]{std::istringstream in(call(worker_rpc::capacity_command,q->incarnation()));uint32_t s,n,w;wire_text::require(bool(in>>s>>n>>w),"fixture capacity");wire_text::finish(in);r->set_slots(s);r->set_running(n);r->set_queued(w);});
@@ -238,7 +239,7 @@ inline bool handle_membership_request(ClusterRegistry &registry,const std::strin
     cluster_protocol::Reader in(request); const auto command=in.word(); std::ostringstream out;
     if (command=="heartbeat_report") {
         const auto id=in.text(80), incarnation=in.text(80), registration=in.text(80), inventory=in.text(1024*1024); in.end();
-        out << (registry.heartbeat_report(id,incarnation,registration,decode_worker_inventory(inventory)) ? "accepted" : "reregister");
+        out << (registry.heartbeat_report(id,incarnation,registration,test_fixture::decode_fixture_worker_inventory(inventory)) ? "accepted" : "reregister");
     } else if (command=="register" || command=="register_with_lease") {
         const auto id=in.text(80), incarnation=in.text(80), endpoint=in.text(256); in.end();
         out << std::quoted(registry.register_worker(id,incarnation,Endpoint::parse(endpoint)));
@@ -260,6 +261,7 @@ inline bool handle_membership_request(ClusterRegistry &registry,const std::strin
 class ClusterFixture : public wire::Cluster::CallbackService {
     NetworkServer &server_;
     std::function<std::string(const std::string &)> handler_;
+    std::function<std::string(const wire::TaskStatusUpdatesRequest &)> status_handler_;
     static std::string inventory(const wire::WorkerInventory &value) {
         auto v=protobuf::from_wire(value);std::ostringstream out;
         out<<"CSPARK_WORKER_INVENTORY 4 "<<test_rpc::quote(v.worker_id)<<' '<<test_rpc::quote(v.duckdb_version)<<' '<<v.task_protocol<<' '<<v.remote_protocol
@@ -269,7 +271,9 @@ class ClusterFixture : public wire::Cluster::CallbackService {
         return out.str();
     }
 public:
-    ClusterFixture(NetworkServer &server,std::function<std::string(const std::string &)> handler):server_(server),handler_(std::move(handler)){server.add_service(this);}
+    ClusterFixture(NetworkServer &server,std::function<std::string(const std::string &)> handler,
+        std::function<std::string(const wire::TaskStatusUpdatesRequest &)> status_handler = {})
+        :server_(server),handler_(std::move(handler)),status_handler_(std::move(status_handler)){server.add_service(this);}
     ~ClusterFixture(){server_.stop();server_.join();}
     grpc::ServerUnaryReactor *RegisterWorker(grpc::CallbackServerContext *c,const wire::WorkerRegistrationRequest *q,wire::WorkerRegistrationResponse *r) override {
         return server_.dispatch(c,[=]{std::istringstream in(handler_(cluster_request("register_with_lease "+test_rpc::quote(q->worker_id())+" "+test_rpc::quote(q->incarnation())+" "+test_rpc::quote(protobuf::from_wire(q->endpoint()).str()))));
@@ -279,8 +283,9 @@ public:
         return server_.dispatch(c,[=]{r->set_state(handler_(cluster_request("heartbeat_report "+test_rpc::quote(q->worker_id())+" "+test_rpc::quote(q->incarnation())+" "+test_rpc::quote(q->registration())+" "+test_rpc::quote(inventory(q->inventory())))));},true);
     }
     grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *c,const wire::TaskStatusUpdatesRequest *q,wire::Ack *r) override {
-        return server_.dispatch(c,[=]{std::vector<TaskStatusUpdate> updates;for(const auto &update:q->updates())updates.push_back(protobuf::from_wire(update));
-            r->set_state(handler_(cluster_request("task_status_updates "+test_rpc::quote(q->worker_id())+" "+test_rpc::quote(q->incarnation())+" "+test_rpc::quote(q->registration())+" "+test_rpc::quote(encode_task_status_updates(updates)))));},true);
+        return server_.dispatch(c,[=]{
+            wire_text::require(bool(status_handler_),"fixture has no task status handler");
+            r->set_state(status_handler_(*q));},true);
     }
 };
 } // namespace cspark

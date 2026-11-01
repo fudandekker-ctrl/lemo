@@ -1,9 +1,8 @@
 #include <spawn.h>
 #include "../registered_cluster_fixture.hpp"
-#include "../native_task_fragment_fixture.hpp"
+#include "../native_task_plan_fixture.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "../task_plan_fixture.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -32,6 +31,14 @@ void require(bool value, const char *message) { if (!value) throw std::runtime_e
 double seconds(Clock::time_point start) { return std::chrono::duration<double>(Clock::now()-start).count(); }
 double cpu(const rusage &usage) {
     return usage.ru_utime.tv_sec + usage.ru_utime.tv_usec/1e6 + usage.ru_stime.tv_sec + usage.ru_stime.tv_usec/1e6;
+}
+std::string scan(const std::vector<fs::path> &files) {
+    std::string result = "read_parquet([";
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (i) result += ',';
+        result += sql_string(files[i].string());
+    }
+    return result + "])";
 }
 void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uint32_t width, bool skew, bool buffered) {
     const auto policy = parse_materialized_shuffle_mode(mode);
@@ -143,11 +150,6 @@ void external_cluster_contract(const fs::path &root) {
     require(fs::create_directory(root),"external fixture exists");
     DuckDBExecutor executor((root/"spill").string());
     std::vector<fs::path> left,right;
-    auto scan=[](const std::vector<fs::path> &files) {
-        std::string result="read_parquet([";
-        for(size_t i=0;i<files.size();++i){if(i)result+=',';result+=sql_string(files[i].string());}
-        return result+"])";
-    };
     for(unsigned file=0;file<6;++file) {
         const auto path=root/("source-"+std::to_string(file)+".parquet");
         executor.query("COPY (SELECT CASE WHEN i%19=0 THEN NULL ELSE i%97 END::BIGINT user_id,"
@@ -157,15 +159,15 @@ void external_cluster_contract(const fs::path &root) {
     }
     NetworkOptions options;options.advertise_host=advertise;options.rpc_timeout_ms=3000;
     std::set<std::string> used; uint64_t selected=0;
-    for(unsigned scenario=0;scenario<3;++scenario) {
-        const auto name=scenario==0?"aggregate":scenario==1?"join":"empty-join";
+    for(bool empty_input:{false,true}) {
+        const auto name=empty_input?"empty-join":"join";
         auto inputs=left;
-        if(scenario==2){
+        if(empty_input){
             const auto empty=root/"empty.parquet";
             executor.query("COPY (SELECT 1::BIGINT user_id,1::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
             inputs={empty};
         }
-        const auto plan=scenario==0?test::aggregate_tasks(inputs,6):test::join_tasks(inputs,right,6);
+        const auto plan=test::native_join_tasks(inputs,right,6);
         bool hash=false;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
             for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;
@@ -173,8 +175,7 @@ void external_cluster_contract(const fs::path &root) {
         const auto started=Clock::now();
         cspark::test::RegisteredCoordinator query(root/name,workers,options);
         const auto output=query.execute(plan); const auto elapsed=seconds(started);
-        const auto expected=scenario==0 ? "SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) total FROM "+scan(inputs)+" GROUP BY user_id" :
-            "SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
+        const auto expected="SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
@@ -195,10 +196,58 @@ void external_cluster_contract(const fs::path &root) {
     }
     require(after_bytes>before_bytes,"external queries transferred no Shuffle data");
     std::ofstream summary(root/"cluster-summary.json");
-    summary<<"{\"hosts\":3,\"queries\":3,\"selected_attempts\":"<<selected
+    summary<<"{\"hosts\":3,\"queries\":2,\"selected_attempts\":"<<selected
         <<",\"exchange_bytes\":"<<after_bytes-before_bytes<<"}\n";
     require(bool(summary),"cannot save external acceptance summary");
     std::cout<<"PASS external three-host Shuffle exchange_bytes="<<after_bytes-before_bytes<<std::endl;
+}
+// Exercise the same fixed Join DAG locally when no external deployment is configured.
+void native_join_contract(const fs::path &root) {
+    require(fs::create_directory(root), "native Join fixture exists");
+    DuckDBExecutor executor((root/"spill").string());
+    std::vector<fs::path> left, right;
+    for (unsigned file = 0; file < 6; ++file) {
+        const auto path = root/("input-"+std::to_string(file)+".parquet");
+        executor.query("COPY (SELECT k::BIGINT user_id,v::BIGINT amount FROM "
+            "(VALUES (1,10),(1,20),(NULL,NULL),(2,-5)) t(k,v)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        (file < 3 ? left : right).push_back(path);
+    }
+    WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+    for (bool empty : {false, true}) {
+        auto inputs = left;
+        if (empty) {
+            const auto path = root/"empty.parquet";
+            executor.query("COPY (SELECT 1::BIGINT user_id,1::BIGINT amount WHERE false) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+            inputs = {path};
+        }
+        const auto plan = test::native_join_tasks(inputs,right,6);
+        require(plan.stages.size()==3 && plan.stages[0].tasks.size()==inputs.size() &&
+            plan.stages[1].tasks.size()==3 && plan.stages[2].tasks.size()==6,
+            "native Join changed scan/Join topology");
+        test::RegisteredCoordinator query(root/(empty ? "empty-query" : "query"),{server.endpoint()});
+        const auto output = query.execute(plan);
+        const auto expected = "SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+
+            " l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
+        const auto actual = "SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(executor.query("("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")").rows==0,
+            "native Join changed NULLs, duplicate rows or values");
+        unsigned selected = 0;
+        for (const auto &attempt : query.attempts()) {
+            require(attempt.identity.attempt_id==0,"native Join unexpectedly retried");
+            if (attempt.state=="selected") ++selected;
+        }
+        require(selected==inputs.size()+right.size()+6,"native Join did not select all scan/Join tasks");
+    }
+    const auto dependency = test::native_shuffle_tasks(left,6);
+    require(dependency.stages.size()==2 && dependency.stages[0].tasks.size()==3 && dependency.stages[1].tasks.size()==6,
+        "native dependency fixture changed task/bucket counts");
+    test::RegisteredCoordinator query(root/"dependency-query",{server.endpoint()});
+    const auto output = query.execute(dependency);
+    const auto expected = "SELECT * FROM "+scan(left);
+    const auto actual = "SELECT * FROM read_parquet("+sql_string(output.string())+")";
+    require(executor.query("("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")").rows==0,
+        "native dependency fixture changed the input bag");
+
 }
 void worker_policy_contract(const fs::path &root, bool buffered) {
     require(fs::create_directory(root), "policy fixture exists");
@@ -310,6 +359,7 @@ int main(int argc,char **argv) {
         }
         worker_policy_contract(root/"immediate-policy",false);
         worker_policy_contract(root/"partitioned-policy",true);
+        native_join_contract(root/"native-join");
         external_cluster_contract(root/"external-cluster");
         // Keep measurements and fixtures for inspection; they belong to this run.
         std::cout<<"PASS direct/consolidated Shuffle equivalence and measurements; artifacts="<<root<<'\n';

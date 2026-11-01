@@ -283,13 +283,14 @@ struct NetworkCoordinator::Impl {
     void collect_attempt_timing(const RemoteAttempt &attempt,const SchedulingWorker &worker) noexcept {
         try {
             for(int retry=0;retry<3;++retry) {
-                const auto data=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
-                std::istringstream in(data);std::string magic;unsigned version=0;bool ready=false;
-                check(bool(in>>magic>>version>>ready) && magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"invalid attempt timings");
-                if(ready) {
+                const auto timing=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
+                if(timing.ready) {
                     std::lock_guard<std::mutex> guard(timing_log_mutex);
                     std::ofstream out(job/"task-timings.log",std::ios::app);
-                    out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round << ' ' << data << '\n';
+                    out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round
+                        << " CSPARK_ATTEMPT_TIMINGS 1 " << timing.ready << ' ' << timing.started_ms << ' ' << timing.finished_ms
+                        << ' ' << timing.total_ns << ' ' << timing.input_fetch_ns << ' ' << timing.task_execute_ns
+                        << ' ' << timing.publication_ns << '\n';
                     check(bool(out),"cannot save attempt timings");return;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -328,15 +329,14 @@ struct NetworkCoordinator::Impl {
         validate_output_action(plan, table_mode);
         stage_executions = std::make_unique<StageExecutionState>(plan, query);
         if (remote_result) {
-            check(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity final projection");
             for (const auto &stage : plan.stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
         }
 
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
-            check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
-                "table handoff requires table-output result stage and identity final projection");
+            check(sink != plan.stages.end() && is_table_output(*sink),
+                "table handoff requires table-output result stage");
         }
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
@@ -426,7 +426,7 @@ struct NetworkCoordinator::Impl {
             const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
-            if (sink.operation != TaskOperation::LocalPlan || (!sink.local_plan && !sink.native_fragment) || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
+            if (sink.operation != TaskOperation::LocalPlan || !sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
@@ -458,29 +458,8 @@ struct NetworkCoordinator::Impl {
                     const auto *value = outputs->materialization(input.producer->stage_id);
                     if (port == proof->probe_port) materialized = value; else secondary = value;
                 }
-            } else if (sink.local_plan->inputs.size() == 2) {
-                const auto join = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
-                    [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
-                if (join == sink.local_plan->nodes.end()) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
-                for (uint32_t side = 0; side < 2; ++side) {
-                    auto child = join->children[side];
-                    uint32_t port = 0;
-                    while (true) {
-                        const auto node = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
-                            [&](const auto &n) { return n.id == child; });
-                        if (node->kind == LocalNodeKind::Input) { port = node->input_port; break; }
-                        if (node->kind != LocalNodeKind::Filter) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
-                        child = node->children.front();
-                    }
-                    const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
-                        [&](const auto &p) { return p.port == port; });
-                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
-                    const auto ref = *sink.tasks[0].inputs[read->inputs[0]].producer;
-                    const auto *value = outputs->materialization(ref.stage_id);
-                    if (side == 0) materialized = value; else secondary = value;
-                }
-            } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            if (!materialized || ((sink.native_fragment ? (sink.shuffle_reads.empty() && !sink.physical_read) : sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
+            }
+            if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
@@ -613,9 +592,9 @@ struct NetworkCoordinator::Impl {
         intervals.record("final_fetch", phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
-        const bool ordered_result=(result_stage.native_fragment && result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort) || (result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}));
+        const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
         const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
-                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_sql, plan.result_port,ordered_result));
+                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_port,ordered_result));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final
@@ -813,14 +792,14 @@ struct NetworkCoordinator::Impl {
         terminal=true;
         return job/"result-remote.txt";
     }
-    fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port,bool ordered) {
+    fs::path finish(const std::vector<Selected> &reduced, uint32_t port,bool ordered) {
         check_cancelled();
         std::vector<fs::path> files;
         for (const auto &result : reduced) for (const auto &file : result.local.outputs) {
             if (file.port == port) files.push_back(file.path);
         }
         const auto temporary = job / "result.tmp.parquet";
-        if (result_sql == "SELECT * FROM input" && files.size() == 1) {
+        if (files.size() == 1) {
             // The selected payload is already a complete, validated result. Keep
             // the ordinary staged name so interrupted publication replays through
             // the same receipt path. Publication makes its own immutable copy.
@@ -847,7 +826,7 @@ struct NetworkCoordinator::Impl {
             }
             scan += "])";
             executor->query("CREATE TEMP VIEW input AS SELECT * FROM " + scan);
-            executor->query("COPY (" + result_sql + ") TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
+            executor->query("COPY (SELECT * FROM input) TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
         }
         const auto result = job / "result.parquet";
         // Cancel acceptance and publication share one linearization point.

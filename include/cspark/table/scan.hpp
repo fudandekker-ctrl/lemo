@@ -76,9 +76,6 @@ private:
 // Returns canonical sorted URIs or fails; never substitutes an empty set on error.
 std::vector<std::string> collect_iceberg_references(const std::string &metadata_uri,
     const std::string &table_id, const std::filesystem::path &extension_directory, const FileIO &io);
-// Compatibility wrapper for local-only callers.
-std::vector<std::string> collect_local_iceberg_references(const std::string &metadata_uri,
-    const std::string &table_id, const std::filesystem::path &extension_directory);
 class ScanPlanner {
 public:
     ScanPlanner(CatalogClient &catalog, const TableFormat &format, const FileIO &io);

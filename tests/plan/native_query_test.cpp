@@ -1,6 +1,7 @@
 #include "../native_query_fixture.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/plan/statement.hpp"
+#include "cspark/common/integer_series.hpp"
 #include <functional>
 #include <iostream>
 using namespace cspark;
@@ -11,6 +12,37 @@ void rejects(const std::function<void()> &action){try{action();}catch(const std:
 }
 int main(){
     try {
+        for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
+             "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
+             "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",
+             "__cspark_range_bucket", "__cspark_partition_hash", "__cspark_scalar_value",
+             "__cspark_slice_bounds", "__cspark_deferred_error"}) {
+            rejects([&] { scalar_contract(name); });
+        }
+        {
+            const auto cardinality = [](int64_t start, int64_t end, int64_t step) {
+                return integer_series_cardinality(std::vector<Expression>{
+                    integer_expression(start), integer_expression(end), integer_expression(step)});
+            };
+            check(cardinality(-3, 3, 2) == std::optional<uint64_t>(4));
+            check(cardinality(3, -3, -2) == std::optional<uint64_t>(4));
+            check(cardinality(3, -3, 2) == std::optional<uint64_t>(0));
+            check(cardinality(-3, 3, -2) == std::optional<uint64_t>(0));
+            check(cardinality(1, 1, INT64_MIN) == std::optional<uint64_t>(1));
+            check(cardinality(INT64_MIN, INT64_MAX, INT64_MIN) == std::optional<uint64_t>(0));
+            check(!cardinality(1, 3, 0));
+            check(integer_series_cardinality(std::vector<Expression>{
+                null_expression(), integer_expression(3), integer_expression(0)}) == std::optional<uint64_t>(0));
+            rejects([&]{ cardinality(INT64_MIN, INT64_MAX, 1); });
+            rejects([&]{ integer_series_cardinality(std::vector<Expression>{}); });
+            rejects([&]{ integer_series_cardinality(std::vector<Expression>{
+                {}, integer_expression(3), integer_expression(1)}); });
+            BoundExpression nonliteral{ExpressionKind::Cast, {TypeKind::BigInt}, false};
+            nonliteral.children = {integer_expression(1)};
+            rejects([&]{ integer_series_cardinality(std::vector<Expression>{
+                std::make_shared<const BoundExpression>(nonliteral), integer_expression(3), integer_expression(1)}); });
+        }
+
         {
             const Schema fields{{1,"k",{},true}};
             const TableCatalog tables{{"left",TableDefinition({},fields)},{"right",TableDefinition({},fields)}};
@@ -209,7 +241,7 @@ int main(){
                     auto bad=ranged;bad.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression=left;rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;rejects([&]{encode_native_query(bad);});
-                    LocalCalendarOffset literal{1,2,3,0};w.start_expression={};w.start_calendar=literal;
+                    CalendarOffset literal{1,2,3,0};w.start_expression={};w.start_calendar=literal;
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
                     w.start_calendar->operation=5;w.start_calendar->months=0;w.start_calendar->days=0;w.start_calendar->micros=0;w.start_calendar->arguments={literal};w.start_calendar->factor=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));

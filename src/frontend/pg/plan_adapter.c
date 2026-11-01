@@ -540,19 +540,6 @@ static CsparkPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) 
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
-        if(name && !strcmp(name,"cspark_deferred_error") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
-            if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=INT8OID)cspark_pg_unsupported("deferred error guard signature");
-            out->kind=CSPARK_PG_SCALAR;out->value="__cspark_deferred_error";children(out,f->args,context,depth);return out;
-        }
-        if(name && !strcmp(name,"cspark_slice_bounds") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
-            if(list_length(f->args)!=3 || exprType(lsecond(f->args))!=INT8OID || exprType(lthird(f->args))!=INT8OID)cspark_pg_unsupported("slice bounds guard signature");
-            out->kind=CSPARK_PG_SCALAR;out->value="__cspark_slice_bounds";children(out,f->args,context,depth);return out;
-        }
-        if(name && !strcmp(name,"cspark_scalar_value") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
-            if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=INT8OID)cspark_pg_unsupported("scalar cardinality guard signature");
-            out->kind=CSPARK_PG_SCALAR;out->value="__cspark_scalar_value";children(out,f->args,context,depth);return out;
-        }
-
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL ||
              (f->funcformat==COERCE_SQL_SYNTAX && (!strcmp(name,"extract") ||
               (!strcmp(name,"substring") &&
@@ -1631,7 +1618,6 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     if(!q->externalFunctionChecksSet)cspark_pg_unsupported("business query lacks original function permission metadata");
     check_function_permissions(q->externalFunctionChecks);
-    if(!cspark_native_planning)cspark_pg_unsupported("new business preparation requires native planning; legacy planning is retired");
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("native business reads require READ COMMITTED");
     if(IsTransactionBlock() && !XactReadOnly)

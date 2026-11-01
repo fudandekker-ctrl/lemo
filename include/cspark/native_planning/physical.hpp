@@ -16,7 +16,6 @@ struct PhysicalBuildOptions {
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 enum class NativeBindingDirection { Input, Output };
-enum class NativeBindingSpace { Region, Logical };
 struct NativeValueBinding {
     physical::RegionRef region;
     physical::PhysicalValueRef value;
@@ -67,9 +66,6 @@ public:
     physical::SessionId id() const;
     const NativeRegionInfo &region(physical::RegionRef ref) const;
     const std::vector<NativePhysicalSource> &source_bindings() const;
-    std::vector<NativeValueBinding> bindings_for(physical::RegionRef, physical::ValueId) const;
-    std::vector<physical::PhysicalValueRef> values_for(physical::RegionRef, duckdb::ColumnBinding,
-        NativeBindingSpace space = NativeBindingSpace::Region) const;
     NativeLogicalPlan copy_region(physical::RegionRef) const;
     NativeLogicalPlan copy_logical_plan() const;
 private:
@@ -129,9 +125,6 @@ ExchangeReuseAnalysis analyze_native_exchange_reuse(const NativePlanningSession 
 // Recompute against the current frozen session and actual RDD contracts. Diagnostics are not authority.
 bool verify_native_exchange_reuse(const NativePlanningSession &, const physical::PreparedPhysicalPlan &,
     const physical::PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseOptions & = {});
-
-// Compile-time bridge capabilities, not Worker inventory or runtime evidence.
-const std::map<physical::PhysicalNodeKind, physical::CapabilityState> &native_physical_capabilities();
 
 // Builds the selected first-slice physical operators. Unsupported optimized
 // shapes fail explicitly; this never falls back to old Stage lowering.

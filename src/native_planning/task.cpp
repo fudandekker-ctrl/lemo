@@ -195,6 +195,8 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
         }
     }
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) result.format_version = 22;
+    if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::UnionLocal) result.format_version = 23;
+    if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::GroupedUnionLocal) result.format_version = 24;
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||

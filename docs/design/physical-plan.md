@@ -111,8 +111,50 @@ Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中
 
 源码依据为固定 DuckDB v2.0.0 的 `src/optimizer/compressed_materialization/compress_aggregate.cpp::CompressAggregate`、`compressed_materialization.cpp::CreateDecompressProjection` 和 `src/function/scalar/compressed_materialization/compress_string.cpp`、`compressed_materialization_utils.cpp`；已读取 `test/optimizer/compressed_materialization.test_slow` 的内部函数拒绝及压缩/解压计划断言、`compressed_materialization_grouping_sets.test` 的分组和 NULL 场景。适配只负责计算区域边界，节点内算法和调度/恢复合同不变；未运行上游测试。项目回归入口为 `native_physical_pipeline`，检查跨分区 Union、长字符串/NULL/重复/空输入及计算快照拒绝；原始 Q66 通过 `pg_resident --case tpcds-local` 按查询 ID 单独观察，不据单条结果外推其他宽整数查询。
 
+### 窗口 COUNT 的非空证明
+
+物理规划对原生绑定为 BIGINT `count` / `count_star` 的窗口聚合保留非空输出证明：空帧、全 NULL、FILTER 与排除边界仍由 DuckDB 内核计算，COUNT 返回计数值；其他窗口结果继续保守标记为可能 NULL。证明来自绑定后的函数身份和返回类型，不采信调用者要求的非空 Schema，也不改变窗口算法或执行分布。
+
+依据固定 DuckDB v2.0.0 的 [count.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/aggregate/distributive/count.cpp)（计数 finalize 与窗口零值）、[window_aggregate_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/window/window_aggregate_function.cpp)（窗口聚合选择）和 [test_empty_frames.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/window/test_empty_frames.test)（COUNT 空帧与排除边界）；未运行上游测试。项目通过 `native_physical_pipeline` 核对 COUNT 可证明、SUM／值窗口不可冒充非空，通过 `worker_execution` 核对多参数 COUNT、NULL、ROWS／RANGE、空帧与空输入。此 COUNT 证明不覆盖标量非空推导或任意关闭区域。
+
+ROW_NUMBER（BIGINT）、PERCENT_RANK／CUME_DIST（DOUBLE）另外按绑定窗口函数的名称、内核枚举和返回类型证明非空。依据固定 v2.0.0 的 [window_rownumber_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/window/window_rownumber_function.cpp) 和 [window_rank_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/window/window_rank_function.cpp)：这些执行器为每个消费行写入数值，比例排名的短分区／空帧分支写入零；同一空帧测试提供对应回归。NTILE 的 NULL 参数／空域可产生 NULL，不能套用此证明。其他排名函数、标量表达式及关闭区域仍不在此范围；未运行上游测试。
+
+局部投影另外识别绑定后的 BOOLEAN `IS DISTINCT FROM`／`IS NOT DISTINCT FROM` 为非空，NOT 仅在其子表达式已有同一局部证明时继承；普通等号及 NOT 的可空子表达式继续拒绝非空声明。依据固定 v2.0.0 的 [is_distinct_from.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/vector_operations/is_distinct_from.cpp)、[boolean_operators.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/vector_operations/boolean_operators.cpp)、`bind_operator_expression.cpp` 和 `execute_operator.cpp`，以及 [is_distinct_from_validation.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/fuzzer/pedro/is_distinct_from_validation.test)。只补充投影属性，不改变三值逻辑、求值／错误顺序或关闭区域；项目正反例由 `native_physical_pipeline` 验证，完整 NULL 真值表和重复行由 `worker_execution` 验证，未运行上游测试。
+
+数值 greatest／least 仅在至少一个同返回类型参数已有局部非空证明时标记非空；CONCAT_WS 仅在 VARCHAR 分隔符已有证明时标记非空。不能因其他字符串参数非空而忽略可空分隔符，也不能把所有参数均可空的极值函数认作非空。依据固定 v2.0.0 的 [least.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/scalar/generic/least.cpp)、[concat_ws.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/string/concat_ws.cpp) 及 [test_least_greatest.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/function/generic/test_least_greatest.test)、[test_concat_ws.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/function/string/test_concat_ws.test)；仅推导属性，不删除参数求值或修改内核 NULL 行为。项目由 `native_physical_pipeline` 检查证明／拒绝边界，`worker_execution` 检查原混合类型、NULL、空串、Unicode 和多批次行袋；未运行上游测试。
+
+关闭区域的直接输出证明按精确叶节点身份和输出槽接回已建立的物理输入列属性，不从公共 Schema 反推；通过直接列投影、Filter、常量 Limit、Order／TopN 和窗口输入透传列保留。新增窗口结果复用同一 COUNT／受限排名证明，其他窗口值仍可空；不跨 Join、Union、CTE 等未证明的内部节点传播，所以外连接补 NULL 的列不能继承源表非空属性。依据固定 v2.0.0 的 [logical_window.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_window.cpp)、[logical_limit.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_limit.cpp)、[logical_projection.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_projection.cpp) 的列绑定规则；窗口值语义仍由前述固定内核负责，未改变消费、分布、求值顺序或调度。`native_physical_pipeline` 覆盖可信非空输入正例和可空输入／外连接／可空窗口反例；`worker_execution` 保留 6000 行完整分区仅消费一行输出的 SUM／COUNT 断言。未运行上游测试。
+
+### 整数序列的非空证明
+
+整数序列的非空属性只来自已核对固定内置函数身份、三列 BIGINT 流式参数及列映射的 `generate_series`。按 LogicalGet 的实际绑定，只证明本节点生成的 BIGINT 值／ordinality，不给透传种子列附加非空属性。INTEGER 输出经过固定内置的普通 BIGINT→INTEGER CAST 时，仅继承直接输入列已有的证明；不覆盖 TRY_CAST、自定义转换、其他类型转换或可空输入，不从公共 Schema 反推。越界仍报错，不将可能报错等同于可能产出 NULL。
+
+依据 DuckDB v2.0.0 的 [range.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/table/range.cpp)（序列向量、NULL 参数与零步长）、[physical_tableinout_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/projection/physical_tableinout_function.cpp)（ordinality 与种子透传）、[logical_get.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp)（生成列／种子列绑定）和 [cast.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/operator/cast.cpp)（普通 CAST 报错与 TRY_CAST 区分）；另核对 [test_range_function.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/table_function/test_range_function.test) 与 [ordinality_inout.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/ordinality/ordinality_inout.test)。项目只补物理属性，不改序列执行、参数消费、分布或错误优先级。`native_physical_pipeline` 覆盖 INTEGER／BIGINT、有无 ordinality、函数身份与可空输出／转换拒绝；`worker_execution` 的 6001 行正常序列使用原生片段，零步长、NULL、LIMIT 0 的旧专项断言保留。未运行上游测试。
+
+### 多输入 UNION ALL 的分区局部证明
+
+原生片段新增受限 UnionLocal：仅接受至少两个不同固定来源端口各出现一次，经确定性投影／过滤和 UNION ALL 连接的树。UNION DISTINCT、Limit、排序、聚合、窗口、Join、CTE、重复来源端口、易变或有副作用区域不取得该证明；仍沿既有完整域或其他专用合同执行。序列化和恢复都从实际原生树推导，不从调用者 scope 反推。RowLocal 的单来源限制保持不变。格式23／Task32 的版本与能力门禁见[协议参考](../reference/protocols/task.md#格式23多输入-union-all-与-task32)。本阶段只接通独立 Source 端口的固定 Task 图，不接通共享／Shuffle 菱形图，不改主规划器分支拼域和恢复机制。
+
+已核对固定 Spark 4.0.1 的 [UnionRDD.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rdd/UnionRDD.scala) 与 [RDDSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/rdd/RDDSuite.scala) 的分区来源映射和重复 Union，以及固定 DuckDB 2.0.0 的 [physical_union.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/set/physical_union.cpp) 的分支执行。保留拼接与重复行语义；cspark 只增加多输入任务局部计算的证明，不引入 Spark RDD 运行时或改写 DuckDB Union 算法。`typed_execution` 保留原 Union 空分支的三个 Task、输入端口1／2、输出端口0、显式空输入与完整行袋；`native_physical_pipeline` 检查全局／重复来源和伪造证明拒绝，`task_protocol` 检查格式往返和旧 Worker 门禁。未运行上游测试。
+
+### 菱形共享输入的袋局部证明
+
+GroupedUnionLocal 独立于单来源 RowLocal 和独立 Source UnionLocal。先读取实际原生树，保留每个来源到输出的投影／过滤顺序；仅将列引用按当前输入槽规范化，遵循 `exchange_reuse.cpp::ProofBuilder` 的固定内核 Copy／Equals 比较方式，使用计算链多重集而非去重集合或SQL／哈希文本。来源的完整物理名称／类型、输出类型、槽映射、表达式函数／绑定数据和每条链的出现次数均须对应。规范化仅比较，不改执行树、不交换链内算子。证明有深度、节点、表达式和叶子预算；拒绝可变／有副作用／可能报错表达式及未闭合域。默认优化器将完全相同子计划物化为CTE时仍拒绝，不关闭优化或改用Single宣称已接通。
+
+固定菱形由两个生产Task的Hash三桶输出，交给三个消费Task；消费的两个端口经同一read_group完整读取同一桶。新证明专门验证单一父Stage／输出／Exchange身份和逐桶完整且唯一的覆盖，再复用原有Schema、重复块、全组覆盖及FetchFailed追踪。输入端口按扫描0→1、消费0／1→1／2映射，输出0、group0、Stage／Task／ProducerPartition身份保持。原normal／loss测试继续核对重复行、NULL、编解码／诊断计划、仅生产Task0的attempt1补算一次及不生成重启恢复状态；没有新增调度、OutputTracker或恢复权威。协议门禁见[格式24](../reference/protocols/task.md#格式24共享分组袋局部证明与-task33)。
+
+源码依据为固定 DuckDB 2.0.0 的 [expression.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/expression.cpp)、[physical_union.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/set/physical_union.cpp) 与 [common_subplan_optimizer.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/common_subplan_optimizer.cpp)，以及固定 Spark 4.0.1 的 [UnionRDD.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rdd/UnionRDD.scala) 和 [RDDSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/rdd/RDDSuite.scala) 的父分区映射／重复Union。仅适配cspark现有片段和共享读取合同，不引入Spark运行时，不把这项受限证明外推为任意DAG等价或CTE执行能力。项目验证入口为native_physical_pipeline、typed_execution、task_protocol、native_fragment_codec、worker_execution、cluster_registry及模块／文档检查；未运行上游测试。
+
+### 空结果的非空证明
+
+只有固定内核实际生成的 `LOGICAL_EMPTY_RESULT` 获得零行域的非空证明：该节点保留原类型与列绑定，物理执行直接结束，不输出任何值，也不输出 NULL。证明不依赖公共 Schema、估算行数或“可能过滤为空”；DummyScan 仍是单行种子，维持原保守属性。空输入上的全局聚合会产生新结果行，SUM 的 NULL 行为继续由聚合自身证明，不能继承 Empty 的零行属性；外连接仍由原有补 NULL 合同处理。
+
+依据固定 DuckDB v2.0.0 的 [logical_empty_result.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_empty_result.cpp)、[physical_empty_result.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/scan/physical_empty_result.cpp) 和 [filter_pushdown.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/filter_pushdown.cpp)，另核对 [test_sum.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/aggregates/test_sum.test) 的空输入 SUM。项目只修正物理属性，不新建空结果算子或更改优化器规则。`native_physical_pipeline` 核对真实 Empty、实际含 NULL 的非空结果和空输入 SUM 的拒绝边界；`worker_execution` 直接空结果使用原生片段，保留 INTEGER NOT NULL／DECIMAL／VARCHAR 原 Schema、零行／无虚假 NULL 行及空输入 COUNT=0／SUM=NULL 断言。未运行上游测试。
+
 <a id="global-aggregate-finalize"></a>
 全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 选择 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
+
+已证明的全局聚合收尾区域允许把 VALUES/Dummy 等无外部来源的输入完整保留在原生体内，此时没有外部输入端口，仍只生成一个 Task；这不将其他闭合原生族改为任意无输入区域。LP 家族证明、编码时冻结计算核对及恢复绑定检查保持生效。依据固定 DuckDB 2.0.0 的 `plan_aggregate.cpp` 无分组聚合分支、`plan_dummy_scan.cpp`，以及 `test_empty_aggregate.test`、`test_sum.test` 的聚合与空输入语义；本次仅修正 cspark 外部输入准入，未更换上游算法或运行上游测试。
 
 混合普通聚合和 DISTINCT 时，固定 DuckDB 的 `multi_stage_aggregate_rewriter.cpp` 会生成共享 MaterializedCTE 及 CrossProduct 的单行全局聚合分支。收尾家族也接受这一有限结构：共享 producer 自包含且无相关列，每个分支无分组键，跨分支合并仍为单行；所有业务输入及最终输出可无损编码，内部宽值只允许有符号整数 SUM。保留原生 CTE producer 的单次求值与 NULL/空输入语义，不把 HUGEINT 分支拆到文件边界。对照上游 `test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`、`test/sql/aggregate/aggregates/test_sum.test` 和 `test/issues/rigger/big_sum_cast_bug.test`，未运行上游测试；项目管线覆盖重复/NULL、空输入、全 NULL 及超过 BIGINT 的精确混合 SUM 结果。
 
@@ -240,7 +282,7 @@ ClosedSubquery、Range 和 Shared 参数保护已补齐；Union 按选定分支�
 
 | 路径 | 实际控制流/现有保护 | 结论边界 |
 |---|---|---|
-| 普通 Project/Filter→Limit | `physical.cpp::build/local` 递归构造独立区域；`physical_stages.cpp::computation` 逐节点物化；`DAGScheduler::parents_ready` 等全部父 Stage Completed；`worker/native_fragment.cpp` 的消费回调始终返回 true | Limit 可以在自己的原生片段内早停，但不能撤销已完成的父区域求值；普通链没有通用 CanThrow/效果分析与切分证明 |
+| 普通 Project/Filter→Limit | `physical.cpp::build/local` 递归构造独立区域；`physical_stages.cpp::computation` 逐节点物化；`DAGScheduler::parents_ready` 等全部父 Stage Completed；`worker/fragment_execution.cpp` 的消费回调始终返回 true | Limit 可以在自己的原生片段内早停，但不能撤销已完成的父区域求值；普通链没有通用 CanThrow/效果分析与切分证明 |
 | Worker Fetch/停止 | `executor/native_plan.cpp` Fetch 至 EOF，消费回调 false 会取消本任务 | 当前任务取消不是消费者“需求已满足”的成功完成合同；不能借取消机制发布任意截断的父输出 |
 | ClosedSubquery | 保留 scalar FIRST/count/CASE/error guard；`closed_input` 在非 full demand 下保守拒绝 CanThrow/IsVolatile 子树切出；无外部叶有独立 seed | 保护闭合体内部切分，不证明外部已物化 Shared/普通 producer 保持相同需求 |
 | Shared CTE | `physical_shared.inc` 先构造 producer，并固定 `complete_production=true`；occurrence/值身份、一次生产及完整文件读取已保护 | 没有按所有消费者需求决定完成模式、完成/退订或提前停止生产的合同；“生产一次”不等于“仅求值所需部分” |
@@ -433,7 +475,7 @@ Join、Aggregate、Window、Set、Distinct 等关系域停止继承输入顺序�
 
 运行边界通过 `pg_resident --case physical-runtime-boundaries` 验证（`runs/test-runner/20261030T103035Z-b74cae7b/report.json`，逐场景 `runs/pg-resident-ex1dn1_m/physical-runtime-boundaries.json`）：真实 PG、常驻 master、一个注册 Worker，观察运行中 CancelRequest、保存点内 statement_timeout、Join 后 BIGINT 溢出和 Scalar 多行错误；错误返回后没有结果行，查询登记和 Worker running/queued 清空，清理后无最终结果文件，同连接可继续读取。它不证明所有取消时序、资源额度归还或从未短暂产生候选文件。首次连接复用探针 `COUNT(*)` 曾遇到 `result descriptor mismatch`；当时改用已验证读取隔离运行边界。其公共可空性与内部证明不一致的问题现由下述公共结果边界统一修复。
 
-本轮只增加验证代码，未改变现有取消/错误机制。固定 DuckDB v2.0.0 的 `duckdb_interrupt → Connection::Interrupt → ClientContext::Interrupt/InterruptCheck` 及 `pipeline_executor.cpp` 中断检查，与 `test_query_result_stream.cpp`、`test_query_result.cpp`、`test_pending_query.cpp` 的中断及后续连接使用场景已做源码核对，未运行上游测试。静态审查另见 `native_fragment.cpp` 的 writer 停止回调覆盖 `task_execution.cpp` 注册的 HDFS bridge 回调；普通本地 Parquet 场景不经过该旁支，HDFS 取消接线另行修复，不能由本轮通过推断无缺口。
+本轮只增加验证代码，未改变现有取消/错误机制。固定 DuckDB v2.0.0 的 `duckdb_interrupt → Connection::Interrupt → ClientContext::Interrupt/InterruptCheck` 及 `pipeline_executor.cpp` 中断检查，与 `test_query_result_stream.cpp`、`test_query_result.cpp`、`test_pending_query.cpp` 的中断及后续连接使用场景已做源码核对，未运行上游测试。静态审查另见 `fragment_execution.cpp` 的 writer 停止回调覆盖 `task_execution.cpp` 注册的 HDFS bridge 回调；普通本地 Parquet 场景不经过该旁支，HDFS 取消接线另行修复，不能由本轮通过推断无缺口。
 
 具体已知支持与拒绝仍由上方实现表及[能力矩阵](../development/capabilities.md)维护，不在后续事项中另抄一套能力清单。架构收尾仅复用既有验证证据，文档变更不触发引擎回归。
 
@@ -713,7 +755,7 @@ O26/O27 是计算共享而非 Catalog 中间表；SharedRead 的生产引用构�
 
 除第 3.4 节外，目录要求以下 owned 参数族：`EmptySpec`、`ValuesSpec`、`GeneratorSpec`、`LocalRegionSpec`、`ClosedSubquerySpec`、`AggregateStateSignature`、`GroupingSetsSpec`、`DistinctSpec`、`SetSpec`、`WindowSpec`、`BoundsSpec`、`RouteSpec`、`SharedSpec`、`SingleRegionSpec`。其中表达式和窗口帧的原生对象仍归 Region；公共值存已绑定的键、模式、类型、角色与边界摘要，并在编码时和模板重验，不复制全部 DuckDB AST。
 
-能力记录分开保存 `contract_defined`、`builder_connected`、`lowering_connected` 及 `runtime_evidence = none / scoped`，不把这些不同维度压成单个“已支持”布尔值；状态由能力/交接记录描述，不以成功加载 enum 当作运行可用。Prepared 的门槛是本次实际图中每个 kind 均已具备构建、合同验证和展开/编码能力；尚未接通 kind 即使定义完整也不能进入可执行 Prepared 图。
+节点目录只维护 kind、名称和输入元数，不保存另一份静态“已接通”能力表。构建、合同验证、展开/编码和运行证据分别核对：Prepared 的门槛是本次实际图通过对应构造与校验，后续展开和编码仍须通过各自节点实现；未接通的实际操作显式拒绝，不能从 enum 或目录项推断运行可用。已验证能力与范围由实现表及专项证据说明。
 
 本目录不新增流处理/递归 CTE、一般跨节点 Apply、一般 UDF/UDAF 注册执行或 Distributed SortMergeJoin 算法。DuckDB 局部选择 Merge/NestedLoop/Hash 不等于 cspark 已支持相应跨节点物理实现。写入候选由根 ResultContract/既有写入组合交接，Catalog 提交、DDL、Portal 和游标不是本计算图的新物理算子；若以后改变这些职责需单独设计。
 
@@ -852,7 +894,7 @@ W01 必须提交完整类声明、typed Spec、kind 对应和 visitor/clone/构�
 | `PhysicalEstimate` | 行数、字节、估计来源与未知状态，单独关联输出。可保留现有策略所需估计；首期不新增成本搜索，估计不能构造分区或资源保证 |
 | `PropertyEvidence` | 本次编译/修订标识、输出端口、字段映射、规则及父证据引用；来源布局、Exchange 和选中物化边界分别标记。用于校验和 Explain，不是可跨重启复用的授权 |
 
-第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v32 显式传输复合键，旧 Worker 不准入需要 v32 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 只合并现有桶读，不改变 Hash 元组或模数。Join 的单等式选键、Distinct/Window 的选键策略不在本次扩展中。
+第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v34 显式传输复合键，旧 Worker 不准入需要 v34 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 只合并现有桶读，不改变 Hash 元组或模数。Join 的单等式选键、Distinct/Window 的选键策略不在本次扩展中。
 
 源码对照：Spark v4.0.1 `partitioning.scala` 的 `ClusteredDistribution.createPartitioning`、`areAllClusterKeysMatched` 和 `HashPartitioningLike.satisfies0`，`EnsureRequirements.scala` 及 `EnsureRequirementsSuite.scala` 中复合键/不兼容 Shuffle 场景；采用有序完整键、签名和分布兼容校验，不改用 Spark Murmur3。DuckDB v2.0.0 已读取 `data_chunk.cpp::Hash`、`vector_hash.cpp::Hash/CombineHash` 和 `hash_func.test`，采用其向量化元组 Hash；未运行上游测试。项目验证由 `task_protocol`、`partitioned_output`、`native_physical_contract`、`native_physical_pipeline` 覆盖传输、固定引擎分桶、篡改拒绝及多列/NULL/空输入聚合；远端性能观察仅限 Q67，不代表 TPC-DS 99 条回归。
 
@@ -1178,7 +1220,7 @@ DuckDB 固定 v2.0.0，归档摘要同前。沿固定 `Binder::Bind(LogicalPlanS
 
 ### 10.6 W06/W07 源码核对与保留差异
 
-本包属于入口组合/旧分派删除，不新增上游优化、Shuffle 或恢复机制；物理合同、分区与 Stage 的固定 Spark v4.0.1 / DuckDB v2.0.0 依据沿 10.3～10.5，不据此称已迁移 Spark 优化器。本轮实际核对 PG/CLI compiler 回调、query/raw_query 的 source binding→finish/lower、CMake 角色依赖、旧 Dataset 满足→RDD→Stage 复用调用链，以及 typed_execution/query_service/coordinator 对 identity result_sql 的约束；保留已有 Worker 与结果服务权威，以末端片段签名适配公开列名。
+本包属于入口组合/旧分派删除，不新增上游优化、Shuffle 或恢复机制；物理合同、分区与 Stage 的固定 Spark v4.0.1 / DuckDB v2.0.0 依据沿 10.3～10.5，不据此称已迁移 Spark 优化器。本轮实际核对 PG/CLI compiler 回调、query/raw_query 的 source binding→finish/lower、CMake 角色依赖、旧 Dataset 满足→RDD→Stage 复用调用链，以及 typed_execution/query_service/coordinator 对末端片段投影与结果收集的职责约束；保留已有 Worker 与结果服务权威，以末端片段签名适配公开列名。
 
 没有运行上游或项目测试，也没有读取/实现新的 Spark optimizer batch 或成本策略。失败保持新链明确报错，不调用旧 lower 兜底；native Query v9 以前的模板、未接通形状、非缺省扫描策略/固定 Broadcast 和结果 Schema 缺口均须后续独立恢复。
 
@@ -1216,6 +1258,10 @@ DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_oper
 
 实际读取测试 `test/sql/sql_export/zero_column_relations.test` 和 `test/sql/join/full_outer/test_zero_column_materialized_join.test`，覆盖跨 chunk、切片、集合、空输入和零列 Full Join 未匹配两侧。未运行上游测试，未审计完整恢复、全部零列来源、递归/一般零列 CTE 或所有有副作用函数。无外部输入闭合体的独立一次求值是现有 cspark Region/RDD 边界适配；没有新增调度、重试或状态权威。
 
+
+无外部来源的查询根若包含已闭合子查询，先选择独立求值域，再处理其局部 CTE；不能先将 CTE 的 Dummy/VALUES 生产者拆成外部共享输入。无外部来源且自包含、无副作用/易变表达式的排序或窗口根使用 `SingleRegion(SourceFree, source_free_ordered)`，保留内部排序、peer 过滤及最终投影；片段编码重新验证家族、来源和绑定证明。这些区域只生成一个 Task，不依赖可选窄链组合，不改变有文件来源的分布规划。分析模板在生产编译入口明确拒绝执行。
+
+补充读取固定 DuckDB 2.0.0 的 `physical_cte.cpp::BuildPipelines/Finalize`、`plan_window.cpp`、`plan_order.cpp`，以及 `materialized_cte_sibling_column_pruning.test`、`annotated_and_auto_materialized.test`、`test_rank.test`。采用原生 CTE producer/consumer 身份和窗口/排序语义，整个局部区域保持原生执行；不复制内核流水线、改变恢复权威或运行上游测试。
 
 ### 10.12 GroupingSets 与闭合区域的派生输入依据
 

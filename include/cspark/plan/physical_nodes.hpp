@@ -16,7 +16,6 @@ struct NodeDescriptor {
     PhysicalNodeKind kind;
     std::string_view name;
     size_t minimum_inputs, maximum_inputs;
-    CapabilityState capability;
 };
 const std::vector<NodeDescriptor> &physical_node_catalog();
 const NodeDescriptor &node_descriptor(PhysicalNodeKind kind);
@@ -109,7 +108,6 @@ namespace detail {
     void validate_parameters(const spec &, const NodeDescription &, PhysicalNodeKind);
 #include "physical_node_list.inc"
 #undef CSPARK_PHYSICAL_NODE
-[[noreturn]] void unavailable_contract(PhysicalNodeKind kind, const char *operation);
 
 template <class Derived, class Spec, class Shape, PhysicalNodeKind Kind, size_t Low, size_t High>
 class TypedPhysicalNode : public Shape {

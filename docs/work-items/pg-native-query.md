@@ -7,7 +7,6 @@
 ## 范围与使用
 
 ```sql
-SET cspark.native_planning = on;
 SET cspark.partitions = 5;
 SELECT l.user_id AS "Key", r.amount AS "value"
 FROM business.orders l JOIN business.orders r ON l.user_id = r.user_id

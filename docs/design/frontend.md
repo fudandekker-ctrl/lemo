@@ -2,12 +2,13 @@
 
 本文细化[总体设计](README.md)的前端职责。主链路为：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
 
+旧 LocalPlan 的 scalar_value、slice_bounds、deferred_error guard 和 sort_demand 标记已退役；新 frontend 初始化不再安装这些 PG 签名。子查询基数、切片与求值边界由当前 NativeQuery 和原生规划合同处理，不另提供旧 guard 执行入口。
+
 ## 1. 目标和边界
 
 业务查询默认从 analyze/rewrite 后、业务 `standard_planner` 前交接 owned Query，
 统一进入固定 DuckDB Binder/Planner；PG 的 PlannedStmt 只承载权限、Describe 和 Portal 元数据。
-`cspark.native_planning` 默认 `on`。关闭时不再为新业务查询生成旧物理计划；
-有效的既有 native generic 缓存继续按其载荷执行，失效或需要重新规划时仍受新准备门禁。
+新业务准备和缓存失效后的重新规划统一使用原生路径，不再提供旧迁移开关。
 非业务系统查询保留 PG planner。默认切换、历史入口隔离和验收状态见
 [整体迁移](../work-items/native-planning-completion.md)，不由入口切换推断全部迁移完成。
 
@@ -194,10 +195,8 @@ adapter 复用窄值描述承载来源、字段、比较和投影，采用独立
 
 ### 原生规划诊断与 Explain
 
-`cspark.native_planning` 默认 `on`，所有新业务准备使用同一原生 Analyzer；`off` 拒绝新业务准备，
-不选择旧规划器。未支持的形状、权限错误、固定来源漂移和执行错误均不触发跨路径重提。
-有效的缓存原生 generic 计划继续按载荷执行；缓存失效或 custom-plan 重新规划时仍需开启原生准备。
-非业务系统查询不受该业务准备门禁影响。
+所有新业务准备使用同一原生 Analyzer。未支持的形状、权限错误、固定来源漂移和执行错误均不触发跨路径重提。
+有效的缓存原生 generic 计划按载荷执行；非业务系统查询保留 PG planner。
 
 PG 原生入口对形状、参数和聚合资格给出阶段与稳定拒绝代码；master 的
 `NativeQueryPlanningError` 为已明确分类的计划拒绝保留 phase、code 和原始 reason。

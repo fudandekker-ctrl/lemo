@@ -10,7 +10,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 32, remote_protocol = 8;
+    uint32_t task_protocol = 34, remote_protocol = 8;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -25,7 +25,6 @@ struct WorkerInventory {
     uint64_t snapshot_sequence = 0;
 };
 
-WorkerInventory decode_worker_inventory(const std::string &wire);
 
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
 struct RemoteFile {
@@ -77,8 +76,14 @@ struct TaskStatusUpdate {
 };
 bool terminal_task_status(const std::string &state);
 void validate_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
-std::string encode_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
-std::vector<TaskStatusUpdate> decode_task_status_updates(const std::string &wire);
+
+// One Attempt observation. Readiness is independent of the task's terminal state;
+// completed measurements keep the Worker's timestamps and disjoint phase totals.
+struct WorkerAttemptTimings {
+    bool ready = false;
+    uint64_t started_ms = 0, finished_ms = 0;
+    uint64_t total_ns = 0, input_fetch_ns = 0, task_execute_ns = 0, publication_ns = 0;
+};
 
 // Cumulative completed-attempt wall times in nanoseconds, including failed attempts.
 // Concurrent attempts add independently; totals are not query latency or CPU time.

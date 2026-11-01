@@ -1,4 +1,5 @@
 #include "../native_query_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "fragment_port_contracts.hpp"
 #include "private_state_contracts.hpp"
 #include "grouping_input_contracts.hpp"
@@ -18,6 +19,8 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include "cspark/cli/sql_execution.hpp"
@@ -2548,6 +2551,258 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void grouped_union_proof_contract(const TableCatalog &tables) {
+    const auto source=tables.at("l");const auto query=test::diamond_query_fixture(source);
+    auto build=build_native_physical_query(query,{{"diamond_left",source},{"diamond_right",source}});
+    auto logical=build.session->copy_logical_plan();
+    check(native_grouped_union_graph(*logical.root),"diamond normalization did not prove symmetric branch recipes");
+    const auto fragment=test::fixed_task_fragment(query,{{"diamond_left",source},{"diamond_right",source}});
+    check(fragment.format_version==24 && native_task_protocol(fragment)==33 && fragment.partitioning.scope==NativePartitionScope::GroupedUnionLocal,
+        "diamond missing independent versioned proof");
+    for(unsigned mode=0;mode<4;++mode) {
+        auto changed=query;
+        if(mode==0)changed.native_blocks[0].filter=comparison_expression(">=",test::query_column(changed,1,"k"),integer_expression(0));
+        if(mode==1)changed.native_blocks[4].inputs[0].query=1;
+        if(mode==2){changed.native_blocks[3].has_slice=true;changed.native_blocks[3].limit=1;}
+        if(mode==3)std::swap(changed.native_blocks[0].projections[0].expression,changed.native_blocks[0].projections[1].expression);
+        auto other=build_native_physical_query(changed,{{"diamond_left",source},{"diamond_right",source}});
+        auto tree=other.session->copy_logical_plan();check(!native_grouped_union_graph(*tree.root),"diamond proved asymmetric/global computation");
+        auto forged=test::fixed_task_fragment(changed,{{"diamond_left",source},{"diamond_right",source}});
+        forged.format_version=24;forged.partitioning={NativePartitionScope::GroupedUnionLocal,{}};
+        bool rejected=false;try{duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);(void)restore_native_task_plan(connection,forged);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected,"diamond restore trusted forged branch symmetry");
+    }
+    auto doubled=query;doubled.native_blocks.back().right=4;
+    auto repeated=build_native_physical_query(doubled,{{"diamond_left",source},{"diamond_right",source}});
+    auto repeated_tree=repeated.session->copy_logical_plan();
+    check(repeated_tree.root->type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
+        "identical branches no longer exercise the fixed common-subplan boundary");
+    check(!native_grouped_union_graph(*repeated_tree.root),"diamond admitted a materialized common subplan");
+}
+
+void union_local_contracts(const TableCatalog &tables) {
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    query.relational->relations.push_back({2,"r","s",TableDefinition({},tables.at("r").schema)});
+    auto right=query.native_blocks[0];right.inputs[0].source=2;
+    NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=right.output_schema;
+    query.native_blocks.push_back(right);query.native_blocks.push_back(combined);query.native_root=3;
+    const auto fragment=test::fixed_task_fragment(query,tables);
+    check(fragment.format_version==23 && native_task_protocol(fragment)==32 && fragment.partitioning.scope==NativePartitionScope::UnionLocal,
+        "multi-input Union lost its versioned local proof");
+    check(encode_native_task_fragment(decode_native_task_fragment(encode_native_task_fragment(fragment)))==encode_native_task_fragment(fragment),"Union fragment codec changed proof");
+    for(unsigned mode=0;mode<3;++mode) {
+        auto bad=fragment;
+        if(mode==0)bad.format_version=6;
+        if(mode==1)bad.partitioning.scope=NativePartitionScope::RowLocal;
+        if(mode==2)bad.sources.pop_back();
+        bool rejected=false;try{validate_native_task_fragment(bad);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Union protocol admitted downgraded or incomplete proof");
+    }
+    for(unsigned mode=0;mode<4;++mode) {
+        auto bad_query=query;
+        if(mode==0)bad_query.native_blocks[2].kind=NativeQueryKind::UnionDistinct;
+        if(mode==1){bad_query.native_blocks[0].has_slice=true;bad_query.native_blocks[0].limit=1;}
+        if(mode==2){bad_query.native_blocks[0].aggregation=true;bad_query.native_blocks[0].groups={test::query_column(bad_query,1,"k"),test::query_column(bad_query,1,"v")};}
+        if(mode==3){bad_query.relational->relations.pop_back();bad_query.native_blocks[1].inputs[0].source=1;}
+        auto bad=test::fixed_task_fragment(bad_query,tables);
+        check(bad.partitioning.scope!=NativePartitionScope::UnionLocal,"Union local admitted global or repeated-source computation");
+        bad.format_version=23;bad.partitioning={NativePartitionScope::UnionLocal,{}};
+        // Protocol metadata alone is not a proof: the Worker restore checks the tree.
+        bool rejected=false;try{duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);(void)restore_native_task_plan(connection,bad);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected,"Union restore trusted a forged local proof");
+    }
+}
+
+void empty_output_nonnull_contracts() {
+    NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";
+    seed.schema={{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
+    seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(seed.schema[1].type),null_expression(seed.schema[2].type)}};
+    NativeQueryBlock block;block.inputs={seed};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    for(const auto &field:seed.schema)block.projections.push_back({field.name,bind_column(1,"empty",seed.schema,field.name)});
+    block.output_schema=seed.schema;for(auto &field:block.output_schema)field.nullable=false;
+    block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},0,{}});
+    query.native_blocks={block};
+    auto build=build_native_physical_query(query,{});bool empty=false;
+    for(const auto &entry:build.plan.plan().nodes())if(entry.second->kind()==physical::PhysicalNodeKind::Empty) {
+        empty=true;for(const auto &column:entry.second->outputs()[0].columns)check(!column.nullable,"Empty lost zero-row non-NULL proof");
+    }
+    check(empty,"empty proof fixture did not contain a proven Empty node");
+    for(unsigned mode=0;mode<2;++mode) {
+        auto invalid=query;auto &root=invalid.native_blocks[0];
+        if(mode==0)root.filter.reset();
+        else {
+            root.aggregation=true;root.aggregates={{"sum",seed.schema[1].type,{bind_column(1,"empty",seed.schema,"v")}}};
+            test::query_outputs(invalid,{{"total",test::aggregate_reference(seed.schema[1].type,1)}});root.output_schema[0].nullable=false;
+        }
+        bool rejected=false;try{(void)build_native_physical_query(invalid,{});}
+        catch(const physical::PhysicalCapabilityUnavailable &error){rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;}
+        check(rejected,"Empty proof leaked into a real NULL row or empty-input SUM");
+    }
+}
+
+void integer_series_nonnull_contracts(const TableCatalog &tables) {
+    for(auto type:{TypeKind::Integer,TypeKind::BigInt})for(bool ordinal:{false,true}) {
+        NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
+        NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="series";
+        input.schema={{1,"v",{type},false}};if(ordinal)input.schema.push_back({2,"ordinality",{},false});
+        auto number=[&](int64_t value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{type},false,0,0,{},{},value,{}});};
+        input.generator=NativeQueryGenerator{{type},number(-3),number(3),number(1),ordinal};
+        NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=input.schema;
+        for(const auto &field:input.schema)block.projections.push_back({field.name,bind_column(1,"series",input.schema,field.name)});
+        query.native_blocks={block};
+        const auto build=build_native_physical_query(query,{});
+        for(const auto &column:build.plan.plan().result().columns)check(!column.nullable,"integer series lost generated non-NULL proof");
+        auto logical=build.session->copy_logical_plan();bool checked_identity=false;
+        std::function<void(duckdb::LogicalOperator &)> verify_identity=[&](auto &op) {
+            if(op.type==duckdb::LogicalOperatorType::LOGICAL_GET && native_generator_output_nonnull(op,0)) {
+                auto &get=op.template Cast<duckdb::LogicalGet>();const auto callback=get.function.in_out_function;
+                get.function.in_out_function=nullptr;
+                check(!native_generator_output_nonnull(op,0),"generator name alone supplied a non-NULL proof");
+                get.function.in_out_function=callback;
+                auto &seed=*get.children.at(0);
+                check(seed.type==duckdb::LogicalOperatorType::LOGICAL_PROJECTION,"generator lost explicit seed projection");
+                seed.expressions.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value(duckdb::LogicalType::BIGINT)));
+                seed.ResolveOperatorTypes();get.projected_input.push_back(seed.types.size()-1);get.ResolveOperatorTypes();
+                check(!native_generator_output_nonnull(get,get.types.size()-1),"generator non-NULL proof leaked into nullable seed payload");
+                checked_identity=true;
+            }
+            for(auto &child:op.children)verify_identity(*child);
+        };
+        verify_identity(*logical.root);check(checked_identity,"generator identity fixture lost its kernel");
+        // Public NOT NULL cannot turn an unrelated nullable result into a proof.
+        test::query_outputs(query,{{"nullable",null_expression({type})}});query.native_blocks[0].output_schema[0].nullable=false;
+        bool rejected=false;try{(void)build_native_physical_query(query,{});}
+        catch(const physical::PhysicalCapabilityUnavailable &error){rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;}
+        check(rejected,"integer series proved an unrelated nullable output");
+    }
+    for(const auto &name:{"l","nn"}) {
+        auto query=test::scan_query_fixture(name,tables.at(name));
+        test::query_outputs(query,{{"narrowed",cast_expression(test::query_column(query,1,"k"),{TypeKind::Integer})}});
+        query.native_blocks[0].output_schema[0].nullable=false;bool accepted=false;
+        try{(void)build_native_physical_query(query,tables);accepted=true;}
+        catch(const physical::PhysicalCapabilityUnavailable &error){check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"integer cast lost proof rejection");}
+        check(accepted==(std::string(name)=="nn"),"integer cast manufactured a non-NULL input proof");
+    }
+}
+
+void closed_window_proof_contracts(const TableCatalog &tables) {
+    for(unsigned scenario=0;scenario<4;++scenario) {
+        auto query=scenario==2?test::join_query_fixture(tables,"nn","nn",NativeJoinKind::Left):
+            test::scan_query_fixture(scenario==1?"l":"nn",tables.at(scenario==1?"l":"nn"));
+        auto &block=query.native_blocks.front();block.has_slice=true;block.limit=1;
+        auto key=test::query_column(query,scenario==2?2:1,"k");
+        if(scenario==2) {
+            auto nullable_key=*key;nullable_key.nullable=true;key=std::make_shared<const BoundExpression>(nullable_key);
+            block.joins.back().condition=test::join_key_fixture(test::query_column(query,1,"k"),key);
+        }
+        const auto argument=scalar_expression("mod",{integer_expression(10000),arithmetic_expression(ExpressionKind::Add,key,integer_expression(1))});
+        NativeQueryWindow window;window.function=scenario==3?"first_value":"count";window.type={};window.arguments={argument};
+        window.end=NativeWindowBoundary::UnboundedFollowing;
+        if(scenario==3) {
+            window.arguments={test::query_column(query,1,"k")};
+            window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;
+            window.start_offset=2;window.end_offset=3;
+        }
+        auto total=window;total.function="sum";total.type={TypeKind::Decimal,38,0};total.arguments={cast_expression(argument,total.type)};
+        block.windows={window,total};
+        BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;
+        test::query_outputs(query,{{"k",key},{"n",std::make_shared<const BoundExpression>(reference)}});
+        for(auto &field:block.output_schema)field.nullable=false;
+        BoundExpression sum_reference{ExpressionKind::Scalar,total.type,true};sum_reference.name="__cspark_native_window";sum_reference.integer=2;
+        block.projections.push_back({"total",std::make_shared<const BoundExpression>(sum_reference)});
+        block.output_schema.push_back({3,"total",total.type,true});
+        bool accepted=false;
+        try {
+            auto build=build_native_physical_query(query,tables);bool closed=false;
+            for(const auto &entry:build.plan.plan().nodes()) {
+                if(entry.second->kind()!=physical::PhysicalNodeKind::SingleRegion)continue;
+                const auto &node=dynamic_cast<const physical::SingleRegionNode &>(*entry.second);
+                closed|=node.parameters().reason==physical::SingleRegionReason::ClosedEvaluation;
+            }
+            check(closed,"closed window proof fixture escaped its evaluation domain");accepted=true;
+        } catch(const physical::PhysicalCapabilityUnavailable &error) {
+            check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"closed window lost NULL proof rejection");
+        }
+        check(accepted==(scenario==0),"closed window trusted a public declaration, nullable input or null-extended Join");
+    }
+}
+
+void scalar_null_skipping_proof_contracts(const TableCatalog &tables) {
+    for(const auto &function:{"greatest","least","concat_ws"})for(unsigned mode=0;mode<3;++mode) {
+        auto query=test::scan_query_fixture("l",tables.at("l"));
+        Expression value;
+        if(std::string(function)=="concat_ws") {
+            const auto separator=mode==0?cast_expression(test::query_column(query,1,"k"),{TypeKind::Varchar}):
+                mode==1?std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"|",0,{}}):null_expression({TypeKind::Varchar});
+            value=scalar_expression(function,{separator,cast_expression(test::query_column(query,1,"v"),{TypeKind::Varchar})});
+        } else {
+            std::vector<Expression> arguments{test::query_column(query,1,"k"),test::query_column(query,1,"v")};
+            if(mode==1)arguments.push_back(integer_expression(2));
+            if(mode==2)arguments={null_expression(),null_expression()};
+            value=scalar_expression(function,std::move(arguments));
+        }
+        test::query_outputs(query,{{"value",value}});query.native_blocks.front().output_schema.front().nullable=false;
+        bool accepted=false;
+        try{(void)build_native_physical_query(query,tables);accepted=true;}
+        catch(const physical::PhysicalCapabilityUnavailable &error){
+            check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"NULL-skipping scalar rejection lost proof identity");
+        }
+        check(accepted==(mode==1),"NULL-skipping scalar admitted an unproven output or rejected a proven input");
+    }
+}
+
+void null_safe_boolean_proof_contracts(const TableCatalog &tables) {
+    for(bool null_safe:{false,true})for(bool negate:{false,true}) {
+        auto query=test::scan_query_fixture("l",tables.at("l"));
+        const auto left=test::query_column(query,1,"k"),right=test::query_column(query,1,"v");
+        auto value=null_safe?scalar_expression("distinct_from",{left,right}):comparison_expression("=",left,right);
+        if(negate)value=scalar_expression("not",{value});
+        test::query_outputs(query,{{"value",value}});query.native_blocks.front().output_schema.front().nullable=false;
+        bool accepted=false;
+        try{(void)build_native_physical_query(query,tables);accepted=true;}
+        catch(const physical::PhysicalCapabilityUnavailable &error){
+            check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"boolean rejection lost NULL proof identity");
+        }
+        check(accepted==null_safe,"boolean NULL proof confused ordinary and NULL-safe comparison");
+    }
+}
+
+void window_nonnull_output_contracts(const TableCatalog &tables) {
+    for(const auto &function:{"count_star","count","row_number","percent_rank","cume_dist","sum","first_value","ntile"}) {
+        const std::string name=function;
+        const bool count=name=="count" || name=="count_star";
+        const bool ranking=name=="row_number" || name=="percent_rank" || name=="cume_dist";
+        auto query=test::scan_query_fixture("l",tables.at("l"));
+        NativeQueryWindow window;window.function=name;window.type={};
+        if(name=="percent_rank" || name=="cume_dist")window.type={TypeKind::Double};
+        if(name=="count" || name=="first_value")window.arguments={test::query_column(query,1,"v")};
+        if(name=="sum") {
+            window.type={TypeKind::Double};window.arguments={cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})};
+        }
+        if(name=="ntile"){window.type={TypeKind::Integer};window.arguments={null_expression({TypeKind::Integer})};}
+        window.order={{test::query_column(query,1,"k"),false,false}};
+        window.start=NativeWindowBoundary::Following;window.start_offset=2;
+        window.end=NativeWindowBoundary::Following;window.end_offset=3;
+        query.native_blocks.front().windows={window};
+        BoundExpression reference{ExpressionKind::Scalar,window.type,false};reference.name="__cspark_native_window";reference.integer=1;
+        Expression result=std::make_shared<const BoundExpression>(reference);
+        if(name=="sum") {
+            BoundExpression cast{ExpressionKind::Cast,{},false};cast.children={result};
+            result=std::make_shared<const BoundExpression>(cast);
+        }
+        test::query_outputs(query,{{"n",result}});
+        bool accepted=false;
+        try{(void)build_native_physical_query(query,tables);accepted=true;}
+        catch(const physical::PhysicalCapabilityUnavailable &error){
+            check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"window rejection lost NULL proof identity");
+        }
+        check(accepted==(count || ranking),"window NULL proof admitted a nullable function or rejected a proven built-in");
+    }
+}
+
 int main() {
     if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
         try { test::audit_native_optimizer_inputs(audit); return 0; }
@@ -2567,6 +2822,9 @@ int main() {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
+        window_nonnull_output_contracts(tables);
+        null_safe_boolean_proof_contracts(tables);
+        scalar_null_skipping_proof_contracts(tables);
         const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
         write(allnull,"(1,NULL),(2,NULL)");
         write(wide_a,"(1,9223372036854775807),(2,NULL)");
@@ -2581,6 +2839,11 @@ int main() {
         auto nonnull_schema = schema;
         for (auto &field : nonnull_schema) field.nullable = false;
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
+        closed_window_proof_contracts(tables);
+        integer_series_nonnull_contracts(tables);
+        empty_output_nonnull_contracts();
+        union_local_contracts(tables);
+        grouped_union_proof_contract(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);
@@ -3196,7 +3459,7 @@ int main() {
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
                 for (const auto &stage : plan.stages)
-                    check(stage.native_fragment.has_value() && !stage.local_plan,
+                    check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");
                 test::RegisteredCoordinator coordinator(root/scenario.name, {first.endpoint(),second.endpoint()});
                 const auto result = coordinator.execute(plan);

@@ -384,7 +384,7 @@ C 的状态聚合资格失败时报告具体布局/类型或接口障碍及最�
 
 当前 Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过
 `LogicalPlanStatement` 提交原生 LP，局部构造在
-[local_plan.cpp](../../src/worker/local_plan.cpp)；这证明已有执行入口，
+`local_plan.cpp`（历史文件，已删除）；这证明已有执行入口，
 不证明 master/worker 原生图传输已经存在。
 [DuckDBPlan](../../include/cspark/executor/native_plan.hpp) 明确是局部 factory，不能直接序列化。
 

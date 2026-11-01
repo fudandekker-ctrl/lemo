@@ -85,9 +85,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 (input.uri.empty() ? input.path.string() : input.uri)));
         }
         if (spec.operation == TaskOperation::LocalPlan) {
-            std::vector<LocalInputBinding> bindings;
+            std::vector<TaskInputBinding> bindings;
             for (const auto &port : spec.input_ports) {
-                LocalInputBinding binding; binding.port = port.port;
+                TaskInputBinding binding; binding.port = port.port;
                 for (auto index : port.inputs) {
                     if (spec.inputs[index].empty) binding.empty = true;
                     else {
@@ -97,10 +97,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 }
                 bindings.push_back(std::move(binding));
             }
-            if (spec.native_fragment)
-                manifest.outputs = worker_detail::execute_native_fragment(*spec.native_fragment, bindings,
-                    spec.output_ports.front(), executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
-            else manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports.front(),
+            manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
                 executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
         }
         if (hdfs) {

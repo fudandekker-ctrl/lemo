@@ -1,3 +1,4 @@
+#include "../worker_inventory_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
@@ -80,7 +81,7 @@ void cleanup_isolation(const fs::path &root) {
     });fixture.start();
     ClusterRegistry registry(500,1000);const auto registration=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
     auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
-    auto inventory=decode_worker_inventory(wire);
+    auto inventory=test_fixture::decode_fixture_worker_inventory(wire);
     check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"initial report rejected");
     check(hooks.reserve(node,{"cleanup",0,0,0}),"cleanup reservation failed");
     hooks.finish_query(node,"cleanup",false);
@@ -126,7 +127,9 @@ void worker_status_outbox(const fs::path &root) {
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="running";});
     const auto running=worker.task_status_updates(task.registration);
     check(running.size()==1 && running[0].state=="running" && notifications>=2,"Worker did not actively notify running state");
-    check(encode_task_status_updates(worker.task_status_updates(task.registration))==encode_task_status_updates(running),"unacknowledged update was not retained");
+    const auto retained=worker.task_status_updates(task.registration);
+    check(retained.size()==1 && retained[0].sequence==running[0].sequence && retained[0].identity==running[0].identity &&
+        retained[0].state==running[0].state,"unacknowledged update was not retained");
     client.cancel(worker.incarnation(),task.spec.identity);
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="cancelled";});
     const auto terminal=worker.task_status_updates(task.registration);
@@ -151,11 +154,13 @@ void worker_status_outbox(const fs::path &root) {
     NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master");
     ClusterFixture rpc_master(master,[&](const std::string &wire) {
         std::string response;if(handle_membership_request(registry,wire,response))return response;
-        std::istringstream in(wire);std::string magic,version,command,id,incarnation,generation,payload;
-        in>>magic>>version>>command>>std::quoted(id)>>std::quoted(incarnation)>>std::quoted(generation)>>std::quoted(payload);
-        check(command=="task_status_updates" && bool(in),"unexpected status retry fixture request");
-        registry.task_status_sender(id,incarnation,generation);
-        for(const auto &update:decode_task_status_updates(payload))if(terminal_task_status(update.state)) {
+        throw std::runtime_error("unexpected membership fixture request");
+    },[&](const wire::TaskStatusUpdatesRequest &request) {
+        registry.task_status_sender(request.worker_id(),request.incarnation(),request.registration());
+        std::vector<TaskStatusUpdate> updates;
+        for(const auto &value:request.updates())updates.push_back(protobuf::from_wire(value));
+        validate_task_status_updates(updates);
+        for(const auto &update:updates)if(terminal_task_status(update.state)) {
             if(terminal_deliveries.fetch_add(1)==0) {retried_sequence=update.sequence;throw NetworkError("fixture dropped terminal ACK after receive");}
             check(update.sequence==retried_sequence,"lost ACK retry changed terminal revision");
         }
@@ -385,9 +390,9 @@ int main(int argc,char **argv) {
             set_wire(pushed+" 1 1");check(client.inventory(fixture.incarnation()).task_status_protocol==1,"inventory v4 lost task status capability");
             set_wire(pushed+" 1");rejects([&]{client.inventory(fixture.incarnation());});
             auto sequenced=pushed;sequenced.replace(sequenced.find(" 4 ")+1,1,"5");
-            check(decode_worker_inventory(sequenced+" 1 1 17").snapshot_sequence==17,"inventory v5 lost snapshot order");
-            rejects([&]{decode_worker_inventory(sequenced+" 1 1 0");});
-            rejects([&]{decode_worker_inventory(sequenced+" 1 1");});
+            check(test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 17").snapshot_sequence==17,"inventory v5 lost snapshot order");
+            rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 0");});
+            rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1");});
             set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
             ClusterRegistry registry(5000,1000);
             auto old_task = prefix.str(); const auto capability = old_task.find(" 5 8 ");
@@ -412,7 +417,7 @@ int main(int argc,char **argv) {
             ClusterRegistry registry(500); const auto lease=registry.register_worker(stable,old_incarnation,worker.endpoint());
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==32 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==34 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");

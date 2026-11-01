@@ -1,19 +1,20 @@
 #include "task_computation.hpp"
+#include "cspark/executor/native_plan.hpp"
+#include "cspark/native_planning/task.hpp"
 #include "cspark/worker/duckdb_shuffle_writer.hpp"
 #include <algorithm>
 #include <memory>
-#include <stdexcept>
+#include <optional>
 
 namespace cspark::worker_detail {
 namespace fs = std::filesystem;
-std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vector<LocalInputBinding> &bindings,
+std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &bindings,
     const TaskOutputPort &port, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
-    const std::shared_ptr<HdfsRangeBridge> &hdfs, const std::optional<TableOutput> &table_output, PartitionWriteMode mode, std::vector<std::string> *hashes) {
+    const std::shared_ptr<HdfsRangeBridge> &hdfs, const std::optional<TableOutput> &table_output,
+    PartitionWriteMode mode, std::vector<std::string> *hashes) {
     executor.check_stopped();
-    auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == port.port; });
-    auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const auto &n) { return n.id == output->node; });
-    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : node->schema, port,
+    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : spec.native_fragment->output_schema, port,
         temporary, committed, table_output.has_value(), table_output ? PartitionWriteMode::Immediate : mode);
     executor.set_stop_handler([hdfs, writer] {
         if (hdfs) hdfs->request_stop();
@@ -26,7 +27,15 @@ std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vecto
             executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); });
         }
     } writer_registration{executor, hdfs};
-    execute_local_output(plan, bindings, port.port, executor, [&](duckdb_data_chunk chunk) {
+    std::vector<NativeFileInput> inputs;
+    for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
+    const auto native_schema = decode_duckdb_schema(spec.native_fragment->output_schema);
+    DuckDBPlan plan{[fragment = *spec.native_fragment, inputs = std::move(inputs)](duckdb::Connection &connection) {
+        return restore_native_task(connection, fragment, inputs);
+    }};
+    executor.query(plan, [&](duckdb_data_chunk chunk) {
+        executor.check_stopped();
+        validate_chunk(chunk, native_schema);
         writer->append(chunk);
         return true;
     });

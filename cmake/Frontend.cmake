@@ -1,9 +1,9 @@
 include(${CMAKE_CURRENT_LIST_DIR}/Grpc.cmake)
 # Shared source ownership for full and frontend-only builds (root source directory).
-cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp)
+cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp src/common/integer_series.cpp)
 cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp src/transport/value_wire.cpp)
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads cspark_grpc_wire)
-cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/local_plan_wire.cpp
+cspark_module(cspark_query_protocol
   src/protocol/result_wire.cpp src/protocol/result_batch.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
 target_link_libraries(cspark_query_protocol PUBLIC cspark_common cspark_transport)
 cspark_module(cspark_query_plan src/plan/source_binding.cpp src/plan/native_query.cpp src/plan/statement.cpp

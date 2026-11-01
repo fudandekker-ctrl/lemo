@@ -1,5 +1,5 @@
 #pragma once
-#include "local_plan_wire.hpp"
+#include "../transport/value_wire.hpp"
 #include "cspark/protocol/remote_task.hpp"
 namespace cspark::protobuf {
 wire::TaskIdentity to_wire(const TaskIdentity &value);

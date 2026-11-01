@@ -64,8 +64,9 @@ struct NativeFragment {
     std::vector<NativeOutputLineage> output_lineage;
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
-bool native_values_graph(duckdb::LogicalOperator &root);
 bool native_generator_graph(duckdb::LogicalOperator &root);
+bool native_grouped_union_graph(duckdb::LogicalOperator &root);
+bool native_generator_output_nonnull(duckdb::LogicalOperator &root, size_t ordinal);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 // State export describes a value, not a distributed Partial execution phase.
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);

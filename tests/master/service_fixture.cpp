@@ -1,4 +1,4 @@
-#include "../task_plan_fixture.hpp"
+#include "../plan_task_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include <fstream>
 #include "cspark/master/query_service.hpp"
@@ -89,8 +89,10 @@ int main(int argc,char **argv) {
                     }
                     result.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
                     cspark::PlanStage collector;collector.id=count;
+                    merged=cspark::test::ordered_dependency_query_fixture(std::move(merged));
                     collector.native_fragment=cspark::test::fixed_task_fragment(merged,tables);
-                    if(collector.native_fragment->sources.size()!=count)throw std::runtime_error("collector source count changed");
+                    if(collector.native_fragment->sources.size()!=count || collector.native_fragment->partitioning.scope!=cspark::NativePartitionScope::Single)
+                        throw std::runtime_error("collector complete input contract changed");
                     for(uint32_t i=0;i<count;++i)if(collector.native_fragment->sources[i].port!=i+1)
                         throw std::runtime_error("collector source port changed");
                     collector.tasks={result};

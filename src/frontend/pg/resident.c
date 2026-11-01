@@ -21,10 +21,6 @@ PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_count_transition);
 PG_FUNCTION_INFO_V1(cspark_compile);
-PG_FUNCTION_INFO_V1(cspark_scalar_value);
-PG_FUNCTION_INFO_V1(cspark_slice_bounds);
-PG_FUNCTION_INFO_V1(cspark_deferred_error);
-PG_FUNCTION_INFO_V1(cspark_sort_demand);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
 void _PG_init(void);
@@ -32,7 +28,6 @@ static planner_hook_type old_planner;
 static post_parse_analyze_hook_type old_analyze;
 static ProcessUtility_hook_type old_utility;
 char *cspark_master_endpoint=NULL;
-bool cspark_native_planning=true;
 static char *last_write_operation=NULL;
 int cspark_partition_count=2,cspark_batch_rows=256,cspark_batch_bytes=262144;
 void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("cspark: %s",message)));}
@@ -89,7 +84,6 @@ static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
         if(q->commandType!=CMD_UTILITY)cspark_pg_local_guard((Node *)q,NULL);return;
     }
     cspark_pg_check_parameters(q);
-    if(!cspark_native_planning)cspark_pg_unsupported("new business preparation requires native planning; legacy planning is retired");
     cspark_pg_prepare_native_query(pstate,q);
 }
 /* Acquire metadata without a PG API call on a C++ stack. */
@@ -212,7 +206,6 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
 }
 void _PG_init(void){
     external_preserve_explicit_casts=true;
-    DefineCustomBoolVariable("cspark.native_planning","Require native planning for new business queries",NULL,&cspark_native_planning,true,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.partitions","Business query partitions",NULL,&cspark_partition_count,2,1,10000,PGC_USERSET,0,NULL,NULL,NULL);
@@ -228,24 +221,4 @@ Datum cspark_count_transition(PG_FUNCTION_ARGS) {
     (void)fcinfo;
     cspark_pg_unsupported("multi-argument COUNT requires the cspark business execution path");
     PG_RETURN_NULL();
-}
-
-/* Signature-only owned scalar cardinality guard; never execute business SQL here. */
-Datum cspark_scalar_value(PG_FUNCTION_ARGS) {
-    (void)fcinfo;cspark_pg_unsupported("scalar cardinality guard requires C++ execution");PG_RETURN_NULL();
-}
-
-/* Signature only: validation belongs to the owned C++ consumption scope. */
-Datum cspark_slice_bounds(PG_FUNCTION_ARGS) {
-    (void)fcinfo;cspark_pg_unsupported("slice bound guard requires C++ execution");PG_RETURN_NULL();
-}
-
-/* Signature only: candidates and error states are consumed by C++ workers. */
-Datum cspark_deferred_error(PG_FUNCTION_ARGS) {
-    (void)fcinfo;cspark_pg_unsupported("deferred error guard requires C++ execution");PG_RETURN_NULL();
-}
-
-/* Compiler metadata is bound before planning, never executed by PG. */
-Datum cspark_sort_demand(PG_FUNCTION_ARGS) {
-    (void)fcinfo;cspark_pg_unsupported("sort demand metadata requires adapter binding");PG_RETURN_NULL();
 }

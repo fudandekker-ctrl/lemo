@@ -20,7 +20,7 @@ URI在现有protocol/storage校验层验证，native_planning不反向依赖stor
 
 实际读取`worker/task_execution.cpp` 32–99：验证共享file存在，按S3/HDFS scheme配置现有后端，
 HDFS经task-local range bridge，file URI去scheme，其他明确URI保留；各locations形成LocalInputBinding，
-随后`worker/native_fragment.cpp`原样转NativeFileInput并交restore_native_task。
+随后`worker/fragment_execution.cpp`原样转NativeFileInput并交restore_native_task。
 同一执行上下文继续负责停止、临时输出清理和结果发布，本批不修改这些权威。
 `master/query/coordinator.cpp`与`protocol/remote_task.cpp`的object输入已有零来源网络引用规则。
 

@@ -79,9 +79,6 @@ def main():
         connected = TaggedClient(sockets / '.s.PGSQL.55441')
         try:
             connected.socket.settimeout(15)
-            if a.native_planning:
-                _, errors, _, _ = connected.query('SET cspark.native_planning=on')
-                assert not errors, ('enable native planning', errors)
             return connected
         except BaseException:
             connected.socket.close()

@@ -174,8 +174,8 @@ int main(int argc, char **argv) {
         const auto reference_metadata = root / "reference-check.metadata.json";
         const auto validate_references = [&](const std::string &json) {
             { std::ofstream out(reference_metadata); out << json; }
-            return cspark::collect_local_iceberg_references(reference_metadata.string(),
-                "6f76de2a-0933-48b2-91d3-2387328f8d50", extensions);
+            return cspark::collect_iceberg_references(reference_metadata.string(),
+                "6f76de2a-0933-48b2-91d3-2387328f8d50", extensions, cspark::LocalFileIO{});
         };
         for (const auto &patch : {R"({"format-version":3})", R"({"metadata-log":{}})",
             R"({"metadata-log":[{"timestamp-ms":1,"metadata-file":"/missing/cspark.metadata.json"}]})",

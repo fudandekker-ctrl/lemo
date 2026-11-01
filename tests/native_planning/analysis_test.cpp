@@ -40,6 +40,11 @@ void ties_contracts() {
     const auto s=bind_column(1,"s1",schema,"s"),v=bind_column(1,"s1",schema,"v");NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.projections={{"value",v}};block.output_schema={{1,"value",{},true}};block.order={{s,false,false}};block.has_slice=true;block.limit=1;block.with_ties=true;query.native_blocks={block};
     const auto execute=[](const NativeQuery &value){const auto decoded=decode_native_query(encode_native_query(value));const auto plan=compile_native_query(decoded,{},3);require(plan.stages.size()==1 && plan.stages[0].tasks.size()==1,"WITH TIES escaped complete Single domain");d::DuckDB database(nullptr);d::Connection connection(database);auto root=restore_native_task(connection,*plan.stages[0].native_fragment,{});auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));require(!result->HasError(),result->GetError());std::vector<std::string> rows;while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row)rows.push_back(chunk->GetValue(0,row).ToString());require(!result->HasError(),result->GetError());return rows;};
     require(execute(query)==std::vector<std::string>({"7","8","8"}),"WITH TIES lost boundary peers or hidden ORDER key");
+    NativePlanningOptions conservative; conservative.narrow_pipeline=false;
+    const auto independent=compile_native_query(query,{},3,conservative);
+    require(independent.stages.size()==1 && independent.stages[0].tasks.size()==1 &&
+        independent.stages[0].native_fragment && independent.stages[0].native_fragment->sources.empty(),
+        "source-free ordered domain depends on optional narrow composition");
     auto offset=query;offset.native_blocks[0].order.push_back({v,false,false});offset.native_blocks[0].offset=1;require(execute(offset)==std::vector<std::string>({"8","8"}),"WITH TIES OFFSET selected wrong peer domain");
     auto zero=query;zero.native_blocks[0].limit=0;zero.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(INT64_MIN)}};zero.native_blocks[0].projections[0].expression=scalar_expression("abs",{v});require(execute(zero).empty(),"FETCH0 evaluated its child");
     auto unlimited=query;unlimited.native_blocks[0].limit.reset();require(execute(unlimited).size()==5,"NULL FETCH count did not remain unlimited");
@@ -236,6 +241,8 @@ void contracts() {
     const auto execute_owned=[&](NativeQuery request){
         request.native_analysis_only=false;
         const auto compiled=compile_native_query(request,{},2);require(compiled.stages.size()==1 && compiled.stages[0].native_fragment,"owner carrier escaped complete native domain");
+        require(compiled.stages[0].tasks.size()==1 && compiled.stages[0].native_fragment->sources.empty(),
+            "source-free owner carrier must execute once without external inputs");
         duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
         auto logical=restore_native_task(receiver,*compiled.stages[0].native_fragment,{});
         auto result=receiver.Query(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(logical)));require(!result->HasError(),result->GetError());
