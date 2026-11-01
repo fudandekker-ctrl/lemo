@@ -1,5 +1,6 @@
 #include "../task_plan_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
+#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/master/materialization.hpp"
@@ -712,10 +713,19 @@ void adaptive_join_coalescing() {
     check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<join->tasks.size());
     rejects([&]{set_adaptive_rule(policy,"unknown",true);});
     {
-        const auto sparse_plan=cspark::test::join_tasks({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
+        const auto sparse_plan=cspark::test::native_join_tasks({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
         const auto consumer=std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[](const auto &s){
-            return s.local_plan && std::any_of(s.local_plan->nodes.begin(),s.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::InnerJoin;});});
+            return s.native_fragment && s.native_fragment->partitioning.scope==NativePartitionScope::HashJoin;});
         check(consumer!=sparse_plan.stages.end());
+        const NativeAdaptiveInspector sparse_inspector=inspect_native_adaptive_join;
+        const auto proof=sparse_inspector(*consumer->native_fragment);
+        check(proof.has_value());
+        const auto source_identity=[&](uint32_t port) {
+            const auto &sources=consumer->native_fragment->sources;
+            const auto found=std::find_if(sources.begin(),sources.end(),[&](const auto &source){return source.port==port;});
+            check(found!=sources.end());return found->identity;
+        };
+        check(source_identity(proof->probe_port)=="join_left" && source_identity(proof->build_port)=="join_right");
         std::vector<Materialization> materialized;
         for(unsigned side=0;side<2;++side) {
             const auto &read=consumer->tasks.front().input_ports[side];
@@ -733,12 +743,12 @@ void adaptive_join_coalescing() {
             materialized.push_back(state.commit(parent_id,manifests));
         }
         AdaptiveOptimizationOptions sparse_policy;sparse_policy.skew=false;sparse_policy.coalesce=false;
-        check(select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy)->broadcast_right);
+        check(select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy,nullptr,sparse_inspector)->broadcast_right);
         set_adaptive_rule(sparse_policy,"avoid-sparse-broadcast",true);
-        check(!select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy,&diagnostic));
+        check(!select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy,&diagnostic,sparse_inspector));
         check(diagnostic.candidates[1]==AdaptiveCandidateResult::SparseRejected);
         set_adaptive_rule(sparse_policy,"coalesce",true);
-        const auto fallback=select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy);
+        const auto fallback=select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy,nullptr,sparse_inspector);
         check(fallback && !fallback->broadcast_right);
     }
 
