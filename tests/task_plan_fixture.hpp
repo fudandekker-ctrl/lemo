@@ -3,7 +3,7 @@
 #include "selected_partition_fixture.hpp"
 
 namespace cspark::test {
-// Small typed values for lifecycle tests; no SQL parser or retired task protocol.
+// Retained LocalPlan values for protocol, AQE and explicit legacy execution contracts.
 inline Expression field(const ColumnField &value, uint32_t child = 0) {
     // LocalPlan columns identify a zero-based child, not a SQL relation binding.
     return std::make_shared<const BoundExpression>(BoundExpression{
@@ -15,15 +15,13 @@ inline LocalPlan identity_fragment(const Schema &schema) {
     plan.nodes = {input}; plan.outputs = {{0, 0, true}};
     return plan;
 }
-inline LocalPlan aggregate_fragment(bool final = false, int64_t scale = 1) {
+inline LocalPlan aggregate_fragment(bool final = false) {
     const auto input = final ? partial_sum_schema() : raw_schema();
     auto plan = identity_fragment(input);
     LocalPlanNode aggregate; aggregate.id = 1; aggregate.kind = LocalNodeKind::Aggregate;
     aggregate.children = {0}; aggregate.schema = final ? total_schema() : partial_sum_schema();
     aggregate.expressions = {field(input[0])};
-    auto argument = field(input[1]);
-    if (scale != 1) argument = arithmetic_expression(ExpressionKind::Multiply,argument, integer_expression(scale));
-    aggregate.aggregates = {{LocalAggregateKind::Sum, argument}};
+    aggregate.aggregates = {{LocalAggregateKind::Sum, field(input[1])}};
     plan.nodes.push_back(aggregate); plan.outputs[0].node = 1;
     return plan;
 }
