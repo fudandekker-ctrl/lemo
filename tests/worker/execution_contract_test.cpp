@@ -1301,10 +1301,7 @@ int main(int argc,char **argv) {
         }
         {
             const Schema schema{{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
-            LocalPlan plan;plan.version=35;LocalPlanNode empty;empty.id=1;empty.kind=LocalNodeKind::Empty;empty.schema=schema;
-            plan.nodes={empty};plan.outputs={{0,1,true}};const auto file=directory/"empty-native.parquet";
-            {ParquetOutputWriter writer(executor,schema,{file});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
-            require(executor.query("SELECT * FROM read_parquet("+sql_string(file.string())+")").rows==0,"native empty emitted a phantom NULL row");
+            const auto file=directory/"empty-native.parquet";
             NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
             NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";seed.schema=schema;
             seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(schema[1].type),null_expression({TypeKind::Varchar})}};
@@ -1320,6 +1317,8 @@ int main(int argc,char **argv) {
                 }};
             };
             DuckDBExecutor empty_executor(instance);
+            {ParquetOutputWriter writer(empty_executor,schema,{file});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            require(executor.query("SELECT * FROM read_parquet("+sql_string(file.string())+")").rows==0,"native empty emitted a phantom NULL row");
             auto &aggregate=query.native_blocks.front();aggregate.aggregation=true;
             aggregate.aggregates={{"count_star",{},{}},{"sum",{TypeKind::Decimal,38,2},{bind_column(1,"empty",schema,"v")}}};
             test::query_outputs(query,{{"n",test::aggregate_reference({},1,false)},{"total",test::aggregate_reference({TypeKind::Decimal,38,2},2)}});

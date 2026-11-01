@@ -2478,6 +2478,34 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void empty_output_nonnull_contracts() {
+    NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";
+    seed.schema={{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
+    seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(seed.schema[1].type),null_expression(seed.schema[2].type)}};
+    NativeQueryBlock block;block.inputs={seed};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    for(const auto &field:seed.schema)block.projections.push_back({field.name,bind_column(1,"empty",seed.schema,field.name)});
+    block.output_schema=seed.schema;for(auto &field:block.output_schema)field.nullable=false;
+    block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},0,{}});
+    query.native_blocks={block};
+    auto build=build_native_physical_query(query,{});bool empty=false;
+    for(const auto &entry:build.plan.plan().nodes())if(entry.second->kind()==physical::PhysicalNodeKind::Empty) {
+        empty=true;for(const auto &column:entry.second->outputs()[0].columns)check(!column.nullable,"Empty lost zero-row non-NULL proof");
+    }
+    check(empty,"empty proof fixture did not contain a proven Empty node");
+    for(unsigned mode=0;mode<2;++mode) {
+        auto invalid=query;auto &root=invalid.native_blocks[0];
+        if(mode==0)root.filter.reset();
+        else {
+            root.aggregation=true;root.aggregates={{"sum",seed.schema[1].type,{bind_column(1,"empty",seed.schema,"v")}}};
+            test::query_outputs(invalid,{{"total",test::aggregate_reference(seed.schema[1].type,1)}});root.output_schema[0].nullable=false;
+        }
+        bool rejected=false;try{(void)build_native_physical_query(invalid,{});}
+        catch(const physical::PhysicalCapabilityUnavailable &error){rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;}
+        check(rejected,"Empty proof leaked into a real NULL row or empty-input SUM");
+    }
+}
+
 void integer_series_nonnull_contracts(const TableCatalog &tables) {
     for(auto type:{TypeKind::Integer,TypeKind::BigInt})for(bool ordinal:{false,true}) {
         NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
@@ -2676,6 +2704,7 @@ int main() {
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
         closed_window_proof_contracts(tables);
         integer_series_nonnull_contracts(tables);
+        empty_output_nonnull_contracts();
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);

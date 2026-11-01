@@ -1256,8 +1256,11 @@ struct NativePlanningSession::Impl {
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
             require(op.children.empty(), "source-free leaf has children");
             p::Columns columns; const auto types = boundary_types(op);
+            // An actual EmptyResult emits no values, including NULLs. DummyScan
+            // still emits one seed row and must retain its conservative proof.
+            const bool nullable = op.type != d::LogicalOperatorType::LOGICAL_EMPTY_RESULT;
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
-                "__seed_" + std::to_string(i), types[i], true, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
+                "__seed_" + std::to_string(i), types[i], nullable, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
                     p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
                         p::ValueRole::RowWitness : p::ValueRole::Business), comparison(op.types[i])});
             auto description = describe(op, {}, std::move(columns), draft);
