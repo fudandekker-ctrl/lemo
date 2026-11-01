@@ -1819,9 +1819,24 @@ int main(int argc,char **argv) {
             WorkerNode fixed(directory/"fixed",WorkerResourceConfig{"fixed",2,2,128000000,64000000,false});
             auto connection=fixed.open_task();auto other=fixed.open_task();
             auto fixed_task=task;fixed_task.identity.query_id="fixed-typed";fixed_task.output_directory=directory/"fixed-output";
+            const TableCatalog fixed_inputs{{"fixed_left",TableDefinition({left_file},schema)},
+                {"fixed_right",TableDefinition({right_file},schema)}};
+            auto fixed_query=test::join_query_fixture(fixed_inputs,"fixed_left","fixed_right");
+            test::query_outputs(fixed_query,{{"joined",test::query_column(fixed_query,1,"k")}});
+            fixed_task.local_plan.reset();
+            fixed_task.native_fragment=test::fixed_task_fragment(fixed_query,fixed_inputs);
+            fixed_task.input_ports.clear();
+            for(const auto &source:fixed_task.native_fragment->sources) {
+                require(source.identity=="fixed_left" || source.identity=="fixed_right","unknown fixed Join source");
+                fixed_task.input_ports.push_back({source.port,{source.identity=="fixed_left"?0u:1u}});
+            }
+            fixed_task.output_ports={{0,OutputLayout::Hash,3,0,1}};
             fixed.execute(fixed_task,*connection);
             const auto fixed_manifest=accept_result(fixed_task);
             require(fixed_manifest.outputs.size()==3,"fixed Hash materialization failed");
+            uint64_t fixed_rows=0;
+            for(const auto &output:fixed_manifest.outputs)fixed_rows+=output.rows;
+            require(fixed_rows==4,"fixed native Join changed duplicate/NULL bag semantics");
             require(other->query("SELECT 42").rows==1,"native materialization consumed another fixed slot");
         }
 
