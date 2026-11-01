@@ -15,6 +15,8 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include "cspark/cli/sql_execution.hpp"
@@ -2476,6 +2478,51 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void integer_series_nonnull_contracts(const TableCatalog &tables) {
+    for(auto type:{TypeKind::Integer,TypeKind::BigInt})for(bool ordinal:{false,true}) {
+        NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
+        NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="series";
+        input.schema={{1,"v",{type},false}};if(ordinal)input.schema.push_back({2,"ordinality",{},false});
+        auto number=[&](int64_t value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{type},false,0,0,{},{},value,{}});};
+        input.generator=NativeQueryGenerator{{type},number(-3),number(3),number(1),ordinal};
+        NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=input.schema;
+        for(const auto &field:input.schema)block.projections.push_back({field.name,bind_column(1,"series",input.schema,field.name)});
+        query.native_blocks={block};
+        const auto build=build_native_physical_query(query,{});
+        for(const auto &column:build.plan.plan().result().columns)check(!column.nullable,"integer series lost generated non-NULL proof");
+        auto logical=build.session->copy_logical_plan();bool checked_identity=false;
+        std::function<void(duckdb::LogicalOperator &)> verify_identity=[&](auto &op) {
+            if(op.type==duckdb::LogicalOperatorType::LOGICAL_GET && native_generator_output_nonnull(op,0)) {
+                auto &get=op.template Cast<duckdb::LogicalGet>();const auto callback=get.function.in_out_function;
+                get.function.in_out_function=nullptr;
+                check(!native_generator_output_nonnull(op,0),"generator name alone supplied a non-NULL proof");
+                get.function.in_out_function=callback;
+                auto &seed=*get.children.at(0);
+                check(seed.type==duckdb::LogicalOperatorType::LOGICAL_PROJECTION,"generator lost explicit seed projection");
+                seed.expressions.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value(duckdb::LogicalType::BIGINT)));
+                seed.ResolveOperatorTypes();get.projected_input.push_back(seed.types.size()-1);get.ResolveOperatorTypes();
+                check(!native_generator_output_nonnull(get,get.types.size()-1),"generator non-NULL proof leaked into nullable seed payload");
+                checked_identity=true;
+            }
+            for(auto &child:op.children)verify_identity(*child);
+        };
+        verify_identity(*logical.root);check(checked_identity,"generator identity fixture lost its kernel");
+        // Public NOT NULL cannot turn an unrelated nullable result into a proof.
+        test::query_outputs(query,{{"nullable",null_expression({type})}});query.native_blocks[0].output_schema[0].nullable=false;
+        bool rejected=false;try{(void)build_native_physical_query(query,{});}
+        catch(const physical::PhysicalCapabilityUnavailable &error){rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;}
+        check(rejected,"integer series proved an unrelated nullable output");
+    }
+    for(const auto &name:{"l","nn"}) {
+        auto query=test::scan_query_fixture(name,tables.at(name));
+        test::query_outputs(query,{{"narrowed",cast_expression(test::query_column(query,1,"k"),{TypeKind::Integer})}});
+        query.native_blocks[0].output_schema[0].nullable=false;bool accepted=false;
+        try{(void)build_native_physical_query(query,tables);accepted=true;}
+        catch(const physical::PhysicalCapabilityUnavailable &error){check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"integer cast lost proof rejection");}
+        check(accepted==(std::string(name)=="nn"),"integer cast manufactured a non-NULL input proof");
+    }
+}
+
 void closed_window_proof_contracts(const TableCatalog &tables) {
     for(unsigned scenario=0;scenario<4;++scenario) {
         auto query=scenario==2?test::join_query_fixture(tables,"nn","nn",NativeJoinKind::Left):
@@ -2628,6 +2675,7 @@ int main() {
         for (auto &field : nonnull_schema) field.nullable = false;
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
         closed_window_proof_contracts(tables);
+        integer_series_nonnull_contracts(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);

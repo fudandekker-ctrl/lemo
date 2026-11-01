@@ -125,6 +125,12 @@ ROW_NUMBER（BIGINT）、PERCENT_RANK／CUME_DIST（DOUBLE）另外按绑定窗�
 
 关闭区域的直接输出证明按精确叶节点身份和输出槽接回已建立的物理输入列属性，不从公共 Schema 反推；通过直接列投影、Filter、常量 Limit、Order／TopN 和窗口输入透传列保留。新增窗口结果复用同一 COUNT／受限排名证明，其他窗口值仍可空；不跨 Join、Union、CTE 等未证明的内部节点传播，所以外连接补 NULL 的列不能继承源表非空属性。依据固定 v2.0.0 的 [logical_window.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_window.cpp)、[logical_limit.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_limit.cpp)、[logical_projection.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_projection.cpp) 的列绑定规则；窗口值语义仍由前述固定内核负责，未改变消费、分布、求值顺序或调度。`native_physical_pipeline` 覆盖可信非空输入正例和可空输入／外连接／可空窗口反例；`worker_execution` 保留 6000 行完整分区仅消费一行输出的 SUM／COUNT 断言。未运行上游测试。
 
+### 整数序列的非空证明
+
+整数序列的非空属性只来自已核对固定内置函数身份、三列 BIGINT 流式参数及列映射的 `generate_series`。按 LogicalGet 的实际绑定，只证明本节点生成的 BIGINT 值／ordinality，不给透传种子列附加非空属性。INTEGER 输出经过固定内置的普通 BIGINT→INTEGER CAST 时，仅继承直接输入列已有的证明；不覆盖 TRY_CAST、自定义转换、其他类型转换或可空输入，不从公共 Schema 反推。越界仍报错，不将可能报错等同于可能产出 NULL。
+
+依据 DuckDB v2.0.0 的 [range.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/table/range.cpp)（序列向量、NULL 参数与零步长）、[physical_tableinout_function.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/projection/physical_tableinout_function.cpp)（ordinality 与种子透传）、[logical_get.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/planner/operator/logical_get.cpp)（生成列／种子列绑定）和 [cast.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/scalar/operator/cast.cpp)（普通 CAST 报错与 TRY_CAST 区分）；另核对 [test_range_function.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/table_function/test_range_function.test) 与 [ordinality_inout.test](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/ordinality/ordinality_inout.test)。项目只补物理属性，不改序列执行、参数消费、分布或错误优先级。`native_physical_pipeline` 覆盖 INTEGER／BIGINT、有无 ordinality、函数身份与可空输出／转换拒绝；`worker_execution` 的 6001 行正常序列使用原生片段，零步长、NULL、LIMIT 0 的旧专项断言保留。未运行上游测试。
+
 <a id="global-aggregate-finalize"></a>
 全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 选择 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
 

@@ -1007,6 +1007,17 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 bool native_values_graph(d::LogicalOperator &root) {return values_graph(root);}
 bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
+bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
+    if (root.type != d::LogicalOperatorType::LOGICAL_GET) return false;
+    const auto &get = root.Cast<d::LogicalGet>();
+    if (!integer_series_get(get)) return false;
+    validate_integer_series(get);
+    const auto bindings = root.GetColumnBindings();
+    // Generated columns use this Get's binding; projected seed columns retain
+    // their child binding and cannot borrow the sequence's non-NULL guarantee.
+    return ordinal < bindings.size() && bindings[ordinal].table_index == get.table_index &&
+        root.types.at(ordinal) == d::LogicalType::BIGINT;
+}
 static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;

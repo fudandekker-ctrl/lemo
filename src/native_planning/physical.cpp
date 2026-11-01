@@ -51,6 +51,8 @@
 #include <duckdb/planner/operator/logical_limit.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
@@ -94,6 +96,19 @@ bool intrinsic_nonnull(const d::Expression &expression) {
         return children.size() == 1 && intrinsic_nonnull(*children.front());
     }
     return false;
+}
+bool builtin_integer_narrowing(const d::Expression &expression) {
+    if (!d::BoundCastExpression::IsCast(expression)) return false;
+    const auto &cast = expression.Cast<d::BoundFunctionExpression>();
+    if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast) ||
+        d::BoundCastExpression::SourceType(cast) != d::LogicalType::BIGINT ||
+        cast.GetReturnType() != d::LogicalType::INTEGER) return false;
+    static const auto builtin = [] {
+        d::CastFunctionSet casts; d::GetCastFunctionInput input;
+        return casts.GetCastFunction(d::LogicalType::BIGINT, d::LogicalType::INTEGER, input);
+    }();
+    const auto &bound = d::BoundCastExpression::GetBoundCast(cast);
+    return bound.Equals(builtin) && !bound.GetCastData() && !bound.HasInitLocalState();
 }
 bool window_nonnull(const d::BoundWindowExpression &window) {
     const auto &type = window.GetReturnType();
@@ -729,8 +744,17 @@ struct NativePlanningSession::Impl {
                 require(inherited->type == types[i], "direct native reference changes its type");
                 columns.push_back(*inherited);
             } else {
+                const auto &expression = *op.expressions[i];
+                bool nonnull = intrinsic_nonnull(expression);
+                if (builtin_integer_narrowing(expression)) {
+                    const auto &child = d::BoundCastExpression::Child(expression.Cast<d::BoundFunctionExpression>());
+                    if (child.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
+                        const auto &column = child.Cast<d::BoundColumnRefExpression>();
+                        if (!column.Depth()) nonnull = !bound_column(child_bindings, column.Binding(), parent_output.columns).nullable;
+                    }
+                }
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
-                    types[i], !intrinsic_nonnull(*op.expressions[i]),
+                    types[i], !nonnull,
                     boundary_role(op.types[i]), comparison(op.types[i])});
             }
         }
@@ -771,6 +795,8 @@ struct NativePlanningSession::Impl {
                     columns.push_back(draft.plan().output(parents[0]).columns.at(i));
                 else {
                     bool nullable = true;
+                    if (type == d::LogicalOperatorType::LOGICAL_GET)
+                        nullable = !native_generator_output_nonnull(op, i);
                     if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
                         const auto index = i - op.children[0]->types.size();
                         const auto &window = op.expressions.at(index)->Cast<d::BoundWindowExpression>();

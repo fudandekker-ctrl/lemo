@@ -259,7 +259,17 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
         for(int64_t n:{-3000,3000,1})series.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},n,{}}));
         plan.nodes={series};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
         const auto output=directory/"integer-series.parquet";
-        {ParquetOutputWriter writer(executor,series.schema,{output});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
+        NativeQueryInput generated;generated.kind=NativeQueryInputKind::IntegerSeries;generated.alias="series";generated.schema=series.schema;
+        generated.generator=NativeQueryGenerator{{TypeKind::Integer},series.expressions[0],series.expressions[1],series.expressions[2],true};
+        NativeQueryBlock block;block.inputs={generated};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=series.schema;
+        for(const auto &field:series.schema)block.projections.push_back({field.name,bind_column(1,"series",series.schema,field.name)});
+        query.native_blocks={block};
+        const auto fragment=decode_native_task_fragment(encode_native_task_fragment(test::fixed_task_fragment(query,{})));
+        require(fragment.sources.empty(),"integer series acquired an external source");
+        const DuckDBPlan native{[fragment](duckdb::Connection &connection){return restore_native_task(connection,fragment,{});}};
+        DuckDBExecutor series_executor(output.string()+".spill");
+        {ParquetOutputWriter writer(series_executor,series.schema,{output});series_executor.query(native,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
         require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE value<>ordinality-3001 OR ordinality<1 OR ordinality>6001").rows==0,"integer series value/ordinal identity across chunks");
         require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==6001,"integer series complete cross-chunk count");
         series.expressions[2]=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},0,{}});plan.nodes={series};
