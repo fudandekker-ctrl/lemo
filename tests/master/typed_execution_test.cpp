@@ -1,4 +1,5 @@
 #include "../registered_cluster_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
@@ -446,18 +447,22 @@ int main(int argc, char **argv) {
         }
         {
             const Schema schema{{17,"k",{},true},{18,"v",{},true}};
-            LocalPlan local;local.inputs={{4,schema}};LocalPlanNode input;input.id=1;input.input_port=4;input.schema=schema;
-            LocalPlanNode filter;filter.id=2;filter.kind=LocalNodeKind::Filter;filter.children={1};filter.schema=schema;
-            filter.predicate=boolean_expression(ExpressionKind::Or,{null_test_expression(column(0,schema[0]),false),comparison_expression(">=",column(0,schema[0]),integer_expression(0))});
-            LocalPlanNode project;project.id=3;project.kind=LocalNodeKind::Project;project.children={2};project.schema=schema;
-            project.expressions={column(0,schema[0]),column(0,schema[1])};local.nodes={input,filter,project};local.outputs={{0,3,true}};
-            auto stage=typed(0,local);PlanTask task;task.id=7;task.inputs={{a,{}},{b,{}}};task.input_ports={{4,{0,1},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
+            const TableDefinition source({a,b},schema);
+            auto row_query=test::scan_query_fixture("rowwise_input",source);
+            const auto key=test::query_column(row_query,1,"k");
+            row_query.native_blocks.front().filter=boolean_expression(ExpressionKind::Or,{
+                null_test_expression(key,false),comparison_expression(">=",key,integer_expression(0))});
+            PlanStage stage;stage.id=0;
+            stage.native_fragment=test::fixed_task_fragment(row_query,{{"rowwise_input",source}});
+            PlanTask task;task.id=7;task.inputs={{a,{}},{b,{}}};
+            task.input_ports={{stage.native_fragment->sources.at(0).port,{0,1},PartitionReadKind::Source,0}};
+            task.output_ports={{0,OutputLayout::Single,1,0,0}};stage.tasks={task};
             ExecutionPlan rowwise;rowwise.stages={stage};rowwise.result_stage=0;rowwise.result_port=0;validate_plan(rowwise);
             cspark::test::RegisteredCoordinator coordinator(root/"rowwise",{server.endpoint()});
             const auto result=coordinator.execute(rowwise);
             require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==7,"multi-file rowwise input lost rows");
             LocalPlan united;united.inputs={{1,schema},{2,schema}};
-            input.id=0;input.input_port=1;auto right=input;right.id=1;right.input_port=2;
+            LocalPlanNode input;input.schema=schema;input.id=0;input.input_port=1;auto right=input;right.id=1;right.input_port=2;
             LocalPlanNode root_union;root_union.id=2;root_union.kind=LocalNodeKind::UnionAll;root_union.children={0,1};root_union.schema=schema;
             united.nodes={input,right,root_union};united.outputs={{0,2,true}};
             auto union_stage=typed(0,united);
