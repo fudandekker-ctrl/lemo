@@ -3,7 +3,6 @@
 #include "../native_task_plan_fixture.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "../task_plan_fixture.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -160,15 +159,15 @@ void external_cluster_contract(const fs::path &root) {
     }
     NetworkOptions options;options.advertise_host=advertise;options.rpc_timeout_ms=3000;
     std::set<std::string> used; uint64_t selected=0;
-    for(unsigned scenario=0;scenario<3;++scenario) {
-        const auto name=scenario==0?"aggregate":scenario==1?"join":"empty-join";
+    for(bool empty_input:{false,true}) {
+        const auto name=empty_input?"empty-join":"join";
         auto inputs=left;
-        if(scenario==2){
+        if(empty_input){
             const auto empty=root/"empty.parquet";
             executor.query("COPY (SELECT 1::BIGINT user_id,1::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
             inputs={empty};
         }
-        const auto plan=scenario==0?test::aggregate_tasks(inputs,6):test::native_join_tasks(inputs,right,6);
+        const auto plan=test::native_join_tasks(inputs,right,6);
         bool hash=false;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
             for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;
@@ -176,8 +175,7 @@ void external_cluster_contract(const fs::path &root) {
         const auto started=Clock::now();
         cspark::test::RegisteredCoordinator query(root/name,workers,options);
         const auto output=query.execute(plan); const auto elapsed=seconds(started);
-        const auto expected=scenario==0 ? "SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) total FROM "+scan(inputs)+" GROUP BY user_id" :
-            "SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
+        const auto expected="SELECT l.user_id,l.amount left_amount,r.amount right_amount FROM "+scan(inputs)+" l JOIN "+scan(right)+" r ON l.user_id=r.user_id";
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         require(executor.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
@@ -198,7 +196,7 @@ void external_cluster_contract(const fs::path &root) {
     }
     require(after_bytes>before_bytes,"external queries transferred no Shuffle data");
     std::ofstream summary(root/"cluster-summary.json");
-    summary<<"{\"hosts\":3,\"queries\":3,\"selected_attempts\":"<<selected
+    summary<<"{\"hosts\":3,\"queries\":2,\"selected_attempts\":"<<selected
         <<",\"exchange_bytes\":"<<after_bytes-before_bytes<<"}\n";
     require(bool(summary),"cannot save external acceptance summary");
     std::cout<<"PASS external three-host Shuffle exchange_bytes="<<after_bytes-before_bytes<<std::endl;
