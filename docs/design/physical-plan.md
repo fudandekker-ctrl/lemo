@@ -114,6 +114,8 @@ Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中
 <a id="global-aggregate-finalize"></a>
 全局聚合的收尾 `Projection → … → Aggregate`（中间可含常量 Limit/Offset）在具有原生整数 SUM 的 HUGEINT 中间值、输入与最终输出均为已有业务类型时，LP→PP 选择 `SingleRegion(ClosedNativeRegion, global_aggregate_finalize)`。区域保留原生 SUM/COUNT、除法及显式最终 CAST，完整输入和单行结果沿既有 Single 合同传递；空输入和全 NULL 的 NULL/COUNT 行为、累计溢出及最终 CAST 错误由固定 DuckDB 执行。仅接受无分组键/分组函数的全局聚合，宽值必须来自已有有符号整数 SUM，拒绝易变或有副作用区域。常量切片保留在原 LP 位置，不删除、不跨越投影；OFFSET 跳过单行聚合结果时，上层可失败 CAST 不提前执行。动态/百分比或带未消费剪枝状态的切片仍拒绝，分组收尾不因此穿过 Limit。区域编码复核家族和冻结快照；不新增公共宽整数、分组聚合区域、部分聚合策略或优化器规则。
 
+已证明的全局聚合收尾区域允许把 VALUES/Dummy 等无外部来源的输入完整保留在原生体内，此时没有外部输入端口，仍只生成一个 Task；这不将其他闭合原生族改为任意无输入区域。LP 家族证明、编码时冻结计算核对及恢复绑定检查保持生效。依据固定 DuckDB 2.0.0 的 `plan_aggregate.cpp` 无分组聚合分支、`plan_dummy_scan.cpp`，以及 `test_empty_aggregate.test`、`test_sum.test` 的聚合与空输入语义；本次仅修正 cspark 外部输入准入，未更换上游算法或运行上游测试。
+
 混合普通聚合和 DISTINCT 时，固定 DuckDB 的 `multi_stage_aggregate_rewriter.cpp` 会生成共享 MaterializedCTE 及 CrossProduct 的单行全局聚合分支。收尾家族也接受这一有限结构：共享 producer 自包含且无相关列，每个分支无分组键，跨分支合并仍为单行；所有业务输入及最终输出可无损编码，内部宽值只允许有符号整数 SUM。保留原生 CTE producer 的单次求值与 NULL/空输入语义，不把 HUGEINT 分支拆到文件边界。对照上游 `test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`、`test/sql/aggregate/aggregates/test_sum.test` 和 `test/issues/rigger/big_sum_cast_bug.test`，未运行上游测试；项目管线覆盖重复/NULL、空输入、全 NULL 及超过 BIGINT 的精确混合 SUM 结果。
 
 固定 DuckDB v2.0.0 `src/optimizer/aggregate_function_rewriter.cpp::AvgRewriteRule` 对全局 AVG 生成 SUM/COUNT 及最终除法；这里保留生成后的 LP，不自行重写 AVG。已读取 `test/optimizer/avg_rewrite_profitability.test` 的共享状态/NULL 边界和 `test/sql/aggregate/aggregates/test_avg.test`、`test_bigint_avg.test`；未运行上游测试。项目 `native_physical_pipeline` 覆盖跨分区全局 AVG/SUM/COUNT、超过 BIGINT 的精确 SUM、空输入/全 NULL、最终 CAST 越界、LIMIT 0 和冻结证明拒绝。原始 Q13 通过 TPC-DS 单查询入口观察，不把该区域外的 HUGEINT 拒绝或其他查询自动计为已恢复。常量切片适配另对照 `src/execution/physical_plan/plan_limit.cpp`、`src/execution/operator/helper/physical_streaming_limit.cpp` 及 `test/sql/limit/limit_exceeds_child_cardinality.test`、`test_limit0.test`；只保留原生切片和终止行为，不迁移其可选 DISTINCT 算法。项目管线增加大于单行结果的 LIMIT、OFFSET 跳过越界 CAST、LIMIT 0、实际消费报错及空/全 NULL 场景；原始 Q97 独立观察。
@@ -1189,6 +1191,10 @@ DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_oper
 
 实际读取测试 `test/sql/sql_export/zero_column_relations.test` 和 `test/sql/join/full_outer/test_zero_column_materialized_join.test`，覆盖跨 chunk、切片、集合、空输入和零列 Full Join 未匹配两侧。未运行上游测试，未审计完整恢复、全部零列来源、递归/一般零列 CTE 或所有有副作用函数。无外部输入闭合体的独立一次求值是现有 cspark Region/RDD 边界适配；没有新增调度、重试或状态权威。
 
+
+无外部来源的查询根若包含已闭合子查询，先选择独立求值域，再处理其局部 CTE；不能先将 CTE 的 Dummy/VALUES 生产者拆成外部共享输入。无外部来源且自包含、无副作用/易变表达式的排序或窗口根使用 `SingleRegion(SourceFree, source_free_ordered)`，保留内部排序、peer 过滤及最终投影；片段编码重新验证家族、来源和绑定证明。这些区域只生成一个 Task，不依赖可选窄链组合，不改变有文件来源的分布规划。分析模板在生产编译入口明确拒绝执行。
+
+补充读取固定 DuckDB 2.0.0 的 `physical_cte.cpp::BuildPipelines/Finalize`、`plan_window.cpp`、`plan_order.cpp`，以及 `materialized_cte_sibling_column_pruning.test`、`annotated_and_auto_materialized.test`、`test_rank.test`。采用原生 CTE producer/consumer 身份和窗口/排序语义，整个局部区域保持原生执行；不复制内核流水线、改变恢复权威或运行上游测试。
 
 ### 10.12 GroupingSets 与闭合区域的派生输入依据
 

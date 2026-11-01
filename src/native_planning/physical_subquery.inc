@@ -182,6 +182,19 @@ bool evaluation_closure(d::LogicalOperator &op) {
         !op.HasSideEffects() && !has_order(op) && closed_input(op, true, false, false, true);
 }
 
+// Ordering and windows over a self-contained root own one complete local row domain.
+// Retain its ordering, peer selection and final projection in that domain.
+bool independent_ordered(d::LogicalOperator &root) {
+    bool window = false;
+    const auto inspect = [&](const auto &self, d::LogicalOperator &node) -> void {
+        window |= node.type == d::LogicalOperatorType::LOGICAL_WINDOW;
+        for (auto &child : node.children) self(self, *child);
+    };
+    inspect(inspect, root);
+    return (window || has_order(root)) && !root.HasSideEffects() && !root.HasVolatileExpressions() &&
+        native_fragment_sources(root).empty() && closed_input(root, true, true, true);
+}
+
 // Preserve the upstream compress/aggregate/restore island as one computation.
 // This recognizes an existing LP shape; it does not rewrite expressions or
 // select a different aggregate algorithm. Only business types cross its edges.
@@ -455,7 +468,9 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                              bool grouping_private_state = false, bool grouping_private_input = false,
                              bool evaluation_domain = false, bool compression_domain = false,
                              bool aggregate_finalize_domain = false, bool grouped_finalize_domain = false,
-                             bool aggregate_demand_domain = false) {
+                             bool aggregate_demand_domain = false, bool independent_ordered_domain = false) {
+    require(!independent_ordered_domain || (path.empty() && independent_ordered(op)),
+        "unproven independent ordered region domain");
     require(!aggregate_demand_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
         !evaluation_domain && !compression_domain && !aggregate_finalize_domain && !grouped_finalize_domain &&
         aggregate_demand_closure(op)), "unproven aggregate demand domain");
@@ -870,6 +885,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         for (const auto &order : grouping->order) grouping_functions(order.expression);
         regions.at(ref.region).info.grouping_sets = spec;
         draft.add_node(std::make_unique<p::GroupingSetsAggregateNode>(description, std::move(spec)));
+    } else if (independent_ordered_domain) {
+        require(leaves.empty(), "independent ordered region has external inputs");
+        p::SingleRegionSpec spec;
+        spec.reason = p::SingleRegionReason::SourceFree;
+        spec.computation = ref;
+        spec.closure_reason = "self-contained native ordered root";
+        spec.semantic_families = {"source_free_ordered"};
+        auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
+        freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
     } else if(evaluation_domain || aggregate_demand_domain) {
         p::SingleRegionSpec spec;
         spec.reason = p::SingleRegionReason::ClosedEvaluation;

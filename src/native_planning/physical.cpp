@@ -1157,6 +1157,14 @@ struct NativePlanningSession::Impl {
                 unavailable("evaluation demand cannot be closed at this materialization boundary");
             return closed_subquery(op, draft, path, nullptr, false, false, true);
         }
+        // A self-contained subquery root owns its local CTE producers and
+        // consumers. Do not materialize their dummy/VALUES seeds as external
+        // shared inputs before selecting the independent evaluation domain.
+        if (path.empty() && native_subquery_graph(op) && native_fragment_sources(op).empty() &&
+            closed_input(op, true, true, true))
+            return closed_subquery(op, draft, path);
+        if (path.empty() && independent_ordered(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, false, true);
         if (auto shared = build_shared(op, draft, path)) return *shared;
         if (native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
@@ -1424,7 +1432,9 @@ struct NativePlanningSession::Impl {
                 require(selected, "SingleRegion computation snapshot is missing");
                 const auto &spec = selected->parameters();
                 if (spec.reason == p::SingleRegionReason::SourceFree)
-                    supported = actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN && request.inputs.empty();
+                    supported = request.inputs.empty() &&
+                        ((spec.semantic_families.empty() && actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN) ||
+                         (spec.semantic_families == std::vector<std::string>{"source_free_ordered"} && independent_ordered(*body.root)));
                 else if (spec.reason == p::SingleRegionReason::ClosedEvaluation) {
                     if (spec.semantic_families == std::vector<std::string>{"aggregate_demand"})
                         supported = aggregate_demand_closure(*body.root);
@@ -2136,8 +2146,9 @@ const std::map<p::PhysicalNodeKind, p::CapabilityState> &native_physical_capabil
 
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
+    if (query.native_analysis_only) unavailable("analysis template cannot execute");
     validate_native_query(query);
-    if (query.native_analysis_only || query.native_query_version < 9)
+    if (query.native_query_version < 9)
         unavailable("owned scoped native Query is required; no historical adapter");
     auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
     auto &state = session->state();

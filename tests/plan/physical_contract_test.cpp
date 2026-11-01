@@ -755,6 +755,24 @@ int main() {
         p::SingleRegionNode valid_demand(demand,spec);
         check(valid_demand.derive_output_properties({}).at(0).partitioning.kind==p::PartitioningKind::Single,
             "independent evaluation demand region is not Single");
+        auto finalize = spec;
+        finalize.reason = p::SingleRegionReason::ClosedNativeRegion;
+        finalize.closure_reason = "native global aggregate and final projection";
+        finalize.semantic_families = {"global_aggregate_finalize"};
+        p::SingleRegionNode independent_finalize(demand, finalize);
+        check(independent_finalize.derive_output_properties({}).at(0).partitioning.kind == p::PartitioningKind::Single,
+            "source-free global aggregate finalization is not Single");
+        for (const auto *family : {"grouping_sets_state", "grouping_sets_input", "compressed_aggregate"}) {
+            auto unsupported = finalize; unsupported.semantic_families = {family};
+            rejects([&]{ p::SingleRegionNode invalid(demand, unsupported); },
+                "unproven source-free closed native family accepted");
+        }
+        auto ordered = spec;
+        ordered.reason = p::SingleRegionReason::SourceFree;
+        ordered.semantic_families = {"source_free_ordered"};
+        p::SingleRegionNode independent_ordered(demand, ordered);
+        check(independent_ordered.derive_output_properties({}).at(0).partitioning.kind == p::PartitioningKind::Single,
+            "source-free ordered region is not Single");
         auto forged=spec; forged.semantic_families={"arbitrary_query"};
         rejects([&]{p::SingleRegionNode invalid(demand,forged);},"arbitrary closed evaluation fallback accepted");
         forged=spec; forged.closure_reason.clear();
@@ -762,6 +780,8 @@ int main() {
         p::InputPort input; input.port=0; input.producer={p::NodeId(2),0}; input.columns=columns(2,true);
         input.bindings={{0,0,input.columns[0].value}};
         demand.inputs={input};
+        rejects([&]{ p::SingleRegionNode invalid(demand, ordered); },
+            "source-free ordered region accepted an external input");
         rejects([&]{p::SingleRegionNode invalid(demand,spec);},"demand closure accepted a partial external domain");
         p::DraftPhysicalPlan evaluation({p::PlanId(1),0},p::SessionId(1)); source(evaluation,2,true,1);
         demand.inputs.front().domain=p::ConsumptionDomain::Complete;
