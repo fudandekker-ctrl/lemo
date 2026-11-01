@@ -1,6 +1,9 @@
 #pragma once
 #include "native_query_fixture.hpp"
-#include "cspark/native_planning/physical.hpp"
+#include "../src/native_planning/query_internal.hpp"
+#include "cspark/native_planning/optimizer.hpp"
+#include <duckdb/main/config.hpp>
+#include <duckdb/parser/statement/select_statement.hpp>
 #include "cspark/native_planning/task.hpp"
 #include <duckdb/main/relation.hpp>
 #include <algorithm>
@@ -28,21 +31,27 @@ inline NativeQuery ordered_dependency_query_fixture(NativeQuery query) {
 // production compiler and encode its complete native tree; do not select a
 // distributed strategy, construct a Stage graph, or translate LocalPlan nodes.
 inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const TableCatalog &tables) {
-    auto build = build_native_physical_query(query,tables);
-    auto logical = build.session->copy_logical_plan();
-    const auto used = native_fragment_sources(*logical.root);
-    duckdb::DuckDB database(nullptr);
+    validate_native_query(query);
+    duckdb::DBConfig config;
+    config.SetOptionByName(duckdb::Identifier("enable_external_access"),duckdb::Value::BOOLEAN(false));
+    config.SetOptionByName(duckdb::Identifier("autoload_known_extensions"),duckdb::Value::BOOLEAN(false));
+    config.SetOptionByName(duckdb::Identifier("autoinstall_known_extensions"),duckdb::Value::BOOLEAN(false));
+    apply_native_optimizer_options(config,{},false);
+    duckdb::DuckDB database(nullptr,&config);
     duckdb::Connection connection(database);
+    const auto available = native_query_detail::bind_sources(connection,query,tables);
+    auto statement = duckdb::make_uniq<duckdb::SelectStatement>();
+    statement->node = native_query_detail::build_query(connection,query);
+    auto logical = plan_native_query(connection,std::move(statement));
+    const auto used = native_fragment_sources(*logical.root);
     std::vector<NativeTaskSource> sources;
     std::vector<NativeFragmentInput> bindings;
     for (const auto &source : used) {
-        const auto &available = build.session->source_bindings();
         const auto found = std::find_if(available.begin(),available.end(),[&](const auto &value) {
-            return value.proxy.port == source.port && value.proxy.identity == source.identity;
+            return value.port == source.port && value.identity == source.identity;
         });
         if (found == available.end()) throw std::invalid_argument("fixture native source contract missing");
-        sources.push_back(found->proxy);
-        register_native_fragment_source(connection,native_source_definition(found->proxy));
+        sources.push_back(*found);
         bindings.push_back({source,connection.TableFunction(native_source_function(source.port))->GetQueryNode()});
     }
     rebind_native_fragment_inputs(connection,logical,bindings);
