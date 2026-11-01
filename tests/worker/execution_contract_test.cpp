@@ -1304,12 +1304,25 @@ int main(int argc,char **argv) {
             const auto source=directory/"multi-count.parquet",output=directory/"multi-count-output.parquet";
             executor.query("COPY (SELECT i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::BIGINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"g",{},false},{2,"a",{},true},{3,"b",{TypeKind::Varchar},true}};
-            LocalPlan plan;plan.version=31;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-            LocalPlanNode grouped;grouped.id=2;grouped.kind=LocalNodeKind::Aggregate;grouped.children={1};grouped.expressions={column(0,schema[0])};
-            grouped.schema={{1,"g",{},false},{2,"n",{},false},{3,"ndv",{},false},{4,"star",{},false},{5,"single",{},false}};
-            grouped.aggregates={{LocalAggregateKind::Count,{},false,{column(0,schema[1]),column(0,schema[2])}},{LocalAggregateKind::Count,{},true,{column(0,schema[1]),column(0,schema[2])}},{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Count,column(0,schema[1])}};
-            plan.nodes={input,grouped};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,grouped.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const TableDefinition fixed({source},schema);
+            auto query=test::scan_query_fixture("multi_count",fixed);query.native_query_version=21;
+            const auto g=test::query_column(query,1,"g"),a=test::query_column(query,1,"a"),b=test::query_column(query,1,"b");
+            auto &block=query.native_blocks.front();block.aggregation=true;block.groups={g};
+            block.aggregates={{"count",{}, {a,b}},{"count",{}, {a,b},true},{"count_star",{},{}},{"count",{}, {a}}};
+            std::vector<BoundProjection> projections{{"g",g}};
+            const std::vector<std::string> names{"n","ndv","star","single"};
+            for(size_t i=0;i<names.size();++i)projections.push_back({names[i],test::aggregate_reference({},i+1,false)});
+            test::query_outputs(query,projections);
+            block.output_schema={{1,"g",{},false},{2,"n",{},false},{3,"ndv",{},false},{4,"star",{},false},{5,"single",{},false}};
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(query,{{"multi_count",fixed}})));
+            require(fragment.sources.size()==1,"multi-count lost its single scan dependency");
+            NativeFileInput input;input.port=fragment.sources.front().port;input.locations={source.string()};
+            const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{input});
+            }};
+            DuckDBExecutor count_executor(instance);
+            {ParquetOutputWriter writer(count_executor,fragment.output_schema,{output});count_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT g,COUNT(*) FILTER(WHERE a IS NOT NULL AND b IS NOT NULL),COUNT(DISTINCT (a,b)) FILTER(WHERE a IS NOT NULL AND b IS NOT NULL),COUNT(*),COUNT(a) FROM read_parquet("+sql_string(source.string())+") GROUP BY g";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"multi-count NULL/duplicate/multiple chunks/independent domains mismatch");
@@ -1467,15 +1480,36 @@ int main(int argc,char **argv) {
             const Schema schema{{1,"k",{},true},{2,"v",{},true}};
             for(unsigned mode=0;mode<3;++mode){
                 const bool right=mode==1,semi=mode==2;
-                LocalPlan plan;plan.version=semi?14:5;plan.inputs={{0,schema},{1,schema}};
-                LocalPlanNode a;a.schema=schema;auto b=a;b.id=1;b.input_port=1;
-                const unsigned keep=right?1:0,other=right?0:1;
-                LocalPlanNode anti;anti.id=2;anti.kind=semi?LocalNodeKind::LeftSemiJoin:right?LocalNodeKind::RightAntiJoin:LocalNodeKind::LeftAntiJoin;anti.children={0,1};anti.schema=schema;
-                anti.expressions={column(keep,schema[0]),column(keep,schema[1])};
-                anti.predicate=boolean_expression(ExpressionKind::And,{comparison_expression("=",column(0,schema[0]),column(1,schema[0])),comparison_expression(">",column(other,schema[1]),column(keep,schema[1]))});
-                plan.nodes={a,b,anti};plan.outputs={{0,2,true}};
                 const auto left=right?build:probe,r=right?probe:build,output=directory/(std::string(semi?"semi-residual-":right?"anti-right-":"anti-left-")+std::to_string(copies)+".parquet");
-                ParquetOutputWriter writer(executor,schema,{output});execute_local_output(plan,{{0,{left.string(),left.string()},false},{1,{r.string(),r.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                const TableCatalog sources{{"anti_left",TableDefinition({left},schema)},{"anti_right",TableDefinition({r},schema)}};
+                auto query=test::scan_query_fixture("anti_left",sources.at("anti_left"));query.native_query_version=21;query.native_root=2;
+                query.relational->relations.push_back({2,"anti_right","s",TableDefinition({},schema)});
+                auto owner=query.native_blocks.front();owner.inputs.front().source=right?2:1;
+                auto inner=owner;inner.inputs.front().source=right?1:2;inner.parent=2;
+                const auto outer=[&](const std::string &name) {
+                    BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_outer_ref";reference.integer=1;
+                    reference.children={bind_column(1,"s",schema,name)};return std::make_shared<const BoundExpression>(reference);
+                };
+                inner.filter=boolean_expression(ExpressionKind::And,{
+                    comparison_expression("=",outer("k"),bind_column(1,"s",schema,"k")),
+                    comparison_expression(">",bind_column(1,"s",schema,"v"),outer("v"))});
+                owner.subqueries={{NativeQuerySubqueryKind::Exists,1,{}}};
+                BoundExpression exists{ExpressionKind::Scalar,{TypeKind::Boolean},false};exists.name="__cspark_native_subquery";exists.integer=1;
+                const auto matched=std::make_shared<const BoundExpression>(exists);
+                owner.filter=semi?matched:scalar_expression("not",{matched});
+                query.native_blocks={std::move(inner),std::move(owner)};
+                const auto fragment=decode_native_task_fragment(encode_native_task_fragment(test::fixed_task_fragment(query,sources)));
+                require(fragment.sources.size()==2,"Semi/Anti residual lost a source domain");
+                std::vector<NativeFileInput> inputs;
+                for(const auto &input:fragment.sources) {
+                    require(input.identity=="anti_left" || input.identity=="anti_right","Semi/Anti residual lost source identity");
+                    const auto file=input.identity=="anti_left"?left:r;inputs.push_back({input.port,{file.string(),file.string()}});
+                }
+                const DuckDBPlan plan{[fragment,inputs](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,inputs);
+                }};
+                DuckDBExecutor anti_executor(instance);
+                {ParquetOutputWriter writer(anti_executor,schema,{output});anti_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 std::string expected=semi?"SELECT * FROM (VALUES (1::BIGINT,5::BIGINT),(1,5)) t(k,v)":"SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(1,20),(4,6),(4,6),(NULL,100),(NULL,100)) t(k,v)";
                 expected="SELECT bag.* FROM ("+expected+") bag,range("+std::to_string(copies)+")";
