@@ -1383,15 +1383,17 @@ int main(int argc,char **argv) {
             const auto source=directory/"extrema.parquet",output=directory/"extrema-output.parquet";
             executor.query("COPY (SELECT i::INTEGER AS id,CASE WHEN i%7=0 THEN NULL ELSE i%4 END::INTEGER AS a,CASE WHEN i%5=0 THEN NULL ELSE i%3 END::BIGINT AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{TypeKind::Integer},false},{2,"a",{TypeKind::Integer},true},{3,"b",{TypeKind::BigInt},true}};
-            LocalPlan plan;plan.version=29;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
-            auto a=column(0,schema[1]),b=column(0,schema[2]);
+            Schema output_schema;std::vector<Expression> expressions;
+            auto a=bind_column(1,"s",schema,schema[1].name),b=bind_column(1,"s",schema,schema[2].name);
             for(const auto &name:{"greatest","least"}){
-                project.expressions.push_back(scalar_expression(name,{a,b}));project.expressions.push_back(scalar_expression(name,{a,b,integer_expression(2)}));project.expressions.push_back(scalar_expression(name,{null_expression({}),null_expression({})}));
+                expressions.push_back(scalar_expression(name,{a,b}));expressions.push_back(scalar_expression(name,{a,b,integer_expression(2)}));expressions.push_back(scalar_expression(name,{null_expression({}),null_expression({})}));
             }
-            for(const auto &e:project.expressions)project.schema.push_back({uint32_t(project.schema.size()+1),"f"+std::to_string(project.schema.size()),e->type,e->nullable});
-            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            for(const auto &e:expressions)output_schema.push_back({uint32_t(output_schema.size()+1),"f"+std::to_string(output_schema.size()),e->type,e->nullable});
+            const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("extrema_input",fixed);
+            std::vector<BoundProjection> projections;
+            for(size_t i=0;i<expressions.size();++i)projections.push_back({output_schema[i].name,expressions[i]});
+            test::query_outputs(query,projections);
+            write_native_query_fixture(query,"extrema_input",fixed,source,output_schema,output);
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT greatest(a,b),greatest(a,b,2),NULL::BIGINT,least(a,b),least(a,b,2),NULL::BIGINT FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"extremum NULL/constant/mixed widths/multiple chunks mismatch");
@@ -1576,14 +1578,16 @@ int main(int argc,char **argv) {
             const auto source=directory/"concat-ws.parquet",output=directory/"concat-ws-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%5=0 THEN NULL ELSE '💠' END::VARCHAR AS sep,CASE WHEN i%3=0 THEN NULL ELSE '你好' END::VARCHAR AS a,CASE WHEN i%7=0 THEN NULL ELSE '' END::VARCHAR AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"sep",{TypeKind::Varchar},true},{2,"a",{TypeKind::Varchar},true},{3,"b",{TypeKind::Varchar},true}};
-            LocalPlan plan;plan.version=30;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+            Schema output_schema;std::vector<Expression> expressions;
             auto literal=[](std::string s){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},std::move(s),0,{}});};
-            auto sep=column(0,schema[0]),a=column(0,schema[1]),b=column(0,schema[2]);
-            project.expressions={scalar_expression("concat_ws",{sep,a,b,literal("x")}),scalar_expression("concat_ws",{literal("|"),a,b,literal("")}),scalar_expression("concat_ws",{sep}),scalar_expression("concat_ws",{literal("|"),null_expression({TypeKind::Varchar}),null_expression({TypeKind::Varchar})})};
-            for(const auto &e:project.expressions)project.schema.push_back({uint32_t(project.schema.size()+1),"f"+std::to_string(project.schema.size()),e->type,e->nullable});
-            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
-            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            auto sep=bind_column(1,"s",schema,schema[0].name),a=bind_column(1,"s",schema,schema[1].name),b=bind_column(1,"s",schema,schema[2].name);
+            expressions={scalar_expression("concat_ws",{sep,a,b,literal("x")}),scalar_expression("concat_ws",{literal("|"),a,b,literal("")}),scalar_expression("concat_ws",{sep}),scalar_expression("concat_ws",{literal("|"),null_expression({TypeKind::Varchar}),null_expression({TypeKind::Varchar})})};
+            for(const auto &e:expressions)output_schema.push_back({uint32_t(output_schema.size()+1),"f"+std::to_string(output_schema.size()),e->type,e->nullable});
+            const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("concat_input",fixed);
+            std::vector<BoundProjection> projections;
+            for(size_t i=0;i<expressions.size();++i)projections.push_back({output_schema[i].name,expressions[i]});
+            test::query_outputs(query,projections);
+            write_native_query_fixture(query,"concat_input",fixed,source,output_schema,output);
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT concat_ws(sep,a,b,'x'),concat_ws('|',a,b,''),CASE WHEN sep IS NULL THEN NULL ELSE '' END,'' FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"CONCAT_WS separator/NULL/empty/UTF8/multiple chunks mismatch");

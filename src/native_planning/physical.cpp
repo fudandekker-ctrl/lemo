@@ -74,6 +74,17 @@ void require(bool condition, const std::string &message) {
 bool intrinsic_nonnull(const d::Expression &expression) {
     if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT)
         return !expression.Cast<d::BoundConstantExpression>().GetValue().IsNull();
+    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION) {
+        const auto &function = expression.Cast<d::BoundFunctionExpression>();
+        const auto name = function.Function().GetName().GetIdentifierName();
+        const auto &children = function.GetChildren();
+        if ((name == "greatest" || name == "least") && expression.GetReturnType().IsNumeric()) {
+            for (const auto &child : children)
+                if (child->GetReturnType() == expression.GetReturnType() && intrinsic_nonnull(*child)) return true;
+        }
+        if (name == "concat_ws" && expression.GetReturnType() == d::LogicalType::VARCHAR && !children.empty())
+            return children.front()->GetReturnType() == d::LogicalType::VARCHAR && intrinsic_nonnull(*children.front());
+    }
     if (expression.GetReturnType() != d::LogicalType::BOOLEAN) return false;
     const auto type = expression.GetExpressionType();
     if (d::BoundComparisonExpression::IsComparison(expression))
