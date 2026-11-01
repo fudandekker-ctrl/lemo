@@ -4,12 +4,96 @@
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/tableref/emptytableref.hpp>
+#include <duckdb/planner/operator/logical_extension_operator.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/execution/column_binding_resolver.hpp>
+#include <duckdb/execution/physical_plan_generator.hpp>
 #include <stdexcept>
 #include <algorithm>
 
 namespace cspark {
 namespace {
 namespace d = duckdb;
+// A distributed Map has already selected its Join associations. Expose its
+// inputs and expressions to local optimization, but lower the selected Join
+// directly through DuckDB's physical planner, just as Spark's pipeline collapse
+// consumes physical Joins rather than reopening their relational Join graph.
+// This adapter is connection-local and is never part of the serialized plan.
+class LogicalMapJoin : public d::LogicalExtensionOperator {
+public:
+    explicit LogicalMapJoin(d::unique_ptr<d::LogicalOperator> op)
+        : join_(d::unique_ptr_cast<d::LogicalOperator, d::LogicalComparisonJoin>(std::move(op))) {
+        types = join_->types;
+        children = std::move(join_->children);
+        for (auto &condition : join_->conditions) {
+            if (condition.IsComparison()) {
+                expressions.push_back(std::move(condition.LeftReference()));
+                expressions.push_back(std::move(condition.RightReference()));
+            } else expressions.push_back(std::move(condition.JoinExpressionReference()));
+        }
+        // The selected Join owns positional output projection maps. Declare
+        // its complete child layouts as dependencies so generic column pruning
+        // cannot renumber a hidden map. These references are not evaluated.
+        for (const auto &child : children) {
+            const auto bindings = child->GetColumnBindings();
+            for (size_t index = 0; index < bindings.size(); ++index)
+                expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(child->types[index], bindings[index]));
+        }
+        estimated_cardinality = join_->estimated_cardinality;
+        has_estimated_cardinality = join_->has_estimated_cardinality;
+    }
+    d::string GetExtensionName() const override { return "cspark_map_join"; }
+    bool SupportSerialization() const override { return false; }
+    d::vector<d::ColumnBinding> GetColumnBindings() override {
+        JoinAccess access(*this);
+        return join_->GetColumnBindings();
+    }
+    d::vector<d::TableIndex> GetTableIndex() const override { return join_->GetTableIndex(); }
+    void ResolveColumnBindings(d::ColumnBindingResolver &resolver, d::vector<d::ColumnBinding> &) override {
+        JoinAccess access(*this);
+        resolver.VisitOperator(*join_);
+    }
+    d::PhysicalOperator &CreatePlan(d::ClientContext &, d::PhysicalPlanGenerator &planner) override {
+        JoinAccess access(*this);
+        join_->estimated_cardinality = estimated_cardinality;
+        join_->has_estimated_cardinality = has_estimated_cardinality;
+        return planner.CreatePlan(static_cast<d::LogicalOperator &>(*join_));
+    }
+protected:
+    void ResolveTypes() override {
+        JoinAccess access(*this);
+        join_->ResolveOperatorTypes();
+        types = join_->types;
+    }
+private:
+    // DuckDB's Join resolver handles comparison sides separately and residuals
+    // against both inputs. Reuse it, including projection maps and Join types.
+    // Swapping back also retains expressions rewritten by the local optimizer.
+    class JoinAccess {
+    public:
+        explicit JoinAccess(LogicalMapJoin &owner) : owner_(owner) { swap(); }
+        ~JoinAccess() { swap(); }
+    private:
+        void swap() {
+            owner_.children.swap(owner_.join_->children);
+            size_t index = 0;
+            for (auto &condition : owner_.join_->conditions) {
+                if (condition.IsComparison()) {
+                    owner_.expressions[index++].swap(condition.LeftReference());
+                    owner_.expressions[index++].swap(condition.RightReference());
+                } else owner_.expressions[index++].swap(condition.JoinExpressionReference());
+            }
+        }
+        LogicalMapJoin &owner_;
+    };
+    d::unique_ptr<d::LogicalComparisonJoin> join_;
+};
+void lower_map_joins(d::unique_ptr<d::LogicalOperator> &root) {
+    for (auto &child : root->children) lower_map_joins(child);
+    if (root->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
+        root = d::make_uniq<LogicalMapJoin>(std::move(root));
+}
 NativeFragmentSource native_source(const NativeTaskSource &source) {
     NativeFragmentSource result; result.port = source.port; result.identity = source.identity;
     for (const auto &field : source.schema) {
@@ -203,6 +287,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         bindings.push_back({std::move(definition), std::move(query)});
     }
     if (bindings.size() != inputs.size()) throw std::invalid_argument("unused native file input");
-    return restore_native_fragment(connection, native_fragment(fragment), bindings);
+    auto root = restore_native_fragment(connection, native_fragment(fragment), bindings);
+    if (fragment.partitioning.scope == NativePartitionScope::MapPipeline) lower_map_joins(root);
+    return root;
 }
 } // namespace cspark

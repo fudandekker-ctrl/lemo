@@ -30,6 +30,9 @@
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/expression/window_range_info.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_explain.hpp>
+#include <filesystem>
+#include <unistd.h>
 #include <algorithm>
 #include <functional>
 #include <cmath>
@@ -43,6 +46,7 @@ using cspark::NativeFragment;
 using cspark::NativeFragmentInput;
 using cspark::NativeFragmentSource;
 using Rows = std::vector<std::vector<std::string>>;
+std::string sql_string(const std::string &value) { return d::Value(value).ToSQLString(); }
 void require(bool ok, const std::string &message) { if (!ok) throw std::runtime_error(message); }
 void execute(d::Connection &connection, const std::string &sql) {
     auto result = connection.Query(sql);
@@ -465,6 +469,80 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void map_join_execution_contracts() {
+    using namespace cspark;
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("cspark-map-join-" + std::to_string(getpid()));
+    require(std::filesystem::create_directory(directory), "Map fixture already exists");
+    d::DuckDB database(nullptr), worker(nullptr);
+    d::Connection owner(database), receiver(worker);
+    // Freeze only the master's initial fixture tree. Worker optimizers keep
+    // their defaults on a separate database, as in production.
+    execute(owner,"SET disabled_optimizers='join_order,build_side_probe_side'");
+    const Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true},
+                        {3,"city",{TypeKind::Varchar},true}};
+    std::vector<NativeTaskSource> sources;
+    std::vector<NativeFileInput> inputs;
+    std::vector<std::string> relations;
+    for (uint32_t port = 1; port <= 3; ++port) {
+        sources.push_back({port,"map-fixture-"+std::to_string(port),schema});
+        register_native_fragment_source(owner,native_source_definition(sources.back()));
+        inputs.push_back({port,{},false,{}});
+        const auto values = port == 1 ? "(1,10,'A'),(1,10,'A'),(2,20,'B'),(NULL,30,NULL)" :
+                            port == 2 ? "(1,10,'B'),(2,20,'B'),(3,30,'C'),(NULL,30,'D')" :
+                                        "(10,1,'A'),(10,2,NULL),(30,3,'E'),(NULL,4,'F')";
+        const std::string rows = "SELECT k::BIGINT k,v::BIGINT v,city::VARCHAR city FROM (VALUES "+
+            std::string(values)+") t(k,v,city)";
+        // Materialized sources with unequal file counts, not VALUES replacing
+        // the task tree. Keep duplicates and NULLs in every input.
+        for (uint32_t file = 0; file < (port == 1 ? 4u : port == 2 ? 1u : 3u); ++file) {
+            const auto path = (directory/(std::to_string(port)+"-"+std::to_string(file)+".parquet")).string();
+            execute(receiver,"COPY ("+rows+") TO "+sql_string(path)+" (FORMAT PARQUET)");
+            inputs.back().locations.push_back(path);
+        }
+        std::string paths;
+        for (const auto &path : inputs.back().locations) { if (!paths.empty()) paths += ','; paths += sql_string(path); }
+        relations.push_back("read_parquet(["+paths+"])");
+    }
+    for (const std::string kind : {"INNER","LEFT","SEMI","ANTI"}) for (bool null_safe : {false,true}) {
+        const std::string equality = null_safe ? " IS NOT DISTINCT FROM " : "=";
+        const auto join = [&](const std::vector<std::string> &tables) {
+            return "SELECT a.k AS ak,p.v AS pv,p.city AS pc FROM "+tables[0]+" a RIGHT JOIN "+tables[1]+
+                " p ON a.k"+equality+"p.k "+kind+" JOIN "+tables[2]+
+                " b ON a.v"+equality+"b.k AND p.city<>b.city";
+        };
+        auto graph = plan_native_query(owner,parse(owner,join({"cspark_fragment_input_1()",
+            "cspark_fragment_input_2()","cspark_fragment_input_3()"})));
+        const auto native = serialize_native_map_fragment(owner,graph,2,{1,3});
+        auto output_schema = native_intermediate_schema(graph.types);
+        for (size_t index = 0; index < output_schema.size(); ++index) output_schema[index].name = native.names[index];
+        const auto fragment = native_task_fragment(native,sources,std::move(output_schema));
+        const auto restore = [&] { return restore_native_task(receiver,fragment,inputs); };
+        auto explain = d::make_uniq<d::LogicalExplain>(restore(),d::ExplainType::EXPLAIN_STANDARD,
+                                                     d::ProfilerPrintFormat::Default());
+        explain->ResolveOperatorTypes();
+        auto plan = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(explain)));
+        std::string physical;
+        for (const auto &row : collect(*plan)) {
+            require(row.size() == 2,"EXPLAIN fixture requires a resolved two-column schema");
+            if (row[0] == "physical_plan") physical += row[1];
+        }
+        const auto first_hash = physical.find("Hash Join");
+        require(physical.find("Nested Loop Join") == std::string::npos &&
+                first_hash != std::string::npos && physical.find("Hash Join",first_hash+1) != std::string::npos,
+                "Map Join lost its selected equality spine: "+physical);
+        auto actual_result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(restore()));
+        auto actual = collect(*actual_result);
+        auto expected_result = receiver.Query(join(relations));
+        auto expected = collect(*expected_result);
+        std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
+        require(actual == expected,"Map changed outer/semi/anti, residual, NULL or duplicate semantics");
+    }
+    require(!d::DBConfig::GetConfig(*receiver.context).IsOptimizerDisabled(d::OptimizerType::JOIN_ORDER) &&
+            !d::DBConfig::GetConfig(*receiver.context).IsOptimizerDisabled(d::OptimizerType::BUILD_SIDE_PROBE_SIDE),
+            "Map execution changed shared optimizer settings");
+    std::filesystem::remove_all(directory);
+}
 void optimizer_contract(){
     cspark::NativeOptimizerOptions options;duckdb::DBConfig config;
     cspark::apply_native_optimizer_options(config,options,false);
@@ -501,6 +579,7 @@ int main() {
         distribution_contracts();
         join_key_capability_contracts();
         optimizer_contract();
+        map_join_execution_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
