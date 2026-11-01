@@ -1,5 +1,6 @@
 #include <google/protobuf/unknown_field_set.h>
 #include "../task_plan_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "../../src/protocol/worker_wire.hpp"
@@ -659,6 +660,25 @@ void protocol_tests(const fs::path &root) {
     std::cout << "PASS protocol roundtrip, malformed data, identity, partition and file validation\n";
 }
 
+cspark::NativeTaskFragment execution_fragment(bool final = false, int64_t scale = 1, bool fail = false) {
+    using namespace cspark;
+    const auto schema = final ? partial_sum_schema() : raw_schema();
+    const TableDefinition source({"/fixture/input.parquet"},schema);
+    auto query = test::scan_query_fixture("task_input",source);
+    auto &block = query.native_blocks.front(); block.aggregation = true;
+    const auto key = test::query_column(query,1,schema[0].name);
+    block.groups = {key};
+    auto argument = test::query_column(query,1,schema[1].name);
+    if (scale != 1) argument = arithmetic_expression(ExpressionKind::Multiply,argument,integer_expression(scale));
+    const DataType decimal{TypeKind::Decimal,38,0};
+    block.aggregates = {{"sum",decimal,{cast_expression(argument,decimal)}}};
+    auto sum = test::aggregate_reference(decimal,1);
+    if (fail) sum = cast_expression(arithmetic_expression(ExpressionKind::Add,cast_expression(sum,DataType{}),
+        integer_expression(std::numeric_limits<int64_t>::max())),decimal);
+    test::query_outputs(query,{{"user_id",key},{final ? "total" : "partial_sum",sum}});
+    return test::fixed_task_fragment(query,{{"task_input",source}});
+}
+
 void execution_tests(const fs::path &root) {
     cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
     const auto input = root / "real-input.parquet";
@@ -667,8 +687,8 @@ void execution_tests(const fs::path &root) {
     cspark::TaskSpec spec;
     spec.identity = {"execution", 0, 0, 0};
     spec.inputs = {{input, fs::file_size(input)}};
-    spec.local_plan=cspark::test::aggregate_fragment(false,2);
-    spec.input_ports={{0,{0}}};spec.output_ports={{0,cspark::OutputLayout::Hash,3,0,1}};
+    spec.native_fragment=execution_fragment(false,2);
+    spec.input_ports={{spec.native_fragment->sources.at(0).port,{0}}};spec.output_ports={{0,cspark::OutputLayout::Hash,3,0,1}};
     spec.output_directory = root / cspark::task_name(spec.identity);
     cspark::execute_task(spec);
     const auto old = cspark::accept_result(spec);
@@ -682,7 +702,7 @@ void execution_tests(const fs::path &root) {
     rejects([&] { cspark::execute_task(spec); }, "reexecution overwriting a committed attempt");
     spec.identity.attempt_id = 1;
     spec.output_directory = root / cspark::task_name(spec.identity);
-    spec.local_plan=cspark::test::aggregate_fragment(false,3);
+    spec.native_fragment=execution_fragment(false,3);
     cspark::execute_task(spec);
     const auto selected = cspark::accept_result(spec);
     rejects([&] { cspark::test::selected_partition({old, selected}, 0); }, "both attempts for one logical producer");
@@ -695,8 +715,8 @@ void execution_tests(const fs::path &root) {
     reducer.operation = TaskOperation::LocalPlan;
     reducer.inputs = cspark::test::selected_partition({selected}, 0);
     reducer.output_directory = root / cspark::task_name(reducer.identity);
-    reducer.local_plan=cspark::test::aggregate_fragment(true);
-    reducer.input_ports={{0,{0}}};reducer.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+    reducer.native_fragment=execution_fragment(true);
+    reducer.input_ports={{reducer.native_fragment->sources.at(0).port,{0}}};reducer.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
     cspark::execute_task(reducer);
     const auto final = cspark::accept_result(reducer);
     require(final.outputs.size() == 1, "wrong reducer output metadata");
@@ -710,11 +730,10 @@ void execution_tests(const fs::path &root) {
     sink.identity = {"table-write", 2, 1, 0}; sink.operation = TaskOperation::LocalPlan;
     sink.inputs = {{input, fs::file_size(input)}};
     auto target=cspark::raw_schema();target[0].id=17;target[1].id=29;
-    sink.local_plan=cspark::test::identity_fragment(cspark::raw_schema());
-    cspark::LocalPlanNode project;project.id=1;project.kind=cspark::LocalNodeKind::Project;project.children={0};project.schema=target;
-    for(const auto &field:cspark::raw_schema())project.expressions.push_back(cspark::test::field(field));
-    sink.local_plan->nodes.push_back(project);sink.local_plan->outputs[0].node=1;
-    sink.input_ports={{0,{0}}};sink.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};sink.table_output=cspark::TableOutput{0,target};
+    const cspark::TableDefinition source({input},cspark::raw_schema());
+    const auto sink_query=cspark::test::scan_query_fixture("table_input",source);
+    sink.native_fragment=cspark::test::fixed_task_fragment(sink_query,{{"table_input",source}});
+    sink.input_ports={{sink.native_fragment->sources.at(0).port,{0}}};sink.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};sink.table_output=cspark::TableOutput{0,target};
     sink.output_directory=root/"table-write";
     sink = cspark::decode_task_spec(cspark::encode_task_spec(sink));
     cspark::RemoteTask table_request;
@@ -748,13 +767,17 @@ void execution_tests(const fs::path &root) {
     sink.table_output->schema[0].id = 17; sink.table_output->schema[0].nullable = false;
     sink.identity.attempt_id = 2; sink.output_directory = root / "invalid-table-write";
     sink.inputs.clear();sink.input_ports.clear();
-    sink.local_plan=cspark::test::constant_rows(target,{cspark::null_expression(),cspark::integer_expression(1)});
+    cspark::NativeQuery null_query;null_query.native_query_version=19;null_query.native_root=1;
+    null_query.relational=cspark::LogicalPlan{};null_query.native_blocks={cspark::NativeQueryBlock{}};
+    cspark::test::query_outputs(null_query,{{"user_id",cspark::cast_expression(cspark::null_expression(),target[0].type)},
+        {"amount",cspark::integer_expression(1)}});
+    sink.native_fragment=cspark::test::fixed_task_fragment(null_query,{});
     rejects([&] { cspark::execute_task(sink); }, "required table column NULL");
     require(!fs::exists(sink.output_directory), "invalid table sink published");
     auto invalid = spec;
     invalid.identity.attempt_id = 2;
     invalid.output_directory = root / cspark::task_name(invalid.identity);
-    cspark::test::execution_error(*invalid.local_plan);
+    invalid.native_fragment=execution_fragment(false,3,true);
     rejects([&] { cspark::execute_task(invalid); }, "typed execution error");
     require(!fs::exists(invalid.output_directory), "failed task published committed output");
     require(!fs::exists(fs::path(invalid.output_directory.string() + ".tmp") / "manifest.txt"),

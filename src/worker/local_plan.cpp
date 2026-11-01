@@ -1865,11 +1865,10 @@ DuckDBPlan bind_local_output(LocalPlan plan, std::vector<LocalInputBinding> inpu
     }};
 }
 void execute_local_output(LocalPlan plan,std::vector<LocalInputBinding> inputs,uint32_t output_port,
-    DuckDBExecutor &executor,const std::filesystem::path &temporary,
+    DuckDBExecutor &executor,
     const std::function<bool(duckdb_data_chunk)> &consume) {
     // DuckDB owns task-local evaluation, optimization and error propagation.
     // Fallibility does not require a separate query or a Parquet barrier.
-    (void)temporary;
     executor.check_stopped();
     executor.query(bind_local_output(std::move(plan),std::move(inputs),output_port),consume);
 }

@@ -26,7 +26,7 @@ std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vecto
             executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); });
         }
     } writer_registration{executor, hdfs};
-    execute_local_output(plan, bindings, port.port, executor, temporary, [&](duckdb_data_chunk chunk) {
+    execute_local_output(plan, bindings, port.port, executor, [&](duckdb_data_chunk chunk) {
         writer->append(chunk);
         return true;
     });

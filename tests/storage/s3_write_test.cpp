@@ -1,4 +1,7 @@
+// Read the platform declaration before DuckDB defines its internal __restrict macro.
+#include <spawn.h>
 #include "../task_plan_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "../../src/cli/worker_host.hpp"
 #include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
@@ -17,7 +20,6 @@
 #include <chrono>
 #include <csignal>
 #include <fstream>
-#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char **environ;
@@ -47,7 +49,12 @@ int main(int argc, char **argv) {
             task.spec.local_plan=cspark::test::constant_rows(cspark::raw_schema(),{cspark::integer_expression(7),cspark::integer_expression(9)});
             task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};task.spec.table_output=cspark::TableOutput{0,cspark::raw_schema()};
             task.publication=cspark::RemoteTableWrite{catalog_server.endpoint(),"write",argv[3]};
-            bool rejected=false;try{client.submit(incarnation,task);}catch(const std::exception &){rejected=true;}
+            auto submission=task;submission.spec.local_plan.reset();
+            cspark::NativeQuery query;query.native_query_version=19;query.native_root=1;
+            query.relational=cspark::LogicalPlan{};query.native_blocks={cspark::NativeQueryBlock{}};
+            cspark::test::query_outputs(query,{{"user_id",cspark::integer_expression(7)},{"amount",cspark::integer_expression(9)}});
+            submission.spec.native_fragment=cspark::test::fixed_task_fragment(query,{});
+            bool rejected=false;try{client.submit(incarnation,submission);}catch(const std::exception &){rejected=true;}
             if(!rejected || client.stats().executions || !store.published_files("write").empty())
                 throw std::runtime_error("retired publication executed or changed receipts");
             const auto recovery=root/"worker"/("session-"+incarnation)/"publications"/cspark::remote_task_key(task.spec.identity);
