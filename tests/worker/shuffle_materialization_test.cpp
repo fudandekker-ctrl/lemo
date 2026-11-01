@@ -240,6 +240,16 @@ void native_join_contract(const fs::path &root) {
         }
         require(selected==inputs.size()+right.size()+6,"native Join did not select all scan/Join tasks");
     }
+    const auto dependency = test::native_shuffle_tasks(left,6);
+    require(dependency.stages.size()==2 && dependency.stages[0].tasks.size()==3 && dependency.stages[1].tasks.size()==6,
+        "native dependency fixture changed task/bucket counts");
+    test::RegisteredCoordinator query(root/"dependency-query",{server.endpoint()});
+    const auto output = query.execute(dependency);
+    const auto expected = "SELECT * FROM "+scan(left);
+    const auto actual = "SELECT * FROM read_parquet("+sql_string(output.string())+")";
+    require(executor.query("("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")").rows==0,
+        "native dependency fixture changed the input bag");
+
 }
 void worker_policy_contract(const fs::path &root, bool buffered) {
     require(fs::create_directory(root), "policy fixture exists");

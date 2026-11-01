@@ -1,4 +1,5 @@
 #include "../task_plan_fixture.hpp"
+#include "../native_task_plan_fixture.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/master/materialization.hpp"
@@ -152,7 +153,7 @@ void tracker_ports() {
 }
 
 void tracker_table_handoff() {
-    auto plan=cspark::test::partitioned_scan({"/tmp/source"},1);
+    auto plan=cspark::test::native_partitioned_scan({"/tmp/source"},1);
     auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
     OutputTracker tracker(plan,"q",std::string(64,'a'));
     ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::LocalPlan,{{0,"/objects/table",1,30}},true};

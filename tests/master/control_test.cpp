@@ -1,4 +1,3 @@
-#include "../task_plan_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
@@ -125,7 +124,7 @@ void fifo() {
     check(queue.describe() == "CSPARK_SCHEDULING 1 FIFO 0" && reservations.empty(), "queue did not converge");
 }
 void stages(const fs::path &root) {
-    const auto plan = cspark::test::aggregate_tasks({root / "source.parquet"}, 2);
+    const auto plan = cspark::test::native_shuffle_tasks({root / "source.parquet"}, 2);
     const auto order = validate_plan(plan);
     check(order.size() >= 2, "expected stage dependency fixture");
     const auto parent = order.front(), child = order.back();
@@ -961,7 +960,7 @@ void coordinator_dispatch(const fs::path &root) {
         inputs.push_back(root / ("source-" + std::to_string(i)));
         std::ofstream(inputs.back()) << "fixture input is never executed";
     }
-    const auto plan = cspark::test::aggregate_tasks(inputs, 2);
+    const auto plan = cspark::test::native_shuffle_tasks(inputs, 2);
     auto execution = std::async(std::launch::async, [&] {
         try { coordinator.execute(plan); return false; } catch (const Cancelled &) { return true; }
     });

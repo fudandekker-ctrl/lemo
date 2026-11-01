@@ -37,6 +37,24 @@ inline ExecutionPlan native_partitioned_scan(const std::vector<std::filesystem::
     ExecutionPlan plan; plan.partition_count = partitions; plan.partition_rule = PartitionRule::DuckDBHash;
     plan.stages = {scan}; validate_plan(plan); return plan;
 }
+// Lifecycle/statistics fixtures need a dependency graph, not a local aggregate.
+// Keep one scan Task per file and one consumer per original Hash bucket.
+inline ExecutionPlan native_shuffle_tasks(const std::vector<std::filesystem::path> &files,
+                                         uint32_t partitions = 2) {
+    auto plan = native_partitioned_scan(files, partitions);
+    PlanStage consume; consume.id = 1; consume.native_fragment = plan.stages.front().native_fragment;
+    for (uint32_t bucket = 0; bucket < partitions; ++bucket) {
+        PlanTask task; task.id = bucket;
+        PlanInputPort port{consume.native_fragment->sources.front().port, {}, PartitionReadKind::Shuffle, 1};
+        for (const auto &producer : plan.stages.front().tasks) {
+            port.inputs.push_back(task.inputs.size());
+            task.inputs.push_back({{}, ProducerPartition{0, producer.id, bucket, 0}});
+        }
+        task.input_ports = {port}; task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        consume.tasks.push_back(std::move(task));
+    }
+    plan.stages.push_back(std::move(consume)); plan.result_stage = 1; validate_plan(plan); return plan;
+}
 // The original two-sided Hash Join topology, with production-native fragments.
 inline ExecutionPlan native_join_tasks(const std::vector<std::filesystem::path> &left,
                                       const std::vector<std::filesystem::path> &right, uint32_t partitions = 2) {
