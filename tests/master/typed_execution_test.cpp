@@ -161,31 +161,27 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
 // This describes one test topology and performs no planning or optimization.
 ExecutionPlan diamond_plan(const fs::path &a,const fs::path &b) {
     const Schema schema{{17,"k",{},true},{18,"v",{},true}};
-    LocalPlan source;source.inputs={{0,schema}};
-    LocalPlanNode input;input.schema=schema;source.nodes={input};source.outputs={{0,0,true}};
-    auto producer=typed(0,source);producer.exchanges={{20,0,ExchangeKind::Hash,3,17}};
+    const TableDefinition source({a,b},schema);
+    auto query=test::scan_query_fixture("diamond_source",source);query.native_blocks[0].output_schema=schema;
+    PlanStage producer;producer.id=0;producer.native_fragment=test::fixed_task_fragment(query,{{"diamond_source",source}});
+    require(producer.native_fragment->partitioning.scope==NativePartitionScope::RowLocal && producer.native_fragment->sources[0].port==1,
+        "diamond producer lost scan proof or mapped input port");
+    producer.exchanges={{20,0,ExchangeKind::Hash,3,17}};
     for(const auto &file:{a,b}) {
         PlanTask task;task.id=producer.tasks.size();task.inputs={{file,{}}};
-        task.input_ports={{0,{0},PartitionReadKind::Source,0}};
+        task.input_ports={{1,{0},PartitionReadKind::Source,0}};
         task.output_ports={{0,OutputLayout::Hash,3,0,17}};
         producer.tasks.push_back(task);
     }
-    LocalPlan local;local.inputs={{0,schema},{1,schema}};
-    auto right=input;right.id=1;right.input_port=1;
-    LocalPlanNode inputs;inputs.id=2;inputs.kind=LocalNodeKind::UnionAll;inputs.children={0,1};inputs.schema=schema;
-    local.nodes={input,right,inputs};
-    for(uint32_t branch=0;branch<2;++branch) {
-        LocalPlanNode filter;filter.id=3+branch;filter.kind=LocalNodeKind::Filter;filter.children={2};filter.schema=schema;
-        filter.predicate=comparison_expression(branch?"<=":">=",column(0,schema[0]),integer_expression(branch?2:1));
-        local.nodes.push_back(filter);
-    }
-    LocalPlanNode united;united.id=5;united.kind=LocalNodeKind::UnionAll;united.children={3,4};united.schema=schema;
-    local.nodes.push_back(united);local.outputs={{0,5,true}};
-    auto consumer=typed(1,local);
+    PlanStage consumer;consumer.id=1;
+    consumer.native_fragment=test::fixed_task_fragment(test::diamond_query_fixture(source),{{"diamond_left",source},{"diamond_right",source}});
+    require(consumer.native_fragment->partitioning.scope==NativePartitionScope::GroupedUnionLocal &&
+        consumer.native_fragment->sources.size()==2 && consumer.native_fragment->sources[0].port==1 && consumer.native_fragment->sources[1].port==2,
+        "diamond normalization or mapped source ports were not proved");
     for(uint32_t bucket=0;bucket<3;++bucket) {
         PlanTask task;task.id=bucket;
         for(uint32_t port=0;port<2;++port) {
-            PlanInputPort read{port,{},PartitionReadKind::Shuffle,20};read.read_group=0;
+            PlanInputPort read{port+1,{},PartitionReadKind::Shuffle,20};read.read_group=0;
             read.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ProducerPartition{0,port,bucket,0}});
             task.input_ports.push_back(read);
         }
@@ -199,6 +195,21 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
     auto missing_group=diamond;missing_group.stages.back().tasks.front().input_ports.back().read_group.reset();
     bool rejected=false;try{validate_plan(missing_group);}catch(const std::exception &){rejected=true;}
     require(rejected,"incomplete cloned dependency accepted");
+    require(diamond.stages[0].tasks.size()==2 && diamond.stages[1].tasks.size()==3 && diamond.stages[0].exchanges[0].buckets==3,
+        "diamond changed Task count or three-bucket Exchange");
+    for(unsigned fault=0;fault<8;++fault) {
+        auto bad=diamond;auto &task=bad.stages[1].tasks[0];
+        if(fault==0)task.input_ports[1].read_group=1;
+        if(fault==1)task.input_ports[1].inputs.clear();
+        if(fault==2)task.inputs[1].producer->task_id=0;
+        if(fault==3)task.inputs[1].producer->partition=1;
+        if(fault==4)task.input_ports[1].exchange=21;
+        if(fault==5)task.input_ports[1].kind=PartitionReadKind::Gather;
+        if(fault==6)task.input_ports.pop_back();
+        if(fault==7)bad.stages[1].tasks[1].inputs=task.inputs;
+        bool refused=false;try{validate_plan(bad);}catch(const std::exception &){refused=true;}
+        require(refused,"diamond admitted mixed/incomplete/repeated grouped input");
+    }
     const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.id==0;});
     require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost shared producer partitions");
     const auto wire=encode_plan(diamond,"diamond");

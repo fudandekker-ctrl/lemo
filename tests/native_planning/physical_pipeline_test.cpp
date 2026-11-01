@@ -2479,6 +2479,36 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void grouped_union_proof_contract(const TableCatalog &tables) {
+    const auto source=tables.at("l");const auto query=test::diamond_query_fixture(source);
+    auto build=build_native_physical_query(query,{{"diamond_left",source},{"diamond_right",source}});
+    auto logical=build.session->copy_logical_plan();
+    check(native_grouped_union_graph(*logical.root),"diamond normalization did not prove symmetric branch recipes");
+    const auto fragment=test::fixed_task_fragment(query,{{"diamond_left",source},{"diamond_right",source}});
+    check(fragment.format_version==24 && native_task_protocol(fragment)==33 && fragment.partitioning.scope==NativePartitionScope::GroupedUnionLocal,
+        "diamond missing independent versioned proof");
+    for(unsigned mode=0;mode<4;++mode) {
+        auto changed=query;
+        if(mode==0)changed.native_blocks[0].filter=comparison_expression(">=",test::query_column(changed,1,"k"),integer_expression(0));
+        if(mode==1)changed.native_blocks[4].inputs[0].query=1;
+        if(mode==2){changed.native_blocks[3].has_slice=true;changed.native_blocks[3].limit=1;}
+        if(mode==3)std::swap(changed.native_blocks[0].projections[0].expression,changed.native_blocks[0].projections[1].expression);
+        auto other=build_native_physical_query(changed,{{"diamond_left",source},{"diamond_right",source}});
+        auto tree=other.session->copy_logical_plan();check(!native_grouped_union_graph(*tree.root),"diamond proved asymmetric/global computation");
+        auto forged=test::fixed_task_fragment(changed,{{"diamond_left",source},{"diamond_right",source}});
+        forged.format_version=24;forged.partitioning={NativePartitionScope::GroupedUnionLocal,{}};
+        bool rejected=false;try{duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);(void)restore_native_task_plan(connection,forged);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected,"diamond restore trusted forged branch symmetry");
+    }
+    auto doubled=query;doubled.native_blocks.back().right=4;
+    auto repeated=build_native_physical_query(doubled,{{"diamond_left",source},{"diamond_right",source}});
+    auto repeated_tree=repeated.session->copy_logical_plan();
+    check(repeated_tree.root->type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
+        "identical branches no longer exercise the fixed common-subplan boundary");
+    check(!native_grouped_union_graph(*repeated_tree.root),"diamond admitted a materialized common subplan");
+}
+
 void union_local_contracts(const TableCatalog &tables) {
     auto query=test::scan_query_fixture("l",tables.at("l"));
     query.relational->relations.push_back({2,"r","s",TableDefinition({},tables.at("r").schema)});
@@ -2741,6 +2771,7 @@ int main() {
         integer_series_nonnull_contracts(tables);
         empty_output_nonnull_contracts();
         union_local_contracts(tables);
+        grouped_union_proof_contract(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);

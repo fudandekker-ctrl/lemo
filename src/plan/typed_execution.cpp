@@ -193,7 +193,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23), "native Stage requires format 2 through 23");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24), "native Stage requires format 2 through 24");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -400,6 +400,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         };
 
         for (const auto &stage : plan.stages) {
+            std::optional<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>> grouped_domain;
+            std::set<uint32_t> grouped_buckets;
             for (const auto &exchange : stage.exchanges)
                 require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Broadcast || (exchange.kind==ExchangeKind::Range && stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Route),
                     "unsupported native exchange kind");
@@ -432,6 +434,35 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                         // and exclusive Shuffle bucket ownership for the probe.
                         if (port.kind != PartitionReadKind::Source) for(auto index:port.inputs)require(task.inputs.at(index).producer.has_value(),"native Broadcast requires selected producer blocks");
                     }
+                    continue;
+                }
+                if (contract.scope == NativePartitionScope::GroupedUnionLocal) {
+                    require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.physical_read && stage.shuffle_reads.empty() &&
+                        !task.native_variant && !task.partition_id && task.input_ports.size()==plan_native_fragment(stage,task).sources.size() &&
+                        task.output_ports.size()==1 && task.output_ports[0].layout==OutputLayout::Single && task.output_ports[0].buckets==1 &&
+                        task.output_ports[0].partition==0,
+                        "grouped Union requires one fixed computation and all source ports");
+                    std::optional<uint32_t> bucket;
+                    std::set<Block> selected;
+                    for(const auto &port:task.input_ports) {
+                        require(port.kind==PartitionReadKind::Shuffle && port.read_group && !port.inputs.empty(),"grouped Union requires grouped Shuffle reads");
+                        for(auto index:port.inputs) {
+                            require(index<task.inputs.size() && task.inputs[index].producer.has_value(),"grouped Union requires producer blocks");
+                            const auto &ref=*task.inputs[index].producer;
+                            const auto domain=std::make_tuple(*port.read_group,ref.stage_id,ref.port,port.exchange);
+                            require(!grouped_domain || *grouped_domain==domain,"grouped Union mixed dependency domain");grouped_domain=domain;
+                            require(!bucket || *bucket==ref.partition,"grouped Union mixed buckets");bucket=ref.partition;
+                            require(selected.emplace(ref.task_id,ref.port,ref.partition).second,"grouped Union repeated producer block");
+                        }
+                    }
+                    require(grouped_domain && bucket && grouped_buckets.insert(*bucket).second,"grouped Union duplicate/empty bucket owner");
+                    const auto parent=std::get<1>(*grouped_domain), output=std::get<2>(*grouped_domain), exchange=std::get<3>(*grouped_domain);
+                    const auto edge=exchanges.find(exchange);
+                    require(stages.count(parent) && edge!=exchanges.end() && edge->second.first==parent && edge->second.second->port==output &&
+                        edge->second.second->kind==ExchangeKind::Hash && stage.tasks.size()==edge->second.second->buckets,"grouped Union requires complete Hash bucket owners");
+                    std::set<Block> expected;
+                    for(const auto &block:emitted(parent,output))if(std::get<2>(block)==*bucket)expected.insert(block);
+                    require(!expected.empty() && selected==expected,"grouped Union incomplete bucket coverage");
                     continue;
                 }
                 if (contract.scope == NativePartitionScope::UnionLocal) {
@@ -768,7 +799,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 // Concatenated branch tasks share one row-local identity
                 // fragment. Each read group remains a separate parent dataset
                 // and must pass the exact block-coverage checks below.
-                const bool row_group = contract.scope == NativePartitionScope::RowLocal &&
+                const bool row_group = (contract.scope == NativePartitionScope::RowLocal || contract.scope == NativePartitionScope::GroupedUnionLocal) &&
                     (port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::Gather);
                 require((!port.read_group || row_narrow || row_group || has_native_partition_domains(stage)) && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
                     port.kind == PartitionReadKind::Gather || row_narrow || broadcast || skew), "unsupported native read kind");

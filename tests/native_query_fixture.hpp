@@ -42,6 +42,24 @@ inline NativeQuery join_query_fixture(const TableCatalog &tables, const std::str
     block.joins.push_back({0,1,2,kind,join_key_fixture(query_column(query,1,"k"),query_column(query,2,"k"),null_safe)});block.join_root=3;
     return query;
 }
+// The two filter branches deliberately reference the same two-port Union.
+inline NativeQuery diamond_query_fixture(const TableDefinition &source) {
+    auto query=scan_query_fixture("diamond_left",source);auto &blocks=query.native_blocks;
+    blocks[0].output_schema=source.schema;
+    query.relational->relations.push_back({2,"diamond_right","s",TableDefinition({},source.schema)});
+    auto right=blocks[0];right.inputs[0].source=2;blocks.push_back(right);
+    NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=source.schema;
+    blocks.push_back(combined);
+    for(bool upper:{false,true}) {
+        NativeQueryBlock branch;branch.inputs={{0,3,"shared",source.schema}};
+        branch.joins={{1,0,0,NativeJoinKind::Inner,{}}};branch.join_root=1;branch.output_schema=source.schema;
+        const auto key=bind_column(1,"shared",source.schema,"k");
+        branch.filter=comparison_expression(upper?"<=":">=",key,integer_expression(upper?2:1));
+        for(const auto &field:source.schema)branch.projections.push_back({field.name,bind_column(1,"shared",source.schema,field.name)});
+        blocks.push_back(branch);
+    }
+    combined.left=4;combined.right=5;blocks.push_back(combined);query.native_root=6;return query;
+}
 inline Expression aggregate_reference(const DataType &type, uint32_t slot, bool nullable=true) {
     BoundExpression value{ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_aggregate";value.integer=slot;
     return std::make_shared<const BoundExpression>(value);

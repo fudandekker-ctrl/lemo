@@ -568,3 +568,9 @@ ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选
 scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
 
 本阶段 ExecutionPlan 只接纳互相独立的 Source 端口，不接纳 read_group、Narrow／Shuffle／Gather，也不据此接通共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。该证明不改变主规划器已有逐分支拼域、Task 变体或恢复权威。
+
+## 格式24：共享分组袋局部证明与 Task33
+
+scope15（GroupedUnionLocal）与格式24／Task33一一对应；仍使用既有 composition 能力和来源列表，不改 RowLocal、UnionLocal 或旧格式。恢复原生树后，按来源槽规范化各端口的扫描／投影／过滤链，再用固定 DuckDB Expression::Equals 比较计算链多重集，保留重复次数和链内顺序。只接纳各来源完整物理名称／类型一致、链多重集对称的纯 UNION ALL 树；拒绝相关／参数／聚合／窗口／易变／可能报错表达式和预算外树，CTE及其他算子不进入证明。格式24不得套入Task23／25等历史信封，旧Worker32不接收；Worker和注册能力上限同步为33，旧任务最低版本不变。
+
+ExecutionPlan 首批只允许一个共享 read_group：全部端口为 Shuffle，来自同一父Stage／输出端口／Hash Exchange，Schema精确一致。每个Task完整读取一个桶，全部桶由互不重复的Task覆盖；不允许跨桶、缺块、重复块、分组混用、变体／物理读取修订或额外消费端Exchange，输出保持单端口Single。已有read_group及ProducerPartition编码继续负责来源身份，派发不增加第二套恢复状态。

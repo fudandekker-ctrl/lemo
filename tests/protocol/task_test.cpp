@@ -281,6 +281,14 @@ void protocol_tests(const fs::path &root) {
             if(which==2)bad.native_fragment->window=true;
             rejects([&]{cspark::encode_task_spec(bad);},"Union local admitted incompatible metadata");
         }
+        auto grouped=concatenated;grouped.native_fragment->format_version=24;grouped.native_fragment->partitioning.scope=cspark::NativePartitionScope::GroupedUnionLocal;
+        const auto grouped_wire=cspark::encode_task_spec(grouped);
+        require(grouped_wire.rfind("CSPARK_TASK 33\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(grouped_wire))==grouped_wire,"grouped Union Task33 roundtrip");
+        require(!cspark::task_protocol_compatible(grouped,32) && cspark::task_protocol_compatible(grouped,33),"grouped Union admitted old Worker32");
+        for(const auto version:{23,25,32}) {
+            auto old=grouped_wire;old.replace(0,std::string("CSPARK_TASK 33").size(),"CSPARK_TASK "+std::to_string(version));
+            rejects([&]{cspark::decode_task_spec(old);},"grouped Union admitted old Task envelope");
+        }
         auto retained=reused;retained.native_fragment->format_version=21;
         retained.native_fragment->partitioning={cspark::NativePartitionScope::HashJoin,{{1,1},{2,1}}};
         retained.native_fragment->output_lineage={{1,{1,1}}};
