@@ -38,6 +38,26 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
+void write_native_window_fixture(cspark::NativeQuery query,const std::string &name,
+    const cspark::TableDefinition &fixed,const std::filesystem::path &source,
+    const cspark::Schema &output_schema,const std::filesystem::path &output) {
+    using namespace cspark;
+    query.native_blocks.at(query.native_root-1).output_schema=output_schema;
+    const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+        test::fixed_task_fragment(query,{{name,fixed}})));
+    require(fragment.sources.size()==1,"window fixture lost its single scan dependency");
+    NativeFileInput input;input.port=fragment.sources.front().port;input.locations={source.string()};
+    const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+        return restore_native_task(connection,fragment,{input});
+    }};
+    DuckDBExecutor executor(output.string()+".spill");
+    ParquetOutputWriter writer(executor,output_schema,{output});
+    executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+}
+cspark::Expression native_window_reference(const cspark::DataType &type,uint32_t slot,bool nullable) {
+    cspark::BoundExpression value{cspark::ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_window";value.integer=slot;
+    return std::make_shared<const cspark::BoundExpression>(value);
+}
 void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
     const auto selected=directory/"shuffle-selected.parquet",corrupt=directory/"shuffle-same-size.parquet";
@@ -375,12 +395,15 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{TypeKind::Timestamp},true}};
         const auto source=directory/"calendar-range-chunks.parquet",output=directory/"calendar-range-chunks-result.parquet";
         executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL WHEN i%17=0 THEN 'infinity'::TIMESTAMP WHEN i%19=0 THEN '-infinity'::TIMESTAMP ELSE TIMESTAMP '2024-02-29 12:00:00.123456'+(i%7)*INTERVAL '1 day' END AS key FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-        LocalPlan plan;plan.version=59;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
-        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
-        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"count",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
-        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Following;frame.end=LocalWindowBoundary::Following;frame.start_calendar=CalendarOffset{};frame.end_calendar=CalendarOffset{};window.range_frame=frame;
-        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
-        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const TableDefinition fixed({source},fields);auto query=test::scan_query_fixture("calendar_zero",fixed);
+        NativeQueryWindow window;window.function="count_star";window.type={};window.frame_unit=NativeWindowFrameUnit::Range;
+        window.order={{test::query_column(query,1,"key"),false,true}};window.exclusion=NativeWindowExclusion::Ties;
+        window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;
+        window.start_calendar=CalendarOffset{};window.end_calendar=CalendarOffset{};
+        auto &block=query.native_blocks.front();block.windows={window};
+        block.projections.push_back({"count",native_window_reference({},1,false)});
+        auto output_schema=fields;output_schema.push_back({3,"count",{},false});
+        write_native_window_fixture(query,"calendar_zero",fixed,source,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT *,1::BIGINT count FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"calendar zero/NULL/infinite peers/EXCLUDE TIES across chunks");
     }
@@ -403,14 +426,21 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{TypeKind::Integer},true},{3,"m",{},true}};
         const auto source=directory/("empty-count-"+std::to_string(unit)+".parquet"),output=directory/("empty-count-result-"+std::to_string(unit)+".parquet");
         executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL ELSE i%17 END::INTEGER AS \"key\",CASE WHEN i%13=0 THEN NULL ELSE i END::BIGINT m FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-        LocalPlan plan;plan.version=55;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
-        LocalPlanNode window;window.id=1;window.kind=unit==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowRows;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
-        window.aggregates={{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Count,column(0,fields[2])},{LocalAggregateKind::Count,integer_expression(1)}};
-        window.schema.push_back({4,"n",{},false});window.schema.push_back({5,"nm",{},false});window.schema.push_back({6,"n1",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
-        if(unit==2)window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,integer_expression(1),integer_expression(30)};
-        else window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,1,30,unit==1};
-        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
-        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const TableDefinition fixed({source},fields);auto query=test::scan_query_fixture("empty_count",fixed);
+        auto &block=query.native_blocks.front();auto output_schema=fields;
+        const std::vector<std::string> names{"n","nm","n1"};
+        for(size_t index=0;index<names.size();++index) {
+            NativeQueryWindow window;window.function=index==0?"count_star":"count";window.type={};
+            if(index)window.arguments={index==1?test::query_column(query,1,"m"):integer_expression(1)};
+            window.frame_unit=unit==2?NativeWindowFrameUnit::Range:unit==1?NativeWindowFrameUnit::Groups:NativeWindowFrameUnit::Rows;
+            window.order={{test::query_column(query,1,"key"),false,true}};window.exclusion=NativeWindowExclusion::Ties;
+            window.start=NativeWindowBoundary::Preceding;window.end=NativeWindowBoundary::Preceding;
+            if(unit==2){window.start_expression=integer_expression(1);window.end_expression=integer_expression(30);}
+            else {window.start_offset=1;window.end_offset=30;}
+            block.windows.push_back(std::move(window));block.projections.push_back({names[index],native_window_reference({},index+1,false)});
+            output_schema.push_back({static_cast<uint32_t>(4+index),names[index],{},false});
+        }
+        write_native_window_fixture(query,"empty_count",fixed,source,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const std::string expected="SELECT *,"+std::string(unit==2?"CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n,CASE WHEN \"key\" IS NULL AND m IS NOT NULL THEN 1 ELSE 0 END::BIGINT nm,CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n1":"0::BIGINT n,0::BIGINT nm,0::BIGINT n1")+" FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"crossed ROWS/GROUPS/RANGE count/NULL/peers/EXCLUDE TIES across chunks");
@@ -421,14 +451,15 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto output=directory/("range-peer-output-"+std::to_string(unsigned(kind))+".parquet");
         const std::string values=kind==TypeKind::Integer?"CASE WHEN i%11=0 THEN NULL ELSE i%7 END::INTEGER":"CASE WHEN i%11=0 THEN NULL WHEN i%7=0 THEN 'NaN' WHEN i%5=0 THEN 'Infinity' WHEN i%3=0 THEN '-Infinity' ELSE '1e30' END::"+std::string(kind==TypeKind::Float?"FLOAT":"DOUBLE");
         executor.query("COPY (SELECT i::INTEGER id,"+values+" AS \"key\" FROM range(6000) t(i)) TO "+sql_string(input_path.string())+" (FORMAT PARQUET)");
-        LocalPlan plan;plan.version=kind==TypeKind::Integer?55:56;plan.inputs={{0,fields}};
-        LocalPlanNode input;input.schema=fields;
-        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;
-        window.sort_keys={{column(0,fields[1]),false,true}};
-        window.range_frame=LocalRangeFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,integer_expression(kind==TypeKind::Integer?0:1),integer_expression(kind==TypeKind::Integer?0:1)};
-        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"count",{},false});
-        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
-        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{input_path}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const TableDefinition fixed({input_path},fields);auto query=test::scan_query_fixture("range_peer",fixed);
+        NativeQueryWindow window;window.function="count_star";window.type={};window.frame_unit=NativeWindowFrameUnit::Range;
+        window.order={{test::query_column(query,1,"key"),false,true}};
+        window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;
+        window.start_expression=integer_expression(kind==TypeKind::Integer?0:1);window.end_expression=window.start_expression;
+        auto &block=query.native_blocks.front();block.windows={window};
+        block.projections.push_back({"count",native_window_reference({},1,false)});
+        auto output_schema=fields;output_schema.push_back({3,"count",{},false});
+        write_native_window_fixture(query,"range_peer",fixed,input_path,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const auto expected="SELECT *,COUNT(*) OVER(PARTITION BY \"key\") count FROM read_parquet("+sql_string(input_path.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"RANGE same-bound peer/NaN/infinity/rounding/chunk mismatch");
@@ -537,14 +568,17 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
     for(const auto &field:schema){
         const auto t=field.type.kind;
         if(t!=TypeKind::BigInt && t!=TypeKind::Integer && t!=TypeKind::SmallInt && t!=TypeKind::Decimal && widened_integer_type(field.type)==field.type)continue;
-        LocalPlan plan;plan.version=55;plan.inputs={{0,schema}};
-        LocalPlanNode input;input.schema=schema;
-        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
-        window.sort_keys={{column(0,field),false,true}};window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(3),integer_expression(3)};
-        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({100,"count",{},false});
-        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        const TableDefinition fixed({window_source},schema);auto query=test::scan_query_fixture("range_numeric",fixed);
+        NativeQueryWindow window;window.function="count_star";window.type={};window.frame_unit=NativeWindowFrameUnit::Range;
+        // Retain the exact common domain used by the original RANGE oracle,
+        // including unsigned boundary values and the DECIMAL fractional scale.
+        window.order={{cast_expression(test::query_column(query,1,field.name),{TypeKind::Decimal,38,2}),false,true}};
+        window.start=NativeWindowBoundary::Preceding;window.end=NativeWindowBoundary::Following;
+        window.start_expression=integer_expression(3);window.end_expression=integer_expression(3);
+        auto &block=query.native_blocks.front();block.windows={window};block.projections.push_back({"count",native_window_reference({},1,false)});
+        auto output_schema=schema;output_schema.push_back({100,"count",{},false});
         const auto output=directory/("range-offset-"+field.name+".parquet");
-        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        write_native_window_fixture(query,"range_numeric",fixed,window_source,output_schema,output);
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const auto expected="SELECT *,COUNT(*) OVER(ORDER BY CAST("+sql_identifier(field.name)+" AS DECIMAL(38,2)) NULLS FIRST RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) count FROM read_parquet("+sql_string(window_source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"exact RANGE numeric type/chunk/NULL/unsigned boundary mismatch");
