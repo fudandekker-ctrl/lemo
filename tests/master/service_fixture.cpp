@@ -1,4 +1,4 @@
-#include "../task_plan_fixture.hpp"
+#include "../plan_task_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include <fstream>
 #include "cspark/master/query_service.hpp"

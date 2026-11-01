@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/plan/plan.hpp"
+#include "plan_task_fixture.hpp"
 #include "selected_partition_fixture.hpp"
 
 namespace cspark::test {
@@ -26,25 +26,6 @@ inline LocalPlan aggregate_fragment(bool final = false, int64_t scale = 1) {
     aggregate.aggregates = {{LocalAggregateKind::Sum, argument}};
     plan.nodes.push_back(aggregate); plan.outputs[0].node = 1;
     return plan;
-}
-inline TaskSpec task(TaskIdentity identity, std::vector<TaskInput> inputs,
-                     std::filesystem::path directory, LocalPlan fragment,
-                     TaskOutputPort output = {0, OutputLayout::Single, 1, 0, 0}) {
-    TaskSpec result; result.identity = std::move(identity); result.inputs = std::move(inputs);
-    result.output_directory = std::move(directory); result.local_plan = std::move(fragment);
-    if (!result.local_plan->inputs.empty()) {
-        TaskInputPort port; port.port = 0;
-        for (uint32_t i = 0; i < result.inputs.size(); ++i) port.inputs.push_back(i);
-        result.input_ports = {port};
-    }
-    result.output_ports = {output}; return result;
-}
-inline PlanTask source_task(uint32_t id, std::vector<PlanInput> inputs,
-                            TaskOutputPort output = {0, OutputLayout::Single, 1, 0, 0}) {
-    PlanTask result; result.id = id; result.inputs = std::move(inputs);
-    PlanInputPort port; port.port = 0;
-    for (uint32_t i = 0; i < result.inputs.size(); ++i) port.inputs.push_back(i);
-    result.input_ports = {port}; result.output_ports = {output}; return result;
 }
 inline ExecutionPlan partitioned_scan(const std::vector<std::filesystem::path> &files, uint32_t partitions = 2) {
     ExecutionPlan plan; plan.partition_count = partitions;
