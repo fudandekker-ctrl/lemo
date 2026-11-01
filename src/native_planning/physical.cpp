@@ -146,6 +146,7 @@ NativePlanningOptions binding_options(const PhysicalBuildOptions &options) {
     // No source partitioner, Join selector or Stage policy belongs to W02.
     return result;
 }
+
 // Region closure decisions must know whether an exposed edge can be
 // materialized. Keep this capability check separate from in-memory typing.
 void check_materialized_types(const d::vector<d::LogicalType> &types) {
@@ -2158,16 +2159,7 @@ std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSes
 }
 const NativeRegionInfo &NativePlanningSession::region(p::RegionRef ref) const { return state().get(ref).info; }
 const std::vector<NativePhysicalSource> &NativePlanningSession::source_bindings() const { return state().source_bindings; }
-std::vector<p::PhysicalValueRef> NativePlanningSession::values_for(
-        p::RegionRef ref, d::ColumnBinding native, NativeBindingSpace space) const {
-    require(space == NativeBindingSpace::Region || space == NativeBindingSpace::Logical, "unknown native binding space");
-    std::vector<p::PhysicalValueRef> result;
-    for (const auto &binding : region(ref).bindings) {
-        const auto actual = space == NativeBindingSpace::Region ? binding.binding : binding.logical_binding;
-        if (actual == native) result.push_back(binding.value);
-    }
-    return result;
-}
+
 NativeLogicalPlan NativePlanningSession::copy_region(p::RegionRef ref) const {
     auto &session = state();
     std::lock_guard<std::mutex> guard(session.copy_mutex);

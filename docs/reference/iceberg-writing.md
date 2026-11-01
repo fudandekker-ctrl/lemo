@@ -101,13 +101,13 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；旧远端发布计算入口已删除；历史文件仍按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
 
-`read_table_outputs(directory, expected_schema)` 只读取 selected.txt 列出的记录，校验 Schema、Query/Stage、每逻辑 Task 唯一 Attempt、输出用途、规范路径及大小/SHA-256，不扫描目录猜测成功文件。它恢复可信目录中的交接集合，不证明提交授权；导入与事务提交仍由调用者按固定目标和所有权完成。
+当前 QueryService 直接使用 `execute_table` 返回的选中 ResultManifest 集合交接提交；无调用方的旧目录恢复读取器 `read_table_outputs` 已删除，不再提供从 selected.txt 自动恢复查询或提交的公共入口。已有文件、选中标记与持久提交回执仍保留。
 
 当前清单字段见[本地表交接清单](#本地表交接清单)；早期限制与故障反例保留在[历史交接说明](../history/iceberg-writing-snapshot-2026-10-27.md#选中-attempt-的文件交接)。
 
 ## 本地表交接清单
 
-源码核对：2026-10-27，运行源码基线 `c01c4db`。当前 [finish_table](../../src/master/query/coordinator.cpp) 发布 `table-output/selected.txt`，对应 [read_table_outputs](../../src/protocol/task.cpp) 读取 `CSPARK_TABLE_OUTPUTS 2`。顺序如下（结构示意）：
+当前 [finish_table](../../src/master/query/coordinator.cpp) 仍发布 `table-output/selected.txt`，格式为 `CSPARK_TABLE_OUTPUTS 2`。它是现有本地发布标记，旧公共读取器已退役。字段顺序如下（结构示意）：
 
 ```text
 CSPARK_TABLE_OUTPUTS 2
@@ -120,7 +120,7 @@ task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFES
 
 每项引用独立 manifest，manifest 中只允许一个表输出文件；数据文件和 manifest 都有单独字节数与 SHA-256 绑定。写入先不可覆盖发布数据与 manifest，再最后发布 selected.txt；没有选中标记的部分目录不能被推断为成功集合。取消与最终标记发布共用终态围栏，发布结果未知保留现场核对。
 
-读取者校验预期 Schema、相同 query/Stage、每 Task 唯一 Attempt、表输出用途、规范文件名与目录内绝对路径，再核对两份内容指纹。清单和单 manifest 各最多 8 MiB，总元信息最多 64 MiB、任务最多 10000；拒绝缺失标记、v1、重复项、尾随数据、路径越界、符号链接与内容变化。旧 v1 缺少 manifest 绑定，不能直接补版本号认领；保留原现场，后续动作按其生成制品与入口单独确认。
+旧读取器曾提供路径、身份和元信息指纹校验；删除后不再据此承诺目录重载能力。当前提交仍消费本次执行的选中集合并核对导入文件；不能通过修改清单版本号或扫描目录认领旧文件。已有目录的处置需按原操作身份和持久回执核对。
 
 本清单表示本地执行交接，不代表 Catalog 事务已提交；历史远端已发布对象走后述恢复接口和原生回执，不用这份本地布局代替远端所有权核验。
 

@@ -17,21 +17,7 @@ SourceSnapshot from_wire(const wire::SourceSnapshot &value) {
     decoded.snapshot_id = value.snapshot_id();
     return decoded;
 }
-wire::TableDefinition to_wire(const TableDefinition &value) {
-    wire::TableDefinition result;
-    for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
-    if (value.snapshot) *result.mutable_snapshot() = to_wire(*value.snapshot);
-    result.set_empty_source(value.empty_source);
-    return result;
-}
-TableDefinition from_wire(const wire::TableDefinition &value) {
-    TableDefinition decoded{};
-    decoded.schema.clear();
-    for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
-    if (value.has_snapshot()) decoded.snapshot = from_wire(value.snapshot());
-    decoded.empty_source = value.empty_source();
-    return decoded;
-}
+
 wire::NativeQuery to_wire(const NativeQuery &value) {
     auto payload = encode_native_query(value);
     if (payload.size() > 512 * 1024) throw std::invalid_argument("native query exceeds RPC budget");

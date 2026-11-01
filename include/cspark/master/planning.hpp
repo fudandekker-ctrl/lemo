@@ -40,8 +40,6 @@ struct CoalescedResultPlan {
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence installation in the live query.
-std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
-    const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // General Shuffle read groups. Independent groups are revised from their own

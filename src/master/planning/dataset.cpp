@@ -89,10 +89,7 @@ std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &s
     boundaries.push_back(static_cast<uint32_t>(sizes.size()));
     return boundaries;
 }
-std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
-    const Materialization &producer, uint64_t target_bytes) {
-    return coalesce_stage_partitions(plan, plan.result_stage, producer, target_bytes);
-}
+
 std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason) {
     validate_plan(plan);

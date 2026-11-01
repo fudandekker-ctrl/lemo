@@ -37,17 +37,6 @@ Expression decimal_expression(const std::string &value) {
     DataType type{TypeKind::Decimal, width, scale}; type_sql(type);
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral, type, false, 0, 0, {}, value, 0, {}});
 }
-Expression date_expression(const std::string &value) {
-    require(value.size() == 10 && value[4] == '-' && value[7] == '-', "date requires YYYY-MM-DD");
-    for (size_t i = 0; i < value.size(); ++i)
-        require(i == 4 || i == 7 || (value[i] >= '0' && value[i] <= '9'), "invalid date digits");
-    const int year = std::stoi(value.substr(0, 4)), month = std::stoi(value.substr(5, 2)), day = std::stoi(value.substr(8));
-    const int days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    require(year > 0 && month >= 1 && month <= 12, "invalid date year/month");
-    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    require(day >= 1 && day <= days[month-1] + (month == 2 && leap ? 1 : 0), "invalid date day");
-    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DateLiteral, {TypeKind::Date}, false, 0, 0, {}, value, 0, {}});
-}
 
 Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children) {
     require((kind == ExpressionKind::And || kind == ExpressionKind::Or) && children.size() >= 2, "invalid boolean expression");
@@ -58,14 +47,8 @@ Expression boolean_expression(ExpressionKind kind, const std::vector<Expression>
     }
     return std::make_shared<const BoundExpression>(BoundExpression{kind, {TypeKind::Boolean}, nullable, 0, 0, {}, {}, 0, children});
 }
-Expression null_test_expression(Expression child, bool negated) {
-    require(bool(child), "missing null-test operand");
-    return std::make_shared<const BoundExpression>(BoundExpression{negated ? ExpressionKind::IsNotNull : ExpressionKind::IsNull,
-        {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {child}});
-}
 
 } // namespace cspark
-
 
 namespace cspark {
 

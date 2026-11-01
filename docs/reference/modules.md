@@ -346,6 +346,8 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 无调用方的旧 sum_type、round_even_expression 及其专用 case_expression 构造器已删除，DuckDB 适配不再保留它们的聚合 Binder 和手工舍入模拟代码。当前原生聚合构造和 PG round_even→DuckDB round_even(value, 0) 映射继续沿 native_planning；这是删除死代码，不新增计算语义或上游机制。
 
+无调用方的旧表交接读取器 read_table_outputs、物理绑定查找 values_for/NativeBindingSpace、统计类型便利判断、结果 Stage coalesce 便利入口和日期/NULL-test 构造助手已删除。旧 protobuf TableDefinition 及其转换函数也无消息字段或调用方，已移除；C++ TableDefinition、SourceBinding、固定快照和当前原生类型检查保留。当前表写入通过 execute_table 返回的选中集合交给 QueryService，不再提供从旧目录自动恢复交接的公共解析 API；selected.txt、清单、数据和发布围栏继续按现有路径生成，不删除已有文件。
+
 旧 bound_subquery/exists/mark/parameter/series、regr_pair、range_bucket、partition_hash 及 scalar_value/slice_bounds/deferred_error 的标量注册和类型推导分支已删除。后三者的 PG 构造仍只能生成被 NativeQuery 拒绝的旧私有标量，PG 函数也只会报错；其 adapter 特判、resident 签名、安装注册已一并删除，sort_demand 的无调用签名同步退役。新初始化不创建这四个函数，不自动修改已有数据库中的旧函数定义。原生专用 subquery/outer_ref/series 表达式仍由当前 NativeQuery 合同处理。要求 LocalPlan 输出及直接调用旧 guard 的 25 个手工测试场景已删除，当前 native 注册测试保留。
 
 `worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围的 owned 描述；原生片段直接恢复到 DuckDB，复用现有 Writer、取消及完整发布合同。`TaskOperation::LocalPlan = 9` 仅保留原生 Task 的稳定操作编号和编码拼写，不包含旧图执行能力。

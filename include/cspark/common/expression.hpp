@@ -19,7 +19,6 @@ using Expression = std::shared_ptr<const BoundExpression>;
 Expression bind_column(uint32_t relation, const std::string &qualifier, const Schema &schema, const std::string &name);
 Expression integer_expression(int64_t value);
 Expression decimal_expression(const std::string &value);
-Expression date_expression(const std::string &value);
 // Helpers that choose result types are implemented by the backend DuckDB
 // binding library. Explicit casts/literals and wire metadata remain engine-free.
 DataType common_numeric_type(DataType left, DataType right);
@@ -33,5 +32,4 @@ Expression scalar_expression(const std::string &name, std::vector<Expression> ar
 Expression null_expression(DataType type = {});
 Expression comparison_expression(const std::string &op, Expression left, Expression right);
 Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children);
-Expression null_test_expression(Expression child, bool negated);
 } // namespace cspark

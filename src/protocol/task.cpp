@@ -648,56 +648,6 @@ void write_result_manifest(const fs::path &path, const ResultManifest &manifest)
 
 ResultManifest read_result_manifest(const fs::path &path) { return decode_result_manifest(read_text(path)); }
 
-std::vector<ResultManifest> read_table_outputs(const fs::path &directory, const Schema &expected_schema) {
-    check_path(directory); validate_schema(expected_schema);
-    size_t metadata_bytes = 0;
-    const auto bounded_text = [&](const fs::path &path, const FileFingerprint *expected = nullptr) {
-        const auto size = fs::file_size(path);
-        require(size > 0 && size <= 8388608 && size <= 67108864 - metadata_bytes, "table handoff metadata limit exceeded");
-        metadata_bytes += size;
-        const auto before = fingerprint_local_file(path); // Reject symlink/nonregular metadata.
-        require(before.bytes == size, "table handoff metadata changed");
-        require(!expected || (before.bytes == expected->bytes && before.sha256 == expected->sha256),
-            "table handoff manifest fingerprint mismatch");
-        std::ifstream input(path, std::ios::binary);
-        std::string value(size, '\0'); input.read(value.data(), static_cast<std::streamsize>(size));
-        require(input.gcount() == static_cast<std::streamsize>(size) && input.peek() == EOF, "table handoff metadata changed");
-        const auto after = fingerprint_local_file(path);
-        require(after.bytes == before.bytes && after.sha256 == before.sha256, "table handoff metadata changed");
-        return value;
-    };
-    std::istringstream input(bounded_text(directory / "selected.txt"));
-    field(input, "CSPARK_TABLE_OUTPUTS");
-    require(number(input) == 2, "unsupported table handoff version");
-    field(input, "query"); const auto query = quoted(input); require(!query.empty(), "empty handoff query");
-    field(input, "schema"); require(quoted(input) == describe_schema(expected_schema), "table handoff schema mismatch");
-    field(input, "tasks"); const auto count = number(input, max_entries); require(count > 0, "empty table handoff");
-    std::set<uint32_t> tasks;
-    std::vector<ResultManifest> selected;
-    for (uint64_t i = 0; i < count; ++i) {
-        field(input, "task"); const auto name = quoted(input);
-        require(!name.empty() && fs::path(name).filename() == fs::path(name) && name != "." && name != "..", "invalid handoff manifest name");
-        const auto bytes = number(input); const auto digest = quoted(input);
-        require(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid handoff fingerprint");
-        const FileFingerprint manifest_fingerprint{number(input, 8388608), quoted(input)};
-        require(manifest_fingerprint.bytes > 0 && manifest_fingerprint.sha256.size() == 64 &&
-            manifest_fingerprint.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid manifest fingerprint");
-        auto manifest = decode_result_manifest(bounded_text(directory / name, &manifest_fingerprint));
-        require(manifest.identity.query_id == query && is_table_output(manifest) && manifest.outputs.size() == 1,
-            "table handoff identity/operation mismatch");
-        require(name == task_name(manifest.identity) + ".manifest" && tasks.insert(manifest.identity.task_id).second &&
-            (selected.empty() || selected.front().identity.stage_id == manifest.identity.stage_id), "duplicate or inconsistent table task");
-        const auto &file = manifest.outputs.front();
-        require(file.path == directory / (task_name(manifest.identity) + ".parquet") && file.partition < max_entries && file.bytes == bytes,
-            "table handoff output path/size mismatch");
-        const auto fingerprint = fingerprint_local_file(file.path);
-        require(fingerprint.bytes == bytes && fingerprint.sha256 == digest, "table handoff data fingerprint mismatch");
-        selected.push_back(std::move(manifest));
-    }
-    end(input);
-    return selected;
-}
-
 std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition) {
     require(operation == TaskOperation::LocalPlan, "unsupported output operation");
     return "-port-" + std::to_string(port) +
@@ -735,6 +685,5 @@ ResultManifest accept_result(const TaskSpec &spec) {
     }
     return result;
 }
-
 
 } // namespace cspark

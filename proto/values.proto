@@ -31,11 +31,6 @@ message SourceSnapshot {
   string metadata_uri = 3;
   int64 snapshot_id = 4;
 }
-message TableDefinition {
-  repeated ColumnField schema = 1;
-  SourceSnapshot snapshot = 2;
-  bool empty_source = 3;
-}
 message NativeQuery { bytes native_plan = 1; }
 message SourceBinding {
   string source_name = 1;
