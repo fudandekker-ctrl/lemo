@@ -1061,15 +1061,32 @@ int main(int argc,char **argv) {
             executor.query("COPY (SELECT v::BIGINT v FROM (VALUES (1),(1),(2),(NULL)) t(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
             for(bool no_rows:{false,true})for(unsigned lhs=0;lhs<3;++lhs)for(const auto *op:{"=","<>","<","<=",">",">="}){
-                LocalPlan plan;plan.version=47;plan.inputs={{0,schema},{1,schema}};
-                LocalPlanNode left;left.id=1;left.schema=schema;
-                LocalPlanNode right=left;right.id=2;right.input_port=1;
-                LocalPlanNode mark;mark.id=3;mark.kind=LocalNodeKind::LeftMarkJoin;mark.children={1,2};mark.schema=schema;
-                mark.schema.push_back({2,"matched",{TypeKind::Boolean},true});
-                mark.predicate=comparison_expression(op,lhs==0?column(0,schema[0]):lhs==1?integer_expression(1):null_expression({}),column(1,schema[0]));
-                plan.nodes={left,right,mark};plan.outputs={{0,3,true}};
+                const TableDefinition left_source({source},schema),right_source({no_rows?empty:source},schema);
+                auto query=test::scan_query_fixture("mark_left",left_source);query.native_query_version=21;query.native_root=2;
+                TableDefinition fixed_right({},schema);query.relational->relations.push_back({2,"mark_right","s",fixed_right});
+                auto rhs=test::scan_query_fixture("mark_right",right_source).native_blocks.front();rhs.inputs.front().source=2;rhs.parent=2;
+                auto owner=query.native_blocks.front();
+                BoundExpression rhs_column{ExpressionKind::Scalar,{},true};rhs_column.name="__cspark_native_subquery_column";rhs_column.integer=1;
+                owner.subqueries={{NativeQuerySubqueryKind::Any,1,comparison_expression(op,
+                    lhs==0?bind_column(1,"s",schema,"v"):lhs==1?integer_expression(1):null_expression({}),
+                    std::make_shared<const BoundExpression>(rhs_column))}};
+                BoundExpression matched{ExpressionKind::Scalar,{TypeKind::Boolean},true};matched.name="__cspark_native_subquery";matched.integer=1;
+                owner.projections.push_back({"matched",std::make_shared<const BoundExpression>(matched)});
+                owner.output_schema.push_back({2,"matched",{TypeKind::Boolean},true});
+                query.native_blocks={std::move(rhs),std::move(owner)};
+                const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                    test::fixed_task_fragment(query,{{"mark_left",left_source},{"mark_right",right_source}})));
+                std::vector<NativeFileInput> inputs;
+                for(const auto &input:fragment.sources) {
+                    require(input.identity=="mark_left" || input.identity=="mark_right","quantified comparison lost source identity");
+                    inputs.push_back({input.port,{(input.identity=="mark_left"?source:no_rows?empty:source).string()}});
+                }
+                const DuckDBPlan plan{[fragment,inputs](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,inputs);
+                }};
+                DuckDBExecutor mark_executor(instance);
                 const auto output=directory/"mark-result.parquet";
-                {ParquetOutputWriter writer(executor,mark.schema,{output});executor.query(bind_local_output(plan,{{0,{source}},{1,{no_rows?empty:source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                {ParquetOutputWriter writer(mark_executor,fragment.output_schema,{output});mark_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
                 const auto wanted="SELECT v,"+std::string(lhs==0?"v":lhs==1?"1":"NULL::BIGINT")+op+"ANY(SELECT v FROM read_parquet("+sql_string((no_rows?empty:source).string())+")) AS matched FROM read_parquet("+sql_string(source.string())+")";
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 require(executor.query("("+actual+" EXCEPT ALL ("+wanted+")) UNION ALL (("+wanted+") EXCEPT ALL "+actual+")").rows==0,"quantified comparison/NULL/empty mismatch");
@@ -1649,16 +1666,24 @@ int main(int argc,char **argv) {
             executor.query("COPY (SELECT v::DECIMAL(7,2) v FROM (VALUES (1.25),(NULL),(2.50)) t(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             {std::ofstream out(blocked);out<<"no temporary materialization";}
             const Schema fields{{1,"v",{TypeKind::Decimal,7,2},true}};
-            LocalPlan fused;fused.inputs={{0,fields}};
-            LocalPlanNode scan;scan.schema=fields;
-            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema={{2,"v",fields[0].type,true}};
-            auto condition=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::IsNotNull,{TypeKind::Boolean},false,0,0,{}, {},0,{column(0,fields[0])}});
-            project.expressions={case_expression({condition,column(0,fields[0]),cast_expression(null_expression({TypeKind::Decimal,38,0}),fields[0].type)})};
-            LocalPlanNode sum;sum.id=2;sum.kind=LocalNodeKind::Aggregate;sum.children={1};sum.schema={{3,"total",{TypeKind::Decimal,38,2},true}};
-            sum.aggregates={{LocalAggregateKind::Sum,column(0,project.schema[0])}};
-            fused.nodes={scan,project,sum};fused.outputs={{0,2,true}};
-            ParquetOutputWriter writer(executor,sum.schema,{target});
-            execute_local_output(fused,{{0,{source.string()},false}},0,executor,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const TableDefinition fixed({source},fields);
+            auto query=test::scan_query_fixture("null_case_input",fixed);
+            const auto value=test::query_column(query,1,"v");
+            auto condition=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::IsNotNull,{TypeKind::Boolean},false,0,0,{}, {},0,{value}});
+            auto selected=case_expression({condition,value,cast_expression(null_expression({TypeKind::Decimal,38,0}),fields[0].type)});
+            const Schema output_schema{{3,"total",{TypeKind::Decimal,38,2},true}};
+            auto &block=query.native_blocks.front();block.aggregation=true;block.aggregates={{"sum",output_schema[0].type,{selected}}};
+            test::query_outputs(query,{{"total",test::aggregate_reference(output_schema[0].type,1)}});block.output_schema=output_schema;
+            const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                test::fixed_task_fragment(query,{{"null_case_input",fixed}})));
+            require(fragment.sources.size()==1,"NULL CASE acquired an intermediate input");
+            NativeFileInput input;input.port=fragment.sources.front().port;input.locations={source.string()};
+            const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{input});
+            }};
+            DuckDBExecutor case_executor(instance);
+            {ParquetOutputWriter writer(case_executor,output_schema,{target});
+            case_executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             require(executor.query("SELECT * FROM read_parquet("+sql_string(target.string())+") WHERE total=3.75").rows==1,"NULL CASE aggregate changed result");
             require(fs::is_regular_file(blocked),"NULL CASE changed temporary sentinel");
         }
@@ -1668,27 +1693,35 @@ int main(int argc,char **argv) {
             const auto huge_file=directory/"checked-overflow.parquet";
             executor.query("COPY (SELECT 60000000000000000000000000000000000000::DECIMAL(38,0) v FROM range(2)) TO "+sql_string(huge_file.string())+" (FORMAT PARQUET)");
             const Schema huge{{1,"v",{TypeKind::Decimal,38,0},true}};
-            LocalPlan checked;checked.inputs={{0,huge}};
-            LocalPlanNode scan;scan.schema=huge;
-            LocalPlanNode sum;sum.id=1;sum.kind=LocalNodeKind::Aggregate;sum.children={0};
-            sum.schema={{2,"s",{TypeKind::Decimal,38,0},true}};
-            sum.aggregates={{LocalAggregateKind::Sum,column(0,huge[0])}};
-            LocalPlanNode hide;hide.id=2;hide.kind=LocalNodeKind::Filter;hide.children={1};hide.schema=sum.schema;
-            hide.predicate=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{}, {},0,{}});
-            checked.nodes={scan,sum,hide};checked.outputs={{0,2,true}};
+            const TableDefinition fixed({huge_file},huge);
+            auto query=test::scan_query_fixture("overflow_input",fixed);
+            const Schema output_schema{{2,"s",{TypeKind::Decimal,38,0},true}};
+            auto &block=query.native_blocks.front();block.aggregation=true;
+            block.aggregates={{"sum",output_schema[0].type,{test::query_column(query,1,"v")}}};
+            test::query_outputs(query,{{"s",test::aggregate_reference(output_schema[0].type,1)}});block.output_schema=output_schema;
+            block.having=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{}, {},0,{}});
+            const auto set_fragment=[&](TaskSpec &task) {
+                task.native_fragment=decode_native_task_fragment(encode_native_task_fragment(
+                    test::fixed_task_fragment(query,{{"overflow_input",fixed}})));
+                task.inputs.clear();task.input_ports.clear();
+                for(const auto &input:task.native_fragment->sources) {
+                    require(input.identity=="overflow_input","overflow fixture acquired an intermediate source");
+                    task.input_ports.push_back({input.port,{static_cast<uint32_t>(task.inputs.size())}});
+                    task.inputs.push_back({huge_file,fs::file_size(huge_file)});
+                }
+            };
             TaskSpec rejected;rejected.identity={"checked-overflow",0,0,0};rejected.operation=TaskOperation::LocalPlan;
-            rejected.local_plan=checked;rejected.inputs={{huge_file,fs::file_size(huge_file)}};
-            rejected.input_ports={{0,{0}}};rejected.output_ports={{0,OutputLayout::Single,1,0,0}};
+            set_fragment(rejected);rejected.output_ports={{0,OutputLayout::Single,1,0,0}};
             rejected.output_directory=directory/"checked-overflow-output";
-            execute_task(rejected,&executor);
+            DuckDBExecutor overflow_executor(instance);
+            execute_task(rejected,&overflow_executor);
             require(fs::exists(rejected.output_directory),"eliminated aggregate did not publish empty output");
-            rejected.local_plan->nodes={scan,sum};
-            rejected.local_plan->outputs={{0,1,true}};
+            block.having.reset();set_fragment(rejected);
             rejected.identity.query_id="consumed-overflow";
             rejected.output_directory=directory/"consumed-overflow-output";
-            bool failed=false;try {execute_task(rejected,&executor);}catch(const std::exception &error){failed=std::string(error.what()).find("Overflow in SUM of DECIMAL")!=std::string::npos;}
+            bool failed=false;try {execute_task(rejected,&overflow_executor);}catch(const std::exception &error){failed=std::string(error.what()).find("Overflow in SUM of DECIMAL")!=std::string::npos;}
             require(failed && !fs::exists(rejected.output_directory) && !fs::exists(rejected.output_directory.string()+".tmp"),"consumed overflow published output or leaked files");
-            executor.query("SELECT 1");
+            overflow_executor.query("SELECT 1");
         }
         const auto decoded = decode_local_plan(encode_local_plan(plan));
         {
