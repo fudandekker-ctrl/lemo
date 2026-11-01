@@ -84,6 +84,71 @@ ExecutionPlan fixture(const std::vector<fs::path> &left, const fs::path &right) 
     ExecutionPlan plan; plan.partition_count=1; plan.partition_rule=PartitionRule::FileRoundRobin;
     plan.stages={a,b,c,d}; plan.result_stage=3; plan.result_port=7; return plan;
 }
+// Bind each computation independently; keep the original four-Stage 3/5-bucket
+// work definition instead of letting the distributed compiler choose a topology.
+ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &right) {
+    require(!left.empty(),"native fixture requires left inputs");
+    const Schema source_schema{{17,"k",{},true},{18,"v",{},true}};
+    const Schema joined_schema{{101,"k",{},true},{102,"v",{},true}};
+    const TableDefinition source(left,source_schema);
+    auto scan_query=test::scan_query_fixture("native_scan",source);
+    scan_query.native_blocks.front().output_schema=source_schema;
+    PlanStage a;a.id=0;a.native_fragment=test::fixed_task_fragment(scan_query,{{"native_scan",source}});
+    require(a.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,"native scan lost RowLocal proof");
+    a.exchanges={{20,0,ExchangeKind::Hash,3,17}};
+    for(const auto &file:left) {
+        PlanTask task;task.id=a.tasks.size();task.inputs={{file,{}}};
+        task.input_ports={{a.native_fragment->sources.at(0).port,{0},PartitionReadKind::Source,0}};
+        task.output_ports={{0,OutputLayout::Hash,3,0,17}};a.tasks.push_back(std::move(task));
+    }
+    auto b=a;b.id=1;b.exchanges={{21,0,ExchangeKind::Hash,3,17}};
+    b.tasks.resize(1);b.tasks[0].inputs={{right,{}}};
+    const TableCatalog join_sources{{"native_left",source},{"native_right",TableDefinition({right},source_schema)}};
+    auto join_query=test::join_query_fixture(join_sources,"native_left","native_right");
+    test::query_outputs(join_query,{{"k",test::query_column(join_query,1,"k")},{"v",test::query_column(join_query,1,"v")}});
+    join_query.native_blocks.front().output_schema=joined_schema;
+    PlanStage c;c.id=2;c.native_fragment=test::fixed_task_fragment(join_query,join_sources);
+    require(c.native_fragment->partitioning.scope==NativePartitionScope::HashJoin &&
+        c.native_fragment->partitioning.keys.size()==2,"native Join lacks HashJoin proof");
+    c.exchanges={{22,0,ExchangeKind::Hash,5,101}};
+    for(uint32_t bucket=0;bucket<3;++bucket) {
+        PlanTask task;task.id=bucket;
+        for(const auto &input:c.native_fragment->sources) {
+            require(input.identity=="native_left" || input.identity=="native_right","unknown native Join source");
+            const auto &parent=input.identity=="native_left"?a:b;
+            PlanInputPort port{input.port,{},PartitionReadKind::Shuffle,parent.id==0?20u:21u};
+            for(const auto &producer:parent.tasks) {
+                port.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ProducerPartition{parent.id,producer.id,bucket,0}});
+            }
+            task.input_ports.push_back(std::move(port));
+        }
+        task.output_ports={{0,OutputLayout::Hash,5,0,101}};c.tasks.push_back(std::move(task));
+    }
+    const TableDefinition joined(left,joined_schema);
+    auto aggregate_query=test::scan_query_fixture("native_joined",joined);
+    auto &block=aggregate_query.native_blocks.front();block.aggregation=true;
+    const auto key=test::query_column(aggregate_query,1,"k");block.groups={key};
+    const DataType decimal{TypeKind::Decimal,38,0};
+    block.aggregates={{"sum",decimal,{test::query_column(aggregate_query,1,"v")}}};
+    BoundExpression checked{ExpressionKind::Cast,decimal,true};checked.children={test::aggregate_reference(decimal,1)};
+    test::query_outputs(aggregate_query,{{"k",key},{"total",std::make_shared<const BoundExpression>(checked)}});
+    block.output_schema={{101,"k",{},true},{201,"total",decimal,true}};
+    PlanStage d;d.id=3;d.native_fragment=test::fixed_task_fragment(aggregate_query,{{"native_joined",joined}});
+    require(d.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate &&
+        d.native_fragment->partitioning.keys.size()==1,"native SUM lacks HashAggregate proof");
+    for(uint32_t bucket=0;bucket<5;++bucket) {
+        PlanTask task;task.id=bucket;
+        PlanInputPort port{d.native_fragment->sources.at(0).port,{},PartitionReadKind::Shuffle,22};
+        for(const auto &producer:c.tasks) {
+            port.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ProducerPartition{2,producer.id,bucket,0}});
+        }
+        task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};d.tasks.push_back(std::move(task));
+    }
+    ExecutionPlan plan;plan.partition_count=1;plan.partition_rule=PartitionRule::DuckDBHash;
+    plan.stages={a,b,c,d};plan.result_stage=3;plan.result_port=0;
+    require(validate_plan(plan)==std::vector<uint32_t>({0,1,2,3}),"native fixture changed Stage order");
+    return plan;
+}
 void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,const fs::path &b,const fs::path &right,bool duplicate_right=false) {
     const auto right_input=duplicate_right?"["+sql_string(right.string())+","+sql_string(right.string())+"]":sql_string(right.string());
     const auto reference="SELECT l.k, SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+right_input+") r ON l.k=r.k GROUP BY l.k";
@@ -336,13 +401,14 @@ int main(int argc, char **argv) {
             require(fs::is_regular_file(job/"table-output/selected.txt"),"table handoff not published");
         }
 
+        const auto native_plan=native_fixture({a,b},r);
         for (bool loss:{false,true}) {
             const auto job=root/(loss?"loss":"normal"); bool removed=false;
             SchedulingHooks hooks;
             if (loss) hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
                 if(id.stage_id==2 && !removed) {
                     const auto key=remote_task_key({id.query_id,0,0,0});
-                    const auto name=output_file_name(TaskOperation::LocalPlan,10,0);
+                    const auto name=output_file_name(TaskOperation::LocalPlan,native_plan.stages[0].tasks[0].output_ports[0].port,0);
                     require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/name),"cannot remove typed shuffle output");
                     require(!fs::exists(job/"mirror"),"typed shuffle retained a Master mirror"); removed=true;
                 }
@@ -351,7 +417,7 @@ int main(int argc, char **argv) {
             std::string query;
             {
                 cspark::test::RegisteredCoordinator coordinator(job,{server.endpoint()},{},hooks); query=coordinator.query_id();
-                equivalent(db,coordinator.execute(plan),a,b,r);
+                equivalent(db,coordinator.execute(native_plan),a,b,r);
                 if(loss) {
                     bool repaired=false;
                     for(const auto &attempt:coordinator.attempts()) repaired|=attempt.identity.stage_id==0 && attempt.identity.task_id==0 && attempt.identity.attempt_id==1;
@@ -359,7 +425,7 @@ int main(int argc, char **argv) {
                 }
             }
             const auto diagnostics=live_plan_diagnostics(job,query);
-            require(diagnostics.plan.result_port==7 && fs::is_regular_file(job/"result.parquet"),"typed query lost ports or result");
+            require(diagnostics.plan.result_port==native_plan.result_port && fs::is_regular_file(job/"result.parquet"),"typed query lost ports or result");
         }
         // Split the bucket containing the repeated matching key, rather than
         // accidentally exercising only an empty partition under this hash ABI.
