@@ -1,6 +1,7 @@
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
 #include "../native_task_fragment_fixture.hpp"
+#include "../historical_publication_fixture.hpp"
 #include "../../src/cli/worker_host.hpp"
 #include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
@@ -42,15 +43,7 @@ int main(int argc, char **argv) {
             if(mode!="worker-unreserved")store.reserve_files("write",{argv[3]});
             auto worker=make_registered_worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
             cspark::NetworkClient client(worker->endpoint(),3000);const auto incarnation=worker->incarnation();
-            cspark::RemoteTask task;task.spec.identity={"publish",0,0,0};task.spec.output_directory="/ignored";
-            // This saved request is historical recovery evidence. Keep its
-            // LocalPlan encoding; replacing it would stop testing old receipts.
-            cspark::LocalPlan historical;historical.version=52;
-            cspark::LocalPlanNode values;values.kind=cspark::LocalNodeKind::Values;
-            values.schema=cspark::raw_schema();values.expressions={cspark::integer_expression(7),cspark::integer_expression(9)};
-            historical.nodes={values};historical.outputs={{0,0,true}};
-            task.spec.local_plan=std::move(historical);
-            task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};task.spec.table_output=cspark::TableOutput{0,cspark::raw_schema()};
+            cspark::RemoteTask task;task.spec=cspark::test::historical_publication_task_fixture();
             task.publication=cspark::RemoteTableWrite{catalog_server.endpoint(),"write",argv[3]};
             auto submission=task;submission.spec.local_plan.reset();
             cspark::NativeQuery query;query.native_query_version=19;query.native_root=1;

@@ -1,6 +1,7 @@
 #include <google/protobuf/unknown_field_set.h>
 #include "../task_plan_fixture.hpp"
 #include "../selected_partition_fixture.hpp"
+#include "../historical_publication_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -573,6 +574,18 @@ void protocol_tests(const fs::path &root) {
         rejects([&]{cspark::decode_task_spec(broken);},"native payload downgraded to old protocol");
         broken=wire;const auto start=broken.find("00ff");require(start!=std::string::npos,"hex fixture absent");broken[start]='g';
         rejects([&]{cspark::decode_task_spec(broken);},"invalid native hex");
+    }
+    {
+        const auto historical=cspark::test::historical_publication_task_fixture();
+        require(historical.identity==cspark::TaskIdentity{"publish",0,0,0} && historical.inputs.empty() &&
+            historical.output_directory=="/ignored" && historical.table_output &&
+            historical.table_output->schema==cspark::raw_schema(),"historical publication receipt lost identity or table contract");
+        auto wire=cspark::encode_task_spec(historical);
+        require(wire.rfind("CSPARK_TASK 4\n",0)==0,"historical publication Task version changed");
+        const std::string tag="CSPARK_LOCAL_PLAN 52";
+        const auto offset=wire.find(tag);require(offset!=std::string::npos,"historical publication plan version changed");
+        wire.replace(offset,tag.size(),"CSPARK_LOCAL_PLAN 71");
+        rejects([&]{cspark::decode_task_spec(wire);},"malformed historical publication plan admitted");
     }
     {
         cspark::LocalPlan empty;empty.version=35;cspark::LocalPlanNode node;node.id=1;node.kind=cspark::LocalNodeKind::Empty;node.schema={{1,"value",{},true}};
