@@ -966,21 +966,29 @@ int main(int argc,char **argv) {
             require(rejected,"Worker accepted unresolved frontend/master semantic binding");
         }
         {
+            // Native source identities are fixed for a connection; isolate this
+            // source from the unrelated native fragments exercised below.
+            DuckDBExecutor executor(instance);
             const Schema schema{{1,"d",{TypeKind::Date},true},{2,"ts",{TypeKind::Timestamp},true}};
             const auto source=directory/"temporal-input.parquet",output=directory/"temporal-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE DATE '1969-12-31'+(i%31)::INTEGER END d, CASE WHEN i%17=0 THEN NULL ELSE make_timestamp((i-3000)::BIGINT) END ts FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            LocalPlan plan;plan.version=53;plan.inputs={{0,schema}};
-            LocalPlanNode input;input.schema=schema;
-            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
-            project.schema={{3,"midnight",{TypeKind::Timestamp},true},{4,"day",{TypeKind::Date},true}};
-            project.expressions={cast_expression(column(0,schema[0]),{TypeKind::Timestamp}),cast_expression(column(0,schema[1]),{TypeKind::Date})};
-            plan.nodes={input,project};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
-            {ParquetOutputWriter writer(executor,project.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const Schema output_schema{{3,"midnight",{TypeKind::Timestamp},true},{4,"day",{TypeKind::Date},true}};
+            const TableDefinition temporal_source({source},schema);
+            auto query=test::scan_query_fixture("temporal_input",temporal_source);
+            test::query_outputs(query,{{"midnight",cast_expression(test::query_column(query,1,"d"),{TypeKind::Timestamp})},
+                {"day",cast_expression(test::query_column(query,1,"ts"),{TypeKind::Date})}});
+            query.native_blocks.front().output_schema=output_schema;
+            const auto fragment=test::fixed_task_fragment(query,{{"temporal_input",temporal_source}});
+            NativeFileInput input;input.port=fragment.sources.at(0).port;input.locations={source.string()};
+            const DuckDBPlan plan{[fragment,input](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{input});
+            }};
+            {ParquetOutputWriter writer(executor,output_schema,{output});executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             const auto expected="SELECT d::TIMESTAMP,ts::DATE FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"temporal CAST chunk/NULL/negative epoch mismatch");
             executor.query("COPY (SELECT DATE '500000-01-01' d,NULL::TIMESTAMP ts) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-            bool rejected=false;try{executor.query(bind_local_output(plan,{{0,{source}}},0));}catch(const std::exception &){rejected=true;}
+            bool rejected=false;try{executor.query(plan);}catch(const std::exception &){rejected=true;}
             require(rejected,"out-of-range DATE converted to TIMESTAMP");
         }
         {
