@@ -1,4 +1,5 @@
-#include "../task_plan_fixture.hpp"
+#include "../selected_partition_fixture.hpp"
+#include "../native_task_plan_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include <limits>
 #include "cspark/master/aqe_telemetry.hpp"
@@ -84,15 +85,10 @@ cspark::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive
     using namespace cspark;
     const auto schema=final?partial_sum_schema():raw_schema();
     const TableDefinition source({"/fixture/input.parquet"},schema);
-    auto query=test::scan_query_fixture("task_input",source);
-    auto &block=query.native_blocks.front();block.aggregation=true;
+    auto query=test::grouped_sum_query_fixture("task_input",source,final);
     const auto key=test::query_column(query,1,schema[0].name);
-    block.groups={key};
     const DataType decimal{TypeKind::Decimal,38,0};
-    // Retry scenarios use the supported DECIMAL boundary; raw BIGINT SUM
-    // produces an internal HUGEINT, which is not a public fragment column.
-    block.aggregates={{"sum",decimal,{cast_expression(test::query_column(query,1,schema[1].name),decimal)}}};
-    auto sum=test::aggregate_reference(decimal,1);
+    auto sum=query.native_blocks.front().projections[1].expression;
     if(fail)sum=cast_expression(arithmetic_expression(ExpressionKind::Add,cast_expression(sum,DataType{}),
         integer_expression(std::numeric_limits<int64_t>::max())),decimal);
     test::query_outputs(query,{{"user_id",key},{final?"total":"partial_sum",sum}});

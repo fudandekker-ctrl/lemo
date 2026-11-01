@@ -1,4 +1,5 @@
 #include "../task_plan_fixture.hpp"
+#include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/dag_scheduler.hpp"
@@ -419,12 +420,36 @@ RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t tas
     RemoteTask result;
     result.spec.identity = {query, stage, task, 0};
     result.spec.operation = TaskOperation::LocalPlan;
-    result.spec.local_plan = cspark::test::identity_fragment(raw_schema());
-    result.spec.input_ports = {{0,{0}}}; result.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
+    static const auto fragment = [] {
+        const TableDefinition source({"/fixture/input.parquet"}, raw_schema());
+        return cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("simulated_input", source),
+            {{"simulated_input", source}});
+    }();
+    result.spec.native_fragment = fragment;
+    result.spec.input_ports = {{fragment.sources.front().port,{0}}}; result.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
     result.spec.output_directory = "/output";
     result.spec.inputs = {{{},0,{},true}}; result.files = {{}};
     return result;
 }
+// These transport fixtures accept current native tasks; advertise capability
+// through the same typed inventory RPC that the production client checks.
+class NativeWorkerFixture final : public WorkerFixture {
+public:
+    NativeWorkerFixture(NetworkServer &server, std::function<RpcResponse(uint8_t,const std::string &)> handler)
+        : WorkerFixture(server,std::move(handler)), server_(server) {}
+    grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
+        const wire::WorkerSession *request, wire::WorkerInventory *response) override {
+        return server_.dispatch(context,[this,request,response] {
+            check(request->incarnation()==server_.incarnation(),"native fixture inventory session mismatch");
+            WorkerInventory inventory; inventory.worker_id="native-fixture";
+            inventory.slots=8; inventory.threads=8; inventory.memory_bytes=512000000;
+            inventory.resource_config.slots=8; inventory.resource_config.threads=8;
+            *response=protobuf::to_wire(inventory);
+        });
+    }
+private:
+    NetworkServer &server_;
+};
 // The cancelled old-round peer deliberately reports success late. That result
 // must never reach output validation/selection, even after the new round starts.
 class RetiringBackend final : public SchedulerBackend {
@@ -434,7 +459,7 @@ public:
     std::set<std::string> active;
     bool executor_loss = false, malformed = false;
     unsigned cancelled = 0;
-    void initialize() override {}
+    void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     void refresh() override {}
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &request) override {
@@ -518,7 +543,7 @@ public:
     std::vector<SchedulingNode> nodes{{{"127.0.0.1",1},"old",true,3}, {{"127.0.0.1",1},"new",true,3}};
     unsigned selected = 0;
     bool lost = false;
-    void initialize() override {}
+    void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     void refresh() override {
         if (selected == 2 && !lost) {
             lost = true; nodes[0].alive = false; nodes[0].outputs_lost = true;
@@ -616,7 +641,7 @@ class AsyncBackend : public SchedulerBackend {
 public:
     std::vector<SchedulingNode> nodes{{{{"127.0.0.1",1},"instance",true,3,"generation"}}};
     AsyncGate *submit_gate=nullptr, *status_gate=nullptr;
-    void initialize() override {}
+    void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     void refresh() override {}
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &) override { if(submit_gate)submit_gate->wait(); }
@@ -641,6 +666,7 @@ void capability_snapshot_query(const fs::path &root) {
     auto lock = query.lock_state();
     TaskSpec native; native.native_fragment = NativeTaskFragment{};
     native.native_fragment->format_version = 17;
+    fixture->nodes[0].task_protocol = 0;
     check(!query.supports_task_locked(native), "unknown capability counted as native support");
     fixture->nodes[0].task_protocol = 25;
     check(!query.supports_task_locked(native), "Task25 counted as Task26 support");
@@ -857,7 +883,7 @@ void asynchronous_worker_client(const fs::path &root) {
     std::atomic<unsigned> sends{0};
     std::atomic<unsigned> mode{0};
     std::vector<std::string> requests;
-    WorkerFixture service(worker, [&](uint8_t command, const std::string &payload) -> RpcResponse {
+    NativeWorkerFixture service(worker, [&](uint8_t command, const std::string &payload) -> RpcResponse {
         if (command == worker_rpc::submit_command) {
             requests.push_back(payload); ++sends;
             if (mode == 1) return {3, "busy"};
@@ -896,7 +922,7 @@ void coordinator_dispatch(const fs::path &root) {
     std::set<std::string> held;
     std::mutex ledger;
     NetworkServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
-    WorkerFixture rpc_fixture(worker,[&](uint8_t command, const std::string &payload) -> RpcResponse {
+    NativeWorkerFixture rpc_fixture(worker,[&](uint8_t command, const std::string &payload) -> RpcResponse {
         if (command == worker_rpc::submit_command) {
             std::istringstream in(payload); std::string incarnation, separator;
             in >> std::quoted(incarnation); std::getline(in, separator);
@@ -911,6 +937,7 @@ void coordinator_dispatch(const fs::path &root) {
     });
     worker.start();
     SchedulingWorker descriptor{worker.endpoint(), worker.incarnation(), "generation", 8};
+    descriptor.task_protocol=WorkerInventory{}.task_protocol;
     SchedulingHooks hooks;
     hooks.discover = [&] { return std::vector<SchedulingWorker>{descriptor}; };
     hooks.valid = [](const auto &) { return true; };
@@ -1161,7 +1188,9 @@ void scheduling_cycle(const fs::path &root) {
     for (uint32_t i = 0; i < worker_count; ++i)
         backend->nodes.push_back({{"worker-" + std::to_string(i), 1}, "instance", true, 1, "generation"});
     std::vector<SchedulingWorker> workers;
-    for (const auto &node : backend->nodes) workers.push_back(node.descriptor());
+    for (auto &node : backend->nodes) {
+        node.task_protocol=WorkerInventory{}.task_protocol; workers.push_back(node.descriptor());
+    }
     std::set<std::string> reservations;
     size_t selected = 0, admitted = 0;
     SchedulingHooks ledger;
@@ -1266,6 +1295,7 @@ void taskset_offers(const fs::path &root) {
     std::set<std::string> reservations;
     std::vector<TaskIdentity> dispatched;
     SchedulingWorker worker{{"127.0.0.1",1},"instance","generation",3};
+    worker.task_protocol=WorkerInventory{}.task_protocol;
     SchedulingHooks ledger;
     ledger.discover = [&] { return std::vector<SchedulingWorker>{worker}; };
     ledger.valid = [](const auto &) { return true; };
@@ -1364,6 +1394,7 @@ void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     size_t maximum=0;
     std::atomic<bool> selected_a{false},selected_b{false},selected_c{false},cancelled{false};
     SchedulingWorker worker{{"127.0.0.1",1},"instance","generation",3};
+    worker.task_protocol=WorkerInventory{}.task_protocol;
     SchedulingHooks ledger;
     ledger.discover=[&]{return std::vector<SchedulingWorker>{worker};};
     ledger.valid=[](const auto &){return true;};
@@ -1501,7 +1532,7 @@ public:
     std::atomic<unsigned> submits{0},reads{0},cancels{0};
     std::mutex reply_mutex;
     std::map<std::string,RemoteStatus> replies;
-    PushedStatusBackend() {nodes[0].task_status_updates=true;}
+    PushedStatusBackend() {nodes[0].task_status_updates=true; nodes[0].task_protocol=WorkerInventory{}.task_protocol;}
     void submit(size_t,const RemoteTask &) override {++submits;}
     void cancel(size_t,const TaskIdentity &) override {++cancels;}
     RemoteStatus status(size_t worker,const TaskIdentity &id) override {
