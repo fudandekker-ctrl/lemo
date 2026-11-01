@@ -751,7 +751,7 @@ O26/O27 是计算共享而非 Catalog 中间表；SharedRead 的生产引用构�
 
 除第 3.4 节外，目录要求以下 owned 参数族：`EmptySpec`、`ValuesSpec`、`GeneratorSpec`、`LocalRegionSpec`、`ClosedSubquerySpec`、`AggregateStateSignature`、`GroupingSetsSpec`、`DistinctSpec`、`SetSpec`、`WindowSpec`、`BoundsSpec`、`RouteSpec`、`SharedSpec`、`SingleRegionSpec`。其中表达式和窗口帧的原生对象仍归 Region；公共值存已绑定的键、模式、类型、角色与边界摘要，并在编码时和模板重验，不复制全部 DuckDB AST。
 
-能力记录分开保存 `contract_defined`、`builder_connected`、`lowering_connected` 及 `runtime_evidence = none / scoped`，不把这些不同维度压成单个“已支持”布尔值；状态由能力/交接记录描述，不以成功加载 enum 当作运行可用。Prepared 的门槛是本次实际图中每个 kind 均已具备构建、合同验证和展开/编码能力；尚未接通 kind 即使定义完整也不能进入可执行 Prepared 图。
+节点目录只维护 kind、名称和输入元数，不保存另一份静态“已接通”能力表。构建、合同验证、展开/编码和运行证据分别核对：Prepared 的门槛是本次实际图通过对应构造与校验，后续展开和编码仍须通过各自节点实现；未接通的实际操作显式拒绝，不能从 enum 或目录项推断运行可用。已验证能力与范围由实现表及专项证据说明。
 
 本目录不新增流处理/递归 CTE、一般跨节点 Apply、一般 UDF/UDAF 注册执行或 Distributed SortMergeJoin 算法。DuckDB 局部选择 Merge/NestedLoop/Hash 不等于 cspark 已支持相应跨节点物理实现。写入候选由根 ResultContract/既有写入组合交接，Catalog 提交、DDL、Portal 和游标不是本计算图的新物理算子；若以后改变这些职责需单独设计。
 

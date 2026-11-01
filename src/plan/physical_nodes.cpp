@@ -102,7 +102,7 @@ void check_states(const std::vector<AggregateStateSignature> &states) {
 const std::vector<NodeDescriptor> &physical_node_catalog() {
     static const std::vector<NodeDescriptor> catalog = {
 #define CSPARK_PHYSICAL_NODE(id, name, spec, shape, low, high) \
-        {PhysicalNodeKind::name, #name, low, high, CapabilityState{}},
+        {PhysicalNodeKind::name, #name, low, high},
 #include "cspark/plan/physical_node_list.inc"
 #undef CSPARK_PHYSICAL_NODE
     };
@@ -387,9 +387,6 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
 }
 
 namespace detail {
-[[noreturn]] void unavailable_contract(PhysicalNodeKind kind, const char *operation) {
-    throw PhysicalCapabilityUnavailable(std::string(node_descriptor(kind).name) + ": " + operation);
-}
 void validate_parameters(const SourceSpec &spec, const NodeDescription &, PhysicalNodeKind) {
     require(bool(spec.source), "zero source identity");
 }

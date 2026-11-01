@@ -1117,7 +1117,6 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
 }
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
-bool native_values_graph(d::LogicalOperator &root) {return values_graph(root);}
 bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
 bool native_grouped_union_graph(d::LogicalOperator &root) {return GroupedUnionProof{}.prove(root);}
 bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {

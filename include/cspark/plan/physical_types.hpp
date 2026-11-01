@@ -208,12 +208,6 @@ struct ResultContract {
     std::optional<uint64_t> limit;
     uint64_t offset = 0;
 };
-struct CapabilityState {
-    bool contract_defined = true;
-    bool builder_connected = false;
-    bool lowering_connected = false;
-    std::string runtime_evidence; // Empty is unverified, never an implicit pass.
-};
 class InvalidPhysicalPlan : public std::invalid_argument {
 public:
     explicit InvalidPhysicalPlan(const std::string &message)

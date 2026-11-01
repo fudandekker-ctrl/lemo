@@ -2158,12 +2158,6 @@ std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSes
 }
 const NativeRegionInfo &NativePlanningSession::region(p::RegionRef ref) const { return state().get(ref).info; }
 const std::vector<NativePhysicalSource> &NativePlanningSession::source_bindings() const { return state().source_bindings; }
-std::vector<NativeValueBinding> NativePlanningSession::bindings_for(p::RegionRef ref, p::ValueId value) const {
-    require(bool(value), "zero physical ValueId");
-    std::vector<NativeValueBinding> result;
-    for (const auto &binding : region(ref).bindings) if (binding.value.value == value) result.push_back(binding);
-    return result;
-}
 std::vector<p::PhysicalValueRef> NativePlanningSession::values_for(
         p::RegionRef ref, d::ColumnBinding native, NativeBindingSpace space) const {
     require(space == NativeBindingSpace::Region || space == NativeBindingSpace::Logical, "unknown native binding space");
@@ -2194,34 +2188,6 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
     std::lock_guard<std::mutex> guard(state.copy_mutex);
     return state.encode(request);
 }
-const std::map<p::PhysicalNodeKind, p::CapabilityState> &native_physical_capabilities() {
-    static const auto capabilities = [] {
-        std::map<p::PhysicalNodeKind, p::CapabilityState> result;
-        for (const auto &descriptor : p::physical_node_catalog()) {
-            auto state = descriptor.capability;
-            state.builder_connected = descriptor.kind == p::PhysicalNodeKind::Source ||
-                descriptor.kind == p::PhysicalNodeKind::PartitionLocal ||
-                descriptor.kind == p::PhysicalNodeKind::Empty || descriptor.kind == p::PhysicalNodeKind::SingleRegion ||
-                descriptor.kind == p::PhysicalNodeKind::HashPartitionedJoin || descriptor.kind == p::PhysicalNodeKind::BroadcastJoin || descriptor.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin ||
-                descriptor.kind == p::PhysicalNodeKind::CompleteAggregate ||
-                descriptor.kind == p::PhysicalNodeKind::Sort || descriptor.kind == p::PhysicalNodeKind::Limit ||
-                descriptor.kind == p::PhysicalNodeKind::Values || descriptor.kind == p::PhysicalNodeKind::Generator ||
-                descriptor.kind == p::PhysicalNodeKind::Distinct || descriptor.kind == p::PhysicalNodeKind::OrderedDistinct ||
-                descriptor.kind == p::PhysicalNodeKind::Window || descriptor.kind == p::PhysicalNodeKind::GroupingSetsAggregate ||
-                descriptor.kind == p::PhysicalNodeKind::SingleJoin || descriptor.kind == p::PhysicalNodeKind::UnionAll ||
-                descriptor.kind == p::PhysicalNodeKind::SetOperation || descriptor.kind == p::PhysicalNodeKind::SharedBoundary ||
-                descriptor.kind == p::PhysicalNodeKind::SharedRead || descriptor.kind == p::PhysicalNodeKind::TopN ||
-                descriptor.kind == p::PhysicalNodeKind::ClosedSubquery || descriptor.kind == p::PhysicalNodeKind::PartialAggregate ||
-                descriptor.kind == p::PhysicalNodeKind::MergeAggregate || descriptor.kind == p::PhysicalNodeKind::FinalAggregate ||
-                descriptor.kind == p::PhysicalNodeKind::RangeBounds || descriptor.kind == p::PhysicalNodeKind::RangeRoute;
-            state.lowering_connected = state.builder_connected || descriptor.kind == p::PhysicalNodeKind::Exchange;
-            result.emplace(descriptor.kind, std::move(state));
-        }
-        return result;
-    }();
-    return capabilities;
-}
-
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
