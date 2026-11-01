@@ -1945,10 +1945,23 @@ int main(int argc,char **argv) {
             }
             RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";
             remote.spec.output_directory = "/network/output";
+            const TableCatalog network_inputs{{"network_left",TableDefinition({left_file},schema)},
+                {"network_right",TableDefinition({right_file},schema)}};
+            auto network_query=test::join_query_fixture(network_inputs,"network_left","network_right");
+            test::query_outputs(network_query,{{"joined",test::query_column(network_query,1,"k")}});
+            remote.spec.local_plan.reset();
+            remote.spec.native_fragment=test::fixed_task_fragment(network_query,network_inputs);
+            remote.spec.input_ports.clear();
+            for(const auto &source:remote.spec.native_fragment->sources) {
+                require(source.identity=="network_left" || source.identity=="network_right","unknown network Join source");
+                remote.spec.input_ports.push_back({source.port,{source.identity=="network_left"?0u:1u}});
+            }
+            remote.spec.output_ports={{0,OutputLayout::Hash,3,0,1}};
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},
                 {server.endpoint(), "right", fs::file_size(right_file), {}, {}, InputOrigin::CoordinatorSource}};
             {
-                auto retired=remote;retired.spec.identity.query_id="retired-multi-output";
+                auto retired=remote;retired.spec=task;retired.spec.identity.query_id="retired-multi-output";
+                retired.spec.output_directory=remote.spec.output_directory;
                 retired.spec.local_plan=decoded;retired.spec.output_ports.push_back({9,OutputLayout::Hash,5,0,92});
                 bool refused=false;
                 try {client.submit(server.incarnation(),retired);}catch(const std::exception &){refused=true;}
@@ -1958,8 +1971,9 @@ int main(int argc,char **argv) {
                 auto failing=remote;failing.spec.identity.query_id="typed-publication-conflict";
                 const auto key=remote_task_key(failing.spec.identity);
                 const auto &first=manifest.outputs.at(0), &second=manifest.outputs.at(1);
-                const auto first_key=key+output_suffix(manifest.operation,first.port,first.partition);
-                const auto conflict_key=key+output_suffix(manifest.operation,second.port,second.partition);
+                const auto port=failing.spec.output_ports.front().port;
+                const auto first_key=key+output_suffix(manifest.operation,port,first.partition);
+                const auto conflict_key=key+output_suffix(manifest.operation,port,second.partition);
                 server.publish(conflict_key,right_file); // Test-owned conflict on a later output.
                 client.submit(server.incarnation(),failing);
                 const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
@@ -2022,7 +2036,7 @@ int main(int argc,char **argv) {
             require(status.state == "succeeded" && status.result.has_value(), status.detail.c_str());
             const auto remote_root = directory/"network-worker"/("session-"+server.incarnation())/"tasks"/
                 remote_task_key(remote.spec.identity);
-            require(fs::is_regular_file(remote_root/"shuffle/port-5.data") &&
+            require(fs::is_regular_file(remote_root/"shuffle/port-0.data") &&
                 std::distance(fs::directory_iterator(remote_root/"shuffle"),fs::directory_iterator{}) == 1,
                 "Worker did not install the single port's packed output storage");
             for (const auto &file : status.result->outputs)
@@ -2092,7 +2106,7 @@ int main(int argc,char **argv) {
                 consumer.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
                 TaskInputPort port; port.port = consumer.spec.native_fragment->sources.at(0).port;
                 for (const auto &file : status.result->outputs) {
-                    if (file.port != 5) continue;
+                    if (file.port != 0) continue;
                     const auto index=static_cast<uint32_t>(consumer.spec.inputs.size());
                     port.inputs.push_back(index);
                     consumer.input_sha256.emplace(index,metadata_hashes.at(static_cast<size_t>(&file-status.result->outputs.data())));
@@ -2131,7 +2145,8 @@ int main(int argc,char **argv) {
             catch (const std::exception &) { rejected = true; }
             require(rejected, "partial Hash bucket output accepted");
             validate_result_layout(remote.spec,*status.result);
-            require(status.result->outputs.size()==3 && remote.spec.local_plan.has_value(),"typed Hash result lost");
+            require(status.result->outputs.size()==3 && remote.spec.native_fragment.has_value() &&
+                !remote.spec.local_plan,"typed native Hash result lost");
             bool unavailable=false;
             try {client.retain_result(server.incarnation(),*status.result,2,std::string(64,'0'),30000);}
             catch(const NetworkError &){unavailable=true;}
