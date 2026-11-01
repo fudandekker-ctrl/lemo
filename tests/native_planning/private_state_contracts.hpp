@@ -11,25 +11,19 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
         if (!value) throw std::runtime_error(message);
     };
     auto built = build_native_physical_query(query,tables);
-    size_t closures = 0;
+    bool states=false;
     for (const auto &entry : built.plan.plan().nodes()) {
-        if (entry.second->kind() != p::PhysicalNodeKind::SingleRegion) continue;
-        const auto &node = dynamic_cast<const p::SingleRegionNode &>(*entry.second);
-        if (node.parameters().reason != p::SingleRegionReason::ClosedNativeRegion) continue;
-        ++closures;
-        check(node.parameters().semantic_families == std::vector<std::string>{"grouping_sets_state"},
-            "unexpected private state family");
-        check(!node.inputs().empty(),"private grouping state has no finite physical input");
-        auto changed = node.parameters(); changed.semantic_families = {"unknown_private_state"};
-        bool rejected = false;
-        try { p::SingleRegionNode invalid(node.description(),changed); }
-        catch (const p::InvalidPhysicalPlan &) { rejected = true; }
-        check(rejected,"unknown private state family was accepted");
-        changed = node.parameters(); changed.closure_reason += " changed";
-        p::SingleRegionNode altered(node.description(),changed);
-        check(!p::same_region_computation(node,altered),"private state proof was not frozen");
+        check(entry.second->kind()!=p::PhysicalNodeKind::PartialAggregate,
+            "logical state export was incorrectly selected as distributed Partial");
+        if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion) {
+            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+            check(node.parameters().semantic_families!=std::vector<std::string>{"grouping_sets_state"},
+                "grouping states forced a closed Single region");
+        }
+        for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
+            states |= column.role==p::ValueRole::AggregateState;
     }
-    check(closures != 0,"nested grouping state LP did not select a private boundary");
+    check(states,"nested grouping did not exercise typed state boundaries");
     if (!query.native_blocks.at(query.native_root-1).windows.empty()) {
         bool window = false;
         for (const auto &entry : built.plan.plan().nodes())
@@ -39,17 +33,13 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
     auto prepared = p::prepare_physical_plan(std::move(built.plan));
     auto partitioned = p::lower_physical_partitions(prepared);
     auto lowered = p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
-        if (request.kind == p::PhysicalNodeKind::SingleRegion && request.selected_node) {
-            const auto &node = dynamic_cast<const p::SingleRegionNode &>(*request.selected_node);
-            if (node.parameters().reason == p::SingleRegionReason::ClosedNativeRegion) {
-                check(partitioned.output({node.id(),node.outputs().front().port}).partitions == std::vector<uint32_t>{0},
-                    "private grouping-state result is not Single");
-                auto forged = request; forged.selected_node.reset();
-                bool rejected = false;
-                try { (void)encode_native_region(*built.session,forged); }
-                catch (const p::InvalidPhysicalPlan &) { rejected = true; }
-                check(rejected,"private grouping-state fragment omitted its selected snapshot");
-            }
+        if(!request.node.regions.empty() && std::any_of(request.node.outputs.front().columns.begin(),
+                request.node.outputs.front().columns.end(),[](const auto &column){return column.role==p::ValueRole::AggregateState;})) {
+            auto forged=request;forged.selected_node.reset();
+            bool rejected=false;
+            try{(void)encode_native_region(*built.session,forged);}
+            catch(const p::InvalidPhysicalPlan &){rejected=true;}
+            check(rejected,"state region omitted its selected snapshot");
         }
         return encode_native_region(*built.session,request);
     });

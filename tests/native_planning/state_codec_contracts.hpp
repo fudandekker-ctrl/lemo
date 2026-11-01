@@ -99,9 +99,11 @@ inline NativeFragment decode_state(d::Connection &connection,const PackedState &
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     args.push_back(d::ConstantExpression::FromValue(d::Value::BLOB_RAW(state.bytes)));
     args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(state.type)));
-    auto unpack=d::make_uniq<d::FunctionExpression>(d::Identifier(cspark::native_state_unpack),std::move(args));
-    d::vector<d::unique_ptr<d::ParsedExpression>> finalize;finalize.push_back(std::move(unpack));
-    node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(finalize)));
+    auto unpack=d::make_uniq<d::FunctionExpression>(d::Identifier(state.type.IsAggregateState()?cspark::native_state_unpack:cspark::native_value_unpack),std::move(args));
+    if(state.type.IsAggregateState()) {
+        d::vector<d::unique_ptr<d::ParsedExpression>> finalize;finalize.push_back(std::move(unpack));
+        node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(finalize)));
+    } else node->select_list.push_back(std::move(unpack));
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
     auto plan=cspark::plan_native_query(connection,std::move(statement));
     return cspark::serialize_native_fragment(connection,plan);
@@ -137,4 +139,38 @@ inline void aggregate_state_contracts() {
     fails([&]{run(receiver,downgraded,{});},"state format mismatch");
     require(run(receiver,values[0],{})==expected[0],"state rejection poisoned receiver");
 }
+inline void wide_integer_contracts() {
+    std::vector<NativeFragment> fragments;
+    std::vector<std::string> expected;
+    {
+        d::DuckDB database(nullptr);d::Connection owner(database);
+        cspark::register_native_state_functions(owner);
+        execute(owner,"PRAGMA disable_optimizer");
+        for(bool unsigned_value:{false,true}) {
+            const d::LogicalType type=unsigned_value?d::LogicalType::UHUGEINT:d::LogicalType::HUGEINT;
+            const std::vector<std::string> numbers=unsigned_value?
+                std::vector<std::string>{"340282366920938463463374607431768211455","0","NULL"}:
+                std::vector<std::string>{"170141183460469231731687303715884105727",
+                    "-170141183460469231731687303715884105728","9007199254740993","NULL"};
+            for(const auto &number:numbers) {
+                const auto literal=number=="NULL"?"NULL":"'"+number+"'";
+                const auto expression="cspark_native_value_pack_v1(CAST("+literal+" AS "+type.ToString()+"))";
+                auto result=owner.Query("SELECT "+expression+","+expression);
+                require(!result->HasError(),"wide integer pack failed");
+                auto chunk=result->Fetch();
+                require(chunk->GetValue(0,0)==chunk->GetValue(1,0),"equal wide values have different canonical Hash bytes");
+                PackedState value{d::StringValue::Get(chunk->GetValue(0,0)),type};
+                fragments.push_back(decode_state(owner,value));
+                expected.push_back(number=="NULL"?"<NULL>":number);
+            }
+        }
+    }
+    d::DuckDB database(nullptr);d::Connection receiver(database);
+    for(size_t i=0;i<expected.size();++i)
+        require(run(receiver,fragments[i],{})==Rows{{expected[i]}},
+            "wide integer lost precision, sign or NULL across native instances");
+    auto bad=fragments[0];bad.state_codec=false;
+    fails([&]{run(receiver,bad,{});},"state format mismatch");
+}
+
 }

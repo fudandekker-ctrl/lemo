@@ -60,15 +60,29 @@
 
 #### 通用聚合状态物化边界
 
-DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达式及频次参数。纯状态导出选现有 PartialAggregate、输入逐分区消费；混合状态/标量聚合及状态合并按原分组键选择 CompleteAggregate，仍要求同组完整。Project、Filter、Join、SharedBoundary/SharedRead 保留状态的 ValueId、槽位和 AggregateState 角色；没有基于查询编号或“含状态”新增 SingleRegion。现有完整域算子的必要 Gather 不因此消除。
+DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达式及频次参数。普通 LP Aggregate 即使导出状态也选择 CompleteAggregate，按原分组键保证同组完整；只有显式构造并拥有 Partial/Merge/Final 合同的执行链才逐分区执行 Partial。状态类型不决定执行阶段。Project、Filter、Join、SharedBoundary/SharedRead 保留状态的 ValueId、槽位和 AggregateState 角色；没有基于查询编号或“含状态”新增 SingleRegion。现有完整域算子的必要 Gather 不因此消除。
 
 原生模板中的状态仍为 AGGREGATE_STATE；Task 的输入/输出 Schema 使用 BLOB。编码器在最终输出槽投影之后调用现有 pack，消费端按冻结的原生输入类型调用 unpack；纯 Exchange/共享读取只搬运信封，不反复解包。PP 状态身份使用固定构建与完整 BinarySerializer 类型签名，不能用省略函数参数的类型显示名作身份；聚合 Spec 签名随 Stage 请求交接，并与冻结模板核对。状态不能作 Hash、分组比较或排序键，不能作为公共结果。Worker 沿既有 codec 核验构建、类型、长度、完整消费及 NULL 信封；失败仍走普通任务失败/候选输出发布合同，没有新增恢复权威或 Task 字段。
 
 上游依据为 Spark **v4.0.1** 的 [AggUtils.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 与 [BaseAggregateExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/BaseAggregateExec.scala)：显式阶段、缓冲区身份及 Clustered/AllTuples 输入要求；DuckDB **v2.0.0** 的 `src/optimizer/partial_aggregate_pushdown.cpp` 和 `test/optimizer/partial_aggregate_pushdown.test`：状态导出、合并、Join 重数及空/NULL 语义。保留的架构差异是 cspark 传输 DuckDB 版本化状态信封，而非导入 Spark JVM 缓冲区与运行时；未迁移新的优化器、调度或 AQE 机制，未执行上游测试套件。
 
-最终源码的合同回归见 `runs/test-runner/20261031T160904Z-e6ed356b/report.json`：physical contract、PP pipeline、Task 协议、模块边界与文档检查通过。新增 pipeline 场景含跨分区状态、空 Parquet 分区、NULL 键/值和重复维表键；codec 合同覆盖跨实例、错函数/类型、损坏/截断/尾随信封、空输入及类型身份一致性。旧 `native_fragment` 目标仍引用已删除的 legacy `stage.hpp`，本轮无法构建；上述 codec 合同已接入当前 PP pipeline，不把其余旧目标记作通过。
+#### 内部宽整数与已展开 GroupingSets
 
-最终制品本机双 Worker、SF 0.01、AQE 关闭、默认 20 秒的完整 99 条观测见 `runs/tpcds-local-j0lz3vr6/observation/report.json`（binary SHA256 `7621ea1008892350c9b9842bf6027cd32d1dbb9da13cda0de9c57f5e6b23fd49`）：96 条完整匹配，Q64/Q72 均 ordered_equal、请求耗时约 **0.99/0.50 秒**。仍有 Q14 的 GroupingSets 单完整物化输入域拒绝、Q17/Q29 的 HUGEINT 中间类型拒绝；它们是本次全量观测发现的 LP→PP 能力缺口，尚未定位到完整根因或修复，不能宣称 99/99。真实行数会改变其他查询的既有优化形状；原先 97/99 的结果不能沿用为当前制品结果。强制 Single 的旧候选已删除，研究材料不作为当前能力证据。
+Q14 的 owned 根块带 GroupingSets，但固定 DuckDB v2.0.0 已把它展开成普通 CTE、状态聚合与 Union。LP→PP 仅在优化后仍有多 grouping set 内核时选择原有 GroupingSets 完整输入实现；已展开的计划逐节点转换，不再按原 SQL 标记把整个查询当作单完整输入，也不再选择 `grouping_sets_state` 或 `compressed_aggregate` SingleRegion builder。各分组聚合沿原键聚集，原生 grouping mask、合成 NULL 和重复分支保持原表达式及 Union 槽身份。
+
+Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中间边界。HUGEINT 是原生精确值，不是 Decimal38，也不是业务 BLOB。新增内部 NativeValue 角色覆盖 HUGEINT/UHUGEINT，借用现有值序列化管线使用独立 `cspark_native_value_pack_v1/unpack_v1` 及 `CSPARK_VALUE_1:` 信封；完整 128 位、NULL、类型和构建身份随值传输。同一固定类型/构建的宽整数采用规范编码，等值分组可对信封按现有 BLOB Hash 分桶，再恢复原生值完成组内比较；该证明不等于原生整数 Hash 值相同，也不提供字节序排序。AggregateState 仍不能作键，NativeValue 不能作排序键或公共结果。仅承接已有 LP 的两类宽整数，不开放任意复杂类型或公共宽整数/PG 参数返回。Worker 恢复原生 HUGEINT 后继续执行原 CAST、除法与错误，不移动求值位置、不增加强制 Single。
+
+依据实际读取的 DuckDB **v2.0.0** `src/common/types/value.cpp::SerializeInternal/Deserialize`（INT128 原样编码）、`extension/parquet/column_writer.cpp`（HUGEINT/UHUGEINT 默认写 DOUBLE）、`src/optimizer/grouping_sets_optimizer.cpp::TryRewriteGroupingSets` 与 `test/optimizer/grouping_sets_optimizer.test`（CTE 级联、分支、NULL 与重复集合）。另核对 Spark **v4.0.1** 的 `ShuffleExchangeExec.prepareShuffleDependency`、`UnsafeRowSerializer` 与 `UnsafeRowSerializerSuite`（行字节往返、空输入关闭、spill 与 SortShuffleManager 场景）：分区键决定 Shuffle 目标、计算值用引擎内部表示传输，消费端恢复行值。本项目保留 DuckDB 向量执行与现有 BLOB 文件边界，使用原生 Value 序列化而非移植 JVM UnsafeRow；这里只采用无损类型和值传输合同，不声称迁移 Spark 二进制布局或其整套 spill。沿项目原有 BinarySerializer/任务失败和发布合同适配，未导入新的上游优化规则、JVM 执行链或恢复权威。不是采用有损 Parquet 默认映射；未执行上游测试套件。
+
+本轮 99 条观测进一步揭示 Q70/Q86 的真实错误：旧选择把所有 STATE_EXPORT 聚合当成 Partial，最细分组按源文件分裂，粗级 combine 汇总却正确。固定 DuckDB 的 GroupingSets 级联会直接 finalize 最细层已完成的分组状态，因此函数导出标记不是分布式 Partial 执行阶段。现已删除该隐式 Partial 选择；普通逻辑聚合保持 Complete，带组时沿原键 Hash 聚集，全局聚合遵循 AllTuples。codec 根据已选 Complete 合同复核真实导出聚合的分组键，编码为 HashAggregate/必要 Single；Worker 重新推导同一完整分组证明。原有显式 Partial 片段及 Partial/Merge/Final 选择保持独立，不放宽未证明的域。新增用例让最细组横跨两个源文件，并保留重复 grouping set，验证完整行袋而非只核对粗级总数。
+
+新增函数需要同步版本部署，`native_fragment_build_id` 更新为同一 DuckDB 摘要的 `cspark-native-2`；任务 Schema 和字段布局不变。旧 Worker 即使有同一 Task 能力号，也因构建标识不符在执行前拒绝，不静默回退。历史 native-1 状态/片段不作为 native-2 的可重放兼容承诺。
+
+通用状态传输已提交为 `122140e7`，适配 main 的原生类型及单输出接口后合入本地 main `19eb40a8`，未推送。上述正常状态级联、宽整数及完整分组修复的验证基线为 `19eb40a8` 加本节所述改动；精确提交与集成关系以 Git 历史为准。
+
+最终制品验证：`runs/test-runner/20261031T170240Z-44ee44ab/report.json` 的 pipeline（含跨文件最细组/重复 grouping set）及模块边界通过；`runs/test-runner/20261031T170033Z-7c457dd3/report.json` 的原生 codec 通过，未重复运行已覆盖的场景。其他未变化的物理节点/Task 协议合同复用 `runs/test-runner/20261031T165209Z-6222434a/report.json`；这些独立检查不作为上游完整测试套件、跨架构或多机恢复证明。
+
+最终本机双 Worker、SF 0.01、默认 20 秒、AQE 关闭的原始 TPC-DS **99/99 执行成功且结果完整匹配**：`runs/tpcds-local-yddkpyz8/observation/report.json`，runner `runs/test-runner/20261031T170425Z-ede7763d/report.json`，binary SHA256 `e7530666a247cee5396dc2370dc6e8d641f975322e7c8e554cc603fa5e6c3eeb`。Q14/Q17/Q29 请求耗时约 4.007/0.522/0.449 秒，Q64/Q72 约 0.922/0.500 秒，Q70/Q86 约 0.948/0.653 秒，均 ordered_equal。中途 `runs/tpcds-local-e6hbwlbs/observation/report.json` 的 97/99 暴露了最细层状态分组错误，不作为当前能力结果。没有修改查询、数据、超时、优化器或 AQE 规则取得通过；此规模功能验证不外推为全部 SQL、容量或物理多机性能。
 
 ### 当前实现与验证边界
 
@@ -76,11 +90,11 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 | 节点 | 已接通实现与选定合同 | 代表验证与保留限制 |
 |---|---|---|
-| Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 接通显式 `grouping_sets_input` / `grouping_sets_state` 完整域和必要的 `evaluation_demand` 求值域，不作为通用后备 |
+| Source / Empty / PartitionLocal / SingleRegion | 固定来源、typed empty、逐分区 Filter/Project；无源 SingleRegion 只求值一次 | 读取、过滤、投影、空输入、Values seed；动态/存储侧过滤、公开零列及一般零列 CTE、虚拟/嵌套列与未证明的 NOT NULL 仍拒绝。非无源 SingleRegion 接通显式 `grouping_sets_input` 完整域和必要的 `evaluation_demand` 求值域，不作为通用后备 |
 | Values / Generator | 0 输入独立 Single，或完整 Single seed 后逐行展开；受控 integer generate_series | VALUES 重复行/NULL、生成器及空生成器；不开放任意 LATERAL 或多 SRF zip |
 | Exchange / HashPartitionedJoin / BroadcastJoin / SingleJoin | Hash/Gather/Broadcast/Range 显式布局；Hash 单个直接等值键；固定 BroadcastRight；其他完整域 Cross/非等值 Join | Inner、Left/Right/Full、固定广播 Inner/Left、NOT NULL 侧的扩展/保留；Semi/Anti 使用相同已绑定类型和分区合同，不推导输出 Hash；没有独立覆盖所有 JoinType 的运行结论。Full Broadcast、非法 build 侧和自动广播不开放 |
-| CompleteAggregate | 普通分组按首键聚集，全局为 Single；可输出已声明签名的状态信封，不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；HUGEINT 不直接成为边界列；全局与所选分组收尾片段可保留内部值，跨 Task 宽整数仍拒绝 |
-| PartialAggregate / MergeAggregate / FinalAggregate | `NativePlanningOptions.state_aggregates=true` 明确选择；原生 export → BLOB 状态封装 → combine → finalize | 分组/全局/空域及签名/阶段篡改拒绝；限定原生回调齐备的 COUNT、数值 SUM/AVG、固定宽度 MIN/MAX；DISTINCT/FILTER/ORDER 不强拆。默认不主动拆分；承接 DuckDB 已生成的纯状态导出为 Partial，无新增拆分规则 |
+| CompleteAggregate | 普通分组按首键聚集，全局为 Single；可输出已声明签名的状态信封，不拆分最终标量 | SUM DOUBLE 分组/全局/空输入；HUGEINT 不直接成为边界列；全局与所选分组收尾片段可保留内部值，HUGEINT 内部传输见上文，公共宽整数仍拒绝 |
+| PartialAggregate / MergeAggregate / FinalAggregate | `NativePlanningOptions.state_aggregates=true` 明确选择；原生 export → BLOB 状态封装 → combine → finalize | 分组/全局/空域及签名/阶段篡改拒绝；限定原生回调齐备的 COUNT、数值 SUM/AVG、固定宽度 MIN/MAX；DISTINCT/FILTER/ORDER 不强拆。默认不主动拆分；DuckDB 已生成的逻辑状态导出仍保持完整分组，无新增拆分规则 |
 | GroupingSetsAggregate | 一个经证明的完整物化输入/直接分组键；DuckDB 优化出的内部 CTE/状态留在同一模板 | 普通/重复 grouping set、COUNT/GROUPING 掩码；保留 set occurrence、真实/合成 NULL；复杂来源须满足有限完整输入证明，相关或未闭合状态仍拒绝 |
 | Distinct / OrderedDistinct | 显式完整 Single；Distinct On 携带选行排序，不宣称全局保序 | 普通去重、Distinct On、NULL/重复行；未恢复分布式 HashDistinct 选择规则 |
 | UnionAll / SetOperation | Union 按有序分支拼接新分区域，保留重复 producer；Intersect/Except 完整 Single | ALL/DISTINCT、重复消费、非连续分区 ID 和可空性扩宽；协议测试拒绝错列、收窄与假冒 Union，普通 Narrow 不放宽 |
@@ -93,7 +107,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 [shared](../../src/native_planning/physical_shared.inc)、[subquery](../../src/native_planning/physical_subquery.inc)、[aggregate](../../src/native_planning/physical_aggregate.inc)、[range](../../src/native_planning/physical_range.inc)及[私有分组状态](../../src/native_planning/physical_private_states.inc)是同一 session 实现的私有片段，不是第二个编译器。state/range 的显式选项由现有编译 API 接收，当前 PG 常驻默认路径不自动选择它们，也没有新增对应 SQL 语法或 CLI 开关。
 
-普通分组的字符串压缩区域由 LP→PP 直接识别为 `SingleRegion(ClosedNativeRegion, compressed_aggregate)`：限定业务输出 Projection、普通 Aggregate、压缩 Projection 的连续链，完整输入和恢复后的输出都必须可传输。内部 UHUGEINT 槽只允许来自固定原生 VARCHAR 压缩，并用于原生分组；聚合结果本身仍须为已有业务类型。保留压缩、分组和解压的原表达式、绑定及 NULL 行为，不将压缩表示加入公共 Schema，不调整 LP Join 顺序或优化器配置。属性准备、RDD 和 Stage 采用既有完整 Single 合同，编码时重新核对家族与冻结快照；该有限实现不提供分布式压缩键聚合或任意不支持类型的闭合后备。
+普通分组的字符串压缩不再选取旧 `compressed_aggregate` SingleRegion builder。压缩 Projection、按键聚集的普通 Aggregate 与解压 Projection 各自保留在 PP 中，UHUGEINT 由内部精确信封传输；输入 Hash 的资格来自规范编码的等值证明，完整组内计算仍由 DuckDB 完成。没有改写压缩/解压表达式、移动 Filter/Limit 或改变 Join 顺序。
 
 源码依据为固定 DuckDB v2.0.0 的 `src/optimizer/compressed_materialization/compress_aggregate.cpp::CompressAggregate`、`compressed_materialization.cpp::CreateDecompressProjection` 和 `src/function/scalar/compressed_materialization/compress_string.cpp`、`compressed_materialization_utils.cpp`；已读取 `test/optimizer/compressed_materialization.test_slow` 的内部函数拒绝及压缩/解压计划断言、`compressed_materialization_grouping_sets.test` 的分组和 NULL 场景。适配只负责计算区域边界，节点内算法和调度/恢复合同不变；未运行上游测试。项目回归入口为 `native_physical_pipeline`，检查跨分区 Union、长字符串/NULL/重复/空输入及计算快照拒绝；原始 Q66 通过 `pg_resident --case tpcds-local` 按查询 ID 单独观察，不据单条结果外推其他宽整数查询。
 
@@ -104,7 +118,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 固定 DuckDB v2.0.0 `src/optimizer/aggregate_function_rewriter.cpp::AvgRewriteRule` 对全局 AVG 生成 SUM/COUNT 及最终除法；这里保留生成后的 LP，不自行重写 AVG。已读取 `test/optimizer/avg_rewrite_profitability.test` 的共享状态/NULL 边界和 `test/sql/aggregate/aggregates/test_avg.test`、`test_bigint_avg.test`；未运行上游测试。项目 `native_physical_pipeline` 覆盖跨分区全局 AVG/SUM/COUNT、超过 BIGINT 的精确 SUM、空输入/全 NULL、最终 CAST 越界、LIMIT 0 和冻结证明拒绝。原始 Q13 通过 TPC-DS 单查询入口观察，不把该区域外的 HUGEINT 拒绝或其他查询自动计为已恢复。常量切片适配另对照 `src/execution/physical_plan/plan_limit.cpp`、`src/execution/operator/helper/physical_streaming_limit.cpp` 及 `test/sql/limit/limit_exceeds_child_cardinality.test`、`test_limit0.test`；只保留原生切片和终止行为，不迁移其可选 DISTINCT 算法。项目管线增加大于单行结果的 LIMIT、OFFSET 跳过越界 CAST、LIMIT 0、实际消费报错及空/全 NULL 场景；原始 Q97 独立观察。
 
-分组聚合的连续收尾投影采用现有 `CompleteAggregate`：原 LP 的聚合输入是唯一片段输入，物化业务键按首键 Hash 聚集，全部分组键和聚合表达式留在原生片段，收尾后才输出公共类型。宽中间值的识别沿上述有符号整数 SUM 合同，不创建新的节点类型、聚合算法或分布策略。分组键仍须为已物化直接列；分组函数、非普通 grouping set、易变表达式及跨 Task 宽值继续拒绝。存在可失败收尾表达式时，构造必须从现有 `evaluation_demands` 取得该投影的 Complete 输出需求；有限/未知需求不提升为完整消费。片段编码重查 LP 形态、冻结分组键及原生 HashAggregate 合同，Stage/RDD 沿既有分区合同展开，不降为全局 Single。
+分组聚合的连续收尾投影采用现有 `CompleteAggregate`：原 LP 的聚合输入是唯一片段输入，物化业务键按首键 Hash 聚集，全部分组键和聚合表达式留在原生片段，收尾后才输出公共类型。宽中间值的识别沿上述有符号整数 SUM 合同，不创建新的节点类型、聚合算法或分布策略。分组键仍须为已物化直接列；分组函数、非普通 grouping set、易变表达式及未登记 codec 的跨 Task 类型继续拒绝。存在可失败收尾表达式时，构造必须从现有 `evaluation_demands` 取得该投影的 Complete 输出需求；有限/未知需求不提升为完整消费。若原生 LP 已把最终求值放在 Limit 上方，宽整数信封可保留该控制边界，不能据旧的 HUGEINT 不可物化限制继续拒绝。片段编码重查 LP 形态、冻结分组键及原生 HashAggregate 合同，Stage/RDD 沿既有分区合同展开，不降为全局 Single。
 
 源码对照包括固定 `AvgRewriteRule::ShouldRewrite` 在 AVG 与同参数 SUM/COUNT 共存时的分组改写、`test/optimizer/avg_rewrite_profitability.test` 的不同 NULL 模式反例，以及 `src/execution/physical_plan/plan_aggregate.cpp` 的分组列/分区输入核对。cspark 只保留既有 LP 的聚合与收尾计算区域，Worker 继续选择本地物理算法；未迁移上游优化规则，未运行上游测试。`native_physical_pipeline` 覆盖多文件重复组、NULL 键、复合计算键、空/全 NULL、超过 BIGINT 的 AVG 累计、三分区展开、分组键/片段键篡改拒绝及有限消费拒绝；原始 Q17 由 TPC-DS 入口单独观察。
 
@@ -167,7 +181,7 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 | RangeRoute | 有限、显式选项 | 固定边界广播和桶路由，当前消费者/末端形态受限；普通 Single Sort 已有正确实现 |
 | SharedBoundary | 有限 | 非相关物化 CTE producer 一次；无保留读者的求值边界未接通 |
 | SharedRead | 有限 | SharedId/occurrence 与完整宽度对应；每个读取 occurrence 有独立输出 ValueId，同次读取内保留重复值；无递归/相关读和通用列子集映射，不把文件行序当排序保证 |
-| SingleRegion | SourceFree、有限分组与需求闭合域接通 | DummyScan 一次求值；`ClosedEvaluation/evaluation_demand` 保留显式 Limit/CTE 内部求值；`grouping_sets_input` / `grouping_sets_state` 完整私有域有专用证明和冻结校验；其他 family 仍拒绝，不是任意 LP 的兜底 |
+| SingleRegion | SourceFree、有限分组与需求闭合域接通 | DummyScan 一次求值；`ClosedEvaluation/evaluation_demand` 保留显式 Limit/CTE 内部求值；`grouping_sets_input` 完整私有域有专用证明和冻结校验；已展开状态级联走普通节点；其他 family 仍拒绝，不是任意 LP 的兜底 |
 
 #### 按调用链复核的覆盖索引
 
@@ -1192,7 +1206,7 @@ Grouping 输入中的非相关大 IN 列表可按固定 DuckDB 改写保留局�
 
 固定 DuckDB v2.0.0 的 `plan_cte.cpp`、`LogicalMaterializedCTE/LogicalCTERef`、`CTEFilterPusher::FindCandidates` 和 `plan_subquery.cpp` 提供 owner/读取身份、STOP_WHEN_UNCONSUMED 与 scalar 守卫依据；实际读取 `test_materialized_cte.test` 中 MATERIALIZED+LIMIT 的后部错误不得触发反例，以及 `materialized_cte_sibling_column_pruning.test` 的作用域与独立字段保留。cspark 只适配有限完整输入的 owner 归属；不迁移上游 CTE exchange/fanout 或相关优化规则，未运行上游测试。
 
-嵌套 grouping 的私有 export/combine/finalize 状态不经过普通 SharedBoundary：从优化后 LP 的 MaterializedCTE owner、状态类型、函数签名及 UnionAll 结构识别闭合家族，选定 `SingleRegion(ClosedNativeRegion, grouping_sets_state)`。只保留该有限原生区域，完整输入和结果均为 Single，外层 Window/Filter/Sort/Limit 继续普通 PP；内部状态不加入公共类型映射。两类 family 的 Spec 与原生模板冻结校验，未知 family 和缺失快照拒绝。该选择发生在普通构造之前，没有失败后回退，也不增加优化规则。source-free 子查询继续使用既有独立一次求值合同。没有导入上游优化器、Expand、自动 partial、调度/恢复或 AQE 机制，一般 LATERAL、递归 CTE 和任意 GroupingSets 嵌套仍未承诺。
+嵌套 grouping 的 export/combine/finalize 级联现在通过普通 SharedBoundary/SharedRead 和分布式聚合承接，不再选取旧 `grouping_sets_state` 完整 Single builder。当前合同与源码依据见[状态及内部宽整数](#内部宽整数与已展开-groupingsets)。source-free 子查询仍遵循既有独立一次求值合同；其他复杂 GroupingSets 的资格以实际优化后 LP、键和类型合同为准。
 
 另读取 `remove_unused_columns.cpp::CTERefPruner`：原生剪列会更新 types/chunk_types 和绑定，但保留 bound_columns 标签。SharedRead 以压缩后的类型、比较合同及生产者槽校验，保留生产者内部标签，公开名称仍来自 ResultContract；不据标签长度拒绝合法读取。普通及闭合编码的重复 ValueId 优先按明确 source→target 槽保留 occurrence；缺少必要重复槽时拒绝，不用另一同 ValueId 槽顶替，唯一值仍允许已有子集/重排。正常 count-only CTE 剪列保留载体列，一般真正零列 CTE 元数据仍不在本轮支持范围。
 

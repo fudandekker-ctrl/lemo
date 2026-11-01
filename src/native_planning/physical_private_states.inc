@@ -69,9 +69,3 @@ bool private_grouping_state_family(d::LogicalOperator &root) {
     inspect(root);
     return valid && exports && combines && finalizers && unions;
 }
-
-std::optional<p::OutputRef> build_private_states(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                               const std::vector<uint32_t> &path) {
-    if (!private_grouping_state_family(op)) return std::nullopt;
-    return closed_subquery(op, draft, path, nullptr, true);
-}

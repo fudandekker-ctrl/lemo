@@ -66,6 +66,8 @@ bool native_subquery_graph(duckdb::LogicalOperator &root);
 bool native_values_graph(duckdb::LogicalOperator &root);
 bool native_generator_graph(duckdb::LogicalOperator &root);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+// State export describes a value, not a distributed Partial execution phase.
+NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_nested_loop_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
 NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);

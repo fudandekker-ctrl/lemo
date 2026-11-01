@@ -19,6 +19,7 @@ namespace cspark {
 namespace {
 namespace d=duckdb;
 const std::string prefix=std::string("CSPARK_STATE_1:")+native_fragment_build_id+":";
+const std::string value_prefix=std::string("CSPARK_VALUE_1:")+native_fragment_build_id+":";
 constexpr size_t max_state=8*1024*1024;
 void require(bool value,const char *message) {if(!value)throw std::invalid_argument(message);}
 d::LogicalType wire_type(const d::LogicalType &type) {
@@ -48,14 +49,27 @@ d::unique_ptr<d::FunctionData> bind_unpack(d::BindScalarFunctionInput &input) {
     input.GetBoundFunction().SetReturnType(type);
     return d::make_uniq<StateData>(type);
 }
+d::unique_ptr<d::FunctionData> bind_value_pack(d::BindScalarFunctionInput &input) {
+    auto type=input.GetArguments()[0]->GetReturnType();
+    require((type.id()==d::LogicalTypeId::HUGEINT || type.id()==d::LogicalTypeId::UHUGEINT),"native value pack requires a wide integer");
+    return d::make_uniq<StateData>(std::move(type));
+}
+d::unique_ptr<d::FunctionData> bind_value_unpack(d::BindScalarFunctionInput &input) {
+    const auto type=d::TypeValue::GetType(input.GetNonNullConstant(1));
+    require((type.id()==d::LogicalTypeId::HUGEINT || type.id()==d::LogicalTypeId::UHUGEINT),"native value unpack requires a wide integer signature");
+    input.GetBoundFunction().SetReturnType(type);
+    return d::make_uniq<StateData>(type);
+}
 void serialize(d::Serializer &serializer,const d::optional_ptr<d::FunctionData> data,const d::BoundScalarFunction &) {
     serializer.WriteProperty(100,"state_type",data->Cast<StateData>().type);
 }
 d::unique_ptr<d::FunctionData> deserialize(d::Deserializer &deserializer,d::BoundScalarFunction &function) {
     auto type=deserializer.ReadProperty<d::LogicalType>(100,"state_type");
-    require(type.IsAggregateState(),"invalid serialized state signature");
+    const auto name=function.GetName().GetIdentifierName();
+    const bool scalar=name==native_value_pack || name==native_value_unpack;
+    require(scalar ? (type.id()==d::LogicalTypeId::HUGEINT || type.id()==d::LogicalTypeId::UHUGEINT) : type.IsAggregateState(),"invalid serialized state signature");
     auto binder=d::Binder::CreateBinder(deserializer.Get<d::ClientContext &>());binder->BindLogicalType(type);
-    if(function.GetName().GetIdentifierName()==native_state_unpack)function.SetReturnType(type);
+    if(name==native_state_unpack || name==native_value_unpack)function.SetReturnType(type);
     return d::make_uniq<StateData>(std::move(type));
 }
 void pack(d::DataChunk &input,d::ExpressionState &state,d::Vector &result) {
@@ -66,27 +80,28 @@ void pack(d::DataChunk &input,d::ExpressionState &state,d::Vector &result) {
         require(value.type().EqualsIncludingCollation(type),"state pack signature mismatch");
         d::MemoryStream stream;d::BinarySerializer::Serialize(StateValue{type,value},stream);
         require(stream.GetPosition()<=max_state,"native aggregate state size limit");
-        std::string bytes=prefix;bytes.append(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition());
+        std::string bytes=type.IsAggregateState()?prefix:value_prefix;bytes.append(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition());
         result.SetValue(row,d::Value::BLOB_RAW(bytes));
     }
 }
 void unpack(d::DataChunk &input,d::ExpressionState &state,d::Vector &result) {
     const auto &binding=state.expr.Cast<d::BoundFunctionExpression>().BindInfo()->Cast<StateData>();
     const auto &type=binding.type;
+    const auto &envelope_prefix=type.IsAggregateState()?prefix:value_prefix;
     result.SetVectorType(d::VectorType::FLAT_VECTOR);
     for(d::idx_t row=0;row<input.size();++row) {
         const auto blob=input.GetValue(0,row);
         require(!blob.IsNull(),"missing native aggregate state envelope");
         const auto &bytes=d::StringValue::Get(blob);
-        require(bytes.size()>prefix.size() && bytes.size()-prefix.size()<=max_state && bytes.compare(0,prefix.size(),prefix)==0,
+        require(bytes.size()>envelope_prefix.size() && bytes.size()-envelope_prefix.size()<=max_state && bytes.compare(0,envelope_prefix.size(),envelope_prefix)==0,
             "native aggregate state envelope version/build/size mismatch");
-        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(bytes.data()+prefix.size())),bytes.size()-prefix.size());
+        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(bytes.data()+envelope_prefix.size())),bytes.size()-envelope_prefix.size());
         d::BinaryDeserializer decoder(stream);decoder.Begin();
         const auto stored_type=decoder.ReadProperty<d::LogicalType>(100,"state_type");
         require(stored_type.EqualsIncludingCollation(binding.serialized_type),"native aggregate state function/type mismatch");
         decoder.Set<const d::LogicalType &>(type);
         auto value=decoder.ReadProperty<d::Value>(101,"value");decoder.End();
-        require(stream.GetPosition()==bytes.size()-prefix.size(),"trailing native aggregate state bytes");
+        require(stream.GetPosition()==bytes.size()-envelope_prefix.size(),"trailing native aggregate state bytes");
         require(value.type().EqualsIncludingCollation(type),"native aggregate state function/type mismatch");
         result.SetValue(row,value);
     }
@@ -95,12 +110,15 @@ struct StateVisitor : d::LogicalOperatorVisitor {
     bool found=false;
     d::unique_ptr<d::Expression> VisitReplace(d::BoundFunctionExpression &expression,d::unique_ptr<d::Expression> *) override {
         const auto name=expression.Function().GetName().GetIdentifierName();
-        found=found || name==native_state_pack || name==native_state_unpack;return nullptr;
+        found=found || name==native_state_pack || name==native_state_unpack || name==native_value_pack || name==native_value_unpack;return nullptr;
     }
 };
 }
-std::string native_state_type_identity(const d::LogicalType &type) {
-    require(type.IsAggregateState(), "state identity requires an aggregate state");
+bool native_value_codec_type(const d::LogicalType &type) {
+    return type.IsAggregateState() || type.id()==d::LogicalTypeId::HUGEINT || type.id()==d::LogicalTypeId::UHUGEINT;
+}
+std::string native_value_type_identity(const d::LogicalType &type) {
+    require(native_value_codec_type(type), "unsupported native value identity");
     d::MemoryStream stream;
     d::BinarySerializer::Serialize(type, stream);
     static constexpr char hex[] = "0123456789abcdef";
@@ -111,22 +129,28 @@ std::string native_state_type_identity(const d::LogicalType &type) {
     }
     return identity;
 }
+std::string native_state_type_identity(const d::LogicalType &type) {
+    require(type.IsAggregateState(), "state identity requires an aggregate state");
+    return native_value_type_identity(type);
+}
 void register_native_state_functions(d::Connection &connection) {
     static std::mutex mutex;std::lock_guard<std::mutex> lock(mutex);
     connection.context->RunFunctionInTransaction([&] {
-        for(bool decode:{false,true}) {
-            d::ScalarFunction function(d::Identifier(decode?native_state_unpack:native_state_pack),
+        for(bool scalar:{false,true}) for(bool decode:{false,true}) {
+            const auto name=scalar ? (decode?native_value_unpack:native_value_pack) : (decode?native_state_unpack:native_state_pack);
+            const auto bind=scalar ? (decode?bind_value_unpack:bind_value_pack) : (decode?bind_unpack:bind_pack);
+            d::ScalarFunction function(d::Identifier(name),
                 decode?d::vector<d::LogicalType>{d::LogicalType::BLOB,d::LogicalType::TYPE()}:d::vector<d::LogicalType>{d::LogicalType::ANY},
                 decode?d::LogicalType::ANY:d::LogicalType::BLOB,decode?unpack:pack);
-            function.SetBindCallback(decode?bind_unpack:bind_pack);function.SetFallible();
+            function.SetBindCallback(bind);function.SetFallible();
             function.SetSerializeCallback(serialize);function.SetDeserializeCallback(deserialize);
             function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
             d::CreateScalarFunctionInfo info(std::move(function));info.on_conflict=d::OnCreateConflict::IGNORE_ON_CONFLICT;
             d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
             auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
-                d::QualifiedName("system","main",d::Identifier(decode?native_state_unpack:native_state_pack)));
+                d::QualifiedName("system","main",d::Identifier(name)));
             const auto args=decode?d::vector<d::LogicalType>{d::LogicalType::BLOB,d::LogicalType::TYPE()}:d::vector<d::LogicalType>{d::LogicalType::ANY};
-            require(entry.functions.GetFunctionByArguments(*connection.context,args)->GetBindCallback()==(decode?bind_unpack:bind_pack),"state codec registration conflict");
+            require(entry.functions.GetFunctionByArguments(*connection.context,args)->GetBindCallback()==bind,"state codec registration conflict");
         }
     });
 }
