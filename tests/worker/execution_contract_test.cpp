@@ -2536,17 +2536,15 @@ int main(int argc,char **argv) {
             for (const auto &file : status.result->outputs)
                 require(!fs::exists(remote_root/"output"/output_file_name(remote.spec.operation,file.port,file.partition)),
                     "Worker retained original bucket files after publication");
-            bool measured=false;uint64_t started=0,finished=0,total=0,input=0,compute=0,publish=0;
+            WorkerAttemptTimings timing;
             do {
-                std::istringstream timing(client.attempt_timings(server.incarnation(),remote.spec.identity));
-                std::string magic;unsigned version=0;
-                require(bool(timing>>magic>>version>>measured>>started>>finished>>total>>input>>compute>>publish) &&
-                    magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"attempt timing protocol");
-                if(measured)break;
+                timing=client.attempt_timings(server.incarnation(),remote.spec.identity);
+                if(timing.ready)break;
                 require(std::chrono::steady_clock::now()<deadline,"attempt timing deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             } while(true);
-            require(started>0 && finished>=started && compute>0 && total>=input+compute+publish,"Worker phase timings");
+            require(timing.started_ms>0 && timing.finished_ms>=timing.started_ms && timing.task_execute_ns>0 &&
+                timing.total_ns>=timing.input_fetch_ns+timing.task_execute_ns+timing.publication_ns,"Worker phase timings");
             bool trace_complete=false;
             while (!trace_complete) {
                 for (const auto &file : fs::recursive_directory_iterator(directory)) {

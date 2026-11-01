@@ -92,10 +92,10 @@ std::vector<std::string> NetworkClient::output_hashes(const std::string &incarna
     for (const auto &hash:result.sha256())require(hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid output digest");
     return {result.sha256().begin(),result.sha256().end()};
 }
-std::string NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
+WorkerAttemptTimings NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
     const auto t=call_worker<wire::AttemptTimingsResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::AttemptTimings);
-    std::ostringstream out; out<<"CSPARK_ATTEMPT_TIMINGS 1 "<<t.ready()<<' '<<t.started_ms()<<' '<<t.finished_ms()<<' '
-        <<t.total_ns()<<' '<<t.input_fetch_ns()<<' '<<t.task_execute_ns()<<' '<<t.publication_ns(); return out.str();
+    return {t.ready(), t.started_ms(), t.finished_ms(), t.total_ns(),
+        t.input_fetch_ns(), t.task_execute_ns(), t.publication_ns()};
 }
 WorkerTimings NetworkClient::timings() {
     auto result=protobuf::from_wire(call_worker<wire::WorkerTimings>(endpoint_,timeout_ms_,wire::Empty{},&wire::Worker::Stub::Timings));

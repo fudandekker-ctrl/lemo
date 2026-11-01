@@ -283,13 +283,14 @@ struct NetworkCoordinator::Impl {
     void collect_attempt_timing(const RemoteAttempt &attempt,const SchedulingWorker &worker) noexcept {
         try {
             for(int retry=0;retry<3;++retry) {
-                const auto data=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
-                std::istringstream in(data);std::string magic;unsigned version=0;bool ready=false;
-                check(bool(in>>magic>>version>>ready) && magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"invalid attempt timings");
-                if(ready) {
+                const auto timing=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
+                if(timing.ready) {
                     std::lock_guard<std::mutex> guard(timing_log_mutex);
                     std::ofstream out(job/"task-timings.log",std::ios::app);
-                    out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round << ' ' << data << '\n';
+                    out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round
+                        << " CSPARK_ATTEMPT_TIMINGS 1 " << timing.ready << ' ' << timing.started_ms << ' ' << timing.finished_ms
+                        << ' ' << timing.total_ns << ' ' << timing.input_fetch_ns << ' ' << timing.task_execute_ns
+                        << ' ' << timing.publication_ns << '\n';
                     check(bool(out),"cannot save attempt timings");return;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));

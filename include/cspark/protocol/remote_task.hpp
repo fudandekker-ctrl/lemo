@@ -79,6 +79,14 @@ void validate_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
 std::string encode_task_status_updates(const std::vector<TaskStatusUpdate> &updates);
 std::vector<TaskStatusUpdate> decode_task_status_updates(const std::string &wire);
 
+// One Attempt observation. Readiness is independent of the task's terminal state;
+// completed measurements keep the Worker's timestamps and disjoint phase totals.
+struct WorkerAttemptTimings {
+    bool ready = false;
+    uint64_t started_ms = 0, finished_ms = 0;
+    uint64_t total_ns = 0, input_fetch_ns = 0, task_execute_ns = 0, publication_ns = 0;
+};
+
 // Cumulative completed-attempt wall times in nanoseconds, including failed attempts.
 // Concurrent attempts add independently; totals are not query latency or CPU time.
 // Classified fetch counters sum per-input elapsed time (up to four parallel
