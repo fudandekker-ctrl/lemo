@@ -1746,43 +1746,71 @@ int main(int argc,char **argv) {
             bad = broadcast; bad.files[1].origin = InputOrigin::CoordinatorSource; rejects_wire(bad);
             bad = broadcast; bad.broadcast_inputs[1] = "invalid"; rejects_wire(bad);
         }
-        std::vector<LocalInputBinding> inputs{{3, {left_file}, false}, {7, {right_file}, false}};
-        require(executor.query(bind_local_output(decoded, inputs, 5)).rows == 4, "typed join duplicate/NULL bag semantics");
-        std::string sum;
-        executor.query(bind_local_output(decoded, inputs, 9), [&](duckdb_data_chunk chunk) {
-            sum = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, 0).ToString(); return true;
-        });
-        require(sum == "4", "typed Join then SUM");
-        inputs[1] = {7, {}, true};
-        require(executor.query(bind_local_output(decoded, inputs, 5)).rows == 0, "typed empty join");
-        bool null = false;
-        executor.query(bind_local_output(decoded, inputs, 9), [&](duckdb_data_chunk chunk) {
-            null = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, 0).IsNull(); return true;
-        });
-        require(null, "typed empty Join then SUM");
-        auto projected = decoded;
-        LocalPlanNode project; project.id = 50; project.kind = LocalNodeKind::Project;
-        project.children = {30}; project.schema = {{93, "twice", {}, true}};
-        project.expressions = {arithmetic_expression(ExpressionKind::Add,column(0, join.schema[0]), column(0, join.schema[0]))};
-        project.schema[0].type = project.expressions[0]->type;
-        projected.nodes.push_back(project); projected.outputs.push_back({11, 50, true});
-        inputs[1] = {7, {right_file}, false};
-        int64_t total = 0;
-        executor.query(bind_local_output(projected, inputs, 11), [&](duckdb_data_chunk chunk) {
-            for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row)
-                total += reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, row).GetValue<int64_t>();
-            return true;
-        });
-        require(total == 8, "typed arithmetic function binding");
-        auto grouped = decoded;
-        grouped.nodes[0].expressions = {column(0, join.schema[0])};
-        grouped.nodes[0].schema.insert(grouped.nodes[0].schema.begin(), join.schema[0]);
-        require(executor.query(bind_local_output(grouped, inputs, 9)).rows == 1, "typed grouped aggregate");
-        auto united = decoded;
-        LocalPlanNode unite; unite.id = 60; unite.kind = LocalNodeKind::UnionAll;
-        unite.children = {10,20}; unite.schema = schema;
-        united.nodes.push_back(unite); united.outputs.push_back({12,60,true});
-        require(executor.query(bind_local_output(united, inputs, 12)).rows == 8, "typed UnionAll bag semantics");
+        {
+            const TableCatalog sources{{"contract_left",TableDefinition({left_file},schema)},
+                {"contract_right",TableDefinition({right_file},schema)}};
+            auto joined=test::join_query_fixture(sources,"contract_left","contract_right");
+            const auto key=test::query_column(joined,1,"k");
+            test::query_outputs(joined,{{"joined",key}});joined.native_blocks.front().output_schema=join.schema;
+            const auto bind_plan=[&](const NativeQuery &query,bool empty_right=false) {
+                const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
+                    test::fixed_task_fragment(query,sources)));
+                std::vector<NativeFileInput> bindings;
+                require(fragment.sources.size()==2,"Join/Union fixture lost its two source domains");
+                for(const auto &source:fragment.sources) {
+                    require(source.identity=="contract_left" || source.identity=="contract_right","Join/Union fixture lost source identity");
+                    const bool right=source.identity=="contract_right";
+                    bindings.push_back({source.port,right && empty_right?std::vector<std::string>{}:
+                        std::vector<std::string>{right?right_file:left_file},right && empty_right});
+                }
+                return DuckDBPlan{[fragment,bindings](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,bindings);
+                }};
+            };
+            DuckDBExecutor joined_executor(instance);
+            require(joined_executor.query(bind_plan(joined)).rows == 4, "typed join duplicate/NULL bag semantics");
+            auto summed=joined;auto &sum_block=summed.native_blocks.front();sum_block.aggregation=true;
+            sum_block.aggregates={{"sum",aggregate.schema[0].type,{key}}};
+            // Preserve native SUM's intermediate type and the old public Decimal ABI.
+            BoundExpression sum_boundary{ExpressionKind::Cast,aggregate.schema[0].type,true};
+            sum_boundary.children={test::aggregate_reference(aggregate.schema[0].type,1)};
+            const auto sum_value=std::make_shared<const BoundExpression>(std::move(sum_boundary));
+            test::query_outputs(summed,{{"total",sum_value}});sum_block.output_schema=aggregate.schema;
+            std::string sum;
+            joined_executor.query(bind_plan(summed), [&](duckdb_data_chunk chunk) {
+                sum = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, 0).ToString(); return true;
+            });
+            require(sum == "4", "typed Join then SUM");
+            require(joined_executor.query(bind_plan(joined,true)).rows == 0, "typed empty join");
+            bool null = false;
+            joined_executor.query(bind_plan(summed,true), [&](duckdb_data_chunk chunk) {
+                null = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, 0).IsNull(); return true;
+            });
+            require(null, "typed empty Join then SUM");
+            auto projected=joined;
+            const auto twice=arithmetic_expression(ExpressionKind::Add,key,key);
+            test::query_outputs(projected,{{"twice",twice}});
+            projected.native_blocks.front().output_schema={{93,"twice",twice->type,true}};
+            int64_t total = 0;
+            joined_executor.query(bind_plan(projected), [&](duckdb_data_chunk chunk) {
+                for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row)
+                    total += reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0, row).GetValue<int64_t>();
+                return true;
+            });
+            require(total == 8, "typed arithmetic function binding");
+            auto grouped=summed;grouped.native_blocks.front().groups={key};
+            test::query_outputs(grouped,{{"joined",key},{"total",sum_value}});
+            grouped.native_blocks.front().output_schema=aggregate.schema;
+            grouped.native_blocks.front().output_schema.insert(grouped.native_blocks.front().output_schema.begin(),join.schema[0]);
+            require(joined_executor.query(bind_plan(grouped)).rows == 1, "typed grouped aggregate");
+            auto united=test::scan_query_fixture("contract_left",sources.at("contract_left"));
+            united.relational->relations.push_back({2,"contract_right","s",TableDefinition({},schema)});
+            auto right=united.native_blocks.front();right.inputs.front().source=2;
+            NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=schema;
+            united.native_blocks.front().output_schema=schema;right.output_schema=schema;
+            united.native_blocks.push_back(std::move(right));united.native_blocks.push_back(std::move(combined));united.native_root=3;
+            require(joined_executor.query(bind_plan(united)).rows == 8, "typed UnionAll bag semantics");
+        }
         bool rejected = false;
         try { bind_local_output(decoded, {{3, {left_file}, false}, {3, {right_file}, false}}, 5); }
         catch (const std::invalid_argument &) { rejected = true; }
