@@ -41,8 +41,9 @@ int main() {
         check(result.port_partitions.at({0,0}).rows == 0 && result.port_partitions.at({0,0}).stored_bytes == 25);
         check(result.port_partitions.at({0,1}).rows == 7 && result.port_partitions.at({0,1}).stored_bytes == 45);
         check(encode_stage_statistics(result) == encode_stage_statistics(summarize(selected)));
-        check(encode_stage_statistics(result) == "stage 0 query \"q\" plan_sha256 \"" + digest +
-            "\"\nselected 0 2\nselected 1 1\npartition 0 rows 0 stored_bytes 25\n"
+        // The validated hexadecimal digest is an unquoted token in diagnostic output.
+        check(encode_stage_statistics(result) == "stage 0 query \"q\" plan_sha256 " + digest +
+            "\nselected 0 2\nselected 1 1\npartition 0 rows 0 stored_bytes 25\n"
             "partition 1 rows 7 stored_bytes 45\nend_stage\n");
         auto bad = selected; bad.pop_back(); reject_selection(bad);
         bad = selected; bad[1].identity = bad[0].identity; reject_selection(bad);
