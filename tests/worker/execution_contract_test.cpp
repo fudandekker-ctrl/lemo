@@ -241,12 +241,14 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
         const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"instant",{TypeKind::TimestampTz},true}};
         const auto source=directory/"instant-range.parquet",output=directory/"instant-range-result.parquet";
         executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL WHEN i%13=0 THEN TIMESTAMPTZ 'infinity' WHEN i%17=0 THEN TIMESTAMPTZ '-infinity' ELSE (CASE WHEN i%2=0 THEN TIMESTAMPTZ '2024-11-03 01:30:00-04' ELSE TIMESTAMPTZ '2024-11-03 01:30:00-05' END)+(i%9)*INTERVAL '1 microsecond' END instant FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
-        LocalPlan plan;plan.version=62;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
-        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
-        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
-        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=CalendarOffset{0,0,1,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
-        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
-        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const TableDefinition fixed({source},fields);auto query=test::scan_query_fixture("instant_range",fixed);
+        NativeQueryWindow window;window.function="count_star";window.type={};window.frame_unit=NativeWindowFrameUnit::Range;
+        window.order={{test::query_column(query,1,"instant"),false,true}};window.exclusion=NativeWindowExclusion::Ties;
+        window.start=NativeWindowBoundary::Preceding;window.end=NativeWindowBoundary::Following;
+        window.start_calendar=CalendarOffset{0,0,1,0};window.end_calendar=window.start_calendar;
+        auto &block=query.native_blocks.front();block.windows={window};block.projections.push_back({"n",native_window_reference({},1,false)});
+        auto output_schema=fields;output_schema.push_back({3,"n",{},false});
+        write_native_window_fixture(query,"instant_range",fixed,source,output_schema,output);
         const auto table="read_parquet("+sql_string(source.string())+")",actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         const auto expected="SELECT a.*,1+(SELECT COUNT(*) FROM "+table+" b WHERE isfinite(a.instant) AND isfinite(b.instant) AND a.instant<>b.instant AND abs(epoch_us(a.instant)-epoch_us(b.instant))<=1) n FROM "+table+" a";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TIMESTAMPTZ instant offsets preserve fold instants, NULL/infinity/peers across chunks");
@@ -1189,16 +1191,22 @@ int main(int argc,char **argv) {
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const std::vector<std::string> exclusions{"NO OTHERS","CURRENT ROW","GROUP","TIES"};
             for(bool groups:{false,true})for(unsigned exclude=0;exclude<4;++exclude){
-                LocalPlan plan;plan.version=48;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
-                LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
-                window.aggregates={{LocalAggregateKind::Sum,column(0,schema[0])},{LocalAggregateKind::CountStar,{}}};
-                window.schema.push_back({3,"total",{TypeKind::Decimal,38,0},true});window.schema.push_back({4,"n",{},false});
-                window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1,groups};
-                window.window_exclusion=static_cast<LocalWindowExclusion>(exclude);
-                window.sort_keys={{column(0,schema[groups?1:0]),false,true}};
-                plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                const TableDefinition fixed({source},schema);auto query=test::scan_query_fixture("excluded_frame",fixed);
+                NativeQueryWindow total;total.function="sum";total.type={TypeKind::Decimal,38,0};
+                // Widen the BIGINT argument exactly into the existing public
+                // Decimal SUM domain; retain the original input/output columns.
+                total.arguments={cast_expression(test::query_column(query,1,"id"),total.type)};
+                total.frame_unit=groups?NativeWindowFrameUnit::Groups:NativeWindowFrameUnit::Rows;
+                total.order={{test::query_column(query,1,groups?"peer":"id"),false,true}};
+                total.start=NativeWindowBoundary::Preceding;total.end=NativeWindowBoundary::Following;
+                total.start_offset=1;total.end_offset=1;total.exclusion=static_cast<NativeWindowExclusion>(exclude);
+                auto count=total;count.function="count_star";count.type={};count.arguments.clear();
+                auto &block=query.native_blocks.front();block.windows={total,count};
+                block.projections.push_back({"total",native_window_reference(total.type,1,true)});
+                block.projections.push_back({"n",native_window_reference({},2,false)});
+                auto output_schema=schema;output_schema.push_back({3,"total",total.type,true});output_schema.push_back({4,"n",{},false});
                 const auto output=directory/"groups-output.parquet";
-                {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                write_native_window_fixture(query,"excluded_frame",fixed,source,output_schema,output);
                 const auto spec=std::string("ORDER BY ")+(groups?"peer":"id")+" NULLS FIRST "+(groups?"GROUPS":"ROWS")+" BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE "+exclusions[exclude];
                 const auto expected="SELECT *,SUM(id) OVER w AS total,COUNT(*) OVER w AS n FROM read_parquet("+sql_string(source.string())+") WINDOW w AS ("+spec+")";
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
