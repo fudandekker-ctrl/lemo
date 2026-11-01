@@ -8,7 +8,7 @@ using namespace cluster_protocol;
 namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
-    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=31 && inventory.remote_protocol==8 &&
+    require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=32 && inventory.remote_protocol==8 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {

@@ -562,3 +562,9 @@ Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope�
 格式22以 scope13（MapPipeline）声明一个逐分区 probe 和多个完整广播 build；`native_map` / `native_build` 保存角色，Protobuf 的 partitioning 字段4、5传递相同值。角色必须互斥、无重复且完整覆盖全部来源。Worker 恢复实际原生树后逐层验证普通等值广播 Join 的合法 build 侧、唯一 probe 来源及每个 build 叶子；允许末端已拆分的 partial aggregate，不把完整聚合放宽成逐分区求值。聚合状态仍由既有 state_codec 及实际原生树一致性检查约束。Task31 是最低派发能力；旧 Worker 不接收这类计算。
 
 ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选择一个变体，所有变体输出 Schema 相同。Union 拼接 Task 编号与父逻辑分区身份分别保存；Hash 来源证明按父分区身份核对，不能以拼接后的 Task 编号推断原桶。各分支的 read_group 分别进行完整覆盖和唯一桶归属验证，不能混合不同父数据域。变体只在派发前解析为既有 TaskSpec，不增加 Worker 运行时执行分支或第二套 Attempt 权威。历史编码仍按各自格式读取；当前运行验证范围见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
+
+## 格式23：多输入 UNION ALL 与 Task32
+
+scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
+
+本阶段 ExecutionPlan 只接纳互相独立的 Source 端口，不接纳 read_group、Narrow／Shuffle／Gather，也不据此接通共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。该证明不改变主规划器已有逐分支拼域、Task 变体或恢复权威。

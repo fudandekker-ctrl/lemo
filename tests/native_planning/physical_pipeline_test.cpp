@@ -1,4 +1,5 @@
 #include "../native_query_fixture.hpp"
+#include "../native_task_fragment_fixture.hpp"
 #include "fragment_port_contracts.hpp"
 #include "private_state_contracts.hpp"
 #include "grouping_input_contracts.hpp"
@@ -2478,6 +2479,40 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void union_local_contracts(const TableCatalog &tables) {
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    query.relational->relations.push_back({2,"r","s",TableDefinition({},tables.at("r").schema)});
+    auto right=query.native_blocks[0];right.inputs[0].source=2;
+    NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=right.output_schema;
+    query.native_blocks.push_back(right);query.native_blocks.push_back(combined);query.native_root=3;
+    const auto fragment=test::fixed_task_fragment(query,tables);
+    check(fragment.format_version==23 && native_task_protocol(fragment)==32 && fragment.partitioning.scope==NativePartitionScope::UnionLocal,
+        "multi-input Union lost its versioned local proof");
+    check(encode_native_task_fragment(decode_native_task_fragment(encode_native_task_fragment(fragment)))==encode_native_task_fragment(fragment),"Union fragment codec changed proof");
+    for(unsigned mode=0;mode<3;++mode) {
+        auto bad=fragment;
+        if(mode==0)bad.format_version=6;
+        if(mode==1)bad.partitioning.scope=NativePartitionScope::RowLocal;
+        if(mode==2)bad.sources.pop_back();
+        bool rejected=false;try{validate_native_task_fragment(bad);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Union protocol admitted downgraded or incomplete proof");
+    }
+    for(unsigned mode=0;mode<4;++mode) {
+        auto bad_query=query;
+        if(mode==0)bad_query.native_blocks[2].kind=NativeQueryKind::UnionDistinct;
+        if(mode==1){bad_query.native_blocks[0].has_slice=true;bad_query.native_blocks[0].limit=1;}
+        if(mode==2){bad_query.native_blocks[0].aggregation=true;bad_query.native_blocks[0].groups={test::query_column(bad_query,1,"k"),test::query_column(bad_query,1,"v")};}
+        if(mode==3){bad_query.relational->relations.pop_back();bad_query.native_blocks[1].inputs[0].source=1;}
+        auto bad=test::fixed_task_fragment(bad_query,tables);
+        check(bad.partitioning.scope!=NativePartitionScope::UnionLocal,"Union local admitted global or repeated-source computation");
+        bad.format_version=23;bad.partitioning={NativePartitionScope::UnionLocal,{}};
+        // Protocol metadata alone is not a proof: the Worker restore checks the tree.
+        bool rejected=false;try{duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);(void)restore_native_task_plan(connection,bad);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected,"Union restore trusted a forged local proof");
+    }
+}
+
 void empty_output_nonnull_contracts() {
     NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";
@@ -2705,6 +2740,7 @@ int main() {
         closed_window_proof_contracts(tables);
         integer_series_nonnull_contracts(tables);
         empty_output_nonnull_contracts();
+        union_local_contracts(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);

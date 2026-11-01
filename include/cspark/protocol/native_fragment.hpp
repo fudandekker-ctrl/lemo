@@ -7,7 +7,7 @@
 #include <algorithm>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort, PartitionedNestedLoopJoin, MapPipeline };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };

@@ -263,6 +263,24 @@ void protocol_tests(const fs::path &root) {
             if (which == 3) bad.native_fragment->format_version = 17;
             rejects([&]{cspark::encode_task_spec(bad);},"Map pipeline accepted malformed input domains");
         }
+        auto concatenated=map;auto &union_fragment=*concatenated.native_fragment;
+        union_fragment.format_version=23;union_fragment.partitioning={cspark::NativePartitionScope::UnionLocal,{}};
+        union_fragment.join_keys=false;union_fragment.composition=true;
+        const auto union_wire=cspark::encode_task_spec(concatenated);
+        require(union_wire.rfind("CSPARK_TASK 32\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(union_wire))==union_wire,
+            "Union local Task32 roundtrip");
+        require(!cspark::task_protocol_compatible(concatenated,31) && cspark::task_protocol_compatible(concatenated,32),"Union local dispatched to old Worker31");
+        for(const auto version:{23,25,31}) {
+            auto downgraded=union_wire;downgraded.replace(0,std::string("CSPARK_TASK 32").size(),"CSPARK_TASK "+std::to_string(version));
+            rejects([&]{cspark::decode_task_spec(downgraded);},"Union local admitted old Task envelope");
+        }
+        for(unsigned which=0;which<3;++which) {
+            auto bad=concatenated;
+            if(which==0)bad.native_fragment->format_version=6;
+            if(which==1)bad.native_fragment->composition=false;
+            if(which==2)bad.native_fragment->window=true;
+            rejects([&]{cspark::encode_task_spec(bad);},"Union local admitted incompatible metadata");
+        }
         auto retained=reused;retained.native_fragment->format_version=21;
         retained.native_fragment->partitioning={cspark::NativePartitionScope::HashJoin,{{1,1},{2,1}}};
         retained.native_fragment->output_lineage={{1,{1,1}}};

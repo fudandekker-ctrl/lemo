@@ -559,11 +559,16 @@ int main(int argc, char **argv) {
             cspark::test::RegisteredCoordinator coordinator(root/"rowwise",{server.endpoint()});
             const auto result=coordinator.execute(rowwise);
             require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==7,"multi-file rowwise input lost rows");
-            LocalPlan united;united.inputs={{1,schema},{2,schema}};
-            LocalPlanNode input;input.schema=schema;input.id=0;input.input_port=1;auto right=input;right.id=1;right.input_port=2;
-            LocalPlanNode root_union;root_union.id=2;root_union.kind=LocalNodeKind::UnionAll;root_union.children={0,1};root_union.schema=schema;
-            united.nodes={input,right,root_union};united.outputs={{0,2,true}};
-            auto union_stage=typed(0,united);
+            auto united=test::scan_query_fixture("union_left",source);united.native_blocks.front().output_schema=schema;
+            united.relational->relations.push_back({2,"union_right","s",TableDefinition({},schema)});
+            auto right_block=united.native_blocks.front();right_block.inputs.front().source=2;
+            NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=1;combined.right=2;combined.output_schema=schema;
+            united.native_blocks.push_back(std::move(right_block));united.native_blocks.push_back(std::move(combined));united.native_root=3;
+            PlanStage union_stage;union_stage.id=0;
+            union_stage.native_fragment=test::fixed_task_fragment(united,{{"union_left",source},{"union_right",TableDefinition({r},schema)}});
+            require(union_stage.native_fragment->partitioning.scope==NativePartitionScope::UnionLocal &&
+                union_stage.native_fragment->sources.size()==2 && union_stage.native_fragment->sources[0].port==1 &&
+                union_stage.native_fragment->sources[1].port==2,"Union changed independent source ports or proof");
             for(uint32_t i=0;i<3;++i) {
                 PlanTask read;read.id=i;
                 read.inputs={i<2?PlanInput{i==0?a:b,{}}:PlanInput{{},{},{},true},i==2?PlanInput{r,{}}:PlanInput{{},{},{},true}};
@@ -571,6 +576,17 @@ int main(int argc, char **argv) {
                 read.output_ports={{0,OutputLayout::Single,1,0,0}};union_stage.tasks.push_back(read);
             }
             ExecutionPlan union_plan;union_plan.stages={union_stage};union_plan.result_stage=0;union_plan.result_port=0;validate_plan(union_plan);
+            require(union_plan.stages[0].tasks.size()==3,"Union changed its three-Task work definition");
+            for(unsigned fault=0;fault<3;++fault) {
+                auto bad=union_plan;auto &reads=bad.stages[0].tasks[0].input_ports;
+                if(fault==0)reads[0].kind=PartitionReadKind::Narrow;
+                if(fault==1)reads[0].read_group=0;
+                if(fault==2)reads.pop_back();
+                bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}
+                require(rejected,"Union local accepted dependency/grouped/missing source ports");
+            }
+            const auto union_wire=encode_plan(union_plan,"union-empty");
+            require(encode_plan(decode_plan(union_wire,"union-empty"),"union-empty")==union_wire,"Union native roundtrip changed topology");
             cspark::test::RegisteredCoordinator unions(root/"union-empty-branches",{server.endpoint()});
             const auto union_result=unions.execute(union_plan);
             const auto expected="SELECT * FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(r.string())+"])";
