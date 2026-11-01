@@ -164,30 +164,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::BoundSubquery || contract.family==ScalarFamily::BoundParameter){
-        require(args[0]->kind==ExpressionKind::Null && args[1]->kind==ExpressionKind::Integer && args[1]->type==DataType{} && args[1]->integer>0 && args[1]->integer<=10000,"bound semantic identity/type");
-        result=args[0]->type;nullable=name!="__cspark_bound_exists" && name!="__cspark_bound_mark_true" && name!="__cspark_bound_series_value";
-        require((name!="__cspark_bound_exists" && name!="__cspark_bound_mark" && name!="__cspark_bound_mark_true") || result==DataType{TypeKind::Boolean},"bound predicate subquery type");
-        if(name=="__cspark_bound_mark_output"){
-            require(args[2]->kind==ExpressionKind::BooleanLiteral && !args[2]->nullable && args[2]->type==DataType{TypeKind::Boolean},"bound output nullability");
-            nullable=args[2]->integer!=0;
-        }
-    }else if(contract.family==ScalarFamily::RegressionPair){
-        require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
-    }else if(contract.family==ScalarFamily::DeferredError){
-        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"deferred error state requires non-null BIGINT");result=args[0]->type;nullable=args[0]->nullable;
-    }else if(contract.family==ScalarFamily::SliceBounds){
-        require(args[1]->type==DataType{TypeKind::BigInt} && args[2]->type==DataType{TypeKind::BigInt},"slice bounds require BIGINT");result=args[0]->type;nullable=args[0]->nullable;
-    }else if(contract.family==ScalarFamily::ScalarSubqueryValue){
-        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"scalar row count requires non-NULL BIGINT");result=args[0]->type;nullable=true;
-    }else if(contract.family==ScalarFamily::RangeBucket){
-        require(args[0]->type==args[1]->type && args[0]->type==args[2]->type,"range bounds type mismatch");
-        require(args[3]->kind==ExpressionKind::Integer && args[3]->integer>0 && args[3]->integer<=10000,"range bucket count must be fixed");
-        require(args[4]->kind==ExpressionKind::BooleanLiteral && args[5]->kind==ExpressionKind::BooleanLiteral,"range sort flags must be fixed");
-        result={TypeKind::BigInt};nullable=false;
-    }else if(contract.family==ScalarFamily::PartitionHash){
-        result={TypeKind::Decimal,20,0};nullable=false;
-    }else if(contract.family==ScalarFamily::Extremum){
+    if(contract.family==ScalarFamily::Extremum){
         result=args[0]->type;nullable=true;for(const auto &arg:args){result=common_numeric_type(result,arg->type);nullable&=arg->nullable;}
         for(auto &arg:args)arg=cast_expression(arg,result);
     }else if(contract.family==ScalarFamily::NullIf){

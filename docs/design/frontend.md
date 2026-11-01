@@ -2,6 +2,8 @@
 
 本文细化[总体设计](README.md)的前端职责。主链路为：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
 
+旧 LocalPlan 的 scalar_value、slice_bounds、deferred_error guard 和 sort_demand 标记已退役；新 frontend 初始化不再安装这些 PG 签名。子查询基数、切片与求值边界由当前 NativeQuery 和原生规划合同处理，不另提供旧 guard 执行入口。
+
 ## 1. 目标和边界
 
 业务查询默认从 analyze/rewrite 后、业务 `standard_planner` 前交接 owned Query，

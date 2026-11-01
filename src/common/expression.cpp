@@ -76,19 +76,6 @@ Expression cast_expression(Expression e,DataType t) {require(bool(e),"missing ca
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
-        {"__cspark_bound_subquery","",2,34,ScalarFamily::BoundSubquery},
-        {"__cspark_bound_exists","",2,34,ScalarFamily::BoundSubquery},
-        {"__cspark_bound_mark","",3,35,ScalarFamily::BoundSubquery},
-        {"__cspark_bound_mark_true","",3,35,ScalarFamily::BoundSubquery},
-        {"__cspark_bound_mark_output","",3,3,ScalarFamily::BoundParameter},
-        {"__cspark_bound_series_value","",2,2,ScalarFamily::BoundParameter},
-        {"__cspark_bound_parameter","",2,2,ScalarFamily::BoundParameter},
-        {"__cspark_regr_pair","",2,2,ScalarFamily::RegressionPair},
-        {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue},
-        {"__cspark_slice_bounds","",3,3,ScalarFamily::SliceBounds},
-        {"__cspark_deferred_error","",2,2,ScalarFamily::DeferredError},
-        {"__cspark_range_bucket","",6,6,ScalarFamily::RangeBucket},
-        {"__cspark_partition_hash","hash",1,10000,ScalarFamily::PartitionHash},
         {"repeat","repeat",2,2,ScalarFamily::TextRepeat},
         {"concat_ws","concat_ws",1,10000,ScalarFamily::TextConcatWs},
         {"greatest","greatest",1,10000,ScalarFamily::Extremum}, {"least","least",1,10000,ScalarFamily::Extremum},

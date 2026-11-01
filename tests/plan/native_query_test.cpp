@@ -12,6 +12,13 @@ void rejects(const std::function<void()> &action){try{action();}catch(const std:
 }
 int main(){
     try {
+        for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
+             "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
+             "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",
+             "__cspark_range_bucket", "__cspark_partition_hash", "__cspark_scalar_value",
+             "__cspark_slice_bounds", "__cspark_deferred_error"}) {
+            rejects([&] { scalar_contract(name); });
+        }
         {
             const auto cardinality = [](int64_t start, int64_t end, int64_t step) {
                 return integer_series_cardinality(std::vector<Expression>{

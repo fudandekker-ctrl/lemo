@@ -108,8 +108,8 @@
 |---|---|
 | 旧测试形状/诊断断言 | 与当前物理计划和实现核对后，按语义/结构不变量重写；保留错误检测能力。先补有效验收依据，优先于继续删除小接口 |
 | inventory 等测试文本适配、测试专用诊断格式函数 | 后续可逐项改用类型化 fixture；无真实消费者后删除。不与 LocalPlan 核心退役混成一个大改动 |
-| RemoteFile fallback/镜像字段 | 本轮未找到新的生产构造方，但 decoder、Worker 下载和历史请求仍识别；先核对存量与恢复/来源副本承诺，再决定移除或隔离，不能仅据新规划器不生成就删除 |
-| 内部表 v1 snapshot bridge、旧 Catalog 与 S3/Iceberg 回执 | 持久数据兼容与回收安全问题，单独盘点、迁移和确定回退窗口；不能随计算链清理删除 |
+| RemoteFile fallback/镜像字段 | Coordinator 外部来源与 Shuffle 已选输出构造均不生成 fallback；但 Remote codec、OutputTracker 内容身份及 ShuffleReader 缺失/摘要失败回退仍消费该字段，worker_execution 覆盖此行为。删除会取消现有输入副本读取合同，须先决定旧请求的拒绝或迁移方式，不作为无调用代码直接删 |
+| 内部表 v1 snapshot bridge、旧 Catalog 与 S3/Iceberg 回执 | 持久数据兼容与回收安全问题。Worker 发布核对/释放由 CLI → NetworkClient → WorkerServer → worker_host 回调继续提供；旧 LocalPlan request.remote 已不可解码，失败先于 rename/remove，原生历史请求仍可核对。新提交已拒绝 publication。Catalog/TM 回执恢复另有权威，未据此全面审计；删除前需明确存量、迁移和回退窗口 |
 | TaskOperation 等旧名字 | 可在所属实际语义明确后另行收敛；更名不替代执行路径退役，不为名称整洁改动稳定 wire/key |
 | 当前文档与历史结论重叠 | 随对应实现更新唯一责任文档，历史保留解释价值与证据；不能把未实施的上述方案写成已完成能力 |
 
