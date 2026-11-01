@@ -69,9 +69,11 @@ wire::TaskOutputPort to_wire(const TaskOutputPort &value) {
     result.set_buckets(value.buckets);
     result.set_partition(value.partition);
     result.set_key_field(value.key_field);
+    for (auto key : value.key_fields) result.add_key_fields(key);
     return result;
 }
 TaskOutputPort from_wire(const wire::TaskOutputPort &value) {
+    if (value.key_fields_size() > 10000) throw std::invalid_argument("Hash key budget exceeded");
     TaskOutputPort decoded{};
     decoded.port = value.port();
     if (!wire::OutputLayoutValue_IsValid(value.layout())) throw std::invalid_argument("invalid OutputLayout");
@@ -79,6 +81,7 @@ TaskOutputPort from_wire(const wire::TaskOutputPort &value) {
     decoded.buckets = value.buckets();
     decoded.partition = value.partition();
     decoded.key_field = value.key_field();
+    decoded.key_fields.assign(value.key_fields().begin(), value.key_fields().end());
     return decoded;
 }
 wire::TableOutput to_wire(const TableOutput &value) {
@@ -117,7 +120,7 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value) {
 }
 NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
-    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>128 || value.partitioning().build_ports_size()>127 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
+    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>10000 || value.partitioning().build_ports_size()>127 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
     NativeTaskFragment out;out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
     for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
     for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));

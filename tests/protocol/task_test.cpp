@@ -207,6 +207,35 @@ void protocol_tests(const fs::path &root) {
         rejects([&]{cspark::decode_task_spec(downgraded8);},"native aggregate accepted Task v7 downgrade");
         auto missing_key=aggregate;missing_key.native_fragment->partitioning.keys.clear();
         rejects([&]{cspark::encode_task_spec(missing_key);},"native aggregate missing key accepted");
+        auto tuple = aggregate;
+        tuple.native_fragment->sources[0].schema.push_back({2,"s",{cspark::TypeKind::Varchar},true});
+        tuple.native_fragment->output_schema = tuple.native_fragment->sources[0].schema;
+        tuple.native_fragment->partitioning.keys.push_back({1,2});
+        tuple.output_ports = {{0,cspark::OutputLayout::Hash,17,0,0,{1,2}}};
+        const auto tuple_wire = cspark::encode_task_spec(tuple);
+        require(tuple_wire.rfind("CSPARK_TASK 32\n",0)==0 &&
+            cspark::encode_task_spec(cspark::decode_task_spec(tuple_wire))==tuple_wire &&
+            cspark::encode_task_spec(cspark::protobuf::from_wire(cspark::protobuf::to_wire(tuple)))==tuple_wire,
+            "composite Hash lost ordered fields in task transport");
+        require(!cspark::task_protocol_compatible(tuple,31) && cspark::task_protocol_compatible(tuple,32),
+            "composite Hash admitted an old worker");
+        auto repeated = tuple; repeated.output_ports[0].key_fields={1,1};
+        repeated.native_fragment->partitioning.keys={{1,1},{1,1}};
+        const auto repeated_wire=cspark::encode_task_spec(repeated);
+        require(cspark::encode_task_spec(cspark::decode_task_spec(repeated_wire))==repeated_wire,
+            "ordered tuple rejected a repeated expression");
+        auto bad_tuple = tuple; bad_tuple.output_ports[0].key_field=1;
+        rejects([&]{cspark::encode_task_spec(bad_tuple);},"ambiguous scalar/composite layout");
+        bad_tuple=tuple; bad_tuple.output_ports[0].key_fields[1]=999;
+        rejects([&]{cspark::encode_task_spec(bad_tuple);},"unknown second Hash field");
+        auto bad_join = tuple;
+        bad_join.output_ports = aggregate.output_ports;
+        bad_join.native_fragment->sources[0].schema[1].type = {};
+        auto unused_source = bad_join.native_fragment->sources[0];unused_source.port=2;unused_source.identity="second";
+        bad_join.native_fragment->sources.push_back(unused_source);
+        bad_join.inputs.push_back({root/"native-input-2.parquet",10});bad_join.input_ports.push_back({2,{1}});
+        bad_join.native_fragment->partitioning.scope=cspark::NativePartitionScope::HashJoin;
+        rejects([&]{cspark::encode_task_spec(bad_join);},"two Join keys falsely assigned to one source");
         auto states=aggregate;states.native_fragment->format_version=3;
         const auto version9=cspark::encode_task_spec(states);
         require(version9.rfind("CSPARK_TASK 9\n",0)==0 && cspark::encode_task_spec(cspark::decode_task_spec(version9))==version9,"native state Task v9 roundtrip");

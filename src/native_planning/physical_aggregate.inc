@@ -203,7 +203,14 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     auto merge_spec = partial_spec; merge_spec.groups.clear(); merge_spec.computation = merge_description.regions.front();
     for (size_t i = 0; i < groups; ++i)
         merge_spec.groups.push_back({partial_ref,static_cast<uint32_t>(i),state_columns[i].value});
-    if (groups) merge_spec.hash = hash(state_columns.front());
+    if (groups) {
+        p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};
+        for (size_t i = 0; i < groups; ++i) {
+            contract.key_types.push_back(state_columns[i].type);
+            contract.comparisons.push_back(state_columns[i].comparison);
+        }
+        merge_spec.hash = std::move(contract);
+    }
     const p::OutputRef merge_ref{merge_description.id,0};
     const auto merge_bindings = merge.root->GetColumnBindings();
     remember_state(merge_description,std::move(merge),std::move(merge_input),merge_bindings,path);

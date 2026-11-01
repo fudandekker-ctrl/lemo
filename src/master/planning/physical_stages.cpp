@@ -83,7 +83,7 @@ struct StageContext : VisitContext {
         if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
             const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
             r.aggregate_states = spec.states;
-            if (!spec.groups.empty()) r.partition_keys = {{node.inputs().front().port, spec.groups.front().ordinal}};
+            for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
         }
         if (node.kind() == PhysicalNodeKind::PartialAggregate)
             r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;
@@ -451,7 +451,7 @@ struct StageContext : VisitContext {
         result.traces.push_back({node.id(), stage.id, {}, ports, UnionFragmentPhase::Concatenate});
         result.execution.stages.push_back(std::move(stage));
     }
-    bool exchange_writer(const ExchangeNode &node, uint32_t key) {
+    bool exchange_writer(const ExchangeNode &node, uint32_t key, const std::vector<uint32_t> &keys) {
         const auto producer = node.inputs().front().producer;
         const auto &producer_node = prepared.plan().node(producer.node);
         // A shared boundary explicitly retains an independently readable result.
@@ -491,10 +491,10 @@ struct StageContext : VisitContext {
         const bool hash = spec.mode == ExchangeMode::Hash;
         const auto kind = hash ? ExchangeKind::Hash :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
-        stage->exchanges = {{exchange_id, 0, kind, hash ? spec.buckets : 1, key}};
+        stage->exchanges = {{exchange_id, 0, kind, hash ? spec.buckets : 1, key, keys}};
         for (auto &task : stage->tasks)
             task.output_ports = {{0, hash ? OutputLayout::Hash : OutputLayout::Single,
-                hash ? spec.buckets : 1, 0, key}};
+                hash ? spec.buckets : 1, 0, key, keys}};
         const OutputRef ref{node.id(), node.outputs().front().port};
         PhysicalStageOutput output; output.rdd = partitioned.output(ref).id;
         output.stage = stage->id; output.exchange = exchange_id;
@@ -516,18 +516,22 @@ struct StageContext : VisitContext {
         if (spec.mode != ExchangeMode::Hash && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
             throw PhysicalCapabilityUnavailable("Stage Exchange mode is not connected");
         uint32_t key = 0;
+        std::vector<uint32_t> keys;
         if (spec.mode == ExchangeMode::Hash) {
-            require(spec.keys.size() == 1 && spec.hash && spec.hash->engine_version == "v2.0.0" &&
+            require(!spec.keys.empty() && spec.hash && spec.hash->engine_version == "v2.0.0" &&
                 spec.hash->algorithm == "duckdb_hash" && spec.hash->bucket_mapping == "unsigned_hash_modulo",
                 "unsupported selected Hash writer contract");
             const auto &columns = node.outputs().front().columns;
-            const auto selected = std::find_if(columns.begin(), columns.end(),
-                [&](const PhysicalColumn &column) { return column.value == spec.keys.front().value; });
-            require(selected != columns.end(), "Hash Exchange output omits its selected key");
-            key = static_cast<uint32_t>(selected - columns.begin()) + 1;
+            for (const auto &value : spec.keys) {
+                const auto selected = std::find_if(columns.begin(), columns.end(),
+                    [&](const PhysicalColumn &column) { return column.value == value.value; });
+                require(selected != columns.end(), "Hash Exchange output omits its selected key");
+                keys.push_back(static_cast<uint32_t>(selected - columns.begin()) + 1);
+            }
+            if (keys.size() == 1) { key = keys.front(); keys.clear(); }
             result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
         }
-        if (exchange_writer(node, key)) return;
+        if (exchange_writer(node, key, keys)) return;
         const auto producer = node.inputs().front().producer;
         const auto &parent = result.outputs.at(producer);
         auto requested = request(node);
@@ -540,7 +544,7 @@ struct StageContext : VisitContext {
         const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
         stage.exchanges = {{exchange_id, 0, exchange_kind,
-            spec.mode == ExchangeMode::Hash ? spec.buckets : 1, key}};
+            spec.mode == ExchangeMode::Hash ? spec.buckets : 1, key, keys}};
         const OutputRef ref{node.id(), node.outputs().front().port};
         PhysicalStageOutput output; output.rdd = partitioned.output(ref).id; output.stage = stage.id; output.exchange = exchange_id;
         output.read_kind = spec.mode == ExchangeMode::Hash ? PartitionReadKind::Shuffle :
@@ -548,7 +552,7 @@ struct StageContext : VisitContext {
         for (auto partition : partitioned.output(producer).partitions) {
             PlanTask task; task.id = partition; input(task, ports.front().native_port, parent, partition);
             task.output_ports = {{0, spec.mode == ExchangeMode::Hash ? OutputLayout::Hash : OutputLayout::Single,
-                spec.mode == ExchangeMode::Hash ? spec.buckets : 1, 0, key}};
+                spec.mode == ExchangeMode::Hash ? spec.buckets : 1, 0, key, keys}};
             stage.tasks.push_back(std::move(task));
         }
         for (auto destination : partitioned.output(ref).partitions)

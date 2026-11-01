@@ -143,8 +143,12 @@ std::string describe_plan(const ExecutionPlan &plan) {
                 std::set<std::string> reasons; for (const auto &entry : analysis.skipped) reasons.insert(entry.second);
                 for (const auto &reason : reasons) out << "shuffle_read_skipped " << reason << '\n';
             }
-            for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
-                << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
+            for (const auto &exchange : stage.exchanges) {
+                out << "exchange " << exchange.id << " output_port " << exchange.port
+                << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field;
+                for (auto key : exchange.key_fields) out << " key " << key;
+                out << '\n';
+            }
             for (const auto &task : stage.tasks) {
                 out << "task " << task.id << '\n';
                 if (task.native_variant) out << "native_variant " << task.native_variant << '\n';

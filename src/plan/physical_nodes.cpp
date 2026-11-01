@@ -511,7 +511,7 @@ void validate_parameters(const AggregateSpec &spec, const NodeDescription &node,
     if (kind == PhysicalNodeKind::CompleteAggregate && !spec.groups.empty()) {
         check_buckets(spec.buckets);
         require(bool(spec.hash), "complete grouped aggregate has no selected hash layout");
-        check_hash(*spec.hash, {spec.groups.front()}, node);
+        check_hash(*spec.hash, spec.groups, node);
     }
     if (kind == PhysicalNodeKind::PartialAggregate || kind == PhysicalNodeKind::MergeAggregate ||
         kind == PhysicalNodeKind::CompleteAggregate) {

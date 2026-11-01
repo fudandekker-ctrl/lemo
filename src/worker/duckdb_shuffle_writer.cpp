@@ -8,21 +8,25 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
         port.buckets > 10000 || port.partition >= port.buckets ||
-        (port.layout == OutputLayout::Single && port.key_field != 0) ||
+        (port.layout == OutputLayout::Single && (port.key_field != 0 || !port.key_fields.empty())) ||
+        (!port.key_fields.empty() && (port.layout != OutputLayout::Hash || port.key_field || port.key_fields.size() < 2)) ||
         (partitioned_output(port.layout) && port.partition != 0))
         throw std::invalid_argument("shuffle writer: invalid output layout");
     const auto count = partitioned_output(port.layout) ? port.buckets : 1;
-    std::optional<size_t> key;
+    std::vector<size_t> keys;
     if (partitioned_output(port.layout)) {
-        const auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &f){return f.id == port.key_field;});
-        if (field == schema.end()) throw std::invalid_argument("shuffle writer: unknown key field");
-        key = static_cast<size_t>(field-schema.begin());
+        for (auto id : port.hash_fields()) {
+            const auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &f){return f.id == id;});
+            if (field == schema.end()) throw std::invalid_argument("shuffle writer: unknown key field");
+            const auto key = static_cast<size_t>(field-schema.begin());
+            keys.push_back(key);
+        }
     }
     for (uint32_t bucket = 0; bucket < count; ++bucket) {
         const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
         files_.push_back(temporary / output_file_name(TaskOperation::LocalPlan,port.port,partition));
     }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids,port.layout==OutputLayout::Range,mode);
+    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range,mode,std::move(keys));
 }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
 std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes) {

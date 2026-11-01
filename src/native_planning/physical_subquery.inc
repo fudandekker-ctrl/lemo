@@ -347,7 +347,8 @@ bool aggregate_finalize_family(d::LogicalOperator &op, bool grouped) {
         if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
             group->Cast<d::BoundColumnRefExpression>().Depth()) return false;
     }
-    if (grouped && !native_join_hash_type(aggregate_op.groups.front()->GetReturnType(),true)) return false;
+    if (grouped) for (const auto &group : aggregate_op.groups)
+        if (!native_join_hash_type(group->GetReturnType(),true)) return false;
     try { check_materialized_types(op.types); check_materialized_types(aggregate.children[0]->types); }
     catch (const std::invalid_argument &) { return false; }
     bool wide_sum = false;
@@ -786,8 +787,13 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         p::AggregateSpec spec; spec.computation=ref; spec.buckets=buckets;
         for (const auto &group:grouped_aggregate->groups)
             spec.groups.push_back(value_ref(*group,*grouped_input,leaves.front().producer,draft));
-        const auto &key=spec.groups.front();
-        spec.hash=hash(draft.plan().output(key.output).columns.at(key.ordinal));
+        p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};
+        for (const auto &key : spec.groups) {
+            const auto &column = draft.plan().output(key.output).columns.at(key.ordinal);
+            contract.key_types.push_back(column.type);
+            contract.comparisons.push_back(column.comparison);
+        }
+        spec.hash = std::move(contract);
         auto node=std::make_unique<p::CompleteAggregateNode>(description,std::move(spec));
         freeze_computation(*node); draft.add_node(std::move(node));
     } else if (grouping) {

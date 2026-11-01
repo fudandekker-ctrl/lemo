@@ -349,7 +349,7 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
     auto prepared=p::prepare_physical_plan(std::move(build.plan));
     auto partitions=p::lower_physical_partitions(prepared);
     bool encoded=false;
-    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+    auto lowered = p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
         if (request.kind==p::PhysicalNodeKind::CompleteAggregate) {
             const auto &node=dynamic_cast<const p::CompleteAggregateNode &>(*request.selected_node);
             check(partitions.output({node.id(),0}).partitions==std::vector<uint32_t>({0,1,2}),
@@ -371,6 +371,8 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
             catch (const p::InvalidPhysicalPlan &) { rejected=true; }
             check(rejected,"grouped finalization accepted a changed grouping contract");
             auto actual=encode_native_region(*build.session,request);
+            check(actual.fragment.partitioning.keys.size()==node.parameters().groups.size(),
+                "complete aggregate discarded composite input keys");
             check(actual.fragment.partitioning.scope==NativePartitionScope::HashAggregate,
                 "grouped finalization codec lost its native hash proof");
             encoded=true; return actual;
@@ -378,6 +380,25 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
         return encode_native_region(*build.session,request);
     });
     check(encoded,"grouped finalization was not encoded");
+    if (query.native_blocks[0].groups.size() > 1) {
+        bool tuple=false;
+        for (const auto &stage : lowered.execution.stages) for (const auto &exchange : stage.exchanges)
+            tuple=tuple || exchange.key_fields.size()==query.native_blocks[0].groups.size();
+        check(tuple,"composite grouping was lowered to a scalar Shuffle");
+        const auto wire=encode_plan(lowered.execution,"composite-grouping");
+        check(wire.rfind("CSPARK_EXECUTION_PLAN 17\n",0)==0 &&
+            encode_plan(decode_plan(wire,"composite-grouping"),"composite-grouping")==wire,
+            "execution plan lost ordered composite Shuffle fields");
+        auto forged=lowered.execution;
+        for (auto &stage : forged.stages) for (auto &exchange : stage.exchanges) if (exchange.key_fields.size()>1) {
+            std::reverse(exchange.key_fields.begin(),exchange.key_fields.end());
+            for (auto &task : stage.tasks) for (auto &output : task.output_ports)
+                if (output.port==exchange.port) std::reverse(output.key_fields.begin(),output.key_fields.end());
+        }
+        bool rejected=false;
+        try { validate_plan(forged); } catch (const std::exception &) { rejected=true; }
+        check(rejected,"changed composite key order retained a false input distribution proof");
+    }
     bool layout_rejected=false;
     try {
         (void)p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
@@ -1020,7 +1041,13 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
         [](auto &spec) { spec.type = p::JoinType::Right; },"Single Join type");
     auto aggregate = aggregate_query(tables.at("l"),true);
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
-        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"CompleteAggregate group list");
+        [](auto &spec) {
+            spec.groups.push_back(spec.groups[0]);
+            // Keep the forged tuple structurally valid so this case still
+            // reaches the frozen-computation boundary, not the width check.
+            spec.hash->key_types.push_back(spec.hash->key_types.front());
+            spec.hash->comparisons.push_back(spec.hash->comparisons.front());
+        },"CompleteAggregate group list");
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
         [](auto &spec) { ++spec.computation.region.value; },"CompleteAggregate computation",true);
     PhysicalBuildOptions states; states.state_aggregates = true;

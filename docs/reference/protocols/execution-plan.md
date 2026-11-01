@@ -127,3 +127,7 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 分支通过 read_group 区分，不能因计算片段使用同一个输入端口而混淆数据集；单个 Task 仍只执行
 它固定的父分区。共享 CTE 消费者沿相同生产端建立独立依赖，选中 Attempt 与失效恢复仍由 master 维护。
 没有新增持久化字段，使用既有分组读取格式；HashDistinct 片段另由 Task13 能力标记。
+
+### 执行计划 v17：复合 Hash
+
+含复合 Hash 的执行图编码为 v17。`exchange` 和 Task 的 `output_port` 在原 `key_field` 后追加 `key_fields` 数量和有序字段 ID；其他字段沿 v16。无复合键的图继续使用原版本。仅 Hash 可携带至少两列的列表且标量字段必须为 0；Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。范围桶、广播、Gather 及结果布局不变。Task 派发能力另见 [Task v32](task.md#task-v32-复合-hash-键)。

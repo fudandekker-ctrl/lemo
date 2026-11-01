@@ -152,6 +152,32 @@ void range_and_failure(const fs::path &root) {
     require(failed && executor.query("SELECT 42").rows==1,"buffered file failure damaged compute connection");
 }
 }
+void composite_hash(const fs::path &root) {
+    DuckDBExecutor executor((root/"tuple-temp").string());
+    executor.query("CREATE TABLE tuple_input AS SELECT " + fields("i") +
+        ",CASE WHEN i%5=0 THEN NULL WHEN i%5=1 THEN 'NaN'::DOUBLE WHEN i%5=2 THEN -0.0::DOUBLE ELSE 0.0::DOUBLE END n FROM range(4096) t(i)");
+    auto tuple_schema=schema;tuple_schema.push_back({7,"n",{TypeKind::Double},true});
+    executor.query("UPDATE tuple_input SET k=0");
+    for (auto mode : {PartitionWriteMode::Immediate, PartitionWriteMode::Buffered}) {
+        const auto directory=root/(mode==PartitionWriteMode::Immediate?"tuple-immediate":"tuple-buffered");
+        fs::create_directory(directory);
+        std::vector<fs::path> files;
+        for (unsigned i=0;i<17;++i) files.push_back(directory/(std::to_string(i)+".parquet"));
+        ParquetOutputWriter writer(executor,tuple_schema,files,std::nullopt,false,false,mode,{1,1,2,3,4,5,6});
+        executor.query("SELECT id,0::BIGINT k,s,d,u,b,n FROM tuple_input",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+        const auto written=writer.finish();
+        uint64_t rows=0;unsigned nonempty=0;
+        for (unsigned i=0;i<17;++i) {
+            rows+=written[i].rows;nonempty+=written[i].rows!=0;
+            executor.query("SELECT count(*)::UBIGINT FROM read_parquet("+sql_string(files[i].string())+
+                ") WHERE hash(k,k,s,d,u,b,n)%17<>"+std::to_string(i),[&](duckdb_data_chunk chunk) {
+                require(*static_cast<uint64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)))==0,
+                    "tuple writer differs from pinned DuckDB SQL hash");return true;
+            });
+        }
+        require(rows==4096 && nonempty==17,"constant first key collapsed tuple distribution or lost rows");
+    }
+}
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-partitioned-output-"+std::to_string(getpid()));
     try {
@@ -161,6 +187,7 @@ int main() {
         run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
         run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
         range_and_failure(root);
+        composite_hash(root);
         concurrent_fingerprints(root);
         fs::remove_all(root);
     }catch(const std::exception &error){std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}

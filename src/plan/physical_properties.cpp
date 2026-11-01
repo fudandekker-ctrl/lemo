@@ -300,7 +300,7 @@ public:
         auto r = one(node.inputs().front().port);
         if (!spec.groups.empty()) {
             r.distribution.kind = DistributionKind::Clustered;
-            r.distribution.keys = {spec.groups.front()};
+            r.distribution.keys = spec.groups;
             r.distribution.partitions = spec.buckets;
             r.distribution.hash = spec.hash;
         }
@@ -321,7 +321,7 @@ public:
         if (!spec.groups.empty()) {
             require(spec.hash.has_value(), "grouped state aggregate has no selected Hash contract");
             r.distribution.kind = DistributionKind::Clustered;
-            r.distribution.keys = {spec.groups.front()};
+            r.distribution.keys = spec.groups;
             r.distribution.partitions = spec.buckets;
             r.distribution.hash = spec.hash;
         }

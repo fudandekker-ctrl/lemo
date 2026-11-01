@@ -90,7 +90,7 @@ struct Comparison {
     }
     static bool same(const TaskOutputPort &a, const TaskOutputPort &b) {
         return a.port == b.port && a.layout == b.layout && a.buckets == b.buckets &&
-            a.partition == b.partition && a.key_field == b.key_field;
+            a.partition == b.partition && a.key_field == b.key_field && a.key_fields == b.key_fields;
     }
     static bool same(const PlanTask &a, const PlanTask &b) {
         return a.id == b.id && sequence(a.inputs, b.inputs) &&
@@ -98,7 +98,7 @@ struct Comparison {
             optional(a.local_plan, b.local_plan) && a.native_variant == b.native_variant && a.partition_id == b.partition_id;
     }
     static bool same(const PlanExchange &a, const PlanExchange &b) {
-        return a.id == b.id && a.port == b.port && a.kind == b.kind && a.buckets == b.buckets && a.key_field == b.key_field;
+        return a.id == b.id && a.port == b.port && a.kind == b.kind && a.buckets == b.buckets && a.key_field == b.key_field && a.key_fields == b.key_fields;
     }
     static bool same(const TableOutput &a, const TableOutput &b) {
         return a.port == b.port && a.schema == b.schema;

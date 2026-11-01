@@ -519,11 +519,16 @@ struct NativePlanningSession::Impl {
                     std::string("CSPARK_STATE_1:") + native_fragment_build_id, {}, {columns[i]}});
             aggregate_spec.buckets = buckets;
             if (!grouping_sets && !aggregate_spec.groups.empty()) {
-                const auto &key = aggregate_spec.groups.front();
-                const auto &native_type = op.children.front()->types[key.ordinal];
-                if (!native_join_hash_type(native_type, true) &&
-                    !(native_value_codec_type(native_type) && !native_type.IsAggregateState())) unavailable("group hash type");
-                aggregate_spec.hash = hash(draft.plan().output(key.output).columns[key.ordinal]);
+                p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};
+                for (const auto &key : aggregate_spec.groups) {
+                    const auto &native_type = op.children.front()->types[key.ordinal];
+                    if (!native_join_hash_type(native_type, true) &&
+                        !(native_value_codec_type(native_type) && !native_type.IsAggregateState())) unavailable("group hash type");
+                    const auto &column = draft.plan().output(key.output).columns[key.ordinal];
+                    contract.key_types.push_back(column.type);
+                    contract.comparisons.push_back(column.comparison);
+                }
+                aggregate_spec.hash = std::move(contract);
             }
         } else columns = inherited_columns(op, parents, draft);
         auto description = describe(op, parents, std::move(columns), draft);

@@ -173,6 +173,7 @@ message TaskOutputPort {
   uint32 buckets = 3;
   uint32 partition = 4;
   uint32 key_field = 5;
+  repeated uint32 key_fields = 6;
 }
 message TableOutput {
   uint32 port = 1;

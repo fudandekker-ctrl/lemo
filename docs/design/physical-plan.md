@@ -310,7 +310,7 @@ Project 传递输出需求；Filter 的有限输出不证明有限输入行数�
 
 P0 的可空性/名称对齐、P1 的显式列子集/重排基础及排序所需字段沿行保持链的传递已完成；重复公共标签、易变 Window/Distinct 计算键、未登记键类型/codec、最小列裁剪优化及受限布局的更广映射仍未开放。HUGEINT/UHUGEINT 的无损表示、复杂/递归类型不是这种局部接线；继续单列类型合同，不提前转 Decimal38 或借 DOUBLE 绕过。
 
-**不列为正确性欠账：** 完整 Single 的 Join/去重/集合/窗口实现，Join 用一个必要等式分桶但保留全谓词、聚合按首组键分桶，均可满足当前语义。复合 Hash、自动 partial、Hash Distinct/Window、局部 TopN、自动 Range、大小驱动源分区、成本选择和 AQE 是可选策略/实现，保持延后；初始自动广播、已有单键 Hash 利用及已有 Exchange 复用已按独立开关接入，具体范围以[优化器合同](../reference/optimizer-framework.md)为准；不为“凑齐算子”强加这些算法。固定来源 provider、可变端口上限 128、未登记 LP/函数形态等限制应明示，不能外推全 SQL 支持。
+**不列为正确性欠账：** 完整 Single 的 Join/去重/集合/窗口实现，Join 用一个必要等式分桶但保留全谓词、聚合按完整有序组键分桶，均可满足当前语义。自动 partial、Hash Distinct/Window、局部 TopN、自动 Range、大小驱动源分区、成本选择和 AQE 是可选策略/实现，保持延后；初始自动广播、已有单键 Hash 利用及已有 Exchange 复用已按独立开关接入，具体范围以[优化器合同](../reference/optimizer-framework.md)为准；不为“凑齐算子”强加这些算法。固定来源 provider、可变端口上限 128、未登记 LP/函数形态等限制应明示，不能外推全 SQL 支持。
 
 **优化器钩子已具备：** `PhysicalOptimizerOptions` 与 `optimize_physical_plan` 独立声明，实现原样返回；生产入口固定为 optimize→prepare→RDD→Stage，强制合同准备不受可选规则开关控制。`NativeOptimizerOptions` 控制 DuckDB 原生关系优化，和自有 PP 优化器不同。本次无需新增规则、成本模型、注册框架或 AQE 钩子实现。
 
@@ -848,7 +848,9 @@ W01 必须提交完整类声明、typed Spec、kind 对应和 visitor/clone/构�
 | `PhysicalEstimate` | 行数、字节、估计来源与未知状态，单独关联输出。可保留现有策略所需估计；首期不新增成本搜索，估计不能构造分区或资源保证 |
 | `PropertyEvidence` | 本次编译/修订标识、输出端口、字段映射、规则及父证据引用；来源布局、Exchange 和选中物化边界分别标记。用于校验和 Explain，不是可跨重启复用的授权 |
 
-第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。复合 Hash 结构可以先表示，只有 Writer、Hash 合同和验证均支持时才能实际生成，不能用单字段运行协议假装完成复合 Hash。
+第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v32 显式传输复合键，旧 Worker 不准入需要 v32 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 只合并现有桶读，不改变 Hash 元组或模数。Join 的单等式选键、Distinct/Window 的选键策略不在本次扩展中。
+
+源码对照：Spark v4.0.1 `partitioning.scala` 的 `ClusteredDistribution.createPartitioning`、`areAllClusterKeysMatched` 和 `HashPartitioningLike.satisfies0`，`EnsureRequirements.scala` 及 `EnsureRequirementsSuite.scala` 中复合键/不兼容 Shuffle 场景；采用有序完整键、签名和分布兼容校验，不改用 Spark Murmur3。DuckDB v2.0.0 已读取 `data_chunk.cpp::Hash`、`vector_hash.cpp::Hash/CombineHash` 和 `hash_func.test`，采用其向量化元组 Hash；未运行上游测试。项目验证由 `task_protocol`、`partitioned_output`、`native_physical_contract`、`native_physical_pipeline` 覆盖传输、固定引擎分桶、篡改拒绝及多列/NULL/空输入聚合；远端性能观察仅限 Q67，不代表 TPC-DS 99 条回归。
 
 Hash 合同包含固定引擎/算法版本、键顺序与类型域、NULL/NaN 等价规则及无符号桶映射。保留当前 DuckDB Hash 语义，不改成 Spark Murmur3。普通 Hash 布局的桶数与 Task 数分开；AQE 合并桶保留原 Hash 布局和桶集合，不能改写成对新 Task 数取模的 Hash。
 

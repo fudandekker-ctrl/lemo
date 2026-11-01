@@ -14,15 +14,15 @@ Worker 只执行 `TaskOperation::LocalPlan`（LocalPlan 或 NativeFragment），
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v30 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
+| Task | v32 | Query/Stage/Task/Attempt 身份、输入、LocalPlan 或原生片段、输出端口和布局 |
 | LocalPlan | v70 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 30 / Remote 8；托管集群接受 Task 5..30 / Remote 8 及固定 DuckDB。
+当前 Worker 广告 Task 32 / Remote 8；托管集群接受 Task 5..32 / Remote 8 及固定 DuckDB。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
-编码器按实际字段选用兼容版本，原 LocalPlan 任务仍编码 v2–v5；
+编码器按实际字段选用兼容版本，非复合 LocalPlan 任务仍编码 v2–v5，复合 Hash 使用 v32；
 未知能力必须拒绝。此兼容检查不等于一般混合版本滚动部署验收。
 
 下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote8类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
@@ -95,7 +95,7 @@ Stage 端还需证明任务数、输入域、分区覆盖与成对 Join 布局�
 原生格式 2 新增 scope HashAggregate(3)：必须恰有一个来源和一个来源字段键；
 键使用完整公共类型，Worker 从实际普通 Aggregate 的分组表达式和来源绑定重新推导。
 只有普通完整分组集、可证明的直接输入键才允许该合同；全局聚合、多个 grouping sets、
-未证明的键保持 Single。多键分组可用其中一个键共同定位，组内完整比较由 DuckDB 执行。
+未证明的键保持 Single。历史 v8 多键分组用其中一个键共同定位，组内完整比较由 DuckDB 执行；当前完整元组协议见下方 Task v32。
 表达式键由规划桥接在 Exchange 输出边界物化，不传递 SQL 或 PG 指针。
 
 原生格式 2 的 HashAggregate 使用 Task v8，v7/v8 不能更改版本号相互重解释；
@@ -113,7 +113,7 @@ HashAggregate 的多任务输入必须为匹配键的 Shuffle，沿用完整覆�
 
 原生格式 3 沿用格式 2 的字段布局，表示载荷含固定 DuckDB 状态值 codec；所有该格式的
 生产/消费 Task 均要求 v9，包括 scope 为 Single 或 HashAggregate 的最终合并片段。
-当前 Worker 最大 Task 能力为 14，Remote 仍为 7，Registry 接受 Task 5..14。
+当前最大能力及 Registry 准入范围见本页版本表。
 客户端按片段格式/作用域检查最低能力，旧 Worker 在接收状态任务前拒绝，不降级重提。
 Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍按原版本读取。
 
@@ -145,8 +145,7 @@ LP→PP 对 DuckDB 已生成的状态也使用同一信封。PP 的 AggregateSta
 
 原生格式 4 沿用格式 2 字段布局，不含状态 codec，仅用于 HashJoinAggregate(5)。
 格式 4 的该作用域使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过
-修改版本号相互重解释。客户端在派发前检查最低能力，Worker 最大能力 11，
-Registry 接受兼容的 Task 5..14，Remote 能力仍为 7。
+修改版本号相互重解释。客户端在派发前检查最低能力；当前最大能力及 Registry 准入范围见本页版本表。
 
 片段保留完整 Aggregate/HAVING/Project，两个输入仍是成对 Join Hash 端口。Worker
 从实际原生图重新证明普通分组键继承同一个 INNER Join Hash 等值键，再提取两侧
@@ -292,7 +291,7 @@ Local 必须 offset=0，保留底层 RowLocal/HashJoin/HashAggregate/HashJoinAgg
 剥去该根后重新推导底层合同；Global 可有上层投影，但真实 TopN 的 limit/offset/orders 必须
 对应单输入代理及声明，分区合同仍为 Single。同形节点的用途由显式角色和 Stage 配对共同证明。
 
-两种角色均使用 Task v11；当前 Worker 最大能力为 14、Remote 仍为 7，旧格式 1..4 编码不变。
+两种角色的非复合键任务使用 Task v11；复合 Hash 的能力提升见 v32，旧格式 1..4 编码不变。
 ExecutionPlan 禁止 Local 成为结果、表输出或旁路输入，只能经唯一 Gather 交给唯一终端 Global
 Task；候选 Schema/keys 相同且 local.limit=global.limit+global.offset，完整生产者覆盖继续严格校验。
 见[执行图](execution-plan.md#原生-stage)与[验证记录](../../work-items/native-local-topn.md)。
@@ -562,3 +561,11 @@ Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope�
 格式22以 scope13（MapPipeline）声明一个逐分区 probe 和多个完整广播 build；`native_map` / `native_build` 保存角色，Protobuf 的 partitioning 字段4、5传递相同值。角色必须互斥、无重复且完整覆盖全部来源。Worker 恢复实际原生树后逐层验证普通等值广播 Join 的合法 build 侧、唯一 probe 来源及每个 build 叶子；允许末端已拆分的 partial aggregate，不把完整聚合放宽成逐分区求值。聚合状态仍由既有 state_codec 及实际原生树一致性检查约束。Task31 是最低派发能力；旧 Worker 不接收这类计算。
 
 ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选择一个变体，所有变体输出 Schema 相同。Union 拼接 Task 编号与父逻辑分区身份分别保存；Hash 来源证明按父分区身份核对，不能以拼接后的 Task 编号推断原桶。各分支的 read_group 分别进行完整覆盖和唯一桶归属验证，不能混合不同父数据域。变体只在派发前解析为既有 TaskSpec，不增加 Worker 运行时执行分支或第二套 Attempt 权威。历史编码仍按各自格式读取；当前运行验证范围见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
+
+### Task v32 复合 Hash 键
+
+Task 输出和 Stage Exchange 的 `key_fields` 是有序字段 ID 列表，仅用于至少两列的 Hash；此时 `key_field` 必须为 0。单列 Hash 与 Range 沿用 `key_field`，Single 禁止两种键表示。每列都必须属于对应输出 Schema。Protobuf `TaskOutputPort.key_fields` 为字段 6。
+
+文本 v32 在 `output_directory` 后增加 `native_task 0|1`，按该标记读取 LocalPlan 或 NativeFragment；每条输出 `port` 的原字段后追加键数及各键 ID。原生 HashAggregate 的 `native_partition` 可声明同一来源的多个异类型键，顺序与实际聚合的完整组键一致；历史单字段证明仍可在真实分组键的子集中成立。新规划不借此兼容路径缩减完整键。未增加 NativeFragment 格式号；`required_task_protocol` 将复合 Hash 输出或复合 HashAggregate 输入提升到 32，旧 Worker 不得接收。非复合 Task 保留既有编码版本。
+
+分桶采用固定 DuckDB 的有序 Hash/CombineHash，再对原始桶数取 unsigned modulo；不采用 Spark Murmur3。AQE 只改桶读集合，不能重算模数或缩短 Hash 元组。输入校验按端口比较完整有序键列表，并继续核对完整块覆盖、唯一桶消费者、类型和计算片段证明。机制来源与边界见[物理 Hash 合同](../../design/physical-plan.md)。

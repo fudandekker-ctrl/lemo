@@ -88,7 +88,7 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
         require(exchange != parent->exchanges.end() && exchange->kind == ExchangeKind::Hash &&
                 (!side || exchange->buckets == bucket_count), "skew Join bucket domain mismatch");
         bucket_count = exchange->buckets;
-        require(key_fields[side] == exchange->key_field && key_types[0] == key_types[1],
+        require(exchange->key_fields.empty() && key_fields[side] == exchange->key_field && key_types[0] == key_types[1],
                 "skew Join key differs from exchange");
         if (side) for (const auto &block : blocks(*parent, ref.port)) build_buckets[std::get<2>(block)].insert(block);
     }
@@ -231,8 +231,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
             stage_output_schema(stage, exchange.port);
             require(partitioned_exchange(exchange.kind) || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
+            require(exchange.key_fields.empty() || (exchange.kind == ExchangeKind::Hash && !exchange.key_field && exchange.key_fields.size() >= 2 && exchange.key_fields.size() <= 10000), "invalid composite exchange keys");
             require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
-            require(partitioned_exchange(exchange.kind) || (!exchange.key_field && exchange.buckets == 1), "non-hash exchange layout");
+            require(partitioned_exchange(exchange.kind) || (!exchange.key_field && exchange.key_fields.empty() && exchange.buckets == 1), "non-hash exchange layout");
         }
         require(stage.native_fragment || stage.native_variants.empty(), "native variants require a native Stage");
         require(stage.native_variants.size() <= 128 && (stage.native_variants.empty() || !stage.physical_read),
@@ -273,7 +274,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 auto output = std::find_if(task.output_ports.begin(),task.output_ports.end(),[&](const auto &o) { return o.port == exchange.port; });
                 require(output != task.output_ports.end(), "exchange has no output contract");
                 if (partitioned_exchange(exchange.kind))
-                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_field == exchange.key_field, "exchange/task layout mismatch");
+                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_field == exchange.key_field && output->key_fields == exchange.key_fields, "exchange/task layout mismatch");
                 else require(output->layout == OutputLayout::Single && !output->partition, "broadcast/gather block layout mismatch");
             }
             for (const auto &output : task.output_ports)
@@ -369,7 +370,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             if(port->kind==PartitionReadKind::Shuffle) {
                 const auto exchange=exchanges.find(port->exchange);
                 require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Hash &&
-                    exchange->second.second->key_field==field,"native keyed operator hash key mismatch");
+                    exchange->second.second->key_fields.empty() && exchange->second.second->key_field==field,"native keyed operator hash key mismatch");
                 NativeLayout result{exchange->second.second->buckets,{}};
                 for(auto index:port->inputs) {
                     const auto &ref=task.inputs.at(index).producer;
@@ -451,8 +452,10 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     }
                     require(port->kind==PartitionReadKind::Shuffle,"native keyed operator requires Shuffle reads");
                     const auto exchange = exchanges.find(port->exchange);
+                    std::vector<uint32_t> expected;
+                    for (const auto &part : contract.keys) if (part.port == key.port) expected.push_back(part.field);
                     require(exchange != exchanges.end() && exchange->second.second->kind == ExchangeKind::Hash &&
-                        exchange->second.second->key_field == key.field, "native keyed operator hash key mismatch");
+                        exchange->second.second->hash_fields() == expected, "native keyed operator hash key mismatch");
                     const auto buckets = exchange->second.second->buckets;
                     std::set<uint32_t> owned;
                     for (auto index : port->inputs) {
@@ -615,8 +618,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 if(port->kind==PartitionReadKind::Shuffle) {
                     const auto ex=exchanges.find(port->exchange);
                     if(ex==exchanges.end() || ex->second.second->kind!=ExchangeKind::Hash)return {};
-                    bool matches=keys.size()==1 && ex->second.second->key_field==keys[0];
-                    if(keys.size()>1 && !port->inputs.empty()) {
+                    bool matches=ex->second.second->hash_fields()==keys;
+                    if(ex->second.second->key_fields.empty() && keys.size()>1 && !port->inputs.empty()) {
                         matches=true;
                         for(auto index:port->inputs) {
                         const auto &producer_ref=task.inputs.at(index).producer;if(!producer_ref)return {};

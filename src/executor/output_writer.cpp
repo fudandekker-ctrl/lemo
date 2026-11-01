@@ -17,7 +17,7 @@ struct ParquetOutputWriter::Impl {
     DuckDBExecutor &owner;
     DuckDBSchema schema;
     std::vector<std::filesystem::path> files;
-    std::optional<size_t> hash_column;
+    std::vector<size_t> hash_columns;
     DuckDBExecutor sink;
     d::Connection &connection;
     d::ThreadContext thread;
@@ -40,15 +40,21 @@ struct ParquetOutputWriter::Impl {
     std::vector<int64_t> range_partitions;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode)
-        : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_column(key),
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys)
+        : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
         if (mode != PartitionWriteMode::Immediate && mode != PartitionWriteMode::Buffered)
             throw std::invalid_argument("invalid partition write mode");
-        buffered = mode == PartitionWriteMode::Buffered && key.has_value() && files.size() > 1;
+        if (key) {
+            if (!hash_columns.empty()) throw std::invalid_argument("ambiguous hash columns");
+            hash_columns.push_back(*key);
+        }
+        const bool keyed = !hash_columns.empty();
+        buffered = mode == PartitionWriteMode::Buffered && keyed && files.size() > 1;
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
-        if (files.empty() || files.size() > UINT32_MAX || (direct && !key) || (!key && files.size() != 1) || (key && *key >= schema.size()))
+        if (files.empty() || files.size() > UINT32_MAX || (direct && hash_columns.size() != 1) || (!keyed && files.size() != 1) ||
+            std::any_of(hash_columns.begin(), hash_columns.end(), [&](size_t column) { return column >= schema.size(); }))
             throw std::invalid_argument("invalid output writer layout");
         check_stopped();
         sink.query("LOAD parquet");
@@ -89,7 +95,7 @@ struct ParquetOutputWriter::Impl {
         fingerprints = std::make_unique<executor_detail::OutputFingerprintRegistration>(
             owner.instance_->output_fingerprints_,files,[this]{check_stopped();});
         buckets.resize(files.size());
-        if (key) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
+        if (keyed) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
     }
     ~Impl() {
         // Wake out-of-order admissions before DuckDB drains/aborts async IO
@@ -139,7 +145,7 @@ struct ParquetOutputWriter::Impl {
         validate_chunk(handle, schema);
         auto &chunk = *reinterpret_cast<d::DataChunk *>(handle);
         if (!chunk.size()) return;
-        if (!hash_column) { write(0, chunk); return; }
+        if (hash_columns.empty()) { write(0, chunk); return; }
         static_assert(std::is_same<d::sel_t, uint32_t>::value, "partition row index representation changed");
         if (chunk.size() > UINT32_MAX) throw std::invalid_argument("partition batch exceeds row index capacity");
         const auto count = static_cast<uint32_t>(chunk.size());
@@ -150,7 +156,7 @@ struct ParquetOutputWriter::Impl {
         if(direct_buckets){
             range_partitions.resize(count);
             for(d::idx_t row=0;row<chunk.size();++row){
-                const auto value=chunk.GetValue(*hash_column,row);
+                const auto value=chunk.GetValue(hash_columns.front(),row);
                 if(value.IsNull() || value.type()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
                 const auto bucket=value.GetValue<int64_t>();
                 if(bucket<0 || uint64_t(bucket)>=buckets.size())throw std::invalid_argument("range bucket outside layout");
@@ -159,7 +165,9 @@ struct ParquetOutputWriter::Impl {
             splitter->split_partitions(range_partitions.data(), count);
         }else{
             d::Vector hashes(d::LogicalType::HASH);
-            d::VectorOperations::Hash(chunk.data[*hash_column], hashes, chunk.size());
+            d::VectorOperations::Hash(chunk.data[hash_columns.front()], hashes, chunk.size());
+            for (size_t i = 1; i < hash_columns.size(); ++i)
+                d::VectorOperations::CombineHash(hashes, chunk.data[hash_columns[i]], chunk.size());
             hashes.Flatten(chunk.size());
             const auto values = d::FlatVector::GetData<d::hash_t>(hashes);
             splitter->split_hashes(values, count);
@@ -215,8 +223,8 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode)) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns))) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }

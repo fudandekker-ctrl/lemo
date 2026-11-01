@@ -274,7 +274,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
         if(node.kind==LocalNodeKind::LocalTopK)return {};
         if (node.kind != LocalNodeKind::Aggregate) continue;
         if (!shuffled || node.expressions.size() != 1 || node.expressions[0]->kind != ExpressionKind::Column ||
-            node.expressions[0]->column_id != exchange->key_field) return {};
+            !exchange->key_fields.empty() || node.expressions[0]->column_id != exchange->key_field) return {};
         auto child = node.children.front();
         while (true) {
             const auto input = std::find_if(sink->local_plan->nodes.begin(), sink->local_plan->nodes.end(), [&](const auto &n) { return n.id == child; });
@@ -460,14 +460,14 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
         DataType type;
         if(native) {
             const auto key=side?native->build_key:native->probe_key;
-            if(key.field!=exchange->key_field)return {};
+            if(!exchange->key_fields.empty() || key.field!=exchange->key_field)return {};
             const auto source=std::find_if(stage->native_fragment->sources.begin(),stage->native_fragment->sources.end(),[&](const auto &s){return s.port==key.port;});
             require(source!=stage->native_fragment->sources.end(),"native adaptive source missing");
             const auto field=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &f){return f.id==key.field;});
             require(field!=source->schema.end(),"native adaptive key missing");type=field->type;
         } else {
             const auto key=condition->children[0]->relation_id==side?condition->children[0]:condition->children[1];
-            if(key->relation_id!=side || key->column_id!=exchange->key_field)return {};type=key->type;
+            if(!exchange->key_fields.empty() || key->relation_id!=side || key->column_id!=exchange->key_field)return {};type=key->type;
         }
         if(key_type && !(*key_type==type))return {};key_type=type;
         std::map<uint32_t, ResultManifest> manifests;

@@ -729,11 +729,24 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1) {
         ports.clear();
         if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
-        const auto demand=native_distribution_requirements(*op,1).front().children[0];
-        if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
-        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field));
-        if(!key)return {};
-        return {NativePartitionScope::HashAggregate,{*key}};
+        const auto &aggregate = op->Cast<d::LogicalAggregate>();
+        if (aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1) return {};
+        if (!aggregate.grouping_sets.empty()) {
+            const auto &set = aggregate.grouping_sets.front();
+            if (set.size() != aggregate.groups.size()) return {};
+            for (size_t i = 0; i < aggregate.groups.size(); ++i) if (!set.count(d::ProjectionIndex(i))) return {};
+        }
+        NativePartitionContract contract{NativePartitionScope::HashAggregate, {}};
+        for (const auto &group : aggregate.groups) {
+            if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+                group->Cast<d::BoundColumnRefExpression>().Depth()) return {};
+            const auto &type = group->GetReturnType();
+            if (!native_join_hash_type(type, true) && !(native_value_codec_type(type) && !type.IsAggregateState())) return {};
+            const auto key = source_key(*op->children[0], group->Cast<d::BoundColumnRefExpression>().Binding());
+            if (!key) return {};
+            contract.keys.push_back(*key);
+        }
+        return contract;
     }
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
@@ -759,16 +772,20 @@ std::optional<NativePartitionContract> complete_export_contract(d::LogicalOperat
     if(!native_partial_aggregate(*op))return {};
     auto &aggregate=op->Cast<d::LogicalAggregate>();
     if(aggregate.groups.empty())return NativePartitionContract{};
-    const auto &group=*aggregate.groups.front();
-    if(group.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
-        group.Cast<d::BoundColumnRefExpression>().Depth())return {};
-    const auto &type=group.GetReturnType();
-    if(!native_join_hash_type(type,true) && !(native_value_codec_type(type) && !type.IsAggregateState()))return {};
     std::vector<uint32_t> ports;
-    if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
-    const auto key=source_key(*op->children[0],group.Cast<d::BoundColumnRefExpression>().Binding());
-    if(!key)return {};
-    return NativePartitionContract{NativePartitionScope::HashAggregate,{*key}};
+    if (!row_local(*op->children[0], ports) || ports.size() != 1) return {};
+    NativePartitionContract contract{NativePartitionScope::HashAggregate, {}};
+    for (const auto &entry : aggregate.groups) {
+        const auto &group = *entry;
+        if (group.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+            group.Cast<d::BoundColumnRefExpression>().Depth()) return {};
+        const auto &type = group.GetReturnType();
+        if (!native_join_hash_type(type, true) && !(native_value_codec_type(type) && !type.IsAggregateState())) return {};
+        const auto key = source_key(*op->children[0], group.Cast<d::BoundColumnRefExpression>().Binding());
+        if (!key) return {};
+        contract.keys.push_back(*key);
+    }
+    return contract;
 }
 NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadcastJoin roles) {
     auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
@@ -1195,7 +1212,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow);
-        require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group,
+        require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group ||
+            (fragment.partitioning->scope == NativePartitionScope::HashAggregate && actual_partition.scope == NativePartitionScope::HashAggregate &&
+             fragment.partitioning->keys.size() == 1 && std::find(actual_partition.keys.begin(), actual_partition.keys.end(), fragment.partitioning->keys.front()) != actual_partition.keys.end()),
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");

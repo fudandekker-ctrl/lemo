@@ -82,6 +82,11 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     validate_plan(plan);
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
+    bool composite = false;
+    for (const auto &stage : plan.stages) {
+        for (const auto &exchange : stage.exchanges) composite |= !exchange.key_fields.empty();
+        for (const auto &task : stage.tasks) for (const auto &port : task.output_ports) composite |= !port.key_fields.empty();
+    }
     bool ranged = false;
     for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
         ranged |= input.range.has_value();
@@ -103,7 +108,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         grouped|=port.read_group.has_value();
     const bool table_intent = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){ return s.table_output.has_value(); });
     bool range_shuffle=false;for(const auto &s:plan.stages)for(const auto &e:s.exchanges)range_shuffle|=e.kind==ExchangeKind::Range;
-    const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
+    const bool native = composite || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
     const bool table_headers=table_intent || range_shuffle || native;
     bool task_fragments=table_headers;
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)task_fragments|=task.local_plan.has_value();
@@ -112,10 +117,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
         native_variants |= !stage.native_variants.empty();
         for (const auto &task : stage.tasks) native_variants |= task.native_variant || task.partition_id.has_value();
     }
-    const bool shuffle_reads = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return !stage.shuffle_reads.empty();});
+    const bool shuffle_reads = composite || std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return !stage.shuffle_reads.empty();});
     native_variants |= shuffle_reads;
     const bool physical_read = native_variants || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
-    out << "CSPARK_EXECUTION_PLAN " << (shuffle_reads?16:native_variants?15:(physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3))))))))))) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (composite?17:shuffle_reads?16:native_variants?15:(physical_read?14:(native?13:(range_shuffle?12:(table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : 3))))))))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -161,8 +166,12 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
                     out << "native_variant " << std::quoted(encode_native_task_fragment(variant)) << '\n';
             }
             out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
-            for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
-                << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field << '\n';
+            for (const auto &exchange : s.exchanges) {
+                out << "exchange " << exchange.id << ' ' << exchange.port << ' '
+                    << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field;
+                if (composite) { out << ' ' << exchange.key_fields.size(); for (auto key : exchange.key_fields) out << ' ' << key; }
+                out << '\n';
+            }
         }
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
@@ -193,8 +202,12 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
                     out << '\n';
                 }
                 out << "output_ports " << t.output_ports.size() << '\n';
-                for (const auto &port : t.output_ports) out << "output_port " << port.port << ' ' << unsigned(port.layout)
-                    << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field << '\n';
+                for (const auto &port : t.output_ports) {
+                    out << "output_port " << port.port << ' ' << unsigned(port.layout)
+                        << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field;
+                    if (composite) { out << ' ' << port.key_fields.size(); for (auto key : port.key_fields) out << ' ' << key; }
+                    out << '\n';
+                }
             }
         }
     }
@@ -206,7 +219,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(16); require(version >= 3 && version != 4, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(17); require(version >= 3 && version != 4, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -273,6 +286,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         for (uint64_t j = 0; j < count; ++j) {
             r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
             exchange.kind = static_cast<ExchangeKind>(r.number(version>=12?3:2)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
+            if (version >= 17) { const auto count = r.number(max_entries); for (uint64_t k = 0; k < count; ++k) exchange.key_fields.push_back(r.number()); }
             s.exchanges.push_back(exchange);
         }
         r.field("tasks"); const auto tasks = r.count();
@@ -320,7 +334,9 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("output_port"); TaskOutputPort port; port.port = r.number();
                 port.layout = static_cast<OutputLayout>(r.number(version>=12?2:1)); port.buckets = r.number(max_entries);
-                port.partition = r.number(); port.key_field = r.number(); t.output_ports.push_back(port);
+                port.partition = r.number(); port.key_field = r.number();
+                if (version >= 17) { const auto count = r.number(max_entries); for (uint64_t k = 0; k < count; ++k) port.key_fields.push_back(r.number()); }
+                t.output_ports.push_back(port);
             }
             s.tasks.push_back(std::move(t));
         }
