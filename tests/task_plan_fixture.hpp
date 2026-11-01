@@ -100,11 +100,6 @@ inline ExecutionPlan join_tasks(const std::vector<std::filesystem::path> &left,
     }
     plan.stages.push_back(reduce); plan.result_stage = 2; return plan;
 }
-inline LocalPlan constant_rows(const Schema &schema, std::vector<Expression> values) {
-    LocalPlan plan; plan.version = 52;
-    LocalPlanNode node; node.kind = LocalNodeKind::Values; node.schema = schema; node.expressions = std::move(values);
-    plan.nodes = {node}; plan.outputs = {{0, 0, true}}; return plan;
-}
 inline void check_selection(bool condition, const char *reason) {
     if (!condition) throw std::invalid_argument(reason);
 }

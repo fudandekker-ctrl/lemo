@@ -1,6 +1,5 @@
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
-#include "../task_plan_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../../src/cli/worker_host.hpp"
 #include "../catalog_proxy.hpp"
@@ -46,7 +45,11 @@ int main(int argc, char **argv) {
             cspark::RemoteTask task;task.spec.identity={"publish",0,0,0};task.spec.output_directory="/ignored";
             // This saved request is historical recovery evidence. Keep its
             // LocalPlan encoding; replacing it would stop testing old receipts.
-            task.spec.local_plan=cspark::test::constant_rows(cspark::raw_schema(),{cspark::integer_expression(7),cspark::integer_expression(9)});
+            cspark::LocalPlan historical;historical.version=52;
+            cspark::LocalPlanNode values;values.kind=cspark::LocalNodeKind::Values;
+            values.schema=cspark::raw_schema();values.expressions={cspark::integer_expression(7),cspark::integer_expression(9)};
+            historical.nodes={values};historical.outputs={{0,0,true}};
+            task.spec.local_plan=std::move(historical);
             task.spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};task.spec.table_output=cspark::TableOutput{0,cspark::raw_schema()};
             task.publication=cspark::RemoteTableWrite{catalog_server.endpoint(),"write",argv[3]};
             auto submission=task;submission.spec.local_plan.reset();
