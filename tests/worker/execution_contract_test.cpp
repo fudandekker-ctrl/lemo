@@ -78,16 +78,25 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
         require(std::chrono::steady_clock::now()<deadline,"failed Shuffle input cleanup did not drain");std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
-void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+void multi_file_input_contract(const std::filesystem::path &directory) {
     using namespace cspark;
+    // Native source registrations are immutable for this connection. Keep this
+    // contract group isolated while reusing its connection across failures.
+    DuckDBExecutor executor((directory/"fan-in-spill").string());
     const Schema schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
     const auto source=directory/"fan-in.parquet",empty=directory/"fan-in-empty.parquet";
     executor.query("COPY (SELECT i::BIGINT k,CASE WHEN i%5=0 THEN NULL ELSE 'value-'||i END s FROM range(16) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
     executor.query("COPY (SELECT * FROM read_parquet("+sql_string(source.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-    LocalPlan plan;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
-    plan.nodes={input};plan.outputs={{0,0,true}};
+    const TableDefinition fixed({source},schema);
+    const auto bound=test::scan_query_fixture("fan_in",fixed);
+    auto fragment=test::fixed_task_fragment(bound,{{"fan_in",fixed}});
+    const auto bind_input=[](NativeTaskFragment fragment,NativeFileInput input) {
+        return DuckDBPlan{[fragment=std::move(fragment),input=std::move(input)](duckdb::Connection &connection) {
+            return restore_native_task(connection,fragment,{input});
+        }};
+    };
     for(bool ranged:{false,true}) {
-        LocalInputBinding binding;binding.port=0;std::string selections;
+        NativeFileInput binding;binding.port=fragment.sources.at(0).port;std::string selections;
         for(unsigned i=0;i<65;++i) {
             const bool present=i%9!=0;
             binding.locations.push_back((present?source:empty).string());
@@ -105,7 +114,7 @@ void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::files
             for (bool explicit_whole_ranges : {false, true}) {
                 auto whole=binding;
                 if (explicit_whole_ranges) whole.ranges.resize(whole.locations.size());
-                auto root=bind_local_output(plan,{whole},0).bind(connection);
+                auto root=restore_native_task(connection,fragment,{whole});
                 size_t scans=0,unions=0;
                 std::function<void(const duckdb::LogicalOperator &)> inspect=[&](const auto &op) {
                     scans+=op.type==duckdb::LogicalOperatorType::LOGICAL_GET;
@@ -117,7 +126,7 @@ void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::files
             }
         }
         {ParquetOutputWriter writer(executor,schema,{output});
-            executor.query(bind_local_output(plan,{binding},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+            executor.query(bind_input(fragment,binding),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
             writer.finish();}
         const auto expected="SELECT s.* FROM read_parquet("+sql_string(source.string())+") s CROSS JOIN (VALUES "+selections+
             ") r(present,lo,hi) WHERE present=1 AND (lo IS NULL OR (k>=lo AND k<hi))";
@@ -131,12 +140,12 @@ void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::files
                 executor.query("COPY (SELECT "+projection+" FROM read_parquet("+sql_string(source.string())+")) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");
             }
             auto invalid=binding;invalid.locations.back()=bad.string();bool rejected=false;
-            try {executor.query(bind_local_output(plan,{invalid},0));}catch(const std::exception &){rejected=true;}
+            try {executor.query(bind_input(fragment,invalid));}catch(const std::exception &){rejected=true;}
             require(rejected,"multi-file input silently cast or hid a later file's schema mismatch");
         }
         auto missing=binding;missing.locations.back()=(directory/"missing-input.parquet").string();
         uint64_t delivered=0;bool rejected=false;
-        try {executor.query(bind_local_output(plan,{missing},0),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
+        try {executor.query(bind_input(fragment,missing),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
         catch(const std::exception &){rejected=true;}
         require(rejected && !delivered,"missing later file delivered a partial result");
     }
@@ -144,11 +153,15 @@ void multi_file_input_contract(cspark::DuckDBExecutor &executor,const std::files
     const Schema auxiliary{{1,"file_row_number",{},false},{2,"filename",{TypeKind::Varchar},true}};
     const auto collision=directory/"auxiliary-names.parquet";
     executor.query("COPY (SELECT 42::BIGINT file_row_number,NULL::VARCHAR filename) TO "+sql_string(collision.string())+" (FORMAT PARQUET)");
-    plan.inputs[0].schema=auxiliary;plan.nodes[0].schema=auxiliary;
-    LocalInputBinding named{0,{collision.string(),collision.string()}};
-    require(executor.query(bind_local_output(plan,{named},0)).rows==2,"whole-file scan hid an auxiliary-name source column");
+    const TableDefinition named_source({collision},auxiliary);
+    auto named_query=test::scan_query_fixture("fan_in_auxiliary",named_source);
+    named_query.relational->relations[0].id=2;
+    named_query.native_blocks[0].inputs[0].source=2;
+    fragment=test::fixed_task_fragment(named_query,{{"fan_in_auxiliary",named_source}});
+    NativeFileInput named{fragment.sources.at(0).port,{collision.string(),collision.string()}};
+    require(executor.query(bind_input(fragment,named)).rows==2,"whole-file scan hid an auxiliary-name source column");
     named.ranges={ParquetReadRange{0,1},std::nullopt};bool rejected=false;
-    try {executor.query(bind_local_output(plan,{named},0));}catch(const std::exception &){rejected=true;}
+    try {executor.query(bind_input(fragment,named));}catch(const std::exception &){rejected=true;}
     require(rejected,"range ordinal collision silently hid a physical column");
     require(executor.query("SELECT 42").rows==1,"multi-file input failure damaged the connection");
     std::cout<<"PASS multi-file input: odd fan-in, duplicate/NULL/empty bags, mixed ranges and late schema rejection\n";
@@ -938,7 +951,7 @@ int main(int argc,char **argv) {
             writer_contract(executor,directory,PartitionWriteMode::Buffered);
             fs::remove_all(directory);return 0;
         }
-        multi_file_input_contract(executor,directory);
+        multi_file_input_contract(directory);
         if(argc==2 && std::string(argv[1])=="--multi-file-input-only") {fs::remove_all(directory);return 0;}
         {
             LocalPlan plan;plan.version=52;
