@@ -2066,6 +2066,106 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
     check(rejected,"Union accepted an incomplete branch as a complete aggregate domain");
     std::cout << "PASS heterogeneous Union pipeline execution and saved Task variants" << std::endl;
 }
+void verify_composable_optimizations(const TableCatalog &tables, const fs::path &root,
+    WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
+    const std::string &left, const std::string &right) {
+    // Three independently bound copies of a computation. Only the second and
+    // third are build results: sharing them requires canonicalizing the Join.
+    auto inner = test::join_query_fixture(tables,"l","r");
+    auto query = test::join_query_fixture(tables,"l","l");
+    auto outer = query.native_blocks.front();
+    outer.inputs = {{0,1,"s",inner.native_blocks.front().output_schema},
+        {0,2,"r",inner.native_blocks.front().output_schema}, {0,3,"t",inner.native_blocks.front().output_schema}};
+    outer.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+    outer.joins.push_back({0,3,4,NativeJoinKind::Inner,
+        comparison_expression("=",bind_column(2,"r",outer.inputs[1].schema,"k"),bind_column(3,"t",outer.inputs[2].schema,"k"))});
+    outer.join_root = 5;
+    query.relational = inner.relational;
+    query.native_blocks = {inner.native_blocks.front(),inner.native_blocks.front(),inner.native_blocks.front(),outer};
+    query.native_root = 4;
+    for (bool changed : {false,true}) {
+        auto candidate = query;
+        if (changed) candidate.native_blocks[1].joins.back().condition = boolean_expression(ExpressionKind::And,
+            {candidate.native_blocks[1].joins.back().condition,
+             comparison_expression("<",test::query_column(inner,1,"v"),test::query_column(inner,2,"v"))});
+        PhysicalBuildOptions options; options.buckets = 3; options.join_strategy = JoinStrategy::BroadcastRight;
+        options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+        auto build = build_native_physical_query(candidate,tables,options);
+        auto prepared = physical::prepare_physical_plan(std::move(build.plan));
+        const auto partitions = physical::lower_physical_partitions(prepared);
+        const auto analysis = analyze_native_exchange_reuse(*build.session,prepared,partitions);
+        size_t joined_builds = 0;
+        for (const auto &reuse : analysis.candidates) {
+            auto id = prepared.plan().node(reuse.requested.node).inputs().front().producer.node;
+            while (prepared.plan().node(id).kind() == physical::PhysicalNodeKind::PartitionLocal)
+                id = prepared.plan().node(id).inputs().front().producer.node;
+            joined_builds += prepared.plan().node(id).kind() == physical::PhysicalNodeKind::BroadcastJoin;
+        }
+        check(changed ? joined_builds == 0 : joined_builds > 0,
+            "canonical Join result reuse ignored repeated computation or residual predicate");
+    }
+    const auto joined = "(SELECT l.k,l.v FROM "+left+" l JOIN "+right+" r ON l.k=r.k)";
+    auto expected = rows(db,"SELECT a.k,a.v FROM "+joined+" a JOIN "+joined+" b ON a.k=b.k JOIN "+joined+" c ON b.k=c.k");
+    std::sort(expected.begin(),expected.end());
+    for (bool reuse : {false,true}) {
+        NativePlanningOptions options; options.exchange_reuse = reuse; options.join_strategy = JoinStrategy::BroadcastRight;
+        options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
+        auto plan = compile_native_query(query,tables,3,options);
+        test::RegisteredCoordinator coordinator(root/(reuse?"canonical-join-on":"canonical-join-off"),{first.endpoint(),second.endpoint()});
+        const auto output = coordinator.execute(plan);
+        auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+        std::sort(actual.begin(),actual.end()); check(actual==expected,"canonical Join reuse changed NULL/duplicate multiplicity");
+    }
+    // Union's grouped branch computations are independent read groups, even
+    // after their result is attached directly to a new Shuffle writer.
+    auto aggregate = aggregate_query(tables.at("l"),true);
+    auto a = aggregate.native_blocks.front(), b = a;
+    a.filter = comparison_expression(">",test::query_column(aggregate,1,"k"),integer_expression(1));
+    b.filter = comparison_expression("<",test::query_column(aggregate,1,"k"),integer_expression(3));
+    NativeQueryBlock united; united.kind = NativeQueryKind::UnionAll;
+    united.left = 1; united.right = 2; united.output_schema = a.output_schema;
+    auto final = test::scan_query_fixture("l",TableDefinition({},a.output_schema));
+    auto &finish = final.native_blocks.front(); finish.aggregation = true;
+    finish.groups = {test::query_column(final,1,"k")};
+    finish.aggregates = {{"sum",{TypeKind::Double},{test::query_column(final,1,"total")}}};
+    test::query_outputs(final,{{"k",test::query_column(final,1,"k")},{"total",test::aggregate_reference({TypeKind::Double},1)}});
+    finish.inputs.front().source = 0; finish.inputs.front().query = 3;
+    aggregate.native_blocks = {a,b,united,finish}; aggregate.native_root = 4;
+    NativePlanningOptions options; options.exchange_reuse = false;
+    const auto plan = compile_native_query(aggregate,tables,8,options);
+    const auto branch = std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage){
+        return stage.shuffle_reads.size()>1 && !stage.exchanges.empty();
+    });
+    check(branch != plan.stages.end(),"Union fusion lost independent read groups before output Exchange");
+    auto corrupt = plan;
+    auto &bad = *std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &stage){return stage.id == branch->id;});
+    ++bad.tasks.front().native_variant;
+    check(!same_adaptive_plan(plan,corrupt),"adaptive snapshot ignored Task variant selection");
+    if (!bad.native_variants.empty()) {
+        bad = *branch; bad.native_variants.front().output_schema.front().name += "_changed";
+        check(!same_adaptive_plan(plan,corrupt),"adaptive snapshot ignored variant computations");
+    }
+    auto answer = rows(db,"SELECT k,sum(total) FROM (SELECT k,sum(v::DOUBLE) total FROM "+left+
+        " WHERE k>1 GROUP BY k UNION ALL SELECT k,sum(v::DOUBLE) total FROM "+left+" WHERE k<3 GROUP BY k) x GROUP BY k");
+    std::sort(answer.begin(),answer.end());
+    for (bool enabled : {false,true}) {
+        NetworkOptions runtime; runtime.aqe_rules.coalesce = enabled;
+        std::set<uint32_t> dispatched;
+        SchedulingHooks hooks; hooks.reserve = [&](const SchedulingWorker &,const TaskIdentity &id) {
+            if (id.stage_id == branch->id) dispatched.insert(id.task_id); return true;
+        };
+        const auto job = root/(enabled?"branch-coalesce-on":"branch-coalesce-off");
+        test::RegisteredCoordinator coordinator(job,{first.endpoint(),second.endpoint()},runtime,hooks);
+        const auto output = coordinator.execute(decode_plan(encode_plan(plan,"branch-read"),"branch-read"));
+        check(dispatched.size() == (enabled?branch->shuffle_reads.size():branch->tasks.size()),
+            "independent branch Shuffle reads did not coalesce before output Exchange");
+        auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+        std::sort(actual.begin(),actual.end()); check(actual == answer,"branch coalesce/output remapping changed results");
+    }
+    std::cout<<"PASS canonical Join builds and independent Union Shuffle reads with output Exchange"<<std::endl;
+}
 void verify_variable_size_broadcast(const fs::path &root, WorkerServer &first,
     WorkerServer &second, DuckDBExecutor &db) {
     namespace p = cspark::physical;
@@ -2222,15 +2322,15 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     auto query = aggregate_query(tables.at("l"), true);
     const auto plan = compile_native_query(query, tables, 8);
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(),
-        [](const auto &stage) { return stage.physical_read.has_value(); });
+        [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 14\n",0) == 0 &&
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 16\n",0) == 0 &&
         same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
-        [](const auto &stage) { return stage.physical_read.has_value(); }),
+        [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
     check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 13\n",0) == 0,
         "disabled compilation changed the original plan encoding version");
@@ -2246,11 +2346,11 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     auto reference = physical::lower_physical_stages(prepared,partitioned,factory).execution;
     const auto off = physical::lower_physical_stages(prepared,partitioned,factory,
         physical::PhysicalStageLoweringOptions{false}).execution;
-    for (auto &stage : reference.stages) stage.physical_read.reset();
+    for (auto &stage : reference.stages) { stage.physical_read.reset(); stage.shuffle_reads.clear(); }
     check(encode_plan(reference,"coalesce-contract") == encode_plan(off,"coalesce-contract"),
         "disabled lowering changed computation, tasks, Exchange or input/output contracts");
     auto malformed = plan;
-    auto &bad = *std::find_if(malformed.stages.begin(),malformed.stages.end(),[&](const auto &s){return s.id==sink->id;})->physical_read;
+    auto &bad = std::find_if(malformed.stages.begin(),malformed.stages.end(),[&](const auto &s){return s.id==sink->id;})->shuffle_reads.front();
     bad.boundaries[1] = 0;
     bool rejected = false;
     try { validate_plan(malformed); } catch (const std::exception &) { rejected = true; }
@@ -2291,7 +2391,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
-    ++changed.physical_read->node;
+    ++changed.shuffle_reads.front().id;
     rejected=false;
     try { AdaptivePlanState state(plan,"coalesce-contract"); state.append(plan,view,forged); } catch(const std::exception &) { rejected=true; }
     check(rejected,"adaptive proof accepted a different physical node");
@@ -2330,7 +2430,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
             };
             test::RegisteredCoordinator coordinator(job, {first.endpoint(), second.endpoint()}, options, hooks);
             const auto result = coordinator.execute(execution);
-            const bool coalesced = mode == 1 && consumer != execution.stages.end() && consumer->physical_read;
+            const bool coalesced = mode == 1 && consumer != execution.stages.end() && !consumer->shuffle_reads.empty();
             check(dispatched.size() == (consumer == execution.stages.end() ? 0 : (coalesced ? 1 : consumer->tasks.size())),
                 "physical coalesce dispatched the wrong task domain");
             auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
@@ -2767,6 +2867,7 @@ int main() {
             verify_variable_size_broadcast(root,first,second,db);
             verify_narrow_map_execution(tables,root,first,second,db,left);
             verify_union_pipeline_execution(tables,root,first,second,db,left);
+            verify_composable_optimizations(tables,root,first,second,db,left,right);
             verify_computed_join_keys(root,first,second,db);
             namespace p = cspark::physical;
             {

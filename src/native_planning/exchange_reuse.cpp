@@ -2,18 +2,21 @@
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
+#include <unordered_map>
 
 namespace cspark {
 namespace {
 namespace p = physical;
 namespace d = duckdb;
-struct Unproved {};
+struct Unproved { std::string reason = "unsupported-computation-or-expression"; };
 void require(bool condition, const char *message) {
     if (!condition) throw p::InvalidPhysicalPlan(message);
 }
@@ -44,7 +47,9 @@ struct ProofBuilder {
     size_t bytes = 0, expressions = 0;
     std::map<std::string, size_t> classes;
     std::map<p::OutputRef, std::optional<size_t>> outputs;
-    ExchangeReuseAnalysis result;
+    NativeComputationAnalysis result;
+    std::vector<d::unique_ptr<d::Expression>> canonical_expressions;
+    std::unordered_map<d::hash_t,std::vector<size_t>> expression_classes;
 
     ProofBuilder(const NativePlanningSession &session, const p::PreparedPhysicalPlan &plan,
                  const p::PartitionedPhysicalPlan &partitions, const ExchangeReuseOptions &controls)
@@ -53,36 +58,84 @@ struct ProofBuilder {
     void bounded(std::ostringstream &out) const {
         if (static_cast<size_t>(out.tellp()) > options.maximum_signature_bytes - bytes) throw Unproved{};
     }
-    void expression(std::ostringstream &out, const d::Expression &value, const NativeRegionInfo &region, unsigned depth) {
-        if (depth >= options.maximum_expression_depth || expressions >= options.maximum_expression_nodes) throw Unproved{};
+    void normalize(d::Expression &value, const NativeRegionInfo &region, unsigned depth) {
+        if (depth >= options.maximum_expression_depth || expressions >= options.maximum_expression_nodes)
+            throw Unproved{"expression-proof-budget"};
         ++expressions;
-        if (value.IsVolatile() || value.CanThrow()) throw Unproved{};
-        out << unsigned(value.GetExpressionClass()) << ' ' << unsigned(value.GetExpressionType()) << ' '
-            << std::quoted(fixed_value(value.GetReturnType())) << ' ';
+        if (value.IsVolatile() || !value.IsConsistent()) throw Unproved{"non-deterministic-expression"};
+        if (value.CanThrow()) throw Unproved{"fallible-evaluation-boundary"};
+        if (value.HasSubquery() || value.HasParameter() || value.IsAggregate() || value.IsWindow() ||
+            value.GetExpressionClass() == d::ExpressionClass::BOUND_REF) throw Unproved{"non-local-expression-domain"};
         if (value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
-            const auto &column = value.Cast<d::BoundColumnRefExpression>();
-            if (column.Depth()) throw Unproved{};
+            auto &column = value.Cast<d::BoundColumnRefExpression>();
+            if (column.Depth()) throw Unproved{"correlated-expression-domain"};
             const auto binding = std::find_if(region.bindings.begin(), region.bindings.end(), [&](const auto &b) {
                 return b.direction == NativeBindingDirection::Input && b.binding == column.Binding();
             });
-            require(binding != region.bindings.end(), "reuse expression has no frozen input binding");
-            // A local region has one input. Its physical slot is independent of native table IDs and aliases.
-            out << binding->ordinal << ' ';
-        } else if (value.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT) {
-            out << std::quoted(fixed_value(value.Cast<d::BoundConstantExpression>().GetValue())) << ' ';
-        } else if (value.GetExpressionClass() == d::ExpressionClass::BOUND_CONJUNCTION) {
-            const auto &children = value.Cast<d::BoundConjunctionExpression>().GetChildren();
-            out << children.size() << ' ';
-            for (const auto &child : children) expression(out, *child, region, depth + 1);
-        } else if (value.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION && d::BoundComparisonExpression::IsComparison(value)) {
-            const auto &call = value.Cast<d::BoundFunctionExpression>();
-            const auto &left = d::BoundComparisonExpression::Left(call), &right = d::BoundComparisonExpression::Right(call);
-            // Compare against the fixed kernel's comparison factory, not a same-named user function.
-            const auto builtin = d::BoundComparisonExpression::Create(value.GetExpressionType(), left.Copy(), right.Copy());
-            if (!value.Equals(*builtin)) throw Unproved{};
-            expression(out, left, region, depth + 1); expression(out, right, region, depth + 1);
-        } else throw Unproved{};
-        bounded(out);
+            require(binding != region.bindings.end(), "canonical expression has no frozen input binding");
+            column.BindingMutable() = d::ColumnBinding(d::TableIndex(binding->port), d::ProjectionIndex(binding->ordinal));
+        }
+        d::ExpressionIterator::EnumerateChildren(value, [&](d::Expression &child) { normalize(child,region,depth+1); });
+    }
+    void expression(std::ostringstream &out, const d::Expression &value, const NativeRegionInfo &region, unsigned depth) {
+        auto canonical = value.Copy(); normalize(*canonical,region,depth);
+        // DuckDB compares complete bound function/bind-data and value semantics;
+        // aliases are cosmetic. Hashes never authorize an equivalence class.
+        auto &candidates = expression_classes[canonical->Hash()];
+        size_t id = canonical_expressions.size();
+        for (auto candidate : candidates)
+            if (canonical->Equals(*canonical_expressions[candidate])) { id = candidate; break; }
+        if (id == canonical_expressions.size()) {
+            try { bytes += fixed_value(*canonical).size(); }
+            catch (const d::SerializationException &) { throw Unproved{"expression-serialization-unavailable"}; }
+            catch (const d::NotImplementedException &) { throw Unproved{"expression-serialization-unavailable"}; }
+            if (bytes > options.maximum_signature_bytes) throw Unproved{};
+            candidates.push_back(id); canonical_expressions.push_back(std::move(canonical));
+        }
+        out << "expression " << id << ' '; bounded(out);
+    }
+    void join(std::ostringstream &out, const p::PhysicalNode &node) {
+        const auto &spec = node.kind() == p::PhysicalNodeKind::BroadcastJoin ?
+            dynamic_cast<const p::BroadcastJoinNode &>(node).parameters().join :
+            dynamic_cast<const p::HashPartitionedJoinNode &>(node).parameters();
+        out << "layout " << spec.buckets << ' ';
+        const auto &hash = spec.hash;
+        out << std::quoted(hash.engine_version) << ' ' << std::quoted(hash.algorithm) << ' ' << std::quoted(hash.bucket_mapping) << ' ';
+        for (const auto &type : hash.key_types) out << std::quoted(fixed_value(type)) << ' ';
+        for (const auto &value : hash.comparisons) comparison(out,value);
+        out << "keys " << spec.keys.size() << ' ';
+        for (const auto &key : spec.keys) out << key.left.ordinal << ' ' << key.right.ordinal << ' ' << unsigned(key.equality) << ' ';
+        const auto &region = owner.region(spec.predicate);
+        require(region.node == node.id() && region.inputs.size() == 2, "canonical Join region mismatch");
+        auto copy = owner.copy_region(spec.predicate);
+        if (copy.root->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+            copy.root->HasSideEffects() || copy.root->HasVolatileExpressions()) throw Unproved{};
+        auto &join = copy.root->Cast<d::LogicalComparisonJoin>();
+        if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty()) throw Unproved{};
+        out << unsigned(spec.type) << ' ' << unsigned(join.join_type) << ' ' << join.conditions.size() << ' ';
+        for (const auto &condition : join.conditions) {
+            out << condition.IsComparison() << ' ';
+            if (condition.IsComparison()) {
+                out << unsigned(condition.GetComparisonType()) << ' ';
+                expression(out,condition.GetLHS(),region,0); expression(out,condition.GetRHS(),region,0);
+            } else expression(out,condition.GetJoinExpression(),region,0);
+        }
+        out << "outputs ";
+        for (size_t i = 0; i < node.outputs().front().columns.size(); ++i) {
+            const auto output = std::find_if(region.bindings.begin(),region.bindings.end(),[&](const auto &b) {
+                return b.direction == NativeBindingDirection::Output && b.ordinal == i;
+            });
+            require(output != region.bindings.end(), "canonical Join output binding missing");
+            const auto input = std::find_if(region.bindings.begin(),region.bindings.end(),[&](const auto &b) {
+                return b.direction == NativeBindingDirection::Input && b.binding == output->binding;
+            });
+            if (input == region.bindings.end()) throw Unproved{};
+            out << input->port << ' ' << input->ordinal << ' ';
+        }
+        if (node.kind() == p::PhysicalNodeKind::BroadcastJoin) {
+            const auto &roles = dynamic_cast<const p::BroadcastJoinNode &>(node).parameters();
+            out << "roles " << roles.build_port << ' ' << roles.probe_port << ' ';
+        }
     }
     void local(std::ostringstream &out, const p::PartitionLocalNode &node) {
         const auto &spec = node.parameters();
@@ -176,7 +229,7 @@ struct ProofBuilder {
             out << node.inputs().size() << ' ';
             for (const auto &input : node.inputs()) {
                 const auto parent = outputs.at(input.producer);
-                if (!parent) throw Unproved{};
+                if (!parent) throw Unproved{"unproved-ancestor/" + result.skipped.at(input.producer)};
                 out << "parent " << *parent << ' ' << unsigned(input.kind) << ' ' << unsigned(input.domain) << ' ';
                 schema(out, input.columns); bounded(out);
                 out << input.bindings.size() << ' ';
@@ -187,6 +240,7 @@ struct ProofBuilder {
             if (node.kind() == p::PhysicalNodeKind::Source) source(out, dynamic_cast<const p::SourceNode &>(node));
             else if (node.kind() == p::PhysicalNodeKind::PartitionLocal) local(out, dynamic_cast<const p::PartitionLocalNode &>(node));
             else if (node.kind() == p::PhysicalNodeKind::Exchange) exchange(out, dynamic_cast<const p::ExchangeNode &>(node));
+            else if (node.kind() == p::PhysicalNodeKind::HashPartitionedJoin || node.kind() == p::PhysicalNodeKind::BroadcastJoin) join(out,node);
             else throw Unproved{};
             bounded(out);
             auto key = out.str();
@@ -195,8 +249,9 @@ struct ProofBuilder {
                 bytes += key.size();
                 outputs.at(ref) = classes.emplace(std::move(key), classes.size()).first->second;
             } else outputs.at(ref) = found->second;
-        } catch (const Unproved &) {
-            if (node.kind() == p::PhysicalNodeKind::Exchange) result.skipped.emplace(ref, "unproved-computation-layout-or-budget");
+            result.classes.emplace(ref,*outputs.at(ref));
+        } catch (const Unproved &unsupported) {
+            result.skipped.emplace(ref,unsupported.reason);
         }
     }
 };
@@ -223,20 +278,15 @@ p::OutputProperties remap_exchange_reuse_properties(const p::OutputProperties &s
     return result;
 }
 
-ExchangeReuseAnalysis analyze_native_exchange_reuse(const NativePlanningSession &owner,
+NativeComputationAnalysis analyze_native_computations(const NativePlanningSession &owner,
         const p::PreparedPhysicalPlan &prepared, const p::PartitionedPhysicalPlan &partitioned,
         const ExchangeReuseOptions &options) {
     require(owner.id() == prepared.plan().session() && owner.identity() == prepared.plan().identity(),
         "reuse analysis belongs to another native compilation");
     prepared.plan().validate(); p::validate_physical_rdd_graph(prepared,partitioned.graph());
-    ExchangeReuseAnalysis disabled; disabled.enabled = options.enabled;
-    disabled.identity = prepared.plan().identity(); disabled.session = prepared.plan().session();
-    if (!options.enabled) return disabled;
     ProofBuilder builder{owner,prepared,partitioned,options};
-    builder.result.identity = disabled.identity; builder.result.session = disabled.session;
     std::set<p::NodeId> done;
     std::vector<std::pair<p::NodeId,bool>> stack{{prepared.plan().result().root.node,false}};
-    std::map<size_t,p::OutputRef> representatives;
     while (!stack.empty()) {
         const auto current = stack.back(); stack.pop_back();
         if (done.count(current.first)) continue;
@@ -247,21 +297,35 @@ ExchangeReuseAnalysis analyze_native_exchange_reuse(const NativePlanningSession 
             continue;
         }
         builder.derive(node); done.insert(current.first);
-        if (node.kind() != p::PhysicalNodeKind::Exchange) continue;
-        const p::OutputRef requested{node.id(),node.outputs().front().port};
-        const auto id = builder.outputs.at(requested);
-        if (!id) continue;
-        const auto prior = representatives.emplace(*id,requested);
-        if (prior.second) continue;
-        ExchangeReuseCandidate candidate; candidate.requested = requested; candidate.representative = prior.first->second;
-        const auto &a = prepared.plan().output(candidate.representative).columns, &b = node.outputs().front().columns;
-        for (size_t i = 0; i < a.size(); ++i) candidate.fields.push_back({
-            {candidate.representative,static_cast<uint32_t>(i),a[i].value}, {requested,static_cast<uint32_t>(i),b[i].value}});
-        candidate.properties = remap_exchange_reuse_properties(prepared.properties().at(candidate.representative),a,b,candidate.representative,requested);
-        builder.result.candidates.push_back(std::move(candidate));
     }
     return std::move(builder.result);
 }
+ExchangeReuseAnalysis analyze_native_exchange_reuse(const NativePlanningSession &owner,
+        const p::PreparedPhysicalPlan &prepared, const p::PartitionedPhysicalPlan &partitioned,
+        const ExchangeReuseOptions &options) {
+    ExchangeReuseAnalysis result; result.enabled = options.enabled;
+    result.identity = prepared.plan().identity(); result.session = prepared.plan().session();
+    if (!options.enabled) return result;
+    const auto canonical = analyze_native_computations(owner,prepared,partitioned,options);
+    std::map<size_t,p::OutputRef> representatives;
+    for (const auto &entry : canonical.skipped)
+        if (prepared.plan().node(entry.first.node).kind() == p::PhysicalNodeKind::Exchange)
+            result.skipped.emplace(entry);
+    for (const auto &entry : canonical.classes) {
+        const auto requested = entry.first;
+        if (prepared.plan().node(requested.node).kind() != p::PhysicalNodeKind::Exchange) continue;
+        const auto prior = representatives.emplace(entry.second,requested);
+        if (prior.second) continue;
+        ExchangeReuseCandidate candidate; candidate.requested = requested; candidate.representative = prior.first->second;
+        const auto &a = prepared.plan().output(candidate.representative).columns, &b = prepared.plan().output(requested).columns;
+        for (size_t i = 0; i < a.size(); ++i) candidate.fields.push_back({
+            {candidate.representative,static_cast<uint32_t>(i),a[i].value}, {requested,static_cast<uint32_t>(i),b[i].value}});
+        candidate.properties = remap_exchange_reuse_properties(prepared.properties().at(candidate.representative),a,b,candidate.representative,requested);
+        result.candidates.push_back(std::move(candidate));
+    }
+    return result;
+}
+
 bool verify_native_exchange_reuse(const NativePlanningSession &owner,
         const p::PreparedPhysicalPlan &prepared, const p::PartitionedPhysicalPlan &partitioned,
         const ExchangeReuseAnalysis &claimed, const ExchangeReuseOptions &options) {

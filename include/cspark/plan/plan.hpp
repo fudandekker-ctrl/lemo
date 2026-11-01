@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include "cspark/protocol/task.hpp"
 #include "cspark/common/schema.hpp"
@@ -64,6 +65,24 @@ struct PhysicalCoalesceRead {
             buckets == other.buckets && boundaries == other.boundaries;
     }
 };
+struct PhysicalShuffleReadInput {
+    uint32_t port = 0, exchange = 0;
+    std::optional<uint32_t> read_group;
+    bool operator==(const PhysicalShuffleReadInput &other) const {
+        return port == other.port && exchange == other.exchange && read_group == other.read_group;
+    }
+};
+// One compatible group of Shuffle inputs, independent of output Exchange and
+// other Union branch computations. Boundaries refer to immutable reducer IDs.
+struct PhysicalShuffleReadGroup {
+    uint32_t id = 0, revision = 0, buckets = 0;
+    std::vector<PhysicalShuffleReadInput> inputs;
+    std::vector<uint32_t> tasks, boundaries;
+    bool operator==(const PhysicalShuffleReadGroup &other) const {
+        return id == other.id && revision == other.revision && buckets == other.buckets &&
+            inputs == other.inputs && tasks == other.tasks && boundaries == other.boundaries;
+    }
+};
 struct PlanStage {
     uint32_t id = 0;
     TaskOperation operation = TaskOperation::LocalPlan;
@@ -74,6 +93,7 @@ struct PlanStage {
     std::optional<NativeTaskFragment> native_fragment = {};
     std::optional<PhysicalCoalesceRead> physical_read = {};
     std::vector<NativeTaskFragment> native_variants;
+    std::vector<PhysicalShuffleReadGroup> shuffle_reads;
 };
 inline bool has_native_partition_domains(const PlanStage &stage) {
     for (const auto &task : stage.tasks) if (task.partition_id) return true;
@@ -110,6 +130,13 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan);
 
 // Validates the whole graph before dispatch; returns stage IDs in topological order.
+struct PhysicalShuffleReadAnalysis {
+    std::vector<PhysicalShuffleReadGroup> groups;
+    std::map<uint32_t,std::string> skipped;
+};
+// Derive from actual frozen computations and complete input domains. Never
+// infer compatibility from a Stage name, SQL, task count or runtime statistics.
+PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &, const PlanStage &);
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 std::string describe_plan(const ExecutionPlan &plan);
 // Versioned recovery format, bound to the original query. Decoding validates the whole graph.

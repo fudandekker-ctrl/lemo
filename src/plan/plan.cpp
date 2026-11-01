@@ -4,12 +4,93 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <set>
+#include <map>
+#include <tuple>
 
 namespace cspark {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw std::runtime_error("execution plan: " + message);
 }
+}
+
+PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &plan, const PlanStage &stage) {
+    PhysicalShuffleReadAnalysis result;
+    if (!stage.native_fragment || stage.table_output) return result;
+    struct Member { const PlanTask *task; std::set<uint32_t> buckets; };
+    struct Group { uint32_t buckets = 0; std::vector<PhysicalShuffleReadInput> inputs; std::vector<Member> members; };
+    std::map<std::string,Group> groups;
+    for (const auto &task : stage.tasks) {
+        const auto &fragment = plan_native_fragment(stage,task);
+        const auto scope = fragment.partitioning.scope;
+        std::string reason;
+        if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
+        else if (scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
+            scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::HashDistinct &&
+            scope != NativePartitionScope::HashWindow && scope != NativePartitionScope::HashJoin &&
+            scope != NativePartitionScope::BroadcastJoin && scope != NativePartitionScope::MapPipeline)
+            reason = "unsupported-computation-domain";
+        std::ostringstream signature; signature << task.native_variant << ' ';
+        std::set<uint32_t> owned;
+        bool first = true;
+        uint32_t buckets = 0;
+        std::vector<PhysicalShuffleReadInput> inputs;
+        if (reason.empty()) for (const auto &port : task.input_ports) {
+            if (port.kind == PartitionReadKind::Broadcast && native_build_port(fragment.partitioning,port.port)) {
+                signature << "build " << port.port << ' ' << port.exchange << ' ' << bool(port.read_group) << ' ' << port.read_group.value_or(0) << ' ';
+                for (auto index : port.inputs) {
+                    const auto &ref = task.inputs.at(index).producer;
+                    if (!ref) { reason = "missing-broadcast-producer"; break; }
+                    signature << ref->stage_id << ' ' << ref->task_id << ' ' << ref->port << ' ' << ref->partition << ' ';
+                }
+                continue;
+            }
+            if (port.kind != PartitionReadKind::Shuffle || port.inputs.empty()) { reason = "non-shuffle-partition-input"; break; }
+            const auto &ref = task.inputs.at(port.inputs.front()).producer;
+            if (!ref) { reason = "missing-shuffle-producer"; break; }
+            const auto parent = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == ref->stage_id;});
+            if (parent == plan.stages.end()) { reason = "missing-shuffle-producer"; break; }
+            const auto exchange = std::find_if(parent->exchanges.begin(),parent->exchanges.end(),[&](const auto &e){
+                return e.id == port.exchange && e.port == ref->port && e.kind == ExchangeKind::Hash;
+            });
+            if (exchange == parent->exchanges.end()) { reason = "non-hash-shuffle"; break; }
+            std::set<uint32_t> actual;
+            for (auto index : port.inputs) {
+                const auto &input = task.inputs.at(index).producer;
+                if (!input || input->stage_id != parent->id || input->port != exchange->port) {reason = "mixed-shuffle-producers";break;}
+                actual.insert(input->partition);
+            }
+            if (!reason.empty()) break;
+            if (!first && (owned != actual || buckets != exchange->buckets)) {reason = "incompatible-input-buckets";break;}
+            first = false; owned = std::move(actual); buckets = exchange->buckets;
+            signature << port.port << ' ' << port.exchange << ' ' << bool(port.read_group) << ' ' << port.read_group.value_or(0) << ' ';
+            inputs.push_back({port.port,port.exchange,port.read_group});
+        }
+        if (reason.empty() && (first || owned.empty())) reason = "no-shuffle-input";
+        if (reason.empty() && (*owned.rbegin() >= buckets || *owned.rbegin() - *owned.begin() + 1 != owned.size()))
+            reason = "non-contiguous-bucket-domain";
+        if (!reason.empty()) { result.skipped.emplace(task.id,std::move(reason)); continue; }
+        auto &group = groups[signature.str()]; group.buckets = buckets; group.inputs = std::move(inputs);
+        group.members.push_back({&task,std::move(owned)});
+    }
+    uint32_t id = 0;
+    for (auto &entry : groups) {
+        auto &value = entry.second;
+        std::sort(value.members.begin(),value.members.end(),[](const auto &a,const auto &b){return *a.buckets.begin() < *b.buckets.begin();});
+        PhysicalShuffleReadGroup group; group.id = ++id; group.buckets = value.buckets; group.inputs = value.inputs;
+        group.boundaries.push_back(0);
+        bool complete = true;
+        for (const auto &member : value.members) {
+            if (*member.buckets.begin() != group.boundaries.back()) {complete=false;break;}
+            group.tasks.push_back(member.task->id); group.boundaries.push_back(*member.buckets.rbegin()+1);
+            if (member.buckets.size() > 1) group.revision = 1;
+        }
+        if (!complete || group.boundaries.back() != group.buckets) {
+            for (const auto &member : value.members) result.skipped.emplace(member.task->id,"incomplete-branch-bucket-domain");
+        } else result.groups.push_back(std::move(group));
+    }
+    return result;
 }
 
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
@@ -51,6 +132,16 @@ std::string describe_plan(const ExecutionPlan &plan) {
                     << " limit " << topn.limit << " offset " << topn.offset << '\n';
                 for(const auto &key:topn.keys)out << "topn_key " << key.column_index << " descending " << key.descending
                     << " nulls_first " << key.nulls_first << '\n';
+            }
+            for (const auto &read : stage.shuffle_reads) {
+                out << "shuffle_read_group " << read.id << " revision " << read.revision << " buckets " << read.buckets << " tasks " << read.tasks.size() << '\n';
+                for (const auto &input : read.inputs) out << "shuffle_read_input " << input.port << " exchange " << input.exchange << '\n';
+                out << "shuffle_read_boundaries"; for (auto boundary : read.boundaries) out << ' ' << boundary; out << '\n';
+            }
+            if (stage.native_fragment && stage.shuffle_reads.empty() && !stage.physical_read) {
+                const auto analysis = analyze_physical_shuffle_reads(plan,stage);
+                std::set<std::string> reasons; for (const auto &entry : analysis.skipped) reasons.insert(entry.second);
+                for (const auto &reason : reasons) out << "shuffle_read_skipped " << reason << '\n';
             }
             for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
                 << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
