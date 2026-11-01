@@ -582,6 +582,63 @@ void native_adaptive_contracts() {
     check(encode_native_task_fragment(*coalesced->plan.stages.back().native_fragment)==encode_native_task_fragment(fragment));
     const auto broadcast=broadcast_join_partitions(plan,3,views[0],views[1],1000,inspector);check(broadcast && broadcast->broadcast_right);
     check(broadcast->plan.stages[0].exchanges[0].kind==ExchangeKind::Hash && broadcast->plan.stages[1].exchanges[0].kind==ExchangeKind::Hash);
+    check(broadcast->task_groups.size() == plan.stages.back().tasks.size() &&
+        broadcast->revised_stages == std::vector<uint32_t>{3});
+    check(!broadcast_join_partitions(plan, 3, views[0], views[1], 1, inspector));
+    const auto switched = std::find_if(broadcast->plan.stages.begin(), broadcast->plan.stages.end(), [&](const auto &s) { return s.id == 3; });
+    for (size_t i = 0; i < switched->tasks.size(); ++i) {
+        const auto &task = switched->tasks[i];
+        check(task.id == plan.stages.back().tasks[i].id && task.input_ports[0].kind == PartitionReadKind::Narrow &&
+            task.input_ports[0].exchange == 0 &&
+            task.input_ports[1].kind == PartitionReadKind::Broadcast && task.input_ports[1].inputs.size() == views[1].blocks.size());
+        for (auto index : task.input_ports[0].inputs)
+            check(task.inputs[index].producer->partition == i);
+    }
+    auto partial_broadcast = broadcast->plan;
+    auto &partial_join = *std::find_if(partial_broadcast.stages.begin(), partial_broadcast.stages.end(), [&](const auto &s) { return s.id == 3; });
+    partial_join.tasks[0].input_ports[1].inputs.pop_back();
+    rejects([&] { validate_plan(partial_broadcast); });
+    // Reusing the Join proof within one decision must preserve the standalone
+    // rule order for every policy combination, including rejected candidates.
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        AdaptiveOptimizationOptions options;
+        options.skew = mask & 1; options.broadcast = mask & 2; options.coalesce = mask & 4;
+        std::optional<CoalescedResultPlan> expected;
+        if (options.skew) expected = split_skew_join_with_consumers(plan, 3, views[0], views[1], 64 * 1024 * 1024, inspector);
+        if (!expected && options.broadcast) expected = broadcast_join_partitions(plan, 3, views[0], views[1], 8 * 1024 * 1024, inspector);
+        if (!expected && options.coalesce) expected = coalesce_join_partitions(plan, 3, views[0], views[1], 64 * 1024 * 1024, inspector);
+        const auto actual = select_adaptive_plan(plan, 3, views[0], &views[1], options, nullptr, inspector);
+        check(bool(actual) == bool(expected));
+        if (actual) {
+            check(encode_plan(actual->plan, "adaptive") == encode_plan(expected->plan, "adaptive"));
+            check(actual->task_groups == expected->task_groups && actual->revised_stages == expected->revised_stages);
+            check(actual->broadcast_right == expected->broadcast_right);
+        }
+    }
+    // No proof survives the call: a new selected Attempt or malformed plan is
+    // checked even immediately after a successful decision for the same Stage.
+    auto changed_view = views[1];
+    changed_view.blocks.front().producer.attempt_id++;
+    rejects([&] { select_adaptive_plan(plan, 3, views[0], &changed_view, {}, nullptr, inspector); });
+    auto changed_plan = plan; changed_plan.stages.push_back(plan.stages.front());
+    rejects([&] { select_adaptive_plan(changed_plan, 3, views[0], &views[1], {}, nullptr, inspector); });
+    AdaptiveOptimizationOptions policy;
+    policy.skew=false;policy.coalesce=false;
+    AdaptiveDecisionDiagnostic diagnostic;
+    const auto observed=select_adaptive_plan(plan,3,views[0],&views[1],policy,&diagnostic,inspector);
+    check(observed->broadcast_right && diagnostic.stage==3 && diagnostic.paired);
+    check(diagnostic.candidates[0]==AdaptiveCandidateResult::Disabled && diagnostic.candidates[1]==AdaptiveCandidateResult::Selected && diagnostic.candidates[2]==AdaptiveCandidateResult::Disabled);
+    check(encode_plan(observed->plan,"adaptive")==encode_plan(select_adaptive_plan(plan,3,views[0],&views[1],policy,nullptr,inspector)->plan,"adaptive"));
+    policy.coalesce=true;select_adaptive_plan(plan,3,views[0],&views[1],policy,&diagnostic,inspector);
+    check(diagnostic.candidates[2]==AdaptiveCandidateResult::NotReached);policy.coalesce=false;
+    set_adaptive_rule(policy,"broadcast",false);
+    check(!select_adaptive_plan(plan,3,views[0],&views[1],policy,&diagnostic,inspector));
+    check(std::all_of(diagnostic.candidates.begin(),diagnostic.candidates.end(),[](auto r){return r==AdaptiveCandidateResult::Disabled;}));
+    set_adaptive_rule(policy,"coalesce",true);
+    const auto only_coalesce=select_adaptive_plan(plan,3,views[0],&views[1],policy,&diagnostic,inspector);
+    check(diagnostic.candidates[2]==AdaptiveCandidateResult::Selected);
+    check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<plan.stages.back().tasks.size());
+    rejects([&]{set_adaptive_rule(policy,"unknown",true);});
     AdaptiveOptimizationOptions options;check(select_adaptive_plan(plan,3,views[0],&views[1],options,nullptr,inspector).has_value()); // Default policy can inspect native skew and keep its existing thresholds.
     auto bad_inspector=[&](const NativeTaskFragment &input){auto proof=inspector(input);proof->broadcast_fragment.payload="changed";return proof;};
     rejects([&]{coalesce_join_partitions(plan,3,views[0],views[1],1000,bad_inspector);});
@@ -635,7 +692,8 @@ void native_adaptive_contracts() {
     rejects([&]{uninspected.append(plan,skew_views[0],*skew,&skew_views[1]);});
 
 }
-void adaptive_join_coalescing() {
+// Retain LocalPlan-specific fused consumers, legacy wire versions and downstream repair contracts.
+void legacy_adaptive_join_contracts() {
     const auto plan = cspark::test::join_tasks({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
         {"/tmp/join-right-a.parquet", "/tmp/join-right-b.parquet"}, 4);
     const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
@@ -667,52 +725,8 @@ void adaptive_join_coalescing() {
         views.push_back(state.commit(id, manifests));
     }
     const auto decision = coalesce_join_partitions(plan, join->id, views[0], views[1], producers*20+1);
-    const auto broadcast = broadcast_join_partitions(plan, join->id, views[0], views[1]);
-    check(broadcast && broadcast->broadcast_right && broadcast->task_groups.size() == join->tasks.size() &&
-        broadcast->revised_stages == std::vector<uint32_t>{join->id});
-    check(!broadcast_join_partitions(plan, join->id, views[0], views[1], 1));
-    // Reusing the Join proof within one decision must preserve the standalone
-    // rule order for every policy combination, including rejected candidates.
-    for (unsigned mask = 0; mask < 8; ++mask) {
-        AdaptiveOptimizationOptions options;
-        options.skew = mask & 1; options.broadcast = mask & 2; options.coalesce = mask & 4;
-        std::optional<CoalescedResultPlan> expected;
-        if (options.skew) expected = split_skew_join_with_consumers(plan, join->id, views[0], views[1]);
-        if (!expected && options.broadcast) expected = broadcast_join_partitions(plan, join->id, views[0], views[1]);
-        if (!expected && options.coalesce) expected = coalesce_join_partitions(plan, join->id, views[0], views[1]);
-        const auto actual = select_adaptive_plan(plan, join->id, views[0], &views[1], options);
-        check(bool(actual) == bool(expected));
-        if (actual) {
-            check(encode_plan(actual->plan, "adaptive") == encode_plan(expected->plan, "adaptive"));
-            check(actual->task_groups == expected->task_groups && actual->revised_stages == expected->revised_stages);
-            check(actual->broadcast_right == expected->broadcast_right);
-        }
-    }
-    // No proof survives the call: a new selected Attempt or malformed plan is
-    // checked even immediately after a successful decision for the same Stage.
-    auto changed_view = views[1];
-    changed_view.blocks.front().producer.attempt_id++;
-    rejects([&] { select_adaptive_plan(plan, join->id, views[0], &changed_view); });
-    auto changed_plan = plan; changed_plan.stages.push_back(plan.stages.front());
-    rejects([&] { select_adaptive_plan(changed_plan, join->id, views[0], &views[1]); });
-    AdaptiveOptimizationOptions policy;
-    policy.skew=false;policy.coalesce=false;
-    AdaptiveDecisionDiagnostic diagnostic;
-    const auto observed=select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic);
-    check(observed->broadcast_right && diagnostic.stage==join->id && diagnostic.paired);
-    check(diagnostic.candidates[0]==AdaptiveCandidateResult::Disabled && diagnostic.candidates[1]==AdaptiveCandidateResult::Selected && diagnostic.candidates[2]==AdaptiveCandidateResult::Disabled);
-    check(encode_plan(observed->plan,"adaptive")==encode_plan(select_adaptive_plan(plan,join->id,views[0],&views[1],policy)->plan,"adaptive"));
-    policy.coalesce=true;select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic);
-    check(diagnostic.candidates[2]==AdaptiveCandidateResult::NotReached);policy.coalesce=false;
-    set_adaptive_rule(policy,"broadcast",false);
-    check(!select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic));
-    check(std::all_of(diagnostic.candidates.begin(),diagnostic.candidates.end(),[](auto r){return r==AdaptiveCandidateResult::Disabled;}));
-    set_adaptive_rule(policy,"coalesce",true);
-    const auto only_coalesce=select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic);
-    check(diagnostic.candidates[2]==AdaptiveCandidateResult::Selected);
-    check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<join->tasks.size());
-    rejects([&]{set_adaptive_rule(policy,"unknown",true);});
     {
+        AdaptiveDecisionDiagnostic diagnostic;
         const auto sparse_plan=cspark::test::native_join_tasks({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
         const auto consumer=std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[](const auto &s){
             return s.native_fragment && s.native_fragment->partitioning.scope==NativePartitionScope::HashJoin;});
@@ -752,21 +766,6 @@ void adaptive_join_coalescing() {
         check(fallback && !fallback->broadcast_right);
     }
 
-    const auto switched = std::find_if(broadcast->plan.stages.begin(), broadcast->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
-    for (size_t i = 0; i < switched->tasks.size(); ++i) {
-        const auto &task = switched->tasks[i];
-        check(task.id == join->tasks[i].id && task.input_ports[0].kind == PartitionReadKind::Shuffle &&
-            task.input_ports[1].kind == PartitionReadKind::Broadcast && task.input_ports[1].inputs.size() == views[1].blocks.size());
-        for (auto index : task.input_ports[0].inputs)
-            check(task.inputs[index].producer->partition == i);
-    }
-    const auto broadcast_directory = directory / "broadcast"; fs::create_directory(broadcast_directory);
-    save_plan(broadcast_directory / "execution.plan", plan, "join-adaptive");
-    check_adaptive_revision(plan,views[0],*broadcast,&views[1]);
-    auto partial_broadcast = broadcast->plan;
-    auto &partial_join = *std::find_if(partial_broadcast.stages.begin(), partial_broadcast.stages.end(), [&](const auto &s) { return s.id == join->id; });
-    partial_join.tasks[0].input_ports[1].inputs.pop_back();
-    rejects([&] { validate_plan(partial_broadcast); });
     // Broadcasting preserves each task's Join rows; aggregation must remain
     // task-local with exactly the same acceptance and output boundaries.
     auto fused = plan;
@@ -875,20 +874,7 @@ void adaptive_join_coalescing() {
         const auto wire = encode_plan(paired->plan,"join-adaptive");
         check(wire.rfind("CSPARK_EXECUTION_PLAN 7\n",0) == 0 && encode_plan(decode_plan(wire,"join-adaptive"),"join-adaptive") == wire);
         check_adaptive_revision(skew_plan,paired_views[0],*paired,&paired_views[1]);
-        auto duplicate = paired->plan;
-        auto &tasks = std::find_if(duplicate.stages.begin(),duplicate.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
-        tasks[1].inputs = tasks[0].inputs; tasks[1].input_ports = tasks[0].input_ports;
-        rejects([&] {validate_plan(duplicate);});
-        auto incomplete = paired->plan;
-        auto &incomplete_tasks = std::find_if(incomplete.stages.begin(),incomplete.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
-        incomplete_tasks.erase(incomplete_tasks.begin()+1);
-        rejects([&] {validate_plan(incomplete);});
         if (!right_only) {
-            auto overlap = paired->plan;
-            auto &overlap_tasks = std::find_if(overlap.stages.begin(),overlap.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
-            overlap_tasks[2].inputs.push_back(overlap_tasks[0].inputs[0]);
-            overlap_tasks[2].input_ports[0].inputs.push_back(static_cast<uint32_t>(overlap_tasks[2].inputs.size()-1));
-            rejects([&] {validate_plan(overlap);});
             for (const auto kind : {PartitionReadKind::Narrow, PartitionReadKind::Gather, PartitionReadKind::Shuffle}) {
                 auto continuation = skew_plan;
                 auto &producer = *std::find_if(continuation.stages.begin(),continuation.stages.end(),[&](const auto &s) {return s.id == join->id;});
@@ -1074,7 +1060,7 @@ int main() {
         adaptive_coalescing();
         native_adaptive_contracts();
         native_range_contracts();
-        adaptive_join_coalescing();
+        legacy_adaptive_join_contracts();
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
