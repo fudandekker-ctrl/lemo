@@ -70,58 +70,53 @@ void check_identity(const TaskIdentity &id) {
 void check_spec(const TaskSpec &spec) {
     check_identity(spec.identity);
     operation_name(spec.operation);
-    if (spec.native_fragment) {
-        require(spec.operation == TaskOperation::LocalPlan,
-            "native fragment conflicts with other computation");
-        validate_native_task_fragment(*spec.native_fragment);
-        check_path(spec.output_directory);
-        require(spec.inputs.size() <= max_entries && spec.input_ports.size() == spec.native_fragment->sources.size(),
-            "native fragment input count mismatch");
-        require(spec.output_ports.size() == 1 && spec.output_ports[0].port == 0, "native fragment requires one output port");
-        const auto &output = spec.output_ports[0];
-        require(output.partition == 0, "native output partition must be zero");
-        if (output.layout == OutputLayout::Single)
-            require(output.buckets == 1 && !output.key_field, "invalid native Single output");
-        else {
-            require(spec.native_fragment->format_version >= 2 && (output.layout == OutputLayout::Hash || (output.layout==OutputLayout::Range && spec.native_fragment->range && spec.native_fragment->range->role==NativeRangeRole::Route && output.buckets==spec.native_fragment->range->buckets)) &&
-                output.buckets && output.buckets <= 4096, "unsupported native Hash output");
-            require(std::any_of(spec.native_fragment->output_schema.begin(), spec.native_fragment->output_schema.end(),
-                [&](const auto &f) { return f.id == output.key_field; }), "invalid native Hash key");
-        }
-        if(spec.native_fragment->range){const auto &range=*spec.native_fragment->range;
-            if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.key_field==spec.native_fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
-            else require(output.layout==OutputLayout::Single,"native Range Sort/Bounds output layout");}
-        if(spec.table_output) {
-            const auto &table=*spec.table_output;validate_schema(table.schema);
-            require(table.port==output.port && output.layout==OutputLayout::Single &&
-                table.schema.size()==spec.native_fragment->output_schema.size(),"invalid native table output layout/width");
-            for(size_t i=0;i<table.schema.size();++i)
-                require(table.schema[i].id<=INT32_MAX && table.schema[i].type==spec.native_fragment->output_schema[i].type,
-                    "native table output target type/field ID mismatch");
-        }
-        std::set<uint32_t> ports, indices;
-        for (const auto &port : spec.input_ports) {
-            require(ports.insert(port.port).second && !port.inputs.empty(), "invalid native input port");
-            require(std::any_of(spec.native_fragment->sources.begin(), spec.native_fragment->sources.end(),
-                [&](const auto &source) { return source.port == port.port; }), "unknown native input port");
-            for (auto index : port.inputs) {
-                require(index < spec.inputs.size() && indices.insert(index).second, "native input coverage/overlap");
-                const auto &input = spec.inputs[index];
-                if(input.range)require(!input.empty && input.range->begin<input.range->end && input.range->end<=uint64_t(INT64_MAX),
-                    "invalid native file range");
-                if (!input.uri.empty()) {
-                    validate_object_uri(input.uri);
-                    require(input.path.empty() && !input.bytes && !input.empty, "invalid native object input");
-                    continue;
-                }
-                if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && !input.bytes, "invalid native empty input");
-                else check_path(input.path);
-            }
-        }
-        require(indices.size() == spec.inputs.size(), "unassigned native input");
-        return;
+    require(spec.native_fragment.has_value(), "native task fragment required; LocalPlan is retired");
+    validate_native_task_fragment(*spec.native_fragment);
+    check_path(spec.output_directory);
+    require(spec.inputs.size() <= max_entries && spec.input_ports.size() == spec.native_fragment->sources.size(),
+        "native fragment input count mismatch");
+    require(spec.output_ports.size() == 1 && spec.output_ports[0].port == 0, "native fragment requires one output port");
+    const auto &output = spec.output_ports[0];
+    require(output.partition == 0, "native output partition must be zero");
+    if (output.layout == OutputLayout::Single)
+        require(output.buckets == 1 && !output.key_field, "invalid native Single output");
+    else {
+        require(spec.native_fragment->format_version >= 2 && (output.layout == OutputLayout::Hash || (output.layout==OutputLayout::Range && spec.native_fragment->range && spec.native_fragment->range->role==NativeRangeRole::Route && output.buckets==spec.native_fragment->range->buckets)) &&
+            output.buckets && output.buckets <= 4096, "unsupported native Hash output");
+        require(std::any_of(spec.native_fragment->output_schema.begin(), spec.native_fragment->output_schema.end(),
+            [&](const auto &f) { return f.id == output.key_field; }), "invalid native Hash key");
     }
-    throw std::invalid_argument("native task fragment required; LocalPlan is retired");
+    if(spec.native_fragment->range){const auto &range=*spec.native_fragment->range;
+        if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.key_field==spec.native_fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
+        else require(output.layout==OutputLayout::Single,"native Range Sort/Bounds output layout");}
+    if(spec.table_output) {
+        const auto &table=*spec.table_output;validate_schema(table.schema);
+        require(table.port==output.port && output.layout==OutputLayout::Single &&
+            table.schema.size()==spec.native_fragment->output_schema.size(),"invalid native table output layout/width");
+        for(size_t i=0;i<table.schema.size();++i)
+            require(table.schema[i].id<=INT32_MAX && table.schema[i].type==spec.native_fragment->output_schema[i].type,
+                "native table output target type/field ID mismatch");
+    }
+    std::set<uint32_t> ports, indices;
+    for (const auto &port : spec.input_ports) {
+        require(ports.insert(port.port).second && !port.inputs.empty(), "invalid native input port");
+        require(std::any_of(spec.native_fragment->sources.begin(), spec.native_fragment->sources.end(),
+            [&](const auto &source) { return source.port == port.port; }), "unknown native input port");
+        for (auto index : port.inputs) {
+            require(index < spec.inputs.size() && indices.insert(index).second, "native input coverage/overlap");
+            const auto &input = spec.inputs[index];
+            if(input.range)require(!input.empty && input.range->begin<input.range->end && input.range->end<=uint64_t(INT64_MAX),
+                "invalid native file range");
+            if (!input.uri.empty()) {
+                validate_object_uri(input.uri);
+                require(input.path.empty() && !input.bytes && !input.empty, "invalid native object input");
+                continue;
+            }
+            if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && !input.bytes, "invalid native empty input");
+            else check_path(input.path);
+        }
+    }
+    require(indices.size() == spec.inputs.size(), "unassigned native input");
 }
 
 void schema(std::ostream &out, const char *name, const Schema &columns) {
@@ -503,17 +498,15 @@ bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol
 std::string encode_task_spec(const TaskSpec &spec) {
     check_spec(spec);
     std::ostringstream out;
-    const bool range_shuffle=std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &p){return p.layout==OutputLayout::Range;});
-    const bool ranged = range_shuffle || spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
     out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
     out << "operation local_plan\n";
-    if(range_shuffle || spec.native_fragment)out << "table_output " << bool(spec.table_output) << '\n';
+    out << "table_output " << bool(spec.table_output) << '\n';
     if (spec.table_output) {
-        out << ((range_shuffle || spec.native_fragment)?"table_port ":"table_output ") << spec.table_output->port << '\n';
+        out << "table_port " << spec.table_output->port << '\n';
         schema(out,"table_schema",spec.table_output->schema);
     }
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
-    if (spec.native_fragment) native_fragment(out, *spec.native_fragment);
+    native_fragment(out, *spec.native_fragment);
 
     out << "input_ports " << spec.input_ports.size() << '\n';
     for (const auto &port : spec.input_ports) {
@@ -529,11 +522,9 @@ std::string encode_task_spec(const TaskSpec &spec) {
         if (input.empty) out << "empty\n";
         else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
         else out << "object " << std::quoted(input.uri) << '\n';
-        if (ranged || spec.native_fragment) {
-            out << "range " << input.range.has_value();
-            if (input.range) out << ' ' << input.range->begin << ' ' << input.range->end;
-            out << '\n';
-        }
+        out << "range " << input.range.has_value();
+        if (input.range) out << ' ' << input.range->begin << ' ' << input.range->end;
+        out << '\n';
     }
     return out.str();
 }
@@ -545,20 +536,18 @@ TaskSpec decode_task_spec(const std::string &text) {
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
-    require((version >= 2) == (spec.operation == TaskOperation::LocalPlan), "task version/operation mismatch");
-    if (version >= 2) {
-        bool table_intent=version==4;
-        if(version>=5){field(in,"table_output");table_intent=number(in,1);}
+    {
+        field(in,"table_output"); const bool table_intent=number(in,1);
         if (table_intent) {
-            field(in,version>=5?"table_port":"table_output"); TableOutput table; table.port = number(in,UINT32_MAX);
+            field(in,"table_port"); TableOutput table; table.port = number(in,UINT32_MAX);
             table.schema = schema(in,"table_schema"); spec.table_output = std::move(table);
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
-        if (version >= 6) { spec.native_fragment = native_fragment(in);
-            require(spec.native_fragment->format_version != 23 || version == 32, "Union local requires Task32");
-            require(spec.native_fragment->format_version != 24 || version == 33, "Grouped Union requires Task33");
-            require(version==25 || version==23 || version==17 || spec.native_fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==27?18u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
-            require(version==25 || version==23 || version==17 || version==native_task_protocol(*spec.native_fragment), "native aggregate Task version mismatch"); }
+        spec.native_fragment = native_fragment(in);
+        require(spec.native_fragment->format_version != 23 || version == 32, "Union local requires Task32");
+        require(spec.native_fragment->format_version != 24 || version == 33, "Grouped Union requires Task33");
+        require(version==25 || version==23 || version==17 || spec.native_fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==27?18u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
+        require(version==25 || version==23 || version==17 || version==native_task_protocol(*spec.native_fragment), "native aggregate Task version mismatch");
 
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;
@@ -571,7 +560,7 @@ TaskSpec decode_task_spec(const std::string &text) {
         field(in, "output_ports"); count = number(in, max_entries);
         for (uint64_t i = 0; i < count; ++i) {
             field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
-            port.layout = static_cast<OutputLayout>(number(in, version>=5?2:1)); port.buckets = number(in, max_entries);
+            port.layout = static_cast<OutputLayout>(number(in, 2)); port.buckets = number(in, max_entries);
             port.partition = number(in, UINT32_MAX); port.key_field = number(in, UINT32_MAX);
             spec.output_ports.push_back(port);
         }
@@ -586,17 +575,15 @@ TaskSpec decode_task_spec(const std::string &text) {
             auto path = quoted(in);
             spec.inputs.push_back({path, number(in)});
         }
-        if (version >= 3) {
-            field(in, "range");
-            if (number(in, 1)) {
-                const auto begin = number(in, INT64_MAX), end = number(in, INT64_MAX);
-                spec.inputs.back().range = ParquetReadRange{begin, end};
-            }
+        field(in, "range");
+        if (number(in, 1)) {
+            const auto begin = number(in, INT64_MAX), end = number(in, INT64_MAX);
+            spec.inputs.back().range = ParquetReadRange{begin, end};
         }
     }
     end(in);
     check_spec(spec);
-    if(spec.native_fragment)require(version==required_task_protocol(spec),"native input Task version mismatch");
+    require(version==required_task_protocol(spec),"native input Task version mismatch");
     return spec;
 }
 
@@ -629,7 +616,6 @@ ResultManifest decode_result_manifest(const std::string &text) {
     ResultManifest manifest;
     manifest.identity = identity(in);
     manifest.operation = operation(in);
-    require((version >= 2) == (manifest.operation == TaskOperation::LocalPlan), "result version/operation mismatch");
     if (version >= 3) { field(in,"table_output"); require(number(in,1) == 1,"missing table result intent"); manifest.table_output = true; }
     field(in, "status"); field(in, "succeeded");
     field(in, "outputs"); const auto count = number(in, max_entries);

@@ -358,6 +358,8 @@ ExecutionPlan 不再携带可变 `result_sql`；结果投影由末端片段完�
 
 ExecutionPlan codec 仅保留 v13～v16 的原生外壳和当前读取安排；旧版本特征探测、解析及 FileRoundRobin 枚举已删除，历史空槽位置继续固定写出和严格校验。Stage 的原生片段要求不变，重复的非原生校验分叉已收敛。
 
+Task 编解码仅保留原生 v6～v33。已拒绝版本的可选原生载荷、旧 TableOutput 拼写、条件 range 字段分支已删除；plan_task_spec 在任务交接处要求有效原生 Stage，Worker 客户端始终执行原生能力核对。当前版本与片段格式、对象/范围/表输出的门禁和端口完整性校验继续保留。
+
 ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标），不再提供 ClusterCompiler/SubmitSql 分支。CLI 的 cluster-submit/cluster-sql 均要求 --native-query 和 --principal；业务 SQL 的解析、权限及绑定仍由常驻 PG 完成。Query 始终持有有效原生计划，消费租约和结果 Schema 沿同一 typed 路径处理；状态查询续租，取消、Attempt 选择和发布裁决保持既有机制。
 
 调度服务 fixture 通过测试身份选择慢任务、门闩与任务数场景，提交有效 NativeQuery，不解析场景 SQL；FIFO、资源重叠、Worker 丢失与取消断言保留。已失效的 test_typed_recovery.py 及两个控制台转发脚本已删除；当前查询不支持重启恢复，活查询的依赖修复测试继续保留。

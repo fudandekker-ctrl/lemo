@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。`TaskOperation::LocalPlan`及 protobuf 对
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
 
-旧 Task v1～v5 不再读取。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
+旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v33：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 

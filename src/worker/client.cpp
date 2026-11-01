@@ -63,7 +63,7 @@ WorkerResourceStatus NetworkClient::configure_resources(const std::string &incar
 }
 void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
     validate_task_spec(task.spec);
-    if(task.spec.native_fragment && !task_protocol_compatible(task.spec,inventory(incarnation).task_protocol))
+    if(!task_protocol_compatible(task.spec,inventory(incarnation).task_protocol))
         throw WorkerCapabilityError("Worker does not support native fragments");
     auto request=session_request<wire::SubmitTaskRequest>(incarnation); *request.mutable_task()=protobuf::to_wire(task);
     require(call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::SubmitTask).state()=="accepted","invalid submit acknowledgement");

@@ -118,12 +118,11 @@ const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
 TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const PlanTask &task,
     const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
-    if (stage.operation == TaskOperation::LocalPlan) {
-        spec.output_ports = task.output_ports;
-        if (stage.native_fragment) spec.native_fragment = plan_native_fragment(stage, task);
-        spec.table_output = stage.table_output;
-        for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
-    }
+    require(stage.operation == TaskOperation::LocalPlan && stage.native_fragment.has_value(), "native Stage fragment required");
+    spec.output_ports = task.output_ports;
+    spec.native_fragment = plan_native_fragment(stage, task);
+    spec.table_output = stage.table_output;
+    for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
         if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
