@@ -946,7 +946,8 @@ int main(int argc,char **argv) {
     try {
         setenv("CSPARK_WORKER_INTERVAL_TRACE", "1", 1);
         fs::create_directories(directory);
-        DuckDBExecutor executor((directory / "spill").string());
+        const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
+        DuckDBExecutor executor(instance);
         if (argc==2 && std::string(argv[1])=="--buffered-writer-only") {
             writer_contract(executor,directory,PartitionWriteMode::Buffered);
             fs::remove_all(directory);return 0;
@@ -1721,8 +1722,20 @@ int main(int argc,char **argv) {
             require(rejected_null && !fs::exists(writing.output_directory) && !fs::exists(writing.output_directory.string()+".tmp"),
                 "table NOT NULL constraint published candidates or leaked files");
             writing.table_output->schema[0].nullable = true; writing.output_directory = directory/"table-values";
-            execute_task(writing,&executor);
-            auto result = accept_result(writing);
+            // Keep the LocalPlan value for the protocol/rejection assertions;
+            // successful execution uses the production native fragment.
+            auto native_writing=writing;
+            const TableDefinition table_source({left_file},schema);
+            auto table_query=test::scan_query_fixture("table_values_input",table_source);
+            table_query.native_blocks.front().output_schema=schema;
+            native_writing.local_plan.reset();
+            native_writing.native_fragment=test::fixed_task_fragment(table_query,{{"table_values_input",table_source}});
+            native_writing.input_ports={{native_writing.native_fragment->sources.at(0).port,{0}}};
+            {
+                DuckDBExecutor table_connection(instance);
+                execute_task(native_writing,&table_connection);
+            }
+            auto result = accept_result(native_writing);
             require(result.table_output && result.outputs[0].rows == 4 &&
                 encode_result_manifest(result).find("CSPARK_RESULT 3") == 0,"table result lost purpose");
             auto changed = result; changed.table_output = false; bool mismatch = false;
