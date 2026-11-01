@@ -1,8 +1,6 @@
 #include "cspark/duckdb/expression.hpp"
 #include "cspark/duckdb/types.hpp"
 #include <duckdb.hpp>
-#include <duckdb/catalog/catalog.hpp>
-#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
@@ -10,7 +8,6 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
-#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <algorithm>
 #include <optional>
 
@@ -131,34 +128,7 @@ Expression arithmetic_expression(ExpressionKind kind, Expression left, Expressio
     left = cast(std::move(left),signature.arguments[0]); right = cast(std::move(right),signature.arguments[1]);
     return std::make_shared<const BoundExpression>(BoundExpression{kind,signature.result,nullable,0,0,{},{},0,{left,right}});
 }
-DataType sum_type(const DataType &argument) {
-    require(numeric(argument),"SUM requires numeric input");
-    return with_binding([&](d::ClientContext &context) {
-        d::vector<d::LogicalType> types{decode_duckdb_type(argument)};
-        auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,"system","main","sum");
-        auto function = entry.functions.GetFunctionByArguments(context,types);
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[0],d::ColumnBinding(d::TableIndex(1),d::ProjectionIndex(0))));
-        auto bound = d::FunctionBinder(context).BindAggregateFunction(function,std::move(arguments),nullptr,d::AggregateType::NON_DISTINCT);
-        // Explicit existing LocalPlan/PG public ABI, not a kernel promotion:
-        // native integer SUM remains HUGEINT before the checked public CAST.
-        if (bound->GetReturnType() == d::LogicalType::HUGEINT)
-            return encode_duckdb_type(d::LogicalType::DECIMAL(38,0));
-        return encode_duckdb_type(bound->GetReturnType());
-    });
-}
 
-Expression case_expression(std::vector<Expression> children) {
-    require(children.size()>=3 && children.size()%2==1,"CASE arity");
-    for(const auto &child:children)require(bool(child),"missing CASE child");
-    auto t=children.back()->type;bool nullable=children.back()->nullable;bool known=children.back()->kind!=ExpressionKind::Null;
-    for(size_t i=0;i+1<children.size();i+=2){require(children[i]->type==DataType{TypeKind::Boolean},"CASE condition must be boolean");
-        if(children[i+1]->kind!=ExpressionKind::Null){t=known?common_numeric_type(t,children[i+1]->type):children[i+1]->type;known=true;}
-        nullable|=children[i+1]->nullable;}
-    for(size_t i=1;i<children.size();i+=2)children[i]=cast(children[i],t);
-    children.back()=cast(children.back(),t);
-    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Case,t,nullable,0,0,{}, {},0,std::move(children)});
-}
 Expression scalar_expression(const std::string &name,std::vector<Expression> args) {
     auto contract=scalar_contract(name);
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
@@ -231,17 +201,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
 }
-// Explicit PG FLOAT8 round compatibility: ties to even, unlike native round.
-Expression round_even_expression(Expression argument) {
-    require(argument && argument->type==DataType{TypeKind::Double},"round-even requires DOUBLE");
-    auto rounded=scalar_expression("round",{argument});
-    auto half=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
-    auto difference=arithmetic_expression(ExpressionKind::Subtract,argument,rounded);
-    auto reverse=arithmetic_expression(ExpressionKind::Subtract,rounded,argument);
-    auto tie=boolean_expression(ExpressionKind::Or,{comparison_expression("=",difference,half),comparison_expression("=",reverse,half)});
-    auto even=arithmetic_expression(ExpressionKind::Multiply,scalar_expression("round",{arithmetic_expression(ExpressionKind::Divide,argument,integer_expression(2))}),integer_expression(2));
-    return case_expression({tie,even,rounded});
-}
+
 void validate_duckdb_expression_signature(const Expression &value) {
     require(bool(value),"missing expression signature");
     Expression inferred;
