@@ -249,6 +249,7 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
     if (stage->operation != TaskOperation::LocalPlan || stage->tasks.empty()) return {};
     std::optional<NativeAdaptiveJoinProof> native;
     if(stage->native_fragment) {
+        if (has_native_partition_domains(*stage)) return {};
         if(stage_id!=plan.result_stage || !stage->exchanges.empty() || !inspector ||
             stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin)return {};
         native=inspector(*stage->native_fragment);if(!native)return {};

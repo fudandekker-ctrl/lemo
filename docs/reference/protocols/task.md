@@ -556,3 +556,9 @@ Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope�
 ## 格式21：直接输出列来源与 Task30
 
 在可利用 Hash 属性的 Filter/Project 和 Inner Join 片段中，`output_lineage` 按输出字段记录直接输入 `(port, field)`，只保留类型不变的直接列；不是对任意表达式或外连接的等价声明。格式21要求非空、唯一且类型匹配的来源，保存文本及 Protobuf 字段22携带相同内容。Task校验沿 Narrow 来源追到真实 HashExchange，对照键和逐任务桶归属；Worker恢复原生树后重新推导来源并精确核验。缺失/伪造证明、错误桶归属或降为Task29均拒绝。格式21最低Task30，旧格式的最低能力保持不变。开关边界见[优化器合同](../optimizer-framework.md#已有单键-hash-分区利用)。
+
+## 格式22：窄依赖 Map 与 Task31
+
+格式22以 scope13（MapPipeline）声明一个逐分区 probe 和多个完整广播 build；`native_map` / `native_build` 保存角色，Protobuf 的 partitioning 字段4、5传递相同值。角色必须互斥、无重复且完整覆盖全部来源。Worker 恢复实际原生树后逐层验证普通等值广播 Join 的合法 build 侧、唯一 probe 来源及每个 build 叶子；允许末端已拆分的 partial aggregate，不把完整聚合放宽成逐分区求值。聚合状态仍由既有 state_codec 及实际原生树一致性检查约束。Task31 是最低派发能力；旧 Worker 不接收这类计算。
+
+ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选择一个变体，所有变体输出 Schema 相同。Union 拼接 Task 编号与父逻辑分区身份分别保存；Hash 来源证明按父分区身份核对，不能以拼接后的 Task 编号推断原桶。各分支的 read_group 分别进行完整覆盖和唯一桶归属验证，不能混合不同父数据域。变体只在派发前解析为既有 TaskSpec，不增加 Worker 运行时执行分支或第二套 Attempt 权威。历史编码仍按各自格式读取；当前运行验证范围见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。

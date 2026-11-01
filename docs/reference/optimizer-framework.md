@@ -44,6 +44,7 @@
 `select_broadcast_join` 迁移 Spark **v4.0.1** `JoinSelectionHelper.getBroadcastBuildSide`、`canBroadcastBySize`、`getBuildSide/getSmallerSide` 的大小及合法侧选择；`optimize_physical_plan` 从真实物理输入 `OutputRef` 获取[规模估计](optimizer-statistics.md#原生物理计划的统计交接)，按 Join NodeId 记录 `broadcast_candidates()`。选择成功时将 HashPartitionedJoin 转换为实际 BroadcastJoin，保留 NodeId、Dataset/ValueId、逻辑左右输入和完整谓词；选择记录仅作诊断，实际节点 Spec 是实现权威。未命中保持 Hash，必要准备按所选 build/probe 插入 BroadcastExchange，并保留 probe 的完整分区域。
 
 - 默认开启，默认阈值为 10MiB，大小等于阈值允许；负阈值关闭自动候选。只读取可选的估计 bytes，不要求 rows，不以 stored_bytes、行数上界或默认零替代未知规模。
+- 自动选择还须满足现有 native 编码能力：输入/输出带 AggregateState 或 NativeValue 私有信封时保留 Hash（unsupported-native-codec），不因估计变得可用而绕过广播编码器的拒绝边界。显式广播仍沿原有严格校验拒绝不支持的载荷。
 - 两侧分别判断，未知侧不成为候选；另一侧已知且合法仍可选择。两侧均合格选较小侧，相等选右侧；无合格侧保留 Hash。旧策略的8MiB、10万行和按桶数传输量门槛不接入本合同。
 - 对本项目已有等值 Hash Join：Inner 可选择任一侧，Left/LeftSemi/LeftAnti 只选择右侧，Right 只选择左侧；Full、RightSemi/RightAnti 及不支持的键不自动广播。不扩展非等值、NULL-aware anti 或其他新算子。
 - 显式 Shuffle 优先于自动开启和阈值。显式 BroadcastRight 保留已有节点及角色，不因自动关闭、负阈值或统计未知而被取消；非法显式侧/键仍沿已有严格校验拒绝。`JoinSelectionPolicy` 由入口显式传递，不能从 Hash 节点猜测它来自 Auto 还是强制 Shuffle。
@@ -55,7 +56,7 @@
 
 实际读取 Spark v4.0.1 的 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)、[SparkStrategies.JoinSelection](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)、[SQLConf](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala) 及 [JoinSelectionHelperSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/JoinSelectionHelperSuite.scala) 的单侧、双侧、无提示和禁止候选场景。采用大小/合法性及显式优先机制；本项目明确保留 optional 未知与合法 Hash 回退，不迁移 Spark 其他 Join 算法回退、通用 SQL Hint 解析、AQE 运行时阈值或广播对象物化。左右物理转换另实际读取 Spark v4.0.1 的 [BroadcastHashJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala)、[HashJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 的 build/stream 与原输出顺序分离、合法侧和单侧广播分布，以及 `JoinHintSuite` 的 BuildLeft/BuildRight 和非法 outer 侧反例。未运行上游测试；不新增运行期失败改选 Hash、广播内存保证或恢复机制。
 
-当前验证入口为 `native_physical_pipeline`：生产编译与片段冻结拒绝检查、双 Worker 下的左右自动广播、未知/关闭/显式策略、重复来源袋、多 probe 分区、NULL 安全键、残余条件、左右外连接及空 build。独立片段编解码/规则开关由 `native_fragment_codec` 验证，Worker 读写/资源边界由 `worker_execution` 验证；旧入口及迁移对应见[测试归属](../testing/README.md#退役入口的断言归属)。
+当前验证入口为 `native_physical_pipeline`：变长字段 source 的自动广播开关、重复/NULL 行袋、Semi Join 大小传播，以及生产编译与片段冻结拒绝检查、双 Worker 下的左右自动广播、未知/关闭/显式策略、重复来源袋、多 probe 分区、NULL 安全键、残余条件、左右外连接及空 build。独立片段编解码/规则开关由 `native_fragment_codec` 验证，Worker 读写/资源边界由 `worker_execution` 验证；旧入口及迁移对应见[测试归属](../testing/README.md#退役入口的断言归属)。
 
 <a id="优先原则"></a>
 <a id="源码边界审计"></a>
