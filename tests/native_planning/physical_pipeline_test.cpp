@@ -2476,6 +2476,48 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+void closed_window_proof_contracts(const TableCatalog &tables) {
+    for(unsigned scenario=0;scenario<4;++scenario) {
+        auto query=scenario==2?test::join_query_fixture(tables,"nn","nn",NativeJoinKind::Left):
+            test::scan_query_fixture(scenario==1?"l":"nn",tables.at(scenario==1?"l":"nn"));
+        auto &block=query.native_blocks.front();block.has_slice=true;block.limit=1;
+        auto key=test::query_column(query,scenario==2?2:1,"k");
+        if(scenario==2) {
+            auto nullable_key=*key;nullable_key.nullable=true;key=std::make_shared<const BoundExpression>(nullable_key);
+            block.joins.back().condition=test::join_key_fixture(test::query_column(query,1,"k"),key);
+        }
+        const auto argument=scalar_expression("mod",{integer_expression(10000),arithmetic_expression(ExpressionKind::Add,key,integer_expression(1))});
+        NativeQueryWindow window;window.function=scenario==3?"first_value":"count";window.type={};window.arguments={argument};
+        window.end=NativeWindowBoundary::UnboundedFollowing;
+        if(scenario==3) {
+            window.arguments={test::query_column(query,1,"k")};
+            window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;
+            window.start_offset=2;window.end_offset=3;
+        }
+        auto total=window;total.function="sum";total.type={TypeKind::Decimal,38,0};total.arguments={cast_expression(argument,total.type)};
+        block.windows={window,total};
+        BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;
+        test::query_outputs(query,{{"k",key},{"n",std::make_shared<const BoundExpression>(reference)}});
+        for(auto &field:block.output_schema)field.nullable=false;
+        BoundExpression sum_reference{ExpressionKind::Scalar,total.type,true};sum_reference.name="__cspark_native_window";sum_reference.integer=2;
+        block.projections.push_back({"total",std::make_shared<const BoundExpression>(sum_reference)});
+        block.output_schema.push_back({3,"total",total.type,true});
+        bool accepted=false;
+        try {
+            auto build=build_native_physical_query(query,tables);bool closed=false;
+            for(const auto &entry:build.plan.plan().nodes()) {
+                if(entry.second->kind()!=physical::PhysicalNodeKind::SingleRegion)continue;
+                const auto &node=dynamic_cast<const physical::SingleRegionNode &>(*entry.second);
+                closed|=node.parameters().reason==physical::SingleRegionReason::ClosedEvaluation;
+            }
+            check(closed,"closed window proof fixture escaped its evaluation domain");accepted=true;
+        } catch(const physical::PhysicalCapabilityUnavailable &error) {
+            check(std::string(error.what()).find("NOT NULL")!=std::string::npos,"closed window lost NULL proof rejection");
+        }
+        check(accepted==(scenario==0),"closed window trusted a public declaration, nullable input or null-extended Join");
+    }
+}
+
 void scalar_null_skipping_proof_contracts(const TableCatalog &tables) {
     for(const auto &function:{"greatest","least","concat_ws"})for(unsigned mode=0;mode<3;++mode) {
         auto query=test::scan_query_fixture("l",tables.at("l"));
@@ -2585,6 +2627,7 @@ int main() {
         auto nonnull_schema = schema;
         for (auto &field : nonnull_schema) field.nullable = false;
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
+        closed_window_proof_contracts(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
         test::verify_native_source_statistics(tables);

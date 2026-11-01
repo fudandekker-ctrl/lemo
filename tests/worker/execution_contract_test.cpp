@@ -322,15 +322,17 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
     }
     // One demanded output still needs the full partition. Its argument batch
     // spans three native vectors; row LIMIT must not truncate frame input.
-    LocalPlan full;full.version=55;full.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
-    LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=fields;
-    const auto argument=scalar_expression("mod",{integer_expression(10000),arithmetic_expression(ExpressionKind::Add,column(0,fields[0]),integer_expression(1))});
-    window.aggregates={{LocalAggregateKind::Sum,argument},{LocalAggregateKind::Count,argument}};
-    window.schema.push_back({4,"total",{TypeKind::Decimal,38,0},true});window.schema.push_back({5,"n",{},false});
-    LocalPlanNode limit;limit.id=3;limit.kind=LocalNodeKind::Limit;limit.children={2};limit.schema=window.schema;limit.limit=1;
-    full.nodes={input,window,limit};full.outputs={{0,3,true}};full=decode_local_plan(encode_local_plan(full));
+    const TableDefinition fixed({source},fields);auto query=test::scan_query_fixture("full_partition",fixed);
+    auto &block=query.native_blocks.front();block.has_slice=true;block.limit=1;
+    const auto argument=scalar_expression("mod",{integer_expression(10000),arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"id"),integer_expression(1))});
+    NativeQueryWindow total;total.function="sum";total.type={TypeKind::Decimal,38,0};
+    total.arguments={cast_expression(argument,total.type)};total.end=NativeWindowBoundary::UnboundedFollowing;
+    auto count=total;count.function="count";count.type={};count.arguments={argument};
+    block.windows={total,count};block.projections.push_back({"total",native_window_reference(total.type,1,true)});
+    block.projections.push_back({"n",native_window_reference({},2,false)});
+    auto output_schema=fields;output_schema.push_back({4,"total",total.type,true});output_schema.push_back({5,"n",{},false});
     const auto output=directory/"lazy-aggregate-full-partition.parquet";
-    {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(full,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+    write_native_query_fixture(query,"full_partition",fixed,source,output_schema,output);
     const auto expected="SELECT SUM(10000%(id+1)) AS total,COUNT(*) AS n FROM read_parquet("+sql_string(source.string())+")";
     const auto actual="SELECT total,n FROM read_parquet("+sql_string(output.string())+")";
     require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy aggregate complete input/vector batch mismatch");

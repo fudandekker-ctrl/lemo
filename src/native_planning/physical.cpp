@@ -95,6 +95,21 @@ bool intrinsic_nonnull(const d::Expression &expression) {
     }
     return false;
 }
+bool window_nonnull(const d::BoundWindowExpression &window) {
+    const auto &type = window.GetReturnType();
+    const auto &aggregate = window.AggregateFunction();
+    if (aggregate && type == d::LogicalType::BIGINT) {
+        const auto name = aggregate->GetName().GetIdentifierName();
+        if (name == "count" || name == "count_star") return true;
+    }
+    const auto &ranking = window.WindowFunction();
+    if (!ranking) return false;
+    const auto name = ranking->GetName().GetIdentifierName();
+    return (ranking->window_enum == d::ExpressionType::WINDOW_ROW_NUMBER && name == "row_number" && type == d::LogicalType::BIGINT) ||
+        (type == d::LogicalType::DOUBLE &&
+         ((ranking->window_enum == d::ExpressionType::WINDOW_PERCENT_RANK && name == "percent_rank") ||
+          (ranking->window_enum == d::ExpressionType::WINDOW_CUME_DIST && name == "cume_dist")));
+}
 uint64_t compilation_identity() {
     static std::atomic<uint64_t> next{1};
     auto value = next.load();
@@ -759,23 +774,7 @@ struct NativePlanningSession::Impl {
                     if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
                         const auto index = i - op.children[0]->types.size();
                         const auto &window = op.expressions.at(index)->Cast<d::BoundWindowExpression>();
-                        const auto &aggregate = window.AggregateFunction();
-                        // The bound kernel COUNT finalizes to zero for empty frames.
-                        // Only proven built-in results override the conservative NULL contract.
-                        if (aggregate && types[i] == d::LogicalType::BIGINT) {
-                            const auto name = aggregate->GetName().GetIdentifierName();
-                            nullable = name != "count" && name != "count_star";
-                        }
-                        const auto &ranking = window.WindowFunction();
-                        if (ranking) {
-                            const auto name = ranking->GetName().GetIdentifierName();
-                            const bool row_number = ranking->window_enum == d::ExpressionType::WINDOW_ROW_NUMBER &&
-                                name == "row_number" && types[i] == d::LogicalType::BIGINT;
-                            const bool fraction = types[i] == d::LogicalType::DOUBLE &&
-                                ((ranking->window_enum == d::ExpressionType::WINDOW_PERCENT_RANK && name == "percent_rank") ||
-                                 (ranking->window_enum == d::ExpressionType::WINDOW_CUME_DIST && name == "cume_dist"));
-                            if (row_number || fraction) nullable = false;
-                        }
+                        nullable = !window_nonnull(window);
                     }
                     columns.push_back({allocate_id<p::ValueId>(next_value), "__physical_" + std::to_string(i),
                         types[i], nullable, boundary_role(op.types[i]), comparison(op.types[i])});
