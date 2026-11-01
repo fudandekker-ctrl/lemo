@@ -1,7 +1,6 @@
 #pragma once
 
 #include "cspark/common/schema.hpp"
-#include "cspark/protocol/local_plan.hpp"
 #include "cspark/protocol/native_fragment.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -61,7 +60,6 @@ struct TaskSpec {
     TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<TaskInput> inputs;
     std::filesystem::path output_directory;
-    std::optional<LocalPlan> local_plan = {};
     std::vector<TaskInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
     std::optional<TableOutput> table_output = {};

@@ -1,5 +1,4 @@
 #include "cspark/plan/plan.hpp"
-#include "cspark/plan/partition_keys.hpp"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -32,50 +31,24 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
     const bool native = stage.native_fragment.has_value();
     std::array<uint32_t, 2> ports{}, key_fields{};
     std::array<DataType, 2> key_types{};
-    if (native) {
-        const auto &fragment = *stage.native_fragment;
-        require(fragment.partitioning.scope == NativePartitionScope::SkewJoin &&
-                fragment.partitioning.keys.size() == 2 && stage.id == plan.result_stage && stage.exchanges.empty(),
-                "invalid native skew Join scope");
-        for (uint32_t side = 0; side < 2; ++side) {
-            const auto &key = fragment.partitioning.keys[side];
-            ports[side] = key.port; key_fields[side] = key.field;
-            const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(),
-                [&](const auto &value) { return value.port == key.port; });
-            require(source != fragment.sources.end(), "native skew source missing");
-            const auto field = std::find_if(source->schema.begin(), source->schema.end(),
-                [&](const auto &value) { return value.id == key.field; });
-            require(field != source->schema.end(), "native skew key missing");
-            key_types[side] = field->type;
-        }
-        require(ports[0] != ports[1], "native skew source roles overlap");
-    } else {
-        require((paired || (stage.id == plan.result_stage && stage.exchanges.empty())) && stage.local_plan->outputs.size() == 1 &&
-                stage.local_plan->inputs.size() == 2, "invalid skew Join scope");
-        const LocalPlanNode *join = nullptr;
-        for (const auto &node : stage.local_plan->nodes) {
-            require(node.kind != LocalNodeKind::LeftMarkJoin && node.kind != LocalNodeKind::LeftSemiJoin && node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::ScalarSubquery && node.kind != LocalNodeKind::GroupingSets && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
-            if (node.kind == LocalNodeKind::InnerJoin) { require(!join, "multiple skew Joins"); join = &node; }
-        }
-        require(join && join->predicate && (*join->predicate)->kind == ExpressionKind::Compare &&
-                (*join->predicate)->name == "=", "skew reads require an equi Join");
-        const auto &keys = (*join->predicate)->children;
-        require(keys.size() == 2 && keys[0]->kind == ExpressionKind::Column && keys[1]->kind == ExpressionKind::Column &&
-                keys[0]->relation_id != keys[1]->relation_id, "invalid skew Join keys");
-        for (uint32_t side = 0; side < 2; ++side) {
-            auto child = join->children[side];
-            while (true) {
-                const auto node = std::find_if(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
-                    [&](const auto &value) { return value.id == child; });
-                if (node->kind == LocalNodeKind::Input) { ports[side] = node->input_port; break; }
-                require(node->kind == LocalNodeKind::Filter, "skew input must preserve hash keys");
-                child = node->children[0];
-            }
-            const auto &key = keys[0]->relation_id == side ? keys[0] : keys[1];
-            require(key->relation_id == side, "skew Join key side mismatch");
-            key_fields[side] = key->column_id; key_types[side] = key->type;
-        }
+
+    const auto &fragment = *stage.native_fragment;
+    require(fragment.partitioning.scope == NativePartitionScope::SkewJoin &&
+            fragment.partitioning.keys.size() == 2 && stage.id == plan.result_stage && stage.exchanges.empty(),
+            "invalid native skew Join scope");
+    for (uint32_t side = 0; side < 2; ++side) {
+        const auto &key = fragment.partitioning.keys[side];
+        ports[side] = key.port; key_fields[side] = key.field;
+        const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(),
+            [&](const auto &value) { return value.port == key.port; });
+        require(source != fragment.sources.end(), "native skew source missing");
+        const auto field = std::find_if(source->schema.begin(), source->schema.end(),
+            [&](const auto &value) { return value.id == key.field; });
+        require(field != source->schema.end(), "native skew key missing");
+        key_types[side] = field->type;
     }
+    require(ports[0] != ports[1], "native skew source roles overlap");
+
     uint32_t bucket_count = 0;
     std::map<uint32_t, std::set<Block>> build_buckets;
     for (uint32_t side = 0; side < 2; ++side) {
@@ -140,18 +113,14 @@ void validate_output_action(const ExecutionPlan &plan, bool table_files) {
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
-    require(stage.local_plan.has_value(), "missing local plan");
-    const auto &plan = *stage.local_plan;
-    auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == port; });
-    require(output != plan.outputs.end(), "unknown stage output port");
-    auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const auto &n) { return n.id == output->node; });
-    require(node != plan.nodes.end(), "missing output node"); return node->schema;
+    throw std::invalid_argument("native Stage fragment required");
 }
+
 TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const PlanTask &task,
     const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
     if (stage.operation == TaskOperation::LocalPlan) {
-        spec.local_plan = task.local_plan ? task.local_plan : stage.local_plan; spec.output_ports = task.output_ports;
+        spec.output_ports = task.output_ports;
         if (stage.native_fragment) spec.native_fragment = plan_native_fragment(stage, task);
         spec.table_output = stage.table_output;
         for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
@@ -168,14 +137,14 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
     const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
     if (native) require(std::all_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
-        return s.native_fragment && !s.local_plan;
+        return s.native_fragment.has_value();
     }), "native Stage graph cannot mix local computation");
     std::map<uint32_t, const PlanStage *> stages;
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
     uint64_t total_blocks = 0, total_inputs = 0;
     for (const auto &stage : plan.stages) {
-        require(stage.operation == TaskOperation::LocalPlan && (stage.local_plan.has_value() || stage.native_fragment.has_value()), "missing or unsupported Stage computation");
+        require(stage.operation == TaskOperation::LocalPlan && stage.native_fragment.has_value(), "missing or unsupported Stage computation");
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
                 "table output must be a terminal result port");
@@ -195,7 +164,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
-        } else validate_local_plan(*stage.local_plan);
+        }
         if (stage.physical_read) {
             const auto &read = *stage.physical_read;
             require(read.plan && read.node && read.revision <= 1 && read.buckets > 1 && read.buckets <= 4096 &&
@@ -222,8 +191,6 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(buckets.size() == read.boundaries[i + 1] - read.boundaries[i], "incomplete physical bucket interval");
             }
         }
-        if (stage.local_plan) for(const auto &node:stage.local_plan->nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
-            require(stage.tasks.size()==1,"global operator requires one complete Task");
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
         for (const auto &exchange : stage.exchanges) {
             require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
@@ -245,23 +212,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(task.native_variant <= stage.native_variants.size() &&
                 (!task.native_variant || stage.native_fragment.has_value()), "unknown native Task variant");
             require(!task.partition_id || stage.native_fragment.has_value(), "logical native partition on legacy Stage");
-            require(!stage.native_fragment || !task.local_plan, "native task cannot override computation");
             require(tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
-            if(stage.local_plan && std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}) && task.local_plan)
-                require(encode_local_plan(*task.local_plan)==encode_local_plan(*stage.local_plan),"Range Tasks cannot change their canonical sort fragment");
-            if(task.local_plan) {
-                const auto &fragment=*task.local_plan;
-                for(const auto &node:fragment.nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
-                    require(stage.tasks.size()==1,"task fragment global operator requires one complete Task");
-                require(fragment.outputs.size()==stage.local_plan->outputs.size(),"task fragment output count");
-                for(const auto &output:fragment.outputs) {
-                    auto contract=std::find_if(stage.local_plan->outputs.begin(),stage.local_plan->outputs.end(),[&](const auto &o){return o.id==output.id;});
-                    require(contract!=stage.local_plan->outputs.end() && contract->required==output.required,"task fragment output requirement");
-                    auto node=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==output.node;});
-                    require(node!=fragment.nodes.end() && node->schema==stage_output_schema(stage,output.id),"task fragment output Schema");
-                }
-            }
             total_inputs += task.inputs.size();
             for (const auto &output : task.output_ports) total_blocks += partitioned_output(output.layout) ? output.buckets : 1;
             require(total_blocks <= 100000 && total_inputs <= 100000, "physical graph metadata limit");
@@ -566,196 +518,6 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             const auto &route=*route_stage.native_fragment->range;require(route.buckets==range.buckets && route.bucket_column==range.bucket_column && route.keys.size()==range.keys.size() && std::equal(route.keys.begin(),route.keys.end(),range.keys.begin(),same_key),"native Range Sort routing/order mismatch");
         }
     }
-    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
-        if (stage.native_fragment) continue;
-        const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-        for(const auto &sort:fragment.nodes)if(sort.kind==LocalNodeKind::PartitionSort){
-            require(stage.id==plan.result_stage && stage.exchanges.empty(),"range order currently requires a terminal Stage");
-            require(std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}),"Range sort must be declared in the Stage template");
-            const auto leaf=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==sort.children[0];});
-            require(leaf!=fragment.nodes.end() && leaf->kind==LocalNodeKind::Input,"range sort must read its complete range directly");
-            const auto read=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==leaf->input_port;});
-            require(read!=task.input_ports.end() && read->kind==PartitionReadKind::Shuffle,"range sort lacks Shuffle");
-            const auto exchange=exchanges.find(read->exchange);
-            require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Range,"range sort lacks Range Exchange");
-            const auto &layout=*exchange->second.second;
-            require(stage.tasks.size()==layout.buckets && !read->inputs.empty(),"range sort task count differs from ranges");
-            for(size_t i=0;i<stage.tasks.size();++i)require(stage.tasks[i].id==i,"range result Tasks must be in range order");
-            const auto &order=sort.sort_keys.front();
-            require(order.expression->kind==ExpressionKind::Column && order.expression->relation_id==0,"range first sort key must be materialized");
-            for(auto index:read->inputs){
-                const auto &ref=task.inputs.at(index).producer;
-                require(ref && ref->partition==task.id,"range sort read belongs to another range");
-                const auto producer=tasks.find({ref->stage_id,ref->task_id});
-                require(producer!=tasks.end(),"range sort producer missing");
-                const auto &parent=*stages.at(ref->stage_id);
-                const auto &computation=producer->second->local_plan?*producer->second->local_plan:*parent.local_plan;
-                const auto port=std::find_if(computation.outputs.begin(),computation.outputs.end(),[&](const auto &o){return o.id==ref->port;});
-                require(port!=computation.outputs.end(),"range route output missing");
-                const auto route=std::find_if(computation.nodes.begin(),computation.nodes.end(),[&](const auto &n){return n.id==port->node;});
-                require(route!=computation.nodes.end() && route->kind==LocalNodeKind::NestedLoopJoin,"range route must use fixed broadcast bounds");
-                const auto field=std::find_if(route->schema.begin(),route->schema.end(),[&](const auto &f){return f.id==layout.key_field;});
-                require(field!=route->schema.end(),"range bucket field missing");
-                const auto &bucket=route->expressions.at(field-route->schema.begin());
-                require(bucket->kind==ExpressionKind::Scalar && bucket->name=="__cspark_range_bucket" &&
-                    bucket->children[0]->kind==ExpressionKind::Column && bucket->children[0]->relation_id==0 && bucket->children[0]->column_id==order.expression->column_id &&
-                    bucket->children[0]->type==order.expression->type && bucket->children[3]->integer==layout.buckets &&
-                    bool(bucket->children[4]->integer)==order.descending && bool(bucket->children[5]->integer)==order.nulls_first,
-                    "range routing differs from sort contract");
-            }
-        }
-    }
-    // Prove key locality on the persisted physical graph as well as the RDD
-    // graph. A Shuffle tag alone is insufficient: keys, bucket domains and
-    // per-task bucket ownership must agree, including through fused Projects.
-    struct KeyLayout {
-        uint32_t buckets=1;
-        std::set<uint32_t> owned;
-        bool operator==(const KeyLayout &b) const { return buckets==b.buckets && owned==b.owned; }
-    };
-    using TaskKey=std::pair<uint32_t,uint32_t>;
-    std::map<TaskKey,std::map<uint32_t,PartitionHashExpressions>> hash_descriptions;
-    std::function<PartitionHashExpressions(const PlanStage &,const PlanTask &,uint32_t,unsigned)> describe;
-    describe=[&](const PlanStage &stage,const PlanTask &task,uint32_t node,unsigned depth)->PartitionHashExpressions {
-        if(depth>=256)return {};
-        const TaskKey key{stage.id,task.id};auto found=hash_descriptions.find(key);
-        if(found==hash_descriptions.end()) {
-            const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-            std::map<uint32_t,PartitionHashExpressions> inputs;
-            for(const auto &port:task.input_ports) {
-                std::optional<PartitionHashExpressions> value;
-                for(auto index:port.inputs) {
-                    const auto &ref=task.inputs.at(index).producer;if(!ref){value=PartitionHashExpressions{};break;}
-                    const auto *parent=stages.at(ref->stage_id);const auto *producer=tasks.at({ref->stage_id,ref->task_id});
-                    const auto &local=producer->local_plan?*producer->local_plan:*parent->local_plan;
-                    const auto output=std::find_if(local.outputs.begin(),local.outputs.end(),[&](const auto &o){return o.id==ref->port;});
-                    const auto actual=describe(*parent,*producer,output->node,depth+1);
-                    if(value && *value!=actual){value=PartitionHashExpressions{};break;}value=actual;
-                }
-                if(value)inputs.emplace(port.port,*value);
-            }
-            found=hash_descriptions.emplace(key,describe_partition_hashes(fragment,inputs)).first;
-        }
-        return found->second.at(node);
-    };
-    std::function<std::optional<KeyLayout>(const PlanStage &,const PlanTask &,uint32_t,const PartitionKeyFields &,unsigned)> key_layout_fields;
-    key_layout_fields=[&](const PlanStage &stage,const PlanTask &task,uint32_t id,const PartitionKeyFields &fields,unsigned depth)->std::optional<KeyLayout> {
-        if(depth>=256)return {};
-        const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-        return partition_key_layout<KeyLayout>(fragment,id,fields,
-            [&](uint32_t port_id,const PartitionKeyFields &keys,unsigned d)->std::optional<KeyLayout> {
-                if(depth+d>=256)return {};
-                const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port_id;});
-                if(port==task.input_ports.end())return {};
-                if(port->kind==PartitionReadKind::Gather)return KeyLayout{1,{0}};
-                if(port->kind==PartitionReadKind::Shuffle) {
-                    const auto ex=exchanges.find(port->exchange);
-                    if(ex==exchanges.end() || ex->second.second->kind!=ExchangeKind::Hash)return {};
-                    bool matches=keys.size()==1 && ex->second.second->key_field==keys[0];
-                    if(keys.size()>1 && !port->inputs.empty()) {
-                        matches=true;
-                        for(auto index:port->inputs) {
-                        const auto &producer_ref=task.inputs.at(index).producer;if(!producer_ref)return {};
-                        const auto &ref=*producer_ref;
-                        const auto *parent=stages.at(ref.stage_id);const auto *producer=tasks.at({ref.stage_id,ref.task_id});
-                        const auto &local=producer->local_plan?*producer->local_plan:*parent->local_plan;
-                        const auto output=std::find_if(local.outputs.begin(),local.outputs.end(),[&](const auto &o){return o.id==ref.port;});
-                        const auto computed=describe(*parent,*producer,output->node,0);
-                        const auto key=computed.find(ex->second.second->key_field);
-                        if(key==computed.end() || key->second!=keys){matches=false;break;}
-                        }
-                    }
-                    if(!matches)return {};
-                    KeyLayout result;result.buckets=ex->second.second->buckets;
-                    for(auto index:port->inputs){const auto &ref=task.inputs.at(index).producer;if(!ref)return {};result.owned.insert(ref->partition);}
-                    const auto consumers=result.owned.empty() || result.buckets%result.owned.size()?0u:static_cast<uint32_t>(result.buckets/result.owned.size());
-                    if(consumers) {
-                        const auto residue=*result.owned.begin()%consumers;std::set<uint32_t> expected;
-                        for(uint32_t bucket=residue;bucket<result.buckets;bucket+=consumers)expected.insert(bucket);
-                        if(result.owned==expected){result.buckets=consumers;result.owned={residue};}
-                    }
-                    return result;
-                }
-                if(port->kind!=PartitionReadKind::Narrow)return {};
-                std::optional<KeyLayout> result;
-                for(auto index:port->inputs) {
-                    const auto &ref=task.inputs.at(index).producer;if(!ref)return {};
-                    const auto *parent=stages.at(ref->stage_id);const auto *producer=tasks.at({ref->stage_id,ref->task_id});
-                    const auto &local=producer->local_plan?*producer->local_plan:*parent->local_plan;
-                    const auto output=std::find_if(local.outputs.begin(),local.outputs.end(),[&](const auto &o){return o.id==ref->port;});
-                    auto actual=key_layout_fields(*parent,*producer,output->node,keys,depth+d+1);
-                    if(!actual || (result && result->buckets!=actual->buckets))return {};
-                    if(!result)result=actual;else result->owned.insert(actual->owned.begin(),actual->owned.end());
-                }
-                return result;
-            });
-    };
-    const auto key_layout=[&](const PlanStage &stage,const PlanTask &task,uint32_t id,uint32_t field,unsigned depth) {
-        return key_layout_fields(stage,task,id,{field},depth);
-    };
-    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
-        if (stage.native_fragment) continue;
-        const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-        for(const auto &node:fragment.nodes){
-            const bool left=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin;
-            const bool broadcast_required=node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftMarkJoin;
-            const bool matching=left || broadcast_required || is_window_node(node.kind) || node.kind==LocalNodeKind::RightJoin ||
-                node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin ||
-                node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll ||
-                node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll ||
-                node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::ScalarSubquery;
-            if(!matching)continue;
-            auto read_kind=[&](uint32_t port){
-                auto p=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
-                require(p!=task.input_ports.end(),"matching input port missing");return p->kind;
-            };
-            if(left || broadcast_required){
-                const auto l=local_input_ports(fragment,node.children[0]),r=local_input_ports(fragment,node.children[1]);
-                const bool broadcast=std::all_of(r.begin(),r.end(),[&](auto port){return read_kind(port)==PartitionReadKind::Broadcast;});
-                if(broadcast){require(std::any_of(l.begin(),l.end(),[&](auto port){return read_kind(port)!=PartitionReadKind::Broadcast;}),"matching join needs streamed coverage");continue;}
-                require(!broadcast_required,"null-aware/non-equi join requires complete right Broadcast");
-            }
-            const auto ports=local_input_ports(fragment,node.id);
-            const auto complete_read = [&](uint32_t id) {
-                const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),
-                    [&](const auto &p){return p.port==id;});
-                require(port!=task.input_ports.end(),"matching input port missing");
-                if(port->kind==PartitionReadKind::Gather || port->kind==PartitionReadKind::Broadcast)return true;
-                // One physical consumer owns the complete fixed Source input
-                // domain declared by this port. This is not an RDD layout hint.
-                if(port->kind==PartitionReadKind::Source)
-                    return stage.tasks.size()==1 && !port->inputs.empty();
-                if(port->kind!=PartitionReadKind::Narrow || port->exchange || port->inputs.empty())return false;
-                std::optional<std::pair<uint32_t,uint32_t>> parent;
-                std::set<Block> read;
-                for(auto index:port->inputs) {
-                    const auto &input=task.inputs.at(index);
-                    if(!input.producer)return false;
-                    const auto &ref=*input.producer;
-                    const auto identity=std::make_pair(ref.stage_id,ref.port);
-                    if(!stages.count(ref.stage_id) || (parent && *parent!=identity) ||
-                        !read.emplace(ref.task_id,ref.port,ref.partition).second)return false;
-                    parent=identity;
-                }
-                return parent && read==emitted(parent->first,parent->second);
-            };
-            if(std::all_of(ports.begin(),ports.end(),complete_read)){
-                require(stage.tasks.size()==1,"complete matching domain needs one Task");continue;
-            }
-            std::vector<const Schema *> schemas;
-            for(auto child:node.children)schemas.push_back(&std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==child;})->schema);
-            const auto keys=matching_partition_keys(node,schemas);
-            std::string detail=std::string("matching operator lacks a proven partition key: ")+operator_contract(node.kind).name+" stage="+std::to_string(stage.id)+" node="+std::to_string(node.id);
-            for(auto port:ports){const auto p=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});detail+=" input="+std::to_string(port)+":"+std::to_string(unsigned(p->kind))+":"+std::to_string(p->inputs.size());}
-            require(!keys.empty(),detail.c_str());
-            std::optional<KeyLayout> layout;
-            for(size_t side=0;side<keys.size();++side){
-                auto actual=key_layout(stage,task,node.children[side],keys[side]->column_id,0);
-                require(actual.has_value(),"matching input is not clustered on its key");
-                require(!layout || *layout==*actual,"matching inputs have different bucket ownership");layout=actual;
-            }
-        }
-    }
     std::map<uint32_t, std::set<uint32_t>> dependencies;
     for (const auto &stage : plan.stages) {
         // Per logical input port: shuffled buckets belong to exactly one task;
@@ -776,7 +538,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             auto read_kind = read_kinds.emplace(logical_port,port.kind);
             require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
             const Schema *input_schema = nullptr;
-            if (stage.native_fragment) {
+
                 const auto &sources = plan_native_fragment(stage, task).sources;
                 const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto &s) { return s.port == port.port; });
                 require(source != sources.end(), "unknown native Stage input"); input_schema = &source->schema;
@@ -801,11 +563,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     (port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::Gather);
                 require((!port.read_group || row_narrow || row_group || has_native_partition_domains(stage)) && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
                     port.kind == PartitionReadKind::Gather || row_narrow || broadcast || skew), "unsupported native read kind");
-            } else {
-                const auto &fragment=task.local_plan ? *task.local_plan : *stage.local_plan;
-                const auto schema = std::find_if(fragment.inputs.begin(),fragment.inputs.end(),[&](const auto &p) { return p.id == port.port; });
-                require(schema != fragment.inputs.end(), "unknown input schema"); input_schema = &schema->schema;
-            }
+
             std::set<Block> task_blocks;
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index);

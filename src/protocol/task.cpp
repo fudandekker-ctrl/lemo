@@ -71,7 +71,7 @@ void check_spec(const TaskSpec &spec) {
     check_identity(spec.identity);
     operation_name(spec.operation);
     if (spec.native_fragment) {
-        require(spec.operation == TaskOperation::LocalPlan && !spec.local_plan,
+        require(spec.operation == TaskOperation::LocalPlan,
             "native fragment conflicts with other computation");
         validate_native_task_fragment(*spec.native_fragment);
         check_path(spec.output_directory);
@@ -121,66 +121,7 @@ void check_spec(const TaskSpec &spec) {
         require(indices.size() == spec.inputs.size(), "unassigned native input");
         return;
     }
-    require(!spec.table_output || spec.operation == TaskOperation::LocalPlan, "table intent requires a fragment");
-    check_path(spec.output_directory);
-    require((!spec.inputs.empty() || (spec.operation==TaskOperation::LocalPlan && spec.local_plan && spec.local_plan->version>=35 && spec.local_plan->inputs.empty())) && spec.inputs.size() <= max_entries, "invalid input count");
-    for (const auto &input : spec.inputs) if (input.range)
-        require(spec.operation == TaskOperation::LocalPlan && !input.empty && input.range->begin < input.range->end &&
-            input.range->end <= uint64_t(INT64_MAX), "invalid Parquet read range");
-    if (spec.operation == TaskOperation::LocalPlan) {
-        require(spec.local_plan.has_value(), "missing local computation");
-        validate_local_plan(*spec.local_plan);
-        require(spec.input_ports.size() == spec.local_plan->inputs.size() &&
-            !spec.output_ports.empty() && spec.output_ports.size() <= spec.local_plan->outputs.size(), "port count differs from local plan");
-        std::set<uint32_t> ports, indices;
-        for (const auto &port : spec.input_ports) {
-            require(ports.insert(port.port).second && !port.inputs.empty(), "invalid input port");
-            require(std::any_of(spec.local_plan->inputs.begin(), spec.local_plan->inputs.end(),
-                [&](const auto &p) { return p.id == port.port; }), "unknown input port");
-            for (auto index : port.inputs) {
-                require(index < spec.inputs.size() && indices.insert(index).second, "input coverage/overlap");
-                const auto &input = spec.inputs[index];
-                if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && input.uri.empty() && !input.bytes, "invalid empty port");
-                else if (!input.uri.empty()) {
-                    validate_object_uri(input.uri);
-                    require(input.path.empty() && !input.bytes, "invalid object input");
-                } else check_path(input.path);
-            }
-        }
-        require(indices.size() == spec.inputs.size(), "unassigned task input"); ports.clear();
-        uint64_t total = 0;
-        for (const auto &port : spec.output_ports) {
-            require(ports.insert(port.port).second, "duplicate output port");
-            auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &p) { return p.id == port.port; });
-            require(output != spec.local_plan->outputs.end(), "unknown output port");
-            require(port.buckets > 0 && port.buckets <= max_entries && port.partition < port.buckets, "invalid output layout");
-            require(port.layout!=OutputLayout::Range || spec.local_plan->version>=39,"range output requires LocalPlan v39");
-            if (partitioned_output(port.layout)) {
-                const auto node = std::find_if(spec.local_plan->nodes.begin(), spec.local_plan->nodes.end(), [&](const auto &n) { return n.id == output->node; });
-                require(port.partition == 0 && std::any_of(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field && (port.layout!=OutputLayout::Range || (f.type==DataType{} && !f.nullable)); }), "invalid hash output key");
-                total += port.buckets;
-            } else { require(port.layout == OutputLayout::Single && !port.key_field, "invalid single output layout"); ++total; }
-        }
-        for (const auto &output : spec.local_plan->outputs)
-            require(!output.required || ports.count(output.id), "missing required output contract");
-        if (spec.table_output) {
-            const auto &table = *spec.table_output;
-            validate_schema(table.schema);
-            require(spec.output_ports.size() == 1 && spec.output_ports[0].port == table.port &&
-                spec.output_ports[0].layout == OutputLayout::Single, "invalid table output layout");
-            const auto output = std::find_if(spec.local_plan->outputs.begin(),spec.local_plan->outputs.end(),
-                [&](const auto &port) { return port.id == table.port; });
-            const auto node = std::find_if(spec.local_plan->nodes.begin(),spec.local_plan->nodes.end(),
-                [&](const auto &node) { return node.id == output->node; });
-            require(node->schema.size() == table.schema.size(), "table output width mismatch");
-            for (size_t i = 0; i < table.schema.size(); ++i) {
-                const auto &field = table.schema[i], &computed = node->schema[i];
-                require(field.id <= INT32_MAX && field.id == computed.id && field.name == computed.name &&
-                    field.type == computed.type, "table output field mismatch");
-            }
-        }
-        require(total <= max_entries, "too many output blocks"); return;
-    }
+    throw std::invalid_argument("native task fragment required; LocalPlan is retired");
 }
 
 void schema(std::ostream &out, const char *name, const Schema &columns) {
@@ -554,12 +495,10 @@ uint32_t required_task_protocol(const TaskSpec &spec) {
         const bool objects=std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.uri.empty();});
         return objects?std::max(17u,required):required;
     }
-    if(std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &port){return port.layout==OutputLayout::Range;}))return 5;
-    if(spec.table_output)return 4;
-    return std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return input.range.has_value();})?3:2;
+    throw std::invalid_argument("native task fragment required");
 }
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
-    return !spec.native_fragment || advertised_protocol >= required_task_protocol(spec);
+    return spec.native_fragment && advertised_protocol >= required_task_protocol(spec);
 }
 std::string encode_task_spec(const TaskSpec &spec) {
     check_spec(spec);
@@ -575,7 +514,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
     }
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
     if (spec.native_fragment) native_fragment(out, *spec.native_fragment);
-    else out << "local_plan " << std::quoted(encode_local_plan(*spec.local_plan)) << '\n';
+
     out << "input_ports " << spec.input_ports.size() << '\n';
     for (const auto &port : spec.input_ports) {
         out << "port " << port.port << ' ' << port.inputs.size();
@@ -602,7 +541,7 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 33); require(version >= 2, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 33); require(version >= 6, "retired task version; native fragment required");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
@@ -620,7 +559,7 @@ TaskSpec decode_task_spec(const std::string &text) {
             require(spec.native_fragment->format_version != 24 || version == 33, "Grouped Union requires Task33");
             require(version==25 || version==23 || version==17 || spec.native_fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==27?18u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
             require(version==25 || version==23 || version==17 || version==native_task_protocol(*spec.native_fragment), "native aggregate Task version mismatch"); }
-        else { field(in, "local_plan"); spec.local_plan = decode_local_plan(quoted(in)); }
+
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;
         for (uint64_t i = 0; i < count; ++i) {

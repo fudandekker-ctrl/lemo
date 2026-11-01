@@ -91,13 +91,13 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 | 能力域 | 当前检查位置 | 拒绝或回退边界 |
 |---|---|---|
 | 关系语义与 NativeQuery 编码 | frontend 生成，公共 codec 校验，master 必须降低 | 未知编码或非法描述拒绝；合法但 lowering 未覆盖的语义报告能力缺口，不转发给 Worker 试运行 |
-| 局部表达式/类型与 LocalPlan | 公共校验器核对完整字段/类型、逐项最低版本及结构，Worker 再绑定固定 DuckDB | 外层 NativeQuery/Task 版本不能替代内层最低要求；删除版本字段或守卫不是降级方式 |
+| 原生片段/类型 | 公共校验器核对完整字段/类型、逐项最低版本及结构，Worker 再绑定固定 DuckDB | 外层 NativeQuery/Task 版本不能替代内层最低要求；删除版本字段或守卫不是降级方式 |
 | Task/Remote、引擎及 Hash | 托管 Registry 注册时严格匹配其固定合同，当前代次资源更新另行核对 | 老编码 reader 可用不表示旧 Worker 可以加入当前集群；完整支持范围由[协议参考](../reference/protocols/task.md)维护 |
 | 查询结果交付 | Coordinator 的 Worker 准备回调核对游标所需结果保留能力 | 当前在选中 Worker 预留后、实际 Submit 前拒绝，不自动改选或降级到另一提交方式 |
 | 任务状态上报 | inventory 明确通告，Backend/调度按能力选择通知或保留的状态读取路径 | 这是已定义的控制路径兼容，不改变计算、结果交付和幂等身份，不能推广为任意功能可降级 |
 | 来源/表格式 | 来源适配固定 Schema、快照和合法读取形状；Writer/transaction 单独检查写入能力 | 元信息 describe 成功不等于可 scan/write；不能凭 Worker 能读 Parquet 绕过 delete files、类型或原生事务限制 |
 
-当前 inventory 没有完整的逐 LocalPlan 算子、类型、函数或最高内层版本能力清单。严格托管准入与共享 codec 是现有边界，不是通用能力协商。静态 CLI 的兼容读取路径也不能用来证明托管集群具备相同混部能力。具体取值、能力缺省值及缓存作用域统一由[能力准入参考](../reference/protocols/cluster.md#能力准入的检查层次)维护。
+LocalPlan 图已退役；当前 inventory 不提供完整的逐原生算子、类型及函数能力清单。严格托管准入与共享 codec 是现有边界，不是通用能力协商。静态 CLI 的兼容读取路径也不能用来证明托管集群具备相同混部能力。具体取值、能力缺省值及缓存作用域统一由[能力准入参考](../reference/protocols/cluster.md#能力准入的检查层次)维护。
 
 ### 能力缺口、策略回退与执行未知
 

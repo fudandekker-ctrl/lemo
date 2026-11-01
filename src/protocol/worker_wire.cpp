@@ -138,7 +138,6 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
     result.set_operation(static_cast<wire::TaskOperationValue>(value.operation));
     for (const auto &item : value.inputs) *result.add_inputs() = to_wire(item);
     result.set_output_directory(value.output_directory.string());
-    if (value.local_plan) *result.mutable_local_plan() = to_wire(*value.local_plan);
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
@@ -148,14 +147,13 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
 TaskSpec from_wire(const wire::TaskSpec &value) {
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);
     for (int i = 0; i < unknown.field_count(); ++i)
-        if (unknown.field(i).number() == 8) throw std::invalid_argument("retired SQL task payload");
+        if ((unknown.field(i).number() == 8 || unknown.field(i).number() == 5)) throw std::invalid_argument("retired task computation payload");
     TaskSpec decoded{};
     decoded.identity = from_wire(value.identity());
     if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
     decoded.operation = static_cast<TaskOperation>(value.operation());
     for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
     decoded.output_directory = value.output_directory();
-    if (value.has_local_plan()) decoded.local_plan = from_wire(value.local_plan());
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());

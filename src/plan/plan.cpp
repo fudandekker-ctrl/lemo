@@ -125,7 +125,6 @@ std::string describe_plan(const ExecutionPlan &plan) {
                     << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
                     << "required_task_protocol " << protocol << '\n';
             }
-            else out << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
             if(stage.native_fragment && stage.native_fragment->topn) {
                 const auto &topn=*stage.native_fragment->topn;
                 out << "topn " << (topn.role==NativeTopNRole::Local?"local":"global")
@@ -149,7 +148,6 @@ std::string describe_plan(const ExecutionPlan &plan) {
                 out << "task " << task.id << '\n';
                 if (task.native_variant) out << "native_variant " << task.native_variant << '\n';
                 if (task.partition_id) out << "logical_partition " << *task.partition_id << '\n';
-                if(task.local_plan)out << "task_fragment " << std::quoted(encode_local_plan(*task.local_plan)) << '\n';
                 for (const auto &port : task.input_ports) {
                     out << "read_port " << port.port << " kind " << unsigned(port.kind) << " exchange " << port.exchange;
                     if(port.read_group)out << " dependency_group " << *port.read_group;

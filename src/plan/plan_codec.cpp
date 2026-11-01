@@ -106,7 +106,6 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     const bool native = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.native_fragment.has_value(); });
     const bool table_headers=table_intent || range_shuffle || native;
     bool task_fragments=table_headers;
-    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)task_fragments|=task.local_plan.has_value();
     bool native_variants = false;
     for (const auto &stage : plan.stages) {
         native_variants |= !stage.native_variants.empty();
@@ -160,14 +159,14 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
                 for (const auto &variant : s.native_variants)
                     out << "native_variant " << std::quoted(encode_native_task_fragment(variant)) << '\n';
             }
-            out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
+            out << "local_plan " << std::quoted(std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
                 << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field << '\n';
         }
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
             out << "task " << t.id << " 0 0 " << t.inputs.size() << '\n';
-            if(task_fragments)out << "task_plan " << std::quoted(t.local_plan ? encode_local_plan(*t.local_plan) : std::string{}) << '\n';
+            if(task_fragments)out << "task_plan " << std::quoted(std::string{}) << '\n';
             if (native_variants) out << "native_task_variant " << t.native_variant << ' ' << bool(t.partition_id)
                 << ' ' << t.partition_id.value_or(0) << '\n';
             for (const auto &i : t.inputs) {
@@ -267,8 +266,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             }
         }
         r.field("local_plan"); const auto fragment = r.quoted();
-        if (s.native_fragment) require(fragment.empty(), "mixed native/local Stage");
-        else s.local_plan = decode_local_plan(fragment);
+        require(fragment.empty(), "retired LocalPlan Stage payload");
+        require(s.native_fragment.has_value(), "native Stage fragment required");
         r.field("exchanges"); auto count = r.count();
         for (uint64_t j = 0; j < count; ++j) {
             r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
@@ -280,7 +279,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
             require(r.number() == 0 && r.number() == 0, "retired task fields must be zero");
             const auto inputs = r.count();
-            if(version>=10){r.field("task_plan");const auto fragment=r.quoted();if(!fragment.empty())t.local_plan=decode_local_plan(fragment);}
+            if(version>=10){r.field("task_plan");const auto fragment=r.quoted();require(fragment.empty(), "retired task LocalPlan payload");}
             if (version >= 15) {
                 r.field("native_task_variant"); t.native_variant = r.number(128);
                 const bool has_partition = r.number(1); const auto partition = r.number();

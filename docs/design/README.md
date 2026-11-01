@@ -77,7 +77,7 @@ SQL 的排序、LIMIT、NULL、重复行、字段身份及已登记兼容边界�
 查询交接使用 `NativeQuery`，来源读取和 INSERT 目标使用独立的 `SourceBinding`。
 来源绑定只携带名称、Schema 和固定快照，不构造可执行 Scan/Project 图。
 旧 BoundPlan、旧关系 lowering、历史执行入口及其兼容测试库均已删除；
-LocalPlan/Stage 故障 fixture 仅构造当前合同值，不作为查询兼容或回退合同。
+LocalPlan 图及其旧测试已删除；Stage 故障 fixture 使用当前原生片段合同。
 Worker 必须向常驻 master 注册并续租；查询仅由 master 接纳和调度，不提供 CLI 自带
 Coordinator 直派 Worker 或按静态端点建立第二套成员表的入口。
 
@@ -96,7 +96,7 @@ Worker 继续由 DuckDB 生成本地 PhysicalPlan。W01～W07 首批源码和普
 | 表适配 → 执行准备 | 与绑定 Schema 匹配的固定来源身份/版本、文件或合法范围及来源稳定性条件 | 首次执行刷新读取上下文，Schema 不匹配须重新准备；进入执行后重试不追随 latest。多表分别固定不构成跨表一致快照；详见[元信息](metadata.md) |
 | master 关系规划 → 分区规划 | 完成必须降低的语义、物理输入要求/输出保证、Dataset/RDD 与字段映射 | 统计用于策略，不能证明分布；具体化核对完整输入域和布局，再生成 Stage/Task；详见[数据分层](data-description.md) |
 | DAG → TaskScheduler → Registry/Backend | 就绪 Stage 轮次、固定 TaskSet、Attempt 和目标 Worker 身份 | DAG 决定依赖与补算，TaskScheduler 决定执行选择，Registry 原子预留容量，Backend 传输；派发未知保留占用可能性；详见[master](master.md) |
-| master → Worker | 固定 LocalPlan、逐端口输入绑定、输出布局及 Attempt/注册关系 | 同 Attempt 同规范请求幂等接收，内容冲突拒绝；本地容量和能力仍须检查，局部优化不能改变全局域；详见[Worker](worker.md) |
+| master → Worker | 固定原生片段、逐端口输入绑定、输出布局及 Attempt/注册关系 | 同 Attempt 同规范请求幂等接收，内容冲突拒绝；本地容量和能力仍须检查，局部优化不能改变全局域；详见[Worker](worker.md) |
 | Worker → 选中输出 → Shuffle | 所有必需端口的完整 Manifest、位置、字节及摘要 | Worker 成功只是候选；调度验收并选择完整 Attempt，OutputTracker 登记，Shuffle 解析其块。FetchFailed 交 DAG，不另选输出；详见[分布式执行](distributed-execution.md) |
 | Coordinator → 表适配 → QueryService | 完整选中写入集合、操作身份、固定目标和原生提交确认 | Task 成功不等于表已提交；进入原生 publication 后不宣称取消回滚，结果未知按原操作核对；详见[内部事务](internal-transactions.md)及各外部格式契约 |
 | 结果服务 → frontend/Portal | 固定结果 Schema、游标身份、批次序号、行/字节上限、EOF 或独立消费错误 | 丢回复只重放最近批次；发布后消费失败不重新执行或跳行，不改写执行成功事实；详见[结果协议](../reference/protocols/frontend-master.md) |

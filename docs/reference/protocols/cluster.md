@@ -25,7 +25,6 @@
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
 | 准备顺序 | [task_set_manager.cpp](../../../src/master/scheduling/task_set_manager.cpp) 先取得 offer/预留，再 validate_worker，再 prepare_attempt 和 Submit；托管模式走原有界 I/O 池，静态驱动保持同一先后关系。拒绝不构成全查询派发前预检 |
-| LocalPlan 内层要求 | [local_plan.cpp](../../../src/protocol/local_plan.cpp) 校验版本范围及逐类型/函数/节点最低版本；[WorkerInventory](../../../include/cspark/protocol/remote_task.hpp) 当前没有独立 LocalPlan 最高版本或逐算子/函数清单，不宣称自动匹配任意内层版本 |
 
 结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
 

@@ -85,9 +85,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 (input.uri.empty() ? input.path.string() : input.uri)));
         }
         if (spec.operation == TaskOperation::LocalPlan) {
-            std::vector<LocalInputBinding> bindings;
+            std::vector<TaskInputBinding> bindings;
             for (const auto &port : spec.input_ports) {
-                LocalInputBinding binding; binding.port = port.port;
+                TaskInputBinding binding; binding.port = port.port;
                 for (auto index : port.inputs) {
                     if (spec.inputs[index].empty) binding.empty = true;
                     else {

@@ -1,5 +1,5 @@
 #pragma once
-#include "../protocol/local_plan_wire.hpp"
+#include "../protocol/result_wire.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/plan/source_binding.hpp"
 namespace cspark::protobuf {

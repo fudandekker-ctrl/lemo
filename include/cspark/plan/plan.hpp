@@ -48,9 +48,6 @@ struct PlanTask {
     std::vector<PlanInput> inputs;
     std::vector<PlanInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
-    // A partition mapping may produce a different fragment shape while keeping
-    // the Stage's output contracts. Most tasks share the Stage template.
-    std::optional<LocalPlan> local_plan = {};
     uint32_t native_variant = 0; // Zero selects the Stage template.
     std::optional<uint32_t> partition_id; // Parent-RDD domain, distinct from a Union Task ID.
 };
@@ -87,7 +84,6 @@ struct PlanStage {
     uint32_t id = 0;
     TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<PlanTask> tasks;
-    std::optional<LocalPlan> local_plan = {};
     std::vector<PlanExchange> exchanges = {};
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};

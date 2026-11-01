@@ -3,11 +3,11 @@ package cspark.wire;
 // Typed network values. Saved plans and checkpoints have independent codecs.
 enum TypeKindValue { TYPEKIND_BIGINT = 0; TYPEKIND_DECIMAL = 1; TYPEKIND_BOOLEAN = 2; TYPEKIND_VARCHAR = 3; TYPEKIND_DATE = 4; TYPEKIND_INTEGER = 5; TYPEKIND_DOUBLE = 6; TYPEKIND_SMALLINT = 7; TYPEKIND_FLOAT = 8; TYPEKIND_UUID = 9; TYPEKIND_BLOB = 10; TYPEKIND_TIMESTAMP = 11; TYPEKIND_TIME = 12; TYPEKIND_TIMESTAMPTZ = 13; TYPEKIND_TINYINT = 14; TYPEKIND_UTINYINT = 15; TYPEKIND_USMALLINT = 16; TYPEKIND_UINTEGER = 17; TYPEKIND_UBIGINT = 18; }
 enum ExpressionKindValue { EXPRESSIONKIND_COLUMN = 0; EXPRESSIONKIND_INTEGER = 1; EXPRESSIONKIND_NULL = 2; EXPRESSIONKIND_COMPARE = 3; EXPRESSIONKIND_AND = 4; EXPRESSIONKIND_OR = 5; EXPRESSIONKIND_ISNULL = 6; EXPRESSIONKIND_ISNOTNULL = 7; EXPRESSIONKIND_DECIMALLITERAL = 8; EXPRESSIONKIND_DATELITERAL = 9; EXPRESSIONKIND_CAST = 10; EXPRESSIONKIND_MULTIPLY = 11; EXPRESSIONKIND_ADD = 12; EXPRESSIONKIND_SUBTRACT = 13; EXPRESSIONKIND_COALESCE = 14; EXPRESSIONKIND_BOOLEANLITERAL = 15; EXPRESSIONKIND_TEXTLITERAL = 16; EXPRESSIONKIND_DOUBLELITERAL = 17; EXPRESSIONKIND_DIVIDE = 18; EXPRESSIONKIND_CASE = 19; EXPRESSIONKIND_SCALAR = 20; }
-enum LocalNodeKindValue { LOCALNODEKIND_INPUT = 0; LOCALNODEKIND_FILTER = 1; LOCALNODEKIND_PROJECT = 2; LOCALNODEKIND_AGGREGATE = 3; LOCALNODEKIND_INNERJOIN = 4; LOCALNODEKIND_UNIONALL = 5; LOCALNODEKIND_SORT = 6; LOCALNODEKIND_LIMIT = 7; LOCALNODEKIND_NESTEDLOOPJOIN = 8; LOCALNODEKIND_LEFTJOIN = 9; LOCALNODEKIND_RIGHTJOIN = 10; LOCALNODEKIND_FULLJOIN = 11; LOCALNODEKIND_LEFTANTIJOIN = 12; LOCALNODEKIND_RIGHTANTIJOIN = 13; LOCALNODEKIND_INTERSECT = 14; LOCALNODEKIND_INTERSECTALL = 15; LOCALNODEKIND_EXCEPT = 16; LOCALNODEKIND_EXCEPTALL = 17; LOCALNODEKIND_WINDOWAGGREGATE = 18; LOCALNODEKIND_WINDOWRANK = 19; LOCALNODEKIND_WINDOWROWS = 20; LOCALNODEKIND_WINDOWRANGE = 21; LOCALNODEKIND_WINDOWDENSERANK = 22; LOCALNODEKIND_WINDOWROWNUMBER = 23; LOCALNODEKIND_GROUPINGSETS = 24; LOCALNODEKIND_SCALARSUBQUERY = 25; LOCALNODEKIND_LEFTSEMIJOIN = 26; LOCALNODEKIND_LEFTMARKJOIN = 27; LOCALNODEKIND_LOCALTOPK = 28; LOCALNODEKIND_EMPTY = 29; LOCALNODEKIND_PARTITIONSORT = 30; LOCALNODEKIND_WINDOWPERCENTRANK = 31; LOCALNODEKIND_WINDOWCUMEDIST = 32; LOCALNODEKIND_VALUES = 33; LOCALNODEKIND_INTEGERSERIES = 34; }
-enum LocalAggregateKindValue { LOCALAGGREGATEKIND_SUM = 0; LOCALAGGREGATEKIND_COUNT = 1; LOCALAGGREGATEKIND_COUNTSTAR = 2; LOCALAGGREGATEKIND_MIN = 3; LOCALAGGREGATEKIND_MAX = 4; LOCALAGGREGATEKIND_STDDEVSAMP = 5; LOCALAGGREGATEKIND_AVERAGE = 6; LOCALAGGREGATEKIND_VARIANCESAMP = 7; LOCALAGGREGATEKIND_VARIANCEPOP = 8; LOCALAGGREGATEKIND_STDDEVPOP = 9; LOCALAGGREGATEKIND_COVARIANCESAMP = 10; LOCALAGGREGATEKIND_COVARIANCEPOP = 11; LOCALAGGREGATEKIND_CORRELATION = 12; LOCALAGGREGATEKIND_REGRESSIONAVGX = 13; LOCALAGGREGATEKIND_REGRESSIONAVGY = 14; }
-enum LocalWindowExclusionValue { LOCALWINDOWEXCLUSION_NOOTHERS = 0; LOCALWINDOWEXCLUSION_CURRENTROW = 1; LOCALWINDOWEXCLUSION_GROUP = 2; LOCALWINDOWEXCLUSION_TIES = 3; }
-enum LocalWindowBoundaryValue { LOCALWINDOWBOUNDARY_UNBOUNDEDPRECEDING = 0; LOCALWINDOWBOUNDARY_PRECEDING = 1; LOCALWINDOWBOUNDARY_CURRENTROW = 2; LOCALWINDOWBOUNDARY_FOLLOWING = 3; LOCALWINDOWBOUNDARY_UNBOUNDEDFOLLOWING = 4; }
-enum LocalValueWindowKindValue { LOCALVALUEWINDOWKIND_FIRST = 0; LOCALVALUEWINDOWKIND_LAST = 1; LOCALVALUEWINDOWKIND_NTH = 2; LOCALVALUEWINDOWKIND_NTILE = 3; }
+
+
+
+
+
 enum TaskOperationValue {
   TASKOPERATION_UNSPECIFIED = 0;
   TASKOPERATION_LOCALPLAN = 9;
@@ -40,95 +40,20 @@ message Expression {
   int64 integer = 8;
   repeated Expression children = 9;
 }
-message LocalSortKey {
-  Expression expression = 1;
-  bool descending = 2;
-  bool nulls_first = 3;
-}
-message LocalInputPort {
-  uint32 id = 1;
-  repeated ColumnField schema = 2;
-}
-message LocalAggregate {
-  LocalAggregateKindValue kind = 1;
-  Expression argument = 2;
-  bool distinct = 3;
-  repeated Expression arguments = 4;
-}
-message LocalRowsFrame {
-  LocalWindowBoundaryValue start = 1;
-  LocalWindowBoundaryValue end = 2;
-  uint64 start_offset = 3;
-  uint64 end_offset = 4;
-  bool groups = 5;
-  Expression start_expression = 6;
-  Expression end_expression = 7;
-}
-message LocalCalendarOffset {
-  int32 months = 1;
-  int32 days = 2;
-  int64 micros = 3;
-  int32 infinity = 4;
-  uint32 operation = 5;
-  repeated LocalCalendarOffset arguments = 6;
-  Expression factor = 7;
-}
-message LocalRangeFrame {
-  LocalWindowBoundaryValue start = 1;
-  LocalWindowBoundaryValue end = 2;
-  Expression start_offset = 3;
-  Expression end_offset = 4;
-  LocalCalendarOffset start_calendar = 5;
-  LocalCalendarOffset end_calendar = 6;
-}
-message LocalOffsetWindow {
-  bool lead = 1;
-  Expression value = 2;
-  Expression offset = 3;
-  Expression default_value = 4;
-}
-message LocalValueWindow {
-  LocalValueWindowKindValue kind = 1;
-  Expression value = 2;
-  Expression index = 3;
-}
+
+
+
+
+
+
+
+
 message IndexList {
   repeated uint32 values = 1;
 }
-message LocalPlanNode {
-  uint32 id = 1;
-  LocalNodeKindValue kind = 2;
-  repeated uint32 children = 3;
-  uint32 input_port = 4;
-  repeated ColumnField schema = 5;
-  Expression predicate = 6;
-  repeated Expression expressions = 7;
-  repeated LocalAggregate aggregates = 8;
-  repeated IndexList grouping_sets = 9;
-  repeated IndexList grouping_functions = 10;
-  repeated LocalSortKey sort_keys = 11;
-  optional uint64 limit = 12;
-  uint64 offset = 13;
-  repeated LocalNodeKindValue window_rankings = 14;
-  LocalRowsFrame rows_frame = 15;
-  LocalRangeFrame range_frame = 16;
-  bool mark_true_only = 17;
-  bool frame_initialization_only = 18;
-  LocalWindowExclusionValue window_exclusion = 19;
-  repeated LocalOffsetWindow window_offsets = 20;
-  repeated LocalValueWindow window_values = 21;
-}
-message LocalOutputPort {
-  uint32 id = 1;
-  uint32 node = 2;
-  bool required = 3;
-}
-message LocalPlan {
-  uint32 version = 1;
-  repeated LocalInputPort inputs = 2;
-  repeated LocalPlanNode nodes = 3;
-  repeated LocalOutputPort outputs = 4;
-}
+
+
+
 message SourceSnapshot {
   string table_id = 1;
   int64 catalog_revision = 2;
@@ -253,7 +178,8 @@ message TaskSpec {
   TaskOperationValue operation = 2;
   repeated TaskInput inputs = 3;
   string output_directory = 4;
-  LocalPlan local_plan = 5;
+  reserved 5;
+  reserved "local_plan";
   repeated TaskInputPort input_ports = 6;
   repeated TaskOutputPort output_ports = 7;
   reserved 8;

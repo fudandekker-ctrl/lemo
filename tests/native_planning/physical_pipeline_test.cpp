@@ -3369,7 +3369,7 @@ int main() {
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
                 for (const auto &stage : plan.stages)
-                    check(stage.native_fragment.has_value() && !stage.local_plan,
+                    check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");
                 test::RegisteredCoordinator coordinator(root/scenario.name, {first.endpoint(),second.endpoint()});
                 const auto result = coordinator.execute(plan);

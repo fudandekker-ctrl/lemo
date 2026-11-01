@@ -426,7 +426,7 @@ struct NetworkCoordinator::Impl {
             const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
-            if (sink.operation != TaskOperation::LocalPlan || (!sink.local_plan && !sink.native_fragment) || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
+            if (sink.operation != TaskOperation::LocalPlan || !sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
@@ -458,29 +458,8 @@ struct NetworkCoordinator::Impl {
                     const auto *value = outputs->materialization(input.producer->stage_id);
                     if (port == proof->probe_port) materialized = value; else secondary = value;
                 }
-            } else if (sink.local_plan->inputs.size() == 2) {
-                const auto join = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
-                    [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
-                if (join == sink.local_plan->nodes.end()) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
-                for (uint32_t side = 0; side < 2; ++side) {
-                    auto child = join->children[side];
-                    uint32_t port = 0;
-                    while (true) {
-                        const auto node = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
-                            [&](const auto &n) { return n.id == child; });
-                        if (node->kind == LocalNodeKind::Input) { port = node->input_port; break; }
-                        if (node->kind != LocalNodeKind::Filter) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
-                        child = node->children.front();
-                    }
-                    const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
-                        [&](const auto &p) { return p.port == port; });
-                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
-                    const auto ref = *sink.tasks[0].inputs[read->inputs[0]].producer;
-                    const auto *value = outputs->materialization(ref.stage_id);
-                    if (side == 0) materialized = value; else secondary = value;
-                }
-            } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            if (!materialized || ((sink.native_fragment ? (sink.shuffle_reads.empty() && !sink.physical_read) : sink.local_plan->inputs.size() == 2) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
+            }
+            if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
@@ -613,7 +592,7 @@ struct NetworkCoordinator::Impl {
         intervals.record("final_fetch", phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
-        const bool ordered_result=(result_stage.native_fragment && result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort) || (result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}));
+        const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
         const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
                 (remote_result ? finish_remote_partitioned() : finish(results, plan.result_port,ordered_result));
         finish_ns = elapsed(phase_start);

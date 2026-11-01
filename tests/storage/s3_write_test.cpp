@@ -1,7 +1,6 @@
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
 #include "../native_task_fragment_fixture.hpp"
-#include "../historical_publication_fixture.hpp"
 #include "../../src/cli/worker_host.hpp"
 #include "../catalog_proxy.hpp"
 #include "cspark/worker/server.hpp"
@@ -27,97 +26,7 @@ extern char **environ;
 int main(int argc, char **argv) {
     try {
         if (argc != 4) throw std::runtime_error("expected operation source URI");
-        if (std::string(argv[1]).rfind("worker-", 0) == 0) {
-            // Build historical evidence, then exercise only current recovery/lifecycle RPCs.
-            const std::string mode=argv[1];
-            const auto root=std::filesystem::absolute(argv[2]).parent_path()/mode;
-            std::filesystem::create_directory(root);
-            cspark::CatalogStore store(root/"catalog.sqlite");bool lose_ack=mode=="worker-reconcile";
-            cspark::NetworkServer upstream({"127.0.0.1",0},"127.0.0.1",root/"catalog-upstream");
-            cspark::CatalogRpcService service(upstream,store);upstream.start();
-            cspark::NetworkServer catalog_server({"127.0.0.1",0},"127.0.0.1",root/"catalog");
-            cspark::CatalogFaultProxy proxy(catalog_server,upstream.endpoint(),[&](const std::string &method,bool after) {
-                if(lose_ack && method=="RecordPublishedFile" && !after){lose_ack=false;throw std::runtime_error("lost before record");}
-            });catalog_server.start();cspark::CatalogClient catalog(catalog_server.endpoint());
-            store.begin_write({"write","table","orders",0,std::string(argv[3])+".metadata",cspark::raw_schema()});
-            if(mode!="worker-unreserved")store.reserve_files("write",{argv[3]});
-            auto worker=make_registered_worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
-            cspark::NetworkClient client(worker->endpoint(),3000);const auto incarnation=worker->incarnation();
-            cspark::RemoteTask task;task.spec=cspark::test::historical_publication_task_fixture();
-            task.publication=cspark::RemoteTableWrite{catalog_server.endpoint(),"write",argv[3]};
-            auto submission=task;submission.spec.local_plan.reset();
-            cspark::NativeQuery query;query.native_query_version=19;query.native_root=1;
-            query.relational=cspark::LogicalPlan{};query.native_blocks={cspark::NativeQueryBlock{}};
-            cspark::test::query_outputs(query,{{"user_id",cspark::integer_expression(7)},{"amount",cspark::integer_expression(9)}});
-            submission.spec.native_fragment=cspark::test::fixed_task_fragment(query,{});
-            bool rejected=false;try{client.submit(incarnation,submission);}catch(const std::exception &){rejected=true;}
-            if(!rejected || client.stats().executions || !store.published_files("write").empty())
-                throw std::runtime_error("retired publication executed or changed receipts");
-            const auto recovery=root/"worker"/("session-"+incarnation)/"publications"/cspark::remote_task_key(task.spec.identity);
-            std::filesystem::create_directories(recovery);
-            const auto data=recovery/"data.parquet";cspark::DuckDBExecutor db((root/"spill").string());
-            db.query("COPY (SELECT 7::BIGINT user_id,9::BIGINT amount) TO "+cspark::sql_string(data.string())+" (FORMAT PARQUET)");
-            {std::ofstream out(recovery/"request.remote");out<<cspark::encode_remote_task(task);out.close();if(!out)throw std::runtime_error("historical request fixture failed");}
-            if(mode=="worker-unreserved") {
-                client.close_query(incarnation,task.spec.identity.query_id);store.abort_write("write");bool unconfirmed=false;
-                try{client.release_publication(incarnation,task.spec.identity);}catch(const std::exception &){unconfirmed=true;}
-                if(!unconfirmed || !std::filesystem::exists(data))throw std::runtime_error("unconfirmed aborted copy released");return 0;
-            }
-            const auto fingerprint=cspark::fingerprint_local_file(data);
-            try{cspark::publish_reserved_s3_file(catalog,"write",data,argv[3],fingerprint,nullptr,recovery/"uploaded.receipt");}
-            catch(const std::exception &){if(mode!="worker-reconcile" && mode!="worker-uncertain")throw;}
-            client.close_query(incarnation,task.spec.identity.query_id);
-            bool pending=false;try{client.release_publication(incarnation,task.spec.identity);}catch(const std::exception &){pending=true;}
-            if(!pending || !std::filesystem::exists(data))throw std::runtime_error("prepared publication lost recovery copy");
-            if(mode=="worker-reconcile" || mode=="worker-uncertain") {
-                const auto puts=client.stats().executions;
-                client.reconcile_publication(incarnation,task.spec.identity);client.reconcile_publication(incarnation,task.spec.identity);
-                if(store.published_files("write").size()!=1 || store.committed("write") || !std::filesystem::exists(data) || client.stats().executions!=puts)
-                    throw std::runtime_error("historical reconciliation executed or committed computation");
-                store.abort_write("write");bool aborted=false;
-                try{client.reconcile_publication(incarnation,task.spec.identity);}catch(const std::exception &){aborted=true;}
-                if(!aborted)throw std::runtime_error("aborted historical publication reconciled");return 0;
-            }
-            if(mode=="worker-aborted") {
-                store.abort_write("write");bool retained=false;
-                try{client.release_publication(incarnation,task.spec.identity);}catch(const std::exception &){retained=true;}
-                if(!retained || !std::filesystem::exists(data))throw std::runtime_error("present aborted object lost recovery copy");
-                const auto fenced=store.fence_orphan_files("write");if(fenced.size()!=1)throw std::runtime_error("publication not fenced");
-                cspark::remove_s3_receipt(fenced[0].uri,{static_cast<uint64_t>(fenced[0].bytes),fenced[0].sha256});
-                client.release_publication(incarnation,task.spec.identity);client.release_publication(incarnation,task.spec.identity);
-            } else if(mode=="worker-restart") {
-                bool locked=false;try{cspark::WorkerServer duplicate({"127.0.0.1",0},"127.0.0.1",root/"worker");}catch(const std::exception &){locked=true;}
-                if(!locked)throw std::runtime_error("duplicate Worker root admitted");worker.reset();
-                worker=make_registered_worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
-                cspark::NetworkClient restarted(worker->endpoint(),3000);const auto current=worker->incarnation();
-                if(current==incarnation)throw std::runtime_error("restart reused incarnation");
-                restarted.reconcile_previous_publication(current,incarnation,task.spec.identity);
-                store.commit({"write","table","orders",0,std::string(argv[3])+".metadata",cspark::raw_schema()});
-                const auto marker=recovery.parent_path().parent_path()/"exclusive-root-v1";
-                std::filesystem::rename(marker,marker.string()+".held");bool unproven=false;
-                try{restarted.release_previous_publication(current,incarnation,task.spec.identity);}catch(const std::exception &){unproven=true;}
-                std::filesystem::rename(marker.string()+".held",marker);
-                if(!unproven)throw std::runtime_error("unproven previous session released");
-                restarted.release_previous_publication(current,incarnation,task.spec.identity);
-                restarted.release_previous_publication(current,incarnation,task.spec.identity);
-            } else {
-                store.commit({"write","table","orders",0,std::string(argv[3])+".metadata",cspark::raw_schema()});
-                bool stale=false;try{client.release_publication("stale",task.spec.identity);}catch(const std::exception &){stale=true;}
-                if(!stale)throw std::runtime_error("stale incarnation released publication");
-                const auto binary=std::filesystem::absolute(argv[0]).parent_path()/"cspark";
-                const auto release_cli=[&](const std::string &stage,bool success) {
-                    std::vector<std::string> args{binary.string(),"release-publication",worker->endpoint().str(),incarnation,"publish",stage,"0","0"};
-                    std::vector<char *> pointers;for(auto &arg:args)pointers.push_back(arg.data());pointers.push_back(nullptr);
-                    pid_t child=-1;if(posix_spawn(&child,binary.c_str(),nullptr,nullptr,pointers.data(),environ))throw std::runtime_error("cannot launch release CLI");
-                    int code=0;pid_t waited;do{waited=waitpid(child,&code,0);}while(waited<0 && errno==EINTR);
-                    if(waited!=child || !WIFEXITED(code) || (WEXITSTATUS(code)==0)!=success)throw std::runtime_error("unexpected release CLI outcome");
-                };
-                release_cli("-1",false);release_cli("4294967296",false);
-                if(!std::filesystem::exists(data))throw std::runtime_error("invalid CLI removed recovery data");
-                release_cli("0",true);release_cli("0",true);
-            }
-            if(std::filesystem::exists(recovery))throw std::runtime_error("authorized historical copy retained");return 0;
-        }
+
         if (std::string(argv[1]).rfind("reserved-", 0) == 0) {
             const std::string mode = argv[1];
             const auto root = std::filesystem::absolute(argv[2]).parent_path() / mode;
