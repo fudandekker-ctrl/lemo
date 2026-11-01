@@ -380,6 +380,8 @@ Shared 没有原生计算 Region，故采用 session 的 NodeId→owned 节点�
 
 来源证据为固定 PostgreSQL 17.4 `execTuples.c::ExecTypeFromTLInternal` 与 `tupdesc.c::TupleDescInitEntry`（表达式结果描述保守初始化 attnotnull=false）、`printtup.c` 的 RowDescription，以及固定 DuckDB v2.0.0 `count.cpp` 的 COUNT/COUNT_STAR BIGINT 非空结果和 `test/sql/aggregate/aggregates/test_count.test`。PG 还核对了 `src/test/regress/sql/aggregates.sql` 的 COUNT/分组场景。保留差异是 cspark 显式区分公开视图与分布式内部证明，不改变两引擎的计算或引入新类型；未运行上游测试。
 
+闭合原生区域中的 COUNT/COUNT_STAR 也保留其非空证明：按原生列绑定穿过直接投影和 Filter/Limit/Order/TopN，不凭公共 Schema 收窄，也不跨越可能补 NULL 的 Join 或任意计算表达式。此适配另核对固定 DuckDB v2.0.0 的 `propagate_projection.cpp`、`propagate_columnref.cpp` 与 `test_count_star.test`；只传递已知 COUNT 语义，不复制统计优化器或改变聚合执行。`native_physical_pipeline` 增补普通、空及全 NULL 输入上的全局/分组 COUNT、COUNT_STAR 与宽 SUM 混合结果，以及伪造 SUM 非空声明的拒绝断言。
+
 真实 `pg_resident --case physical-result-contract` 的 7 场景（COUNT(*)、nullable 参数 COUNT、空 COUNT、分组、Join 后计数、Union 计数、常量输出）已通过，与 DuckDB oracle 比较结果、类型和公共名称。报告为 `runs/test-runner/20261030T111025Z-bbb743c1/report.json`，逐场景记录 `runs/pg-resident-ki_0sffz/physical-result-contract.json`。合同测试覆盖内部证明保留、终端标记、普通边界不放宽、禁止无证明收窄和类型/字段身份变更；原生编码另有标记缺失及类型/字段/收窄篡改负例。不扩展 HUGEINT、NOT NULL 表达式证明或重复公共标签支持。
 
 ### 显式列槽映射的实现边界

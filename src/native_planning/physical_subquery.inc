@@ -46,6 +46,40 @@ bool closed_grouping_nonnull(const Expression &expression, const NativeQueryBloc
     return aggregate.function == "count" || aggregate.function == "count_star";
 }
 
+// Keep native output proofs across a closed region's aliases. COUNT finalizes
+// to a value even for empty/all-NULL input. Do not infer this from the public
+// Schema, or carry it through joins that can null-extend an aggregate result.
+bool closed_output_nonnull(d::LogicalOperator &op, size_t ordinal) {
+    using K = d::LogicalOperatorType;
+    const auto outputs = op.GetColumnBindings();
+    if (ordinal >= outputs.size()) return false;
+    if (op.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        const auto &aggregate = op.Cast<d::LogicalAggregate>();
+        if (ordinal < aggregate.groups.size()) return false;
+        const auto index = ordinal - aggregate.groups.size();
+        if (index >= aggregate.expressions.size()) return false;
+        const auto &expression = *aggregate.expressions[index];
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
+        const auto &call = expression.Cast<d::BoundAggregateExpression>();
+        const auto name = call.Function().GetName().GetIdentifierName();
+        return call.GetReturnType() == d::LogicalType::BIGINT && (name == "count" || name == "count_star");
+    }
+    if (op.children.size() != 1) return false;
+    auto binding = outputs[ordinal];
+    if (op.type == K::LOGICAL_PROJECTION) {
+        const auto &expression = *op.expressions.at(ordinal);
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        const auto &reference = expression.Cast<d::BoundColumnRefExpression>();
+        if (reference.Depth()) return false;
+        binding = reference.Binding();
+    } else if (op.type != K::LOGICAL_FILTER && op.type != K::LOGICAL_LIMIT &&
+               op.type != K::LOGICAL_ORDER_BY && op.type != K::LOGICAL_TOP_N) return false;
+    auto &child = *op.children.front();
+    const auto inputs = child.GetColumnBindings();
+    const auto found = std::find(inputs.begin(), inputs.end(), binding);
+    return found != inputs.end() && closed_output_nonnull(child, found - inputs.begin());
+}
+
 static bool consumes_all_rows(d::LogicalOperatorType kind) {
     return kind==d::LogicalOperatorType::LOGICAL_PROJECTION || kind==d::LogicalOperatorType::LOGICAL_FILTER ||
         kind==d::LogicalOperatorType::LOGICAL_ORDER_BY || kind==d::LogicalOperatorType::LOGICAL_UNION ||
@@ -682,8 +716,9 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
     }
     for (size_t i = 0; i < types.size(); ++i) {
         const auto slot=public_slots[i];
-        const bool nonnull=grouping && slot && !grouping->output_schema[*slot].nullable &&
-            closed_grouping_nonnull(grouping->projections[*slot].expression,*grouping);
+        const bool nonnull=closed_output_nonnull(op,i) ||
+            (grouping && slot && !grouping->output_schema[*slot].nullable &&
+             closed_grouping_nonnull(grouping->projections[*slot].expression,*grouping));
         columns.push_back({allocate_id<p::ValueId>(next_value), "__closed_" + std::to_string(i),
             types[i], !nonnull, boundary_role(op.types[i]), comparison(op.types[i])});
     }

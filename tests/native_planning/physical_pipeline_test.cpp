@@ -220,6 +220,35 @@ NativeQuery mixed_global_finalize_query(const TableCatalog &tables, const std::s
     query.native_blocks.front().aggregates.back().distinct=true;
     return query;
 }
+NativeQuery nonnull_count_finalize_query(const TableCatalog &tables, const std::string &source, bool grouped) {
+    auto query=global_finalize_query(tables,source);
+    auto &block=query.native_blocks.front();
+    auto count=*block.projections.back().expression;count.nullable=false;
+    block.projections.back().expression=std::make_shared<const BoundExpression>(count);
+    block.output_schema.back().nullable=false;
+    block.aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
+    count.integer=block.aggregates.size();
+    block.projections.push_back({"nstar",std::make_shared<const BoundExpression>(count)});
+    if(grouped) {
+        const auto key=test::query_column(query,1,"k");block.groups={key};
+        block.projections.insert(block.projections.begin(),{"k",key});
+    }
+    test::query_outputs(query,block.projections);
+    auto build=build_native_physical_query(query,tables);
+    const auto &columns=build.plan.plan().result().columns;
+    check(!columns[columns.size()-1].nullable && !columns[columns.size()-2].nullable,
+        "closed COUNT outputs lost their native non-NULL proof");
+    auto invalid=query;
+    const auto total=grouped?2:1;
+    invalid.native_blocks.front().output_schema[total].nullable=false;
+    bool rejected=false;
+    try { (void)build_native_physical_query(invalid,tables); }
+    catch(const physical::PhysicalCapabilityUnavailable &error) {
+        rejected=std::string(error.what()).find("public NOT NULL output")!=std::string::npos;
+    }
+    check(rejected,"closed SUM accepted an unproven public NOT NULL declaration");
+    return query;
+}
 NativeQuery limited_global_finalize_query(const TableCatalog &tables, const std::string &source,
                                         uint64_t limit=100, uint64_t offset=0, uint32_t precision=38) {
     auto query=test::scan_query_fixture(source,tables.at(source));
@@ -2443,6 +2472,16 @@ int main() {
         scenarios.push_back({"global_finalize_wide",global_finalize_query(tables,"wide"),
             "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM read_parquet(["+
                 sql_string(wide_a.string())+","+sql_string(wide_b.string())+"])"});
+        for(const auto &source:{std::string("l"),std::string("allnull"),std::string("empty")}) {
+            const auto input=source=="allnull"?"read_parquet("+sql_string(allnull.string())+")":left;
+            for(bool grouped:{false,true}) {
+                const auto sql=std::string("SELECT ")+(grouped?"k,":"")+
+                    "avg(v),sum(v)::DECIMAL(38,0),count(v),count(*) FROM "+input+
+                    (source=="empty"?" WHERE false":"")+(grouped?" GROUP BY k":"");
+                scenarios.push_back({"nonnull_count_"+source+(grouped?"_grouped":"_global"),
+                    nonnull_count_finalize_query(tables,source,grouped),sql});
+            }
+        }
         verify_global_aggregate_finalize(mixed_global_finalize_query(tables,"l"),tables);
         scenarios.push_back({"mixed_global_finalize",mixed_global_finalize_query(tables,"l"),
             "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM "+left});
