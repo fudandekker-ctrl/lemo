@@ -1685,12 +1685,15 @@ void pushed_task_status(const fs::path &root) {
     for(const auto &query:{std::string{},std::string(81,'q'),std::string("q\0x",3)}) {
         invalid=sample;invalid.identity.query_id=query;
         rejects([&]{validate_task_status_updates({invalid});});
-        rejects([&]{encode_task_status_updates({invalid});});
     }
-    const auto decoded=decode_task_status_updates(encode_task_status_updates({sample}));
-    check(decoded.size()==1 && decoded[0].identity==sample.identity && decoded[0].sequence==1 && decoded[0].state=="running","task status wire roundtrip");
-    for(const auto &wire:{"CSPARK_TASK_STATUS_UPDATES 2 0","CSPARK_TASK_STATUS_UPDATES 1 65","CSPARK_TASK_STATUS_UPDATES 1 0 junk", "CSPARK_TASK_STATUS_UPDATES 1 1 0 \"q\" 1 0 0 succeeded"})
-        rejects([&]{decode_task_status_updates(wire);});
+    wire::TaskStatusUpdatesRequest request;
+    *request.add_updates()=protobuf::to_wire(sample);
+    wire::TaskStatusUpdatesRequest decoded;
+    check(decoded.ParseFromString(request.SerializeAsString()) && decoded.updates_size()==1,"task status protobuf roundtrip");
+    const auto restored=protobuf::from_wire(decoded.updates(0));
+    validate_task_status_updates({restored});
+    check(restored.identity==sample.identity && restored.sequence==sample.sequence && restored.state==sample.state,
+        "task status protobuf lost notice fields");
     TaskSchedulerImpl owner;auto backend=std::make_unique<PushedStatusBackend>();auto *remote=backend.get();
     std::atomic<unsigned> selected{0},released{0};
     NetworkSchedulingCallbacks callbacks;

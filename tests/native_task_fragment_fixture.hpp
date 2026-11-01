@@ -7,6 +7,23 @@
 #include <stdexcept>
 
 namespace cspark::test {
+// Scheduling fan-in fixtures consume every parent in one Task. A real global
+// order preserves the row bag and supplies a complete-input contract; a plain
+// UNION may instead be proven partition-local by the production compiler.
+inline NativeQuery ordered_dependency_query_fixture(NativeQuery query) {
+    const auto schema = query.native_blocks.at(query.native_root - 1).output_schema;
+    NativeQueryBlock ordered;
+    ordered.inputs = {{0, query.native_root, "dependency", schema}};
+    ordered.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}}; ordered.join_root = 1;
+    ordered.output_schema = schema;
+    for (const auto &field : schema) {
+        const auto value = bind_column(1, "dependency", schema, field.name);
+        ordered.projections.push_back({field.name, value});
+        ordered.order.push_back({value, false, false});
+    }
+    query.native_blocks.push_back(std::move(ordered)); query.native_root = query.native_blocks.size();
+    return query;
+}
 // Fixed Task fixtures own their input/output domain. Bind the query with the
 // production compiler and encode its complete native tree; do not select a
 // distributed strategy, construct a Stage graph, or translate LocalPlan nodes.

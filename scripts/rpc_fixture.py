@@ -113,16 +113,11 @@ def call(connection, command, body='', timeout=5):
                     worker,incarnation,endpoint=t.text(),t.text(),t.text();host,port=endpoint.rsplit(':',1)
                     method='RegisterWorker';request=m.WorkerRegistrationRequest(worker_id=worker,incarnation=incarnation,endpoint=v.Endpoint(host=host,port=int(port)))
                     format_response=lambda r:quote(r.registration)+(' '+str(r.lease_ms) if verb=='register_with_lease' else '')
-                elif verb in ('heartbeat','heartbeat_report','task_status_updates'):
+                elif verb in ('heartbeat','heartbeat_report'):
                     args=dict(worker_id=t.text(),incarnation=t.text(),registration=t.text())
-                    method={'heartbeat':'Heartbeat','heartbeat_report':'HeartbeatReport','task_status_updates':'TaskStatusUpdates'}[verb]
+                    method={'heartbeat':'Heartbeat','heartbeat_report':'HeartbeatReport'}[verb]
                     if verb=='heartbeat_report':request=m.HeartbeatReportRequest(**args,inventory=convert('decode-inventory',t.text(),v.WorkerInventory))
-                    elif verb=='heartbeat':request=m.HeartbeatRequest(**args)
-                    else:
-                        u=Tokens(t.text());assert u.text()=='CSPARK_TASK_STATUS_UPDATES' and u.number()==1
-                        request=m.TaskStatusUpdatesRequest(**args)
-                        for _ in range(u.number()):request.updates.add(sequence=u.number(),identity=v.TaskIdentity(query_id=u.text(),stage_id=u.number(),task_id=u.number(),attempt_id=u.number()),state=u.text())
-                        u.end()
+                    else:request=m.HeartbeatRequest(**args)
                     format_response=lambda r:r.state
                 elif verb in ('drain','resume'):
                     method='DrainWorker';request=m.DrainWorkerRequest(worker_id=t.text(),enabled=verb=='drain');format_response=lambda r:r.state

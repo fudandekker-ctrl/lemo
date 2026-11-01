@@ -127,7 +127,9 @@ void worker_status_outbox(const fs::path &root) {
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="running";});
     const auto running=worker.task_status_updates(task.registration);
     check(running.size()==1 && running[0].state=="running" && notifications>=2,"Worker did not actively notify running state");
-    check(encode_task_status_updates(worker.task_status_updates(task.registration))==encode_task_status_updates(running),"unacknowledged update was not retained");
+    const auto retained=worker.task_status_updates(task.registration);
+    check(retained.size()==1 && retained[0].sequence==running[0].sequence && retained[0].identity==running[0].identity &&
+        retained[0].state==running[0].state,"unacknowledged update was not retained");
     client.cancel(worker.incarnation(),task.spec.identity);
     wait([&]{const auto pending=worker.task_status_updates(task.registration);return !pending.empty() && pending[0].state=="cancelled";});
     const auto terminal=worker.task_status_updates(task.registration);
@@ -152,11 +154,13 @@ void worker_status_outbox(const fs::path &root) {
     NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"master");
     ClusterFixture rpc_master(master,[&](const std::string &wire) {
         std::string response;if(handle_membership_request(registry,wire,response))return response;
-        std::istringstream in(wire);std::string magic,version,command,id,incarnation,generation,payload;
-        in>>magic>>version>>command>>std::quoted(id)>>std::quoted(incarnation)>>std::quoted(generation)>>std::quoted(payload);
-        check(command=="task_status_updates" && bool(in),"unexpected status retry fixture request");
-        registry.task_status_sender(id,incarnation,generation);
-        for(const auto &update:decode_task_status_updates(payload))if(terminal_task_status(update.state)) {
+        throw std::runtime_error("unexpected membership fixture request");
+    },[&](const wire::TaskStatusUpdatesRequest &request) {
+        registry.task_status_sender(request.worker_id(),request.incarnation(),request.registration());
+        std::vector<TaskStatusUpdate> updates;
+        for(const auto &value:request.updates())updates.push_back(protobuf::from_wire(value));
+        validate_task_status_updates(updates);
+        for(const auto &update:updates)if(terminal_task_status(update.state)) {
             if(terminal_deliveries.fetch_add(1)==0) {retried_sequence=update.sequence;throw NetworkError("fixture dropped terminal ACK after receive");}
             check(update.sequence==retried_sequence,"lost ACK retry changed terminal revision");
         }

@@ -338,7 +338,7 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 ### 查询载体与历史测试隔离
 
-Worker inventory 的旧文本解码仅归 `tests/worker_inventory_fixture.hpp`，供故障宿主和测试消息转换使用；生产协议库不再公开该解码入口。生产仍使用类型化 protobuf inventory。
+Worker inventory 的旧文本解码仅归 `tests/worker_inventory_fixture.hpp`，供故障宿主和测试消息转换使用；生产协议库不再公开该解码入口。生产仍使用类型化 protobuf inventory。任务状态通知已删除旧文本编解码；故障夹具直接接收 protobuf 通知，校验、注册围栏及丢 ACK 重试断言保持。
 
 生产查询载体为 `plan/native_query.hpp` 的 NativeQuery；元数据绑定为 `plan/source_binding.hpp` 的 SourceBinding。Cluster SubmitPlan/SubmitWritePlan 与 ReadContext 分别使用这两种 protobuf 消息。Statement v2 的 INSERT 目标不含查询图，旧 Statement v1/BoundPlan 不作为运行兼容入口。
 

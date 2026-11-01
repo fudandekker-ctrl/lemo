@@ -38,6 +38,7 @@ inline NativeTaskFragment native_dependency_fragment(uint32_t inputs) {
         combined.left = merged.native_root; combined.right = branch; combined.output_schema = raw_schema();
         merged.native_blocks.push_back(std::move(combined)); merged.native_root = merged.native_blocks.size();
     }
+    if (inputs > 1) merged = ordered_dependency_query_fixture(std::move(merged));
     auto fragment = fixed_task_fragment(merged, tables);
     const auto scope = inputs == 1 ? NativePartitionScope::RowLocal : NativePartitionScope::Single;
     if (fragment.sources.size() != inputs || fragment.partitioning.scope != scope)
