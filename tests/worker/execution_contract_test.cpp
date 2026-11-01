@@ -1210,12 +1210,27 @@ int main(int argc,char **argv) {
             plan.nodes={empty};plan.outputs={{0,1,true}};const auto file=directory/"empty-native.parquet";
             {ParquetOutputWriter writer(executor,schema,{file});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             require(executor.query("SELECT * FROM read_parquet("+sql_string(file.string())+")").rows==0,"native empty emitted a phantom NULL row");
-            LocalPlanNode aggregate;aggregate.id=2;aggregate.kind=LocalNodeKind::Aggregate;aggregate.children={1};
-            aggregate.schema={{10,"n",{},false},{11,"total",{TypeKind::Decimal,38,2},true}};
-            aggregate.aggregates={{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Sum,column(0,schema[1])}};
-            plan.nodes.push_back(aggregate);plan.outputs={{0,2,true}};
+            NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+            NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";seed.schema=schema;
+            seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(schema[1].type),null_expression({TypeKind::Varchar})}};
+            NativeQueryBlock block;block.inputs={seed};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+            block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{}, {},0,{}});
+            for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"empty",schema,field.name)});
+            block.output_schema=schema;query.native_blocks={block};
+            const auto bind_plan=[&] {
+                const auto fragment=decode_native_task_fragment(encode_native_task_fragment(test::fixed_task_fragment(query,{})));
+                require(fragment.sources.empty(),"native empty acquired an external input");
+                return DuckDBPlan{[fragment](duckdb::Connection &connection) {
+                    return restore_native_task(connection,fragment,{});
+                }};
+            };
+            DuckDBExecutor empty_executor(instance);
+            auto &aggregate=query.native_blocks.front();aggregate.aggregation=true;
+            aggregate.aggregates={{"count_star",{},{}},{"sum",{TypeKind::Decimal,38,2},{bind_column(1,"empty",schema,"v")}}};
+            test::query_outputs(query,{{"n",test::aggregate_reference({},1,false)},{"total",test::aggregate_reference({TypeKind::Decimal,38,2},2)}});
+            aggregate.output_schema={{10,"n",{},false},{11,"total",{TypeKind::Decimal,38,2},true}};
             const auto output=directory/"empty-native-aggregate.parquet";
-            {ParquetOutputWriter writer(executor,aggregate.schema,{output});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            {ParquetOutputWriter writer(empty_executor,aggregate.output_schema,{output});empty_executor.query(bind_plan(),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
             require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE n=0 AND total IS NULL").rows==1,"empty global aggregate lost initial row");
         }
 
@@ -1921,16 +1936,8 @@ int main(int argc,char **argv) {
                 const auto wire = encode_remote_task(remote);
                 require(encode_remote_task(decode_remote_task(wire)) == wire,"remote table publication lost typed intent");
             }
-            writing.table_output->schema[0].nullable = false;
-            bool rejected_null = false;
-            try { execute_task(writing,&executor); } catch (const std::runtime_error &error) {
-                rejected_null = std::string(error.what()).find("NULL violates task schema contract") != std::string::npos;
-            }
-            require(rejected_null && !fs::exists(writing.output_directory) && !fs::exists(writing.output_directory.string()+".tmp"),
-                "table NOT NULL constraint published candidates or leaked files");
-            writing.table_output->schema[0].nullable = true; writing.output_directory = directory/"table-values";
             // Keep the LocalPlan value for the protocol/rejection assertions;
-            // successful execution uses the production native fragment.
+            // both execution outcomes use the production native fragment.
             auto native_writing=writing;
             const TableDefinition table_source({left_file},schema);
             auto table_query=test::scan_query_fixture("table_values_input",table_source);
@@ -1938,6 +1945,17 @@ int main(int argc,char **argv) {
             native_writing.local_plan.reset();
             native_writing.native_fragment=test::fixed_task_fragment(table_query,{{"table_values_input",table_source}});
             native_writing.input_ports={{native_writing.native_fragment->sources.at(0).port,{0}}};
+            writing.table_output->schema[0].nullable = false;
+            native_writing.table_output->schema[0].nullable=false;
+            bool rejected_null = false;
+            try { DuckDBExecutor table_connection(instance);execute_task(native_writing,&table_connection); } catch (const std::runtime_error &error) {
+                rejected_null = std::string(error.what()).find("NULL violates task schema contract") != std::string::npos;
+            }
+            require(rejected_null && !fs::exists(writing.output_directory) && !fs::exists(writing.output_directory.string()+".tmp"),
+                "table NOT NULL constraint published candidates or leaked files");
+            writing.table_output->schema[0].nullable = true; writing.output_directory = directory/"table-values";
+            native_writing.table_output->schema[0].nullable=true;
+            native_writing.output_directory=writing.output_directory;
             {
                 DuckDBExecutor table_connection(instance);
                 execute_task(native_writing,&table_connection);
