@@ -23,9 +23,7 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
     AqeTelemetry::Scope expected_timer(telemetry, AqeTelemetry::ExpectedBuild);
     std::set<uint32_t> unique;
     for (auto id : stages) {
-        if (!unique.insert(id).second || ready_.count(id)) throw std::runtime_error("adaptive stage duplicated or materialized");
-        for (const auto &entry : latest_attempts_) if (entry.first.first == id)
-            throw std::runtime_error("adaptive stage has selected attempts");
+        if (!unique.insert(id).second) throw std::runtime_error("adaptive stage duplicated");
         const auto updated = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
         const auto previous = std::find_if(plan_.stages.begin(), plan_.stages.end(), [&](const auto &s) { return s.id == id; });
         if (updated == plan.stages.end() || previous == plan_.stages.end()) throw std::runtime_error("adaptive stage missing");
@@ -60,7 +58,7 @@ MaterializationState::MaterializationState(const ExecutionPlan &plan, std::strin
     // the encoder's existing mandatory independent decode, not caller aliases.
     encode_plan(plan, query_, &plan_);
 }
-const Materialization &MaterializationState::commit(uint32_t dataset, const std::vector<ResultManifest> &selected) {
+const Materialization &MaterializationState::build(uint32_t dataset, const std::vector<ResultManifest> &selected) {
     // Validate a complete selection before touching a previously ready generation.
     Materialization value;
     value.statistics = summarize_selected(dataset, selected);
@@ -71,41 +69,14 @@ const Materialization &MaterializationState::commit(uint32_t dataset, const std:
         if (a.output.port != b.output.port) return a.output.port < b.output.port;
         return a.output.partition < b.output.partition;
     });
-    for (const auto &manifest : selected) {
-        const auto &id = manifest.identity;
-        const auto previous = latest_attempts_.find({dataset, id.task_id});
-        if ((previous != latest_attempts_.end() && id.attempt_id < previous->second) ||
-            invalidated_.count({dataset, id.task_id, id.attempt_id}))
-            throw std::runtime_error("materialization cannot select stale/invalidated attempt");
-    }
-    const auto previous = ready_.find(dataset);
-    if (previous != ready_.end()) {
-        bool same = previous->second.blocks.size() == value.blocks.size();
-        for (size_t i = 0; i < value.blocks.size() && i < previous->second.blocks.size(); ++i) {
-            const auto &a = previous->second.blocks[i]; const auto &b = value.blocks[i];
-            if (a.producer == b.producer && (a.output.partition != b.output.partition || a.output.port != b.output.port ||
-                a.output.path != b.output.path || a.output.rows != b.output.rows || a.output.bytes != b.output.bytes))
-                throw std::runtime_error("materialization changed immutable attempt output");
-            same = same && a.producer == b.producer;
-        }
-        if (same) return previous->second;
-    }
-    for (const auto &manifest : selected)
-        latest_attempts_[{dataset, manifest.identity.task_id}] = manifest.identity.attempt_id;
     auto &generation = generations_[dataset];
     if (generation == std::numeric_limits<uint64_t>::max()) throw std::runtime_error("materialization generation overflow");
     value.generation = ++generation;
     ready_[dataset] = std::move(value);
     return ready_.at(dataset);
 }
-bool MaterializationState::invalidate(const TaskIdentity &producer) {
-    const auto found = ready_.find(producer.stage_id);
-    if (found == ready_.end()) return false;
-    const auto &selected = found->second.statistics.selected;
-    if (std::find(selected.begin(), selected.end(), producer) == selected.end()) return false;
-    invalidated_.emplace(producer.stage_id, producer.task_id, producer.attempt_id);
-    ready_.erase(found);
-    return true;
+void MaterializationState::discard(uint32_t dataset) {
+    ready_.erase(dataset);
 }
 const Materialization *MaterializationState::ready(uint32_t dataset) const {
     const auto found = ready_.find(dataset);

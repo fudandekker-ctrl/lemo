@@ -1,3 +1,4 @@
+#include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
@@ -2438,8 +2439,9 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
                 manifest.outputs.push_back({bucket,"/tmp/coalesce-block-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,port.port});
         manifests.push_back(std::move(manifest));
     }
-    MaterializationState materialization(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
-    const auto &view = materialization.commit(parent_id,manifests);
+    OutputTracker materialization(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+    cspark::test::register_outputs(materialization,manifests);
+    const auto &view = *materialization.complete(parent_id);
     auto stale = view; stale.generation = 0;
     rejected = false;
     try { (void)coalesce_stage_partitions(plan,sink->id,stale); }
@@ -2455,7 +2457,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     AdaptivePlanState accepted(plan,"coalesce-contract");
     check(accepted.append(plan,view,*decision),"physical revision failed live proof validation");
     const auto validated=accepted.validated_plan();
-    MaterializationState installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+    OutputTracker installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});

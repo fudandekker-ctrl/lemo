@@ -200,7 +200,7 @@ int main() {
         rejects([&]{validate_plan(split);});
         auto incomplete=coalesced_plan;incomplete.stages[1].tasks[0].inputs.pop_back();
         rejects([&]{validate_plan(incomplete);});
-        MaterializationState runtime(coalesced_plan, "q", std::string(64, 'a'));
+        OutputTracker runtime(coalesced_plan, "q", std::string(64, 'a'));
         std::vector<ResultManifest> selected;
         for (uint32_t task = 0; task < 2; ++task) {
             ResultManifest manifest{{"q", 7, task, 0}, {}};
@@ -210,20 +210,20 @@ int main() {
         }
         tracker_contract(coalesced_plan,selected);
         check(!runtime.ready(7));
-        const auto &materialized = runtime.commit(7, selected);
+        for (const auto &manifest : selected) runtime.register_selected(tracked(manifest));
+        const auto &materialized = *runtime.complete(7);
         check(materialized.generation == 1 && materialized.blocks.size() == 8 &&
             materialized.statistics.port_partitions.at({0,3}).rows == 6);
-        check(runtime.commit(7, selected).generation == 1);
+        check(runtime.complete(7)->generation == 1);
         auto changed = selected; changed[0].outputs[0].bytes++;
-        rejects([&] { runtime.commit(7, changed); });
-        auto duplicate = selected; duplicate[1] = selected[0];
-        rejects([&] { runtime.commit(7, duplicate); });
-        check(runtime.ready(7)->generation == 1);
+        rejects([&] { runtime.register_selected(tracked(changed.front())); });
+        check(runtime.materialization(7)->generation == 1);
         check(!runtime.invalidate({"q", 7, 0, 9}));
         check(runtime.invalidate(selected[0].identity) && !runtime.ready(7));
-        rejects([&] { runtime.commit(7, selected); });
+        rejects([&] { runtime.register_selected(tracked(selected.front())); });
         selected[0].identity.attempt_id = 1;
-        check(runtime.commit(7, selected).generation == 2);
+        runtime.register_selected(tracked(selected.front()));
+        check(runtime.complete(7)->generation == 2);
         check(!runtime.invalidate({"q", 7, 0, 0}));
         std::cout << "PASS materialization, output tracking, source partitions and adaptive contracts\n";
         return 0;
