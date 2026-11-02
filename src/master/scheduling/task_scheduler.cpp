@@ -269,14 +269,10 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             manager.event_emitted_ = true;
             withdraw(manager);
         }
-        if (!manager.zombie_ && manager.finished()) {
+        const bool completed = !manager.zombie_ && manager.finished();
+        if (completed)
             events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}});
-            for (const auto &request : manager.requests_) {
-                const auto key = remote_task_key(request.spec.identity);
-                pushed_status_.erase(key); attempt_locations_.erase(key);
-            }
-            withdraw(manager); it = task_sets_.erase(it);
-        } else if (manager.zombie_ && !manager.in_flight()) {
+        if (completed || (manager.zombie_ && !manager.in_flight())) {
             for (const auto &request : manager.requests_) {
                 const auto key = remote_task_key(request.spec.identity);
                 pushed_status_.erase(key); attempt_locations_.erase(key);

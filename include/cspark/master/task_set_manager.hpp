@@ -62,6 +62,10 @@ private:
     void queue_task(size_t index);
     void arm(size_t index, Clock::time_point when);
     void refresh_task(size_t index);
+    // Local running state/index removal only. Confirmed completion releases
+    // Registry resources separately; unknown termination keeps its reservation.
+    void remove_running_attempt(size_t index, TaskSchedulerQuery &scheduler,
+        std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers);
     void release_preparation(Task &task, TaskSchedulerQuery &scheduler);
     void release_result_read(Task &task, TaskSchedulerQuery &scheduler);
     void release_submission(Task &task, TaskSchedulerQuery &scheduler);
