@@ -65,7 +65,7 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 四个语义入口分别使用 `--case resident-windows` / `resident-relations` / `resident-values` / `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 执行/Shuffle 总计检查归 `pg_resident`，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
 
-`pg_native_query` 大包也按行为拆为六个独立 E2E 入口；每项仍经相同 PG/master/双 Worker fixture、五分区请求配置和原 180 秒期限（实际计划布局以 Explain 为准）。`pg_native_query_checks.py` 仅维护公共 codec/Explain 与 pinned DuckDB oracle 比较，场景通过显式参数接收所需 helper，不共享其他测试的连接、Prepared Statement 或权限状态。
+`pg_native_query` 大包也按行为拆为九个独立 E2E 入口；每项仍经相同 PG/master/双 Worker fixture、五分区请求配置和原 180 秒期限（实际计划布局以 Explain 为准）。`pg_native_query_checks.py` 仅维护公共 codec/Explain 与 pinned DuckDB oracle 比较，场景通过显式参数接收所需 helper，不共享其他测试的连接、Prepared Statement 或权限状态。
 
 | 入口 | case / 源码 | 唯一场景责任 |
 |---|---|---|
@@ -74,11 +74,14 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_native_query_joins` | `native-query-joins` / `pg_native_query_joins.py` | LEFT/RIGHT/FULL、完整非等值 Join、多关系树、NULL/空输入、聚合/排序消费者及缓存撤权 |
 | `pg_native_query_scopes` | `native-query-scopes` / `pg_native_query_scopes.py` | 派生作用域、DISTINCT、UNION/INTERSECT/EXCEPT 的 ALL/去重行袋、共享 CTE、投影裁剪、需求错误和缓存撤权 |
 | `pg_native_query_windows` | `native-query-windows` / `pg_native_query_windows.py` | 排名/帧/窗口值/统计、数值与日历 RANGE、动态参数、Describe、函数/关系撤权 |
-| `pg_native_query_aggregates` | `native-query-aggregates` / `pg_native_query_aggregates.py` | DISTINCT/FILTER/统计聚合、GROUPING SETS/ROLLUP/CUBE、多 COUNT/REGR_COUNT、分布式状态合并、溢出、参数/Describe/ACL |
+| `pg_native_query_aggregates` | `native-query-aggregates` / `pg_native_query_aggregates.py` | DISTINCT/FILTER/统计聚合描述、NULL/空输入、消费者、参数和原函数 ACL |
+| `pg_native_query_grouping_sets` | `native-query-grouping-sets` / `pg_native_query_grouping_sets.py` | GROUPING SETS/ROLLUP/CUBE、重复集合/NULL provenance、GROUPING 类型、参数/Portal/ACL |
+| `pg_native_query_counts` | `native-query-counts` / `pg_native_query_counts.py` | PG 多参数 COUNT/REGR_COUNT、NULL 元组、DISTINCT/FILTER、窗口、2..100 参数及超限、Describe/Portal/ACL；保留浮点 STRUCT 已知失败 |
+| `pg_native_query_aggregate_execution` | `native-query-aggregate-execution` / `pg_native_query_aggregate_execution.py` | Join 后分组 Hash/全局 Gather、状态结果、HAVING、溢出与后续可用性、空输入/NULL、参数与公开类型 |
 
-原大包末尾依赖 `native_single`、`native_left/right/full/multi`、`native_composition` 的缓存撤权检查分别迁回 core、joins、scopes；各组自行准备权限角色。windows 与 aggregates 各自建立原 `native_window_reader` 角色，不依赖先运行另一组。原 SQL、错误/Describe/缓存/Portal 断言保留，独立运行所需前提各自准备；E2E 不再固定 Stage 数/ID、旧策略文字、片段 scope/protocol 编号或强制无 Gather。公共原生路径、禁用 fallback、EXPLAIN 不执行与 ANALYZE 执行、行袋/顺序和元信息仍由这些入口验证；节点、分布/端口、优化选择和能力号的合同归现有物理/codec/Worker 入口。不扩充功能覆盖或调整数据规模/超时。默认测试集合包含六项；单独 `pg_native_query` 或 `--case native-query` 不再代表迁出场景通过。
+原大包末尾依赖 `native_single`、`native_left/right/full/multi`、`native_composition` 的缓存撤权检查分别迁回 core、joins、scopes；各组自行准备权限角色。windows、aggregates、grouping_sets 与 counts 各自建立原 `native_window_reader` 角色，不依赖先运行另一组。原 SQL、错误/Describe/缓存/Portal 断言保留，独立运行所需前提各自准备；E2E 不再固定 Stage 数/ID、旧策略文字、片段 scope/protocol 编号或强制无 Gather。公共原生路径、禁用 fallback、EXPLAIN 不执行与 ANALYZE 执行、行袋/顺序和元信息仍由这些入口验证；节点、分布/端口、优化选择和能力号的合同归现有物理/codec/Worker 入口。不扩充功能覆盖或调整数据规模/超时。默认测试集合包含九项；单独 `pg_native_query` 或 `--case native-query` 不再代表迁出场景通过。
 
-旧计划形状断言已按上述责任整理，普通 GROUP BY 的隐含 grouping set 已按固定 DuckDB 语义展开；RIGHT JOIN 的扩展统计隔离及 RANGE 的可逆类型提升已经实现，五个非聚合 PG 入口及选定 Worker/物理/codec/网络交互通过；精确字段的内部 STRUCT 复合键已接入通用值 codec；聚合入口在 DOUBLE 复合键被拒绝，整体尚未通过；逐例继续的临时诊断观察到同一问题的四个场景失败，其余聚合场景执行通过（测试已恢复，非正式入口通过）；结果、对照证据和后续处理边界见[当前未闭合项](../work-items/native-planning-completion.md#pg-native-query-split-open)。不得把拆分完成写成六组已通过。
+旧计划形状断言已按上述责任整理，普通 GROUP BY 的隐含 grouping set、RIGHT JOIN 的扩展统计隔离、RANGE 可逆类型提升和精确字段 STRUCT codec 已实现。拆分后的聚合函数语义、GROUPING SETS、聚合执行三组通过；counts 仍在 DOUBLE 复合键被拒绝，后续场景不能记为通过。集成时一次 ROLLUP 超时在独立 grouping 入口中未复现，尚未定位根因。历史临时诊断与各制品的实际验证范围归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)，不得把拆分完成写成全部入口已通过。
 
 明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
 

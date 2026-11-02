@@ -714,6 +714,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 `runs/test-runner/20261102T083709Z-b4030a0d/report.json` 已越过原 DECIMAL 失败，随后暴露 DATE 同类提升（当轮仅接数值 cast），不记通过；改为统一使用上游可逆判定后的 `runs/test-runner/20261102T084040Z-af390f79/report.json` 中完整 `pg_native_query_windows` 48.31 秒通过，包括原数值/日历 RANGE、NULL/空域、负 offset 反馈、参数/Describe/ACL。未减少场景或改成近似身份比较。
 
+### 聚合测试按行为拆分
+
+原 `pg_native_query_aggregates` 拆成聚合函数语义（保留原名）、`pg_native_query_grouping_sets`、`pg_native_query_counts`、`pg_native_query_aggregate_execution` 四个 E2E 入口；各自责任与 case 归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。默认集合包含全部入口，原 180 秒期限、双 Worker、五分区请求、数据、SQL 与断言保留；新分组和计数入口独立建立原权限角色，不依赖前组会话。逐语句 AST 对照确认原场景完整迁移，仅增加各自需要的角色前提；不新增矩阵、不调整性能配置、不处理浮点键。原名现在仅代表聚合函数语义，不能用其单项通过声明迁出场景通过。
+
+拆分后最终报告 `runs/test-runner/20261102T091324Z-ecd59e45/report.json`：聚合函数语义 25.31 秒、GROUPING SETS 35.11 秒、聚合执行 14.24 秒通过；计数兼容 22.68 秒失败，仍为原 REGR_COUNT DISTINCT 的 DOUBLE STRUCT 能力拒绝，失败后的计数场景未执行。runner 合同 39 项和 documentation 6 项通过。此前集成 ROLLUP 超时在这次独立 grouping 入口中未复现，未修改产品实现或超时，不记为根因已修复。物理流水线、core/joins/windows、片段 codec 和模块边界复用同一产品制品的集成报告；本次只改变测试组织，不重跑无关 SQL/模块，不宣称全仓通过。计数兼容的浮点问题、额外覆盖和提速保持后置。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。

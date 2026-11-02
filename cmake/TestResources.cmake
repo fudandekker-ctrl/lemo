@@ -13,6 +13,7 @@ cspark_label_tests(resource_1
 )
 cspark_label_tests(resource_2
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   native_physical_reuse native_physical_adaptive
   pg_resident_protocol

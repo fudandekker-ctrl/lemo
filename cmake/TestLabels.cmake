@@ -30,6 +30,7 @@ cspark_label_tests(it
 )
 cspark_label_tests(e2e
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   console_resident external_catalog pg_aggregate_demand pg_boolean_exists pg_calendar_expression
@@ -47,6 +48,7 @@ cspark_label_tests(engineering
 )
 cspark_label_tests(master
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   cluster_membership_gc cluster_membership_scale cluster_registry cluster_service consumption
@@ -62,6 +64,7 @@ cspark_label_tests(master
 )
 cspark_label_tests(worker
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
@@ -77,6 +80,7 @@ cspark_label_tests(worker
 )
 cspark_label_tests(frontend
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   console_resident native_analysis_network pg_adapter pg_aggregate_demand pg_boolean_exists
@@ -100,6 +104,7 @@ cspark_label_tests(storage
 )
 cspark_label_tests(plan
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   native_physical_reuse native_physical_adaptive
   native_physical_optimizations
@@ -116,6 +121,7 @@ cspark_label_tests(plan
 )
 cspark_label_tests(protocol
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
+  pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   membership_wire native_analysis_network pg_adapter pg_aggregate_demand pg_boolean_exists
