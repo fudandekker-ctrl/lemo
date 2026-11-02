@@ -35,7 +35,6 @@ struct EvaluationDemands {
     std::map<const duckdb::LogicalOperator *, EvaluationDemand> outputs;
     std::map<uint64_t, EvaluationDemand> shared;
     std::set<const duckdb::LogicalOperator *> closures;
-    bool unclosed_effect = false;
 };
 inline bool evaluation_sensitive(duckdb::LogicalOperator &node) {
     bool result = false;
@@ -55,8 +54,7 @@ inline EvaluationDemands evaluation_demands(duckdb::LogicalOperator &root) {
         const bool control = node.type == K::LOGICAL_LIMIT || node.type == K::LOGICAL_MATERIALIZED_CTE;
         if (control) controls.push_back(&node);
         if (demand.kind != DemandKind::Complete && evaluation_sensitive(node)) {
-            if (controls.empty()) result.unclosed_effect = true;
-            else if (finite_demand(demand)) result.closures.insert(controls.back());
+            if (!controls.empty() && finite_demand(demand)) result.closures.insert(controls.back());
         }
         if (node.type == K::LOGICAL_CTE_REF) {
             const auto index = node.Cast<d::LogicalCTERef>().cte_index.index;
