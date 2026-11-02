@@ -27,7 +27,6 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"
@@ -38,7 +37,6 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <map>
 #include <optional>

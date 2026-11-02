@@ -1,5 +1,8 @@
 # 原生计划与自适应分区
 
+本文所述旧 Join AQE inspector 与广播/skew 辅助路线已退役，专属测试已删除。以下源码对照和制品仅说明退役前证据，不代表当前能力；现行 Shuffle coalesce 见[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
+
+
 整体目标及尚未完成的默认切换/旧链退出见[迁移清单](native-planning-completion.md)。本批实现不代表整体迁移完成。
 
 ## 实现范围

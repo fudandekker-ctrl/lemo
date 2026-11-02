@@ -33,7 +33,9 @@ master 接收自有计划和查询上下文，沿既有 C++ 关系优化与分�
 
 查询协调组织流程，不重复承担其他模块的决策：它使用调度选择的输出，触发规划模块的 AQE，通知调度执行调整，并在写入时向相应表适配交付有效结果。它不解释表事务状态机；内部表由自有 transaction 承接，外部表由格式适配承接。上游输出丢失由它协调必要依赖修复。
 
-输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义，不再额外浅拷贝。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本，不再复制整个旧计划。只有全部核验通过才安装新定义，外层不再另行复制同步。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
+输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义，不再额外浅拷贝。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。当前 AQE 只修订读取/任务域，计算片段不得因持有 codec 证明而改变；旧 Join 广播/skew inspector 和修订器已退役。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本，不再复制整个旧计划。只有全部核验通过才安装新定义，外层不再另行复制同步。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
+
+Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 预检在输出/Shuffle 安装前执行，安装时再次核对非空任务集合、重复项和不变依赖。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。
 
 AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工作，保持快照、类型和结果语义；已经运行的任务不原地改变。规划调整与所依据的输出必须对应。行数、存储字节、网络累计量和运行内存分别表达。
 
@@ -49,12 +51,12 @@ AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工�
 | RDD | 下层分区集合、分区计算及 lineage，规划模块生成，不持有某次执行状态 | RDD、Partition、Dependency |
 | Query | 查询协调持有的一次已接纳执行，关联固定计划、上下文、Stage 及结果生命周期 | ActiveJob；不要求 SQL Query 与 Spark Job 一一对应 |
 | Stage 定义与依赖 | 规划模块生成的连续计算片段及其上游数据要求，与运行状态分离 | DAGScheduler、Stage、ShuffleDependency |
-| Stage 运行 | DAGScheduler 持有依赖满足、提交、完成及依赖修复决策；生命周期守卫分配轮次并校验、记录其转移 | DAGScheduler 的阶段推进 |
+| Stage 运行 | DAGScheduler 在一份 Stage 记录中持有父依赖、合法任务集合、执行轮次、运行状态及当前 TaskSet，并作出和校验状态转移 | DAGScheduler 的阶段推进 |
 | TaskSet | 调度模块接收的一批属于同一 Stage 执行轮次、输入已就绪的物理任务 | TaskSet、TaskSetManager |
 | Task 与 Attempt | Task 定义工作，Attempt 记录一次实际执行及其 Worker 绑定；调度模块拥有运行状态 | Task、TaskInfo、TaskSetManager |
 | 有效物化结果 | 已验收并选中的输出身份、位置和统计；查询协调维护引用与失效关系，调度拥有 Attempt 选择决定 | MapOutputTracker 与 DAGScheduler 的输出跟踪 |
 
-这里定义的是目标职责契约。基础调度保持 DAGScheduler、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 的可追溯对应：DAG 层推进所有依赖已满足的 Stage，TaskScheduler 统一组织活跃 TaskSet 的资源竞争，TaskSetManager 拥有单个 Stage 执行轮次内的任务状态，Backend 处理成员/资源交接与任务传输。独立就绪分支不因 Stage 遍历顺序或同批其他分支未完成而等待；完成事件经输出验收后才能推进下游。基础实现中计划及任务集合固定，任务因失败而重试不改变工作定义；小 Shuffle 合并、倾斜拆分及其他动态任务改写由 AQE 规划承担，不放进基础调度策略。
+这里定义的是目标职责契约。基础调度保持 DAGScheduler、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 的可追溯对应：DAG 层推进所有依赖已满足的 Stage，TaskScheduler 统一组织活跃 TaskSet 的资源竞争，TaskSetManager 拥有单个 Stage 执行轮次内的任务状态，Backend 处理成员/资源交接与任务传输。独立就绪分支不因 Stage 遍历顺序或同批其他分支未完成而等待；完成事件经输出验收后才能推进下游。`TaskSchedulerQuery` 只由共享 `TaskSchedulerImpl` 创建并推进，Coordinator 必须注入该宿主；查询调用方只消费事件，不再同步轮询推进 TaskSet。独立测试后端也经同一宿主接入。基础实现中计划及任务集合固定，任务因失败而重试不改变工作定义；小 Shuffle 合并、倾斜拆分及其他动态任务改写由 AQE 规划承担，不放进基础调度策略。
 
 ## 集群成员与资源
 
@@ -136,16 +138,15 @@ flowchart LR
 |---|---|
 | QueryService | 请求身份和幂等、对外查询登记、消费租约、结果游标及释放；组装共享资源、FIFO 和 master 全局任务调度宿主，不决定 Stage 推进 |
 | Coordinator | 单次执行上下文、固定输入、取消/发布围栏、Worker 输出元信息验收与最终文件交付、表交接、最终结果与清理；通过明确接口服务 DAG，不决定缺失任务和 Stage 完成 |
-| DAGScheduler | 依赖就绪、缺失任务选择、Stage 提交及完成/失败、FetchFailed 和最终输出丢失后的必要重算；串行驱动生命周期守卫 |
+| DAGScheduler | 依赖就绪、缺失任务选择、Stage 提交及完成/失败、FetchFailed 和最终输出丢失后的必要重算；在同一 Stage 记录上分配轮次、校验及转移状态 |
 | 输出管理 | 已由调度器选中的完整 Attempt、有效分区、位置、物化 generation 和统计；提供缺失任务及可用性事实，不自行调度或另选 Attempt |
-| Stage 生命周期守卫 | 分配内存轮次、校验依赖及轮次身份、记录转移；不独立制定调度策略，记录本身不授权输出复用 |
 | TaskScheduler / TaskSetManager | 跨查询 TaskSet 竞争与单轮次任务状态、Attempt 编号/预算、重试、退役及有效选择；查询上下文隔离身份、回调、历史和事件；Backend 承接执行集群，Registry 仍为共享容量权威 |
 
-DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输出由输出管理登记；DAG 不持有启动恢复回调或一次性 restored 状态。输出失效观察回调可省略，输出管理、任务调度和 Stage 生命周期仍各自完成实际失效转移。TaskSet 事件先按当前轮次及任务集身份核对，再登记已选结果；派发时要求父依赖可用；执行完成事件具有完整有效选中输出时可以完成 Stage，已消费上游随后丢失不撤销该下游结果。输出失效必须核对完整生产者身份，旧消费者的迟到失败不能失效替换结果。最终结果文件丢失也经同一 DAG 失效入口修复。输出管理提供事实，DAG 作出转移，生命周期守卫校验并记录；Coordinator 不并行维护第二套阶段策略。
+DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输出由输出管理登记；DAG 不持有启动恢复回调或一次性 restored 状态。输出失效观察回调可省略，输出管理、任务调度和 DAG 的 Stage 记录仍各自完成所属失效转移。TaskSet 事件先按当前轮次及任务集身份核对，再登记已选结果；派发时要求父依赖可用；执行完成事件具有完整有效选中输出时可以完成 Stage，已消费上游随后丢失不撤销该下游结果。输出失效必须核对完整生产者身份，旧消费者的迟到失败不能失效替换结果。最终结果文件丢失也经同一 DAG 失效入口修复。输出管理提供有效输出事实，DAG 在一份 Stage 记录上裁决并校验转移；Coordinator 不并行维护第二套阶段策略。
 
 DAG 状态转换提供提交就绪工作和消费 TaskSet/Worker 失效事件的分离入口，由宿主串行调用；它们不等待任务或主动轮询 Backend。测试 fixture 可以通过同步驱动调用同一组状态转换，不能另建一套恢复或完成策略。此接口与全局任务调度宿主分开，具体实现和验证以交付记录为准。
 
-TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不要求拆成独立服务。常驻 master 使用一个全局任务调度宿主管理各查询的活跃任务集；查询调用者提交就绪 TaskSet、消费所属事件，不自行派发任务。TaskSet 接纳时即登记就绪资格；资源分配按查询接纳优先级、Stage ID 排序，不依赖查询上下文插入顺序或 Task 的全局入队次序。测试同步驱动使用同一状态转换，不属于生产部署入口；不提供 master 重启后的旧查询恢复。
+TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不要求拆成独立服务。常驻 master 使用一个全局任务调度宿主管理各查询的活跃任务集；查询调用者提交就绪 TaskSet、消费所属事件，不自行派发任务。TaskSet 接纳时即登记就绪资格；资源分配按查询接纳优先级、Stage ID 排序，不依赖查询上下文插入顺序或 Task 的全局入队次序。测试后端也通过同一共享宿主推进，不再提供同步调用者驱动的调度模式；不提供 master 重启后的旧查询恢复。
 
 托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按原 WorkerBusy 策略处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
 
@@ -179,6 +180,8 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 ### QueryService 与 Coordinator 的执行终态交接
 
 QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 的执行终态分开。Coordinator 的取消接受与结果发布使用同一个串行裁决边界：取消先被接受则阻止成功发布；发布或失败先终结执行则拒绝后续取消。QueryService 必须使用取消返回值，不能因收到取消请求就改写执行结果。
+
+本地结果文件与远端分区游标保留两种交付合同，内部由 `execute_result` 返回统一的 `DeliveredQueryResult`（实际发布路径和远端租约引用），QueryService 不自行推测产物位置。Coordinator 对同一有序选中输出集合执行一次文件准备遍历；本地适配器下载并核对摘要，远端适配器保留 Worker 租约并在发布前确认续租。两者的最终输出不可用均交同一 DAG 失效/缺失补算循环处理，再从当前选中集合重新准备；未知 hold 回复仍登记待释放引用，补算前撤销本轮临时保留。两种读结果经同一终态锁内的取消检查和 rename 发布；本地合并顺序、远端 TTL/限额及发布后的消费失败边界保持原合同。表输出继续使用独立的事务交接意图与回执，不混入读结果发布。
 
 - 排队或规划期间尚未安装 Coordinator 时，QueryService 接受并保存取消；若仍需安装执行器，必须在执行前转交。已接受的取消不能重新进入派发。
 - 调用 Coordinator 的取消裁决时不持有 QueryService 登记锁，防止在途派发围栏拖住其他查询请求。内部表原生 publication 接纳前等待已开始的取消裁决完成；等待期间释放登记锁，进入 publication 后仍遵守不可宣称回滚的边界。
@@ -214,7 +217,7 @@ Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是�
 
 按 Spark 的 TaskSetManager.handleFailedTask / DAGScheduler.handleTaskCompletion 分工：任务内基础设施失败由任务集管理者组织重试；FetchFailed 使当前 Stage Attempt 失效，将输入身份交 DAG 层核对、失效对应生产者输出并重新提交缺失任务。已验收且仍有效的分区结果可以保留；多个消费者报告同一输入丢失不能重复失效已经替换的 Attempt。修复只阻塞必要依赖，不通过排空整个查询或递归调用执行器来推进，无依赖的兄弟分支继续调度。
 
-Stage 执行轮次由查询内存生命周期边界分配并原样关联 TaskSet 及其完成/失败事件；单个 Task 的 Attempt 编号跨轮次保持单调。失效 TaskSet 即使仍有在途任务，也不能选择迟到输出或完成新轮次；资源只有确认终止后释放，无法确认时保留占用可能性。旧轮次只退役自身 TaskSet 与在途 Attempt，pending 摘要按 Stage 轮次核对，不能删除新轮次的就绪资格。节点重启/注册代次围栏与 Stage 轮次围栏共同生效，不互相替代。
+Stage 执行轮次由 DAGScheduler 的查询内存 Stage 记录分配并原样关联 TaskSet 及其完成/失败事件；单个 Task 的 Attempt 编号跨轮次保持单调。失效 TaskSet 即使仍有在途任务，也不能选择迟到输出或完成新轮次；资源只有确认终止后释放，无法确认时保留占用可能性。旧轮次只退役自身 TaskSet 与在途 Attempt，pending 摘要按 Stage 轮次核对，不能删除新轮次的就绪资格。节点重启/注册代次围栏与 Stage 轮次围栏共同生效，不互相替代。
 
 错误是否重试、是否计入任务失败次数和兼容性总 Attempt 上限分别表达；Worker 协议无法区分的通用 SQL/输入错误保持永久错误，不按诊断文本推断可恢复性。取消或终态停止新的接纳、派发与重试，所有在途处理遵守同一取消围栏。
 
@@ -296,7 +299,7 @@ AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/�
 | 阶段 | 可见性与失败边界 |
 |---|---|
 | 候选与证明核验 | 仍使用原有效图；候选不适用时保持原方案，证明不足不能激活 |
-| 独立候选快照形成 | codec/证明已校验不等于已生效，Stage 生命周期先预检修改域尚未开始 |
+| 独立候选快照形成 | codec/证明已校验不等于已生效，DAG 的统一 Stage 记录先预检修改域从未开始 |
 | 输出/布局、Stage 守卫、Coordinator 计划依次安装 | 各所有者仍独立校验；没有跨对象回滚保证，任一步异常使查询失败并进入清理，不能捕获后继续派发半安装图 |
 | 安装完成后继续 DAG 推进 | 新任务只使用有效内存图与当前选中输出；既有运行任务不原地改写 |
 

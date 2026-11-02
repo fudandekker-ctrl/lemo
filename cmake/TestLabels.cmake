@@ -10,7 +10,7 @@ endfunction()
 cspark_label_tests(ut
   worker_input_budget
   catalog catalog_gc console_diagnostics dataset executor
-  immutable_file native_adaptive native_physical_contract native_plan native_query_contract
+  immutable_file native_physical_contract native_plan native_query_contract
   partition_rows pg_adapter result_batch result_stream stage_statistics
   task_protocol
 )
@@ -93,7 +93,7 @@ cspark_label_tests(storage
 cspark_label_tests(plan
   native_physical_reuse native_physical_adaptive
   native_physical_optimizations
-  dataset native_adaptive native_analysis native_analysis_network native_fragment_codec
+  dataset native_analysis native_analysis_network native_fragment_codec
   native_fragment_network native_insert_contract native_physical_contract native_physical_pipeline native_plan
   native_query_contract native_source_layout native_window_group_limit pg_aggregate_demand pg_boolean_exists
   pg_calendar_expression pg_comparison_exists pg_compound_exists pg_conditional_decimal_avg pg_domain_adoption

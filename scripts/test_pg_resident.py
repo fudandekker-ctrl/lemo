@@ -391,7 +391,7 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
-        if args.case=='optimizer':master_args.extend(['--native-optimizer-rule','join-order=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
+        if args.case=='optimizer':master_args.extend(['--native-optimizer-rule','join-order=on'])
         if args.case=='optimizer-next':master_args.extend(['--native-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--join-strategy','broadcast-right'])
         for name,path in native_files.items():master_args.extend(['--table',name+'='+str(path)])
@@ -3089,10 +3089,10 @@ print(json.dumps(result))
             assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
             replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
             replay_plan=root/'aqe-rules.bound';replay_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(replay_sql)+')')[0][0])
-            for mode in ('off','master-off','broadcast','coalesce'):
+            for mode in ('off','master-off','coalesce'):
                 job=root/('aqe-'+mode)
-                arguments=['--native-query',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','skew=off','--aqe-rule','broadcast='+('on' if mode=='broadcast' else 'off'),'--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
-                if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','broadcast=on','--aqe-rule','coalesce=on'])
+                arguments=['--native-query',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
+                if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','coalesce=on'])
                 output=execute_native(job,arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
@@ -3113,10 +3113,6 @@ print(json.dumps(result))
                             previous=completed[0]
                 else:
                     assert not activated,diagnostic
-                    if mode=='broadcast':
-                        # Eligibility can reject the physical shape before candidate rules run.
-                        assert any((e['phase']=='candidate' and e['rule']=='broadcast' and e['outcome']=='disabled') or
-                                   (e['phase']=='eligibility' and e['outcome']=='unsupported-shape') for e in events),diagnostic
                 revision=job/'result-coalescing.plan'
                 assert not revision.exists(),(mode,output)
             observer_off=root/'aqe-observer-off';observer_arguments=list(arguments)

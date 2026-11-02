@@ -5,7 +5,7 @@ cspark_label_tests(resource_1
   catalog catalog_gc catalog_service cluster_membership_scale cluster_registry
   console_diagnostics consumption dataset executor iceberg_store
   immutable_file internal_transaction master_control metadata_runtime module_boundaries
-  native_adaptive native_analysis native_fragment_codec native_insert_contract native_physical_contract
+  native_analysis native_fragment_codec native_insert_contract native_physical_contract
   native_plan native_query_contract native_source_layout partition_rows partitioned_output_types
   pg_adapter pg_gateway plan_service result_batch result_cursor
   result_stream stage_statistics task_protocol transport_depot_churn transport_depot_cross_process

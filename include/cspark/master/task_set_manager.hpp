@@ -79,7 +79,7 @@ private:
     std::set<size_t> pending_, active_;
     std::map<size_t, uint32_t> active_by_node_;
     size_t selected_count_ = 0;
-    bool event_driven_ = false, retirement_started_ = false;
+    bool retirement_started_ = false;
     std::deque<size_t> runnable_;
     std::map<std::pair<Clock::time_point, size_t>, uint32_t> deadlines_;
     std::shared_ptr<WorkInbox> inbox_ = std::make_shared<WorkInbox>();

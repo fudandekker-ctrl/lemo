@@ -109,10 +109,6 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
             else check(exchanges+(scenario.computed?0:scenario.both?2:1)==baseline,
                 "retained key removed the wrong number of chained Join Shuffles");
             if(enabled && !scenario.computed && !auto_broadcast) {
-                for(const auto &stage:plan.stages) if(!stage.native_fragment->output_lineage.empty() &&
-                    stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin)
-                    check(!inspect_native_adaptive_join(*stage.native_fragment),
-                        "legacy AQE admitted a producer whose Hash output is consumed through Narrow");
                 auto missing=plan; bool removed=false;
                 for(auto &stage:missing.stages) if(!stage.native_fragment->output_lineage.empty()) {
                     stage.native_fragment->output_lineage.clear();stage.native_fragment->format_version=stage.native_fragment->join_keys?17:2;
@@ -644,25 +640,12 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto validated=accepted.validated_plan();
     MaterializationState installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
-    StageExecutionState lifecycle(plan,"coalesce-contract");
-    lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
     ++changed.shuffle_reads.front().id;
     rejected=false;
     try { AdaptivePlanState state(plan,"coalesce-contract"); state.append(plan,view,forged); } catch(const std::exception &) { rejected=true; }
     check(rejected,"adaptive proof accepted a different physical node");
-    for (auto id : validate_plan(plan)) {
-        const auto &stage=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==id;});
-        std::vector<uint32_t> tasks; for(const auto &task:stage.tasks)tasks.push_back(task.id);
-        const auto execution=lifecycle.begin(id,tasks);
-        if(id==sink->id)break;
-        lifecycle.complete(execution);
-    }
-    rejected=false;
-    try { lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages); }
-    catch(const std::exception &) { rejected=true; }
-    check(rejected,"physical coalesce accepted an already attempted Stage");
     auto expected=rows(db,"SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k");
     std::sort(expected.begin(),expected.end());
     for (bool empty : {false, true}) {

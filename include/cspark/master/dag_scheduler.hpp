@@ -1,12 +1,12 @@
 #pragma once
 #include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include <set>
 
 namespace cspark {
-// Spark DAGScheduler subset. Owns stage decisions; output tracker supplies facts
-// and lifecycle guard reserves/checks query-local rounds on the serialized event pump.
+// Spark DAGScheduler subset. One query-local Stage record owns dependency,
+// task-domain, round and lifecycle facts on the serialized event pump.
+// Callers serialize access; borrowed plan/output owners outlive this object.
 class DAGScheduler {
 public:
     struct Callbacks {
@@ -17,7 +17,11 @@ public:
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
         std::function<void(uint32_t)> prepare;
     };
-    DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs, StageExecutionState &lifecycle);
+    DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs);
+    // Preflight before any output/Shuffle owner installs an AQE revision.
+    void validate_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const;
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
+        AqeTelemetry *telemetry = nullptr);
     // Event-loop entry points: submit ready work, then consume one delivered
     // batch. Neither waits nor polls the backend. The caller serializes them.
     bool finished() const;
@@ -27,22 +31,26 @@ public:
     // Coordinator driver for initial execution and output-loss repair, using
     // the same submit/consume transitions and query-owned event mailbox.
     void run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
+    // Caller-driven query shutdown seals Stage facts; TaskSet cleanup stays with the scheduler.
+    void abort(bool cancelled);
     bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
                      const Callbacks &callbacks, const std::string &detail);
 private:
-    struct Submission { StageExecutionIdentity execution; uint64_t task_set; };
-    enum class State { Waiting, Running, Completed };
+    enum class State { Waiting, Running, Completed, Failed, Cancelled };
     struct Stage {
-        std::set<uint32_t> parents;
+        std::set<uint32_t> parents, tasks;
+        uint64_t round = 0;
         State state = State::Waiting;
-        std::optional<Submission> current;
+        std::optional<uint64_t> task_set;
     };
+    StageExecutionIdentity begin(uint32_t stage, const std::vector<uint32_t> &tasks);
+    std::map<uint32_t, std::set<uint32_t>> replacement_tasks(const ExecutionPlan &plan,
+        const std::vector<uint32_t> &stages) const;
     bool parents_ready(const Stage &stage) const;
     void invalidate_stage(uint32_t stage);
     std::set<uint32_t> required_stages() const;
     const ExecutionPlan &plan_;
     StageOutputTracker &outputs_;
-    StageExecutionState &lifecycle_;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
 };

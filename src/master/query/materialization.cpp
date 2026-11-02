@@ -47,8 +47,6 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         expected.tasks = updated.tasks;
         expected.physical_read = updated.physical_read;
         expected.shuffle_reads = updated.shuffle_reads;
-        // Native algorithm changes still require the live candidate proof.
-        if (validated) expected.native_fragment = updated.native_fragment;
         same = Comparison::same(expected, updated);
     }
     if (!same) throw std::runtime_error("adaptive plan changes undeclared fields");

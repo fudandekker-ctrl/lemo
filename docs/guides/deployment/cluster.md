@@ -88,9 +88,9 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--auto-broadcast on|off`：初始自动广播候选选择，默认 `on`；`--auto-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，无合格统计则保留 Hash。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
 - `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
-- `--aqe on|off` 控制运行时 AQE，默认开启。`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 可分别关闭子策略；三者默认开启。
-- 普通 SQL 主链路当前接通受限单输入 coalesce：原生分组聚合/逐行消费及其唯一窄链；`--aqe off` 或 `--aqe-rule coalesce=off` 均跳过物理读取描述生成并保持原编码和初始任务域。运行时广播、skew 的旧规则开关仍保留，但未接入新的物理规划链，开启不代表它们生效。具体边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
-- `--aqe-rule avoid-sparse-broadcast=on` 启用稀疏分区广播抑制，默认关闭。总开关关闭时，子规则不能单独启用 AQE。
+- `--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off` 独立关闭 Shuffle coalesce，默认开启。
+- 普通 SQL 主链路当前接通受限单输入及兼容读取组 coalesce；总开关或 coalesce 子开关关闭时保持合法初始任务域。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
+- 旧 Join AQE 广播/skew 变换及其未接入生产的 inspector 已退役；`broadcast`、`skew`、`avoid-sparse-broadcast` 不再是可接受的 AQE 规则名。初始物理规划的广播 Join 选择独立保留。
 
 旧关系优化器及其 `--optimizer-rule`、`--projection-normalization` 参数已移入或退出测试夹具，不属于生产配置。历史 MapJoin/CBO 基准不能证明原生路径具备相同策略或性能。
 

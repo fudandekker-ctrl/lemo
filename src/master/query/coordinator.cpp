@@ -4,7 +4,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
@@ -50,7 +49,6 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<TaskSchedulerQuery> task_scheduler;
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
     std::mutex timing_log_mutex;
-    std::unique_ptr<StageExecutionState> stage_executions;
     std::unique_ptr<StageOutputTracker> outputs;
     fs::path job;
     std::string query = query_token();
@@ -172,8 +170,9 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
+    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler)
         : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
+        check(bool(scheduler_owner), "master scheduler owner required");
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
@@ -237,8 +236,7 @@ struct NetworkCoordinator::Impl {
         callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
             collect_attempt_timing(attempt,worker);
         };
-        task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, options, scheduling, std::move(callbacks)) :
-            std::make_shared<TaskSchedulerQuery>(query, options, scheduling, std::move(callbacks));
+        task_scheduler = scheduler_owner->create_query(query, options, scheduling, std::move(callbacks));
         try {
             task_scheduler->initialize();
         } catch (...) {
@@ -326,7 +324,6 @@ struct NetworkCoordinator::Impl {
         check_cancelled();
         check(!used, "coordinator instances run one query only");
         validate_output_action(plan, table_mode);
-        stage_executions = std::make_unique<StageExecutionState>(plan, query);
         if (remote_result) {
             for (const auto &stage : plan.stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
@@ -396,7 +393,7 @@ struct NetworkCoordinator::Impl {
             }
             return request;
         };
-        DAGScheduler dag(plan, *outputs, *stage_executions);
+        DAGScheduler dag(plan, *outputs);
         DAGScheduler::Callbacks dag_callbacks;
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_writer;
@@ -437,32 +434,12 @@ struct NetworkCoordinator::Impl {
             } else if (sink.native_fragment && sink.physical_read) {
                 if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
                 materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            } else if (sink.native_fragment) {
-                if (has_native_partition_domains(sink)) return; // One legacy inspector cannot revise heterogeneous RDD branches.
-                if (!options.native_adaptive_inspector) return;
-                const auto proof = options.native_adaptive_inspector(*sink.native_fragment);
-                if (!proof) return;
-                auto broadcast_spec = plan_task_spec(plan, sink, sink.tasks.front(),
-                    {query, sink.id, sink.tasks.front().id, 0}, "/network/output");
-                broadcast_spec.native_fragment = proof->broadcast_fragment;
-                if (!task_scheduler->supports_task_locked(broadcast_spec)) adaptive_rules.broadcast = false;
-                auto skew_spec = broadcast_spec; skew_spec.native_fragment = proof->skew_fragment;
-                if (!task_scheduler->supports_task_locked(skew_spec)) adaptive_rules.skew = false;
-                for (const auto port : {proof->probe_port, proof->build_port}) {
-                    const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
-                        [&](const auto &input) { return input.port == port; });
-                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle || read->inputs.empty()) return;
-                    const auto &input = sink.tasks[0].inputs.at(read->inputs.front());
-                    if (!input.producer) return;
-                    const auto *value = outputs->materialization(input.producer->stage_id);
-                    if (port == proof->probe_port) materialized = value; else secondary = value;
-                }
             }
             if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
-            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice,options.native_adaptive_inspector);
+            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
             const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
             for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1),{},0,0,i==2?choice.coalesce_reason.c_str():nullptr);
             decision_timer.stop();
@@ -482,7 +459,7 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
             check_cancelled();
             AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
-            if (!adaptive_writer) adaptive_writer.emplace(plan, query, options.native_adaptive_inspector);
+            if (!adaptive_writer) adaptive_writer.emplace(plan, query);
             writer_init.stop();
             // DAGScheduler holds the scheduler state lock across preparation.
             // Validate the current materialization and candidate through the
@@ -506,12 +483,12 @@ struct NetworkCoordinator::Impl {
             // This owner used to reject an already-attempted Stage only after
             // output/Shuffle state had changed. Preflight it on the serialized
             // query event path; each owner still checks its own installation.
-            stage_executions->validate_unstarted_tasks(decision->plan, decision->revised_stages);
+            dag.validate_unstarted_tasks(decision->plan, decision->revised_stages);
             AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
             output_scope.complete();
             AdaptiveDiagnostics::Scope stage_scope(&adaptive_diagnostics,AdaptivePhase::StageInstall);
-            stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            dag.replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
             stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
@@ -545,46 +522,15 @@ struct NetworkCoordinator::Impl {
         intervals.record("stages", phase_start);
         phase_start = std::chrono::steady_clock::now();
         std::vector<Selected> results;
+        std::vector<fs::path> result_files;
         while (true) {
             results = outputs->completed(plan.result_stage);
-            if (remote_result) {
-                if (const auto missing=prepare_remote_results(results,plan.result_port)) {
-                    discard_remote_results();
-                    dag.output_lost(*missing,*task_scheduler,dag_callbacks,"final result retention unavailable; DAGScheduler resubmission");
-                    dag.run(*task_scheduler,dag_callbacks);
-                    continue;
-                }
-                break; // Retained selected payloads stay on their original Workers.
-            }
-            std::optional<TaskIdentity> missing;
-            for (auto &selected : results) {
-                check_cancelled();
-                for (size_t i = 0; i < selected.local.outputs.size(); ++i) {
-                    auto &file = selected.local.outputs[i];
-                    if (!table_mode && file.port != plan.result_port) continue;
-                    file.path = job / "final-input" / remote_task_key(selected.local.identity) /
-                        output_file_name(file.port, file.partition);
-                    if (fs::is_regular_file(file.path)) {
-                        const auto fingerprint = fingerprint_local_file(file.path, [this] { check_cancelled(); });
-                        if (fingerprint.bytes == file.bytes && fingerprint.sha256 == selected.sha256.at(i)) continue;
-                        fs::remove(file.path);
-                    }
-                    const auto &source = selected.sources.at(i);
-                    fs::create_directories(file.path.parent_path());
-                    try {
-                        NetworkClient(source.owner, std::max(3000, options.rpc_timeout_ms))
-                            .download(source.key, file.bytes, file.path, [this] { check_cancelled(); });
-                        if (fingerprint_local_file(file.path, [this] { check_cancelled(); }).sha256 != selected.sha256.at(i)) {
-                            fs::remove(file.path);
-                            missing = selected.local.identity;
-                            break;
-                        }
-                    } catch (const NetworkError &) { missing = selected.local.identity; break; }
-                }
-                if (missing) break;
-            }
+            const auto missing = prepare_result_files(results, plan.result_port, result_files);
             if (!missing) break;
-            dag.output_lost(*missing, *task_scheduler, dag_callbacks, "final Worker output unavailable; DAGScheduler resubmission");
+            if (remote_result) discard_remote_results();
+            dag.output_lost(*missing, *task_scheduler, dag_callbacks, remote_result ?
+                "final result retention unavailable; DAGScheduler resubmission" :
+                "final Worker output unavailable; DAGScheduler resubmission");
             dag.run(*task_scheduler, dag_callbacks);
         }
         final_fetch_ns = elapsed(phase_start);
@@ -593,7 +539,7 @@ struct NetworkCoordinator::Impl {
         const auto &result_stage = find_stage(plan.result_stage);
         const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
         const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
-                (remote_result ? finish_remote_partitioned() : finish(results, plan.result_port,ordered_result));
+                (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final
@@ -751,28 +697,77 @@ struct NetworkCoordinator::Impl {
         }
         remote_result_files.clear();
     }
-    std::optional<TaskIdentity> prepare_remote_results(const std::vector<Selected> &selected,uint32_t port) {
-        check(remote_result_files.empty(),"remote result preparation was not retired");
-        auto &files=remote_result_files;
-        for(const auto &item:selected) for(size_t i=0;i<item.local.outputs.size();++i) {
-            const auto &file=item.local.outputs[i];if(file.port!=port)continue;
-            check(files.size()<10000,"remote result file limit");check_cancelled();
-            const auto key=remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held";
-            files.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
-                key,file.bytes,item.sha256.at(i)});
-            try {
-                const auto held=NetworkClient(item.worker.endpoint,std::max(3000,options.rpc_timeout_ms))
-                    .retain_result(item.worker.incarnation,item.local,static_cast<uint32_t>(i),item.sha256.at(i),3600000);
-                check(held==key,"unexpected retained result key");
-            } catch(const NetworkError &) {check_cancelled();return item.local.identity;}
+    void retain_result_file(const Selected &item, size_t index) {
+        const auto &file = item.local.outputs.at(index);
+        check(remote_result_files.size() < 10000, "remote result file limit");
+        const auto key = remote_task_key(item.local.identity) + "-result-" + std::to_string(index) + "-held";
+        // Record the attempted hold before RPC so an unknown reply is still released.
+        remote_result_files.push_back({item.local.identity, static_cast<uint32_t>(index),
+            item.worker.endpoint, item.worker.incarnation, key, file.bytes, item.sha256.at(index)});
+        const auto held = NetworkClient(item.worker.endpoint, std::max(3000, options.rpc_timeout_ms))
+            .retain_result(item.worker.incarnation, item.local, static_cast<uint32_t>(index),
+                item.sha256.at(index), 3600000);
+        check(held == key, "unexpected retained result key");
+    }
+    bool download_result_file(Selected &item, size_t index) {
+        auto &file = item.local.outputs.at(index);
+        file.path = job / "final-input" / remote_task_key(item.local.identity) /
+            output_file_name(file.port, file.partition);
+        if (fs::is_regular_file(file.path)) {
+            const auto fingerprint = fingerprint_local_file(file.path, [this] { check_cancelled(); });
+            if (fingerprint.bytes == file.bytes && fingerprint.sha256 == item.sha256.at(index)) return true;
+            fs::remove(file.path);
         }
-        check(!files.empty(),"empty remote result selection");
-        for(const auto &file:files) {
+        const auto &source = item.sources.at(index);
+        fs::create_directories(file.path.parent_path());
+        NetworkClient(source.owner, std::max(3000, options.rpc_timeout_ms))
+            .download(source.key, file.bytes, file.path, [this] { check_cancelled(); });
+        if (fingerprint_local_file(file.path, [this] { check_cancelled(); }).sha256 != item.sha256.at(index)) {
+            fs::remove(file.path);
+            return false;
+        }
+        return true;
+    }
+    std::optional<TaskIdentity> prepare_result_files(std::vector<Selected> &selected, uint32_t port,
+        std::vector<fs::path> &local_files) {
+        check(remote_result_files.empty(), "remote result preparation was not retired");
+        local_files.clear();
+        // Both delivery adapters consume the same ordered, selected output set.
+        // A failure identifies its exact producer; only DAGScheduler repairs it.
+        for (auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {
+            const auto &file = item.local.outputs[i];
+            if (!table_mode && file.port != port) continue;
             check_cancelled();
-            try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).renew_result(file.incarnation,file.key,3600000);}
-            catch(const NetworkError &) {check_cancelled();return file.identity;}
+            try {
+                if (remote_result) retain_result_file(item, i);
+                else {
+                    if (!download_result_file(item, i)) return item.local.identity;
+                    if (!table_mode) local_files.push_back(file.path);
+                }
+            } catch (const NetworkError &) {
+                check_cancelled();
+                return item.local.identity;
+            }
+        }
+        if (remote_result) {
+            check(!remote_result_files.empty(), "empty remote result selection");
+            for (const auto &file : remote_result_files) {
+                check_cancelled();
+                try { NetworkClient(file.owner, std::max(3000, options.rpc_timeout_ms))
+                    .renew_result(file.incarnation, file.key, 3600000); }
+                catch (const NetworkError &) { check_cancelled(); return file.identity; }
+            }
         }
         return {};
+    }
+    fs::path publish_result(const fs::path &staged, const fs::path &result) {
+        // Both read-result forms publish at the same cancellation boundary.
+        // Table handoff retains its separate transaction intent/receipt contract.
+        std::lock_guard<std::mutex> lock(terminal_mutex);
+        check_cancelled();
+        fs::rename(staged, result);
+        terminal = true;
+        return result;
     }
     fs::path finish_remote_partitioned() {
         check_cancelled();check(!remote_result_files.empty(),"remote result preparation missing");
@@ -786,17 +781,10 @@ struct NetworkCoordinator::Impl {
         const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
         const auto staged=job/"result-remote.tmp";
         {std::ofstream out(staged);out<<text;out.close();check(bool(out),"cannot stage remote result");}
-        std::lock_guard<std::mutex> lock(terminal_mutex);check_cancelled();
-        fs::rename(staged, job / "result-remote.txt");
-        terminal=true;
-        return job/"result-remote.txt";
+        return publish_result(staged, job / "result-remote.txt");
     }
-    fs::path finish(const std::vector<Selected> &reduced, uint32_t port,bool ordered) {
+    fs::path finish(const std::vector<fs::path> &files, bool ordered) {
         check_cancelled();
-        std::vector<fs::path> files;
-        for (const auto &result : reduced) for (const auto &file : result.local.outputs) {
-            if (file.port == port) files.push_back(file.path);
-        }
         const auto temporary = job / "result.tmp.parquet";
         if (files.size() == 1) {
             // The selected payload is already a complete, validated result. Keep
@@ -827,20 +815,14 @@ struct NetworkCoordinator::Impl {
             executor->query("CREATE TEMP VIEW input AS SELECT * FROM " + scan);
             executor->query("COPY (SELECT * FROM input) TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
         }
-        const auto result = job / "result.parquet";
-        // Cancel acceptance and publication share one linearization point.
-        std::lock_guard<std::mutex> lock(terminal_mutex);
-        check_cancelled();
-        fs::rename(temporary, result);
-        terminal = true;
-        return result;
+        return publish_result(temporary, job / "result.parquet");
     }
 };
 
 NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
     : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler))) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
-fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
+fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
     const auto started = std::chrono::steady_clock::now();
     const auto cpu_before = Impl::process_cpu();
     try {
@@ -876,21 +858,29 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
         impl_->save_aqe_telemetry();
         impl_->task_scheduler->abandon(impl_->cancelled.load());
-        if (impl_->stage_executions) impl_->stage_executions->abort(impl_->cancelled.load());
         impl_->cleanup();
         if (impl_->cancelled.load()) throw Cancelled();
         throw;
     }
 }
+DeliveredQueryResult NetworkCoordinator::execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery) {
+    check(delivery == QueryResultDelivery::LocalFile || delivery == QueryResultDelivery::RemotePartitions,
+        "unknown query result delivery");
+    check(!impl_->table_mode, "query delivery cannot publish a table handoff");
+    impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
+    auto artifact = run(plan);
+    if (impl_->remote_result) check(!impl_->remote_result_files.empty(), "remote execution did not publish its files");
+    return {std::move(artifact), std::move(impl_->remote_result_files)};
+}
+fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
+    return execute_result(plan, QueryResultDelivery::LocalFile).artifact;
+}
 std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const ExecutionPlan &plan) {
-    impl_->remote_result=true;
-    execute(plan);
-    check(!impl_->remote_result_files.empty(),"remote execution did not publish its files");
-    return std::move(impl_->remote_result_files);
+    return execute_result(plan, QueryResultDelivery::RemotePartitions).remote_files;
 }
 std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan) {
     impl_->table_mode = true;
-    execute(plan);
+    run(plan);
     return impl_->table_outputs;
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }

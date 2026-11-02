@@ -858,12 +858,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(stage!=plan.stages.end(),"missing result stage");
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
             }
-            std::vector<RemoteResultFile> remote_files;
-            fs::path result;
-            if(q->partitioned_result) {
-                remote_files=execution->execute_remote_partitioned(plan);
-                result=root/q->id/"result-remote.txt";
-            } else result=execution->execute(plan);
+            auto delivered = execution->execute_result(plan, q->partitioned_result ?
+                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
+            auto remote_files = std::move(delivered.remote_files);
+            auto result = std::move(delivered.artifact);
             if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
                 try {
                     const auto target=fs::path(sink)/q->id;

@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/plan/native_adaptive.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
@@ -10,7 +9,7 @@ struct Materialization;
 // Live query authority: validates adaptive revisions without recovery records.
 class AdaptivePlanState {
 public:
-    AdaptivePlanState(const ExecutionPlan &original, std::string query, NativeAdaptiveInspector inspector = {});
+    AdaptivePlanState(const ExecutionPlan &original, std::string query);
     ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
     bool append(const ExecutionPlan &current, const Materialization &source,
         const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
@@ -18,7 +17,6 @@ public:
 private:
     std::string query_, original_sha256_;
     ExecutionPlan current_state_;
-    NativeAdaptiveInspector native_inspector_;
     uint64_t bytes_ = 0;
     uint32_t revisions_ = 0;
 };

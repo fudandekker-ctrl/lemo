@@ -1,18 +1,64 @@
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
 #include <algorithm>
-#include <chrono>
+#include <limits>
 #include <stdexcept>
-#include <thread>
 
 namespace cspark {
-DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs, StageExecutionState &lifecycle)
-    : plan_(plan), outputs_(outputs), lifecycle_(lifecycle), order_(validate_plan(plan)) {
+DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs)
+    : plan_(plan), outputs_(outputs), order_(validate_plan(plan)) {
     for (const auto &definition : plan.stages) {
         auto &stage = stages_[definition.id];
-        for (const auto &task : definition.tasks) for (const auto &input : task.inputs)
-            if (input.producer) stage.parents.insert(input.producer->stage_id);
+        for (const auto &task : definition.tasks) {
+            stage.tasks.insert(task.id);
+            for (const auto &input : task.inputs)
+                if (input.producer) stage.parents.insert(input.producer->stage_id);
+        }
     }
+}
+namespace {
+void require(bool condition, const char *message) {
+    if (!condition) throw std::runtime_error(std::string("DAG stage: ") + message);
+}
+}
+std::map<uint32_t, std::set<uint32_t>> DAGScheduler::replacement_tasks(
+    const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const {
+    std::map<uint32_t, std::set<uint32_t>> replacements;
+    for (auto id : stages) {
+        const auto &stage = stages_.at(id);
+        require(stage.round == 0 && stage.state == State::Waiting && !stage.task_set,
+            "adaptive stage already attempted");
+        const auto definition = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        require(definition != plan.stages.end(), "adaptive stage missing");
+        std::set<uint32_t> tasks, parents;
+        for (const auto &task : definition->tasks) {
+            require(tasks.insert(task.id).second, "duplicate adaptive task");
+            for (const auto &input : task.inputs) if (input.producer) parents.insert(input.producer->stage_id);
+        }
+        require(!tasks.empty() && parents == stage.parents && replacements.emplace(id, std::move(tasks)).second,
+            "adaptive stage changes dependencies or duplicates stage");
+    }
+    return replacements;
+}
+void DAGScheduler::validate_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const {
+    (void)replacement_tasks(plan, stages);
+}
+void DAGScheduler::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
+    AqeTelemetry *telemetry) {
+    AqeTelemetry::Scope lifecycle(telemetry, AqeTelemetry::LifecycleUpdate);
+    auto replacements = replacement_tasks(plan, stages);
+    for (auto &entry : replacements) stages_.at(entry.first).tasks = std::move(entry.second);
+}
+StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32_t> &tasks) {
+    auto &stage = stages_.at(id);
+    require(stage.state == State::Waiting && !stage.task_set, "stage is not waiting for submission");
+    require(parents_ready(stage), "parent output not ready");
+    std::set<uint32_t> unique;
+    for (auto task : tasks) require(stage.tasks.count(task) && unique.insert(task).second, "invalid task subset");
+    require(stage.round < std::numeric_limits<uint64_t>::max(), "round exhausted");
+    ++stage.round;
+    stage.state = State::Running;
+    return {id, stage.round};
 }
 bool DAGScheduler::parents_ready(const Stage &stage) const {
     return std::all_of(stage.parents.begin(), stage.parents.end(), [&](auto parent) {
@@ -24,8 +70,7 @@ void DAGScheduler::invalidate_stage(uint32_t id) {
     // A running repair finishes its current subset; publish checks whether any
     // further partitions were lost while it ran, then resubmits missing work.
     if (stage.state == State::Completed) {
-        lifecycle_.invalidate(id);
-        stage.state = State::Waiting; stage.current.reset();
+        stage.state = State::Waiting; stage.task_set.reset();
     }
 }
 bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
@@ -69,14 +114,22 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         const auto missing = outputs_.missing(id);
         const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),
             [&](const auto &value) { return value.id == id; });
+        require(definition != plan_.stages.end(), "stage definition missing");
         const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
         std::vector<RemoteTask> tasks;
         for (const auto &task : definition->tasks)
             if (missing_ids.count(task.id))
                 tasks.push_back(callbacks.make_task(*definition, task));
-        const auto execution = lifecycle_.begin(id, missing);
-        const Submission submitted{execution, scheduler.submit_tasks(execution, std::move(tasks))};
-        stage.current = submitted; stage.state = State::Running;
+        const auto execution = begin(id, missing);
+        try {
+            stage.task_set = scheduler.submit_tasks(execution, std::move(tasks));
+        } catch (const Cancelled &) {
+            stage.state = State::Cancelled;
+            throw;
+        } catch (...) {
+            stage.state = State::Failed;
+            throw;
+        }
     }
     if (std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
         throw std::logic_error("DAG has waiting stages but no runnable work");
@@ -91,9 +144,9 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
     for (const auto &event : events) {
         auto completion_timer = scheduler.control_timings()->measure(ControlTimings::ResultApply);
         auto &stage = stages_.at(event.execution.stage_id);
-        if (!stage.current || stage.state != State::Running || stage.current->task_set != event.task_set ||
-            stage.current->execution.round != event.execution.round) continue; // old Stage Attempt
-        stage.current.reset();
+        if (!stage.task_set || stage.state != State::Running || *stage.task_set != event.task_set ||
+            stage.round != event.execution.round) continue; // old Stage Attempt
+        stage.task_set.reset();
         if (event.kind == TaskSetEventKind::Completed) {
             {
                 auto timer = scheduler.control_timings()->measure(ControlTimings::ResultCollect);
@@ -106,17 +159,15 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
                 }
                 {
                     auto timer = scheduler.control_timings()->measure(ControlTimings::ResultLifecycle);
-                    lifecycle_.complete(event.execution);
+                    // A complete selected downstream remains valid after an upstream loss.
+                    stage.state = State::Completed;
                 }
-                stage.state = State::Completed;
                 if (callbacks.completed) callbacks.completed(event.execution.stage_id);
             } else {
-                lifecycle_.fail(event.execution, false, "repair subset finished; waiting for missing output or parent");
                 stage.state = State::Waiting;
             }
         } else {
             outputs_.collect(event.execution.stage_id, event.results);
-            lifecycle_.fail(event.execution, event.reason.kind == TaskFailureKind::Cancelled, event.detail);
             stage.state = State::Waiting;
             if (event.kind == TaskSetEventKind::FetchFailed) {
                 if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
@@ -129,18 +180,38 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
                     else invalidate_stage(producer->stage);
                 }
             } else {
-                if (event.reason.kind == TaskFailureKind::Cancelled) throw Cancelled();
+                if (event.reason.kind == TaskFailureKind::Cancelled) {
+                    stage.state = State::Cancelled;
+                    throw Cancelled();
+                }
+                stage.state = State::Failed;
                 throw std::runtime_error(event.detail);
             }
         }
     }
 }
+void DAGScheduler::abort(bool cancelled) {
+    for (auto &entry : stages_) {
+        auto &stage = entry.second;
+        if (stage.state == State::Waiting || stage.state == State::Running) {
+            stage.state = cancelled ? State::Cancelled : State::Failed;
+            stage.task_set.reset();
+        }
+    }
+}
 void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
-    while (!finished()) {
-        submit_ready(scheduler, callbacks);
-        const auto events = scheduler.poll();
-        handle_events(scheduler, callbacks, events, scheduler.take_worker_losses());
-        if (events.empty() && !scheduler.has_background_control()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    try {
+        while (!finished()) {
+            submit_ready(scheduler, callbacks);
+            const auto events = scheduler.poll();
+            handle_events(scheduler, callbacks, events, scheduler.take_worker_losses());
+        }
+    } catch (const Cancelled &) {
+        abort(true);
+        throw;
+    } catch (...) {
+        abort(false);
+        throw;
     }
 }
 } // namespace cspark

@@ -1,5 +1,11 @@
 # 全局 TaskSet 调度与资源 offers
 
+Stage 事实已统一到 `DAGScheduler::Stage`：保留父依赖、合法任务集合、单调轮次、当前 TaskSet 和运行状态，删除 `StageExecutionState` 的第二份表及空日志外壳。提交继续检查依赖/任务子集，事件继续按轮次和 TaskSet 拒绝迟到结果；AQE 在输出安装前预检且仅修改从未执行的 Stage。对照固定 Spark 4.0.1 的 `Stage.makeNewStageAttempt`、DAGScheduler 的 `submitMissingTasks` / 旧 attempt FetchFailed 拒绝，以及 `DAGSchedulerSuite` 的 extremely late fetch failures、ignore late map task completions。采用 Stage 保存 attempt 身份、DAG 串行裁决的分工；cspark 继续严格拒绝旧轮次输出，不引入 Spark 对 determinate 旧成功输出的复用，也不新增恢复能力。本批只编译和静态检查，未运行项目或上游功能测试。
+
+
+当前入口已统一为共享 `TaskSchedulerImpl`：`TaskSchedulerQuery` 构造只对宿主开放，Coordinator 必须注入宿主，TaskSet 只走事件/有界工作池推进。独立轮询模式、同步准备/派发/验收和独立旧轮次退出分支已删除；现有调度预算、取消 DispatchFence、结果选择和未知终止预留语义保留。测试后端迁到同一宿主；本次只完成源码、受影响目标编译及静态检查，功能/故障回归尚未执行，不外推历史制品证据。
+
+
 现行功能契约、具体 Worker 选择算法及代码风险统一维护于[Task 分配设计](../design/master.md#task-placement)。本页保留固定上游源码对照、适配取舍和具名制品验证，历史通过结果不自动覆盖后续源码。
 
 ## 范围与源码依据
