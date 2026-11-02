@@ -1,0 +1,55 @@
+"""Native PG aggregates scenarios."""
+
+def run_aggregates(*, assert_composition, client, distributed_explain, literal, native_advanced_check, query):
+    query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
+    # Public aggregate descriptors retain DISTINCT/FILTER separately;
+    # compare numerical kernels with tolerance, never rounded strings.
+    native_advanced_from=' FROM business.native_values'
+    native_advanced_distinct='count(DISTINCT amount) AS n,CAST(sum(DISTINCT amount) AS BIGINT) AS total,CAST(avg(DISTINCT amount) AS DOUBLE PRECISION) AS mean'
+    native_advanced_stats='stddev_pop(amount::DOUBLE PRECISION) AS sd_pop,stddev_samp(amount::DOUBLE PRECISION) AS sd_samp,var_pop(amount::DOUBLE PRECISION) AS v_pop,var_samp(amount::DOUBLE PRECISION) AS v_samp,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c_pop,covar_samp(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c_samp,corr(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS correlation,regr_avgx(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS mx,regr_avgy(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS my'
+    native_advanced_cases=[
+        ('SELECT '+native_advanced_distinct+native_advanced_from,True),
+        ('SELECT user_id,'+native_advanced_distinct+native_advanced_from+' GROUP BY user_id',True),
+        ('SELECT '+native_advanced_stats+native_advanced_from,True),
+        ('SELECT var_samp(DISTINCT amount::DOUBLE PRECISION) AS v,covar_pop(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS c,corr(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS r,regr_avgx(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) AS mx'+native_advanced_from,True),
+        ('SELECT user_id,'+native_advanced_stats+native_advanced_from+' GROUP BY user_id',True),
+        ('SELECT '+native_advanced_stats+' FROM business.native_empty',True),
+        ('SELECT user_id,count(*) FILTER (WHERE amount>10) AS n,CAST(sum(amount) FILTER (WHERE amount>10) AS BIGINT) AS total'+native_advanced_from+' GROUP BY user_id',True),
+        ('SELECT user_id,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total'+native_advanced_from+' GROUP BY user_id',True),
+        ('SELECT min(DISTINCT amount) AS lo,max(DISTINCT amount) AS hi'+native_advanced_from,False),
+        ('SELECT stddev_pop(amount::DOUBLE PRECISION) FILTER (WHERE user_id>0) AS spread,covar_pop(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) FILTER (WHERE amount>10) AS paired'+native_advanced_from,True),
+        ('SELECT user_id,bool_and(amount>10) AS a,bool_or(amount>10) AS o'+native_advanced_from+' GROUP BY user_id',False),
+        ('SELECT user_id,bool_and(amount>10) FILTER (WHERE user_id>0) AS a,bool_or(amount>10) FILTER (WHERE user_id>0) AS o'+native_advanced_from+' GROUP BY user_id',False),
+        ('SELECT user_id,CAST(stddev(amount::DOUBLE PRECISION) AS DOUBLE PRECISION) AS spread,CAST(variance(amount::DOUBLE PRECISION) AS DOUBLE PRECISION) AS variance'+native_advanced_from+' GROUP BY user_id',True),
+        ('SELECT l.user_id,count(DISTINCT r.amount) AS n,CAST(avg(DISTINCT r.amount) AS DOUBLE PRECISION) AS mean FROM business.native_values l JOIN business.native_values r ON l.user_id=r.user_id GROUP BY l.user_id',True),
+        ('WITH a AS MATERIALIZED (SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id) SELECT user_id,n FROM a',True),
+        ('SELECT count(DISTINCT amount) AS n'+native_advanced_from+' EXCEPT ALL SELECT count(DISTINCT amount) AS n FROM business.native_empty',True),
+        ('SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id ORDER BY n DESC,user_id NULLS LAST LIMIT 3',True)]
+    for native_advanced_body,native_advanced_sensitive in native_advanced_cases:
+        native_advanced_check(native_advanced_body)
+        native_advanced_wire=query('SELECT cspark_compile('+literal(native_advanced_body)+')')[0][0]
+        assert_composition(native_advanced_wire)
+        distributed_explain(native_advanced_body)
+        # A complete deduplication/filtered relational rewrite may feed
+        # a legal plain partial aggregate; network tests restore and
+        # audit each actual exported call rather than SQL spelling.
+    native_advanced_parameter='SELECT user_id,count(DISTINCT amount) FILTER (WHERE amount>$1 AND $2) AS n,CAST(avg(amount) FILTER (WHERE amount>$1 AND $2) AS DOUBLE PRECISION) AS mean'+native_advanced_from+' GROUP BY user_id'
+    for native_advanced_cache in ['force_generic_plan','force_custom_plan']:
+        native_advanced_name='native_advanced_'+native_advanced_cache
+        query('SET plan_cache_mode='+native_advanced_cache+'; PREPARE '+native_advanced_name+'(bigint,boolean) AS '+native_advanced_parameter)
+        for native_advanced_limit,native_advanced_flag in [(0,True),(10,True),(None,True),(0,False),(0,None)]:
+            native_advanced_arguments=('NULL' if native_advanced_limit is None else str(native_advanced_limit))+','+('NULL' if native_advanced_flag is None else 'TRUE' if native_advanced_flag else 'FALSE')
+            native_advanced_actual=query('EXECUTE '+native_advanced_name+'('+native_advanced_arguments+')')
+            native_advanced_check(native_advanced_parameter,[native_advanced_limit,native_advanced_flag],native_advanced_actual)
+        if native_advanced_cache=='force_generic_plan':
+            native_advanced_check(native_advanced_parameter,[10,True],query('EXECUTE '+native_advanced_name+'(10,TRUE)'))
+        query('SET plan_cache_mode=auto')
+    # Permission checks use the original aggregate OID, including its
+    # cached plan dependency, rather than only the exported descriptor.
+    query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_advanced_acl AS SELECT stddev_pop(amount::DOUBLE PRECISION) FROM business.native_values')
+    assert query('EXECUTE native_advanced_acl')
+    query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) FROM PUBLIC; SET ROLE native_window_reader')
+    _,native_advanced_permission,_,_=client.query('EXECUTE native_advanced_acl')
+    assert native_advanced_permission and native_advanced_permission[0]['C']=='42501',native_advanced_permission
+    query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.stddev_pop(double precision) TO PUBLIC; REVOKE SELECT ON business.native_values FROM native_window_reader')
+    print('PASS native aggregate descriptors: DISTINCT/FILTER/statistics, paired NULLs, empty/global/group/Join/set consumers, parameter rebinding and original aggregate ACL',flush=True)

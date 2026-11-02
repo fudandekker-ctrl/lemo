@@ -1,3 +1,4 @@
+#include "cspark/optimizer/physical.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include <stdexcept>
@@ -8,7 +9,13 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     if (!buckets || buckets > 4096) throw physical::InvalidPhysicalPlan("bucket count must be 1..4096");
     if (options.join_strategy != JoinStrategy::Auto && options.join_strategy != JoinStrategy::Shuffle && options.join_strategy != JoinStrategy::BroadcastRight)
         throw physical::PhysicalCapabilityUnavailable("unknown fixed Join construction strategy");
-    PhysicalBuildOptions result; result.buckets = buckets; result.optimizer = options.optimizer;
+    PhysicalBuildOptions result;
+    const auto window_limit = options.optimizer.rules.find(NativeOptimizerRule::WindowGroupLimit);
+    const bool window_enabled = window_limit == options.optimizer.rules.end() || window_limit->second;
+    if (window_enabled) result.window_group_limit_selector = [](const auto &candidates) {
+        return physical::select_window_group_limits(candidates);
+    };
+    result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; return result;
 }
 ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options) {
@@ -23,7 +30,7 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     }
     auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
     physical::PhysicalPreparationOptions preparation;
-    preparation.reuse_hash_partitioning = options.reuse_hash_partitioning;
+    preparation.hash_reuse = physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);
     auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
     auto partitioned = physical::lower_physical_partitions(prepared);
     ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
@@ -35,10 +42,7 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
         [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); },
-        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce, options.narrow_pipeline,
-            [&](const NativeTaskFragment &parent, const NativeTaskFragment &child, uint32_t port) {
-                return compose_native_regions(*build.session, parent, child, port);
-            }}, &selected, verify);
+        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
     lowered.execution.strategy_reason += reuse.enabled ?
         " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :

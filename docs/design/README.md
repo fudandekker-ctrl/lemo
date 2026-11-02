@@ -80,7 +80,7 @@ Coordinator 直派 Worker 或按静态端点建立第二套成员表的入口。
 
 目标分层为 `DuckDB LogicalPlan → cspark 分布式 PhysicalPlan → RDD/Stage/Task → Worker 执行`。
 物理策略、Exchange 和输入输出合同集中到显式 PhysicalPlan，Stage/Task 只具体化和展开已选方案；
-Worker 由 DuckDB 生成本地 PhysicalPlan。物理节点、属性准备、优化与展开合同见[分布式物理计划设计](physical-plan.md)。
+Worker 由 DuckDB 生成本地 PhysicalPlan。分布式可选物理决策由 master 内独立优化模块承担，必要准备、校验与任务展开不依赖该模块；见[优化器边界](physical-plan.md#独立的分布式-pp-优化器)。物理节点、属性准备、优化与展开合同见[分布式物理计划设计](physical-plan.md)。
 
 ## 一次查询的端到端阅读路径
 

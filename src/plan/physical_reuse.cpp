@@ -33,7 +33,9 @@ bool same_properties(const OutputProperties &a, const OutputProperties &b) {
     }
     return true;
 }
-void validate_candidates(const PreparedPhysicalPlan &prepared, const PartitionedPhysicalPlan &partitioned,
+} // namespace
+
+void validate_physical_exchange_reuse_analysis(const PreparedPhysicalPlan &prepared, const PartitionedPhysicalPlan &partitioned,
         const ExchangeReuseAnalysis &proof, const ExchangeReuseProofVerifier &verify) {
     const auto &plan=prepared.plan();
     require(proof.identity==plan.identity() && proof.session==plan.session(),"foreign Exchange reuse proof");
@@ -89,18 +91,9 @@ void validate_candidates(const PreparedPhysicalPlan &prepared, const Partitioned
         else for(const auto &input:node.inputs())stack.push_back({input.producer.node,false});
     }
 }
-} // namespace
-PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &prepared,
-        const PartitionedPhysicalPlan &partitioned, const ExchangeReuseAnalysis &proof,
-        const ExchangeReuseProofVerifier &verify) {
-    validate_candidates(prepared,partitioned,proof,verify);
-    PhysicalExchangeReusePlan selected(proof);
-    for(const auto &candidate:proof.candidates)selected.references_.emplace(candidate.requested,candidate.representative);
-    return selected;
-}
 void validate_physical_exchange_reuse(const PreparedPhysicalPlan &prepared, const PartitionedPhysicalPlan &partitioned,
         const PhysicalExchangeReusePlan &selected, const ExchangeReuseProofVerifier &verify) {
-    validate_candidates(prepared,partitioned,selected.proof(),verify);
+    validate_physical_exchange_reuse_analysis(prepared,partitioned,selected.proof(),verify);
     require(selected.references().size()==selected.proof().candidates.size(),"incomplete selected Exchange reference map");
     for(const auto &candidate:selected.proof().candidates) {
         const auto found=selected.references().find(candidate.requested);

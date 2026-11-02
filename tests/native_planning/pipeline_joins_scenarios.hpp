@@ -1,0 +1,120 @@
+#pragma once
+// Scenario construction and its coupled physical proofs share one behavior owner.
+std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db,
+    const std::string &left, const std::string &right) {
+    std::vector<Scenario> scenarios;
+    const Schema schema{{1, "k", {}, true}, {2, "v", {}, true}};
+    const auto nonnull_file = root / "nonnull.parquet";
+    const auto write = [&](const fs::path &file, const std::string &values) {
+        db.query("COPY (SELECT k::BIGINT k, v::BIGINT v FROM (VALUES " + values +
+            ") t(k,v)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+    };
+    auto join = test::join_query_fixture(tables,"l","r");
+    test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
+        {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});
+    scenarios.push_back({"inner_join", join, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
+        " l JOIN " + right + " r ON l.k=r.k"});
+    NativePlanningOptions broadcast; broadcast.join_strategy = JoinStrategy::BroadcastRight;
+    scenarios.push_back({"broadcast_inner", join, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
+        " l JOIN " + right + " r ON l.k=r.k", false, broadcast});
+    for (const auto &kind : {NativeJoinKind::Left, NativeJoinKind::Right, NativeJoinKind::Full}) {
+        auto outer = test::join_query_fixture(tables,"l","r",kind);
+        test::query_outputs(outer, {{"k", test::query_column(outer,1,"k")},
+            {"lv", test::query_column(outer,1,"v")}, {"rv", test::query_column(outer,2,"v")}});
+        const std::string label = kind == NativeJoinKind::Left ? "left" : kind == NativeJoinKind::Right ? "right" : "full";
+        scenarios.push_back({label + "_join", outer, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
+            " l " + label + " JOIN " + right + " r ON l.k=r.k"});
+        if (kind == NativeJoinKind::Left) scenarios.push_back({"broadcast_left", outer,
+            "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left + " l LEFT JOIN " + right + " r ON l.k=r.k", false, broadcast});
+    }
+    // Input non-nullness must not cross a selected outer Join adapter.
+    // The former child binding identities let local statistics simplify
+    // COALESCE/CASE before accounting for the Join's NULL extension.
+    const auto nonnull_left = root / "nonnull-left.parquet", nonnull_right = root / "nonnull-right.parquet";
+    write(nonnull_left,"(1,10),(3,30)"); write(nonnull_right,"(2,20),(3,300)");
+    auto outer_nonnull_schema = schema;
+    for (auto &field : outer_nonnull_schema) field.nullable = false;
+    tables.emplace("nonnull_left",TableDefinition({nonnull_left},outer_nonnull_schema));
+    tables.emplace("nonnull_right",TableDefinition({nonnull_right},outer_nonnull_schema));
+    auto full_null_extended = test::join_query_fixture(tables,"nonnull_left","nonnull_right",NativeJoinKind::Full);
+    auto left_column = *test::query_column(full_null_extended,1,"k"), right_column = *test::query_column(full_null_extended,2,"k");
+    left_column.nullable = true; right_column.nullable = true;
+    const auto null_left = std::make_shared<const BoundExpression>(left_column);
+    const auto null_right = std::make_shared<const BoundExpression>(right_column);
+    full_null_extended.native_blocks[0].joins.back().condition = comparison_expression("=",null_left,null_right);
+    auto coalesced = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Coalesce,null_left->type,true,0,0,{},{},0,{null_left,null_right}});
+    auto present = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::IsNotNull,{TypeKind::Boolean},false,0,0,{},{},0,{null_left}});
+    auto selected = std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Case,null_left->type,true,0,0,{},{},0,{present,null_left,null_right}});
+    test::query_outputs(full_null_extended,{{"coalesced",coalesced},{"selected",selected}});
+    scenarios.push_back({"full_join_nonnull_input_null_extension",full_null_extended,
+        "SELECT coalesce(l.k,r.k),CASE WHEN l.k IS NOT NULL THEN l.k ELSE r.k END FROM read_parquet("+
+        sql_string(nonnull_left.string())+") l FULL JOIN read_parquet("+sql_string(nonnull_right.string())+") r ON l.k=r.k"});
+    auto non_equi=test::join_query_fixture(tables,"l","r");
+    non_equi.native_blocks[0].joins.back().condition=comparison_expression("<>",
+        test::query_column(non_equi,1,"k"),test::query_column(non_equi,2,"k"));
+    test::query_outputs(non_equi,{{"k",test::query_column(non_equi,1,"k")},
+        {"lv",test::query_column(non_equi,1,"v")},{"rv",test::query_column(non_equi,2,"v")}});
+    verify_partitioned_non_equi(non_equi,tables);
+    scenarios.push_back({"partitioned_non_equi_duplicates_nulls",non_equi,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k"});
+    auto grouped_non_equi=non_equi;
+    auto &non_equi_block=grouped_non_equi.native_blocks[0];non_equi_block.aggregation=true;
+    const auto group_key=test::query_column(grouped_non_equi,1,"k");
+    non_equi_block.groups={group_key};
+    non_equi_block.aggregates={{"sum",{TypeKind::Double},{cast_expression(test::query_column(grouped_non_equi,1,"v"),{TypeKind::Double})}}};
+    test::query_outputs(grouped_non_equi,{{"k",group_key},{"total",test::aggregate_reference({TypeKind::Double},1)}});
+    scenarios.push_back({"non_equi_direct_shuffle_aggregate",grouped_non_equi,
+        "SELECT l.k,sum(CAST(l.v AS DOUBLE)) FROM "+left+" l JOIN "+right+" r ON l.k<>r.k GROUP BY l.k"});
+    auto repeated_source=test::join_query_fixture(tables,"l","l");
+    repeated_source.native_blocks[0].joins.back().condition=comparison_expression("<>",
+        test::query_column(repeated_source,1,"k"),test::query_column(repeated_source,2,"k"));
+    test::query_outputs(repeated_source,{{"k",test::query_column(repeated_source,1,"k")},
+        {"lv",test::query_column(repeated_source,1,"v")},{"rv",test::query_column(repeated_source,2,"v")}});
+    verify_partitioned_non_equi(repeated_source,tables);
+    scenarios.push_back({"partitioned_non_equi_repeated_source",repeated_source,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+left+" r ON l.k<>r.k"});
+    auto null_distinct=non_equi;
+    null_distinct.native_blocks[0].joins.back().condition=scalar_expression("distinct_from",
+        {test::query_column(null_distinct,1,"k"),test::query_column(null_distinct,2,"k")});
+    verify_partitioned_non_equi(null_distinct,tables);
+    scenarios.push_back({"partitioned_non_equi_null_distinct",null_distinct,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k IS DISTINCT FROM r.k"});
+    for(const auto &side:{std::string("left"),std::string("right")}) {
+        auto empty_join=test::join_query_fixture(tables,side=="left"?"empty":"l",side=="right"?"empty":"r");
+        empty_join.native_blocks[0].joins.back().condition=comparison_expression("<",
+            test::query_column(empty_join,1,"k"),test::query_column(empty_join,2,"k"));
+        test::query_outputs(empty_join,{{"k",test::query_column(empty_join,1,"k")},
+            {"lv",test::query_column(empty_join,1,"v")},{"rv",test::query_column(empty_join,2,"v")}});
+        scenarios.push_back({"partitioned_non_equi_empty_"+side,empty_join,
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<r.k WHERE false"});
+    }
+    auto zero_non_equi=non_equi;zero_non_equi.native_blocks[0].has_slice=true;zero_non_equi.native_blocks[0].limit=0;
+    scenarios.push_back({"partitioned_non_equi_zero",zero_non_equi,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k LIMIT 0"});
+    auto fallible_non_equi=non_equi;
+    fallible_non_equi.native_blocks[0].joins.back().condition=comparison_expression("<",
+        test::query_column(fallible_non_equi,1,"k"),
+        cast_expression(cast_expression(test::query_column(fallible_non_equi,2,"v"),{TypeKind::TinyInt}),{TypeKind::BigInt}));
+    verify_partitioned_non_equi(fallible_non_equi,tables);
+    auto unused_non_equi=fallible_non_equi;unused_non_equi.native_blocks[0].has_slice=true;unused_non_equi.native_blocks[0].limit=0;
+    scenarios.push_back({"partitioned_non_equi_unreached_cast",unused_non_equi,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<CAST(r.v AS TINYINT) LIMIT 0"});
+    auto null_extended = test::join_query_fixture(tables,"l","nn",NativeJoinKind::Left);
+    auto right_key = *test::query_column(null_extended,2,"k"); right_key.nullable = true;
+    null_extended.native_blocks[0].joins.back().condition = comparison_expression("=",
+        test::query_column(null_extended,1,"k"),std::make_shared<const BoundExpression>(right_key));
+    auto right_value = *test::query_column(null_extended,2,"v"); right_value.nullable = true;
+    test::query_outputs(null_extended, {{"k",test::query_column(null_extended,1,"k")},
+        {"rv",std::make_shared<const BoundExpression>(right_value)}});
+    scenarios.push_back({"nonnull_null_extension",null_extended,"SELECT l.k,r.v AS rv FROM " + left +
+        " l LEFT JOIN read_parquet(" + sql_string(nonnull_file.string()) + ") r ON l.k=r.k"});
+    auto preserved = test::join_query_fixture(tables,"nn","l",NativeJoinKind::Left);
+    test::query_outputs(preserved, {{"k",test::query_column(preserved,1,"k")},
+        {"lv",test::query_column(preserved,1,"v")},{"rv",test::query_column(preserved,2,"v")}});
+    scenarios.push_back({"nonnull_preserved",preserved,"SELECT l.k,l.v AS lv,r.v AS rv FROM read_parquet(" +
+        sql_string(nonnull_file.string()) + ") l LEFT JOIN " + left + " r ON l.k=r.k"});
+    return scenarios;
+}

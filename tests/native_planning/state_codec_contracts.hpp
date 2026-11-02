@@ -173,4 +173,37 @@ inline void wide_integer_contracts() {
     fails([&]{run(receiver,bad,{});},"state format mismatch");
 }
 
+inline void struct_value_contracts() {
+    std::vector<NativeFragment> fragments;
+    std::vector<Rows> expected;
+    {
+        d::DuckDB database(nullptr); d::Connection owner(database);
+        cspark::register_native_state_functions(owner);
+        const std::vector<std::string> expressions{
+            "struct_pack(k := 9007199254740993::BIGINT, v := NULL::BIGINT)",
+            "struct_pack(k := NULL::BIGINT, v := NULL::BIGINT)",
+            "NULL::STRUCT(k BIGINT, v BIGINT)",
+            "struct_pack(k := struct_pack(s := 'x', n := 12.30::DECIMAL(8,2)), v := true)"};
+        std::vector<std::string> bytes;
+        for (const auto &expression : expressions) {
+            auto result = owner.Query("SELECT " + expression + ", cspark_native_value_pack_v1(" + expression +
+                "), cspark_native_value_pack_v1(" + expression + ")");
+            require(!result->HasError(), result->HasError() ? result->GetError() : "STRUCT pack failed");
+            auto chunk = result->Fetch();
+            require(chunk->GetValue(1,0) == chunk->GetValue(2,0), "equal STRUCT keys have different Hash bytes");
+            expected.push_back({{chunk->GetValue(0,0).IsNull() ? "<NULL>" : chunk->GetValue(0,0).ToString()}});
+            bytes.push_back(d::StringValue::Get(chunk->GetValue(1,0)));
+            fragments.push_back(decode_state(owner, {bytes.back(), chunk->GetValue(0,0).type()}));
+        }
+        require(bytes[1] != bytes[2], "NULL STRUCT collapsed into a STRUCT of NULL fields");
+        for (const auto &expression : {"struct_pack(x := 0.0::DOUBLE)", "struct_pack(x := [1,2])"}) {
+            auto result = owner.Query(std::string("SELECT cspark_native_value_pack_v1(") + expression + ")");
+            require(result->HasError(), "unproven STRUCT equality encoding was accepted");
+        }
+    }
+    d::DuckDB database(nullptr); d::Connection receiver(database);
+    for (size_t i = 0; i < fragments.size(); ++i)
+        require(run(receiver, fragments[i], {}) == expected[i], "STRUCT value changed across native instances");
+}
+
 }

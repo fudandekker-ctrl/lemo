@@ -24,9 +24,21 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
     for (const auto &task : stage.tasks) {
         const auto &fragment = plan_native_fragment(stage,task);
         const auto scope = fragment.partitioning.scope;
+        bool region_compatible = false;
+        if (is_native_region(fragment)) {
+            const auto region = decode_native_region(fragment);
+            region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [](const auto &node) {
+                const auto &part = node.fragment; const auto scope = part.partitioning.scope;
+                return !part.topn && !part.range && part.output_lineage.empty() &&
+                    (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::HashAggregate ||
+                     scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::HashDistinct ||
+                     scope == NativePartitionScope::HashWindow || scope == NativePartitionScope::HashJoin ||
+                     scope == NativePartitionScope::BroadcastJoin || scope == NativePartitionScope::MapPipeline);
+            });
+        }
         std::string reason;
         if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
-        else if (scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
+        else if (!region_compatible && scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
             scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::HashDistinct &&
             scope != NativePartitionScope::HashWindow && scope != NativePartitionScope::HashJoin &&
             scope != NativePartitionScope::BroadcastJoin && scope != NativePartitionScope::MapPipeline)
@@ -37,7 +49,7 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
         uint32_t buckets = 0;
         std::vector<PhysicalShuffleReadInput> inputs;
         if (reason.empty()) for (const auto &port : task.input_ports) {
-            if (port.kind == PartitionReadKind::Broadcast && native_build_port(fragment.partitioning,port.port)) {
+            if (port.kind == PartitionReadKind::Broadcast && (region_compatible || native_build_port(fragment.partitioning,port.port))) {
                 signature << "build " << port.port << ' ' << port.exchange << ' ' << bool(port.read_group) << ' ' << port.read_group.value_or(0) << ' ';
                 for (auto index : port.inputs) {
                     const auto &ref = task.inputs.at(index).producer;

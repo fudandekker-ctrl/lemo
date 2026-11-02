@@ -65,7 +65,7 @@ bool run_cluster_cli(int argc,char **argv) {
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
-        cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool narrow_pipeline=true;bool state_aggregates=false;
+        cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=false;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
@@ -85,10 +85,6 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--state-aggregates") {
                 require(value=="on" || value=="off","--state-aggregates requires on|off");
                 state_aggregates=value=="on";
-            }
-            else if(option=="--narrow-pipeline") {
-                require(value=="on" || value=="off","--narrow-pipeline requires on|off");
-                narrow_pipeline=value=="on";
             }
             else if(option=="--auto-broadcast") {
                 require(value=="on" || value=="off","--auto-broadcast requires on|off");
@@ -182,11 +178,10 @@ bool run_cluster_cli(int argc,char **argv) {
                 return fixed;
             };
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,narrow_pipeline,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=fixed_sources(plan,principal,SourceAccess::Read);
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.auto_broadcast=auto_broadcast;
-                native_options.narrow_pipeline=narrow_pipeline;
                 native_options.state_aggregates=state_aggregates;
                 native_options.reuse_hash_partitioning=reuse_hash_partitioning;
                 native_options.exchange_reuse=exchange_reuse;

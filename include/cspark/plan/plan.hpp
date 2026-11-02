@@ -123,6 +123,8 @@ const Schema &stage_output_schema(const PlanStage &stage, uint32_t port = 0);
 // locations remain placeholders until the coordinator selects valid Attempts.
 TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const PlanTask &task,
     const TaskIdentity &identity, const std::filesystem::path &output_directory);
+// Contract inspection only: the expanded computation records must never be scheduled.
+ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &);
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan);
 
 // Validates the whole graph before dispatch; returns stage IDs in topological order.

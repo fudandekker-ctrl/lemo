@@ -193,12 +193,13 @@ void union_contract() {
     rejects([&]{p::validate_physical_rdd_graph(prepared,tampered);},"Source masqueraded as Union");
     const auto lowered = p::lower_physical_stages(prepared,partitioned,fragment);
     validate_plan(lowered.execution); // Includes safe false -> true widening on the first branch.
-    const auto &consumer = lowered.execution.stages.back();
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto &consumer = proof.stages.back();
     check(consumer.tasks.size()==3 && consumer.native_fragment->sources[0].schema[0].nullable,
         "Union did not use common widened input Schema");
     rejects([&]{p::prepare_physical_plan(union_plan(false,false));},"Union true -> false nullability accepted");
     for (int mismatch=0;mismatch<4;++mismatch) {
-        auto plan = lowered.execution;
+        auto plan = proof;
         auto &field = plan.stages.back().native_fragment->sources[0].schema[0];
         if (mismatch==0) field.id=2;
         if (mismatch==1) field.name="another_field";
@@ -264,7 +265,8 @@ void heterogeneous_union_contract() {
         "Union final Stage trace lost normalized-input phase");
     check(source_widths==std::vector<uint32_t>({3,2,3}) && selected_slots==std::vector<uint32_t>({2,1,0}),
         "Union lost heterogeneous occurrence source widths or selected slots");
-    const auto &terminal=lowered.execution.stages.back();
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto &terminal=proof.stages.back();
     check(terminal.tasks.size()==5,"heterogeneous Union lost branch partitions");
     check(terminal.tasks[0].input_ports[0].read_group==std::optional<uint32_t>(3) &&
         terminal.tasks[2].input_ports[0].read_group==std::optional<uint32_t>(8) &&
@@ -281,13 +283,17 @@ void repeated_branch_contract() {
     read_is(partitioned,root,3,0,7); read_is(partitioned,root,3,1,9);
     read_is(partitioned,root,8,2,7); read_is(partitioned,root,8,3,9);
     const auto lowered = p::lower_physical_stages(prepared,partitioned,fragment);
-    const auto &tasks = lowered.execution.stages.back().tasks;
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto &tasks = proof.stages.back().tasks;
     check(tasks.size()==4,"repeated Union branch lost tasks");
     for (size_t i=0;i<tasks.size();++i) {
         check(tasks[i].input_ports.size()==1 && tasks[i].input_ports[0].read_group==std::optional<uint32_t>(i<2?3:8),
             "repeated Union branch lost occurrence coverage group");
-        check(tasks[i].inputs.size()==1 && tasks[i].inputs[0].producer &&
-            tasks[i].inputs[0].producer->task_id==(i%2?9u:7u),"repeated Union branch changed producer task");
+        check(tasks[i].inputs.size()==1 && tasks[i].inputs[0].producer,"repeated Union branch lost its producer");
+        const auto &ref = *tasks[i].inputs[0].producer;
+        const auto parent = std::find_if(proof.stages.begin(),proof.stages.end(),[&](const auto &stage){return stage.id==ref.stage_id;});
+        const auto part = std::find_if(parent->tasks.begin(),parent->tasks.end(),[&](const auto &task){return task.id==ref.task_id;});
+        check(part->partition_id.value_or(part->id)==(i%2?9u:7u),"repeated Union branch changed logical producer partition");
     }
 }
 void narrow_contract() {
@@ -690,63 +696,27 @@ void statistics_contract() {
     check(copied.plan().estimates().empty(), "replacement retained stale estimates");
     auto prepared = p::prepare_physical_plan(std::move(draft));
     check(prepared.plan().estimates().at(output).bytes == 160, "preparation lost planning statistics");
-    check(p::PhysicalOptimizerOptions{}.auto_broadcast, "automatic broadcast default is disabled");
 }
-void broadcast_selection_contract() {
-    p::BroadcastSelectionInput input;
-    input.hash_keys_supported = true; input.ports = {{7,9}};
-    p::PhysicalOptimizerOptions options;
-    const auto choose = [&](p::JoinType type, std::optional<uint64_t> left,
-                            std::optional<uint64_t> right) {
-        input.type = type; input.bytes = {{left,right}};
-        return p::select_broadcast_join(input, options);
-    };
-    check(options.auto_broadcast && options.auto_broadcast_threshold_bytes == 10*1024*1024,
-        "Spark automatic broadcast defaults changed");
-    check(!choose(p::JoinType::Inner, {}, {}).build_port, "unknown sizes selected broadcast");
-    check(choose(p::JoinType::Inner, 100, {}).build_port == 7, "known left requires right statistics");
-    check(choose(p::JoinType::Inner, {}, 100).build_port == 9, "known right requires left statistics");
-    check(choose(p::JoinType::Inner, 100, 200).build_port == 7, "smaller left not selected");
-    check(choose(p::JoinType::Inner, 200, 100).build_port == 9, "smaller right not selected");
-    check(choose(p::JoinType::Inner, 100, 100).build_port == 9, "equal sizes did not prefer right");
-    const uint64_t threshold = options.auto_broadcast_threshold_bytes;
-    check(choose(p::JoinType::Inner, threshold, {}).build_port == 7, "threshold equality was excluded");
-    check(!choose(p::JoinType::Inner, threshold+1, UINT64_MAX).build_port, "oversized inputs selected broadcast");
-    check(choose(p::JoinType::Left, 1, 100).build_port == 9, "Left Join broadcast its preserved side");
-    check(!choose(p::JoinType::Left, 1, {}).build_port, "Left Join used illegal small side");
-    check(choose(p::JoinType::Right, 100, 1).build_port == 7, "Right Join broadcast its preserved side");
-    for (auto type : {p::JoinType::LeftSemi,p::JoinType::LeftAnti})
-        check(choose(type, 1, 100).build_port == 9, "semi/anti Join chose an illegal side");
-    for (auto type : {p::JoinType::Full,p::JoinType::Cross,p::JoinType::RightSemi,p::JoinType::RightAnti})
-        check(!choose(type, 1, 1).build_port, "unsupported broadcast Join selected a side");
-    options.auto_broadcast = false;
-    check(choose(p::JoinType::Inner, 1, 1).reason == "automatic-disabled", "off switch did not suppress Auto");
-    options.join_policy = p::JoinSelectionPolicy::BroadcastRight;
-    options.auto_broadcast_threshold_bytes = -1;
-    check(choose(p::JoinType::Inner, {}, {}).build_port == 9,
-        "explicit broadcast depended on automatic switch, threshold or statistics");
-    rejects([&]{choose(p::JoinType::Full, 1, 1);}, "explicit broadcast bypassed Join legality");
-    options.join_policy = p::JoinSelectionPolicy::Shuffle;
-    options.auto_broadcast = true;
-    check(choose(p::JoinType::Inner, 1, 1).reason == "explicit-shuffle", "explicit Shuffle lost precedence");
-    options.join_policy = p::JoinSelectionPolicy::Auto;
-    check(choose(p::JoinType::Inner, 0, 0).reason == "threshold-disabled", "negative threshold did not disable Auto");
-    options.auto_broadcast_threshold_bytes = 0;
-    check(choose(p::JoinType::Inner, 0, {}).build_port == 7, "known zero bytes became unknown");
-    check(!choose(p::JoinType::Inner, 1, 1).build_port, "zero threshold admitted positive bytes");
-    input.hash_keys_supported = false;
-    check(choose(p::JoinType::Inner, 0, 0).reason == "unsupported-hash-keys", "unsupported keys admitted broadcast");
-    options.join_policy = p::JoinSelectionPolicy::BroadcastRight;
-    rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "explicit broadcast bypassed key support");
-    input.ports = {{7,7}};
-    rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
+void hash_reuse_preparation_boundary() {
+    auto base = narrow_plan();
+    p::PhysicalPreparationOptions options;
+    p::HashPartitioningReusePlan selected{base.plan().identity(),base.plan().session(),{{p::NodeId(3),0}}, {}};
+    options.hash_reuse = selected;
+    const auto prepared = p::prepare_physical_plan(base.clone(),options);
+    check(prepared.properties().at({p::NodeId(3),0}).partitioning.kind == p::PartitioningKind::Unknown,
+        "selection invented a Hash fact for unknown source layout");
+    options.hash_reuse->identity.revision += 1;
+    rejects([&]{p::prepare_physical_plan(base.clone(),options);}, "preparation accepted stale Hash selection");
+    options.hash_reuse = selected;
+    options.hash_reuse->retained_outputs.insert({p::NodeId(1),0});
+    rejects([&]{p::prepare_physical_plan(base.clone(),options);}, "preparation accepted unsupported propagation");
 }
 int main() {
     try {
         native_type_boundaries();
         retained_hash_contract();
+        hash_reuse_preparation_boundary();
         statistics_contract();
-        broadcast_selection_contract();
         const p::RegionRef ref{p::SessionId(1),p::RegionId(1)};
         p::NodeDescription demand{p::NodeId(1),{},{{0,p::DatasetId(1),columns(1,true)}},{ref},{}};
         p::SingleRegionSpec spec;

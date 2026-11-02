@@ -1,0 +1,60 @@
+"""Native PG grouping sets scenarios."""
+import struct
+from test_pg_custom_scan import packet
+
+def run_grouping_sets(*, assert_composition, client, literal, native_advanced_check, query):
+    query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
+    # Preserve grouping-set multiplicity and distinguish actual NULL
+    # keys from synthetic subtotal NULLs by the public int4 bitmap.
+    native_grouping_from=' FROM business.native_values'
+    native_grouping_projection='user_id,GROUPING(user_id) AS mask,count(*) AS n'
+    native_grouping_cases=[
+        'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)',
+        'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(user_id),(),())',
+        'SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
+        'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((),())',
+        'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total FROM business.native_empty GROUP BY GROUPING SETS ((),())',
+        'SELECT count(*) AS n FROM business.native_empty GROUP BY ()',
+        'SELECT user_id,amount,GROUPING(user_id,amount) AS forward,GROUPING(amount,user_id) AS reverse,count(*) AS n'+native_grouping_from+' GROUP BY CUBE(user_id,amount)',
+        'SELECT user_id,GROUPING(user_id) AS mask,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total,stddev_pop(amount::DOUBLE PRECISION) AS spread'+native_grouping_from+' GROUP BY ROLLUP(user_id) HAVING count(*)>0 ORDER BY mask,user_id NULLS LAST LIMIT 3',
+        'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY user_id',
+        'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id))',
+        'WITH a AS MATERIALIZED (SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)) SELECT user_id,mask,n FROM a',
+        'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id) EXCEPT ALL SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
+        'SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n,row_number() OVER (ORDER BY GROUPING(user_id),user_id NULLS LAST) AS pos'+native_grouping_from+' GROUP BY ROLLUP(user_id)']
+    for native_grouping_body in native_grouping_cases:
+        native_advanced_check(native_grouping_body)
+        native_grouping_wire=query('SELECT cspark_compile('+literal(native_grouping_body)+')')[0][0]
+        assert_composition(native_grouping_wire)
+    native_grouping_parameter='SELECT user_id,GROUPING(user_id) AS mask,count(*) FILTER (WHERE amount>$1 AND $2) AS n'+native_grouping_from+' GROUP BY ROLLUP(user_id)'
+    for native_grouping_cache in ['force_generic_plan','force_custom_plan']:
+        native_grouping_name='native_grouping_'+native_grouping_cache
+        query('SET plan_cache_mode='+native_grouping_cache+'; PREPARE '+native_grouping_name+'(bigint,boolean) AS '+native_grouping_parameter)
+        for native_grouping_limit,native_grouping_flag in [(0,True),(10,True),(None,True),(0,False),(0,None)]:
+            native_grouping_arguments=('NULL' if native_grouping_limit is None else str(native_grouping_limit))+','+('NULL' if native_grouping_flag is None else 'TRUE' if native_grouping_flag else 'FALSE')
+            native_advanced_check(native_grouping_parameter,[native_grouping_limit,native_grouping_flag],query('EXECUTE '+native_grouping_name+'('+native_grouping_arguments+')'))
+        query('SET plan_cache_mode=auto')
+    native_grouping_statement=b'native_grouping_describe'
+    native_grouping_sql='SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)'
+    client.socket.sendall(packet(b'P',native_grouping_statement+b'\0'+native_grouping_sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+native_grouping_statement+b'\0')+packet(b'S'))
+    _,native_grouping_errors,native_grouping_desc,_=client.read_until(b'Z')
+    assert not native_grouping_errors and native_grouping_desc,native_grouping_errors
+    native_grouping_oids=[];native_grouping_at=2
+    for _ in range(struct.unpack_from('!H',native_grouping_desc)[0]):
+        native_grouping_at=native_grouping_desc.index(b'\0',native_grouping_at)+1
+        native_grouping_oids.append(struct.unpack_from('!I',native_grouping_desc,native_grouping_at+6)[0]);native_grouping_at+=18
+    assert native_grouping_oids==[20,23,20],native_grouping_oids
+    for native_grouping_number in range(2):
+        native_grouping_portal=('native_grouping_portal_'+str(native_grouping_number)).encode()
+        client.socket.sendall(packet(b'B',native_grouping_portal+b'\0'+native_grouping_statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+native_grouping_portal+b'\0')+packet(b'E',native_grouping_portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+        native_grouping_rows,native_grouping_errors,native_grouping_portal_desc,_=client.read_until(b'Z')
+        assert not native_grouping_errors and native_grouping_portal_desc==native_grouping_desc,(native_grouping_errors,native_grouping_portal_desc)
+        native_advanced_check(native_grouping_sql,actual=native_grouping_rows)
+        client.socket.sendall(packet(b'C',b'P'+native_grouping_portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+    query('GRANT SELECT ON business.native_values TO native_window_reader; SET ROLE native_window_reader; PREPARE native_grouping_acl AS '+native_grouping_sql)
+    assert query('EXECUTE native_grouping_acl')
+    query('RESET ROLE; REVOKE SELECT ON business.native_values FROM native_window_reader; SET ROLE native_window_reader')
+    _,native_grouping_permission,_,_=client.query('EXECUTE native_grouping_acl')
+    assert native_grouping_permission and native_grouping_permission[0]['C']=='42501',native_grouping_permission
+    query('RESET ROLE')
+    print('PASS native GROUPING SETS/ROLLUP/CUBE: NULL provenance, duplicate/empty sets, bitmap order, aggregate consumers, parameters, INTEGER Describe and cached ACL',flush=True)

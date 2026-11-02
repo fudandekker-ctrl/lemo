@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。C++ Stage/Task/Result 不再保存单值 T
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
 
-旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v35：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
+旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v36：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -12,11 +12,11 @@ Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v35 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v36 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 35 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 36 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -488,3 +488,11 @@ scope16 `PartialWindow` 对应格式25 / Task35，仅用于单来源、无私有
 同规格 rank/dense_rank/row_number 及全部原始输入槽保留。旧 Worker34 不得接收。
 Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任务没有复合输出也写键数 0。
 新格式和旧 scope 互相伪装、能力混用、旧 Task 信封和不合法实际计算图均拒绝；正常失败/重试及输出选择合同不变。
+
+## 格式26：完整执行区域与 Task36
+
+格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。图不允许嵌套区域、前向/循环引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；只允许最终计算贡献区域输出。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
+
+master 通过编译期展开复用逐节点完整输入、Hash/广播域和块覆盖验证；Worker 恢复并检查每个原生载荷，再将内部边重绑为同一次本地执行的原生树。内部边不产生文件、Attempt 或独立恢复状态。范围/排序及聚合私有值合同不因包装成区域而放宽。格式26 显式要求 Task36，旧 Worker 拒绝；Task36 保留 Task35 的输出布局尾部编码及实际图能力核对。
+
+区域图含1至128个计算（Union 的某个任务分支可只有根计算），外部端口与 payload 继续遵守既有128端口/1MiB上限。超过能力明确拒绝，不自动退回逐算子文件执行。执行失败重试整个区域分区任务，Exchange 失效沿已有选中输出与 FetchFailed 路径处理；不引入 master 重启恢复。
