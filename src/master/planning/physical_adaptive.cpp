@@ -30,6 +30,7 @@ std::map<Block,uint64_t> checked_blocks(const ExecutionPlan &p,const Materializa
 // no narrow consumer is silently allowed to inherit an obsolete partition proof.
 bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                      const std::map<uint32_t,std::vector<uint32_t>> &mapping) {
+    size_t rebound_inputs=0;
     std::map<uint32_t,std::map<uint32_t,std::vector<uint32_t>>> pending{{r.consumer_stage,mapping}};
     while(!pending.empty()) {
         auto entry=std::move(*pending.begin());pending.erase(pending.begin());
@@ -74,9 +75,9 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
                             if(ex==producer.exchanges.end())return false;
                             for(auto target:entry.second.at(input.producer->task_id)) {
                                 auto replacement=input;replacement.producer->task_id=target;
-                                if(seen.insert(identity(*replacement.producer)).second) {port.inputs.push_back(inputs.size());inputs.push_back(std::move(replacement));}
+                                if(seen.insert(identity(*replacement.producer)).second) {if(inputs.size()>=10000 || ++rebound_inputs>100000)return false;port.inputs.push_back(inputs.size());inputs.push_back(std::move(replacement));}
                             }
-                        } else if(!input.producer || seen.insert(identity(*input.producer)).second) {port.inputs.push_back(inputs.size());inputs.push_back(std::move(input));}
+                        } else if(!input.producer || seen.insert(identity(*input.producer)).second) {if(inputs.size()>=10000 || ++rebound_inputs>100000)return false;port.inputs.push_back(inputs.size());inputs.push_back(std::move(input));}
                     }
                 }task.inputs=std::move(inputs);
             }
@@ -149,8 +150,10 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 replacement.broadcast=physical::PhysicalBroadcastPorts{spec.build_port,spec.probe_port};
                 const auto encoded=context.encode(replacement);
                 if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
-                updated.native_fragment=encoded.fragment;updated.tasks.clear();uint32_t next=0;
+                updated.native_fragment=encoded.fragment;updated.tasks.clear();uint32_t next=0;size_t input_count=0;
                 for(const auto &map:maps) {
+                    const auto count=map.second.size()+sources[build]->blocks.size();
+                    if(count>10000 || count>100000-input_count)return {};input_count+=count;
                     PlanTask task;task.id=next++;task.output_ports=sink.tasks.front().output_ports;
                     for(size_t side=0;side<2;++side) {
                         PlanInputPort port{ports[side],{},side==build?PartitionReadKind::Broadcast:PartitionReadKind::MapRange,exchanges[side]};
@@ -191,7 +194,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         const auto scaled=options.skew_factor && median>UINT64_MAX/options.skew_factor?UINT64_MAX:median*options.skew_factor;
         thresholds[side]=std::max(options.target_bytes,scaled);
     }
-    updated.tasks.clear();uint32_t next=0;bool split=false;uint64_t replication=0;
+    updated.tasks.clear();uint32_t next=0;bool split=false;uint64_t replication=0;size_t input_count=0;
     for(const auto &old:sink.tasks) {
         std::vector<std::vector<PlanInput>> groups[2];std::optional<uint32_t> bucket;
         for(size_t side=0;side<2;++side) {
@@ -215,6 +218,8 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         replication=add(replication,add(left_bytes*(groups[1].size()-1),right_bytes*(groups[0].size()-1)));
         if(replication>options.replication_bytes)return {};
         for(const auto &a:groups[0])for(const auto &b:groups[1]) {
+            const auto count=a.size()+b.size();
+            if(count>10000 || count>100000-input_count)return {};input_count+=count;
             PlanTask task;task.id=next++;task.output_ports=old.output_ports;
             for(size_t side=0;side<2;++side) {
                 PlanInputPort port{ports[side],{},PartitionReadKind::PartitionPairs,exchanges[side]};
