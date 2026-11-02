@@ -1,3 +1,4 @@
+#include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"

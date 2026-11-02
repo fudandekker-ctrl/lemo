@@ -7,8 +7,11 @@
 
 namespace cspark {
 void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
-    for (auto id : stages) if (selected_count(id) != 0 || ready(id))
-        throw std::invalid_argument("adaptive stage already selected");
+    for (auto id : stages) {
+        if (ready(id)) throw std::invalid_argument("adaptive stage already complete");
+        for (const auto &entry : latest_) if (entry.first.first == id)
+            throw std::invalid_argument("adaptive stage has selected attempts");
+    }
     materializations_.replace_unstarted_tasks(plan, stages, telemetry, validated);
 }
 namespace {
@@ -80,11 +83,12 @@ size_t OutputTracker::selected_count(uint32_t id) const {stage_definition(id);re
 const Materialization *OutputTracker::complete(uint32_t id) {
     const auto &planned=stage_definition(id);auto &outputs=stages_.at(id);
     require(outputs.tasks.size()==planned.tasks.size(),"incomplete stage");
+    if (outputs.ready) return materializations_.ready(id);
     const Materialization *view=nullptr;
     if (!is_table_output(planned)) {
         std::vector<ResultManifest> manifests;
         for (const auto &task:planned.tasks) manifests.push_back(outputs.tasks.at(task.id).local);
-        view=&materializations_.commit(id,manifests);
+        view=&materializations_.build(id,manifests);
     }
     outputs.ready=true;return view;
 }
@@ -115,7 +119,7 @@ bool OutputTracker::invalidate(const TaskIdentity &id) {
     if(current==outputs.tasks.end() || !(current->second.local.identity==id))return false;
     require(epoch_!=std::numeric_limits<uint64_t>::max(),"epoch overflow");
     invalidated_.emplace(id.stage_id,id.task_id,id.attempt_id);
-    materializations_.invalidate(id);outputs.ready=false;outputs.tasks.erase(current);++epoch_;return true;
+    materializations_.discard(id.stage_id);outputs.ready=false;outputs.tasks.erase(current);++epoch_;return true;
 }
 std::vector<TaskIdentity> OutputTracker::outputs_on_worker(const Endpoint &endpoint,const std::string &incarnation) const {
     std::vector<TaskIdentity> result;

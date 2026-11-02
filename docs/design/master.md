@@ -35,6 +35,8 @@ master 接收自有计划和查询上下文，沿既有 C++ 关系优化与分�
 
 输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义，不再额外浅拷贝。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。当前 AQE 只修订读取/任务域，计算片段不得因持有 codec 证明而改变；旧 Join 广播/skew inspector 和修订器已退役。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本，不再复制整个旧计划。只有全部核验通过才安装新定义，外层不再另行复制同步。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
 
+有效输出的选中、最新 Attempt 和失效事实只由 `OutputTracker` 持有。`MaterializationState` 是其私有派生缓存，不提供独立 Manifest 提交或身份失效入口；完整 Stage 的布局、统计溢出和路径校验通过后才生成物化，重复完成返回同一 generation。精确身份失效先由 Tracker 核对，再撤销派生缓存；旧事件不能撤销替代输出，补算完成递增 generation。AQE 根据 Tracker 的已选历史拒绝修改曾选中输出的 Stage，即使当前输出已失效。表输出继续有就绪状态而不生成 Exchange 物化统计。
+
 Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 预检在输出/Shuffle 安装前执行，安装时再次核对非空任务集合、重复项和不变依赖。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。
 
 AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工作，保持快照、类型和结果语义；已经运行的任务不原地改变。规划调整与所依据的输出必须对应。行数、存储字节、网络累计量和运行内存分别表达。
