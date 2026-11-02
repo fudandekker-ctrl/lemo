@@ -291,16 +291,35 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return task;
     };
     unsigned repairs = 0, invalidations = 0;
-    DAGScheduler dag(plan, outputs);
+    auto initial_definition = make_plan_snapshot(plan, "dag");
+    DAGScheduler dag(initial_definition, outputs);
     std::vector<uint32_t> unstarted;
     for (const auto &stage : plan.stages) unstarted.push_back(stage.id);
-    dag.replace_unstarted_tasks(plan, unstarted, [] {});
+    {
+        DAGScheduler failed_install(initial_definition, outputs);
+        auto refused = make_plan_snapshot(plan, "dag");
+        const std::weak_ptr<const ExecutionPlanSnapshot> refused_lifetime = refused;
+        rejects([&] { failed_install.replace_unstarted_tasks(refused, unstarted, [] {
+            throw std::runtime_error("injected output install failure");
+        }); });
+        refused.reset();
+        check(refused_lifetime.expired(), "failed DAG install retained the rejected version");
+        failed_install.abort(false);
+    }
+    auto installed_definition = make_plan_snapshot(plan, "dag");
+    const std::weak_ptr<const ExecutionPlanSnapshot> installed_lifetime = installed_definition;
+    std::map<uint32_t, const PlanStage *> installed_stages;
+    for (const auto &stage : installed_definition->plan().stages) installed_stages.emplace(stage.id, &stage);
+    dag.replace_unstarted_tasks(installed_definition, unstarted, [] {});
+    initial_definition.reset(); installed_definition.reset();
+    check(!installed_lifetime.expired(), "DAG did not retain the installed immutable version");
     DAGScheduler::Callbacks hooks;
     if (preselected) {
         ResultManifest result{{"dag",10,0,0},{{0,"/preselected/part-0",1,100}}};
         outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
     }
     hooks.make_task = [&](const PlanStage &stage, const PlanTask &) {
+        check(installed_stages.at(stage.id) == &stage, "DAG copied the installed Stage definition");
         const auto id = stage.id;
         auto work = request(id);
         if (id == 30 || id == 35) {

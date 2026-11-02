@@ -316,41 +316,42 @@ struct NetworkCoordinator::Impl {
     }
 
     fs::path execute(const ExecutionPlan &original_plan) {
-        auto plan = original_plan;
         auto phase_start = std::chrono::steady_clock::now();
         check_cancelled();
         check(!used, "coordinator instances run one query only");
-        validate_output_action(plan, table_mode);
+        auto active_plan = make_plan_snapshot(original_plan, query);
+        const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
+        validate_output_action(plan(), table_mode);
         if (remote_result) {
-            for (const auto &stage : plan.stages)
+            for (const auto &stage : plan().stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
         }
 
         if (table_mode) {
-            const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
-            check(sink != plan.stages.end() && is_table_output(*sink),
+            const auto sink = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &s) { return s.id == plan().result_stage; });
+            check(sink != plan().stages.end() && is_table_output(*sink),
                 "table handoff requires table-output result stage");
         }
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
         used = true;
-        save_plan(job / "execution.plan", plan, query);
-        { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
+        save_plan(job / "execution.plan", plan(), query);
+        { std::ofstream out(job / "plan.txt"); out << describe_plan(plan()); check(bool(out), "cannot save execution plan"); }
         intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
         setup_ns = elapsed(phase_start);
         intervals.record("setup", phase_start);
         phase_start = std::chrono::steady_clock::now();
         control_begin_ns = task_scheduler->control_timings()->now();
-        outputs = std::make_unique<StageOutputTracker>(plan, query,
+        outputs = std::make_unique<StageOutputTracker>(active_plan, query,
             fingerprint_local_file(job / "execution.plan").sha256, job);
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
-            const auto found = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &item) { return item.id == id; });
-            check(found != plan.stages.end(), "lineage stage missing"); return *found;
+            const auto found = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &item) { return item.id == id; });
+            check(found != plan().stages.end(), "lineage stage missing"); return *found;
         };
         auto make_request = [&](const PlanStage &planned, const PlanTask &task) {
             auto task_build_timer = task_scheduler->control_timings()->measure(ControlTimings::TaskBuild);
             RemoteTask request;
-            request.spec = plan_task_spec(plan, planned, task, {query, planned.id, task.id, 0}, "/network/output");
+            request.spec = plan_task_spec(plan(), planned, task, {query, planned.id, task.id, 0}, "/network/output");
             request.spec.inputs.clear();
             for (const auto &input : task.inputs) {
                 if (!input.uri.empty() || input.empty) {
@@ -376,7 +377,7 @@ struct NetworkCoordinator::Impl {
             }
             return request;
         };
-        DAGScheduler dag(plan, *outputs);
+        DAGScheduler dag(active_plan, *outputs);
         DAGScheduler::Callbacks dag_callbacks;
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_writer;
@@ -430,21 +431,21 @@ struct NetworkCoordinator::Impl {
             if(!adaptive_writer) {
                 auto init_timer=task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
                 AqeTelemetry::Scope writer_init(&aqe_telemetry,AqeTelemetry::RecordWriterInit);
-                adaptive_writer.emplace(plan,query);
+                adaptive_writer.emplace(active_plan);
             }
             AdaptiveDecisionDiagnostic choice;
             aqe_telemetry.context(id,activated_revision+1);
             check_cancelled();
             AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
-            auto decision=adaptive_writer->select_and_append(plan,id,*materialized,secondary,adaptive_rules,&choice,
-                physical_plan.get(),[&](AdaptiveResultPlan candidate) {
+            auto decision=adaptive_writer->select_and_append(plan(),id,*materialized,secondary,adaptive_rules,&choice,
+                physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
                     check_cancelled();
                     for(const auto stage_id:candidate.revised_stages) {
-                        const auto revised=std::find_if(candidate.plan.stages.begin(),candidate.plan.stages.end(),
+                        const auto revised=std::find_if(candidate.plan().stages.begin(),candidate.plan().stages.end(),
                             [&](const auto &stage){return stage.id==stage_id;});
-                        check(revised!=candidate.plan.stages.end(),"adaptive revised stage missing");
+                        check(revised!=candidate.plan().stages.end(),"adaptive revised stage missing");
                         for(const auto &task:revised->tasks) {
-                            const auto spec=plan_task_spec(candidate.plan,*revised,task,
+                            const auto spec=plan_task_spec(candidate.plan(),*revised,task,
                                 {query,revised->id,task.id,0},"/network/output");
                             if(!task_scheduler->supports_task_locked(spec))return false;
                         }
@@ -466,22 +467,19 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
             AdaptiveDiagnostics::Scope activation_scope(&adaptive_diagnostics,AdaptivePhase::Activation);
             const auto validated = adaptive_writer->validated_plan();
-            // Prepare the Coordinator snapshot before any output owner changes.
-            // DAG prepares its domains once, then invokes this installation on
-            // the same serialized turn before committing those prepared sets.
-            auto next_plan = decision->plan;
+            // Retain the same immutable version used by admission. All owners
+            // prepare/install on this serialized turn without copying the graph.
+            auto next_plan = decision->snapshot;
             AdaptiveDiagnostics::Scope stage_scope(&adaptive_diagnostics,AdaptivePhase::StageInstall);
             dag.replace_unstarted_tasks(next_plan, decision->revised_stages, [&] {
                 AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
-                outputs->replace_unstarted_tasks(next_plan, decision->revised_stages, &aqe_telemetry, &validated);
+                outputs->replace_unstarted_tasks(next_plan->plan(), decision->revised_stages, &aqe_telemetry, &validated);
                 output_scope.complete();
             }, &aqe_telemetry);
             stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
-            static_assert(std::is_nothrow_swappable_v<ExecutionPlan>, "adaptive plan installation must not allocate");
-            using std::swap;
-            swap(plan, next_plan);
+            active_plan.swap(next_plan);
             coordinator_scope.complete();activation_scope.complete();
             };
             if (source_groups.empty()) prepare_one(nullptr,nullptr);
@@ -514,8 +512,8 @@ struct NetworkCoordinator::Impl {
         std::vector<Selected> results;
         std::vector<fs::path> result_files;
         while (true) {
-            results = outputs->completed(plan.result_stage);
-            const auto missing = prepare_result_files(results, plan.result_port, result_files);
+            results = outputs->completed(plan().result_stage);
+            const auto missing = prepare_result_files(results, plan().result_port, result_files);
             if (!missing) break;
             if (remote_result) discard_remote_results();
             dag.output_lost(*missing, *task_scheduler, dag_callbacks, remote_result ?
@@ -526,7 +524,7 @@ struct NetworkCoordinator::Impl {
         final_fetch_ns = elapsed(phase_start);
         intervals.record("final_fetch", phase_start);
         phase_start = std::chrono::steady_clock::now();
-        const auto &result_stage = find_stage(plan.result_stage);
+        const auto &result_stage = find_stage(plan().result_stage);
         const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
         const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
                 (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
@@ -538,7 +536,7 @@ struct NetworkCoordinator::Impl {
         try {
             std::ostringstream diagnostic;
             diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
-            for (const auto &planned : plan.stages) {
+            for (const auto &planned : plan().stages) {
                 if (is_table_output(planned)) {
                     diagnostic << "stage " << planned.id << " unsupported write_table\n";
                     continue;

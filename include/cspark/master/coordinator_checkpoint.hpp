@@ -15,14 +15,15 @@ struct AdaptiveOptimizationOptions;
 class AdaptivePlanState {
 public:
     AdaptivePlanState(const ExecutionPlan &original, std::string query);
+    explicit AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot> original);
     const std::map<uint32_t,std::shared_ptr<const physical::PhysicalNode>> &physical_revisions() const { return physical_revisions_; }
-    ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_, computations_}; }
+    ValidatedAdaptivePlan validated_plan() const { return {current_state_, previous_state_ ? previous_state_ : current_state_, computations_}; }
     // Runtime-owned generation and admission share one candidate. The predicate
-    // receives a value copy and cannot change the candidate used as proof.
-    std::optional<AdaptiveResultPlan> select_and_append(const ExecutionPlan &current,
+    // receives small copied metadata sharing the immutable computation graph.
+    std::optional<AdaptivePlanRevision> select_and_append(const ExecutionPlan &current,
         uint32_t stage, const Materialization &source, const Materialization *secondary,
         const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
-        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptiveResultPlan)> &admit,
+        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
         AqeTelemetry *telemetry = nullptr, ControlTimings *control = nullptr);
     bool append(const ExecutionPlan &current, const Materialization &source,
         const AdaptiveResultPlan &decision, const Materialization *secondary = nullptr,
@@ -30,7 +31,7 @@ public:
         const AdaptiveOptimizationOptions *options = nullptr);
 private:
     std::string query_, original_sha256_;
-    ExecutionPlan current_state_;
+    std::shared_ptr<const ExecutionPlanSnapshot> current_state_, previous_state_;
     std::vector<uint32_t> computations_;
     std::map<uint32_t,std::shared_ptr<const physical::PhysicalNode>> physical_revisions_;
     uint64_t bytes_ = 0;

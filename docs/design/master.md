@@ -33,11 +33,11 @@ master 接收 NativeQuery 和查询上下文，使用固定 DuckDB 关系规划�
 
 查询协调组织流程，不重复承担其他模块的决策：它使用调度选择的输出，触发规划模块的 AQE，通知调度执行调整，并在写入时向相应表适配交付有效结果。它不解释表事务状态机；内部表由自有 transaction 承接，外部表由格式适配承接。上游输出丢失由它协调必要依赖修复。
 
-输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。coalesce 只修订读取/任务域。物理 Join 修订须由保留的物理规格和原生区域重新生成，并对当前物化重算候选；只有该证明声明的 Stage 可替换计算片段，输出 Schema、Exchange 与未修改字段仍须保持。单纯持有 codec 证明不授权改变计算。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本。只有全部核验通过才安装新定义，外层不持有第二份权威定义。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
+输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义。接纳时仍完整编解码以隔离调用方别名；AQE 替换核对运行时所有者签发的不可变版本证明及其基版本，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。coalesce 只修订读取/任务域。物理 Join 修订须由保留的物理规格和原生区域重新生成，并对当前物化重算候选；只有该证明声明的 Stage 可替换计算片段，输出 Schema、Exchange 与未修改字段仍须保持。单纯持有 codec 证明不授权改变计算。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，声明修改的 Stage 直接比较不允许修改的字段，不创建临时 Stage 副本。只有全部核验通过才安装新定义，外层不持有第二份权威定义。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
 
-AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明接纳合并：复用仅由该所有者签发的已校验当前快照，规划模块只生成一次候选。Worker 能力谓词接收候选值副本，拒绝时不推进状态；接纳前再次核对当前计划、修订号及完整物化快照，防止回调期间输入改变。候选生成在 codec 接纳处创建不可变 `ExecutionPlanSnapshot`：编码自身字段检查、解码容量/格式检查均保留，完整执行图仅在独立解码结果上校验一次。接纳核对候选与该快照的完整字段及 query 后复用快照和原始字节，不再二次编码；原修订数/字节预算不变。物化统计重核使用匹配的私有当前快照，仍逐项验证选中 Attempt、输出布局及统计值，不再重新验证整个当前计划；安装复核匹配的私有证明、未启动状态、输出选择及允许修改字段，不重复全图校验。外部传入候选的 `append` 仍独立重算核验，未带证明的规划/安装入口仍完整校验。原生片段比较改为所有 owned 字段逐项相等，不通过序列化触发第二次递归校验；比较本身不授予合法性证明。
+AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明接纳合并：复用仅由该所有者签发的已校验当前快照，规划模块只生成一次候选。Worker 能力谓词只接收共享不可变图的小型修订元信息副本，拒绝时不推进状态；接纳前再次核对当前计划、修订号及完整物化快照，防止回调期间输入改变。候选生成创建不可变 `ExecutionPlanSnapshot`：将已完成的候选自有值移动进版本对象，完整执行图校验一次，并直接核对 codec 字段/条目限制；长度计数与编码共用遍历，精确保留计划及修订文本转义后的容量限制，不生成候选计划或修订文本，也不反序列化全图。接纳复核 query、原计划摘要和物化后，直接共享已校验版本，不再保留可变候选图副本；初始计划摘要和显式导出仍编码，外部 codec 入口保持完整检查；原修订数/字节预算不变。物化统计重核使用匹配的私有当前快照，仍逐项验证选中 Attempt、输出布局及统计值，不再重新验证整个当前计划；安装复核匹配的私有证明、基版本、未启动状态、输出选择及允许修改字段，不重复全图校验。外部传入候选的 `append` 仍独立重算核验，未带证明的规划/安装入口仍完整校验。原生片段比较改为所有 owned 字段逐项相等，不通过序列化触发第二次递归校验；比较本身不授予合法性证明。
 
-对应源码实际核对 Spark v4.0.1 的 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 中物化完成后的重规划、候选比较、采用及失败回退，和 [CoalesceShufflePartitions.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) 的读取规格重写；测试核对 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的合并与取消场景。采用一次候选生成、既有结果复用和串行采用的机制；保留 cspark 的完整 codec 接纳、独立快照、物化 generation/Attempt 校验与未启动 Stage 围栏，不引入 JVM、重启恢复或原子回滚。未执行上游测试。 批量计划校验另核对 [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 `submitMissingTasks`：同一批任务共用序列化计算描述，序列化失败中止 Stage，各 Task 仍有独立反序列化对象；核对 [DAGSchedulerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的 `unserializable task`、普通失败及取消清理断言。cspark 仅借鉴公共计算与每任务绑定分开处理，采用单次调用内的 owned 值校验复用，未引入 Spark 广播任务二进制或跨查询缓存；上游不存在与本项目 NativeRegion 完全相同的 wire 校验 API。
+对应源码实际核对 Spark v4.0.1 的 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 中物化完成后的重规划、候选比较、采用及失败回退，和 [CoalesceShufflePartitions.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) 的读取规格重写；测试核对 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的合并与取消场景。采用一次候选生成、既有结果复用和串行采用的机制；保留 cspark 的完整图/字段/容量接纳、独立快照、物化 generation/Attempt 校验与未启动 Stage 围栏，不引入 JVM、重启恢复或原子回滚。未执行上游测试。 批量计划校验另核对 [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 `submitMissingTasks`：同一批任务共用序列化计算描述，序列化失败中止 Stage，各 Task 仍有独立反序列化对象；核对 [DAGSchedulerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的 `unserializable task`、普通失败及取消清理断言。cspark 仅借鉴公共计算与每任务绑定分开处理，采用单次调用内的 owned 值校验复用，未引入 Spark 广播任务二进制或跨查询缓存；上游不存在与本项目 NativeRegion 完全相同的 wire 校验 API。
 
 有效输出的选中、最新 Attempt 和失效事实只由 `OutputTracker` 持有。`MaterializationState` 是其私有派生缓存，不提供独立 Manifest 提交或身份失效入口；完整 Stage 的布局、统计溢出和路径校验通过后才生成物化，重复完成返回同一 generation。精确身份失效先由 Tracker 核对，再撤销派生缓存；旧事件不能撤销替代输出，补算完成递增 generation。AQE 根据 Tracker 的已选历史拒绝修改曾选中输出的 Stage，即使当前输出已失效。表输出继续有就绪状态而不生成 Exchange 物化统计。
 
@@ -326,21 +326,21 @@ flowchart LR
 
 HA 与 master 重启后的查询恢复尚未设计完成。Task/Attempt 身份、不可变请求快照、结果选择、Stage 轮次和有效 AQE 计划仅驻留 master 内存；进程退出使未完成查询失败，不能从日志或旧目录继续。运行中仍保留身份、注册代次、取消/迟到结果围栏以及资源清理。诊断日志和查询目录不能作为执行状态的恢复权威。表数据提交仍服从表格式的持久化契约。
 
-AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/统计作为候选依据。候选必须保持完整输入域、Join 匹配对/聚合组、消费者映射及输出属性。AdaptivePlanState 持有独立 codec 校验后的内存图，只有候选与当前图和有效物化匹配后才能安装；不以写入磁盘修订作为前置条件。最多64次修订、单份编码32MiB和累计编码64MiB的预算保持。Coordinator 不另存历史 Manifest 证明缓存；同一 Attempt 输出不可变及失效围栏由 OutputTracker 维护，每个候选在调度状态锁内根据当前有效物化重新核验，不以历史缓存条目数或累计 Manifest 字节拒绝候选。
+AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/统计作为候选依据。候选必须保持完整输入域、Join 匹配对/聚合组、消费者映射及输出属性。AdaptivePlanState 持有已完整校验的不可变版本引用，只有候选与当前图和有效物化匹配后才能安装；不以写入磁盘修订作为前置条件。最多64次修订、单份编码32MiB和累计编码64MiB的预算保持。Coordinator 不另存历史 Manifest 证明缓存；同一 Attempt 输出不可变及失效围栏由 OutputTracker 维护，每个候选在调度状态锁内根据当前有效物化重新核验，不以历史缓存条目数或累计 Manifest 字节拒绝候选。
 
 正常查询的 CompiledQuery 在 ExecutionPlan 值之外保留冻结的 PreparedPhysicalPlan、可编码的原生区域、物理节点到 Stage 的映射及策略。规划上下文不编码进 Worker Task、输出管理快照或诊断计划；保留连接仅用于固定绑定的原生区域复制/编码，不重新发现来源或解析 SQL。Coordinator 执行结束释放其规划引用，实际输出和失效仍只归 OutputTracker。当前仅作有证明的物理 Join/读取修订，尚未实现通用逻辑重优化或任意 Stage 图替换。
 
-编译到执行的计划交接保留明确的快照边界：QueryService 将 PreparedClusterWrite 的计划移交到本次编译产物，发布回调单独保留；Coordinator 持有本次可修订执行图，DAG 借用该图；输出管理持有独立 codec 校验定义，AQE 持有独立当前图证明，派发保留完整 Attempt 的不可变规范请求。AQE 初始化直接接收编码器已经独立解码的快照，不再次解码同一字节。查询成功后的统计诊断读取输出管理当前有效物化统计，不再复制全部 Manifest、重验整图和重新汇总；统计仍标识最初接纳计划摘要，不能作为恢复或复用授权。
+编译到执行的计划交接保留明确的快照边界：QueryService 将 PreparedClusterWrite 的计划移交到本次编译产物，发布回调单独保留；Coordinator、DAG、输出管理和 AQE 共享同一个不可变执行定义版本，各自的 Stage 状态、选中输出和 AQE 修订权威保持独立，派发保留完整 Attempt 的不可变规范请求。初始化直接复制调用方自有值并校验一次内存快照，角色共享该版本；AQE 初始化沿用版本引用，仅为原计划摘要执行编码；候选快照不再经文本往返。查询成功后的统计诊断读取输出管理当前有效物化统计，不再复制全部 Manifest、重验整图和重新汇总；统计仍标识最初接纳计划摘要，不能作为恢复或复用授权。
 
 ### AQE 激活、异常与独立快照契约
 
-规划、任务调度和输出管理的状态归属不变。每个新候选重新校验，禁止调用者修改已安装快照的表达式别名；失效物化不能继续用于决策。安装沿串行查询事件路径进行：
+规划、任务调度和输出管理的状态归属不变。每个新候选重新校验，独占候选通过移动转交给不可变快照；外部 lvalue 输入仍独立复制；失效物化不能继续用于决策。安装沿串行查询事件路径进行：
 
 | 阶段 | 可见性与失败边界 |
 |---|---|
 | 候选与证明核验 | 仍使用原有效图；候选不适用时保持原方案，证明不足不能激活 |
-| 独立候选快照形成 | codec/证明已校验不等于已生效，DAG 的统一 Stage 记录先核对修改域从未开始并构造完整替换任务集合；Coordinator 在输出安装前准备新计划副本 |
-| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | DAG 在同一串行调用内先准备任务集合，再调用 Coordinator 的输出/布局安装回调，成功返回后交换已准备集合；Coordinator 最后以无抛出交换更新计划。各所有者仍保留职责内校验，不在输出安装后重新分配/构造任务集合；没有跨对象回滚保证，任一步异常使查询失败并进入清理，不能捕获后继续派发半安装图 |
+| 独立候选快照形成 | 对象快照/证明已校验不等于已生效，DAG 的统一 Stage 记录先核对修改域从未开始并构造完整替换任务集合；Coordinator 在输出安装前保留新版本引用 |
+| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | DAG 在同一串行调用内先准备任务集合，再调用 Coordinator 的输出/布局安装回调，成功返回后交换已准备集合；DAG 最后保留新版本，Coordinator 以无抛出指针交换更新当前版本。各所有者仍保留职责内校验，不在输出安装后重新分配/构造任务集合；没有跨对象回滚保证，任一步异常使查询失败并进入清理，不能捕获后继续派发半安装图 |
 | 安装完成后继续 DAG 推进 | 新任务只使用有效内存图与当前选中输出；既有运行任务不原地改写 |
 
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。

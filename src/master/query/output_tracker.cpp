@@ -38,6 +38,11 @@ OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
     for (const auto &s:materializations_.plan().stages) stages_.emplace(s.id,StageOutputs{});
 }
+OutputTracker::OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string hash)
+    : query_(std::move(query)), materializations_(std::move(plan),query_,hash) {
+    require(!query_.empty() && digest(hash),"invalid query/plan identity");
+    for (const auto &s:materializations_.plan().stages) stages_.emplace(s.id,StageOutputs{});
+}
 const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
     const auto &stages = materializations_.plan().stages;
     const auto found=std::find_if(stages.begin(),stages.end(),[&](const auto &s){return s.id==id;});

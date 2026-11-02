@@ -25,6 +25,11 @@ template <class T> std::string name(T value, const std::vector<std::pair<T, std:
     for (const auto &entry : names) if (entry.first == value) return entry.second;
     throw std::runtime_error("saved plan: unknown enum");
 }
+void count_entries(uint64_t size, uint64_t &entries) {
+    if (size > max_entries || size > 100000 - entries)
+        throw PlanCapacityExceeded("saved plan: entry capacity exceeded");
+    entries += size;
+}
 struct Reader {
     std::istringstream in;
     uint64_t entries = 0;
@@ -39,8 +44,7 @@ struct Reader {
     }
     uint64_t count() {
         const auto value = number();
-        if(value>max_entries || value>100000-entries)throw PlanCapacityExceeded("saved plan: entry capacity exceeded");
-        entries += value; return value;
+        count_entries(value, entries); return value;
     }
     std::string quoted() {
         in >> std::ws; require(in.peek() == '"', "expected quoted string");
@@ -66,23 +70,21 @@ struct Reader {
         return result;
     }
 };
-void schema(std::ostream &out, const Schema &columns) {
+template<class Writer> void schema(Writer &out, const Schema &columns) {
     out << "schema " << columns.size() << '\n';
     for (const auto &column : columns)
-        out << "column " << column.id << ' ' << std::quoted(column.name) << ' ' << name(column.type.kind, types)
+        out << "column " << column.id << ' ' << wire_quoted(column.name) << ' ' << name(column.type.kind, types)
             << ' ' << column.type.precision << ' ' << column.type.scale << ' ' << column.nullable << '\n';
 }
 }
 
-static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string &query_id,
-    ExecutionPlan *validated, bool snapshot) {
-    if (!snapshot) validate_plan(plan);
-    // Our encoder only dereferences Stage fragments. All graph checks occur
-    // once on the independently decoded snapshot before it can escape.
-    else for (const auto &stage : plan.stages)
-        require(stage.native_fragment.has_value(), "native Stage fragment required");
-    require(!query_id.empty(), "empty query identity");
-    std::ostringstream out;
+static void write_fragment(std::ostream &out, const NativeTaskFragment &fragment) {
+    out << wire_quoted(encode_native_task_fragment(fragment));
+}
+static void write_fragment(WireSizeCounter &out, const NativeTaskFragment &fragment) {
+    out << native_task_fragment_wire_size(fragment).quoted();
+}
+template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id) {
     bool composite = false;
     for (const auto &stage : plan.stages) {
         for (const auto &exchange : stage.exchanges) composite |= !exchange.key_fields.empty();
@@ -96,18 +98,18 @@ static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string
     const bool shuffle_reads = composite || std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return !stage.shuffle_reads.empty();});
     native_variants |= shuffle_reads;
     const bool physical_read = native_variants || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
-    out << "CSPARK_EXECUTION_PLAN " << (composite ? 17 : shuffle_reads ? 16 : native_variants ? 15 : physical_read ? 14 : 13) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (composite ? 17 : shuffle_reads ? 16 : native_variants ? 15 : physical_read ? 14 : 13) << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
-        << "\nresult " << plan.result_stage << ' ' << std::quoted("SELECT * FROM input")
-        << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
+        << "\nresult " << plan.result_stage << ' ' << wire_quoted("SELECT * FROM input")
+        << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
     out << "result_port " << plan.result_port << '\n';
     for (const auto &s : plan.snapshots)
-        out << "snapshot " << std::quoted(s.table_id) << ' ' << s.catalog_revision << ' '
-            << s.snapshot_id << ' ' << std::quoted(s.metadata_uri) << '\n';
+        out << "snapshot " << wire_quoted(s.table_id) << ' ' << s.catalog_revision << ' '
+            << s.snapshot_id << ' ' << wire_quoted(s.metadata_uri) << '\n';
     out << "stages " << plan.stages.size() << '\n';
     for (const auto &s : plan.stages) {
-        out << "stage " << s.id << ' ' << "local_plan" << ' ' << std::quoted(std::string{})
-            << ' ' << std::quoted(std::string{}) << '\n';
+        out << "stage " << s.id << ' ' << "local_plan" << ' ' << wire_quoted(std::string{})
+            << ' ' << wire_quoted(std::string{}) << '\n';
         if (physical_read) {
             out << "physical_read " << bool(s.physical_read);
             if (s.physical_read) {
@@ -133,13 +135,14 @@ static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string
         // Reserved empty fields preserve current typed-plan wire positions.
         schema(out, {}); schema(out, {}); schema(out, {});
         {
-            out << "native_plan " << std::quoted(encode_native_task_fragment(*s.native_fragment)) << '\n';
+            out << "native_plan "; write_fragment(out, *s.native_fragment); out << '\n';
             if (native_variants) {
                 out << "native_variants " << s.native_variants.size() << '\n';
-                for (const auto &variant : s.native_variants)
-                    out << "native_variant " << std::quoted(encode_native_task_fragment(variant)) << '\n';
+                for (const auto &variant : s.native_variants) {
+                    out << "native_variant "; write_fragment(out, variant); out << '\n';
+                }
             }
-            out << "local_plan " << std::quoted(std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
+            out << "local_plan " << wire_quoted(std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) {
                 out << "exchange " << exchange.id << ' ' << exchange.port << ' '
                     << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field;
@@ -150,7 +153,7 @@ static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
             out << "task " << t.id << " 0 0 " << t.inputs.size() << '\n';
-            out << "task_plan " << std::quoted(std::string{}) << '\n';
+            out << "task_plan " << wire_quoted(std::string{}) << '\n';
             if (native_variants) out << "native_task_variant " << t.native_variant << ' ' << bool(t.partition_id)
                 << ' ' << t.partition_id.value_or(0) << '\n';
             for (const auto &i : t.inputs) {
@@ -159,7 +162,7 @@ static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string
                     out << ' ' << i.producer->port;
                 }
                 else if (i.empty) out << "empty";
-                else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
+                else if (!i.uri.empty()) out << "uri " << wire_quoted(i.uri);
                 else throw std::invalid_argument("input requires a Worker-readable storage URI");
                 out << " range " << i.range.has_value();
                 if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
@@ -183,6 +186,13 @@ static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string
             }
         }
     }
+}
+static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string &query_id,
+    ExecutionPlan *validated) {
+    validate_plan(plan);
+    require(!query_id.empty(), "empty query identity");
+    std::ostringstream out;
+    write_plan(out, plan, query_id);
     auto text = out.str();
     // Apply exactly the same size, field and graph constraints to both directions.
     if (validated) *validated = decode_plan(text, query_id);
@@ -190,17 +200,82 @@ static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string
     return text;
 }
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) {
-    return encode_plan_impl(plan,query_id,nullptr,false);
+    return encode_plan_impl(plan,query_id,nullptr);
 }
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated) {
-    return encode_plan_impl(plan,query_id,validated,false);
+    return encode_plan_impl(plan,query_id,validated);
 }
-ExecutionPlanSnapshot::ExecutionPlanSnapshot(const ExecutionPlan &plan, std::string query)
-    : query_(std::move(query)) {
-    wire_ = encode_plan_impl(plan,query_,&plan_,true);
+// The decoder's field/count limits also apply to in-process snapshots. Graph,
+// schema, URI and native computation validity are checked by validate_plan.
+static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::string &query) {
+    require(!query.empty(), "empty query identity");
+    require(plan.partition_count <= max_entries, "partition count limit");
+    uint64_t entries = 0;
+    const auto count = [&](uint64_t size) {
+        count_entries(size, entries);
+    };
+    count(plan.snapshots.size());
+    for (const auto &snapshot : plan.snapshots)
+        require(snapshot.catalog_revision >= 0 && snapshot.snapshot_id >= 0, "negative source snapshot");
+    count(plan.stages.size());
+    for (const auto &stage : plan.stages) {
+        if (stage.physical_read) {
+            const auto &read = *stage.physical_read;
+            require(read.revision <= 1 && read.buckets <= max_entries, "physical read field limit");
+            count(read.boundaries.size());
+            for (auto boundary : read.boundaries) require(boundary <= max_entries, "physical boundary limit");
+        }
+        count(stage.shuffle_reads.size());
+        for (const auto &read : stage.shuffle_reads) {
+            require(read.revision <= 1 && read.buckets <= 4096, "Shuffle read field limit");
+            count(read.inputs.size()); count(read.tasks.size()); count(read.boundaries.size());
+            for (auto boundary : read.boundaries) require(boundary <= 4096, "Shuffle boundary limit");
+        }
+        if (stage.table_output) count(stage.table_output->schema.size());
+        require(stage.native_variants.size() <= 128, "native variant limit");
+        count(stage.exchanges.size());
+        for (const auto &exchange : stage.exchanges) {
+            require(unsigned(exchange.kind) <= 3 && exchange.buckets <= max_entries, "exchange field limit");
+            // Composite-key vectors are counted only in v17; empty vectors add zero.
+            count(exchange.key_fields.size());
+        }
+        count(stage.tasks.size());
+        for (const auto &task : stage.tasks) {
+            require(task.native_variant <= 128, "task variant limit");
+            count(task.inputs.size());
+            for (const auto &input : task.inputs) if (input.range)
+                require(input.range->begin <= INT64_MAX && input.range->end <= INT64_MAX, "input range limit");
+            count(task.input_ports.size());
+            for (const auto &port : task.input_ports) {
+                const auto kind = unsigned(port.kind);
+                require(kind <= 4 || kind == 9 || kind == 10, "retired partition read kind");
+                count(port.inputs.size());
+            }
+            count(task.output_ports.size());
+            for (const auto &port : task.output_ports) {
+                require(unsigned(port.layout) <= 2 && port.buckets <= max_entries, "output field limit");
+                count(port.key_fields.size());
+            }
+        }
+    }
 }
-std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(const ExecutionPlan &plan, const std::string &query) {
-    return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(plan,query));
+ExecutionPlanSnapshot::ExecutionPlanSnapshot(ExecutionPlan plan, std::string query)
+    : plan_(std::move(plan)), query_(std::move(query)) {
+    order_ = validate_plan(plan_);
+    validate_snapshot_capacity(plan_, query_);
+    WireSizeCounter counter;
+    write_plan(counter, plan_, query_);
+    wire_size_ = counter.size();
+    if (wire_size_.bytes > max_bytes) throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
+}
+std::string ExecutionPlanSnapshot::wire() const {
+    // Explicit export only. Runtime AQE admission uses the owned graph and sizes.
+    std::ostringstream out;
+    write_plan(out, plan_, query_);
+    return out.str();
+}
+std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan plan, const std::string &query) {
+    return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(std::move(plan),query));
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");

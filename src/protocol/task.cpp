@@ -118,10 +118,10 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     require(indices.size() == spec.inputs.size(), "unassigned native input");
 }
 
-void schema(std::ostream &out, const char *name, const Schema &columns) {
+template<class Writer> void schema(Writer &out, const char *name, const Schema &columns) {
     out << name << ' ' << columns.size() << '\n';
     for (const auto &column : columns)
-        out << "column " << column.id << ' ' << std::quoted(column.name) << ' ' << static_cast<unsigned>(column.type.kind)
+        out << "column " << column.id << ' ' << wire_quoted(column.name) << ' ' << static_cast<unsigned>(column.type.kind)
             << ' ' << column.type.precision << ' ' << column.type.scale << ' ' << column.nullable << '\n';
 }
 Schema schema(std::istream &in, const char *name) {
@@ -142,12 +142,6 @@ Schema schema(std::istream &in, const char *name) {
     return columns;
 }
 
-std::string hex_payload(const std::string &payload) {
-    constexpr char digits[] = "0123456789abcdef";
-    std::string result; result.reserve(payload.size() * 2);
-    for (unsigned char byte : payload) { result += digits[byte >> 4]; result += digits[byte & 15]; }
-    return result;
-}
 std::string unhex_payload(const std::string &payload) {
     require(!payload.empty() && payload.size() <= 2 * 1024 * 1024 && payload.size() % 2 == 0, "native payload hex size");
     const auto digit = [](char c) -> unsigned {
@@ -158,12 +152,12 @@ std::string unhex_payload(const std::string &payload) {
     for (size_t i = 0; i < payload.size(); i += 2) result += char((digit(payload[i]) << 4) | digit(payload[i+1]));
     return result;
 }
-void native_fragment(std::ostream &out, const NativeTaskFragment &fragment) {
-    out << "native_fragment " << fragment.format_version << ' ' << std::quoted(fragment.engine_version) << ' '
-        << std::quoted(fragment.build_id) << ' ' << std::quoted(hex_payload(fragment.payload)) << '\n';
+template<class Writer> void native_fragment(Writer &out, const NativeTaskFragment &fragment) {
+    out << "native_fragment " << fragment.format_version << ' ' << wire_quoted(fragment.engine_version) << ' '
+        << wire_quoted(fragment.build_id) << ' ' << wire_quoted_hex(fragment.payload) << '\n';
     out << "native_sources " << fragment.sources.size() << '\n';
     for (const auto &source : fragment.sources) {
-        out << "native_source " << source.port << ' ' << std::quoted(source.identity) << '\n';
+        out << "native_source " << source.port << ' ' << wire_quoted(source.identity) << '\n';
         schema(out, "native_schema", source.schema);
     }
     schema(out, "native_output", fragment.output_schema);
@@ -573,6 +567,11 @@ uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
 }
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment) {
     validate_native_task_fragment(fragment); std::ostringstream out; native_fragment(out, fragment); return out.str();
+}
+WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment) {
+    WireSizeCounter counter;
+    native_fragment(counter, fragment);
+    return counter.size();
 }
 NativeTaskFragment decode_native_task_fragment(const std::string &text) {
     require(text.size() <= 3 * 1024 * 1024 && text.find('\0') == std::string::npos, "native envelope limit/NUL");

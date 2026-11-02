@@ -35,7 +35,17 @@ struct AdaptiveResultPlan {
     std::optional<AdaptiveSourceBinding> secondary_source = {};
     AdaptiveRule rule = AdaptiveRule::Coalesce;
     std::shared_ptr<const physical::PhysicalNode> selected_node;
+    // With a validated runtime input, generation moves plan into this snapshot.
+    // Standalone planning keeps the public value plan for independent checking.
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot;
+};
+// Live admission exposes no mutable computation graph. Copying a revision only
+// shares the immutable version and copies its small declared-change metadata.
+struct AdaptivePlanRevision {
+    std::shared_ptr<const ExecutionPlanSnapshot> snapshot;
+    std::vector<uint32_t> revised_stages;
+    AdaptiveRule rule = AdaptiveRule::Coalesce;
+    const ExecutionPlan &plan() const { return snapshot->plan(); }
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence installation in the live query.

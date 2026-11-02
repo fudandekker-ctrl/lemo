@@ -224,7 +224,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             if (revised) result.revised_stages.push_back(child.id);
         }
     }
-    if (validated) result.snapshot = make_plan_snapshot(result.plan,result.query_id);
+    if (validated) result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id);
     else validate_plan(result.plan);
     if (reason) *reason = "selected-read-groups";
     return result;
@@ -329,7 +329,7 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
     flush();
     if (tasks.size() == sink->tasks.size()) return {};
     if (!remap_consumer_chain(plan, result)) return {};
-    if (validated) result.snapshot = make_plan_snapshot(result.plan,result.query_id);
+    if (validated) result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id);
     else validate_plan(result.plan);
     return result;
 }
