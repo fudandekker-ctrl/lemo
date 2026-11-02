@@ -263,6 +263,7 @@ message MetadataAcquireRequest { MetadataTable table = 1; string read_id = 2; in
 message MetadataReleaseRequest { MetadataTable table = 1; string read_id = 2; }
 message MetadataSealRequest { MetadataWrite write = 1; repeated MetadataFile files = 2; }
 message MetadataLayoutRequest { MetadataTable table = 1; string metadata_uri = 2; }
+message MetadataDescribeVersionRequest { MetadataTable table = 1; string metadata_uri = 2; }
 service Metadata {
   rpc ListCatalogs(.cspark.wire.Empty) returns (.cspark.wire.CatalogsResponse);
   rpc DescribeCatalog(.cspark.wire.MetadataName) returns (.cspark.wire.MetadataCatalogDescription);
@@ -270,6 +271,7 @@ service Metadata {
   rpc DescribeNamespace(.cspark.wire.MetadataNamespaceRequest) returns (.cspark.wire.MetadataNamespace);
   rpc ListTables(.cspark.wire.MetadataNamespaceRequest) returns (.cspark.wire.TablesResponse);
   rpc DescribeTable(.cspark.wire.MetadataTable) returns (.cspark.wire.MetadataTableDescription);
+  rpc DescribeTableVersion(.cspark.wire.MetadataDescribeVersionRequest) returns (.cspark.wire.MetadataTableDescription);
   rpc DescribeLayout(.cspark.wire.MetadataLayoutRequest) returns (.cspark.wire.MetadataTableDescription);
   rpc TableExists(.cspark.wire.MetadataTable) returns (.cspark.wire.BoolResponse);
   rpc CreateCatalog(.cspark.wire.MetadataCatalogOperation) returns (.cspark.wire.Empty);

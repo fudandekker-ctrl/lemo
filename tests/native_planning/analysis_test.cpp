@@ -121,6 +121,12 @@ void contracts() {
 
     const TableCatalog fixed{{"missing-source",TableDefinition({"/this/path/intentionally/does/not/exist.parquet"},schema)}};
     require(analyze_native_query(source,fixed).expressions.size()==1,"GROUP expression structural identity was not observed");
+    auto descriptors=fixed;descriptors.at("missing-source").files.clear();
+    require(analyze_native_query(source,descriptors).expressions.size()==1,"Schema-only analysis required execution files");
+    auto executable=source.query;executable.native_query_version=19;executable.native_analysis_only=false;
+    executable.native_blocks[0].groups={bind_column(1,"s1",schema,"k")};
+    executable.native_blocks[0].projections={{"value",bind_column(1,"s1",schema,"k")}};
+    fails([&]{(void)compile_native_query(executable,descriptors,1);},"unsupported_source");
     group.groups.clear();group.aggregates={{"sum",{}, {bind_column(1,"s1",schema,"k")},false,{}}};
     BoundExpression aggregate{ExpressionKind::Scalar,{},true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     const auto sum=std::make_shared<const BoundExpression>(aggregate);group.projections={{"value",observe(2,sum)}};

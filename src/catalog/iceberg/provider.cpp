@@ -82,6 +82,11 @@ MetadataTableDescription InternalIcebergProvider::load(const MetadataTable &t, c
     info.format = "iceberg"; info.ownership = manager_.get(t.catalog).managed ? "managed" : "external";
     info.metadata = *location; info.location = md->location;
     info.revision = take(source->revision_of(t.ns, t.name, *location));
+    if (!version.empty() && !info.revision) {
+        const auto head=take(source->GetTableMetadataLocation(t.ns,t.name));
+        if (!head || *head!=version)
+            throw MetadataError(MetadataErrorCode::NotFound,"metadata version does not belong to table");
+    }
     info.snapshot = md->current_snapshot_id > 0 ? md->current_snapshot_id : 0;
     info.schema_id = md->current_schema_id;
     if (schema) {

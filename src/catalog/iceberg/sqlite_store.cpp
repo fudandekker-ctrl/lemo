@@ -662,13 +662,17 @@ iceberg::Result<int64_t> SqliteStore::revision_of(std::string_view ns, std::stri
     try {
         Statement s(db_, "SELECT COUNT(*) FROM ice_commits WHERE catalog=? AND table_id=(SELECT table_id "
                          "FROM ice_tables WHERE catalog=? AND ns=? AND name=?) AND rowid<=(SELECT rowid FROM "
-                         "ice_commits WHERE catalog=? AND metadata=?)");
+                         "ice_commits WHERE catalog=? AND metadata=? AND table_id=(SELECT table_id FROM "
+                         "ice_tables WHERE catalog=? AND ns=? AND name=?))");
         s.bind(1, catalog_);
         s.bind(2, catalog_);
         s.bind(3, ns);
         s.bind(4, table);
         s.bind(5, catalog_);
         s.bind(6, location);
+        s.bind(7, catalog_);
+        s.bind(8, ns);
+        s.bind(9, table);
         s.next();
         return sqlite3_column_int64(s.stmt, 0);
     } catch (const SqlError &e) {

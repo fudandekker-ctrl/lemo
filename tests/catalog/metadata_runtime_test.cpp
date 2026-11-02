@@ -135,6 +135,11 @@ int main() {
             check(info.schema == schema && info.format == "iceberg" && info.ownership == "managed" &&
                   info.revision == 1 && info.snapshot == 0 && !info.location.empty(), "table description");
             check_contract(c, t, schema);
+            const auto version=c.describe_table_version(t,metadata).table;
+            check(version.table_id==table_id && version.metadata==metadata && version.schema==schema &&
+                  version.revision==info.revision && version.snapshot==info.snapshot,"fixed version description");
+            rejects(MetadataErrorCode::Validation,[&]{c.describe_table_version(t,"");});
+            rejects(MetadataErrorCode::NotFound,[&]{c.describe_table_version(t,c.describe_table({"analytics","other","orders"}).metadata);});
             const auto layout=c.describe_layout(t,metadata);
             check(layout.table.table_id==table_id && layout.table.metadata==metadata,"table layout identity");
             check(layout.layout.default_spec_id==0 && layout.layout.specs.size()==1 && layout.layout.specs[0].fields.empty(),"unpartitioned specification only");

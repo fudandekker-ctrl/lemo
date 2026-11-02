@@ -75,7 +75,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 ## 固定读取上下文的生命周期核对
 
-核对日期：2026-10-30；源码基线 `f710057aa22a`。以下为 PG、既有扫描和独立 Iceberg 服务的静态调用链核对；有效职责见[元信息设计](../design/metadata.md#固定读取与执行交接)，服务使用边界见[读取保护与回收](../guides/tables/iceberg.md#读取保护与回收)。未运行引擎或服务测试。
+以下核对当前 PG、既有扫描和独立 Iceberg 服务的调用链；有效职责见[元信息设计](../design/metadata.md#固定读取与执行交接)，服务使用边界见[读取保护与回收](../guides/tables/iceberg.md#读取保护与回收)。静态调用链和已有测试断言不证明自动事务回收。
 
 | 边界 | 已读取源码与结论 |
 |---|---|
@@ -84,20 +84,17 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 | 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含 read_id 或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::pin` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 acquire_read，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，按 Catalog/read_id 幂等确认，release 标记 released，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
-| CLI 退出 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 在 client.acquire 成功返回后建立 Release 守卫，普通返回/栈展开时尽力释放；释放异常被忽略，调用方不记录后续重试责任，不能确认已释放。acquire 响应失败或服务 describe 失败发生在守卫安装前，不能据 RAII 推导这些场景已清理 |
-| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 每次独立元信息 resolve 生成 read_id，但返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口无来源释放回调；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
+| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供显式 acquire/release 管理调用；不再包含查询执行的 Release 守卫，不能据管理接口存在推导 resident 自动释放 |
+| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 绑定描述使用无 pin 的 table-describe；类型推导按绑定 URI 使用 DescribeTableVersion；执行规划的来源适配按固定 revision acquire 并生成 read_id，返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口不承接读取保护；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
 
-服务在 pin 登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记 pin。网关重试 read_context 时，resident 服务可能再次分配身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
+服务在 pin 登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记 pin。read_context 现仅取描述；执行规划重复或重试 acquire 时仍可能再次分配身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
 
 已阅读 [iceberg_store_test.cpp](../../tests/catalog/iceberg_store_test.cpp) 的重启后固定 pin、幂等 release 及已释放身份拒绝断言，以及 [metadata_runtime_test.cpp](../../tests/catalog/metadata_runtime_test.cpp) 的 describe 不建 pin 和 acquire/release 场景。它们不证明 resident 在绑定失败、丢回复、取消或停服时自动释放。未审计 Hudi cleaner、任意远程 Catalog 保留机制、全部 FileIO 生命周期或固定上游的快照过期实现；本次没有迁移或修改这些机制。
 
-### 读取持有候选的机制依据与差异
+### 描述与读取保护的机制依据
 
-候选设计见[自动释放目标](../design/metadata.md#自动释放的目标与尚未闭合处)。读取本机主 checkout 的固定依赖源码，仅作只读证据，不复用其构建目录。`scripts/bootstrap_iceberg.py` 固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`，本次核对源码归档 SHA-256 为 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`，与脚本匹配；下列四个已读取文件也逐字节匹配归档成员，未用父仓库的 git HEAD 冒充依赖提交。
+当前职责见[元信息设计](../design/metadata.md#自动释放的目标与尚未闭合处)。本次读取本机主 checkout 中固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `src/iceberg/table_metadata.cc::TableMetadataUtil::Read` 及 `src/iceberg/test/metadata_io_test.cc::ReadWriteMetadata`：读取指定 JSON 并解析 Schema/快照描述，不枚举其中 manifest。沿用现有 `InternalIcebergProvider::load`，通过 DescribeTable / DescribeTableVersion 分别描述当前与已绑定的历史版本；历史版本须属于目标表。没有新增 TM 状态、租约或回收机制，未运行上游测试。
 
-- 上游 `src/iceberg/table_scan.cc` 的 `TableScanBuilder::UseSnapshot` 按 ID 检查快照，`test/table_scan_test.cc` 检查固定 ID 进入扫描上下文；采用固定版本失败不隐式追随 latest 的约束，不将 scan 对象视为本项目持久 pin。
-- 上游 `src/iceberg/update/expire_snapshots.cc` 的提交后清理区分保留元信息、可达性和增量清理；`test/expire_snapshots_test.cc::CommitSkipsWhenNothingExpired` 检查没有过期快照时不删除文件。仅据所读路径区分选择快照与删除文件，不宣称上游提供 cspark 的查询读取租约，也不启用其快照过期机制。
-- cspark `SqliteStore::acquire_read/release_read` 是当前持久读取权威；release 对不存在身份仅更新零行，不留下防止迟到 acquire 的终态。候选关闭围栏需要扩展当前合同，不是上述上游扫描 API 的直接移植。
-- QueryService 的 release 会删除查询目录并移除登记，Coordinator cleanup 的 Worker close 可能返回 draining 或未知；因此候选清理责任不能仅藏在将被销毁的 Query 对象中。读取 pin 的保守保留与 Registry 的资源预留分别判断，不能将成员失效视为来源读取终止。
+同时读取固定 DuckDB 2.0.0 源码包的 `src/planner/binder/tableref/bind_table_function.cpp` 与 `test/api/capi/v1/capi_table_functions.cpp`：Binder 通过 table function 的 bind 回调取得列名/类型，计算回调独立。继续使用现有 Schema 代理，只对已验证的 analysis-only 模板放开执行文件集合要求；真实执行仍严格要求固定来源，未用假路径或伪造空源代替描述。
 
-本次仅完成上述路径和测试断言的静态阅读；没有运行上游测试，没有证明全部快照 GC、远端失败/恢复及文件保留机制。候选状态、关闭围栏和服务级清理尚未实现或验证。
+`SqliteStore::acquire_read/release_read` 继续是已有持久读取保护的权威。执行规划仍可能取得并保守保留 pin；QueryService、SourceSnapshot 和 Worker 不增加持有、续租、释放或恢复能力。自动事务超时、读取资格失效及快照文件 GC 尚未实现，不据本次接口拆分宣称这些机制已闭合。

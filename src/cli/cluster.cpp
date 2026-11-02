@@ -148,7 +148,9 @@ bool run_cluster_cli(int argc,char **argv) {
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
+        enum class SourceAccess { Describe, Read };
+        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot,SourceAccess access) {
+            const auto revision=snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt;
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
             const auto remote=catalog_tables.find(name);require(remote!=catalog_tables.end(),"unregistered source");
@@ -156,6 +158,10 @@ bool run_cluster_cli(int argc,char **argv) {
             if(iceberg_metadata){
                 const auto &s=remote->second;auto a=s.find('.'),b=s.find('.',a==s.npos?0:a+1);require(a!=s.npos&&b!=s.npos,"metadata registration requires CATALOG.NAMESPACE.TABLE");
                 cspark::MetadataClient client(*catalog_endpoint);cspark::MetadataTable id{s.substr(0,a),s.substr(a+1,b-a-1),s.substr(b+1)};
+                if(access==SourceAccess::Describe){
+                    const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri).table:client.describe_table(id);cspark::TableDefinition result;result.schema=description.schema;
+                    result.snapshot=cspark::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
+                }
                 const auto read_id="resident-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
                 auto read=client.acquire(id,read_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
                 result.snapshot=cspark::SourceSnapshot{read.table_id,read.revision,read.metadata,read.snapshot};return result;
@@ -166,10 +172,10 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal) {
+        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access) {
                 authorize(principal);cspark::TableCatalog fixed;
                 const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
-                    const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
+                    const auto table=resolve(name,snapshot,access);
                     fixed.emplace(name,table);
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
@@ -177,7 +183,7 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,narrow_pipeline,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
-                const auto fixed=fixed_sources(plan,principal);
+                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read);
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.narrow_pipeline=narrow_pipeline;
@@ -191,7 +197,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::SourceBinding> bindings;
-                for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
+                for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
             [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse]
@@ -227,7 +233,7 @@ bool run_cluster_cli(int argc,char **argv) {
                         catch(const std::exception &e){throw cspark::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
                     }};
             },[fixed_sources](const cspark::NativeAnalysisRequest &request,const std::string &principal) {
-                return cspark::analyze_native_query(request,fixed_sources(request.query,principal));
+                return cspark::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe));
             });
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         wait_for_stop(); return true;
