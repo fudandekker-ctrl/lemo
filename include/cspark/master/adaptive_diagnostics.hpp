@@ -21,9 +21,8 @@ struct AdaptiveDecisionDiagnostic {
     std::array<AdaptiveCandidateResult,3> candidates{{AdaptiveCandidateResult::NotReached,AdaptiveCandidateResult::NotReached,AdaptiveCandidateResult::NotReached}};
 };
 enum class AdaptivePhase { Eligibility, Candidate, Preparation, ProofValidation, Record,
-    CurrentValidation, CandidateValidation, ChainValidation, Publication, WriterInstall,
     Activation, OutputInstall, StageInstall, CoordinatorInstall, InputSnapshot, Count };
-enum class AdaptiveOutcome { Started, Completed, Failed, Disabled, RecoveryBypass, TableBypass,
+enum class AdaptiveOutcome { Started, Completed, Failed, Disabled, TableBypass,
     AlreadyChecked, UnsupportedShape, MissingMaterialization, NoCandidate, SparseRejected,
     Selected, NotReached, NotApplicable, BudgetRejected, Stopped, Observed, Count };
 // Query-local observer, serialized by the existing scheduler state lock.
@@ -62,10 +61,10 @@ public:
     uint64_t count(AdaptivePhase phase,AdaptiveOutcome outcome) const noexcept {return counts_[size_t(phase)][size_t(outcome)];}
     uint64_t omitted() const noexcept {return omitted_;}
     static const char *phase_name(AdaptivePhase p) noexcept {
-        static const char *names[]={"eligibility","candidate","preparation","proof-validation","record","current-validation","candidate-validation","chain-validation","publication","writer-install","activation","output-install","stage-install","coordinator-install","input-snapshot"};return names[size_t(p)];
+        static const char *names[]={"eligibility","candidate","preparation","proof-validation","record","activation","output-install","stage-install","coordinator-install","input-snapshot"};return names[size_t(p)];
     }
     static const char *outcome_name(AdaptiveOutcome o) noexcept {
-        static const char *names[]={"started","completed","failed","disabled","recovery-bypass","table-bypass","already-checked","unsupported-shape","missing-materialization","no-candidate","sparse-rejected","selected","not-reached","not-applicable","budget-rejected","stopped","observed"};return names[size_t(o)];
+        static const char *names[]={"started","completed","failed","disabled","table-bypass","already-checked","unsupported-shape","missing-materialization","no-candidate","sparse-rejected","selected","not-reached","not-applicable","budget-rejected","stopped","observed"};return names[size_t(o)];
     }
     static const char *rule_name(AdaptiveRule r) noexcept {static const char *names[]={"none","skew","broadcast","coalesce"};return names[size_t(r)];}
     void write(std::ostream &out) const {

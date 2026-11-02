@@ -24,8 +24,8 @@
 #include <unistd.h>
 
 namespace fs = std::filesystem;
-using cspark::TaskState;
-using cspark::FailureKind;
+using cspark::test::TaskState;
+using cspark::test::FailureKind;
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
@@ -78,7 +78,7 @@ int worker(const fs::path &file) {
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "test worker: " << error.what() << '\n';
-        return cspark::worker_task_error_exit_code;
+        return cspark::test::worker_task_error_exit_code;
     }
 }
 

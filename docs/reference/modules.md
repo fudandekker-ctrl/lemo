@@ -226,7 +226,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `runtime/network.hpp` | 公共 `transport/{endpoint,client,server}.hpp`、`protocol/remote_task.hpp`；角色接口见 `master/coordinator.hpp`、`worker/{client,server}.hpp` |
 | `cluster/registry.hpp` | `master/registry.hpp`；注册心跳见 `worker/registration.hpp` |
 | `cluster/query_service.hpp` | `master/query_service.hpp` |
-| `runtime/scheduler.hpp` | 旧本地子进程调度接口已退出；测试夹具位于 `tests/master/process_scheduler_fixture.hpp`，生产使用 `master/task_scheduler.hpp` |
+| `runtime/scheduler.hpp` | 旧本地子进程调度接口已退出；测试夹具及其子进程专用状态、失败报告和退出码位于 `tests/master/process_scheduler_fixture.hpp`，生产使用 `master/task_scheduler.hpp` |
 | `runtime/coordinator_checkpoint.hpp` | `master/coordinator_checkpoint.hpp`；旧 Attempt checkpoint 接口及历史证明缓存已移除 |
 | `plan/{materialization,stage_statistics}.hpp` | `master/{materialization,stage_statistics}.hpp` |
 | `catalog/catalog_publication.hpp` | `transaction/file_publication.hpp` |
@@ -313,7 +313,7 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 旧规划器的编译期成本候选模型及测试已删除；当前 NativeQuery 的 Join 策略入口见 `master/planning.hpp` 与 `native_planning/query.hpp`。
 
-`master/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator在内存候选核验及安装位置记录结果，AdaptivePlanState持有codec校验后的独立快照；旧磁盘AdaptivePlanWriter已移除。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
+`master/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator在内存候选核验及安装位置记录结果，AdaptivePlanState持有codec校验后的独立快照；旧磁盘AdaptivePlanWriter及无记录入口的磁盘核验、发布和恢复旁路诊断槽已移除。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
 
 阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。
 
