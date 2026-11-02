@@ -714,6 +714,10 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 `runs/test-runner/20261102T083709Z-b4030a0d/report.json` 已越过原 DECIMAL 失败，随后暴露 DATE 同类提升（当轮仅接数值 cast），不记通过；改为统一使用上游可逆判定后的 `runs/test-runner/20261102T084040Z-af390f79/report.json` 中完整 `pg_native_query_windows` 48.31 秒通过，包括原数值/日历 RANGE、NULL/空域、负 offset 反馈、参数/Describe/ACL。未减少场景或改成近似身份比较。
 
+### 与远端 Stage 执行区域集成
+
+本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
+
 ### 最终交互验证
 
 最终报告 `runs/test-runner/20261102T084244Z-ac3e8d5b/report.json`：11 个主入口中 10 个通过，唯一失败为聚合入口原有的 STRUCT 分组键能力拒绝。完整 core、scalars、joins（42.37 秒）、scopes、windows（43.95 秒）、物理流水线（17.79 秒）、原生片段 codec/真实网络、Worker 计算、模块边界均通过，documentation 通过（287 文件、0 错误/提示）。不跳过聚合入口，不把其失败点后的场景记作通过。
