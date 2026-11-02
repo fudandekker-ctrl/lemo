@@ -139,7 +139,7 @@ bool AdaptivePlanState::append(const ExecutionPlan &current, const Materializati
     computations_.clear();
     if(decision.rule!=AdaptiveRule::Coalesce)computations_.push_back(decision.consumer_stage);
     if(selected_node)physical_revisions_.insert_or_assign(decision.consumer_stage,std::move(selected_node));
-    auto next_state = make_plan_snapshot(std::move(next), query_);
+    auto next_state = make_plan_snapshot(std::move(next), query_, current_state_);
     previous_state_ = current_state_;
     current_state_ = std::move(next_state);
     bytes_ += payload.size(); ++revisions_;

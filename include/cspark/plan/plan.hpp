@@ -154,6 +154,7 @@ struct PhysicalShuffleReadAnalysis {
 // Derive from actual frozen computations and complete input domains. Never
 // infer compatibility from a Stage name, SQL, task count or runtime statistics.
 PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &, const PlanStage &);
+void validate_plan_header(const ExecutionPlan &plan);
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 std::string describe_plan(const ExecutionPlan &plan);
 // Versioned recovery format, bound to the original query. Decoding validates the whole graph.
@@ -162,9 +163,20 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // validation. Wire bytes/checks are identical; output is unchanged on rejection.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated);
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id);
-// Own the supplied values (move a completed candidate), validate the full graph,
+// Own supplied values (move a completed candidate), validate or reuse proven parts,
 // and count exact wire capacity. Lvalue callers retain independent-copy semantics.
 // Runtime admission never encodes/decodes the graph; wire() is explicit export.
+class ExecutionPlanValidation;
+struct PlanValidationReuse {
+    // Counts expanded computation records, not necessarily schedulable Stages.
+    size_t reused_stages = 0;
+    size_t checked_stages = 0;
+};
+// Opaque evidence is created only by successful validation, never by a caller's
+// list of supposedly unchanged Stages. Untrusted inputs use the normal factory.
+std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &,
+    const std::shared_ptr<const ExecutionPlanValidation> &base,
+    std::shared_ptr<const ExecutionPlanValidation> &result, PlanValidationReuse &);
 class ExecutionPlanSnapshot {
 public:
     const ExecutionPlan &plan() const { return plan_; }
@@ -172,15 +184,22 @@ public:
     std::string wire() const;
     WireSize wire_size() const { return wire_size_; }
     const std::vector<uint32_t> &topological_order() const { return order_; }
+    const PlanValidationReuse &validation_reuse() const { return reuse_; }
 private:
-    ExecutionPlanSnapshot(ExecutionPlan, std::string);
+    ExecutionPlanSnapshot(ExecutionPlan, std::string, const ExecutionPlanSnapshot * = nullptr);
     friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
+    friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &);
+    std::shared_ptr<const ExecutionPlanValidation> validation_;
+    PlanValidationReuse reuse_;
     ExecutionPlan plan_;
     std::string query_;
     WireSize wire_size_;
     std::vector<uint32_t> order_;
 };
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
+std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &,
+    const std::shared_ptr<const ExecutionPlanSnapshot> &base);
 
 // Trusted, exclusively owned directories; immutable publication, no replacement.
 void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id);

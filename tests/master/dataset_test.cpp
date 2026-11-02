@@ -50,6 +50,14 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     rejects([&]{tracker.block(ref);});
     check(tracker.selected(stage,ref.task_id)->local.identity==first.local.identity);
     ShuffleManager shuffle(plan);
+    ShuffleManager shared_shuffle(make_plan_snapshot(plan,"q"));
+    for (const auto &part : plan.stages) for (const auto &edge : part.exchanges) {
+        const auto &value = shared_shuffle.exchange(edge.id);
+        const auto &expected = shuffle.exchange(edge.id);
+        check(value.stage == expected.stage && value.port == expected.port && value.kind == expected.kind &&
+            value.buckets == expected.buckets && value.producers == expected.producers);
+    }
+    rejects([&]{ShuffleManager missing{std::shared_ptr<const ExecutionPlanSnapshot>{}};});
     ShuffleBlockResolver resolver(shuffle,tracker);
     rejects([&]{resolver.block(ref);});
     check(!tracker.register_selected(first) && tracker.epoch()==1);

@@ -20,8 +20,18 @@
 
 在上述内存快照基础上，运行时生成器把已完成的候选移动交给快照；能力回调只复制小型修订信息，AQE、DAG、Coordinator 和输出管理共享同一份不可变执行定义。对外 lvalue 输入仍复制隔离，独立未带证明的入口保留完整验证。输出安装直接比较禁止修改的字段，不再构造临时 Stage 副本。Stage/Task 状态、选中 Attempt、物化失效及安装异常终止的权威不变。
 
-证明拥有当前/基版本及修改域，避免签发者推进或退出后悬空；输出管理核对基版本，保留的旧证明不能回退新定义。版本引用仅保留仍有消费者的图，不建立永久历史缓存。候选生成本身仍复制当前值图，完整图校验继续执行，尚未实现 Stage 粒度的结构共享或局部图校验，不据安装引用共享宣称 AQE 已降到毫秒级。
+证明拥有当前/基版本及修改域，避免签发者推进或退出后悬空；输出管理核对基版本，保留的旧证明不能回退新定义。版本引用仅保留仍有消费者的图，不建立永久历史缓存。候选生成本身仍复制当前值图；后续校验复用机制见下节，运行时图尚未改成 Stage 粒度的结构共享，不据安装引用共享宣称完整 AQE 已降到毫秒级。
 
 补充实际读取固定 Spark 4.0.1 `TreeNode.scala` 的 `withNewChildren`/`legacyWithNewChildren` 中复用未变节点与 `QueryStageExec.scala::newReuseInstance` 的共享引用；采用只读计算定义共享的思想，不迁移 Spark 可变物化结果权威或 stageCache。上游测试依据沿用前文已读的 AQE 结果/不可合并断言，未执行上游测试。验证增加候选移动的地址保持、回调/状态/输出的同图地址、证明跨签发者生命周期、旧版本回退拒绝，以及 DAG 成功/失败安装的版本持有与真实派发地址。最终制品报告 `runs/test-runner/20261102T153249Z-d4a392c4/report.json`：原范围加 `master_control_recovery` 共 10 个主工程入口全部通过，CTest 49.83 秒；documentation 6 项通过，0 错误、0 review hints。移动地址、共享地址、旧版本持有/拒绝回退、签发者退出以及失败安装不持有候选的新增断言均实际执行。没有产品或环境失败，未追加无关全仓回归。
 
 同一保存 Q4 计划、macOS ARM64 Debug、单测试槽位：整图复制中位数 **0.578 ms**，移动进入快照并校验/计数 **209.040 ms**，单独完整图校验 **203.924 ms**；对象复制后建快照 **214.061 ms**、编码→解码 **378.344 ms**。均为七次中位数，分组独立测量不能严格相减；不同轮次也不能作稳定提速比例。原始日志摘要 `runs/aqe-memory-snapshots/shared-versions-summary.json`。这说明整图复制本身已是毫秒以下，保留的完整图校验才是当前快照的主要成本；本轮没有把完整 AQE 降到毫秒级，也没有重跑远端 Q4/Q5。
+
+### 通用校验结果复用
+
+快照保留成功校验形成的只读 Stage 展开记录；新版本按完整 owned 字段比较，复用未变 Stage 的记录，并沿生产者到消费者传播失效。计算相同但任务绑定改变的区域可共享已解析的 `NativeTaskRegion`；任务与边的检查不能随之省略。所有 AQE 候选使用同一工厂入口，不按 SQL、规则名字或声明的修改列表免检。全局身份/容量、环路/可达性、结果出口、Top-N/Range 配对持续核对；头部或内部身份空间不兼容时保守重建。快照内部记录没有跨版本回指，不积累历史版本链。仍保留值图的候选复制和精确容量遍历。
+
+本轮实际复读固定 Spark 4.0.1 `CoalesceShufflePartitions.scala::updateShuffleReads` 的 Stage 复用、`QueryStageExec.scala::newReuseInstance` 的底层计划/结果引用及取消接口，并读取 `AdaptiveQueryExecSuite.scala` 的 SPARK-34899 原计划保留和结果断言；失败/取消仍沿既有查询失败清理。采用不可变计算复用原则，通用的 C++ 图校验记录和失效传播是对本项目显式 Task/输入域合同的适配，不声称 Spark 有同名证明缓存。未运行上游测试；未迁移 Spark 可变结果权威、stageCache 或重启恢复。
+
+验证包括完整校验与复用路径的逐 Stage 错误变体对照、生产者输出域变化对未变消费者的失效、独立分支复用、后继版本再次复用，以及现有 coalesce/broadcast/skew 执行和安装围栏。第一轮范围回归 `runs/test-runner/20261102T161551Z-fcc639be/report.json`：11 个主工程入口及 documentation 6 项通过。保存 Q4 计划同机 Debug 七次中位数：首次接纳217.217ms，未变图快照复用18.104ms；未变图不代表实际改写。首次本地 SF0.01、双 Worker、AQE-on 的 Q4/Q5 均 ordered_equal，报告 `runs/tpcds-local-948b6me3/observation/report.json`。其安装遥测揭示 ShuffleManager 仍全量校验已验证图（`shuffle_build` 单次约80–100ms），因此补接不可变快照构造入口，原始值入口保持全量校验。后续制品补验 `runs/test-runner/20261102T161932Z-d2b8912c/report.json`：7 个受影响入口（consumption、dataset、master_control_recovery、module_boundaries、native_physical_adaptive、native_physical_skew、pg_resident_aqe）及 documentation 6 项通过；未重复不受该交接改动影响的 typed_execution、task_protocol、stage_statistics、ordering，复用前轮同一 plan 库的验证。
+
+最终本地 SF0.01、双 Worker、Debug、AQE-on 的 Q4/Q5 均成功且 ordered_equal，报告 `runs/tpcds-local-v2vraw8q/observation/report.json`，统一入口报告 `runs/test-runner/20261102T162120Z-ff85689e/report.json`。Q4：5 次决策累计93.214ms、3 次记录累计37.434ms、2 次安装累计0.289ms；Q5：5 次决策累计158.063ms、4 次记录累计52.109ms、3 次安装累计0.422ms。记录包含首次 writer 初始化。被采用候选的 `record_candidate`：Q4 为21.008/36.497ms，Q5 为32.854/32.687/32.679ms；Shuffle 注册各次0.019–0.033ms。摘要 `runs/aqe-memory-snapshots/validation-reuse-local-summary.json`。这是单次本地小规模运行，不是稳定延迟基准、远端 SF10 对比或完整 AQE 已低于1ms的证明；原计划值图复制、变化 Stage 的绑定/域校验及全局遍历仍存在。

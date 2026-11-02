@@ -585,7 +585,7 @@ void benchmark_aqe_snapshot() {
     const auto plan = decode_plan(text, query);
     const auto seed = make_plan_snapshot(plan, query);
     check(seed->wire() == text, "snapshot export changed saved plan bytes");
-    std::vector<double> object_ms, codec_ms, copy_ms, move_ms, validation_ms;
+    std::vector<double> object_ms, codec_ms, copy_ms, move_ms, validation_ms, expand_ms, expanded_validation_ms, reads_ms, reuse_ms;
     for (unsigned round = 0; round < 7; ++round) {
         for (unsigned step = 0; step < 2; ++step) {
             const bool object = (round + step) % 2 == 0;
@@ -605,6 +605,11 @@ void benchmark_aqe_snapshot() {
     }
     for (unsigned round = 0; round < 7; ++round) {
         auto begin = std::chrono::steady_clock::now();
+        const auto reused = make_plan_snapshot(plan,query,seed);
+        reuse_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        check(reused->validation_reuse().checked_stages == 0 && reused->validation_reuse().reused_stages > 0,
+            "unchanged saved plan did not reuse validation");
+        begin = std::chrono::steady_clock::now();
         auto workspace = plan;
         copy_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
         const auto stages_address = workspace.stages.data();
@@ -615,13 +620,27 @@ void benchmark_aqe_snapshot() {
         begin = std::chrono::steady_clock::now();
         validate_plan(plan);
         validation_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        begin = std::chrono::steady_clock::now();
+        const auto expanded = expand_native_execution_regions_for_validation(plan);
+        expand_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        begin = std::chrono::steady_clock::now();
+        validate_typed_execution_plan(expanded);
+        expanded_validation_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        begin = std::chrono::steady_clock::now();
+        for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty())
+            (void)analyze_physical_shuffle_reads(plan,stage);
+        reads_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
     }
+    std::sort(reuse_ms.begin(), reuse_ms.end());
     std::sort(copy_ms.begin(), copy_ms.end()); std::sort(move_ms.begin(), move_ms.end());
     std::sort(validation_ms.begin(), validation_ms.end());
+    std::sort(expand_ms.begin(), expand_ms.end()); std::sort(expanded_validation_ms.begin(), expanded_validation_ms.end());
+    std::sort(reads_ms.begin(), reads_ms.end());
     std::sort(object_ms.begin(), object_ms.end()); std::sort(codec_ms.begin(), codec_ms.end());
     std::cout << "AQE snapshot benchmark bytes=" << seed->wire_size().bytes << " pairs=7 object_median_ms="
         << object_ms[3] << " codec_median_ms=" << codec_ms[3] << " copy_median_ms=" << copy_ms[3]
-        << " move_snapshot_median_ms=" << move_ms[3] << " validation_median_ms=" << validation_ms[3] << '\n';
+        << " move_snapshot_median_ms=" << move_ms[3] << " validation_median_ms=" << validation_ms[3] << " region_expand_median_ms=" << expand_ms[3]
+        << " reuse_snapshot_median_ms=" << reuse_ms[3] << " expanded_validation_median_ms=" << expanded_validation_ms[3] << " read_analysis_median_ms=" << reads_ms[3] << '\n';
 }
 void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
@@ -704,6 +723,39 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto snapshot=make_plan_snapshot(plan,"coalesce-contract");
     check(snapshot->wire()==wire && same_adaptive_plan(snapshot->plan(),plan),
         "owned snapshot changed wire/graph contracts");
+    const auto reused_snapshot = make_plan_snapshot(plan,"coalesce-contract",snapshot);
+    check(reused_snapshot->validation_reuse().reused_stages > 0 &&
+        reused_snapshot->validation_reuse().checked_stages == 0 && reused_snapshot->wire() == wire,
+        "unchanged graph did not reuse immutable validation evidence");
+    auto changed_header = plan; changed_header.strategy_reason += " changed";
+    check(make_plan_snapshot(changed_header,"coalesce-contract",snapshot)->validation_reuse().reused_stages == 0,
+        "changed graph header reused incompatible validation evidence");
+    const auto compare_validation = [&](const ExecutionPlan &candidate) {
+        bool full_rejected = false, reuse_rejected = false;
+        std::shared_ptr<const ExecutionPlanSnapshot> full, incremental;
+        try { validate_plan(candidate); full = make_plan_snapshot(candidate,"coalesce-contract"); } catch(const std::exception &) { full_rejected = true; }
+        try { incremental = make_plan_snapshot(candidate,"coalesce-contract",snapshot); } catch(const std::exception &) { reuse_rejected = true; }
+        check(full_rejected == reuse_rejected,"validation reuse changed rejection behavior");
+        if (full) check(full->wire() == incremental->wire(),"validation reuse changed accepted graph");
+    };
+    // Exercise changed producers, consumer bindings, identities and global
+    // exits. Changes are discovered from values, never supplied by a rule.
+    for (size_t index = 0; index < plan.stages.size(); ++index) for (unsigned fault = 0; fault < 9; ++fault) {
+        auto candidate = plan; auto &part = candidate.stages[index];
+        if (fault == 0) part.native_fragment->build_id += "invalid";
+        if (fault == 1) part.tasks.push_back(part.tasks.front());
+        if (fault == 2) part.tasks.front().output_ports.front().port += 100;
+        if (fault == 3) part.tasks.front().inputs.clear();
+        if (fault == 4) part.id = UINT32_MAX;
+        if (fault == 5) candidate.result_port += 100;
+        if (fault == 6) part.tasks.front().native_variant = 129;
+        if (fault == 7) {
+            for (auto &task : part.tasks) for (auto &input : task.inputs)
+                if (input.producer) input.producer->stage_id = part.id;
+        }
+        if (fault == 8 && !part.exchanges.empty()) ++part.exchanges.front().buckets;
+        compare_validation(candidate);
+    }
     const auto check_wire_size = [&](const ExecutionPlan &value, const std::string &query) {
         const auto owned = make_plan_snapshot(value, query);
         const auto encoded = encode_plan(value, query);
@@ -787,6 +839,10 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     check(runtime_proof.snapshot() == admitted_snapshot && generated->snapshot == admitted_snapshot &&
         retained_initial.matches(plan,"coalesce-contract") && !retained_initial.matches(generated->plan(),"coalesce-contract"),
         "adaptive owner copied the graph or changed a retained old version");
+    check(generated->snapshot->validation_reuse().reused_stages > 0 &&
+        generated->snapshot->validation_reuse().checked_stages > 0,
+        "changed runtime candidate did not validate changes and reuse upstream proofs");
+    compare_validation(generated->plan());
     check(runtime_proof.matches(generated->plan(),"coalesce-contract") &&
         !runtime_proof.matches(generated->plan(),"another-query"),"adaptive proof lost query/plan identity");
     OutputTracker runtime_outputs(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);

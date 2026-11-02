@@ -39,6 +39,8 @@
 
 补充阅读了 [control_test.cpp](../../tests/master/control_test.cpp) 的异步完成通知与 offers 断言、[native_plan_test.cpp](../../tests/executor/native_plan_test.cpp) 的原生绑定构造，以及 [worker/execution_contract_test.cpp](../../tests/worker/execution_contract_test.cpp) 的多文件 Schema 拒绝/行袋断言。只据所读场景说明测试意图，未执行，未审计整份故障矩阵。既有设计中的固定 Spark/DuckDB/PG 源码对照保留；本次不声称重新核对全部上游或新增机制迁移。
 
+执行定义的逐字段比较由 `plan/comparison.hpp` 维护，master 的 `plan_comparison.hpp` 仅补充 AQE 版本身份。`plan/typed_execution.cpp` 拥有通用的不可变校验记录和上游依赖失效传播，`plan_codec.cpp` 的快照工厂接纳可选基版本；它们不依赖 AQE 规则或输出选择状态。
+
 ## 现有角色
 
 | 归属 | 源码及接口 | 当前负责什么 |
