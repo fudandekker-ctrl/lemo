@@ -1,6 +1,9 @@
 #include "cspark/native_planning/task.hpp"
 #include "cspark/duckdb/types.hpp"
 #include <duckdb/main/relation.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/tableref/emptytableref.hpp>
@@ -22,8 +25,8 @@ namespace d = duckdb;
 // This adapter is connection-local and is never part of the serialized plan.
 class LogicalMapJoin : public d::LogicalExtensionOperator {
 public:
-    explicit LogicalMapJoin(d::unique_ptr<d::LogicalOperator> op)
-        : join_(d::unique_ptr_cast<d::LogicalOperator, d::LogicalComparisonJoin>(std::move(op))) {
+    LogicalMapJoin(d::unique_ptr<d::LogicalOperator> op, d::TableIndex output_index)
+        : output_index_(output_index), join_(d::unique_ptr_cast<d::LogicalOperator, d::LogicalComparisonJoin>(std::move(op))) {
         types = join_->types;
         children = std::move(join_->children);
         for (auto &condition : join_->conditions) {
@@ -46,13 +49,15 @@ public:
     d::string GetExtensionName() const override { return "cspark_map_join"; }
     bool SupportSerialization() const override { return false; }
     d::vector<d::ColumnBinding> GetColumnBindings() override {
-        JoinAccess access(*this);
-        return join_->GetColumnBindings();
+        d::vector<d::ColumnBinding> bindings;
+        for (auto index : d::ProjectionIndex::GetIndexes(types.size())) bindings.emplace_back(output_index_, index);
+        return bindings;
     }
-    d::vector<d::TableIndex> GetTableIndex() const override { return join_->GetTableIndex(); }
-    void ResolveColumnBindings(d::ColumnBindingResolver &resolver, d::vector<d::ColumnBinding> &) override {
+    d::vector<d::TableIndex> GetTableIndex() const override { return {output_index_}; }
+    void ResolveColumnBindings(d::ColumnBindingResolver &resolver, d::vector<d::ColumnBinding> &bindings) override {
         JoinAccess access(*this);
         resolver.VisitOperator(*join_);
+        bindings = GetColumnBindings();
     }
     d::PhysicalOperator &CreatePlan(d::ClientContext &, d::PhysicalPlanGenerator &planner) override {
         JoinAccess access(*this);
@@ -87,12 +92,28 @@ private:
         }
         LogicalMapJoin &owner_;
     };
+    // Statistics propagation treats extensions as opaque and otherwise leaves
+    // child statistics in its map. A fresh output domain prevents non-NULL
+    // source proofs from leaking through an outer Join's NULL extension.
+    d::TableIndex output_index_;
     d::unique_ptr<d::LogicalComparisonJoin> join_;
 };
-void lower_map_joins(d::unique_ptr<d::LogicalOperator> &root) {
-    for (auto &child : root->children) lower_map_joins(child);
+d::BindingReplacementGraph lower_map_joins(d::unique_ptr<d::LogicalOperator> &root, d::Binder &binder) {
+    const auto before = root->GetColumnBindings();
+    for (size_t side = 0; side < root->children.size(); ++side) {
+        const auto child_before = root->children[side]->GetColumnBindings();
+        const auto replacements = lower_map_joins(root->children[side], binder);
+        if (!replacements.Empty()) d::ColumnBindingRewrite::ApplyToChild(root, side, child_before, replacements);
+    }
     if (root->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
-        root = d::make_uniq<LogicalMapJoin>(std::move(root));
+        root = d::make_uniq<LogicalMapJoin>(std::move(root), binder.GenerateTableIndex());
+    const auto after = root->GetColumnBindings();
+    if (before.size() != after.size()) throw std::invalid_argument("Map Join lowering changes output width");
+    d::BindingReplacementGraph replacements;
+    for (size_t i = 0; i < before.size(); ++i)
+        if (!(before[i] == after[i]) && std::find(before.begin(), before.begin() + i, before[i]) == before.begin() + i)
+            replacements.Add(before[i], after[i]);
+    return replacements;
 }
 NativeFragmentSource native_source(const NativeTaskSource &source) {
     NativeFragmentSource result; result.port = source.port; result.identity = source.identity;
@@ -291,7 +312,14 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     }
     if (bindings.size() != inputs.size()) throw std::invalid_argument("unused native file input");
     auto root = restore_native_fragment(connection, native_fragment(fragment), bindings);
-    if (fragment.partitioning.scope == NativePartitionScope::MapPipeline) lower_map_joins(root);
+    if (fragment.partitioning.scope == NativePartitionScope::MapPipeline) {
+        auto binder = d::Binder::CreateBinder(*connection.context);
+        d::LogicalPlanStatement statement(std::move(root));
+        auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+        root = std::move(bound.plan);
+        lower_map_joins(root, *binder);
+        root->ResolveOperatorTypes();
+    }
     return root;
 }
 } // namespace cspark

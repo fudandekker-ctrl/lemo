@@ -692,16 +692,26 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 已检查的项目调用链：`src/native_planning/query.cpp::count_compat_arguments` 为每个参数保留非 NULL 的聚合 FILTER，DISTINCT 的多列参数构成 struct_pack；原生关系优化后的去重聚合以该 STRUCT 为 group key，`physical.cpp` 的 group hash 类型门禁拒绝。当前 `state.cpp::native_value_codec_type` 仅支持 aggregate state、HUGEINT/UHUGEINT，不能从已有无损宽整数传输推断一般 STRUCT 已有合法 Shuffle/等价类合同。本轮不放开类型判断、不改成单节点，也不跳过该 SQL。
 
-下一步方案应从通用复合键边界处理：先核对固定 DuckDB 的复合键 Hash/等价比较、DISTINCT 关系改写和 NULL 语义，再决定沿现有键模型分解受证明的构造键，或扩展受控内部复合值的类型/编码/Hash 合同。前者须保持字段顺序、嵌套结构与 NULL 语义，不能对任意 STRUCT 盲目摊平；后者影响 PP 键身份、Shuffle 表示、Worker 恢复和比较一致性，不能只放开一处白名单。推荐先做该上游与项目边界核对，再明确最小通用改动。本轮尚未读取该复合键机制的完整上游实现，不宣称方案已实现或验证；不纳入 GROUPING 小修。
+下一步方案应从通用复合键边界处理：先核对固定 DuckDB 的复合键 Hash/等价比较、DISTINCT 关系改写和 NULL 语义，再决定沿现有键模型分解受证明的构造键，或扩展受控内部复合值的类型/编码/Hash 合同。前者须保持字段顺序、嵌套结构与 NULL 语义，不能对任意 STRUCT 盲目摊平；后者影响 PP 键身份、Shuffle 表示、Worker 恢复和比较一致性，不能只放开一处白名单。推荐先评估构造型结构键：固定 DuckDB 的 `struct_extract(struct_pack(...))` 折叠规则已展示按类型字段还原的模式，其 DISTINCT 改写测试要求保留 NULL-only 组、混合普通/DISTINCT 聚合与 FILTER 错误求值。若能在通用 LP→PP 键边界证明构造、NULL 状态和消费关系，并消除 STRUCT 跨边界，优先复用现有标量键/传输；不得只针对 COUNT SQL 做特判，或把任意可空/嵌套 STRUCT 直接摊平。不能证明该路径时，再讨论受控复合值的类型/编码/Hash 扩展。已读 `struct_extract_struct_pack_folding.cpp` 与 `distinct_aggregate_rewrite.test`，尚未完成该复合键机制的完整上游及消费者核对，不宣称方案已实现或验证；此项留待讨论后实施。
 
-### 最终范围结果与新暴露的语义问题
+### RIGHT JOIN 的实际根因与修复
 
-最终报告 `runs/test-runner/20261102T081527Z-5bff83b0/report.json`：core 11.29 秒、scalars 12.93 秒、scopes 22.42 秒通过；joins、windows、aggregates 失败。runner 39 项及 documentation 通过。复用同一生产小修的 `native_physical_pipeline` 13.93 秒通过证据（`20261102T081132Z-c1ae44dd`），不重复 IT 或整仓回归。旧形状断言已不再阻断；三项失败均保留原结果/错误断言，后续未到达场景不记通过。
+诊断报告 `runs/test-runner/20261102T082723Z-8c67507b/report.json` 在原失败路径额外观察可见的 COALESCE：未匹配行的右键 -1/99999 仍存在，但 `COALESCE(l.user_id,r.user_id)` 却为 NULL。PG owned 编译载荷中左右列身份正确，问题不是仅隐藏排序键；这次临时诊断已移除，不新增默认测试场景。
 
-| 入口 | 当前产品问题 | 已知边界与下一步 |
-|---|---|---|
-| aggregates | 上述多列 DISTINCT COUNT 的内部 STRUCT 分组键能力拒绝 | 沿通用复合键语义与表示处理；不盲目放开类型门禁 |
-| joins | `business.orders l RIGHT JOIN business.native_values r ON l.user_id=r.user_id` 按 `COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount` 排序并 `LIMIT 9 OFFSET 2`，结果与 oracle 不一致 | 首个失败出现在完整行袋检查之后的有序结果比较，实际前一行从 user_id=2 开始，并把 unmatched NULL 放在 -1/99999 前；是实际有序输出错误，不改成无序比较。尚未定位完整根因；优先检查 DuckDB Join 左右交换/NULL 扩展后排序表达式的列绑定、PP ValueId/输入槽、Top-N 与 Worker 片段恢复的对应关系，再决定最小兼容修复。不禁用优化或强制单节点遮盖问题 |
-| windows | DECIMAL RANGE 的 `ORDER BY n ASC NULLS FIRST RANGE BETWEEN 0.125::NUMERIC PRECEDING AND CURRENT ROW EXCLUDE TIES` 在 `fragment.cpp::validate_range_boundary_shape` 报 endpoint order identity mismatch | 已观察 order/endpoint 为 DECIMAL(13,3)，保留 origin 参数含 DECIMAL(12,3) 与 DECIMAL(13,3)，原始 casts 记录为空。校验先按 SQL origin 尝试匹配，随后按真实表达式 identity 匹配，本例均未建立证明；尚不能归因为单一 cast 丢失。应核对固定 DuckDB Binder/Optimizer 的 RANGE 类型提升、WindowRangeCast/SQLRangeBoundary 保留与片段恢复，再修正丢失的来源或匹配证明；不删除 identity 校验，不改为近似数值比较 |
+`task.cpp::lower_map_joins` 在局部优化前把普通 Join 包装为 LogicalMapJoin。DuckDB 的 StatisticsPropagator 对未知扩展仅递归子节点，未执行普通 Outer Join 对 NULL 扩展侧的统计修正；扩展原先返回子表的原 ColumnBinding，使父 COALESCE 读取到子表非空统计并错误裁剪右侧。修复为 Binder 分配扩展独立输出域、逐层重绑消费者，并让列绑定解析回调按原槽序返回新绑定。DuckDB 的物理 Join、条件、投影映射、输出顺序和已选策略不变，扩展统计保守未知；不关闭全局统计优化，不改公共 Task/Schema/恢复合同。当前跨扩展的估计可能更保守，未做性能结论。
 
-建议后续优先处理 RIGHT JOIN 有序结果错误，再处理 RANGE 的合法类型提升拒绝及 STRUCT 复合键合同。除已修正的 GROUPING 隐含集合外，本轮未实现这三项机制修复，尚未完成它们对应的上游机制核对，不据当前静态分析声称完整根因。补覆盖和提速继续后置。
+实际上游源码、NULL/COALESCE 测试及保留差异见[Worker 计算合同](../design/worker.md)。聚焦报告 `runs/test-runner/20261102T083406Z-1cea59d7/report.json`：完整 `pg_native_query_joins` 59.62 秒、`native_physical_pipeline` 33.69 秒通过，原排序/截取、后续 Join 组合、参数/缓存/撤权断言全部执行；不是把结果改为无序比较。
+
+### RANGE 身份缺口与修复
+
+`physical.cpp::materialize_keys` 原先只替换 endpoint 内与完整 ORDER 表达式相等的子树。Binder 把 ORDER 的 DECIMAL(12,3) 宽化为 DECIMAL(13,3)，endpoint 原减法仍以 DECIMAL(12,3) 为输入；完整 cast 在 endpoint 中不存在，替换遗漏，产生两个不同绑定。DATE→TIMESTAMP 与月/日 interval 也有同一模式。
+
+现沿 ORDER 的普通 cast 链逐层核对固定 DuckDB `CastIsInvertible`，只对整个可逆链从同一个物化值恢复原操作数类型，再替换 endpoint 的原始引用；原减法/加法绑定签名及结果类型保持。try-cast、不可逆链不借此适配放行，片段的 endpoint/order 身份、方向、NULL 和 offset 校验均保留。依据与实现差异见[RANGE 类型提升合同](../design/physical-plan.md#range-键物化的类型提升)。
+
+`runs/test-runner/20261102T083709Z-b4030a0d/report.json` 已越过原 DECIMAL 失败，随后暴露 DATE 同类提升（当轮仅接数值 cast），不记通过；改为统一使用上游可逆判定后的 `runs/test-runner/20261102T084040Z-af390f79/report.json` 中完整 `pg_native_query_windows` 48.31 秒通过，包括原数值/日历 RANGE、NULL/空域、负 offset 反馈、参数/Describe/ACL。未减少场景或改成近似身份比较。
+
+### 最终交互验证
+
+最终报告 `runs/test-runner/20261102T084244Z-ac3e8d5b/report.json`：11 个主入口中 10 个通过，唯一失败为聚合入口原有的 STRUCT 分组键能力拒绝。完整 core、scalars、joins（42.37 秒）、scopes、windows（43.95 秒）、物理流水线（17.79 秒）、原生片段 codec/真实网络、Worker 计算、模块边界均通过，documentation 通过（287 文件、0 错误/提示）。不跳过聚合入口，不把其失败点后的场景记作通过。
+
+本轮未新增测试矩阵或改动原 SQL/预期；临时诊断已还原。最终交互回归运行一次，聚焦迭代及旧制品报告分别保留；未跑整仓或上游测试套件，不外推为物理多机、其他平台或性能结论。STRUCT 的方案仍需讨论后实施，补覆盖和提速后置。

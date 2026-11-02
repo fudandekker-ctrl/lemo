@@ -88,6 +88,12 @@ Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中
 
 最终本机双 Worker、SF 0.01、默认 20 秒、AQE 关闭的原始 TPC-DS **99/99 执行成功且结果完整匹配**：`runs/tpcds-local-yddkpyz8/observation/report.json`，runner `runs/test-runner/20261031T170425Z-ede7763d/report.json`，binary SHA256 `e7530666a247cee5396dc2370dc6e8d641f975322e7c8e554cc603fa5e6c3eeb`。Q14/Q17/Q29 请求耗时约 4.007/0.522/0.449 秒，Q64/Q72 约 0.922/0.500 秒，Q70/Q86 约 0.948/0.653 秒，均 ordered_equal。中途 `runs/tpcds-local-e6hbwlbs/observation/report.json` 的 97/99 暴露了最细层状态分组错误，不作为当前能力结果。没有修改查询、数据、超时、优化器或 AQE 规则取得通过；此规模功能验证不外推为全部 SQL、容量或物理多机性能。
 
+### RANGE 键物化的类型提升
+
+窗口 ORDER 键被物化为列时，RANGE endpoint 也必须消费同一个值。Binder 可把 ORDER 提升为更宽类型，但 endpoint 的原生算术仍保留提升前的操作数签名；仅替换整棵 ORDER cast 会漏掉该原始操作数。键物化沿普通 cast 链逐层调用固定 DuckDB `BoundCastExpression::CastIsInvertible`，只有每层都可逆且不是 try-cast 才从物化键恢复原操作数类型，再替换 endpoint 引用。原算术函数签名、结果类型和 NULL 行为保持，未知/不可逆链不借此放行；原身份、边界方向和 offset 检查继续执行。此规则同样覆盖合法 DECIMAL 宽化与 DATE→TIMESTAMP 提升，不按 SQL 或 offset 字面量特判。
+
+实际读取固定 DuckDB v2.0.0 `src/planner/binder/expression/bind_window_expression.cpp::BindRangeExpression/BindWindowExpression` 的边界绑定与共同类型提升、`src/planner/expression/bound_cast_expression.cpp::CastIsInvertible` 的可逆证明（BOOL、FLOAT/DOUBLE、有损数值转换等拒绝），及 `test/sql/window/test_window_range.test_slow` 的 numeric 类型与 RANGE 场景。采用其原生操作数类型和可逆判定，不放松片段身份校验、不新增窗口执行算法。归档摘要同上，未执行上游套件；已有 PG RANGE 场景和最终交互验证见[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)。
+
 ### 当前实现与验证边界
 
 公共模型、typed Spec、visitor、克隆和结构校验由 `cspark_plan` 拥有；[节点目录](../../include/cspark/plan/physical_node_list.inc)现为 30 类。普通编译组合归 [sql_execution.cpp](../../src/cli/sql_execution.cpp)，原生会话、值槽和模板归 [physical.cpp](../../src/native_planning/physical.cpp)。模板不含运行状态，Stage 展开只消费已选方案，Worker 继续执行固定原生片段。

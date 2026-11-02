@@ -1241,10 +1241,30 @@ struct NativePlanningSession::Impl {
                                 bound==d::WindowBoundary::EXPR_FOLLOWING_RANGE;
                         };
                         const d::BoundColumnRefExpression value(type,binding);
-                        if (range(window.WindowStart()) && window.StartExpr())
-                            window.StartExprMutable()=d::ExpressionIterator::ReplaceExpression(*window.StartExpr(),**key,value);
-                        if (range(window.WindowEnd()) && window.EndExpr())
-                            window.EndExprMutable()=d::ExpressionIterator::ReplaceExpression(*window.EndExpr(),**key,value);
+                        const d::Expression *operand = key->get();
+                        // Binder may widen ORDER (e.g. DECIMAL) while endpoint
+                        // arithmetic still consumes its original type. Reuse the
+                        // one materialized value only when every cast is invertible.
+                        while (d::BoundCastExpression::IsCast(*operand)) {
+                            const auto &cast = operand->Cast<d::BoundFunctionExpression>();
+                            const auto &child = d::BoundCastExpression::Child(cast);
+                            if (d::BoundCastExpression::IsTryCast(cast) ||
+                                !d::BoundCastExpression::CastIsInvertible(child.GetReturnType(), cast.GetReturnType())) {
+                                operand = key->get(); break;
+                            }
+                            operand = &child;
+                        }
+                        const auto replace_order = [&](d::unique_ptr<d::Expression> &endpoint) {
+                            auto replaced = d::ExpressionIterator::ReplaceExpression(*endpoint, **key, value);
+                            if (operand != key->get()) {
+                                auto original_type = d::BoundCastExpression::AddCastToType(
+                                    *connection->context, value.Copy(), operand->GetReturnType());
+                                replaced = d::ExpressionIterator::ReplaceExpression(*replaced, *operand, *original_type);
+                            }
+                            endpoint = std::move(replaced);
+                        };
+                        if (range(window.WindowStart()) && window.StartExpr()) replace_order(window.StartExprMutable());
+                        if (range(window.WindowEnd()) && window.EndExpr()) replace_order(window.EndExprMutable());
                     }
                 }
                 expressions.push_back(std::move(*key));
