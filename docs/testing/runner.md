@@ -102,6 +102,8 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/Project/空输入；Join 及消费者选 `--tests native_physical_joins`，排序/Range/截取及嵌套 Top-N 选 `--tests native_physical_ordering`，完整聚合/非空计数/压缩键选 `--tests native_physical_aggregates`，状态传输/分阶段矩阵选 `--tests native_physical_aggregate_states`，分组/全局/混合收尾选 `--tests native_physical_aggregate_finalize`，Limit/共享消费者需求选 `--tests native_physical_aggregate_demand`；独立边界合同选 `--tests native_physical_boundaries`，状态/内部值 codec 选 `--tests native_state_codec`，列/端口映射和 Exchange 读取选 `--tests native_physical_mapping`，运行错误传播及 Worker 载荷拒绝选 `--tests native_physical_errors`。这十一组共同承接原默认入口，均保留 60 秒和原 resource_2；mapping/errors 各自准备原查询对象并启动双 Worker，不依赖默认组先执行。边界和 codec 复用固定文件/Schema 夹具但不启动 Worker。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出合同。精确责任归下方链接的夹具职责表，制品及验证状态归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)，不据组名声明全仓通过。本批聚合四组通过，其他未变入口复用上一轮十二入口报告中的对应通过项；本批范围与精确制品见工作项，不代表十五个现行 C++ 入口重新全部运行。
 
+`master_control_test` 的默认入口 `--tests master_control` 现只拥有 scheduling；异步派发/回调选 `master_control_callbacks`，状态通知/查询选 `master_control_status`，DAG/成员/轮次恢复选 `master_control_recovery`。默认集合包含四项，原函数体、故障/模式循环、gate、等待上限及断言不改，四组各有独立进程/PID 目录，沿用 30 秒和 resource_1。旧 `--task-status-only` 仍只执行原 pushed-status 场景，成功后由公共清理路径移除自己的临时目录；不把该别名再注册到默认集合。新 `--group` 分派拒绝未知组，单项 master_control 通过不再代表迁出组通过。各组跨真实 master 模块和受控远端 client，为进程内 IT，不能外推为真实 Worker 网络故障或物理多机恢复；责任及首轮调度 3 秒波动、单项复核通过的证据归[夹具表](README.md#已拆分场景的断言所有权)，不把复核通过写成首轮全绿。
+
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
 ## 本地 TPC-DS 功能观测

@@ -271,6 +271,10 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
+| `master_control` | IT：调度周期、offers/容量、就绪/分离、跨查询推进、FIFO 和关闭 | 默认仅 scheduling 组；原 global_progress 各模式保留 |
+| `master_control_callbacks` | IT：异步通知/派发 fence/retry、回调并发、串行 prepare、结果读取消/错误 | `--group callbacks`，原 gate、并发计数与错误断言保留 |
+| `master_control_status` | IT：推送/稀疏状态、重复/过期围栏、通知/接纳 deadline、索引状态查询 | `--group status`；旧 `--task-status-only` 仍仅跑原推送场景，不另在默认集合重复注册 |
+| `master_control_recovery` | IT：DAG 各恢复模式、延迟验证/读取、成员失效/回收、选中 Worker 丢失和旧轮次退役 | `--group recovery`，保留原八种 DAG 情形与故障强度；受控远端 client，不冒充物理多机 |
 | `native_physical_pipeline` | IT：基本读取/Filter/Project/空输入与双 Worker 结果行袋 | 默认 execution 仅拥有基础组，不再承接 Join、排序和聚合矩阵 |
 | `native_physical_joins` | IT：等值/非等值/Broadcast/Outer Join、NULL 扩展、重复来源、Join 后聚合和未需求错误 | `--pipeline-group joins`，查询构造、场景物理证明与原 oracle 一起迁入 |
 | `native_physical_ordering` | IT：全局排序/Range/Top-N、LIMIT/OFFSET/零需求、嵌套 Top-N Join | `--pipeline-group ordering`，保留顺序比较及无序 LIMIT 的行袋子集断言 |
@@ -286,6 +290,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `pg_resident_windows` / `pg_resident_relations` / `pg_resident_values` / `pg_resident_aqe` | E2E：分别拥有窗口、关系组合、值/参数及 live AQE | 从默认大包迁出，独立模块显式接收夹具；原断言、SQL、双 Worker/三分区和超时保留，逐项边界见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_native_query` / `pg_native_query_*` | E2E：基础查询/Explain、标量参数、Join、作用域/集合、窗口、聚合各自拥有原生交接断言 | 各自独立的 fixture 会话，原双 Worker/五分区与 180 秒超时保留；缓存撤权随 Prepared Statement 归属迁移，公共 oracle/Explain helper 不执行其他场景；见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_resident_protocol` | E2E：正式 PG 协议和故障生命周期 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
+
+`master_control` 分组验证：`runs/test-runner/20261102T101059Z-4a14e99a/report.json` 中 callbacks 2.33 秒、status 4.23 秒、recovery 5.39 秒通过；默认 scheduling 在 `scheduling_cycle` 的原 1024 Task/256 candidate、函数内 3 秒上限报 `cycle did not finish`（入口 4.87 秒），不是环境准备或 CTest 30 秒超时。仅隔离该入口、保持同一代码/原数据/上限及 `--jobs 4` 复核，`runs/test-runner/20261102T101206Z-d6a6589f/report.json` 中 scheduling 完整通过（2.50 秒），其后的调度断言均执行；不能把首轮写成四项通过。一次耗时波动仍未定位，未证明并行负载是原因，不放宽上限或改变调度实现。本轮 runner 39 项、documentation 6 项通过；不重复未变的 PG/物理流水线/全仓，浮点问题、补覆盖和提速继续后置。分组只移动原函数调用与模式循环，函数体/故障强度/等待上限/断言保持，所有原场景默认注册恰好一份。
 
 `pg_native_query*` 的 E2E 只固定公开原生入口、编译/Explain/执行交接、精确结果与错误、Describe/缓存/权限/取消行为。移除固定 Stage 数/ID、片段 scope/protocol 编号和过时策略文案，也不把无 Gather 或共享 producer 数量当成所有合法优化配置的硬要求；这些内部合同由 `native_physical_contract`、`native_physical_pipeline`、`native_physical_reuse`、`native_physical_optimizations`、`native_fragment_codec`、`task_protocol` 及 Worker 合同按各自实际范围负责。取消场景从实际 Explain 读取 result-stage/task 身份后等待其真实派发，不用旧 Stage/task 编号推测。
 

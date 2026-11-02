@@ -1834,52 +1834,22 @@ void pushed_task_status(const fs::path &root) {
     check(contradicted && remote->reads==7 && remote->submits==9 && released==7,"contradictory notice was replayed or freed unknown work");
     query->detach();owner.status_updates(replacement,{{2,retry,"succeeded"}});
 }
+#include "control_scenario_groups.hpp"
+
 int main(int argc,char **argv) {
+    std::string group = "scheduling";
+    if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
+    else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
+    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery\n"; return 1; }
+    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status") {
+        std::cerr << "unknown control-plane group\n"; return 1;
+    }
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        pushed_task_status(root/"pushed-status");
-        if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS pushed status, duplicate/stale fences, retirement and loss\n";return 0;}
-        async_completion_notification();
-        callback_scheduler(root / "callback-scheduler");
-        dispatch_fence_contract();
-        dispatch_retry(root / "dispatch-retry", false);
-        dispatch_retry(root / "dispatch-cancel-retry", true);
-        asynchronous_worker_client(root / "async-client");
-        coordinator_dispatch(root / "coordinator-dispatch");
-        callback_concurrency(root / "callback-concurrency");
-        serial_prepare_callbacks(root / "legacy-preparation", false);
-        serial_prepare_callbacks(root / "stateful-preparation", true);
-        cancel_result_read(root / "cancel-read");
-        failed_result_read(root / "failed-read");
-        sparse_task_events(root / "sparse-events");
-        event_deadlines(root / "notice-deadline", false);
-        event_deadlines(root / "admission-deadline", true);
-        scheduling_cycle(root / "cycle");
-        indexed_status_queries(root / "indexed-status");
-        offer_batch_contract();
-        capability_snapshot_query(root / "capability-snapshot");
-        taskset_offers(root / "taskset-offers");
-        pending_offer_bound(root / "pending-offer-bound");
-        detached_readiness(root / "detach-ready");
-        completed_readiness(root / "completed-ready");
-        global_progress(root / "global-submit-result",false);
-        global_progress(root / "global-prepare-status",true);
-        global_progress(root / "global-cancel",0,true);
-        global_progress(root / "global-cancel-preparation",1,true);
-        global_progress(root / "global-cancel-validation",2,true);
-        for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
-            RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
-            RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand})
-            dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario);
-        delayed_stage_validation(root / "delayed-stage-validation");
-        delayed_stage_validation(root / "delayed-stage-read", true);
-        membership_loss_classification(); membership_reclamation(); selected_worker_loss(root / "batch-loss");
-        fifo(); backend_close(root / "close");
-        retired_rounds(root / "retire",false);
-        retired_rounds(root / "executor-loss",true);
+        run_control_group(root,group);
         fs::remove_all(root);
-        std::cout << "PASS FIFO, stage epochs, simultaneous branches, dependency publication, incremental child scheduling and capacity\n";
+        std::cout << "PASS control-plane " << group << '\n';
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << " root=" << root << '\n'; return 1; }
 }
