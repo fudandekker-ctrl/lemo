@@ -28,6 +28,7 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
 void TaskSchedulerQuery::initialize() {
     auto lock = lock_state();
     check(!initialized_, "scheduler already initialized");
+    check(transport_pool_ && result_pool_ && wake_scheduler_, "scheduler host not attached");
     initialized_ = true;
     backend_->initialize();
 }
@@ -45,7 +46,7 @@ bool TaskSchedulerQuery::supports_task_locked(const TaskSpec &spec) const {
     });
 }
 bool TaskSchedulerQuery::uses_task_status_updates(size_t worker) const {
-    return managed_ && backend_->workers().at(worker).task_status_updates;
+    return backend_->workers().at(worker).task_status_updates;
 }
 const TaskStatusUpdate *TaskSchedulerQuery::task_status_notice(size_t worker,const TaskIdentity &identity) const {
     const auto found=pushed_status_.find(remote_task_key(identity));
@@ -56,7 +57,7 @@ const TaskStatusUpdate *TaskSchedulerQuery::task_status_notice(size_t worker,con
 }
 bool TaskSchedulerQuery::receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update) {
     auto lock=lock_state();
-    if(detached_ || !managed_ || update.identity.query_id!=query_)return false;
+    if(detached_ || update.identity.query_id!=query_)return false;
     const auto located = attempt_locations_.find(remote_task_key(update.identity));
     if (located == attempt_locations_.end()) return false;
     auto &manager = *located->second.manager;
@@ -120,7 +121,7 @@ uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std:
         check(entry.second->zombie_ || entry.second->execution_.stage_id != execution.stage_id,
             "stage already has an active task set");
     auto manager = std::make_shared<TaskSetManager>(execution, std::move(requests));
-    if (managed_) manager->enable_events(options_);
+    manager->enable_events(options_);
     const auto id = next_task_set_++;
     task_sets_.emplace(id, std::move(manager));
     latest_round_[execution.stage_id] = execution.round;
@@ -130,7 +131,7 @@ uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std:
 }
 std::vector<SchedulingWorker> TaskSchedulerQuery::take_worker_losses() {
     auto lock = lock_state();
-    auto &source = managed_ ? returned_losses_ : worker_losses_;
+    auto &source = returned_losses_;
     auto losses = std::move(source);
     source.clear();
     return losses;
@@ -183,7 +184,6 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
     std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
         return a->execution_.stage_id < b->execution_.stage_id;
     });
-    const auto before_steps = work_stats_.task_steps;
     admitting_ = true;
     try {
         for (auto &manager : ordered) {
@@ -196,7 +196,7 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
     if (shared) for (size_t n = 0; n < shared_indices.size(); ++n) if (shared_indices[n])
         (*shared)[*shared_indices[n]].occupied += occupied[n] - before[n];
     work_stats_.maximum_turn_steps = std::max<uint64_t>(work_stats_.maximum_turn_steps,
-        (managed_ ? size_t(256) - turn_budget_ : size_t(work_stats_.task_steps - before_steps)));
+        size_t(256) - turn_budget_);
     announce_pending();
     if (wake_scheduler_ && !turn_budget_) wake_scheduler_();
 }
@@ -245,7 +245,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     SchedulingOfferBatch offers(resource_candidates(occupied));
     const auto before_steps = work_stats_.task_steps;
     const bool preparation_was_busy = preparation_busy_;
-    turn_budget_ = managed_ ? 256 : std::numeric_limits<size_t>::max();
+    turn_budget_ = 256;
     auto &budget = turn_budget_;
     auto next = task_sets_.lower_bound(advance_cursor_);
     if (next == task_sets_.end()) next = task_sets_.begin();
@@ -285,13 +285,11 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
         } else ++it;
     }
     announce_pending();
-    if (!managed_) resource_offers();
     return events;
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
     auto timer = control_timings_->measure(ControlTimings::DagPoll);
     auto lock = lock_state();
-    if (!managed_) return advance();
     callbacks_.check_cancelled();
     if (failure_) std::rethrow_exception(failure_);
     changed_.wait_for(lock, std::chrono::milliseconds(10), [&] {
@@ -345,9 +343,8 @@ TaskSchedulerImpl::~TaskSchedulerImpl() {
 std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string query, NetworkOptions options, SchedulingHooks resources,
     NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend) {
     check(bool(backend) || bool(resources.discover), "shared scheduler requires registered workers or an injected nonblocking backend");
-    auto context = std::make_shared<TaskSchedulerQuery>(std::move(query), options,
-        std::move(resources), std::move(callbacks), std::move(backend));
-    context->managed_ = true;
+    auto context = std::shared_ptr<TaskSchedulerQuery>(new TaskSchedulerQuery(std::move(query), options,
+        std::move(resources), std::move(callbacks), std::move(backend)));
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;
     context->wake_scheduler_ = [signal = signal_] { signal->notify(); };
     {

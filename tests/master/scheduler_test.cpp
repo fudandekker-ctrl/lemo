@@ -1,3 +1,4 @@
+#include <atomic>
 #include "../saved_artifact_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
@@ -305,7 +306,7 @@ void test_scheduling_boundary() {
 void test_task_scheduler_query_boundary() {
     using namespace cspark;
     std::vector<RemoteAttempt> events;
-    bool cancelled = false;
+    std::atomic<bool> cancelled{false};
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [&] { if (cancelled) throw std::runtime_error("cancelled"); };
     callbacks.submit_fenced = [](const std::function<void()> &submit) { submit(); };
@@ -315,12 +316,12 @@ void test_task_scheduler_query_boundary() {
         return PreparedTaskResult{hashes, {}};
     };
     callbacks.event = [&](const RemoteAttempt &attempt) { events.push_back(attempt); };
-    rejects([] { TaskSchedulerQuery scheduler("q", {}, {}, {}); }, "missing scheduler callbacks");
+    rejects([] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, {}, {}); auto &scheduler = *scheduler_context; }, "missing scheduler callbacks");
     SchedulingHooks incomplete;
     incomplete.discover = [] { return std::vector<SchedulingWorker>{}; };
-    rejects([&] { TaskSchedulerQuery scheduler("q", {}, incomplete, callbacks); }, "partial resource hooks");
+    rejects([&] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, incomplete, callbacks); auto &scheduler = *scheduler_context; }, "partial resource hooks");
     ClusterRegistry registry;
-    TaskSchedulerQuery scheduler("q", {}, registry.scheduling(), callbacks);
+    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, registry.scheduling(), callbacks); auto &scheduler = *scheduler_context;
     rejects([&] { scheduler.submit_tasks({0, 1}, {}); }, "dispatch before initialization");
     scheduler.initialize();
     rejects([&] { scheduler.initialize(); }, "repeated initialization");

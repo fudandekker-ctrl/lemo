@@ -103,7 +103,9 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
             }};
         };
         callbacks.event = [](const auto &) {};
-        TaskSchedulerQuery scheduler("reuse-recovery", {}, {}, callbacks, std::move(backend));
+        TaskSchedulerImpl scheduler_owner;
+        auto scheduler_context = scheduler_owner.create_query("reuse-recovery", {}, {}, callbacks, std::move(backend));
+        auto &scheduler = *scheduler_context;
         scheduler.initialize();
         unsigned invalidations = 0, turns = 0;
         std::optional<RemoteTask> old_consumer;

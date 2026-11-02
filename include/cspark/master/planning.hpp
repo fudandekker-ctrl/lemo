@@ -1,7 +1,6 @@
 #pragma once
 #include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/logical.hpp"
-#include "cspark/plan/native_adaptive.hpp"
 #include "cspark/master/materialization.hpp"
 #include <set>
 #include "cspark/master/adaptive_options.hpp"
@@ -33,10 +32,6 @@ struct CoalescedResultPlan {
     uint32_t consumer_stage = 0;
     std::vector<uint32_t> revised_stages = {};
     std::optional<AdaptiveSourceBinding> secondary_source = {};
-    bool broadcast_right = false;
-    bool skew_left = false;
-    bool skew_pair = false;
-    bool skew_consumers = false;
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence installation in the live query.
@@ -47,28 +42,9 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
 std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, uint32_t stage,
     const Materialization &, const Materialization *secondary = nullptr,
     uint64_t target_bytes = 64ULL * 1024 * 1024, std::string *reason = nullptr);
-// Paired Hash Join candidate; activation requires supplying both source
-// materializations to the live plan owner for generation/Attempt validation.
-std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
-    const NativeAdaptiveInspector &inspector = {});
-// Retains all task IDs, outputs and downstream topology. The Join must dominate
-// the sole output through unary operators; aggregation/Exchange boundaries stay.
-std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024,
-    const NativeAdaptiveInspector &inspector = {});
-std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
-    const NativeAdaptiveInspector &inspector = {});
-std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
-    const NativeAdaptiveInspector &inspector = {});
-std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024,
-    const NativeAdaptiveInspector &inspector = {});
-// Pure ordered policy over existing validated transforms. A null right input
-// denotes a unary consumer; the caller still fences unstarted tasks and installs in memory.
+// Select current Shuffle read coalescing; the caller fences unstarted tasks
+// and installs the validated revision in memory.
 std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
-    AdaptiveDecisionDiagnostic *diagnostic = nullptr, const NativeAdaptiveInspector &inspector = {});
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr);
 } // namespace cspark

@@ -33,7 +33,7 @@ master 接收自有计划和查询上下文，沿既有 C++ 关系优化与分�
 
 查询协调组织流程，不重复承担其他模块的决策：它使用调度选择的输出，触发规划模块的 AQE，通知调度执行调整，并在写入时向相应表适配交付有效结果。它不解释表事务状态机；内部表由自有 transaction 承接，外部表由格式适配承接。上游输出丢失由它协调必要依赖修复。
 
-输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义，不再额外浅拷贝。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本，不再复制整个旧计划。只有全部核验通过才安装新定义，外层不再另行复制同步。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
+输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义，不再额外浅拷贝。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。当前 AQE 只修订读取/任务域，计算片段不得因持有 codec 证明而改变；旧 Join 广播/skew inspector 和修订器已退役。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本，不再复制整个旧计划。只有全部核验通过才安装新定义，外层不再另行复制同步。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
 
 AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工作，保持快照、类型和结果语义；已经运行的任务不原地改变。规划调整与所依据的输出必须对应。行数、存储字节、网络累计量和运行内存分别表达。
 
@@ -54,7 +54,7 @@ AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工�
 | Task 与 Attempt | Task 定义工作，Attempt 记录一次实际执行及其 Worker 绑定；调度模块拥有运行状态 | Task、TaskInfo、TaskSetManager |
 | 有效物化结果 | 已验收并选中的输出身份、位置和统计；查询协调维护引用与失效关系，调度拥有 Attempt 选择决定 | MapOutputTracker 与 DAGScheduler 的输出跟踪 |
 
-这里定义的是目标职责契约。基础调度保持 DAGScheduler、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 的可追溯对应：DAG 层推进所有依赖已满足的 Stage，TaskScheduler 统一组织活跃 TaskSet 的资源竞争，TaskSetManager 拥有单个 Stage 执行轮次内的任务状态，Backend 处理成员/资源交接与任务传输。独立就绪分支不因 Stage 遍历顺序或同批其他分支未完成而等待；完成事件经输出验收后才能推进下游。基础实现中计划及任务集合固定，任务因失败而重试不改变工作定义；小 Shuffle 合并、倾斜拆分及其他动态任务改写由 AQE 规划承担，不放进基础调度策略。
+这里定义的是目标职责契约。基础调度保持 DAGScheduler、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 的可追溯对应：DAG 层推进所有依赖已满足的 Stage，TaskScheduler 统一组织活跃 TaskSet 的资源竞争，TaskSetManager 拥有单个 Stage 执行轮次内的任务状态，Backend 处理成员/资源交接与任务传输。独立就绪分支不因 Stage 遍历顺序或同批其他分支未完成而等待；完成事件经输出验收后才能推进下游。`TaskSchedulerQuery` 只由共享 `TaskSchedulerImpl` 创建并推进，Coordinator 必须注入该宿主；查询调用方只消费事件，不再同步轮询推进 TaskSet。独立测试后端也经同一宿主接入。基础实现中计划及任务集合固定，任务因失败而重试不改变工作定义；小 Shuffle 合并、倾斜拆分及其他动态任务改写由 AQE 规划承担，不放进基础调度策略。
 
 ## 集群成员与资源
 
@@ -145,7 +145,7 @@ DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输�
 
 DAG 状态转换提供提交就绪工作和消费 TaskSet/Worker 失效事件的分离入口，由宿主串行调用；它们不等待任务或主动轮询 Backend。测试 fixture 可以通过同步驱动调用同一组状态转换，不能另建一套恢复或完成策略。此接口与全局任务调度宿主分开，具体实现和验证以交付记录为准。
 
-TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不要求拆成独立服务。常驻 master 使用一个全局任务调度宿主管理各查询的活跃任务集；查询调用者提交就绪 TaskSet、消费所属事件，不自行派发任务。TaskSet 接纳时即登记就绪资格；资源分配按查询接纳优先级、Stage ID 排序，不依赖查询上下文插入顺序或 Task 的全局入队次序。测试同步驱动使用同一状态转换，不属于生产部署入口；不提供 master 重启后的旧查询恢复。
+TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不要求拆成独立服务。常驻 master 使用一个全局任务调度宿主管理各查询的活跃任务集；查询调用者提交就绪 TaskSet、消费所属事件，不自行派发任务。TaskSet 接纳时即登记就绪资格；资源分配按查询接纳优先级、Stage ID 排序，不依赖查询上下文插入顺序或 Task 的全局入队次序。测试后端也通过同一共享宿主推进，不再提供同步调用者驱动的调度模式；不提供 master 重启后的旧查询恢复。
 
 托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按原 WorkerBusy 策略处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
 

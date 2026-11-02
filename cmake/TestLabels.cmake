@@ -17,7 +17,7 @@ cspark_label_tests(core
   catalog_gc immutable_file console_diagnostics catalog_service catalog native_insert_contract
   stage_statistics dataset result_batch result_stream pg_gateway
   pg_adapter consumption result_cursor plan_service typed_execution  executor
-  native_plan native_fragment_codec native_analysis native_adaptive  native_source_layout task_protocol )
+  native_plan native_fragment_codec native_analysis  native_source_layout task_protocol )
 cspark_label_tests(integration
   native_physical_pipeline native_window_group_limit
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
@@ -79,7 +79,7 @@ cspark_label_tests(plan
   native_query_contract
   native_insert_contract
   pg_native_insert
-  native_adaptive native_fragment_codec native_fragment_network native_analysis native_analysis_network  native_source_layout
+  native_fragment_codec native_fragment_network native_analysis native_analysis_network  native_source_layout
   pg_network_frontend pg_scalar_boundary pg_domain_adoption pg_expression_exists pg_boolean_exists pg_compound_exists pg_comparison_exists pg_correlated_subquery pg_scalar_consumers pg_deferred_scalar pg_conditional_decimal_avg pg_values_subqueries pg_count_domains pg_regr_demand pg_aggregate_demand pg_integer_series pg_instant_range pg_time_range pg_window_prefix pg_window_initialization pg_calendar_expression pg_calendar_range pg_floating_range pg_range_offsets pg_ntile pg_sql_udf pg_native_sql_udf pg_native_with_ties pg_native_lifecycle pg_native_analyzer pg_native_set_scope pg_native_default pg_extension_assessment pg_exists_subquery pg_literal_values pg_cast_boundary pg_lazy_offset pg_window_values pg_window_frames pg_quantified_subquery pg_fractional_ranking pg_lag_lead
        dataset   typed_execution native_plan task_protocol
    )

@@ -27,7 +27,6 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"
@@ -1928,10 +1927,6 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
             else check(exchanges+(scenario.computed?0:scenario.both?2:1)==baseline,
                 "retained key removed the wrong number of chained Join Shuffles");
             if(enabled && !scenario.computed && !auto_broadcast) {
-                for(const auto &stage:plan.stages) if(!stage.native_fragment->output_lineage.empty() &&
-                    stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin)
-                    check(!inspect_native_adaptive_join(*stage.native_fragment),
-                        "legacy AQE admitted a producer whose Hash output is consumed through Narrow");
                 auto missing=plan; bool removed=false;
                 for(auto &stage:missing.stages) if(!stage.native_fragment->output_lineage.empty()) {
                     stage.native_fragment->output_lineage.clear();stage.native_fragment->format_version=stage.native_fragment->join_keys?17:2;

@@ -2,7 +2,6 @@
 
 #include "cspark/master/resources.hpp"
 #include "cspark/master/adaptive_options.hpp"
-#include "cspark/plan/native_adaptive.hpp"
 #include <optional>
 #include <set>
 #include <vector>
@@ -16,7 +15,6 @@ struct NetworkOptions {
     std::string advertise_host = "127.0.0.1";
     bool aqe_enabled = true;
     AdaptiveOptimizationOptions aqe_rules;
-    NativeAdaptiveInspector native_adaptive_inspector = {};
 };
 
 // Stage execution identity is allocated in memory by StageExecutionState and

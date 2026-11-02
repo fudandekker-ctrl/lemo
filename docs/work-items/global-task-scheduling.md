@@ -1,5 +1,8 @@
 # 全局 TaskSet 调度与资源 offers
 
+当前入口已统一为共享 `TaskSchedulerImpl`：`TaskSchedulerQuery` 构造只对宿主开放，Coordinator 必须注入宿主，TaskSet 只走事件/有界工作池推进。独立轮询模式、同步准备/派发/验收和独立旧轮次退出分支已删除；现有调度预算、取消 DispatchFence、结果选择和未知终止预留语义保留。测试后端迁到同一宿主；本次只完成源码、受影响目标编译及静态检查，功能/故障回归尚未执行，不外推历史制品证据。
+
+
 现行功能契约、具体 Worker 选择算法及代码风险统一维护于[Task 分配设计](../design/master.md#task-placement)。本页保留固定上游源码对照、适配取舍和具名制品验证，历史通过结果不自动覆盖后续源码。
 
 ## 范围与源码依据

@@ -15,7 +15,6 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include <set>
-#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/table/scan.hpp"

@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/registry.hpp"
 #include "cspark/worker/client.hpp"
 #include <condition_variable>
@@ -14,8 +15,16 @@ namespace cspark::test {
 // queries receive the resident master's Registry hooks, never an endpoint list.
 class RegisteredWorkers {
 public:
+    std::shared_ptr<TaskSchedulerImpl> scheduler() const { return scheduler_; }
     explicit RegisteredWorkers(std::vector<Endpoint> endpoints)
-        : endpoints_(std::move(endpoints)), registry_(1000, 500) {
+        : endpoints_(std::move(endpoints)), registry_(1000, 500, [](const Endpoint &endpoint, const std::string &incarnation) {
+            auto inventory = NetworkClient(endpoint, 500).inventory(incarnation);
+            // This membership-only fixture has no WorkerRegistrationLoop status
+            // transport. Exercise the shared scheduler's supported polling path;
+            // resident service fixtures cover acknowledged status notifications.
+            inventory.task_status_protocol = 0;
+            return inventory;
+        }) {
         report();
         heartbeat_ = std::thread([this] {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -32,6 +41,7 @@ public:
     }
     SchedulingHooks scheduling() { return registry_.scheduling(); }
 private:
+    std::shared_ptr<TaskSchedulerImpl> scheduler_ = std::make_shared<TaskSchedulerImpl>();
     void report() {
         for (const auto &endpoint : endpoints_) {
             try {
@@ -66,6 +76,7 @@ protected:
         cluster_ = clusters[key].lock();
         if (!cluster_) { cluster_ = std::make_shared<RegisteredWorkers>(std::move(endpoints)); clusters[key] = cluster_; }
     }
+    std::shared_ptr<TaskSchedulerImpl> scheduler() const { return cluster_->scheduler(); }
     SchedulingHooks scheduling(SchedulingHooks injected) {
         // A complete caller-owned Registry/FIFO authority takes precedence.
         if (injected.discover) return injected;
@@ -87,7 +98,7 @@ public:
     RegisteredCoordinator(std::filesystem::path job, std::vector<Endpoint> workers,
                           NetworkOptions options = {}, SchedulingHooks injected = {})
         : RegisteredClusterLease(std::move(workers)),
-          NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling(std::move(injected))) {}
+          NetworkCoordinator(std::move(job), options, RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler()) {}
 
 };
 } // namespace cspark::test

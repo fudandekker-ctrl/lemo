@@ -1,7 +1,6 @@
 #include "../saved_artifact_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
-#include "cspark/native_planning/adaptive.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"

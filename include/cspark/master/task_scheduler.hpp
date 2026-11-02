@@ -46,16 +46,12 @@ struct NetworkSchedulingCallbacks {
 class TaskSchedulerImpl;
 // Query-owned identities, callbacks and event mailbox. Managed queries are
 // advanced exclusively by the master TaskSchedulerImpl, not their callers.
-// Standalone drivers reuse the same transitions for isolated scheduling fixtures.
+// Test backends use this same master-owned context and event-driven path.
 class TaskSchedulerQuery {
 public:
-    TaskSchedulerQuery(std::string query, NetworkOptions options,
-        SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
-        std::unique_ptr<SchedulerBackend> backend = {});
     void initialize();
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     std::vector<TaskSetEvent> poll();
-    bool has_background_control() const { return managed_; }
     std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerQuery();
     // Read-only references require a quiescent/detached context. Active state
@@ -79,6 +75,10 @@ public:
     WorkStats work_stats() { auto lock = lock_state(); return work_stats_; }
 private:
     friend class TaskSchedulerImpl;
+    TaskSchedulerQuery(std::string query, NetworkOptions options,
+        SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
+        std::unique_ptr<SchedulerBackend> backend = {});
+
     std::vector<TaskSetEvent> advance();
     void drain_work();
     std::vector<SchedulingCandidate> resource_candidates(const std::vector<uint32_t> &occupied) const;
@@ -114,7 +114,7 @@ private:
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
     std::recursive_mutex mutex_;
     std::condition_variable_any changed_;
-    bool managed_ = false, detached_ = false;
+    bool detached_ = false;
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
     std::function<void()> wake_scheduler_;
     bool preparation_busy_ = false, validation_busy_ = false;

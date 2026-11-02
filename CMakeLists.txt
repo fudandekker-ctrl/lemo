@@ -60,7 +60,7 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/adaptive.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp src/native_planning/physical.cpp src/native_planning/exchange_reuse.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp src/native_planning/physical.cpp src/native_planning/exchange_reuse.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
@@ -459,10 +459,6 @@ if(BUILD_TESTING)
   target_link_libraries(native_source_layout_test PRIVATE cspark_duckdb_planning cspark_executor)
   add_test(NAME native_source_layout COMMAND native_source_layout_test)
   set_tests_properties(native_source_layout PROPERTIES TIMEOUT 30)
-  add_executable(native_adaptive_test tests/native_planning/adaptive_test.cpp)
-  target_link_libraries(native_adaptive_test PRIVATE cspark_entry)
-  add_test(NAME native_adaptive COMMAND native_adaptive_test)
-  set_tests_properties(native_adaptive PROPERTIES TIMEOUT 30)
   add_executable(native_analysis_test tests/native_planning/analysis_test.cpp)
   target_link_libraries(native_analysis_test PRIVATE cspark_entry)
   add_test(NAME native_analysis COMMAND native_analysis_test)
@@ -525,7 +521,7 @@ if(BUILD_TESTING)
     master_control_test scheduler_scale_test cluster_service_fixture cluster_registry_test
     hdfs_test aggregate_contract_fixture scan_test s3_write_test
     stage_statistics_test dataset_test pg_gateway_test native_query_test
-    consumption_test plan_service_test typed_execution_test native_adaptive_test
+    consumption_test plan_service_test typed_execution_test
     native_analysis_test native_physical_pipeline_test task_test scheduler_test
     network_test
   )

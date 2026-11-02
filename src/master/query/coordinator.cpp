@@ -172,8 +172,9 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
+    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler)
         : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
+        check(bool(scheduler_owner), "master scheduler owner required");
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
@@ -237,8 +238,7 @@ struct NetworkCoordinator::Impl {
         callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
             collect_attempt_timing(attempt,worker);
         };
-        task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, options, scheduling, std::move(callbacks)) :
-            std::make_shared<TaskSchedulerQuery>(query, options, scheduling, std::move(callbacks));
+        task_scheduler = scheduler_owner->create_query(query, options, scheduling, std::move(callbacks));
         try {
             task_scheduler->initialize();
         } catch (...) {
@@ -437,32 +437,12 @@ struct NetworkCoordinator::Impl {
             } else if (sink.native_fragment && sink.physical_read) {
                 if (!adaptive_rules.coalesce || sink.tasks[0].input_ports.size() != 1) return;
                 materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            } else if (sink.native_fragment) {
-                if (has_native_partition_domains(sink)) return; // One legacy inspector cannot revise heterogeneous RDD branches.
-                if (!options.native_adaptive_inspector) return;
-                const auto proof = options.native_adaptive_inspector(*sink.native_fragment);
-                if (!proof) return;
-                auto broadcast_spec = plan_task_spec(plan, sink, sink.tasks.front(),
-                    {query, sink.id, sink.tasks.front().id, 0}, "/network/output");
-                broadcast_spec.native_fragment = proof->broadcast_fragment;
-                if (!task_scheduler->supports_task_locked(broadcast_spec)) adaptive_rules.broadcast = false;
-                auto skew_spec = broadcast_spec; skew_spec.native_fragment = proof->skew_fragment;
-                if (!task_scheduler->supports_task_locked(skew_spec)) adaptive_rules.skew = false;
-                for (const auto port : {proof->probe_port, proof->build_port}) {
-                    const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
-                        [&](const auto &input) { return input.port == port; });
-                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle || read->inputs.empty()) return;
-                    const auto &input = sink.tasks[0].inputs.at(read->inputs.front());
-                    if (!input.producer) return;
-                    const auto *value = outputs->materialization(input.producer->stage_id);
-                    if (port == proof->probe_port) materialized = value; else secondary = value;
-                }
             }
             if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
-            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice,options.native_adaptive_inspector);
+            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
             const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
             for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1),{},0,0,i==2?choice.coalesce_reason.c_str():nullptr);
             decision_timer.stop();
@@ -482,7 +462,7 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
             check_cancelled();
             AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
-            if (!adaptive_writer) adaptive_writer.emplace(plan, query, options.native_adaptive_inspector);
+            if (!adaptive_writer) adaptive_writer.emplace(plan, query);
             writer_init.stop();
             // DAGScheduler holds the scheduler state lock across preparation.
             // Validate the current materialization and candidate through the
