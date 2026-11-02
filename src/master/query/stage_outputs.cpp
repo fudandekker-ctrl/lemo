@@ -10,7 +10,7 @@ void require(bool ok, const char *message) {
 }
 StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
     const std::filesystem::path &directory)
-    : plan_(plan), query_(std::move(query)), tracker_(plan, query_, std::move(digest)), shuffle_(plan),
+    : query_(std::move(query)), tracker_(plan, query_, std::move(digest)), shuffle_(plan),
       events_(directory / "materializations.log") {
     require(bool(events_), "cannot open materialization events");
     events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
@@ -34,14 +34,6 @@ void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, cons
     AqeTelemetry::Scope shuffle_install(telemetry, AqeTelemetry::ShuffleInstall);
     shuffle_ = std::move(revised_shuffle);
     shuffle_install.stop();
-    AqeTelemetry::Scope install(telemetry, AqeTelemetry::OutputPlanInstall);
-    plan_ = plan;
-}
-const PlanStage &StageOutputTracker::definition(uint32_t id) const {
-    const auto found = std::find_if(plan_.stages.begin(), plan_.stages.end(),
-        [&](const auto &stage) { return stage.id == id; });
-    require(found != plan_.stages.end(), "lineage stage missing");
-    return *found;
 }
 void StageOutputTracker::selected(SelectedStageOutput output) {
     const auto key = remote_task_key(output.local.identity);
@@ -69,7 +61,7 @@ const SelectedStageOutput *StageOutputTracker::find(uint32_t stage, uint32_t tas
 }
 std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
     std::vector<uint32_t> result;
-    for (const auto &task : definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);
+    for (const auto &task : tracker_.stage_definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);
     return result;
 }
 void StageOutputTracker::commit(uint32_t id) {
@@ -120,7 +112,7 @@ std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &
 std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(const RemoteTask &failed, uint32_t index) const {
     require(failed.spec.identity.query_id == query_, "foreign query input failure");
     require(index < failed.files.size(), "input failure missing remote source");
-    const auto &stage = definition(failed.spec.identity.stage_id);
+    const auto &stage = tracker_.stage_definition(failed.spec.identity.stage_id);
     const auto task = std::find_if(stage.tasks.begin(), stage.tasks.end(), [&](const auto &task) {
         return task.id == failed.spec.identity.task_id;
     });

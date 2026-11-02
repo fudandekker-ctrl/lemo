@@ -27,6 +27,8 @@ public:
     OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
     // Idempotent for identical metadata. A valid selection cannot be replaced.
     bool register_selected(SelectedTaskOutput selected);
+    // Borrowed until the next adaptive replacement; never retain across a control turn.
+    const PlanStage &stage_definition(uint32_t stage) const;
     const SelectedTaskOutput *selected(uint32_t stage, uint32_t task) const;
     size_t selected_count(uint32_t stage) const;
     // Call only after DAG dependency checks. Returns null for table handoffs,
@@ -45,7 +47,6 @@ public:
     std::vector<TaskIdentity> outputs_on_worker(const Endpoint &endpoint, const std::string &incarnation) const;
     uint64_t epoch() const { return epoch_; }
 private:
-    const PlanStage &stage(uint32_t id) const;
     struct StageOutputs {
         std::map<uint32_t, SelectedTaskOutput> tasks;
         bool ready = false;

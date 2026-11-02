@@ -37,14 +37,14 @@ OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
     for (const auto &s:plan_.stages) stages_.emplace(s.id,StageOutputs{});
 }
-const PlanStage &OutputTracker::stage(uint32_t id) const {
+const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
     const auto found=std::find_if(plan_.stages.begin(),plan_.stages.end(),[&](const auto &s){return s.id==id;});
     require(found!=plan_.stages.end(),"unknown stage");return *found;
 }
 bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &id=value.local.identity;
     require(id.query_id==query_,"foreign query");
-    const auto &planned=stage(id.stage_id);
+    const auto &planned=stage_definition(id.stage_id);
     const auto task=std::find_if(planned.tasks.begin(),planned.tasks.end(),[&](const auto &t){return t.id==id.task_id;});
     require(task!=planned.tasks.end(),"unknown task");
     validate_result_layout(plan_task_spec(plan_,planned,*task,id,"/validate"),value.local);
@@ -74,12 +74,12 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     return true;
 }
 const SelectedTaskOutput *OutputTracker::selected(uint32_t id,uint32_t task) const {
-    stage(id);const auto &tasks=stages_.at(id).tasks;const auto found=tasks.find(task);
+    stage_definition(id);const auto &tasks=stages_.at(id).tasks;const auto found=tasks.find(task);
     return found==tasks.end()?nullptr:&found->second;
 }
-size_t OutputTracker::selected_count(uint32_t id) const {stage(id);return stages_.at(id).tasks.size();}
+size_t OutputTracker::selected_count(uint32_t id) const {stage_definition(id);return stages_.at(id).tasks.size();}
 const Materialization *OutputTracker::complete(uint32_t id) {
-    const auto &planned=stage(id);auto &outputs=stages_.at(id);
+    const auto &planned=stage_definition(id);auto &outputs=stages_.at(id);
     require(outputs.tasks.size()==planned.tasks.size(),"incomplete stage");
     const Materialization *view=nullptr;
     if (!is_table_output(planned)) {
@@ -89,17 +89,17 @@ const Materialization *OutputTracker::complete(uint32_t id) {
     }
     outputs.ready=true;return view;
 }
-bool OutputTracker::ready(uint32_t id) const {stage(id);return stages_.at(id).ready;}
+bool OutputTracker::ready(uint32_t id) const {stage_definition(id);return stages_.at(id).ready;}
 const Materialization *OutputTracker::materialization(uint32_t id) const {
     require(ready(id),"stage not ready");return materializations_.ready(id);
 }
 std::vector<SelectedTaskOutput> OutputTracker::stage_outputs(uint32_t id) const {
     require(ready(id),"stage not ready");std::vector<SelectedTaskOutput> result;
-    for (const auto &task:stage(id).tasks) result.push_back(stages_.at(id).tasks.at(task.id));
+    for (const auto &task:stage_definition(id).tasks) result.push_back(stages_.at(id).tasks.at(task.id));
     return result;
 }
 std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &ref) const {
-    require(!is_table_output(stage(ref.stage_id)),"table handoff is not an Exchange block");
+    require(!is_table_output(stage_definition(ref.stage_id)),"table handoff is not an Exchange block");
     require(ready(ref.stage_id),"stage not ready for binding");
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};

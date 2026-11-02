@@ -34,8 +34,6 @@ public:
     struct InputLoss { uint32_t stage; std::optional<TaskIdentity> identity; };
     std::optional<InputLoss> input_lost(const RemoteTask &task, uint32_t index) const;
 private:
-    const PlanStage &definition(uint32_t stage) const;
-    ExecutionPlan plan_;
     std::string query_;
     OutputTracker tracker_;
     ShuffleManager shuffle_;
