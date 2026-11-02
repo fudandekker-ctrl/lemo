@@ -756,6 +756,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 本批最终报告 `runs/test-runner/20261102T095613Z-1fb7aa38/report.json`：基础 pipeline 3.08 秒、joins 7.46 秒、ordering 3.91 秒、aggregates 25.93 秒，以及 boundaries/mapping/errors/state_codec/reuse/adaptive/optimizations/window_group_limit 共十二个入口全部通过；runner 39 项、documentation 6 项通过。新四组分别独立构造并执行原场景，原十个构造块的 SQL/选项/物理证明和共用执行/比较循环保留；构建与实际注册预检已先完成。产品实现未变，未重复 PG/全仓回归，不以不同轮次耗时推导提速。原关系结果矩阵至此有四个行为入口；单项 `native_physical_pipeline` 通过只代表基础组，聚合组内部的状态/收尾/共享需求仍是一个完整行为包，不宣称所有测试已细分到底。浮点问题、额外覆盖和性能优化继续后置。
 
+### C++ 聚合矩阵内部按行为拆分
+
+`native_physical_aggregates` 保留完整分组/全局/空聚合、非空 COUNT 收尾与压缩键；`native_physical_aggregate_states` 拥有跨文件完整分组状态、统计驱动/显式分阶段及宽整数状态；`native_physical_aggregate_finalize` 拥有分组/复合键/全局/混合 DISTINCT 的 NULL/空/宽整数收尾；`native_physical_aggregate_demand` 拥有 Limit/Offset 的最终 CAST 需求以及 Join/共享 CTE 的有限与完整消费者。原十二个连续构造块各归一组，原块内容逐字保留，连同物理证明、SQL/选项/结果一起迁移；states 组恢复原 empty 聚合对象，demand 组恢复原 global 查询对象，仅准备依赖，不复制额外断言。10 万行 fact/2000 行维表、空分区、NULL 规则、数据统计、三分区编译、注册 Coordinator/双 Worker、原行袋/排序与错误合同不变。新组均为 IT、60 秒、resource_2，默认集合包含全部组；不按场景名跳过旧大包，也不补覆盖/提速或改变产品/浮点能力。场景唯一责任归[夹具表](../testing/README.md#已拆分场景的断言所有权)。
+
+本批最终报告 `runs/test-runner/20261102T100400Z-ec93fb9d/report.json`：aggregates 4.69 秒、aggregate_states 7.30 秒、aggregate_finalize 1.89 秒、aggregate_demand 1.28 秒全部通过；runner 39 项、documentation 6 项通过。原聚合构造器的十二块均有唯一归属，三分区编译/双 Worker 与原行袋/顺序/需求证明完整执行；数据/超时/统计未改，不以耗时差异作提速结论。验证只补本次聚合四组与分派/注册/文档合同；其余矩阵及优化场景构造、执行和产品库没有变化，复用 `20261102T095613Z-1fb7aa38` 十二入口报告中的对应未变项，不因同一测试程序重新链接而重复全量 C++、PG 或全仓。已知浮点复合键和此前 ROLLUP 未定位记录不在本次修复范围，覆盖补齐和提速后置。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
