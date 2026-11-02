@@ -22,6 +22,9 @@ struct Materialization {
 class MaterializationState {
 public:
     MaterializationState(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
+    // Owned, codec-validated definition shared by output checks and statistics.
+    // Borrow only within the serialized control turn; AQE replacement invalidates references.
+    const ExecutionPlan &plan() const noexcept { return plan_; }
     const Materialization &commit(uint32_t dataset, const std::vector<ResultManifest> &selected);
     // Exact identity match prevents stale failures from invalidating a replacement.
     bool invalidate(const TaskIdentity &producer);

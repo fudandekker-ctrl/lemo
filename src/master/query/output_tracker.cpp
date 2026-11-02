@@ -10,8 +10,6 @@ void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std
     for (auto id : stages) if (selected_count(id) != 0 || ready(id))
         throw std::invalid_argument("adaptive stage already selected");
     materializations_.replace_unstarted_tasks(plan, stages, telemetry, validated);
-    AqeTelemetry::Scope install(telemetry, AqeTelemetry::TrackerInstall);
-    plan_ = plan;
 }
 namespace {
 void require(bool ok, const char *message) {
@@ -33,13 +31,14 @@ std::string metadata(const SelectedTaskOutput &value) {
 }
 }
 OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::string hash)
-    : plan_(plan), query_(std::move(query)), materializations_(plan_,query_,hash) {
+    : query_(std::move(query)), materializations_(plan,query_,hash) {
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
-    for (const auto &s:plan_.stages) stages_.emplace(s.id,StageOutputs{});
+    for (const auto &s:materializations_.plan().stages) stages_.emplace(s.id,StageOutputs{});
 }
 const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
-    const auto found=std::find_if(plan_.stages.begin(),plan_.stages.end(),[&](const auto &s){return s.id==id;});
-    require(found!=plan_.stages.end(),"unknown stage");return *found;
+    const auto &stages = materializations_.plan().stages;
+    const auto found=std::find_if(stages.begin(),stages.end(),[&](const auto &s){return s.id==id;});
+    require(found!=stages.end(),"unknown stage");return *found;
 }
 bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &id=value.local.identity;
@@ -47,7 +46,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &planned=stage_definition(id.stage_id);
     const auto task=std::find_if(planned.tasks.begin(),planned.tasks.end(),[&](const auto &t){return t.id==id.task_id;});
     require(task!=planned.tasks.end(),"unknown task");
-    validate_result_layout(plan_task_spec(plan_,planned,*task,id,"/validate"),value.local);
+    validate_result_layout(plan_task_spec(materializations_.plan(),planned,*task,id,"/validate"),value.local);
     require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
     require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
     for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");

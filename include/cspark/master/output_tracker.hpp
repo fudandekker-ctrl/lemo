@@ -51,7 +51,6 @@ private:
         std::map<uint32_t, SelectedTaskOutput> tasks;
         bool ready = false;
     };
-    ExecutionPlan plan_;
     std::string query_;
     MaterializationState materializations_;
     std::map<uint32_t, StageOutputs> stages_;
