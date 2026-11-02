@@ -248,6 +248,20 @@ void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest reque
 }
 std::future<int> NetworkClient::submit_async(const std::string &incarnation, const RemoteTask &task,
     std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), true);
+}
+std::future<int> NetworkClient::submit_registered_async(const std::string &incarnation,
+    const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
+    require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
+        "registered Task session mismatch");
+    if (!task_protocol || task_protocol > WorkerInventory{}.task_protocol ||
+        !task_protocol_compatible(task.spec, task_protocol))
+        throw WorkerCapabilityError("registered Worker does not support Task protocol");
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false);
+}
+std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe) {
     validate_task_spec(task.spec);
     auto call = std::make_shared<SubmitCall>();
     call->endpoint = endpoint_; call->timeout = timeout_ms_; call->acquire = std::move(acquire);
@@ -255,7 +269,7 @@ std::future<int> NetworkClient::submit_async(const std::string &incarnation, con
     *call->request.mutable_task() = protobuf::to_wire(task);
     call->reply.completed = std::move(completed);
     auto result = call->reply.promise.get_future();
-    if (task_native_fragment(task.spec)) call->native_spec = task.spec;
+    if (probe && task_native_fragment(task.spec)) call->native_spec = task.spec;
     call->start();
     return result;
 }

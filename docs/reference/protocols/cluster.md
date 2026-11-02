@@ -16,15 +16,17 @@
 
 ### 能力准入的检查层次
 
-核对日期：2026-10-30；保留 main 的能力准入层次，RPC 使用类型化值。静态合同与运行验收分开，整合证据见[迁移记录](../../work-items/grpc-transport.md)。
+核对日期：2026-11-02；按 Registry、Backend 和客户端源码核对能力准入，RPC 使用类型化值。静态合同与运行验收分开，整合证据见[迁移记录](../../work-items/grpc-transport.md)。
 
 | 检查 | 当前源码与合同 |
 |---|---|
 | 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..37；实际派发另检查片段最低Task能力 |
-| 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
+| 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
 | 准备顺序 | [task_set_manager.cpp](../../../src/master/scheduling/task_set_manager.cpp) 先取得 offer/预留，再 validate_worker，再 prepare_attempt 和 Submit；托管模式走原有界 I/O 池，静态驱动保持同一先后关系。拒绝不构成全查询派发前预检 |
+
+托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后直接 SubmitTask，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约的 256 项缓存不受此项影响。
 
 结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
 

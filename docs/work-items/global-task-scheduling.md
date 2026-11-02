@@ -23,11 +23,15 @@ Stage 事实已统一到 `DAGScheduler::Stage`：保留父依赖、合法任务�
 
 Stage base 的失败/恢复边界另核对同一 commit 的 `DAGSchedulerSuite` 中 late / extremely late fetch failures、ignore late map task completions；这些用例要求迟到失败和完成不能越过当前 Stage Attempt。描述共享不改变 cspark 的原轮次、取消和注册围栏；仍未执行上游测试或验证万节点吞吐。
 
+托管提交的能力复用另对照同一 commit 的 `CoarseGrainedSchedulerBackend.DriverEndpoint`：`RegisterExecutor` 把已注册 endpoint、资源和 ResourceProfile 存入 ExecutorData，`launchTasks` 使用该记录直接发送 LaunchTask，断连/移除撤销原 Executor；读取 `CoarseGrainedSchedulerBackendSuite` 的注册事件、extra resources from executor 及 StatusUpdate 归还断言。采用注册阶段建信息、派发复用的分工；cspark 继续由独立 Registry 核验固定 Task/Remote 能力，保留 incarnation/registration、提交确认、取消与未知预留围栏，独立客户端继续探测。未执行上游测试，不声称移植 Spark 全套 Executor 生命周期或验证万节点吞吐。
+
+主查询的两路准备复用既有池和预算，不移交 TaskSet 状态权威。复核固定 Spark 4.0.1 `TaskSetManager` 的调度锁合同与 `prepareLaunchingTask` 的 Attempt 记录/序列化失败分支、`DAGScheduler.submitMissingTasks` 的公共描述与分区隔离，并读取 `TaskSetManagerSuite` 的 SPARK-13931（zombie 不重交）和 SPARK-19868（状态就绪后才通知）断言。cspark 只让独立快照和已有锁保护的能力检查并行，保留串行预留、接纳、结果选择和取消/注册围栏；这不是移植 Spark 的同名并行准备机制，未执行上游测试。测试使用真实 Coordinator 的阻塞能力 RPC 观察最多两路准备，并覆盖同 Worker 缓存并发、能力拒绝及准备中取消；具体合同归 [master 设计](../design/master.md)。
+
 ## 保留差异与失败边界
 
 - cspark 在一个常驻 master 中管理多查询和共享 Worker；Query ticket 取代 Spark Driver 内的作业优先级，Registry 保持唯一容量权威。
 - 不导入 JVM、Spark API、本地性、推测执行、Barrier、FAIR、动态分配或 master 重启恢复。
-- 不改变 Worker 线协议、Attempt 预算、输出验收、固定输入、Stage 轮次、表发布及取消裁决。后台操作仍使用固定身份和有界池，每查询显式独立准备最多2路，原生及未声明准备仍串行；独立结果读取最多2路，有状态确认串行。
+- 不改变 Worker 线协议、Attempt 预算、输出验收、固定输入、Stage 轮次、表发布及取消裁决。后台操作仍使用固定身份和有界池，每查询显式独立准备最多2路，主查询 Coordinator 已声明独立，未声明或有状态准备仍串行；独立结果读取最多2路，有状态确认串行。
 - 派发未知及退休任务的终止未知仍保留预留；心跳活跃记录与预留去重。旧注册的状态、释放和选中输出不能作用于新代次。
 - 调度线程事件唤醒并保留原周期兜底；尚未实现 Spark 的单 Executor 定向 offers。查询状态锁忙时跳过，不承诺该情形下严格 FIFO；选择临界区与诊断仍可能有本地文件操作。
 - 失联输出检索、TaskSet 退役和 DAG 依赖推进仍有扫描，没有宣称整个控制面常数复杂度或无锁化。
