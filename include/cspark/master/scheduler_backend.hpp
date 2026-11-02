@@ -3,6 +3,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <set>
 
 namespace cspark {
 struct SchedulingNode {
@@ -25,6 +26,12 @@ public:
     virtual ~SchedulerBackend() = default;
     virtual void initialize() = 0;
     virtual void refresh() = 0;
+    // Control-thread safe point. The caller pins all TaskSet/in-flight users;
+    // remap_users installs indices before the nonthrowing compaction; prepare
+    // allocations before modifying users so failure leaves both sides unchanged.
+    // Production async closures own immutable descriptors, never these indices.
+    virtual std::vector<size_t> reclaim_retired(const std::set<size_t> &,
+        const std::function<void(const std::vector<size_t> &)> & = {}) { return {}; }
     virtual std::vector<SchedulingNode> &workers() = 0;
     virtual void submit(size_t worker, const RemoteTask &task) = 0;
     virtual RemoteStatus status(size_t worker, const TaskIdentity &identity) = 0;
@@ -56,6 +63,8 @@ public:
     NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources);
     void initialize() override;
     void refresh() override;
+    std::vector<size_t> reclaim_retired(const std::set<size_t> &pinned,
+        const std::function<void(const std::vector<size_t> &)> &remap_users = {}) override;
     std::vector<SchedulingNode> &workers() override { return nodes_; }
     void submit(size_t worker, const RemoteTask &task) override;
     RemoteStatus status(size_t worker, const TaskIdentity &identity) override;

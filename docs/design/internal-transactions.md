@@ -4,27 +4,28 @@
 
 ## 存储与事务模型
 
-内部表的元信息、版本可见性和事务由 cspark 自己实现，不调用 iceberg-cpp。数据文件编码独立于事务层，首期只支持本地无分区 Parquet。内部格式不声明 Iceberg wire/on-disk 兼容，不把旧 Iceberg 表改名为内部表。已有外部 Iceberg/Hudi 和非事务文件入口保留。
+内部表的元信息、版本可见性和事务由 cspark 自己实现，不调用 iceberg-cpp。数据文件编码独立于事务层，当前格式边界为本地无分区 Parquet。内部格式不声明 Iceberg wire/on-disk 兼容，外部 Iceberg/Hudi 和非事务文件保持各自格式及权威。
 
-借鉴固定 iceberg-cpp 参考版本 `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `transaction.cc`、`update/fast_append.cc`、`update/overwrite_files.cc`：不可变文件、基于固定版本构造快照、提交时验证基准、原子替换表头。当前独立实现这些机制，不复制其 manifest 编码，也不声称完整移植其冲突重试算法。追加重试另外参考固定 Apache Iceberg 1.10.0 [SnapshotProducer](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/SnapshotProducer.java) 的 refresh/apply、仅对 CommitFailedException 进行有限退避重试、CommitStateUnknownException 直接向上传播的机制。v1 使用完整文件集合，保留读取与既有操作恢复。T04 新操作写 v2：快照内嵌 manifest-list，manifest 保存 Parquet 描述，append 复用旧 manifest，overwrite 只引用新 manifest。参考固定 Iceberg 1.10.0 [FastAppend.apply/writeNewManifests](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/FastAppend.java)，不复用其 Avro 编码。元信息及日志各不超过 8 MiB；完整扫描及 Catalog 引用索引仍需枚举所有文件，未实现增量扫描规划。
+借鉴固定 iceberg-cpp 参考版本 `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `transaction.cc`、`update/fast_append.cc`、`update/overwrite_files.cc`：不可变文件、基于固定版本构造快照、提交时验证基准、原子替换表头。当前独立实现这些机制，不复制其 manifest 编码，也不声称完整移植其冲突重试算法。追加重试另外参考固定 Apache Iceberg 1.10.0 [SnapshotProducer](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/SnapshotProducer.java) 的 refresh/apply、仅对 CommitFailedException 进行有限退避重试、CommitStateUnknownException 直接向上传播的机制。v1 使用完整文件集合，保留读取与既有操作恢复。v2 快照采用分层文件描述：快照内嵌 manifest-list，manifest 保存 Parquet 描述，append 复用旧 manifest，overwrite 只引用新 manifest。参考固定 Iceberg 1.10.0 [FastAppend.apply/writeNewManifests](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/FastAppend.java)，不复用其 Avro 编码。元信息及日志各不超过 8 MiB；完整扫描及 Catalog 引用索引仍需枚举所有文件，未实现增量扫描规划。
 
-一个 CatalogSnapshot 保存稳定 table ID、名称、revision、Schema 与不可变 metadata 路径。v1 的 `CSPARK_INTERNAL_TABLE 1` 元信息保存相同身份、revision、operation ID、parent metadata、稳定字段 ID/类型/可空性，以及每个数据文件的 encoding、绝对路径、行数、字节数、SHA-256。内部 snapshot ID 首期等于本表 Catalog revision。后续数据格式扩展必须增加对应 Reader/Writer 和验证，不得只修改扩展名。
+一个 CatalogSnapshot 保存稳定 table ID、名称、revision、Schema 与不可变 metadata 路径。v1 的 `CSPARK_INTERNAL_TABLE 1` 元信息保存相同身份、revision、operation ID、parent metadata、稳定字段 ID/类型/可空性，以及每个数据文件的 encoding、绝对路径、行数、字节数、SHA-256。内部 snapshot ID 使用本表 Catalog revision。后续数据格式扩展必须增加对应 Reader/Writer 和验证，不得只修改扩展名。
 
-## manifest 分层与复用（T04）
+## manifest 分层与复用
 
 新写入采用 `CSPARK_INTERNAL_TABLE 2`，身份、Schema、父版本不变，文件清单替换为内嵌 manifest-list。每项包含 kind（manifest/legacy-v1）、绝对路径、元信息字节数和 SHA-256、文件数、总行数和数据字节数。列表完整描述本快照的有效集合，不沿 parent 链合并差量。尚未拆出独立的 manifest-list 对象，不做多级树索引。
 
-`CSPARK_INTERNAL_MANIFEST 1` 包含 table ID 和完整 Parquet 文件描述（path/rows/bytes/SHA-256）。新写入以最多 512 个文件分片，在本操作目录生成 `manifest-N.txt`。格式解码器单 manifest 最多 10000 个文件，v2 索引最多 10000 项、声明文件总数最多 1000000，单对象 8 MiB。**这些是格式防护上限，不是运行容量承诺**。T05 分层索引将 10000 项/1 MiB 限制应用于快照直接根集合和每个 manifest 成员集合，而非全表数据文件并集；直接根包含 metadata、parent 与 manifest。本次写入的所有权登记仍受原 10000 对象/1 MiB 上限约束，RPC 帧仍为 8 MiB。v1 平铺路径仍受原全表限制。
+`CSPARK_INTERNAL_MANIFEST 1` 包含 table ID 和完整 Parquet 文件描述（path/rows/bytes/SHA-256）。新写入以最多 512 个文件分片，在本操作目录生成 `manifest-N.txt`。格式解码器单 manifest 最多 10000 个文件，v2 索引最多 10000 项、声明文件总数最多 1000000，单对象 8 MiB。**这些是格式防护上限，不是运行容量承诺**。分层索引将 10000 项/1 MiB 限制应用于快照直接根集合和每个 manifest 成员集合，而非全表数据文件并集；直接根包含 metadata、parent 与 manifest。本次写入的所有权登记仍受原 10000 对象/1 MiB 上限约束，RPC 帧仍为 8 MiB。v1 平铺路径仍受原全表限制。
 
 prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可变 operation.txt；不用先生成未预留对象。seal 在 reserve 后发布数据和新 manifest，确认真实指纹，最后发布候选快照并 seal 完整引用。append 只增加本次 manifest，候选重试保留同一路径/内容，不重写已有 manifest；overwrite 不引用旧集合。创建空表是零 manifest，零行写入仍产生一个包含零行数据文件的 manifest。
 
 已有 v1 快照可作为只读 legacy-v1 manifest 桥接：绑定原快照字节数/SHA-256，读时核对 v1 格式、table ID 和完整 Schema，再读取其文件集合。仅支持 v1 桥接，不递归解析任意快照图；不改写旧文件。已存在 operation.txt 的版本决定恢复编码，旧 v1 操作仍按原完整列表编码提交，即使重试基准已经是 v2；不更改原日志/回执含义。旧二进制不能读新 v2 元信息，需要协同升级读写端。
 
-读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。T05 引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；legacy 桥接与 parent 重合时根去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
+读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；legacy 桥接与 parent 重合时根去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
 
-T04 减少快照及候选日志中的数据描述复制；T05 继续复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。实现初期的未运行边界见[T04](../work-items/T04-internal-manifests.md)与[T05](../work-items/T05-reference-groups.md)，后续组合制品的运行验收见[事务集成记录](../work-items/transactions-direct-integration.md)。这些记录不构成性能测量结论。
+manifest 分层减少快照及候选日志中的数据描述复制；引用索引复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。接口与使用范围见[内部表说明](../guides/tables/internal.md)，既有验证证据见[事务集成记录](../work-items/transactions-direct-integration.md)，不作为性能测量结论。
 
-## Catalog 两层引用索引（T05）
+<a id="catalog-两层引用索引t05"></a>
+## Catalog 两层引用索引
 
 Catalog 保留原 `write_references` / `snapshot_references` 平铺表和封存标记，增加不可变 `reference_groups`（规范化对象 URI、table ID、元信息字节数/SHA-256）、`reference_group_members`（group URI → leaf URI）及 `write_reference_groups` / `snapshot_reference_groups`（操作/快照 → group）。仅两层，不允许成员本身成为 group 或 group URI 作为已有成员；不做任意递归图和组级 GC。
 
@@ -36,7 +37,7 @@ commit 在原 SQLite 原子提交点校验根和 group，复制根及 group 关�
 
 文件预留和 orphan 围栏都增加 group 成员可达性检查：由 Prepared/Committed 操作或历史快照关联的 group，其成员也受保护；group 对象自身作为直接根受保护。没有被关联的组记录本身不构成保留根；放弃后仅原有确认、所有权与围栏条件满足的文件可回收。跨角色的确认、取消与恢复入口不变。
 
-兼容采用增量建表，不重写旧行。v1 继续平铺。已封存的 T04 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。旧 `references` / `snapshot_references` 继续返回完整去重展开结果，超过 10000 项或 1 MiB 明确失败，禁止截断；新 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开。旧 backfill 对已有分层索引只能确认完整闭包，不能更改表示。
+兼容采用增量建表，不重写旧行。v1 继续平铺。已封存的 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。旧 `references` / `snapshot_references` 继续返回完整去重展开结果，超过 10000 项或 1 MiB 明确失败，禁止截断；新 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开。旧 backfill 对已有分层索引只能确认完整闭包，不能更改表示。
 
 兼容指新版程序读取旧数据库和恢复旧操作，不意味着旧二进制理解新 group 的回收保护。Catalog 服务与客户端需一起升级；引入分层提交后不能直接降级运行旧 Catalog 服务/回收器。未实现自动回填整个库、过期、后台清理或 HA。
 
@@ -76,9 +77,9 @@ overwrite 和 create 继续严格 OCC。append 只对 Catalog 明确返回的 he
 
 ## 请求、文件与恢复
 
-`InternalWrite` 绑定 operation ID、query ID、模式、完整固定基准、Schema、每个选定 Task/Attempt 的路径、行数和指纹。首期一个终端 Stage、每 Task 一个 Parquet 文件，包含零行文件；同 Task 多个 Attempt、重复路径或其他 Query 明确拒绝。创建空表没有 Task 输出。计算层对终端完整性的判断归 master；事务层验证收到的集合且禁止重放时更改集合。
+`InternalWrite` 绑定 operation ID、query ID、模式、完整固定基准、Schema、每个选定 Task/Attempt 的路径、行数和指纹。写入交接要求一个终端 Stage、每 Task 一个 Parquet 文件，包含零行文件；同 Task 多个 Attempt、重复路径或其他 Query 明确拒绝。创建空表没有 Task 输出。计算层对终端完整性的判断归 master；事务层验证收到的集合且禁止重放时更改集合。
 
-warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.txt、manifest-N.txt、追加重试的 retry-N.txt/snapshot-retry-N.txt 以及 data-N.parquet。operation.txt 在 Catalog begin 前完成同步和无覆盖发布；相同操作身份参数不同立即拒绝。数据复制前登记路径所有权，复制后核对 SHA-256、footer 行数、字段名称/类型，并验证必填列无 NULL，再登记发布回执。字段身份由固定 Schema 管理；首期没有 Schema 演进，Parquet 按固定列名/顺序读取，不要求文件携带 Iceberg field ID。
+warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.txt、manifest-N.txt、追加重试的 retry-N.txt/snapshot-retry-N.txt 以及 data-N.parquet。operation.txt 在 Catalog begin 前完成同步和无覆盖发布；相同操作身份参数不同立即拒绝。数据复制前登记路径所有权，复制后核对 SHA-256、footer 行数、字段名称/类型，并验证必填列无 NULL，再登记发布回执。字段身份由固定 Schema 管理；Schema 演进尚需独立设计，Parquet 按固定列名/顺序读取，不要求文件携带 Iceberg field ID。
 
 所有必要文件持久化后，封存候选快照及完整引用。仅封存不改变读者可见性。恢复可以复用已发布的持久数据副本，不要求原 Worker/master 输出存在；缺少持久副本及原输入时拒绝，不重跑计算。进程间对单操作使用文件锁，配合同一 Catalog 的原子状态转换串行化重放、提交、放弃和回收。目录必须是可信稳定的本地目录；单一 warehouse/Catalog 绑定由部署维持，不支持不同 Catalog 实例共享可写 warehouse。
 
@@ -92,4 +93,4 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 ## 当前边界
 
-本期只做本地、单表、单次写入、append/全表 overwrite；PG 的受限自动提交 INSERT SELECT 接入见 T02；不包括跨表或多语句事务、全局一致快照、分区演进、Schema DDL、行级更新/删除、S3/HDFS 写入、HA 或物理多机。CLI 使用现有编译与分布式计算入口，不从 SQL 字符串中另建事务语义。扩展入口、数据格式和隔离级别须分别验收。
+当前事务边界为本地、单表、单次写入、append/全表 overwrite；PG 接入见[内部表指南](../guides/tables/internal.md)；不包括跨表或多语句事务、全局一致快照、分区演进、Schema DDL、行级更新/删除、S3/HDFS 写入、HA 或物理多机。CLI 使用现有编译与分布式计算入口，不从 SQL 字符串中另建事务语义。扩展入口、数据格式和隔离级别须分别验收。

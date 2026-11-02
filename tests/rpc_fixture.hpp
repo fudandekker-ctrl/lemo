@@ -264,10 +264,11 @@ class ClusterFixture : public wire::Cluster::CallbackService {
     std::function<std::string(const wire::TaskStatusUpdatesRequest &)> status_handler_;
     static std::string inventory(const wire::WorkerInventory &value) {
         auto v=protobuf::from_wire(value);std::ostringstream out;
-        out<<"CSPARK_WORKER_INVENTORY 4 "<<test_rpc::quote(v.worker_id)<<' '<<test_rpc::quote(v.duckdb_version)<<' '<<v.task_protocol<<' '<<v.remote_protocol
+        out<<"CSPARK_WORKER_INVENTORY 5 "<<test_rpc::quote(v.worker_id)<<' '<<test_rpc::quote(v.duckdb_version)<<' '<<v.task_protocol<<' '<<v.remote_protocol
             <<' '<<test_rpc::quote(v.hash_semantics)<<' '<<v.slots<<' '<<v.threads<<' '<<v.memory_bytes<<' '<<v.active_attempts.size();
         for(const auto &key:v.active_attempts)out<<' '<<test_rpc::quote(key);
-        out<<' '<<v.resource_revision<<' '<<v.resource_ready<<' '<<test_rpc::quote(encode_worker_resources(v.resource_config))<<' '<<v.result_lease_protocol<<' '<<v.task_status_protocol;
+        out<<' '<<v.resource_revision<<' '<<v.resource_ready<<' '<<test_rpc::quote(encode_worker_resources(v.resource_config))<<' '<<v.result_lease_protocol<<' '<<v.task_status_protocol<<' '<<v.snapshot_sequence
+            <<" registration_v1 "<<v.registration_protocol<<' '<<test_rpc::quote(v.installed_registration)<<' '<<v.registration_ready<<' '<<v.retiring_attempts;
         return out.str();
     }
 public:

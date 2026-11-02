@@ -359,6 +359,100 @@ void completed_capacity() {
     hooks.completed(replacement,a,3);
     check(registry.members()[0].occupied==0,"replacement sequence did not reset");
 }
+void registration_cleanup(const fs::path &root) {
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);worker.start();
+    NetworkClient client(worker.endpoint(),3000);
+    worker.set_cluster_registration("");
+    auto malformed=protobuf::to_wire(worker.inventory_value());
+    malformed.set_snapshot_sequence(0);
+    rejects([&]{protobuf::from_wire(malformed);});
+    malformed=protobuf::to_wire(worker.inventory_value());
+    malformed.set_installed_registration("installed");malformed.set_registration_ready(true);malformed.set_retiring_attempts(1);
+    rejects([&]{protobuf::from_wire(malformed);});
+    ClusterRegistry registry(60000,1000);
+    const auto incarnation=worker.incarnation(), id=worker.worker_id();
+    const auto registration=registry.register_worker(id,incarnation,worker.endpoint());
+    auto hooks=registry.scheduling();
+    check(hooks.discover().empty() && registry.members()[0].state=="reconciling","uninstalled registration offered capacity");
+    const auto sequence=worker.begin_cluster_registration();
+    worker.set_cluster_registration(registration,sequence);
+    registry.heartbeat_report(id,incarnation,registration,worker.inventory_value());
+    check(hooks.discover().size()==1,"installed empty registration not ready");
+    const auto make_task=[&](uint32_t attempt,int64_t rows) {
+        RemoteTask task;task.registration=registration;task.spec.identity={"reentry-query",0,0,attempt};
+        task.spec.native_fragment=test::fixed_task_fragment(test::resource_query_fixture(rows),{});
+        task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};task.spec.output_directory="/remote/output";
+        return task;
+    };
+    auto complete=make_task(0,0);client.submit(incarnation,complete);
+    const auto wait_terminal=[&](const TaskIdentity &identity) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        while (true) {
+            auto status=client.status(incarnation,identity);
+            if (terminal_task_status(status.state)) return status;
+            check(std::chrono::steady_clock::now()<deadline,"reentry terminal deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    const auto result=wait_terminal(complete.spec.identity);
+    check(result.state=="succeeded" && result.result,"reentry fixture failed");
+    const auto hashes=client.output_hashes(incarnation,*result.result);
+    const auto retained=client.retain_result(incarnation,*result.result,0,hashes.at(0),60000);
+    const auto folder=root/("session-"+incarnation)/"tasks"/remote_task_key(complete.spec.identity);
+    fs::permissions(folder,fs::perms::owner_read|fs::perms::owner_exec);
+    auto running=make_task(1,1000000000);client.submit(incarnation,running);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(client.status(incarnation,running.spec.identity).state!="running") {
+        check(std::chrono::steady_clock::now()<deadline,"reentry running deadline");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    auto old_report=worker.inventory_value();
+    const auto pending=worker.begin_cluster_registration();
+    const auto current=worker.begin_cluster_registration();
+    rejects([&]{worker.set_cluster_registration("late-registration",pending);});
+    worker.set_cluster_registration("replacement-registration",current);
+    worker.set_cluster_registration("replacement-registration",current); // lost ACK replay
+    rejects([&]{client.submit(incarnation,complete);});
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    const auto blocked=worker.inventory_value();
+    check(!blocked.registration_ready && blocked.retiring_attempts,"failed deletion advertised ready");
+    auto retry=make_task(2,0);retry.registration="replacement-registration";
+    rejects([&]{client.submit(incarnation,retry);});
+    // Another reentry cannot forget the preceding cleanup, including terminal files.
+    worker.set_cluster_registration("third-registration",worker.begin_cluster_registration());
+    check(!worker.inventory_value().registration_ready,"second reentry forgot cleanup");
+    fs::permissions(folder,fs::perms::owner_all);
+    const auto drained=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(!worker.inventory_value().registration_ready) {
+        check(std::chrono::steady_clock::now()<drained,"registration cleanup did not converge");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(!fs::exists(folder) && client.capacity(incarnation).running==0 && client.capacity(incarnation).queued==0,
+        "registration cleanup leaked task files or execution");
+    rejects([&]{client.status(incarnation,running.spec.identity);});
+    client.renew_result(incarnation,retained,60000); // independent lease survived
+    retry.registration="third-registration";client.submit(incarnation,retry);
+    check(wait_terminal(retry.spec.identity).state=="succeeded","old cleanup fenced same-query retry");
+    // Restarting the local registration loop can receive the same live token.
+    // It must not revive entries already retired while admission was cleared.
+    worker.set_cluster_registration("");
+    worker.set_cluster_registration("third-registration",worker.begin_cluster_registration());
+    const auto restored=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!worker.inventory_value().registration_ready) {
+        check(std::chrono::steady_clock::now()<restored,"same-token reinstall revived retired entries");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(client.release_result(incarnation,retained),"retained result did not release");
+    check(client.close_query(incarnation,"reentry-query"),"new query cleanup failed");
+    // A valid but wrong installed token never opens Registry admission.
+    auto wrong=old_report;wrong.installed_registration="other-registration";wrong.registration_ready=true;
+    wrong.retiring_attempts=0;wrong.snapshot_sequence+=100;
+    check(registry.heartbeat_report(id,incarnation,registration,wrong),"live preparation report rejected");
+    check(hooks.discover().empty(),"wrong installation token opened admission");
+    registry.heartbeat_report(id,incarnation,registration,old_report);
+    registry.drain(id,true);registry.drain(id,false);
+    check(hooks.discover().empty(),"stale ready or resume bypassed preparation");
+}
 int main(int argc,char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
@@ -367,6 +461,7 @@ int main(int argc,char **argv) {
         cleanup_isolation(root/"cleanup");
         worker_status_outbox(root/"status-outbox");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
+        registration_cleanup(root/"reentry-cleanup");
         completed_capacity();
         concurrent_registration(root/"registration-race");
         resource_persistence_failure(root/"resource-persistence");
@@ -395,7 +490,7 @@ int main(int argc,char **argv) {
             rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1 0");});
             rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1");});
             set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
-            ClusterRegistry registry(5000,1000);
+            ClusterRegistry registry(60000,1000);
             auto old_task = prefix.str(); const auto capability = old_task.find(" 5 8 ");
             check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 8 ");
             set_wire(old_task+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
@@ -415,10 +510,12 @@ int main(int argc,char **argv) {
         {
             WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker"); worker.start();
             stable=worker.worker_id(); old_incarnation=worker.incarnation();
+            worker.set_cluster_registration("");
             ClusterRegistry registry(500); const auto lease=registry.register_worker(stable,old_incarnation,worker.endpoint());
+            worker.set_cluster_registration(lease);registry.heartbeat(stable,old_incarnation,lease);
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==35 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==36 && inventory.remote_protocol==8 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
@@ -524,9 +621,13 @@ int main(int argc,char **argv) {
         {
             WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"online");worker.start();
             NetworkClient client(worker.endpoint(),3000);const auto incarnation=worker.incarnation();
+            worker.set_cluster_registration("");
             ClusterRegistry registry(5000);const auto registration=registry.register_worker(worker.worker_id(),incarnation,worker.endpoint());
+            worker.set_cluster_registration(registration);registry.heartbeat(worker.worker_id(),incarnation,registration);
             auto config=client.resources(incarnation).effective;config.slots=3;config.threads=3;config.memory_bytes=64000000;
             client.configure_resources(incarnation,1,"resize",config);
+            registry.heartbeat(worker.worker_id(),incarnation,registration);
+            worker.confirm_resource_revision(worker.resource_revision(),registration,"resize");
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             while(client.resources(incarnation).state!="applied") {
                 check(std::chrono::steady_clock::now()<deadline,"online resource deadline");

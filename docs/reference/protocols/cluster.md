@@ -20,7 +20,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..30；实际派发另检查片段最低Task能力 |
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..35；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
@@ -36,6 +36,14 @@
 
 Report 在成员锁内核对当前代次、能力、单调资源版本和预算后安装快照并续租，不反向访问 Worker。未知、失联或替换关系返回 reregister，非法 inventory 不续租。普通 Heartbeat 保留显式反向核对语义，不作为规模路径。内部节点与工具使用匹配构建，不降级到旧信封。
 
+### 注册准备能力
+
+WorkerInventory 新增 registration_protocol、installed_registration、registration_ready、retiring_attempts。托管 Worker 声明协议 1；未声明的旧能力及显式无注册循环 fixture 为 0，保留原准入语义，不据此声称具备重入清理保证。能力在 incarnation 内固定。协议 1 注册后必须报告已安装当前 registration 且 ready、retiring_attempts=0 才能进入可派发状态；否则为 reconciling，心跳正常续租。draining/updating 与该准备门禁分别维护，drain/resume 不可绕过准备。
+
+协议 1 要求非零 snapshot_sequence。准备报告遵守 inventory snapshot_sequence，旧观察不覆盖当前状态；registration_ready 必须有非空 installed_registration 且 retiring_attempts=0。token 与 Registry 当前关系不符时不开放容量。普通 Heartbeat 的反向 inventory 核对保留同一门禁。Worker 本地注册请求序号不新增 wire 字段：单在途注册 future 保存其请求序号，安装时由本地 Worker 核验；请求超时后重试仍由原注册幂等合同处理。
+
+清理及回收的状态权威见[master](../../design/master.md#large-cluster-architecture)和[Worker](../../design/worker.md#registration-reentry)。本协议不授权接管旧任务、撤销独立结果租约或回收表提交证据。
+
 ### Task status updates
 
 Worker 每 Attempt 最多保留一个待确认的最新状态，sequence 非零且单调；旧确认不能删掉更新状态。失败重发通知，不重执行 Task；通知仅为观察，终态后通过 Worker.TaskStatus 取得完整结果并进入原校验/选择。状态通知不续成员租约；调度邮箱还核对派发的 Attempt、Worker 身份与序号，终态不得回退。退休任务的迟到成功只确认终止，不选择输出。无通知或取消未确认不提前释放资源。
@@ -44,7 +52,7 @@ TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，�
 
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 忽略已安装序号及更早的活动/预算快照。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
-WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 35 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
+WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 36 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
 
 Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。状态通知的批量、序号、状态值和 Query 身份由共享值校验检查；RPC 不通过生成旧文本信封来校验。
 

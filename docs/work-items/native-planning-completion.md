@@ -1,6 +1,6 @@
 # adapter / 原生逻辑规划 / 分布式物理规划整体迁移
 
-本文保存 adapter／原生逻辑规划迁移的历史基线和取舍。后续显式 PhysicalPlan 的 W01～W07 架构切换已在分支提交 `2098137` 完成，当前实现与独立后续事项统一见[物理计划收尾边界](../design/physical-plan.md#架构阶段收尾与后续事项)。本页历史 main 集成与优化/AQE 记录不代表新物理链的当前能力，也不授权本分支合并 main。
+本文保存 adapter／原生逻辑规划迁移的历史基线和取舍。后续显式 PhysicalPlan 的 W01～W07 架构切换已在分支提交 `2098137` 完成，当前实现与独立后续事项统一见[物理计划收尾边界](../design/physical-plan.md#8-执行失败与生命周期)。本页历史 main 集成与优化/AQE 记录不代表新物理链的当前能力，也不授权本分支合并 main。
 
 ## 后端类型收敛（2026-10-31）
 
@@ -702,7 +702,7 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 诊断报告 `runs/test-runner/20261102T082723Z-8c67507b/report.json` 在原失败路径额外观察可见的 COALESCE：未匹配行的右键 -1/99999 仍存在，但 `COALESCE(l.user_id,r.user_id)` 却为 NULL。PG owned 编译载荷中左右列身份正确，问题不是仅隐藏排序键；这次临时诊断已移除，不新增默认测试场景。
 
-`task.cpp::lower_map_joins` 在局部优化前把普通 Join 包装为 LogicalMapJoin。DuckDB 的 StatisticsPropagator 对未知扩展仅递归子节点，未执行普通 Outer Join 对 NULL 扩展侧的统计修正；扩展原先返回子表的原 ColumnBinding，使父 COALESCE 读取到子表非空统计并错误裁剪右侧。修复为 Binder 分配扩展独立输出域、逐层重绑消费者，并让列绑定解析回调按原槽序返回新绑定。DuckDB 的物理 Join、条件、投影映射、输出顺序和已选策略不变，扩展统计保守未知；不关闭全局统计优化，不改公共 Task/Schema/恢复合同。当前跨扩展的估计可能更保守，未做性能结论。
+`task.cpp::lower_map_joins` 在局部优化前把普通 Join 包装为 LogicalMapJoin。DuckDB 的 StatisticsPropagator 对未知扩展仅递归子节点，未执行普通 Outer Join 对 NULL 扩展侧的统计修正；扩展原先返回子表的原 ColumnBinding，使父 COALESCE 读取到子表非空统计并错误裁剪右侧。修复为扩展分配独立输出域、逐层重绑消费者，并让列绑定解析回调按原槽序返回新绑定。DuckDB 的物理 Join、条件、投影映射、输出顺序和已选策略不变，扩展统计保守未知；不关闭全局统计优化，不改公共 Task/Schema/恢复合同。当前跨扩展的估计可能更保守，未做性能结论。
 
 实际上游源码、NULL/COALESCE 测试及保留差异见[Worker 计算合同](../design/worker.md)。聚焦报告 `runs/test-runner/20261102T083406Z-1cea59d7/report.json`：完整 `pg_native_query_joins` 59.62 秒、`native_physical_pipeline` 33.69 秒通过，原排序/截取、后续 Join 组合、参数/缓存/撤权断言全部执行；不是把结果改为无序比较。
 

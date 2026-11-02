@@ -35,10 +35,7 @@ ExecutionPlan compile_physical(NativePhysicalBuild build, const NativePlanningOp
     const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
         [&](const physical::FragmentRequest &request) { return encode_native_region(*build.session, request); },
-        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce, options.narrow_pipeline,
-            [&](const NativeTaskFragment &parent, const NativeTaskFragment &child, uint32_t port) {
-                return compose_native_regions(*build.session, parent, child, port);
-            }}, &selected, verify);
+        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
     lowered.execution.strategy_reason += reuse.enabled ?
         " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :

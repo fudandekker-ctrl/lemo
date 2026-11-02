@@ -13,6 +13,7 @@
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/uri.hpp"
 #include <charconv>
+#include <type_traits>
 #include <cstdlib>
 #include <sys/resource.h>
 #include <limits>
@@ -225,8 +226,7 @@ struct NetworkCoordinator::Impl {
             const std::vector<std::string> &hashes) {
             auto selected = std::make_shared<Selected>(select_output(request, worker, result));
             PreparedTaskResult prepared;
-            prepared.output_sha256 = hashes;
-            selected->sha256 = prepared.output_sha256;
+            selected->sha256 = hashes;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
             };
@@ -480,19 +480,23 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
             AdaptiveDiagnostics::Scope activation_scope(&adaptive_diagnostics,AdaptivePhase::Activation);
             const auto validated = adaptive_writer->validated_plan();
-            // This owner used to reject an already-attempted Stage only after
-            // output/Shuffle state had changed. Preflight it on the serialized
-            // query event path; each owner still checks its own installation.
-            dag.validate_unstarted_tasks(decision->plan, decision->revised_stages);
-            AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
-            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
-            output_scope.complete();
+            // Prepare the Coordinator snapshot before any output owner changes.
+            // DAG prepares its domains once, then invokes this installation on
+            // the same serialized turn before committing those prepared sets.
+            auto next_plan = decision->plan;
             AdaptiveDiagnostics::Scope stage_scope(&adaptive_diagnostics,AdaptivePhase::StageInstall);
-            dag.replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            dag.replace_unstarted_tasks(next_plan, decision->revised_stages, [&] {
+                AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
+                outputs->replace_unstarted_tasks(next_plan, decision->revised_stages, &aqe_telemetry, &validated);
+                output_scope.complete();
+            }, &aqe_telemetry);
             stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
-            plan = decision->plan;coordinator_scope.complete();activation_scope.complete();
+            static_assert(std::is_nothrow_swappable_v<ExecutionPlan>, "adaptive plan installation must not allocate");
+            using std::swap;
+            swap(plan, next_plan);
+            coordinator_scope.complete();activation_scope.complete();
             };
             if (initial.shuffle_reads.empty()) prepare_one(nullptr,nullptr);
             else for (const auto &sources : source_groups) {
@@ -548,19 +552,14 @@ struct NetworkCoordinator::Impl {
         try {
             std::ostringstream diagnostic;
             diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
-            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
-            std::map<uint32_t, std::vector<ResultManifest>> selected_statistics;
-            for (const auto &planned : plan.stages) if (!is_table_output(planned)) {
-                auto &manifests = selected_statistics[planned.id];
-                for (const auto &item : outputs->completed(planned.id)) manifests.push_back(item.local);
-            }
-            const auto statistics = summarize_stages(plan, query, digest, selected_statistics);
             for (const auto &planned : plan.stages) {
                 if (is_table_output(planned)) {
                     diagnostic << "stage " << planned.id << " unsupported write_table\n";
                     continue;
                 }
-                diagnostic << encode_stage_statistics(statistics.at(planned.id));
+                const auto *materialized = outputs->materialization(planned.id);
+                check(materialized != nullptr, "missing published Stage materialization");
+                diagnostic << encode_stage_statistics(materialized->statistics);
             }
             const auto temporary = job / "stage-statistics.tmp";
             std::ofstream out(temporary);
@@ -581,20 +580,28 @@ struct NetworkCoordinator::Impl {
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
         auto detail_started=std::chrono::steady_clock::now();
-        task_scheduler->detach();
-        if (outputs) outputs->retire();
-        intervals.record("cleanup_detach",detail_started);detail_started=std::chrono::steady_clock::now();
         try {
+            // If detaching fails, do not delete resources still reachable by
+            // scheduler callbacks. Cleanup must not replace the query outcome.
+            task_scheduler->detach();
+            if (outputs) outputs->retire();
+            intervals.record("cleanup_detach",detail_started);detail_started=std::chrono::steady_clock::now();
             std::ofstream log(job / "cleanup.log");
             // A prepared publication may already be durable; never revoke its
             // references on uncertain publication. Unpublished holds are garbage.
-            if(remote_result && !preserve_publication_staging && !fs::exists(job/"result-remote.txt")) {
-                std::set<std::pair<std::string,std::string>> released;
-                for(const auto &file:remote_result_files) {
-                    if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
-                    try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
-                    catch(const std::exception &error) {log << "remote result retained until expiry " << std::quoted(error.what()) << '\n';}
+            try {
+                if(remote_result && !preserve_publication_staging && !fs::exists(job/"result-remote.txt")) {
+                    std::set<std::pair<std::string,std::string>> released;
+                    for(const auto &file:remote_result_files) {
+                        if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
+                        try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
+                        catch(const std::exception &error) {log << "remote result retained until expiry " << std::quoted(error.what()) << '\n';}
+                    }
                 }
+            } catch (const std::exception &error) {
+                // An unreadable publication marker cannot authorize
+                // revoking uncertain result holds or skip Worker shutdown.
+                log << "remote result cleanup unconfirmed " << std::quoted(error.what()) << '\n';
             }
             const auto &workers = task_scheduler->workers();
             for (size_t index = 0; index < workers.size(); ++index) {
@@ -613,7 +620,14 @@ struct NetworkCoordinator::Impl {
                     log << node.endpoint.str() << ' ' << node.incarnation << " unconfirmed "
                         << std::quoted(error.what()) << '\n';
                 }
-                if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
+                try {
+                    if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
+                } catch (const std::exception &error) {
+                    // This registration's ledger remains unconfirmed. Continue
+                    // closing other Workers and draining local file readers.
+                    log << node.endpoint.str() << ' ' << node.incarnation << " resource cleanup unconfirmed "
+                        << std::quoted(error.what()) << '\n';
+                }
             }
             intervals.record("cleanup_workers",detail_started);detail_started=std::chrono::steady_clock::now();
             {

@@ -11,7 +11,7 @@ class ExchangeRecoveryWorker final : public SchedulerBackend {
 public:
     enum class Fault { Fetch, CancelBeforeRepair, CancelRunningRepair };
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "reuse-test-worker", true, 64,
-        "reuse-test-registration", true, false, false, 31}};
+        "reuse-test-registration", true, false, false, 36}};
     std::map<std::string, RemoteTask> requests;
     std::set<std::string> active, cancelled;
     uint32_t producer = 0, producer_task = 0;
@@ -106,7 +106,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
             return std::vector<std::string>(result.outputs.size(),std::string(64,'a'));
         };
         callbacks.confirm_result = [&](const auto &, const SchedulingWorker &node, const ResultManifest &result, const auto &hashes) {
-            return PreparedTaskResult{hashes, [&, node, result, hashes] {
+            return PreparedTaskResult{ [&, node, result, hashes] {
                 std::vector<RemoteFile> files;
                 for (const auto &file : result.outputs) files.push_back({node.endpoint,
                     remote_task_key(result.identity)+output_suffix(file.port,file.partition),

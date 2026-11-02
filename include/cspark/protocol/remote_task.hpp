@@ -10,7 +10,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 35, remote_protocol = 8;
+    uint32_t task_protocol = 36, remote_protocol = 8;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -23,6 +23,10 @@ struct WorkerInventory {
     // Shared observation order with RemoteStatus and TaskStatusUpdate within
     // a Worker incarnation; zero is legacy.
     uint64_t snapshot_sequence = 0;
+    uint32_t registration_protocol = 0;
+    std::string installed_registration;
+    bool registration_ready = false;
+    uint32_t retiring_attempts = 0;
 };
 
 

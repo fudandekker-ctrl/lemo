@@ -56,6 +56,22 @@ void NetworkSchedulerBackend::refresh() {
         } else { auto &node=nodes_[found->second];node.schedulable=true;node.slots=worker.slots;node.task_status_updates=worker.task_status_updates;node.task_protocol=worker.task_protocol; }
     }
 }
+std::vector<size_t> NetworkSchedulerBackend::reclaim_retired(const std::set<size_t> &pinned,
+    const std::function<void(const std::vector<size_t> &)> &remap_users) {
+    const auto absent=static_cast<size_t>(-1);
+    std::vector<size_t> remap(nodes_.size(),absent);
+    size_t next=0;
+    for (size_t i=0;i<nodes_.size();++i) {
+        if (nodes_[i].outputs_lost && !pinned.count(i)) continue;
+        remap[i]=next++;
+    }
+    if (next==nodes_.size()) return {};
+    if (remap_users) remap_users(remap);
+    for (size_t i=0;i<nodes_.size();++i)
+        if (remap[i]!=absent && remap[i]!=i) nodes_[remap[i]]=std::move(nodes_[i]);
+    nodes_.resize(next);
+    return remap;
+}
 void NetworkSchedulerBackend::submit(size_t index, const RemoteTask &task) {
     const auto &node = nodes_.at(index);
     NetworkClient(node.endpoint, timeout_ms_).submit(node.incarnation, task);
