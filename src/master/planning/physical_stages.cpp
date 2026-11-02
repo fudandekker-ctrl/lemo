@@ -29,9 +29,14 @@ struct ComputationContext : VisitContext {
             for(const auto &input:entry.second->inputs()) pending.push_back(input.producer);
         while(!pending.empty()) {
             const auto ref=pending.back();pending.pop_back();const auto &node=p.plan().node(ref.node);
-            if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin)continue;
+            if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin &&
+               node.kind()!=PhysicalNodeKind::BroadcastJoin)continue;
             if(!hash_lineage_outputs.insert(ref).second)continue;
-            for(const auto &input:node.inputs())pending.push_back(input.producer);
+            for(const auto &input:node.inputs()) {
+                if(node.kind()==PhysicalNodeKind::BroadcastJoin && input.port!=
+                    dynamic_cast<const BroadcastJoinNode &>(node).parameters().probe_port)continue;
+                pending.push_back(input.producer);
+            }
         }
         for (const auto &source : p.plan().sources())
             if (source.second.snapshot) result.execution.snapshots.push_back(*source.second.snapshot);

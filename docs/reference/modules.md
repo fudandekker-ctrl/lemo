@@ -141,7 +141,7 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 表达式只保留 owned 描述及 DuckDB 绑定/构图入口；无消费者的 `expression_sql()` 已删除。自动广播选择统一归 `optimizer/broadcast.cpp::select_broadcast_join`，旧 NativeJoinSelector/facts 接口及 fixed-source selector 已删除；当前合同见[优化器参考](optimizer-framework.md#初始自动广播的选择合同)。
 
-`plan/physical_optimization.hpp` 维护 Hash 复用选择与已证明窗口候选的值合同。`optimizer/hash_partitioning.cpp` 和 `optimizer/window_group_limit.cpp` 拥有选择规则；`plan/physical_optimization.cpp` 的身份/候选来源校验、master 准备中的真实属性推导及桥接中的窗口语义证明仍独立。生产入口显式传 Hash 记录及窗口选择器，native_planning 不链接优化库，未注入时采用保守方案。
+`plan/physical_optimization.hpp` 维护 Hash 复用选择与已证明窗口候选的值合同。`optimizer/hash_partitioning.cpp` 和 `optimizer/window_group_limit.cpp` 拥有选择规则；`plan/physical_optimization.cpp` 的身份/候选来源校验、master 准备中的真实属性推导及桥接中的窗口语义证明仍独立。Hash 选择只控制额外 Exchange 的省略，不清空算子属性；Inner Broadcast 探测侧证明范围见[PP 属性合同](../design/physical-plan.md#pp-职责与-spark-对照审视)。生产入口显式传 Hash 记录及窗口选择器，native_planning 不链接优化库，未注入时采用保守方案。
 
 `native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 

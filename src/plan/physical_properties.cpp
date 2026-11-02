@@ -295,7 +295,9 @@ public:
                     [&](const InputRequirement &r) { return r.port == spec.build_port; })->distribution),
                 "Broadcast Join build input is not replicated");
             if (single(c.children->at(spec.probe_port))) establish_single(c);
-            // The probe domain is retained, but no new Hash/order guarantee is inferred.
+            else if (spec.join.type == JoinType::Inner)
+                retain_hash(node, c.children->at(spec.probe_port), c.output);
+            // No build-side equality expansion or ordering guarantee is inferred.
         }
     }
     void visit(const CompleteAggregateNode &node, VisitContext &ctx) override {

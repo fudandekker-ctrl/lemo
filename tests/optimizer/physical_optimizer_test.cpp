@@ -124,6 +124,26 @@ void hash_partitioning_selection_contract() {
         on.consumers == std::set<p::NodeId>{p::NodeId(3)}, "Hash reuse selected unsupported nodes");
     check(off.retained_outputs.empty() && off.consumers.empty(), "disabled Hash reuse retained choices");
     p::validate_hash_partitioning_reuse(draft.plan(),on);
+    auto broadcast = p::optimize_physical_plan(draft.clone());
+    const auto &join=dynamic_cast<const p::BroadcastJoinNode &>(broadcast.plan().node(p::NodeId(3)));
+    p::OutputProperties probe,build;
+    probe.partitioning.kind=p::PartitioningKind::Hash;
+    probe.partitioning.partitions=3; probe.partitioning.hash=join.parameters().join.hash;
+    probe.partitioning.keys={join.parameters().join.keys[0].left};
+    build.partitioning.kind=p::PartitioningKind::Replicated; build.partitioning.partitions=1;
+    auto output=join.derive_output_properties({{join.parameters().probe_port,probe},
+        {join.parameters().build_port,build}}).at(0);
+    check(output.partitioning.kind==p::PartitioningKind::Hash && output.partitioning.partitions==3 &&
+        output.partitioning.keys[0].output==p::OutputRef{p::NodeId(3),0} && output.ordering.keys.empty(),
+        "Broadcast lost probe Hash or invented ordering");
+    const auto broadcast_choice=p::select_hash_partitioning_reuse(broadcast.plan());
+    check(broadcast_choice.retained_outputs.count({p::NodeId(3),0})==1,
+        "Inner Broadcast output cannot participate in Exchange omission");
+    p::validate_hash_partitioning_reuse(broadcast.plan(),broadcast_choice);
+    probe.partitioning.bucket_groups={{0,{0,1}}};
+    check(join.derive_output_properties({{join.parameters().probe_port,probe},
+        {join.parameters().build_port,build}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "Broadcast treated AQE groups as ordinary Hash buckets");
     auto bad = on; bad.session = p::SessionId(999);
     rejects([&]{p::validate_hash_partitioning_reuse(draft.plan(),bad);}, "foreign Hash reuse choice accepted");
     bad = on; bad.retained_outputs.insert({p::NodeId(1),0});

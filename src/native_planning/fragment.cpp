@@ -1071,11 +1071,12 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
         return retained_source_key(*node.children[0],binding);
     return source_key(node,binding);
 }
-std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root) {
+std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}) {
     std::vector<NativeOutputLineage> result;
     const auto bindings=root.GetColumnBindings();
     for(size_t i=0;i<bindings.size();++i)
-        if(const auto key=retained_source_key(root,bindings[i]))result.push_back({static_cast<uint32_t>(i),*key});
+        if(const auto key=retained_source_key(root,bindings[i]))
+            if (!source_port || key->port == *source_port) result.push_back({static_cast<uint32_t>(i),*key});
     return result;
 }
 std::optional<NativeHashKey> range_output_key(d::LogicalOperator &node,d::ColumnBinding binding) {
@@ -1216,10 +1217,15 @@ NativeFragment serialize_native_map_fragment(d::Connection &connection, NativeLo
     result.join_keys = true;
     return result;
 }
-NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
+NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles, bool retain_hash_lineage) {
     auto result=serialize_native_fragment(connection,plan);
     require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && !result.state_codec,"native Broadcast requires clean ordinary Join graph");
-    result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;return result;
+    result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;
+    if (retain_hash_lineage) {
+        result.output_lineage=retained_lineage(*plan.root,roles.probe_port);
+        require(!result.output_lineage.empty(),"Broadcast Hash lineage requires direct Inner Join output");
+    }
+    return result;
 }
 NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
     auto result = serialize_native_fragment(connection,plan);
@@ -1351,8 +1357,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             "native fragment partition contract mismatch");
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
-        if(!fragment.output_lineage.empty())require(fragment.output_lineage==retained_lineage(*root),
-            "native output lineage differs from actual computation");
+        if(!fragment.output_lineage.empty()) {
+            std::optional<uint32_t> retained_port;
+            if (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin)
+                retained_port=fragment.partitioning->broadcast->probe_port;
+            require(fragment.output_lineage==retained_lineage(*root,retained_port),
+                "native output lineage differs from actual computation");
+        }
         rebind_owned_sources(connection, root, by_port, fragment.types);
     });
     return root;

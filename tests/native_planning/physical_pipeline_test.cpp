@@ -2236,6 +2236,7 @@ int main(int argc,char **argv) {
                 if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
+                    verify_broadcast_hash_retention(tables,root,first,second,db,left);
                 } else if(group=="adaptive-skew") {
                     verify_runtime_skew(root,first,second,db);
                 } else if(group=="adaptive") {

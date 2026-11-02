@@ -698,6 +698,33 @@ void statistics_contract() {
     check(prepared.plan().estimates().at(output).bytes == 160, "preparation lost planning statistics");
 }
 void hash_reuse_preparation_boundary() {
+    // The switch selects Exchange omission, never erases a node's real facts.
+    {
+        auto plan = narrow_plan();
+        const auto &local = dynamic_cast<const p::PartitionLocalNode &>(plan.plan().node(p::NodeId(3)));
+        auto description = local.description();
+        auto input = edge(plan,0,1);
+        p::ExchangeSpec exchange; exchange.mode=p::ExchangeMode::Hash; exchange.buckets=3;
+        exchange.keys={{{p::NodeId(1),0},0,p::ValueId(1)}};
+        exchange.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+            {input.columns[0].type},{input.columns[0].comparison}};
+        p::NodeDescription boundary{p::NodeId(2),{input},{{0,p::DatasetId(2),input.columns}},{},{}};
+        plan.add_node(std::make_unique<p::ExchangeNode>(boundary,exchange));
+        description.inputs[0].producer={p::NodeId(2),0};
+        std::vector<p::PhysicalNodePtr> replacements;
+        replacements.push_back(std::make_unique<p::PartitionLocalNode>(description,local.parameters()));
+        plan.replace_nodes(std::move(replacements));
+        p::PhysicalPreparationOptions enabled;
+        enabled.hash_reuse=p::HashPartitioningReusePlan{plan.plan().identity(),plan.plan().session(),
+            {{p::NodeId(3),0}}, {}};
+        const auto on=p::prepare_physical_plan(plan.clone(),enabled);
+        const auto off=p::prepare_physical_plan(plan.clone());
+        for(const auto *prepared:{&on,&off}) {
+            const auto &fact=prepared->properties().at({p::NodeId(3),0}).partitioning;
+            check(fact.kind==p::PartitioningKind::Hash && fact.partitions==3 &&
+                fact.keys[0].value==p::ValueId(1),"reuse switch changed actual output partitioning");
+        }
+    }
     auto base = narrow_plan();
     p::PhysicalPreparationOptions options;
     p::HashPartitioningReusePlan selected{base.plan().identity(),base.plan().session(),{{p::NodeId(3),0}}, {}};
