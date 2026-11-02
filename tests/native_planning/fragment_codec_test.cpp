@@ -545,7 +545,7 @@ void map_join_execution_contracts() {
 }
 void optimizer_contract(){
     cspark::NativeOptimizerOptions options;duckdb::DBConfig config;
-    cspark::apply_native_optimizer_options(config,options,false);
+    cspark::apply_native_optimizer_options(config,options);
     require(config.IsOptimizerDisabled(duckdb::OptimizerType::WINDOW_SELF_JOIN) &&
         config.IsOptimizerDisabled(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
         !config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER),"empty native options changed fixed defaults/protection");
@@ -554,16 +554,11 @@ void optimizer_contract(){
         {"join-order",duckdb::OptimizerType::JOIN_ORDER},{"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
         {"top-n",duckdb::OptimizerType::TOP_N}};
     for(const auto &[name,type]:rules){
-        cspark::set_native_optimizer_rule(options,name,false);cspark::apply_native_optimizer_options(config,options,false);
+        cspark::set_native_optimizer_rule(options,name,false);cspark::apply_native_optimizer_options(config,options);
         require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
-        cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options,false);
+        cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options);
         require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
     }
-    cspark::apply_native_optimizer_options(config,options,true);
-    require(config.IsOptimizerDisabled(duckdb::OptimizerType::JOIN_ORDER) &&
-        config.IsOptimizerDisabled(duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE),"explicit on bypassed right-build protection");
-    require(cspark::describe_native_optimizer_options(options,true).find("mandatory right-build protection")!=std::string::npos,
-        "effective native optimizer protection was hidden");
     bool rejected=false;try{cspark::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     require(rejected,"legacy rule was falsely mapped to a native optimizer stage");
 }

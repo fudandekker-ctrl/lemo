@@ -45,7 +45,7 @@ inline void audit_native_optimizer_inputs(const std::filesystem::path &manifest)
             tables.emplace(relation.table,std::move(table));
         }
         d::DBConfig config;
-        apply_native_optimizer_options(config,{},false);
+        apply_native_optimizer_options(config,{});
         d::DuckDB db(nullptr,&config); d::Connection connection(db);
         const auto sources=native_query_detail::bind_sources(connection,query,tables);
         std::map<std::string,std::string> identities;
