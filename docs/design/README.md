@@ -82,6 +82,45 @@ Coordinator 直派 Worker 或按静态端点建立第二套成员表的入口。
 物理策略、Exchange 和输入输出合同集中到显式 PhysicalPlan，Stage/Task 只具体化和展开已选方案；
 Worker 由 DuckDB 生成本地 PhysicalPlan。物理节点、属性准备、优化与展开合同见[分布式物理计划设计](physical-plan.md)。
 
+## 一次查询的端到端阅读路径
+
+以按客户地区汇总订单金额、取金额最高的十个地区为例。`orders` 和 `customers` 表示已配置且获授权的来源；SQL 仅用于解释职责，不是新增能力声明、运行示例或固定物理计划。
+
+```sql
+SELECT c.region, SUM(o.amount) AS total
+FROM orders AS o
+JOIN customers AS c ON o.customer_id = c.customer_id
+WHERE o.amount > 0
+GROUP BY c.region
+ORDER BY total DESC, c.region
+LIMIT 10;
+```
+
+按下面顺序阅读，可以把查询语义、计算定义、运行状态和数据生命周期串起来。实际策略受来源、统计、类型和优化配置影响，不能从这个例子推断固定 Stage 数量或 Worker 数量。
+
+### 正常执行：从准备到消费
+
+| 阶段 | 本例发生什么、交接什么 | 继续阅读 |
+|---|---|---|
+| 1. PG 分析与准备 | PG 解析并绑定两个来源、检查关系和函数权限、完成必要改写；adapter 保留 Join 条件、过滤、分组、排序/切片及字段作用域。公共分析协调结果类型，缓存保存描述和参数位置，PlannedStmt 不承担业务计算 | [前端入口与定型](frontend.md#原生-query-入口)、[规划内核集成](duckdb-distributed-planning.md#3-pg-入口及多前端) |
+| 2. Portal 与固定读取 | Bind 建立 Portal 私有参数；首次实际执行复核权限、刷新并固定两表的来源身份/版本和文件范围，核对准备时的 Schema，再交给 master。Describe 不派发 Task；两表分别固定不构成跨表一致快照，版本引用也不等于文件保留持有 | [来源描述生命周期](frontend.md#来源描述与执行读取的生命周期)、[固定读取](metadata.md#固定读取与执行交接) |
+| 3. master 关系与物理规划 | builder 将 NativeQuery 构造成 DuckDB 查询结构，固定 Binder/Planner/Optimizer 产生逻辑计划；cspark 选择 Join/聚合/顺序的分布式实现，准备输入要求与输出保证。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
+| 4. RDD 与 Stage/Task 展开 | 将已选方案落实为源分区、父分区读取和 Exchange 桶覆盖；沿可证明的窄依赖组合片段并展开固定 Task。全局排序/TopN 必须消费满足其要求的完整输入，不能把每个订单分区的前十行直接拼成最终结果。此时尚不绑定实际 Worker 或 Attempt | [构建与-lowering-顺序](physical-plan.md#5-构建校验与-lowering-顺序)、[依赖与 Stage](distributed-execution.md#dependencyexchange-与-stage采用-spark-机制) |
+| 5. master 接纳与调度 | QueryService 管请求和查询生命周期；DAGScheduler 找就绪 Stage，TaskScheduler 组织跨查询资源竞争，Registry 原子预留，Backend 派发带完整身份的 Attempt。依赖未就绪不派发，接收确认不等于任务完成 | [规划与调度交接](master.md#规划调度与协调的交接)、[Task 分配](master.md#task-placement) |
+| 6. Worker 执行与下游推进 | Worker 核验请求、取得固定输入并绑定原生片段，DuckDB 做局部物理规划和计算，Writer 按指定布局完整发布候选。master 验收并选择完整 Attempt，OutputTracker 登记后，下游才能消费相应 Shuffle/结果。Worker 不能自行切换全局 Join 策略或另选上游输出 | [Worker 执行](worker.md#task-execution-contract)、[Shuffle 交接](distributed-execution.md#shuffle-architecture) |
+| 7. 结果发布与客户端消费 | Coordinator 交付选中的末端结果，QueryService 管结果游标与保留；frontend 将有界批次编码成 PG 结果，Portal 限行暂停后继续同一次查询。排序与 LIMIT 已由计算片段完成，结果服务不重新运行 SQL 或重新聚合金额；执行成功、客户端读完和资源释放分别确认 | [执行终态交接](master.md#queryservice-与-coordinator-的执行终态交接)、[Portal 与结果](frontend.md#4-portal结果及取消)、[结果协议](../reference/protocols/frontend-master.md) |
+
+以上步骤表示责任交接，不要求实现为七个串行服务或七份计划。不同就绪分支可以并行；若使用 AQE，它只在有效物化已经形成后，按[运行时修订契约](master.md#adaptive-plan-evolution)调整未执行部分，不改变本例固定读取和结果语义。
+
+### 失败、取消与释放：沿原所有者返回
+
+- **准备或规划拒绝：** 权限、Schema、类型或能力不满足时明确失败，不改走 PG 业务 Executor 或另一条编译链；已经取得的来源持有仍按对应来源合同处理，不能把没有 Task 当作没有清理责任。
+- **任务或输入失败：** 任务执行重试由任务调度管理；选中 Shuffle 输入缺失由 DAG 按精确身份核对并组织必要补算。新 Attempt 沿原固定输入，不读取 latest；派发超时先按原身份核对，不能直接判定任务未启动。入口见[master 生命周期](master.md#生命周期与不变量)与[分区读取](distributed-execution.md#分区读取与物化绑定)。
+- **取消或断线：** frontend 转交取消/关闭，master 围栏新派发与结果选择，Worker 中断相关连接和 I/O；确认退出后再按各自合同释放资源。取消请求已发送、成员租约失效和旧进程已停止是不同事实，详见[Portal 错误出口](frontend.md#portal辅助线程与错误出口)与[Worker 退出](worker.md#attempt-的本地执行与退出)。
+- **结果消费失败与结束：** 已发布结果的消费失败不重跑业务查询；关闭读者、结果租约、中间输出、输入副本和资源预留分别退出。来源 pin 不由结果游标关闭自动释放，统一读取持有释放仍是[待明确目标](metadata.md#自动释放的目标与尚未闭合处)；生命周期终点见下文[完成、保留与释放](#完成保留与释放)。
+
+若把本例结果用于 `INSERT INTO … SELECT`，前面的来源、规划和计算责任保持；末端改为按目标契约写出，再把完整选中集合交表事务适配，取得提交证据后报告成功。Task 成功、PG COMMIT 和 Query 释放都不能代替表提交或授权删除已提交数据，详见[计算与业务可见性](internal-transactions.md#计算交接与业务可见性的边界)。
+
 ## 跨模块交接契约
 
 交接同时传递工作定义、身份与生效条件。接收方完成能力及契约校验后才推进自己的状态；传输成功、请求接纳、计算完成、结果选中及业务提交不能互相代替。下表规定交接边界，字段和版本仍由对应协议维护；当前调用链见[源码核对入口](../reference/modules.md#跨模块主链路核对)。
