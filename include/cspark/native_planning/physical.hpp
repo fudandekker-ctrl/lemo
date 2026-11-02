@@ -20,7 +20,6 @@ struct NativeValueBinding {
     physical::RegionRef region;
     physical::PhysicalValueRef value;
     duckdb::ColumnBinding binding; // Binding inside the region template.
-    duckdb::ColumnBinding logical_binding; // Binding before the region cut.
     NativeBindingDirection direction = NativeBindingDirection::Output;
     uint32_t port = 0;
     uint32_t ordinal = 0;
@@ -33,8 +32,6 @@ struct NativeRegionInput {
 struct NativeRegionInfo {
     physical::RegionRef ref;
     physical::NodeId node;
-    std::string native_operator;
-    std::vector<uint32_t> logical_path;
     physical::PhysicalOutputs outputs;
     std::vector<NativeRegionInput> inputs;
     std::vector<NativeValueBinding> bindings; // Repeated values/slots are retained.

@@ -47,8 +47,8 @@ p::NodeDescription state_description(p::OutputRef parent, p::Columns columns,
         {region_id()}, {{}, "explicit native aggregate state phase"}};
 }
 void remember_state(const p::NodeDescription &description, NativeLogicalPlan body, NativeRegionInput input,
-                    const d::vector<d::ColumnBinding> &logical_bindings, const std::vector<uint32_t> &path) {
-    NativeRegionInfo info{description.regions.front(), description.id, body.root->GetName(), path,
+                    const d::vector<d::ColumnBinding> &logical_bindings) {
+    NativeRegionInfo info{description.regions.front(), description.id,
         description.outputs, {input}, {}};
     const auto &columns = description.inputs.front().columns;
     d::LogicalOperator *proxy = nullptr;
@@ -67,7 +67,7 @@ void remember_state(const p::NodeDescription &description, NativeLogicalPlan bod
     require(bindings.size() == columns.size(), "state region proxy input width differs");
     for (size_t i = 0; i < columns.size(); ++i)
         info.bindings.push_back({info.ref, {input.producer, static_cast<uint32_t>(i), columns[i].value},
-            bindings[i], bindings[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
+            bindings[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
     remember(std::move(info), std::move(body), logical_bindings);
 }
 d::unique_ptr<d::ParsedExpression> state_column(const std::string &name) {
@@ -180,7 +180,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     partial_spec.computation = partial_description.regions.front();
     const p::OutputRef partial_ref{partial_description.id,0};
     const auto partial_bindings = partial.root->GetColumnBindings();
-    remember_state(partial_description,std::move(partial),std::move(partial_input),partial_bindings,path);
+    remember_state(partial_description,std::move(partial),std::move(partial_input),partial_bindings);
     regions.at(partial_description.regions.front().region).info.state_signatures = partial_spec.states;
     regions.at(partial_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::PartialAggregate;
     auto partial_node = std::make_unique<p::PartialAggregateNode>(partial_description,partial_spec);
@@ -202,7 +202,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     }
     const p::OutputRef merge_ref{merge_description.id,0};
     const auto merge_bindings = merge.root->GetColumnBindings();
-    remember_state(merge_description,std::move(merge),std::move(merge_input),merge_bindings,path);
+    remember_state(merge_description,std::move(merge),std::move(merge_input),merge_bindings);
     regions.at(merge_description.regions.front().region).info.state_signatures = merge_spec.states;
     regions.at(merge_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::MergeAggregate;
     auto merge_node = std::make_unique<p::MergeAggregateNode>(merge_description,merge_spec);
@@ -224,7 +224,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     auto final_spec = merge_spec; final_spec.groups.clear(); final_spec.computation = final_description.regions.front();
     for (size_t i = 0; i < groups; ++i)
         final_spec.groups.push_back({merge_ref,static_cast<uint32_t>(i),state_columns[i].value});
-    remember_state(final_description,std::move(final),std::move(final_input),op.GetColumnBindings(),path);
+    remember_state(final_description,std::move(final),std::move(final_input),op.GetColumnBindings());
     regions.at(final_description.regions.front().region).info.state_signatures = final_spec.states;
     regions.at(final_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::FinalAggregate;
     const p::OutputRef result{final_description.id,0};

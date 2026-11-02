@@ -855,7 +855,7 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
                 context.result.outputs.emplace(ref,std::move(output));
                 context.result.reused_exchanges.emplace(ref,alias->second);
                 PhysicalStageTrace trace;trace.node=node.id();trace.stage=context.result.outputs.at(ref).stage;
-                trace.reused_exchange=alias->second;context.result.traces.push_back(std::move(trace));
+                context.result.traces.push_back(std::move(trace));
                 done.insert(item.first);
             }
             continue; // Do not expand the duplicate producer's original ancestors.

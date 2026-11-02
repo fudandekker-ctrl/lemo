@@ -765,7 +765,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         {{}, grouped_finalize_domain ? "native grouped aggregate and final projection" :
             evaluation_domain ? "closed evaluation demand domain" :
             grouping ? "closed GroupingSets complete source domain" : "closed native subquery complete source domain"}};
-    NativeRegionInfo info{ref, description.id, op.GetName(), path, description.outputs, {}, {}};
+    NativeRegionInfo info{ref, description.id, description.outputs, {}, {}};
     info.source_leaf_inputs = true;
     info.independent_evaluation = leaves.empty();
     d::vector<d::unique_ptr<d::QueryNode>> queries;
@@ -801,7 +801,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             const auto &input = description.inputs[side];
             for (size_t i = 0; i < after.size(); ++i)
                 info.bindings.push_back({ref, {input.producer, static_cast<uint32_t>(i), input.columns[i].value},
-                    after[i], before[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
+                    after[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
             *target = std::move(child.plan);
             for(size_t depth=ancestors.size();depth>0;--depth) {
                 auto &parent=*ancestors[depth-1];const auto index=leaves[side].path[depth-1];

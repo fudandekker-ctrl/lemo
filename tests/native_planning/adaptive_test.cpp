@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/adaptive.hpp"
 #include "cspark/cli/sql_execution.hpp"

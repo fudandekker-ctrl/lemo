@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/task_input.hpp"

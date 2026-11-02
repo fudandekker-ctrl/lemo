@@ -455,7 +455,7 @@ struct NativePlanningSession::Impl {
         for (size_t i = 0; i < columns.size(); ++i) {
             const p::PhysicalValueRef value{{info.node, info.outputs.front().port},
                 static_cast<uint32_t>(i), columns[i].value};
-            info.bindings.push_back({info.ref, value, bindings[i], logical_bindings[i],
+            info.bindings.push_back({info.ref, value, bindings[i],
                 NativeBindingDirection::Output, info.outputs.front().port, static_cast<uint32_t>(i)});
         }
         const auto id = info.ref.region;
@@ -546,7 +546,7 @@ struct NativePlanningSession::Impl {
         connection->context->RunFunctionInTransaction([&] {
             body = native_plan(op.Copy(*connection->context), columns);
         });
-        NativeRegionInfo info{ref, id, op.GetName(), path, description.outputs, {}, {}};
+        NativeRegionInfo info{ref, id, description.outputs, {}, {}};
         remember(std::move(info), std::move(body), bindings);
         return {id, 0};
     }
@@ -571,7 +571,7 @@ struct NativePlanningSession::Impl {
     void cut_region(d::LogicalOperator &op, const p::NodeDescription &description,
                     const std::vector<uint32_t> &path) {
         const auto ref = description.regions.front();
-        NativeRegionInfo info{ref, description.id, op.GetName(), path, description.outputs, {}, {}};
+        NativeRegionInfo info{ref, description.id, description.outputs, {}, {}};
         for (size_t side = 0; side < description.inputs.size(); ++side) {
             const auto &input = description.inputs[side];
             require(!input.columns.empty(), "zero-width region input is not connected");
@@ -613,7 +613,7 @@ struct NativePlanningSession::Impl {
                     for (size_t j = 0; j < i; ++j) repeated |= before[j] == before[i];
                     if (!repeated) replacements.Add(before[i], bindings[i]);
                     info.bindings.push_back({ref, {input.producer, static_cast<uint32_t>(i), input.columns[i].value},
-                        bindings[i], logical_bindings[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
+                        bindings[i], NativeBindingDirection::Input, input.port, static_cast<uint32_t>(i)});
                 }
                 copied->children[side] = std::move(child.plan);
                 d::ColumnBindingRewrite::ApplyToChild(copied, side, before, replacements);

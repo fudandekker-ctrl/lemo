@@ -1,4 +1,4 @@
-#include "cspark/duckdb/expression.hpp"
+#include "expression_builders.hpp"
 #include "cspark/duckdb/types.hpp"
 #include <duckdb.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -14,7 +14,6 @@
 namespace cspark {
 namespace {
 namespace d = duckdb;
-thread_local d::ClientContext *binding_context = nullptr;
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
 }
@@ -33,9 +32,7 @@ struct MetadataBinding {
     }
 };
 template <class Function> auto with_binding(Function &&function) {
-    if (binding_context) return function(*binding_context);
-    // Normal execution borrows its existing context; this fallback is only
-    // for descriptor builders outside an execution connection (e.g. fixtures).
+    // Only descriptor builders (e.g. fixtures) use this private metadata context.
     // DuckDB's allocator also owns TLS, which may be initialized after this
     // database. Destroy the database while that TLS is still alive, rather
     // than depending on cross-library thread-exit destructor order.
@@ -43,7 +40,6 @@ template <class Function> auto with_binding(Function &&function) {
     using Result = decltype(function(*metadata.connection->context));
     std::optional<Result> result;
     metadata.connection->context->RunFunctionInTransaction([&] {
-        DuckDBExpressionBinding scope(*metadata.connection->context);
         result = function(*metadata.connection->context);
     });
     return std::move(*result);
@@ -84,12 +80,8 @@ ScalarSignature scalar_signature(const std::string &name, const std::vector<Expr
     });
 }
 } // namespace
-DuckDBExpressionBinding::DuckDBExpressionBinding(d::ClientContext &context) : previous_(binding_context) {
-    binding_context = &context;
-}
-DuckDBExpressionBinding::~DuckDBExpressionBinding() { binding_context = previous_; }
 
-DataType common_numeric_type(DataType left, DataType right) {
+static DataType common_numeric_type(DataType left, DataType right) {
     if (left == right) return left;
     const auto a = decode_duckdb_type(left), b = decode_duckdb_type(right);
     require((a.IsNumeric() && b.IsNumeric()) ||
@@ -202,19 +194,4 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
 }
 
-void validate_duckdb_expression_signature(const Expression &value) {
-    require(bool(value),"missing expression signature");
-    Expression inferred;
-    switch (value->kind) {
-    case ExpressionKind::Scalar: inferred=scalar_expression(value->name,value->children); break;
-    case ExpressionKind::Add: case ExpressionKind::Subtract: case ExpressionKind::Multiply: case ExpressionKind::Divide:
-        require(value->children.size()==2,"arithmetic arity");
-        inferred=arithmetic_expression(value->kind,value->children[0],value->children[1]); break;
-    default: return;
-    }
-    require(inferred->type==value->type && inferred->nullable==value->nullable,"DuckDB expression result contract");
-    require(inferred->children.size()==value->children.size(),"DuckDB expression child count");
-    for(size_t i=0;i<value->children.size();++i)
-        require(inferred->children[i]->type==value->children[i]->type,"DuckDB expression requires explicit argument types");
-}
 } // namespace cspark

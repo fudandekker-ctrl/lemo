@@ -312,7 +312,6 @@ struct NetworkCoordinator::Impl {
     }
     Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         validate_output_candidate(request, result);
-        const auto &spec = request.spec;
         Selected selected{result, {}, worker, {}};
         for (const auto &file : result.outputs) {
             selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,

@@ -111,7 +111,6 @@ struct PhysicalStageTrace {
     std::vector<RegionRef> regions;
     std::vector<FragmentPortBinding> ports;
     std::optional<UnionFragmentPhase> union_phase;
-    std::optional<OutputRef> reused_exchange;
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;

@@ -1,3 +1,4 @@
+#include "expression_builders.hpp"
 #pragma once
 #include "cspark/plan/native_query.hpp"
 #include "cspark/plan/source_binding.hpp"

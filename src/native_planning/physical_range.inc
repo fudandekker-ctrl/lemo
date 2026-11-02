@@ -24,9 +24,8 @@ p::NodeDescription range_description(const std::vector<p::OutputRef> &parents, p
     return description;
 }
 void remember_range(const p::NodeDescription &description, NativeLogicalPlan body,
-        std::vector<NativeRegionInput> inputs, const d::vector<d::ColumnBinding> &logical_bindings,
-        const std::vector<uint32_t> &path) {
-    NativeRegionInfo info{description.regions.front(),description.id,body.root->GetName(),path,
+        std::vector<NativeRegionInput> inputs, const d::vector<d::ColumnBinding> &logical_bindings) {
+    NativeRegionInfo info{description.regions.front(),description.id,
         description.outputs,std::move(inputs),{}};
     for (const auto &input : info.inputs) {
         d::LogicalOperator *proxy = nullptr;
@@ -45,7 +44,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         require(bindings.size() == columns.size(), "Range input proxy width differs");
         for (size_t i = 0; i < columns.size(); ++i)
             info.bindings.push_back({info.ref,{input.producer,static_cast<uint32_t>(i),columns[i].value},
-                bindings[i],bindings[i],NativeBindingDirection::Input,input.port,static_cast<uint32_t>(i)});
+                bindings[i],NativeBindingDirection::Input,input.port,static_cast<uint32_t>(i)});
     }
     remember(std::move(info),std::move(body),logical_bindings);
 }
@@ -104,7 +103,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         bounds_body = native_plan(std::move(aggregate),bounds_columns);
     });
     const auto bounds_bindings = bounds_body.root->GetColumnBindings();
-    remember_range(bounds,std::move(bounds_body),{bounds_input},bounds_bindings,path);
+    remember_range(bounds,std::move(bounds_body),{bounds_input},bounds_bindings);
     auto bounds_node = std::make_unique<p::RangeBoundsNode>(bounds,bounds_spec);
     freeze_computation(*bounds_node); draft.add_node(std::move(bounds_node));
     auto broadcast = range_description({bounds_ref},bounds_columns,draft,false);
@@ -147,7 +146,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         projection->ResolveOperatorTypes(); route_body = native_plan(std::move(projection),route_columns);
     });
     const auto route_bindings = route_body.root->GetColumnBindings();
-    remember_range(route,std::move(route_body),{route_data,route_bounds},route_bindings,path);
+    remember_range(route,std::move(route_body),{route_data,route_bounds},route_bindings);
     auto route_node = std::make_unique<p::RangeRouteNode>(route,route_spec);
     freeze_computation(*route_node); draft.add_node(std::move(route_node));
     auto exchange = range_description({route_ref},route_columns,draft,false);
@@ -185,7 +184,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         projection->children.push_back(std::move(local_sort)); projection->ResolveOperatorTypes();
         sort_body = native_plan(std::move(projection),business_columns);
     });
-    remember_range(sorted,std::move(sort_body),{sort_input},original_output_bindings,path);
+    remember_range(sorted,std::move(sort_body),{sort_input},original_output_bindings);
     auto sorted_node = std::make_unique<p::SortNode>(sorted,sort_spec);
     freeze_computation(*sorted_node);
     draft.add_node(std::move(sorted_node));

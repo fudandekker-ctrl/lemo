@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
 #include "../registered_cluster_fixture.hpp"

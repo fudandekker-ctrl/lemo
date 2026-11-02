@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 #pragma once
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/cli/sql_execution.hpp"

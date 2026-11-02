@@ -1,3 +1,4 @@
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/analysis.hpp"

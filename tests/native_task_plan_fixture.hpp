@@ -1,3 +1,4 @@
+#include "expression_builders.hpp"
 #pragma once
 #include "native_task_fragment_fixture.hpp"
 
