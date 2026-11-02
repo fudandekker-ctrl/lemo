@@ -2201,6 +2201,7 @@ int main(int argc,char **argv) {
         test::verify_native_source_statistics(tables);
         test::state_codec_contracts::aggregate_state_contracts();
         test::state_codec_contracts::wide_integer_contracts();
+        test::state_codec_contracts::struct_value_contracts();
         std::vector<Scenario> scenarios;
         // One finest group spans both source files. Exporting its state must
         // not emit one independently finalized row per source partition.

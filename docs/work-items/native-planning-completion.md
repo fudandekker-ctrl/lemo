@@ -686,13 +686,17 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 聚焦报告 `runs/test-runner/20261102T081132Z-c1ae44dd/report.json`：`native_physical_pipeline` 13.93 秒通过，core 16.19 秒通过；聚合组普通 GROUPING、GROUPING SETS/ROLLUP/CUBE、NULL/重复/空集合、参数、INTEGER Describe 与缓存撤权全部越过原失败并通过，随后在另一项多列 COUNT 场景被拒绝。这个聚合入口整体仍为失败，不能将前段通过写成全部聚合通过。物理流水线证据覆盖既有显式 grouping set 与篡改拒绝；未运行上游测试套件，也未新增覆盖矩阵。
 
-### 另行处理：DISTINCT COUNT 的内部 STRUCT 键
+### 内部 STRUCT 键：精确类型已修复，浮点路由待拆分
 
-现存 SQL `SELECT count(user_id,amount),count(DISTINCT user_id,amount),count(DISTINCT amount,user_id) FROM business.native_values` 报 `physical_capability_unavailable: ... group hash type: STRUCT(__cspark_count_1 BIGINT, __cspark_count_2 BIGINT)`，不是环境或超时失败。
+原失败 SQL `SELECT count(user_id,amount),count(DISTINCT user_id,amount),count(DISTINCT amount,user_id) FROM business.native_values` 使用优化器产生的 STRUCT 分组键；原门禁报 `group hash type: STRUCT(__cspark_count_1 BIGINT, __cspark_count_2 BIGINT)`。修复沿通用 NativeValue codec，以同一递归判定支持规范编码的精确字段和嵌套 STRUCT，保留字段顺序、完整类型、容器/字段 NULL。不修改 `count_compat_arguments`、原有 FILTER、SQL/预期或超时，也不强制 Single。公共 Schema、Task 协议和状态权威未变。源码依据、分桶证明和限制归[内部值合同](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。
 
-已检查的项目调用链：`src/native_planning/query.cpp::count_compat_arguments` 为每个参数保留非 NULL 的聚合 FILTER，DISTINCT 的多列参数构成 struct_pack；原生关系优化后的去重聚合以该 STRUCT 为 group key，`physical.cpp` 的 group hash 类型门禁拒绝。当前 `state.cpp::native_value_codec_type` 仅支持 aggregate state、HUGEINT/UHUGEINT，不能从已有无损宽整数传输推断一般 STRUCT 已有合法 Shuffle/等价类合同。本轮不放开类型判断、不改成单节点，也不跳过该 SQL。
+聚焦报告 `runs/test-runner/20261102T085814Z-a35dec83/report.json`：`native_physical_pipeline` 12.72 秒通过，包含跨实例 codec 往返、嵌套值/精确值/NULL 容器区分及不支持类型拒绝；完整 `pg_native_query_aggregates` 入口运行 25.25 秒后失败。原 BIGINT 复合键和后续三参数 BOOLEAN 键的全局、分组、ROLLUP、空输入场景已越过；新的首个失败为 `regr_count(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION)` 产生的 DOUBLE STRUCT，后续场景未执行，不能记为全部聚合通过。这是产品能力边界，不是环境故障。
 
-下一步方案应从通用复合键边界处理：先核对固定 DuckDB 的复合键 Hash/等价比较、DISTINCT 关系改写和 NULL 语义，再决定沿现有键模型分解受证明的构造键，或扩展受控内部复合值的类型/编码/Hash 合同。前者须保持字段顺序、嵌套结构与 NULL 语义，不能对任意 STRUCT 盲目摊平；后者影响 PP 键身份、Shuffle 表示、Worker 恢复和比较一致性，不能只放开一处白名单。推荐先评估构造型结构键：固定 DuckDB 的 `struct_extract(struct_pack(...))` 折叠规则已展示按类型字段还原的模式，其 DISTINCT 改写测试要求保留 NULL-only 组、混合普通/DISTINCT 聚合与 FILTER 错误求值。若能在通用 LP→PP 键边界证明构造、NULL 状态和消费关系，并消除 STRUCT 跨边界，优先复用现有标量键/传输；不得只针对 COUNT SQL 做特判，或把任意可空/嵌套 STRUCT 直接摊平。不能证明该路径时，再讨论受控复合值的类型/编码/Hash 扩展。已读 `struct_extract_struct_pack_folding.cpp` 与 `distinct_aggregate_rewrite.test`，尚未完成该复合键机制的完整上游及消费者核对，不宣称方案已实现或验证；此项留待讨论后实施。
+**处理决定（2026-11-02）：按用户要求暂缓浮点复合键改造。** 后续按通用方案处理，不针对 COUNT/REGR_COUNT；恢复实施前核对固定 DuckDB Hash 源码和测试，再确定路由列及分布证明的改动范围。当前先排查聚合入口中被该失败阻断的剩余场景；已知失败继续保留，不以跳过或修改预期声明入口通过。
+
+后续诊断报告 `runs/test-runner/20261102T090535Z-ea19f9d1/report.json`：仅临时把多参数聚合循环改为逐例收集 AssertionError 并继续，函数结束强制汇总失败；运行后原测试文件完整恢复，没有留下 skip/xfail 或改 SQL/预期。入口 33.38 秒完成，仍记失败。20 个循环场景中仅 4 个失败，均为上述 DOUBLE STRUCT：全局、GROUP BY、ROLLUP、空输入；其余 16 个及循环后全部断言执行通过，包括 100 参数/超限错误、窗口、generic/custom 参数、Describe/Portal、原聚合 ACL、溢出及失败后继续查询、Join 后的分组/全局聚合、HAVING、NULL/空输入和结果类型。本次未观察到第二个独立问题。日志原有的多参数组 PASS 文本不是整组通过证据，须以最终汇总的 4 个失败为准；此报告是临时诊断制品的观测，不是恢复后正式测试入口通过。
+
+浮点问题不宜用放开白名单修复：DuckDB 无损序列化保留浮点表示，分组等值却将正负零及 NaN 视为相等，按整个信封字节 Hash 可能把同组值分到不同桶。pack 时规范化浮点原值又可能改变后续表达式观察到的符号/表示。最小可靠后续方案是将内部复合值与路由键分离：保留无损信封，产生固定 DuckDB 原生等值 Hash 的专用路由列，PP 冻结其计算来源和完整类型身份，Exchange 按该列聚集，Worker 解包原值完成实际比较；Hash 碰撞只影响分桶、不替代比较。该方案需联动 PP 分布证明、片段输出及 Shuffle 路由，须先核对固定上游 Hash/嵌套 NULL/NaN 源码与测试再实现，不能只改 COUNT/REGR_COUNT，也不扩展公共 STRUCT/PG 返回能力。
 
 ### RIGHT JOIN 的实际根因与修复
 
@@ -714,4 +718,4 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 最终报告 `runs/test-runner/20261102T084244Z-ac3e8d5b/report.json`：11 个主入口中 10 个通过，唯一失败为聚合入口原有的 STRUCT 分组键能力拒绝。完整 core、scalars、joins（42.37 秒）、scopes、windows（43.95 秒）、物理流水线（17.79 秒）、原生片段 codec/真实网络、Worker 计算、模块边界均通过，documentation 通过（287 文件、0 错误/提示）。不跳过聚合入口，不把其失败点后的场景记作通过。
 
-本轮未新增测试矩阵或改动原 SQL/预期；临时诊断已还原。最终交互回归运行一次，聚焦迭代及旧制品报告分别保留；未跑整仓或上游测试套件，不外推为物理多机、其他平台或性能结论。STRUCT 的方案仍需讨论后实施，补覆盖和提速后置。
+本轮未新增测试矩阵或改动原 SQL/预期；临时诊断已还原。最终交互回归运行一次，聚焦迭代及旧制品报告分别保留；未跑整仓或上游测试套件，不外推为物理多机、其他平台或性能结论。上文随后记录 STRUCT 的受控修复及新暴露的浮点路由缺口；补覆盖和提速后置。
