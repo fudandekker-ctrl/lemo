@@ -750,6 +750,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 本批最终报告 `runs/test-runner/20261102T094936Z-ba33a2fe/report.json`：pipeline 14.36 秒、mapping 1.31 秒、errors 0.78 秒、boundaries 4.40 秒、state_codec 0.32 秒、reuse 17.50 秒、adaptive 5.27 秒、optimizations 6.14 秒、window_group_limit 3.65 秒全部通过；runner 39 项、documentation 6 项通过。所选九个 C++ 入口覆盖同一制品的新分派与既有别名，原关系结果矩阵、映射 oracle/拒绝及实际错误反馈全部保留。产品实现未变，未重跑 PG/全仓；不以此次耗时和旧报告比较作提速结论。关系场景的聚合、Join、排序等结果矩阵仍在默认 execution，后续按查询对象依赖继续拆分；浮点键、额外覆盖和提速后置。
 
+### C++ 关系结果矩阵按行为拆分
+
+原默认 execution 矩阵按查询对象依赖分为基础读取/Filter/Project/空输入（保留 `native_physical_pipeline`）、`native_physical_joins`、`native_physical_ordering`、`native_physical_aggregates`。Join 组拥有等值/Outer/Broadcast/非等值、NULL 扩展、重复输入、Join 后聚合与未需求 CAST；排序组拥有 Sort/Range/空域/切片与嵌套 Top-N Join；聚合组拥有跨文件完整分组、10 万行 fact/重复维表状态、普通/分阶段/压缩聚合、分组与全局收尾、共享消费者及零需求。原十个连续构造块恰好各归一组，迁移仅改缩进，token 对照一致；每块附带的物理证明和查询修改留在同一构造器，不按名称过滤一个仍执行全量前提的大包。基础、排序组显式恢复其原 scan/empty 对象；Join 组恢复写入/Schema/nonnull 前提，聚合组保留原全部数据行数、NULL 规则和统计。所有结果仍走同一三分区编译、注册 Coordinator/双 Worker 执行与原结果/顺序/无序 LIMIT 子集断言。默认集合纳入新三项，均沿用 60 秒、resource_2 和真实 IT 标签，不改产品实现、浮点键、覆盖或性能配置。唯一场景责任归[夹具表](../testing/README.md#已拆分场景的断言所有权)。
+
+本批最终报告 `runs/test-runner/20261102T095613Z-1fb7aa38/report.json`：基础 pipeline 3.08 秒、joins 7.46 秒、ordering 3.91 秒、aggregates 25.93 秒，以及 boundaries/mapping/errors/state_codec/reuse/adaptive/optimizations/window_group_limit 共十二个入口全部通过；runner 39 项、documentation 6 项通过。新四组分别独立构造并执行原场景，原十个构造块的 SQL/选项/物理证明和共用执行/比较循环保留；构建与实际注册预检已先完成。产品实现未变，未重复 PG/全仓回归，不以不同轮次耗时推导提速。原关系结果矩阵至此有四个行为入口；单项 `native_physical_pipeline` 通过只代表基础组，聚合组内部的状态/收尾/共享需求仍是一个完整行为包，不宣称所有测试已细分到底。浮点问题、额外覆盖和性能优化继续后置。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
