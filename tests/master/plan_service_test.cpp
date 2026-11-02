@@ -1,3 +1,4 @@
+#include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/client.hpp"
@@ -23,6 +24,7 @@
 #include <thread>
 #include <unistd.h>
 using namespace cspark;
+using cspark::test::read_remote_result;
 namespace fs=std::filesystem;
 namespace {
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }

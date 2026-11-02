@@ -358,7 +358,7 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 旧 Task v1～v5、携带 protobuf TaskSpec 字段 5/8 的载荷和非空旧执行图槽明确拒绝。旧 LocalPlan 发布请求因此不再支持核对/释放；失败保留原恢复目录与数据，不自动删除或迁移。其他原生历史请求、Catalog 和表格式恢复不由此改变。详见[Task 协议](protocols/task.md)。
 
-inventory 文本解码仅归测试夹具；任务状态通知测试直接接收 protobuf。单次 Attempt 计时在客户端和 Coordinator 间传 owned 值，日志只在诊断输出边界编码。测试故障宿主与 CLI 共用生产 Worker，故障注入不进入生产执行器。
+远端结果清单的磁盘解析仅归 `tests/remote_result_fixture.hpp`；生产 QueryService 消费 live Coordinator 返回的选中文件列表，清单文件继续作为诊断产物。inventory 文本解码仅归测试夹具；任务状态通知测试直接接收 protobuf。单次 Attempt 计时在客户端和 Coordinator 间传 owned 值，日志只在诊断输出边界编码。测试故障宿主与 CLI 共用生产 Worker，故障注入不进入生产执行器。
 
 ### 单一查询提交合同
 

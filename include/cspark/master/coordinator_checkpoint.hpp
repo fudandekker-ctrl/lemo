@@ -1,9 +1,10 @@
 #pragma once
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/coordinator.hpp"
+#include "cspark/plan/native_adaptive.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+class AqeTelemetry;
 struct CoalescedResultPlan;
 struct Materialization;
 // Live query authority: validates adaptive revisions without recovery records.
@@ -28,6 +29,4 @@ QueryFence read_query_fence(const std::filesystem::path &directory, const std::s
 // Records expected bytes before final publication. Only fixed query artifacts are allowed.
 void save_query_publication(const std::filesystem::path &directory, const std::string &query,
                             const std::string &artifact, const std::filesystem::path &staged);
-// Parse a bounded remote selection; availability is separate from publication.
-std::vector<RemoteResultFile> read_remote_result(const std::filesystem::path &directory, const std::string &query);
 } // namespace cspark
