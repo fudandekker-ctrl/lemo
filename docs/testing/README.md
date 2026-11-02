@@ -295,6 +295,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 `master_control` 分组验证：`runs/test-runner/20261102T101059Z-4a14e99a/report.json` 中 callbacks 2.33 秒、status 4.23 秒、recovery 5.39 秒通过；默认 scheduling 在 `scheduling_cycle` 的原 1024 Task/256 candidate、函数内 3 秒上限报 `cycle did not finish`（入口 4.87 秒），不是环境准备或 CTest 30 秒超时。仅隔离该入口、保持同一代码/原数据/上限及 `--jobs 4` 复核，`runs/test-runner/20261102T101206Z-d6a6589f/report.json` 中 scheduling 完整通过（2.50 秒），其后的调度断言均执行；不能把首轮写成四项通过。一次耗时波动仍未定位，未证明并行负载是原因，不放宽上限或改变调度实现。本轮 runner 39 项、documentation 6 项通过；不重复未变的 PG/物理流水线/全仓，浮点问题、补覆盖和提速继续后置。分组只移动原函数调用与模式循环，函数体/故障强度/等待上限/断言保持，所有原场景默认注册恰好一份。
 
+控制面拆分合并远端物理优化器职责调整 `75d2fcc4` 后，报告 `runs/test-runner/20261102T101731Z-5d146895/report.json` 中四个控制面入口、模块边界和 documentation 均通过；这是合并制品的聚焦证据，不证明此前 3 秒波动已定位或修复，也不外推远端优化器全部行为。
+
 `pg_native_query*` 的 E2E 只固定公开原生入口、编译/Explain/执行交接、精确结果与错误、Describe/缓存/权限/取消行为。移除固定 Stage 数/ID、片段 scope/protocol 编号和过时策略文案，也不把无 Gather 或共享 producer 数量当成所有合法优化配置的硬要求；这些内部合同由 `native_physical_contract`、`native_physical_pipeline`、`native_physical_reuse`、`native_physical_optimizations`、`native_fragment_codec`、`task_protocol` 及 Worker 合同按各自实际范围负责。取消场景从实际 Explain 读取 result-stage/task 身份后等待其真实派发，不用旧 Stage/task 编号推测。
 
 PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... stored_bytes=...` 或优化器描述文字；正式入口保留原 SQL 行袋、当前 native 计划及显式开关验证，分布证明、统计和合法广播侧由物理管线的合同与自适应组维护。生命周期组显式准备原来由 SQL 大包提供的 oracle orders 视图，不依赖另一测试先运行。
