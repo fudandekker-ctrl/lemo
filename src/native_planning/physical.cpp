@@ -422,7 +422,7 @@ struct NativePlanningSession::Impl {
         config.SetOptionByName(d::Identifier("enable_external_access"), d::Value::BOOLEAN(false));
         config.SetOptionByName(d::Identifier("autoload_known_extensions"), d::Value::BOOLEAN(false));
         config.SetOptionByName(d::Identifier("autoinstall_known_extensions"), d::Value::BOOLEAN(false));
-        apply_native_optimizer_options(config, options.optimizer, false);
+        apply_native_optimizer_options(config, options.optimizer);
         database = std::make_unique<d::DuckDB>(nullptr, &config);
         connection = std::make_unique<d::Connection>(*database);
     }
