@@ -726,6 +726,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 本批最终报告 `runs/test-runner/20261102T091829Z-6021a212/report.json`：windows 25.92 秒、range 14.60 秒、scalars 8.88 秒、parameters 7.87 秒、types 5.75 秒全部通过；runner 39 项、documentation 6 项通过。只运行本次改变入口/组织的五组和 runner/文档合同，产品实现未变，复用上一批物理/聚合制品证据；未重跑整仓，也不以本批通过覆盖 counts 的已知浮点失败。源文件/依赖/注册预检与逐语句对照均已完成，没有调整超时、数据规模或计算配置来取得通过。
 
+### Join 与集合运算测试按行为拆分
+
+`pg_native_query_joins` 保留等值外连接语义，非等值/计算键/非整数键完整域迁至 `pg_native_query_join_keys`，多关系/嵌套 Join 树迁至 `pg_native_query_join_trees`；原六条缓存撤权断言按 Prepared Statement 所有权迁往 joins（四条）和 join_trees（两条），各自建立原 cspark_reader 角色。`pg_native_query_scopes` 保留作用域、DISTINCT/UNION/共享 CTE、裁剪/需求和缓存撤权，INTERSECT/EXCEPT DISTINCT/ALL 的完整元组行袋及参数消费者迁至 `pg_native_query_set_operations`。职责归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。原场景体与六条 ACL 断言逐语句对照保留；作用域顶层语句的 AST 多重集一致，集合运算独立于后续 CTE/会话。默认集合包含全部新入口，仍用原 PG/master/双 Worker fixture、五分区请求、原数据/SQL/结果/错误和 180 秒期限。仅拆组织和入口，不改产品能力、补覆盖、提速或浮点键。
+
+本批最终报告 `runs/test-runner/20261102T092654Z-55b3037b/report.json`：joins 20.06 秒、join_keys 12.47 秒、join_trees 16.57 秒、scopes 16.59 秒、set_operations 14.00 秒全部通过；runner 39 项和 documentation 6 项通过。预检确认实际注册与资源标签，运行包含独立缓存撤权前提及原结果/错误/排序断言。产品实现没有变化，未重复无关聚合/窗口/标量或全仓回归；counts 的浮点键失败及此前一次 ROLLUP 超时的未定位记录继续保留。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
