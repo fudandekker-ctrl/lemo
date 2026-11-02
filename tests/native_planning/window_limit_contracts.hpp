@@ -44,7 +44,7 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
         query.native_blocks.push_back(std::move(outer));query.native_root=2;return query;
     };
     auto candidate_count=[](const ExecutionPlan &plan) {
-        size_t count=0;for(const auto &stage:plan.stages)
+        size_t count=0;for(const auto &stage:expand_native_execution_regions_for_validation(plan).stages)
             count+=stage.native_fragment && stage.native_fragment->partitioning.scope==NativePartitionScope::PartialWindow;
         return count;
     };
@@ -56,12 +56,11 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
         const auto extra=function=="dense_rank" && nulls_first ? ",rank() OVER("+partition+"ORDER BY "+order+") other_rank" : std::string{};
         auto expected=rows(db,"SELECT * FROM (SELECT *,"+function+"() OVER("+partition+"ORDER BY "+order+") rk"+extra+" FROM "+scan+") WHERE rk<=2");
         std::sort(expected.begin(),expected.end());
-        for(unsigned mode=0;mode<3;++mode) {
+        for(unsigned mode=0;mode<2;++mode) {
             std::cout<<"RUN WindowGroupLimit "<<scenario<<" mode "<<mode<<std::endl;
-            NativePlanningOptions options;options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=mode!=0;
-            options.narrow_pipeline=mode!=2;const auto plan=compile_native_query(query,tables,3,options);
+            NativePlanningOptions options;options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=mode!=0;const auto plan=compile_native_query(query,tables,3,options);
             check(candidate_count(plan)==(mode?1:0),"WindowGroupLimit switch/recognition changed");
-            if(mode)for(const auto &stage:plan.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::PartialWindow) {
+            if(mode)for(const auto &stage:expand_native_execution_regions_for_validation(plan).stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::PartialWindow) {
                 check(stage.tasks.size()>=3,"local candidates collapsed the input partitions");
                 TaskSpec spec;spec.identity={"window-limit-wire",1,1,0};spec.output_directory=root/"wire-only";
                 spec.native_fragment=stage.native_fragment;spec.inputs={{files.front(),0}};
@@ -93,6 +92,39 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
         ++scenario;
     }
     auto query=make_query("rank",1,false);
+    // Native construction remains independent of the optional optimizer.
+    // The entry layer supplies a selector; absence conservatively keeps full Window.
+    const auto pp_candidates = [](const p::DraftPhysicalPlan &plan) {
+        size_t count=0;
+        for(const auto &entry:plan.plan().nodes())count+=entry.second->kind()==p::PhysicalNodeKind::WindowGroupLimit;
+        return count;
+    };
+    PhysicalBuildOptions build_options;build_options.buckets=3;
+    auto conservative=build_native_physical_query(query,tables,build_options);
+    check(pp_candidates(conservative.plan)==0,"bridge applied WindowGroupLimit without a selector");
+    bool called=false;
+    build_options.window_group_limit_selector=[&](const auto &candidates) {
+        called=true;check(!candidates.empty(),"bridge lost proven rank candidates");
+        return p::select_window_group_limits(candidates);
+    };
+    auto chosen=build_native_physical_query(query,tables,build_options);
+    check(called && pp_candidates(chosen.plan)==1,"bridge did not apply independent WindowGroupLimit choice");
+    for(unsigned field=0;field<4;++field) {
+        bool reached=false;
+        build_options.window_group_limit_selector=[&](const auto &candidates) {
+            reached=true;auto selected=p::select_window_group_limits(candidates);
+            check(!selected.empty(),"forged choice fixture lost its native proof");
+            if(field==0)selected.front().window+=1000;
+            if(field==1)selected.front().function+=1000;
+            if(field==2)++selected.front().limit;
+            if(field==3)selected.push_back(selected.front());
+            return selected;
+        };
+        bool rejected=false;
+        try{(void)build_native_physical_query(query,tables,build_options);}
+        catch(const p::InvalidPhysicalPlan &){rejected=true;}
+        check(reached && rejected,"bridge trusted an unproven or duplicate WindowGroupLimit selection");
+    }
     for(unsigned shape=0;shape<5;++shape) {
         auto bad=shape==4?make_query("rank",1,false,true):query;auto &outer=bad.native_blocks.back();
         const auto rank=bind_column(1,"d",outer.inputs[0].schema,"rk");

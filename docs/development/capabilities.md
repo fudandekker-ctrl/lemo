@@ -18,7 +18,7 @@
 |---|---|---|
 | Scan / Filter / Project / Empty / VALUES | 固定来源及完整列绑定；typed empty 零行、无源 seed 仅一次，VALUES 保留行袋与共同类型。内部零列关系以 RowWitness 保护行数，公开零列仍拒绝 | `physical.cpp::source/local/build/extended`、`query.cpp::composition_query` |
 | Hash Join | 从真实 LP 选择首个可支持的同型直接等值或 NOT DISTINCT 键分桶；完整残余谓词继续执行。所选 Inner/Outer/Semi/Anti 仍分别接受原生类型与输入域核验，不声称复合分发键 | `physical.cpp::relational` |
-| Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、master `physical.cpp::select_broadcast_join/optimize_physical_plan` |
+| Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、`optimizer/broadcast.cpp::select_broadcast_join/optimize_physical_plan` |
 | 非等值 / Cross / Any Join | 普通纯 comparison 非等值 Inner 使用左流分区、右完整复制；无合格分区规格的形态使用显式完整域 SingleJoin。该节点不提供 Outer 非等值分区算法或通用失败后备 | `physical.cpp::relational/extended` |
 | 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
 | 显式 Partial / Merge / Final | `state_aggregates` 默认为 false；开启后只接受具备状态回调、布局和原生 codec 的已准入聚合，资格不符明确拒绝。默认不由自有规则自动拆分，DuckDB 自身关系改写另按真实 LP 承接 | `physical_aggregate.inc`、`NativePlanningOptions` |
@@ -28,7 +28,7 @@
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
 | Range Sort | `range_sort` 编译 API 显式启用既有单键 min/max、路由和末端桶内排序；默认 false，要求支持的可见键及末端形态，不是自动 Range 或采样均衡策略 | `physical_range.inc`、`NativePlanningOptions` |
 | Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 当前仍完整 Single，不能沿用旧 HashWindow 或自建惰性窗口机制的支持声明 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
-| 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `physical_window_limit.inc` |
+| 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window_limit.inc` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_subquery.inc`、`physical_shared.inc` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_subquery.inc` |
 | 内部状态和宽整数 | AggregateState、HUGEINT/UHUGEINT 经固定构建/完整类型签名的 BLOB 信封跨 PP/Exchange/SharedRead 传输；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_private_states.inc`、`physical.cpp` |
@@ -49,7 +49,7 @@
 
 | AQE 物理 Join | 保留冻结物理计划及原生区域，基于当前物化选择动态广播或热点块配对，保留原输出 Exchange 并重绑消费者 | 三规则独立开关；具体前沿、预算及保守跳过范围见[物理修订合同](../design/physical-plan.md#物化输入上的物理-join-修订)，不是通用逻辑重优化 |
 
-源码：[内核规则映射](../../src/native_planning/optimizer.cpp)、[初始选择与必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/master/planning/physical_reuse.cpp)、[统一编译及组合开关](../../src/cli/sql_execution.cpp)、[当前 AQE 选择器](../../src/master/planning/dataset.cpp)、[Coordinator 激活](../../src/master/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本次未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
+源码：[内核规则映射](../../src/native_planning/optimizer.cpp)、[独立初始选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[统一编译及组合开关](../../src/cli/sql_execution.cpp)、[当前 AQE 选择器](../../src/master/planning/dataset.cpp)、[Coordinator 激活](../../src/master/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本次未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
 
 ## 支持范围与源码坐标
 

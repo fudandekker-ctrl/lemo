@@ -56,12 +56,6 @@ struct EncodedPhysicalFragment {
     NativeTaskFragment fragment;
     std::vector<FragmentPortBinding> ports;
 };
-struct FusedPhysicalFragment {
-    NativeTaskFragment fragment;
-    std::map<uint32_t, uint32_t> producer_ports, consumer_ports;
-};
-using NativeFragmentComposer = std::function<std::optional<FusedPhysicalFragment>(
-    const NativeTaskFragment &, const NativeTaskFragment &, uint32_t)>;
 using NativeFragmentFactory = std::function<EncodedPhysicalFragment(const FragmentRequest &)>;
 struct ExchangeReuseField {
     PhysicalValueRef representative, requested;
@@ -92,7 +86,8 @@ private:
     ExchangeReuseAnalysis proof_;
     std::map<OutputRef,OutputRef> references_;
 };
-PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &,
+// Mandatory pure contract verification, independent of optional selection.
+void validate_physical_exchange_reuse_analysis(const PreparedPhysicalPlan &,
     const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseProofVerifier &);
 void validate_physical_exchange_reuse(const PreparedPhysicalPlan &, const PartitionedPhysicalPlan &,
     const PhysicalExchangeReusePlan &, const ExchangeReuseProofVerifier &);
@@ -112,11 +107,10 @@ struct PhysicalStageTrace {
     std::vector<RegionRef> regions;
     std::vector<FragmentPortBinding> ports;
     std::optional<UnionFragmentPhase> union_phase;
+    uint32_t computation = 0; // Pre-assembly identity inside the native region.
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;
-    bool narrow_pipeline = false;
-    NativeFragmentComposer compose;
 };
 struct LoweringResult {
     PlanIdentity identity;

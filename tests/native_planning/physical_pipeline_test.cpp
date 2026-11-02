@@ -1,3 +1,4 @@
+#include "cspark/optimizer/physical.hpp"
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
@@ -56,6 +57,48 @@ void check(bool value, const std::string &message) {
 }
 // These fixtures have no business BLOBs. Every codec must belong to an
 // external file column; a typed internal edge must contribute no codecs.
+void verify_default_execution_regions(const TableCatalog &tables) {
+    auto scan = test::scan_query_fixture("l",tables.at("l"));
+    const auto k = test::query_column(scan,1,"k"), v = test::query_column(scan,1,"v");
+    test::query_outputs(scan,{{"k",k},{"next",arithmetic_expression(ExpressionKind::Add,v,integer_expression(1))}});
+    NativePlanningOptions options;
+    options.optimizer.rules[NativeOptimizerRule::TopN] = false;
+    const auto local = compile_native_query(scan,tables,3,options);
+    check(local.stages.size() == 1 && local.stages.front().exchanges.empty() &&
+        is_native_region(*local.stages.front().native_fragment), "Source/Project must execute in one default Stage");
+    scan.native_blocks[0].order = {{k,false,false}};
+    scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
+    const auto sorted = compile_native_query(scan,tables,3,options);
+    check(sorted.stages.size() == 2, "Gather/Sort/Limit created an operator Stage");
+    const auto sink = std::find_if(sorted.stages.begin(),sorted.stages.end(),
+        [&](const auto &stage) { return stage.id == sorted.result_stage; });
+    check(sink != sorted.stages.end() && is_native_region(*sink->native_fragment), "Sort and Limit did not share a region");
+    const auto region = decode_native_region(*sink->native_fragment);
+    check(region.nodes.size() >= 2 && sink->tasks.size() == 1, "complete sorted region lost its Single domain");
+    const auto spec = plan_task_spec(sorted,*sink,sink->tasks.front(),{"region-contract",sink->id,0,0},"/region");
+    check(required_task_protocol(spec) == 36 && !task_protocol_compatible(spec,35) &&
+        task_protocol_compatible(spec,36), "region failed to gate old Workers");
+    check(encode_task_spec(decode_task_spec(encode_task_spec(spec))) == encode_task_spec(spec), "region Task codec changed graph");
+    const auto rejects = [&](auto action) {
+        bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+        check(rejected,"invalid execution region was accepted");
+    };
+    rejects([&] {
+        auto bad = region; bad.nodes.back().inputs.front().node = bad.nodes.size() + 1;
+        bad.nodes.back().inputs.front().external = 0;
+        (void)make_native_region(std::move(bad),sink->native_fragment->sources);
+    });
+    rejects([&] {
+        auto bad = sorted; bad.stages.back().tasks.front().input_ports.front().inputs.clear(); validate_plan(bad);
+    });
+    rejects([&] {
+        auto bad = sorted; bad.stages.back().tasks.front().input_ports.front().read_group = 99; validate_plan(bad);
+    });
+    auto join = test::join_query_fixture(tables,"l","r"); options.auto_broadcast = false;
+    const auto joined = compile_native_query(join,tables,3,options);
+    check(joined.stages.size() == 3,"two Hash Exchanges and their Join should form three Stages");
+    std::cout << "PASS default execution regions and mandatory boundary contracts" << std::endl;
+}
 void verify_task_boundary_codecs(const ExecutionPlan &plan) {
     for (const auto &stage : plan.stages) {
         const auto verify = [&](const NativeTaskFragment &fragment) {
@@ -238,10 +281,11 @@ void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &t
         return encode_native_region(*build.session,request);
     });
     validate_plan(lowered.execution);
-    const auto found=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),[](const PlanStage &stage){
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto found=std::find_if(proof.stages.begin(),proof.stages.end(),[](const PlanStage &stage){
         return stage.native_fragment->partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin;
     });
-    check(found!=lowered.execution.stages.end() && found->tasks.size()==stream_domain.size(),"non-equi Join did not inherit streamed Tasks");
+    check(found!=proof.stages.end() && found->tasks.size()==stream_domain.size(),"non-equi Join did not inherit streamed Tasks");
     const auto fragment=*found->native_fragment;
     check(fragment.format_version==20 && native_task_protocol(fragment)==29 && fragment.partitioning.keys.empty(),
         "non-equi Join masqueraded as equality hash keys");
@@ -254,7 +298,7 @@ void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &t
         check(rejected,"native decoder accepted swapped non-equi source roles");
     }
     auto reject=[&](auto mutate,const char *message){
-        auto plan=lowered.execution;
+        auto plan=proof;
         auto &stage=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const PlanStage &value){return value.id==found->id;});
         mutate(stage);bool rejected=false;try{validate_plan(plan);}catch(const std::exception &){rejected=true;}
         check(rejected,message);
@@ -663,7 +707,7 @@ void verify_nested_grouping_states(const TableCatalog &tables) {
     query.native_blocks.push_back(std::move(outer)); query.native_root = 2; query.native_query_version = 20;
     test::verify_private_state_contracts(query,tables);
     for (bool enabled : {false, true}) {
-        NativePlanningOptions options; options.narrow_pipeline = enabled;
+        NativePlanningOptions options;
         verify_task_boundary_codecs(compile_native_query(query, tables, 3, options));
     }
     auto &windowed = query.native_blocks.back();
@@ -1333,7 +1377,8 @@ physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const Ta
 void verify_input_read_contracts(const NativeQuery &query, const TableCatalog &tables) {
     namespace p = cspark::physical;
     for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
-        const auto lowered = broadcast_input_plan(query,tables,mode);
+        auto lowered = broadcast_input_plan(query,tables,mode);
+        lowered.execution = expand_native_execution_regions_for_validation(lowered.execution);
         const auto found = std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
             [](const PlanStage &stage) { return stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin; });
         check(found != lowered.execution.stages.end(),"input-read fixture lost Join Stage");
@@ -2114,16 +2159,34 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
     }
 }
 
+#include "pipeline_basic_scenarios.hpp"
+#include "pipeline_joins_scenarios.hpp"
+#include "pipeline_ordering_scenarios.hpp"
+#include "pipeline_aggregates_scenarios.hpp"
+#include "pipeline_aggregate_states_scenarios.hpp"
+#include "pipeline_aggregate_finalize_scenarios.hpp"
+#include "pipeline_aggregate_demand_scenarios.hpp"
+#include "pipeline_boundary_checks.hpp"
+#include "pipeline_mapping_execution.hpp"
+#include "pipeline_errors_execution.hpp"
 #include "window_limit_contracts.hpp"
 
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
-        std::string(argv[1])=="--optimizations-only")) && !(argc==3 && std::string(argv[1])=="--optimization-group")) {
+        std::string(argv[1])=="--optimizations-only")) && !(argc==3 && (std::string(argv[1])=="--optimization-group" ||
+            std::string(argv[1])=="--pipeline-group"))) {
         std::cerr<<"unknown physical pipeline scenario\n";return 1;
     }
     if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
         try { test::audit_native_optimizer_inputs(audit); return 0; }
         catch (const std::exception &error) { std::cerr<<error.what()<<std::endl; return 1; }
+    }
+    const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
+    if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "codec" &&
+        pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
+        pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
+        pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
+        std::cerr << "unknown physical pipeline group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
     try {
@@ -2180,9 +2243,6 @@ int main(int argc,char **argv) {
             }
             fs::remove_all(root);return 0;
         }
-        window_nonnull_output_contracts(tables);
-        null_safe_boolean_proof_contracts(tables);
-        scalar_null_skipping_proof_contracts(tables);
         const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
         write(allnull,"(1,NULL),(2,NULL)");
         write(wide_a,"(1,9223372036854775807),(2,NULL)");
@@ -2197,620 +2257,40 @@ int main(int argc,char **argv) {
         auto nonnull_schema = schema;
         for (auto &field : nonnull_schema) field.nullable = false;
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
-        closed_window_proof_contracts(tables);
-        integer_series_nonnull_contracts(tables);
-        empty_output_nonnull_contracts();
-        union_local_contracts(tables);
-        grouped_union_proof_contract(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
-        test::verify_native_source_statistics(tables);
-        test::state_codec_contracts::aggregate_state_contracts();
-        test::state_codec_contracts::wide_integer_contracts();
+        if (pipeline_group == "boundaries" || pipeline_group == "codec") {
+            if (pipeline_group == "boundaries") verify_pipeline_boundaries(tables);
+            else {
+                test::state_codec_contracts::aggregate_state_contracts();
+                test::state_codec_contracts::wide_integer_contracts();
+                test::state_codec_contracts::struct_value_contracts();
+            }
+            fs::remove_all(root); return 0;
+        }
+        if (pipeline_group == "mapping" || pipeline_group == "errors") {
+            {
+                WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
+                WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
+                first.start(); second.start();
+                if (pipeline_group == "mapping")
+                    verify_pipeline_mapping(tables,root,first,second,db,left,right);
+                else verify_pipeline_errors(tables,root,first,second,db,left,right);
+            }
+            fs::remove_all(root); return 0;
+        }
         std::vector<Scenario> scenarios;
-        // One finest group spans both source files. Exporting its state must
-        // not emit one independently finalized row per source partition.
-        auto rollup_boundary=aggregate_query(tables.at("l"),true);
-        rollup_boundary.native_blocks[0].grouping_sets={{0},{},{0}};
-        {
-            auto built=build_native_physical_query(rollup_boundary,tables);
-            bool state=false;
-            for(const auto &entry:built.plan.plan().nodes()) {
-                check(entry.second->kind()!=physical::PhysicalNodeKind::PartialAggregate,
-                    "logical GroupingSets export was mistaken for distributed Partial");
-                for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
-                    state |= column.role==physical::ValueRole::AggregateState;
-            }
-            check(state,"multi-file grouping fixture did not exercise native state export");
-        }
-        scenarios.push_back({"state_export_complete_groups_across_files",rollup_boundary,
-            "SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY GROUPING SETS ((k),(),(k))"});
-        const auto partial_fact=root/"partial fact.parquet",partial_dim=root/"partial dim.parquet";
-        const auto partial_fact_b=root/"partial fact b.parquet",partial_empty=root/"partial empty.parquet";
-        const std::string partial_rows="SELECT CASE WHEN i%997=0 THEN NULL ELSE (i%1000)::BIGINT END k, "
-            "CASE WHEN i%13=0 THEN NULL ELSE ((i*17)%100)::DOUBLE END v FROM range(100000) t(i)";
-        db.query("COPY ("+partial_rows+" WHERE i<50000) TO "+sql_string(partial_fact.string())+" (FORMAT PARQUET)");
-        db.query("COPY ("+partial_rows+" WHERE i>=50000) TO "+sql_string(partial_fact_b.string())+" (FORMAT PARQUET)");
-        db.query("COPY ("+partial_rows+" WHERE false) TO "+sql_string(partial_empty.string())+" (FORMAT PARQUET)");
-        db.query("COPY (SELECT (i%1000)::BIGINT k, ((i%1000)%7)::BIGINT a, ((i%1000)%11)::BIGINT b, ((i%1000)%13)::BIGINT c, ((i%1000)%17)::BIGINT d FROM range(2000) t(i)) TO "+
-            sql_string(partial_dim.string())+" (FORMAT PARQUET)");
-        Schema partial_fact_schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::Double},true}};
-        Schema partial_dim_schema{{1,"k",{TypeKind::BigInt},true},{2,"a",{TypeKind::BigInt},true},
-            {3,"b",{TypeKind::BigInt},true},{4,"c",{TypeKind::BigInt},true},{5,"d",{TypeKind::BigInt},true}};
-        tables.emplace("partial_fact",TableDefinition({partial_fact,partial_fact_b,partial_empty},partial_fact_schema));
-        tables.emplace("partial_dim",TableDefinition({partial_dim},partial_dim_schema));
-        for(const auto &entry:std::vector<std::pair<std::string,uint64_t>>{{"partial_fact",100000},{"partial_dim",2000}}) {
-            auto &table=tables.at(entry.first);table.statistics=TableStatistics{};
-            table.statistics->rows=entry.second;table.statistics->data_bytes_known=false;
-        }
-        auto partial_query=test::join_query_fixture(tables,"partial_fact","partial_dim");
-        auto &partial_block=partial_query.native_blocks[0];partial_block.aggregation=true;
-        std::vector<BoundProjection> partial_outputs;
-        for(const auto &name:{"a","b","c","d"}) {
-            const auto group=test::query_column(partial_query,2,name);
-            partial_block.groups.push_back(group);partial_outputs.push_back({name,group});
-        }
-        partial_block.aggregates={{"sum",{TypeKind::Double},{test::query_column(partial_query,1,"v")}}};
-        partial_outputs.push_back({"total",test::aggregate_reference({TypeKind::Double},1)});
-        test::query_outputs(partial_query,partial_outputs);
-        {
-            auto build=build_native_physical_query(partial_query,tables);
-            bool state=false;
-            for(const auto &entry:build.plan.plan().nodes()) {
-                check(entry.second->kind()!=physical::PhysicalNodeKind::SingleRegion,
-                    "partial aggregate state transport forced Single");
-                for(const auto &output:entry.second->description().outputs)
-                    for(const auto &column:output.columns)state |= column.role==physical::ValueRole::AggregateState;
-            }
-            check(state,"real statistics did not exercise native aggregate state transport");
-        }
-        scenarios.push_back({"partial_aggregate_state_duplicate_dimension",partial_query,
-            "SELECT r.a,r.b,r.c,r.d,sum(l.v) FROM read_parquet(["+sql_string(partial_fact.string())+","+
-            sql_string(partial_fact_b.string())+","+sql_string(partial_empty.string())+"]) l JOIN read_parquet("+sql_string(partial_dim.string())+") r ON l.k=r.k GROUP BY r.a,r.b,r.c,r.d"});
-
-        auto scan = test::scan_query_fixture("l", tables.at("l"));
-        scenarios.push_back({"read", scan, "SELECT * FROM " + left});
-        auto filter = scan;
-        filter.native_blocks[0].filter = comparison_expression(">", test::query_column(filter,1,"v"), integer_expression(9));
-        scenarios.push_back({"filter", filter, "SELECT * FROM " + left + " WHERE v>9"});
-        auto project = filter;
-        test::query_outputs(project, {{"value", test::query_column(project,1,"v")}});
-        scenarios.push_back({"project", project, "SELECT v AS value FROM " + left + " WHERE v>9"});
-        auto join = test::join_query_fixture(tables,"l","r");
-        test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
-            {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});
-        scenarios.push_back({"inner_join", join, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
-            " l JOIN " + right + " r ON l.k=r.k"});
-        scenarios.push_back({"grouped_aggregate", aggregate_query(tables.at("l"),true),
-            "SELECT k,sum(CAST(v AS DOUBLE)) AS total FROM " + left + " GROUP BY k"});
-        scenarios.push_back({"global_aggregate", aggregate_query(tables.at("l"),false),
-            "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left});
-        scenarios.push_back({"empty_read", test::scan_query_fixture("empty", empty),
-            "SELECT * FROM " + left + " WHERE false"});
-        auto empty_aggregate = aggregate_query(empty,false);
-        empty_aggregate.relational->relations[0].table = "empty";
-        scenarios.push_back({"empty_global_aggregate", empty_aggregate,
-            "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left + " WHERE false"});
-        NativePlanningOptions broadcast; broadcast.join_strategy = JoinStrategy::BroadcastRight;
-        scenarios.push_back({"broadcast_inner", join, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
-            " l JOIN " + right + " r ON l.k=r.k", false, broadcast});
-        for (const auto &kind : {NativeJoinKind::Left, NativeJoinKind::Right, NativeJoinKind::Full}) {
-            auto outer = test::join_query_fixture(tables,"l","r",kind);
-            test::query_outputs(outer, {{"k", test::query_column(outer,1,"k")},
-                {"lv", test::query_column(outer,1,"v")}, {"rv", test::query_column(outer,2,"v")}});
-            const std::string label = kind == NativeJoinKind::Left ? "left" : kind == NativeJoinKind::Right ? "right" : "full";
-            scenarios.push_back({label + "_join", outer, "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left +
-                " l " + label + " JOIN " + right + " r ON l.k=r.k"});
-            if (kind == NativeJoinKind::Left) scenarios.push_back({"broadcast_left", outer,
-                "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left + " l LEFT JOIN " + right + " r ON l.k=r.k", false, broadcast});
-        }
-        auto non_equi=test::join_query_fixture(tables,"l","r");
-        non_equi.native_blocks[0].joins.back().condition=comparison_expression("<>",
-            test::query_column(non_equi,1,"k"),test::query_column(non_equi,2,"k"));
-        test::query_outputs(non_equi,{{"k",test::query_column(non_equi,1,"k")},
-            {"lv",test::query_column(non_equi,1,"v")},{"rv",test::query_column(non_equi,2,"v")}});
-        verify_partitioned_non_equi(non_equi,tables);
-        scenarios.push_back({"partitioned_non_equi_duplicates_nulls",non_equi,
-            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k"});
-        auto grouped_non_equi=non_equi;
-        auto &non_equi_block=grouped_non_equi.native_blocks[0];non_equi_block.aggregation=true;
-        const auto group_key=test::query_column(grouped_non_equi,1,"k");
-        non_equi_block.groups={group_key};
-        non_equi_block.aggregates={{"sum",{TypeKind::Double},{cast_expression(test::query_column(grouped_non_equi,1,"v"),{TypeKind::Double})}}};
-        test::query_outputs(grouped_non_equi,{{"k",group_key},{"total",test::aggregate_reference({TypeKind::Double},1)}});
-        scenarios.push_back({"non_equi_direct_shuffle_aggregate",grouped_non_equi,
-            "SELECT l.k,sum(CAST(l.v AS DOUBLE)) FROM "+left+" l JOIN "+right+" r ON l.k<>r.k GROUP BY l.k"});
-        auto repeated_source=test::join_query_fixture(tables,"l","l");
-        repeated_source.native_blocks[0].joins.back().condition=comparison_expression("<>",
-            test::query_column(repeated_source,1,"k"),test::query_column(repeated_source,2,"k"));
-        test::query_outputs(repeated_source,{{"k",test::query_column(repeated_source,1,"k")},
-            {"lv",test::query_column(repeated_source,1,"v")},{"rv",test::query_column(repeated_source,2,"v")}});
-        verify_partitioned_non_equi(repeated_source,tables);
-        scenarios.push_back({"partitioned_non_equi_repeated_source",repeated_source,
-            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+left+" r ON l.k<>r.k"});
-        auto null_distinct=non_equi;
-        null_distinct.native_blocks[0].joins.back().condition=scalar_expression("distinct_from",
-            {test::query_column(null_distinct,1,"k"),test::query_column(null_distinct,2,"k")});
-        verify_partitioned_non_equi(null_distinct,tables);
-        scenarios.push_back({"partitioned_non_equi_null_distinct",null_distinct,
-            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k IS DISTINCT FROM r.k"});
-        for(const auto &side:{std::string("left"),std::string("right")}) {
-            auto empty_join=test::join_query_fixture(tables,side=="left"?"empty":"l",side=="right"?"empty":"r");
-            empty_join.native_blocks[0].joins.back().condition=comparison_expression("<",
-                test::query_column(empty_join,1,"k"),test::query_column(empty_join,2,"k"));
-            test::query_outputs(empty_join,{{"k",test::query_column(empty_join,1,"k")},
-                {"lv",test::query_column(empty_join,1,"v")},{"rv",test::query_column(empty_join,2,"v")}});
-            scenarios.push_back({"partitioned_non_equi_empty_"+side,empty_join,
-                "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<r.k WHERE false"});
-        }
-        auto zero_non_equi=non_equi;zero_non_equi.native_blocks[0].has_slice=true;zero_non_equi.native_blocks[0].limit=0;
-        scenarios.push_back({"partitioned_non_equi_zero",zero_non_equi,
-            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k LIMIT 0"});
-        auto fallible_non_equi=non_equi;
-        fallible_non_equi.native_blocks[0].joins.back().condition=comparison_expression("<",
-            test::query_column(fallible_non_equi,1,"k"),
-            cast_expression(cast_expression(test::query_column(fallible_non_equi,2,"v"),{TypeKind::TinyInt}),{TypeKind::BigInt}));
-        verify_partitioned_non_equi(fallible_non_equi,tables);
-        auto unused_non_equi=fallible_non_equi;unused_non_equi.native_blocks[0].has_slice=true;unused_non_equi.native_blocks[0].limit=0;
-        scenarios.push_back({"partitioned_non_equi_unreached_cast",unused_non_equi,
-            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<CAST(r.v AS TINYINT) LIMIT 0"});
-        auto null_extended = test::join_query_fixture(tables,"l","nn",NativeJoinKind::Left);
-        auto right_key = *test::query_column(null_extended,2,"k"); right_key.nullable = true;
-        null_extended.native_blocks[0].joins.back().condition = comparison_expression("=",
-            test::query_column(null_extended,1,"k"),std::make_shared<const BoundExpression>(right_key));
-        auto right_value = *test::query_column(null_extended,2,"v"); right_value.nullable = true;
-        test::query_outputs(null_extended, {{"k",test::query_column(null_extended,1,"k")},
-            {"rv",std::make_shared<const BoundExpression>(right_value)}});
-        scenarios.push_back({"nonnull_null_extension",null_extended,"SELECT l.k,r.v AS rv FROM " + left +
-            " l LEFT JOIN read_parquet(" + sql_string(nonnull_file.string()) + ") r ON l.k=r.k"});
-        auto preserved = test::join_query_fixture(tables,"nn","l",NativeJoinKind::Left);
-        test::query_outputs(preserved, {{"k",test::query_column(preserved,1,"k")},
-            {"lv",test::query_column(preserved,1,"v")},{"rv",test::query_column(preserved,2,"v")}});
-        scenarios.push_back({"nonnull_preserved",preserved,"SELECT l.k,l.v AS lv,r.v AS rv FROM read_parquet(" +
-            sql_string(nonnull_file.string()) + ") l LEFT JOIN " + left + " r ON l.k=r.k"});
-        NativePlanningOptions states; states.state_aggregates = true;
-        scenarios.push_back({"state_grouped", aggregate_query(tables.at("l"),true),
-            "SELECT k,sum(CAST(v AS DOUBLE)) AS total FROM " + left + " GROUP BY k", false, states});
-        scenarios.push_back({"state_global", aggregate_query(tables.at("l"),false),
-            "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left, false, states});
-        scenarios.push_back({"state_empty", empty_aggregate,
-            "SELECT sum(CAST(v AS DOUBLE)) AS total FROM " + left + " WHERE false", false, states});
-        auto sort = scan;
-        sort.native_blocks[0].order = {{test::query_column(sort,1,"v"),true,true},
-            {test::query_column(sort,1,"k"),false,false}};
-        scenarios.push_back({"sort", sort, "SELECT * FROM " + left + " ORDER BY v DESC NULLS FIRST,k", true});
-        NativePlanningOptions ranged; ranged.range_sort = true;
-        auto range_query = scan;
-        range_query.native_blocks[0].order = {{test::query_column(range_query,1,"v"),false,true}};
-        scenarios.push_back({"range_sort", range_query, "SELECT * FROM " + left + " ORDER BY v NULLS FIRST", true, ranged});
-        auto range_empty = test::scan_query_fixture("empty", empty);
-        range_empty.native_blocks[0].order = {{test::query_column(range_empty,1,"v"),false,true}};
-        scenarios.push_back({"range_empty", range_empty, "SELECT * FROM " + left + " WHERE false ORDER BY v NULLS FIRST", true, ranged});
-        auto limit = sort;
-        limit.native_blocks[0].has_slice = true;
-        limit.native_blocks[0].limit = 3;
-        limit.native_blocks[0].offset = 1;
-        scenarios.push_back({"ordered_limit", limit, "SELECT * FROM " + left +
-            " ORDER BY v DESC NULLS FIRST,k LIMIT 3 OFFSET 1", true});
-        auto unordered = scan;
-        unordered.native_blocks[0].has_slice = true;
-        unordered.native_blocks[0].limit = 2;
-        unordered.native_blocks[0].offset = 1;
-        scenarios.push_back({"unordered_limit", unordered, "SELECT * FROM " + left});
-        auto zero = scan;
-        zero.native_blocks[0].has_slice = true;
-        zero.native_blocks[0].limit = 0;
-        scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
-        for(const auto kind:{NativeJoinKind::Left,NativeJoinKind::Inner}) {
-            auto nested=nested_topn_join_query(tables,kind);
-            verify_intermediate_topn(nested,tables);
-            const std::string join=kind==NativeJoinKind::Left ? "LEFT JOIN" : "JOIN";
-            scenarios.push_back({"nested_topn_"+join,nested,
-                "SELECT a.k,b.k FROM (SELECT * FROM "+left+" ORDER BY k,v LIMIT 2) a "+join+
-                " (SELECT * FROM "+right+" ORDER BY k,v LIMIT 1) b ON a.k=b.k ORDER BY a.k LIMIT 2",true});
-        }
-        test::verify_exchange_reuse_contracts(tables);
-        verify_statistics_handoff(tables);
-        verify_broadcast_selection(tables);
-        verify_shared_read_identities(tables);
-        test::verify_fragment_port_contracts();
-        verify_fragment_local_ports(tables);
-        test::verify_cte_scope_contracts();
-        test::verify_evaluation_demand_contracts();
-        test::verify_grouping_input_contracts(tables);
-        verify_nested_grouping_states(tables);
-        auto global=global_finalize_query(tables,"l");
-        verify_global_aggregate_finalize(global,tables);
-        auto limited_global=limited_global_finalize_query(tables,"l");
-        verify_global_aggregate_finalize(limited_global,tables,true);
-        scenarios.push_back({"global_finalize_through_limit",limited_global,
-            "SELECT total::DECIMAL(38,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 100) a"});
-        scenarios.push_back({"global_finalize_limit_allnull",limited_global_finalize_query(tables,"allnull"),
-            "SELECT total::DECIMAL(38,0) FROM (SELECT sum(v) total FROM read_parquet("+
-                sql_string(allnull.string())+") LIMIT 100) a"});
-        scenarios.push_back({"global_finalize_limit_empty",limited_global_finalize_query(tables,"empty"),
-            "SELECT total::DECIMAL(38,0) FROM (SELECT sum(v) total FROM "+left+" WHERE false LIMIT 100) a"});
-        auto skipped_finalizer=limited_global_finalize_query(tables,"l",100,1,1);
-        verify_global_aggregate_finalize(skipped_finalizer,tables,true);
-        scenarios.push_back({"global_finalize_offset_skips_cast",skipped_finalizer,
-            "SELECT total::DECIMAL(1,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 100 OFFSET 1) a"});
-        scenarios.push_back({"global_finalize_zero_skips_cast",limited_global_finalize_query(tables,"l",0,0,1),
-            "SELECT total::DECIMAL(1,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 0) a"});
-        auto demand_join=aggregate_demand_query(tables,false);
-        verify_aggregate_demand_contracts(demand_join,tables,false);
-        scenarios.push_back({"aggregate_demand_join",demand_join,
-            "SELECT a.k,a.total,b.v FROM (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
-                " GROUP BY k) a JOIN "+right+" b ON a.k=b.k"});
-        auto demand_shared=aggregate_demand_query(tables,true,"r",38,true);
-        verify_aggregate_demand_contracts(demand_shared,tables,true);
-        scenarios.push_back({"aggregate_demand_shared",demand_shared,
-            "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
-                " GROUP BY k) SELECT a.k,a.total,b.total FROM g a JOIN g b ON a.k<b.k ORDER BY a.k,b.k LIMIT 3",true});
-        auto complete_shared=aggregate_demand_query(tables,true);
-        auto &complete_reader=complete_shared.native_blocks.back();
-        complete_reader.inputs.resize(1);
-        complete_reader.joins={{1,0,0,NativeJoinKind::Inner,{}}};complete_reader.join_root=1;
-        complete_reader.projections.resize(2);complete_reader.output_schema.resize(2);
-        verify_grouped_aggregate_finalize(complete_shared,tables);
-        {
-            auto ordinary=build_native_physical_query(complete_shared,tables);
-            size_t shared=0;
-            for(const auto &entry:ordinary.plan.plan().nodes()) {
-                shared+=entry.second->kind()==physical::PhysicalNodeKind::SharedBoundary;
-                if(entry.second->kind()==physical::PhysicalNodeKind::SingleRegion)
-                    check(dynamic_cast<const physical::SingleRegionNode &>(*entry.second).parameters().semantic_families!=
-                        std::vector<std::string>{"aggregate_demand"},"complete shared consumer acquired a demand closure");
-            }
-            check(shared==1,"complete shared producer lost its ordinary boundary");
-        }
-        scenarios.push_back({"aggregate_complete_shared",complete_shared,
-            "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(38,0) total FROM "+left+
-                " GROUP BY k) SELECT k,total FROM g"});
-        auto unreached_aggregate=aggregate_demand_query(tables,true,"r",1);
-        unreached_aggregate.native_blocks.back().has_slice=true;
-        unreached_aggregate.native_blocks.back().limit=0;
-        scenarios.push_back({"aggregate_demand_unreached_cast",unreached_aggregate,
-            "WITH g AS MATERIALIZED (SELECT k,sum(v)::DECIMAL(1,0) total FROM "+left+
-                " GROUP BY k) SELECT a.k,a.total,b.total FROM g a JOIN g b ON a.k<b.k LIMIT 0"});
-        auto grouped=grouped_finalize_query(tables,"l");
-        verify_grouped_aggregate_finalize(grouped,tables);
-        scenarios.push_back({"grouped_finalize",grouped,
-            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k"});
-        auto composite=grouped_finalize_query(tables,"l",true);
-        verify_grouped_aggregate_finalize(composite,tables);
-        scenarios.push_back({"grouped_finalize_composite",composite,
-            "SELECT k,v+1,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k,v+1"});
-        scenarios.push_back({"grouped_finalize_allnull",grouped_finalize_query(tables,"allnull"),
-            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM read_parquet("+
-                sql_string(allnull.string())+") GROUP BY k"});
-        scenarios.push_back({"grouped_finalize_empty",grouped_finalize_query(tables,"empty"),
-            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" WHERE false GROUP BY k"});
-        scenarios.push_back({"grouped_finalize_wide",grouped_finalize_query(tables,"wide"),
-            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM read_parquet(["+
-                sql_string(wide_a.string())+","+sql_string(wide_b.string())+"]) GROUP BY k"});
-        NativePlanningOptions typed_states; typed_states.state_aggregates = true;
-        for (const auto &source : {std::string("l"), std::string("allnull"), std::string("empty"), std::string("wide")}) {
-            const auto &definition = tables.at(source);
-            std::string files = "[";
-            for (const auto &file : definition.files) { if (files.size() > 1) files += ","; files += sql_string(file.string()); }
-            files += "]";
-            auto typed = aggregate_query(definition, true, true);
-            typed.relational->relations.front().table = source;
-            // Match the oracle's explicit cast. The nominal reference type is
-            // Decimal, but DuckDB's actual SUM result is still HUGEINT.
-            BoundExpression checked{ExpressionKind::Cast, {TypeKind::Decimal,38,0}, true};
-            checked.children = {typed.native_blocks[0].projections.back().expression};
-            typed.native_blocks[0].projections.back().expression = std::make_shared<const BoundExpression>(checked);
-            scenarios.push_back({"typed_integer_phase_" + source, std::move(typed),
-                "SELECT k,sum(v)::DECIMAL(38,0) FROM " +
-                    (definition.files.empty() ? left + " WHERE false" : "read_parquet(" + files + ")") +
-                    " GROUP BY k", false, typed_states});
-        }
-        auto grouped_zero=grouped; grouped_zero.native_blocks[0].has_slice=true; grouped_zero.native_blocks[0].limit=0;
-        scenarios.push_back({"grouped_finalize_zero",grouped_zero,
-            "SELECT k,avg(v),count(v),stddev_samp(v::DOUBLE),stddev_samp(v::DOUBLE)/avg(v) FROM "+left+" GROUP BY k LIMIT 0"});
-        scenarios.push_back({"global_finalize",global,
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM "+left});
-        scenarios.push_back({"global_finalize_allnull",global_finalize_query(tables,"allnull"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM read_parquet("+sql_string(allnull.string())+")"});
-        scenarios.push_back({"global_finalize_empty",global_finalize_query(tables,"empty"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM "+left+" WHERE false"});
-        scenarios.push_back({"global_finalize_wide",global_finalize_query(tables,"wide"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(v) FROM read_parquet(["+
-                sql_string(wide_a.string())+","+sql_string(wide_b.string())+"])"});
-        for(const auto &source:{std::string("l"),std::string("allnull"),std::string("empty")}) {
-            const auto input=source=="allnull"?"read_parquet("+sql_string(allnull.string())+")":left;
-            for(bool grouped:{false,true}) {
-                const auto sql=std::string("SELECT ")+(grouped?"k,":"")+
-                    "avg(v),sum(v)::DECIMAL(38,0),count(v),count(*) FROM "+input+
-                    (source=="empty"?" WHERE false":"")+(grouped?" GROUP BY k":"");
-                scenarios.push_back({"nonnull_count_"+source+(grouped?"_grouped":"_global"),
-                    nonnull_count_finalize_query(tables,source,grouped),sql});
-            }
-        }
-        verify_global_aggregate_finalize(mixed_global_finalize_query(tables,"l"),tables);
-        scenarios.push_back({"mixed_global_finalize",mixed_global_finalize_query(tables,"l"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM "+left});
-        scenarios.push_back({"mixed_global_finalize_allnull",mixed_global_finalize_query(tables,"allnull"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM read_parquet("+sql_string(allnull.string())+")"});
-        scenarios.push_back({"mixed_global_finalize_empty",mixed_global_finalize_query(tables,"empty"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM "+left+" WHERE false"});
-        scenarios.push_back({"mixed_global_finalize_wide",mixed_global_finalize_query(tables,"wide"),
-            "SELECT avg(v),sum(v)::DECIMAL(38,0),count(DISTINCT v) FROM read_parquet(["+
-                sql_string(wide_a.string())+","+sql_string(wide_b.string())+"])"});
-        auto final_cast=global; const DataType narrow{TypeKind::Decimal,1,0};
-        final_cast.native_blocks[0].projections[1].expression=cast_expression(
-            test::aggregate_reference({TypeKind::Decimal,38,0},2),narrow);
-        final_cast.native_blocks[0].output_schema[1].type=narrow;
-        auto undemanded_cast=final_cast; undemanded_cast.native_blocks[0].has_slice=true;
-        undemanded_cast.native_blocks[0].limit=0;
-        scenarios.push_back({"global_finalize_zero_demand",undemanded_cast,
-            "SELECT avg(v),sum(v)::DECIMAL(1,0),count(v) FROM "+left+" LIMIT 0"});
-        auto compressed=compressed_aggregate_query(tables,"l");
-        verify_compressed_aggregate(compressed,tables);
-        scenarios.push_back({"compressed_aggregate",compressed,"SELECT channel,sum(amount) FROM (SELECT CASE WHEN k>1 THEN 'store_chan01' ELSE NULL END channel,v::DOUBLE amount FROM "+left+
-            " UNION ALL SELECT CASE WHEN k>1 THEN 'catalog_ch02' ELSE NULL END,v::DOUBLE FROM "+left+") u GROUP BY channel"});
-        scenarios.push_back({"compressed_aggregate_empty",compressed_aggregate_query(tables,"empty"),
-            "SELECT NULL::VARCHAR channel,NULL::DOUBLE total WHERE false"});
-        verify_closed_input_contracts(tables);
-        verify_zero_column_row_domains();
-        verify_seed_contracts(tables);
-        verify_expression_key_contracts(tables);
-        verify_input_read_contracts(join,tables);
-        verify_frozen_computation_contracts(tables);
-        verify_local_computation_contracts(tables);
-        verify_remaining_computation_contracts(tables);
-        verify_range_computation_contracts(tables);
-        reject_public_result_tampering(tables);
-        reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
-        reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
-        // Keep the unconnected wide-integer intermediate visible as a gap;
-        // do not silently normalize it into a narrower public decimal.
-        bool hugeint_rejected = false;
-        try {
-            compile_native_query(aggregate_query(tables.at("l"),true,true), tables, 3);
-        } catch (const std::invalid_argument &error) {
-            if (std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT") != 0) throw;
-            hugeint_rejected = true;
-        }
-        check(hugeint_rejected, "SUM(BIGINT) intermediate capability changed; review this explicit gap");
-        std::cout << "GAP SUM(BIGINT): unsupported encoded DuckDB type: HUGEINT" << std::endl;
+        if (pipeline_group == "joins") scenarios = make_pipeline_joins_scenarios(tables,root,db,left,right);
+        else if (pipeline_group == "ordering") scenarios = make_pipeline_ordering_scenarios(tables,left,right);
+        else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
+        else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
+        else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
+        else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,left,right);
+        else scenarios = make_pipeline_basic_scenarios(tables,left);
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
-            namespace p = cspark::physical;
-            {
-                auto query = test::join_query_fixture(tables,"l","r");
-                query.native_blocks[0].joins.back().condition = comparison_expression("=",integer_expression(1),integer_expression(1));
-                test::query_outputs(query,{{"lk",test::query_column(query,1,"k")},{"lv",test::query_column(query,1,"v")},
-                    {"rk",test::query_column(query,2,"k")},{"rv",test::query_column(query,2,"v")}});
-                auto build = build_native_physical_query(query,tables);
-                auto contract = build.plan.plan().result(); const auto producer = contract.root;
-                const auto wide = build.plan.plan().output(producer).columns;
-                check(wide.size()==4,"heterogeneous Union wide source was pruned");
-                p::OutputRef narrow;
-                for (const auto &entry : build.plan.plan().nodes()) {
-                    if (entry.second->kind()!=p::PhysicalNodeKind::Source) continue;
-                    const auto &source = build.plan.plan().sources().at(dynamic_cast<const p::SourceNode &>(*entry.second).parameters().source);
-                    if (source.ranges.size()==1 && source.ranges[0].location==r.string()) narrow={entry.first,0};
-                }
-                check(bool(narrow.node),"heterogeneous Union lost its narrow source");
-                const auto small = build.plan.plan().output(narrow).columns;
-                check(small.size()==2,"heterogeneous Union narrow source was pruned");
-                p::InputPort a; a.port=0; a.producer=producer; a.columns={wide[3],wide[0]};
-                a.bindings={{3,0,wide[3].value},{0,1,wide[0].value}};
-                p::InputPort b; b.port=1; b.producer=narrow; b.columns={small[1],small[0]};
-                b.bindings={{1,0,small[1].value},{0,1,small[0].value}};
-                auto c=a; c.port=2; c.columns={wide[0],wide[3]}; c.bindings={{0,0,wide[0].value},{3,1,wide[3].value}};
-                auto x=wide[0],y=wide[0]; x.value=p::ValueId(10000); y.value=p::ValueId(10001);
-                x.name="first_value"; y.name="second_value";
-                p::NodeDescription union_node{p::NodeId(101),{a,b,c},{{0,p::DatasetId(101),{x,y}}},{},{}};
-                build.plan.add_node(std::make_unique<p::UnionAllNode>(union_node,p::UnionAllSpec{}));
-                contract.root={p::NodeId(101),0}; contract.columns={x,y};
-                contract.bindings={{0,0,x.value},{1,1,y.value}}; build.plan.set_result(contract);
-                auto prepared = p::prepare_physical_plan(std::move(build.plan));
-                auto partitioned = p::lower_physical_partitions(prepared);
-                auto lowered = p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
-                    if (request.kind==p::PhysicalNodeKind::UnionAll) {
-                        auto forged=request; forged.union_phase.reset(); bool rejected=false;
-                        try { encode_native_region(*build.session,forged); } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
-                        check(rejected,"Union phase could be omitted from an adapted input");
-                        forged=request;
-                        if (*request.union_phase==p::UnionFragmentPhase::Concatenate)
-                            std::swap(forged.inputs[0].source_columns[0],forged.inputs[0].source_columns[1]);
-                        else std::swap(forged.inputs[0].bindings[0].source_ordinal,forged.inputs[0].bindings[1].source_ordinal);
-                        rejected=false;
-                        try { encode_native_region(*build.session,forged); } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
-                        check(rejected,"Union phase accepted a changed slot mapping");
-                    }
-                    return encode_native_region(*build.session,request);
-                });
-                test::RegisteredCoordinator coordinator(root/"heterogeneous-union",{first.endpoint(),second.endpoint()});
-                const auto result = coordinator.execute(lowered.execution);
-                auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
-                const auto reference = "SELECT r.v,l.k FROM "+left+" l CROSS JOIN "+right+" r UNION ALL SELECT v,k FROM "+right+
-                    " UNION ALL SELECT l.k,r.v FROM "+left+" l CROSS JOIN "+right+" r";
-                auto expected=rows(db,reference); std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
-                check(actual==expected,"heterogeneous Union physical slot execution differs from oracle");
-                std::cout<<"PASS heterogeneous Union input slots"<<std::endl;
-            }
-            for (int mode=0; mode<5; ++mode) {
-                auto query = test::scan_query_fixture("l",tables.at("l"));
-                if (mode==2) test::query_outputs(query,{{"value",cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})},
-                    {"key",test::query_column(query,1,"k")}});
-                if (mode==4) {
-                    query.native_blocks[0].order={{test::query_column(query,1,"v"),true,true},
-                        {test::query_column(query,1,"k"),false,false}};
-                    query.native_blocks[0].has_slice=true;query.native_blocks[0].limit=3;
-                }
-                auto build = build_native_physical_query(query,tables,{});
-                auto contract = build.plan.plan().result();
-                std::string expected_sql;
-                if (mode<2) {
-                    const auto original = contract.columns;
-                    check(original.size()==2,"mapping fixture width");
-                    contract.columns = mode==0 ? p::Columns{original[1],original[0]} : p::Columns{original[1]};
-                    contract.bindings.clear();
-                    for (size_t i=0;i<contract.columns.size();++i) {
-                        contract.columns[i].name="mapped_"+std::to_string(i);
-                        contract.bindings.push_back({static_cast<uint32_t>(i==0?1:0),static_cast<uint32_t>(i),contract.columns[i].value});
-                    }
-                    build.plan.set_result(contract);
-                    expected_sql=mode==0?"SELECT v,k FROM "+left:"SELECT v FROM "+left;
-                } else if (mode==2) {
-                    const auto &node=dynamic_cast<const p::PartitionLocalNode &>(build.plan.plan().node(contract.root.node));
-                    auto description=node.description();auto &input=description.inputs.front();
-                    check(input.columns.size()==2,"permuted projection fixture width");
-                    auto missing = build.plan.clone();
-                    auto bad_description = description;
-                    bad_description.inputs[0].columns={input.columns[1]};
-                    bad_description.inputs[0].bindings={{1,0,input.columns[1].value}};
-                    std::vector<p::PhysicalNodePtr> bad_nodes;
-                    bad_nodes.push_back(std::make_unique<p::PartitionLocalNode>(bad_description,node.parameters()));
-                    missing.replace_nodes(std::move(bad_nodes));
-                    auto bad_prepared=p::prepare_physical_plan(std::move(missing));
-                    auto bad_partitioned=p::lower_physical_partitions(bad_prepared);
-                    bool rejected=false;
-                    try {
-                        p::lower_physical_stages(bad_prepared,bad_partitioned,[&](const p::FragmentRequest &request) {
-                            return encode_native_region(*build.session,request);
-                        });
-                    } catch (const p::InvalidPhysicalPlan &error) {
-                        if (std::string(error.what()) != "invalid_physical_plan: fragment input mapping omits a required column") throw;
-                        rejected=true;
-                    }
-                    check(rejected,"mapped input silently omitted a referenced value");
-                    std::swap(input.columns[0],input.columns[1]);
-                    input.bindings={{0,1,input.columns[1].value},{1,0,input.columns[0].value}};
-                    std::vector<p::PhysicalNodePtr> changed;
-                    changed.push_back(std::make_unique<p::PartitionLocalNode>(description,node.parameters()));
-                    build.plan.replace_nodes(std::move(changed));
-                    expected_sql="SELECT CAST(v AS DOUBLE),k FROM "+left;
-                } else if (mode==4) {
-                    const auto &node=dynamic_cast<const p::TopNNode &>(build.plan.plan().node(contract.root.node));
-                    auto description=node.description();auto &input=description.inputs.front();
-                    check(input.columns.size()==2,"TopN mapping fixture width");
-                    std::swap(input.columns[0],input.columns[1]);
-                    input.bindings={{0,1,input.columns[1].value},{1,0,input.columns[0].value}};
-                    std::vector<p::PhysicalNodePtr> changed;
-                    changed.push_back(std::make_unique<p::TopNNode>(description,node.parameters()));
-                    build.plan.replace_nodes(std::move(changed));
-                    contract.columns={contract.columns[0]};contract.bindings={{0,0,contract.columns[0].value}};
-                    build.plan.set_result(contract);
-                    expected_sql="SELECT k FROM "+left+" ORDER BY v DESC NULLS FIRST,k NULLS LAST LIMIT 3";
-                } else {
-                    const auto producer=contract.root;
-                    const auto original=build.plan.plan().output(producer).columns;
-                    check(original.size()==2,"subset exchange fixture width");
-                    p::InputPort input;input.port=0;input.producer=producer;input.columns={original[1]};
-                    input.bindings={{1,0,original[1].value}};
-                    p::NodeDescription exchange{p::NodeId(100),{input},{{0,p::DatasetId(100),{original[1]}}},{},{}};
-                    p::ExchangeSpec exchange_spec;exchange_spec.mode=p::ExchangeMode::Gather;
-                    build.plan.add_node(std::make_unique<p::ExchangeNode>(exchange,exchange_spec));
-                    p::InputPort branch;branch.port=0;branch.producer={p::NodeId(100),0};branch.columns={original[1]};
-                    branch.bindings={{0,0,original[1].value}};
-                    auto repeated=branch;repeated.port=1;
-                    auto output=original[1];output.value=p::ValueId(10000);output.name="mapped_value";
-                    p::NodeDescription union_node{p::NodeId(101),{branch,repeated},{{0,p::DatasetId(101),{output}}},{},{}};
-                    build.plan.add_node(std::make_unique<p::UnionAllNode>(union_node,p::UnionAllSpec{}));
-                    contract.root={p::NodeId(101),0};contract.columns={output};contract.bindings={{0,0,output.value}};
-                    build.plan.set_result(contract);
-                    expected_sql="SELECT v FROM "+left+" UNION ALL SELECT v FROM "+left;
-                }
-                auto prepared=p::prepare_physical_plan(std::move(build.plan));
-                auto partitioned=p::lower_physical_partitions(prepared);
-                auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
-                    return encode_native_region(*build.session,request);
-                });
-                test::RegisteredCoordinator coordinator(root/("mapping-"+std::to_string(mode)),{first.endpoint(),second.endpoint()});
-                const auto result=coordinator.execute(lowered.execution);
-                auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
-                auto expected=rows(db,expected_sql);
-                if (mode!=4) {std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());}
-                if (actual!=expected) {
-                    for (const auto &row : actual) {std::cerr<<"actual "<<mode;for(const auto &cell:row)std::cerr<<" "<<(cell?*cell:"NULL");std::cerr<<'\n';}
-                    for (const auto &row : expected) {std::cerr<<"expected "<<mode;for(const auto &cell:row)std::cerr<<" "<<(cell?*cell:"NULL");std::cerr<<'\n';}
-                }
-                check(actual==expected,"mapped physical execution differs from oracle");
-                std::cout<<"PASS physical mapping "<<mode<<std::endl;
-            }
-            for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
-                const auto lowered=broadcast_input_plan(join,tables,mode);
-                test::RegisteredCoordinator coordinator(root/("probe-read-"+std::to_string(static_cast<int>(mode))),
-                    {first.endpoint(),second.endpoint()});
-                const auto output=coordinator.execute(lowered.execution);
-                auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
-                auto expected=rows(db,"SELECT l.k,l.v AS lv,r.v AS rv FROM "+left+" l JOIN "+right+" r ON l.k=r.k");
-                std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
-                check(actual==expected,"exchanged Broadcast probe differs from oracle");
-                std::cout<<"PASS Broadcast probe read "<<static_cast<int>(mode)<<std::endl;
-            }
-            for (bool mixed:{false,true}) {
-                auto checked_final=final_cast;
-                checked_final.native_blocks.front().aggregates.back().distinct=mixed;
-                bool oracle_failed=false,product_failed=false;
-                try { (void)rows(db,"SELECT avg(v),sum(v)::DECIMAL(1,0),count("+std::string(mixed?"DISTINCT ":"")+"v) FROM "+left); }
-                catch (const std::exception &error) {
-                    oracle_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
-                }
-                const auto plan=compile_native_query(checked_final,tables,3);
-                test::RegisteredCoordinator coordinator(root/(mixed?"mixed-global-finalize-cast-error":"global-finalize-cast-error"),{first.endpoint(),second.endpoint()});
-                try { (void)coordinator.execute(plan); }
-                catch (const std::exception &error) {
-                    product_failed=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;
-                }
-                check(oracle_failed && product_failed,"global finalization lost its checked final CAST error");
-            }
-            {
-                auto consumed=limited_global_finalize_query(tables,"l",100,0,1);
-                bool reference_error=false,product_error=false;
-                try{(void)rows(db,"SELECT total::DECIMAL(1,0) FROM (SELECT sum(v) total FROM "+left+" LIMIT 100) a");}
-                catch(const std::exception &error){reference_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
-                const auto plan=compile_native_query(consumed,tables,3);
-                test::RegisteredCoordinator coordinator(root/"global-limit-cast-error",{first.endpoint(),second.endpoint()});
-                try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
-                check(reference_error && product_error,"positive global Limit suppressed the final cast error");
-            }
-            {
-                auto demanded=aggregate_demand_query(tables,false,"r",1);
-                bool reference_error=false,product_error=false;
-                try{(void)rows(db,"SELECT a.k,a.total,b.v FROM (SELECT k,sum(v)::DECIMAL(1,0) total FROM "+left+
-                    " GROUP BY k) a JOIN "+right+" b ON a.k=b.k");}
-                catch(const std::exception &error){reference_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
-                auto plan=compile_native_query(demanded,tables,3);
-                test::RegisteredCoordinator coordinator(root/"aggregate-demand-error",{first.endpoint(),second.endpoint()});
-                try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("DECIMAL(1,0)")!=std::string::npos;}
-                check(reference_error && product_error,"consumed aggregate cast error was suppressed");
-            }
-            {
-                bool oracle_error=false,product_error=false;
-                try{(void)rows(db,"SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<CAST(r.v AS TINYINT)");}
-                catch(const std::exception &error){oracle_error=std::string(error.what()).find("out of range")!=std::string::npos;}
-                auto plan=compile_native_query(fallible_non_equi,tables,3);
-                test::RegisteredCoordinator coordinator(root/"non-equi-cast-error",{first.endpoint(),second.endpoint()});
-                try{(void)coordinator.execute(plan);}catch(const std::exception &error){product_error=std::string(error.what()).find("out of range")!=std::string::npos;}
-                check(oracle_error && product_error,"partitioned non-equi Join lost its cast error");
-            }
-            {
-                auto proof_options = broadcast; proof_options.narrow_pipeline = false;
-                auto plan=compile_native_query(join,tables,3,proof_options);
-                bool forged=false;
-                for(auto &stage:plan.stages) {
-                    auto &fragment=*stage.native_fragment;
-                    if(fragment.partitioning.scope!=NativePartitionScope::BroadcastJoin)continue;
-                    fragment.format_version=20;fragment.join_keys=false;fragment.partitioning.keys.clear();
-                    fragment.partitioning.scope=NativePartitionScope::PartitionedNestedLoopJoin;forged=true;
-                }
-                check(forged,"worker non-equi proof fixture lost equi Join");
-                validate_plan(plan); // Envelope/read proof is valid; the Worker must inspect the payload.
-                bool rejected=false;
-                test::RegisteredCoordinator coordinator(root/"non-equi-worker-proof",{first.endpoint(),second.endpoint()});
-                try{(void)coordinator.execute(plan);}catch(const std::exception &error){
-                    rejected=std::string(error.what()).find("non-equi Join has equality")!=std::string::npos;
-                }
-                check(rejected,"Worker accepted an equi payload under non-equi roles");
-            }
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);

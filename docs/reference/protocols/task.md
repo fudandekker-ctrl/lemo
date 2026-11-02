@@ -489,3 +489,11 @@ Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任�
 图格式26在原 HashJoin scope2 上增加 `partition_pairs=true`，文本信封在分区键后追加 `native_partition_pairs 1`，protobuf NativeTaskFragment 使用新字段23。旧图格式18、scope9与Task27继续拒绝；不重排已有编号。Task最低能力为36，旧Worker35派发前不得接收该片段。
 
 仅接受两个来源、两个实际等值键、无宽 Join/聚合状态/窗口/Range/Union 等混合能力的普通 Inner 图。Worker 恢复实际 LP 后再次核验 Inner、Hash 分区资格和固定键；标志不授权 Outer 拆分。配对完整性由执行计划的 PartitionPairs(9) 读取集合证明；Task仍携带不可变的实际文件集合，不新增 Worker 调度权威。MapRange(10) 是 master 的广播 probe 读取安排，使用已有广播/MapPipeline Task能力。
+
+## 格式26：完整执行区域与 Task36
+
+格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。图不允许嵌套区域、前向/循环引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；只允许最终计算贡献区域输出。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
+
+master 通过编译期展开复用逐节点完整输入、Hash/广播域和块覆盖验证；Worker 恢复并检查每个原生载荷，再将内部边重绑为同一次本地执行的原生树。内部边不产生文件、Attempt 或独立恢复状态。范围/排序及聚合私有值合同不因包装成区域而放宽。格式26 显式要求 Task36，旧 Worker 拒绝；Task36 保留 Task35 的输出布局尾部编码及实际图能力核对。
+
+区域图含1至128个计算（Union 的某个任务分支可只有根计算），外部端口与 payload 继续遵守既有128端口/1MiB上限。超过能力明确拒绝，不自动退回逐算子文件执行。执行失败重试整个区域分区任务，Exchange 失效沿已有选中输出与 FetchFailed 路径处理；不引入 master 重启恢复。

@@ -45,14 +45,14 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ### 现有入口如何承接
 
-现有入口已按实际跨越的生产边界归类；完整名单由 `cmake/TestLabels.cmake` 维护。混合入口按其真实交接归 IT，或按正式产品链路归 E2E，不因其中含值断言而归 UT。混合入口内部按行为逐步拆开；已经拆分的入口与断言归属见下表和夹具职责节，resident 语义入口的逐项归属见[入口说明](runner.md#resident-专项的夹具与公共检查)。
+现有入口已按实际跨越的生产边界归类；完整名单由 `cmake/TestLabels.cmake` 维护。混合入口按其真实交接归 IT，或按正式产品链路归 E2E，不因其中含值断言而归 UT。混合入口内部按行为逐步拆开；已经拆分的入口与断言归属见下表和夹具职责节，聚合语义、GROUPING、多参数计数兼容、分布式聚合执行，以及窗口/RANGE、标量计算/参数绑定/公开类型、外连接/计算键/多关系 Join、INTERSECT/EXCEPT、排序/截取、查询 Portal/取消、窗口值函数已各有独立 PG 入口；resident 语义入口的逐项归属见[入口说明](runner.md#resident-专项的夹具与公共检查)。
 
 | 目标责任 | 当前入口示例 | 使用与迁移边界 |
 |---|---|---|
 | 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics`、`worker_input_budget` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
 | 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
-| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
+| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
 | 存储/表格式互操作 | `s3_scan`、`s3_write`、`hdfs_bridge`、`iceberg_scan`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
 | 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`，以及 `pg_resident --case tpcds-local` | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
 
@@ -262,6 +262,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 `pg_resident` 拥有公共绑定与代表查询检查，窗口、关系组合、值/参数及 live AQE 分别归 `pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。各入口各自启动与清理 fixture，运行其中一项不代表其他项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
 
+`physical_optimizer` 是独立链接的 PP 优化契约入口，广播选择断言从 `native_physical_contract` 迁入，保留阈值/显式策略/未知和关闭反例，并验证 Hash 选择记录及 Window 最小上界规则；后者继续拥有必要准备和物理合同，追加无证明不产生属性、过期/非法 Hash 选择记录拒绝。真实自动广播和 Exchange 复用仍由对应原生物理专项验证，不因独立 UT 通过而省略交接证据。
+
 ### 已拆分场景的断言所有权
 
 | 入口 | 层次与唯一责任 | 夹具与原入口关系 |
@@ -271,10 +273,31 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
-| `native_physical_pipeline` | IT：物理准备合同、关系场景及结果/错误与 oracle 的真实交接 | 不再附带优化组合整组 |
+| `master_control` | IT：调度周期、offers/容量、就绪/分离、跨查询推进、FIFO 和关闭 | 默认仅 scheduling 组；原 global_progress 各模式保留 |
+| `master_control_callbacks` | IT：异步通知/派发 fence/retry、回调并发、串行 prepare、结果读取消/错误 | `--group callbacks`，原 gate、并发计数与错误断言保留 |
+| `master_control_status` | IT：推送/稀疏状态、重复/过期围栏、通知/接纳 deadline、索引状态查询 | `--group status`；旧 `--task-status-only` 仍仅跑原推送场景，不另在默认集合重复注册 |
+| `master_control_recovery` | IT：DAG 各恢复模式、延迟验证/读取、成员失效/回收、选中 Worker 丢失和旧轮次退役 | `--group recovery`，保留原八种 DAG 情形与故障强度；受控远端 client，不冒充物理多机 |
+| `native_physical_pipeline` | IT：基本读取/Filter/Project/空输入与双 Worker 结果行袋 | 默认 execution 仅拥有基础组，不再承接 Join、排序和聚合矩阵 |
+| `native_physical_joins` | IT：等值/非等值/Broadcast/Outer Join、NULL 扩展、重复来源、Join 后聚合和未需求错误 | `--pipeline-group joins`，查询构造、场景物理证明与原 oracle 一起迁入 |
+| `native_physical_ordering` | IT：全局排序/Range/Top-N、LIMIT/OFFSET/零需求、嵌套 Top-N Join | `--pipeline-group ordering`，保留顺序比较及无序 LIMIT 的行袋子集断言 |
+| `native_physical_aggregates` | IT：完整分组/全局/空聚合、非空 COUNT 收尾、压缩键聚合 | `--pipeline-group aggregates`，保留原结果、NULL/空输入、非空证明和压缩键物理证明 |
+| `native_physical_aggregate_states` | IT：GroupingSets 完整分组状态、统计驱动状态传输、显式分阶段与宽整数状态 | `--pipeline-group aggregate-states`，保留跨文件、10 万行 fact/重复维表、NULL/空/宽整数与非 Single 证明 |
+| `native_physical_aggregate_finalize` | IT：分组/复合分组/全局/混合 DISTINCT 收尾 | `--pipeline-group aggregate-finalize`，NULL/空/宽整数、分组零需求及原物理收尾证明 |
+| `native_physical_aggregate_demand` | IT：Limit/Offset 对最终 CAST 的需求、Join/共享 CTE 的完整或有限消费者 | `--pipeline-group aggregate-demand`，原闭合/共享物理证明、排序与未需求错误断言 |
+| `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留 |
+| `native_state_codec` | IT：聚合状态与内部 HUGEINT/UHUGEINT/受控 STRUCT 的 pack/unpack、跨实例值及拒绝边界 | `--pipeline-group codec`，真实 DuckDB 实例；不声称网络或分布式聚合执行 |
+| `native_physical_mapping` | IT：异构 Union、结果/输入列置换/子集、Top-N 映射、必需列遗漏拒绝、Hash/Gather/Broadcast probe 读取 | `--pipeline-group mapping`，独立双 Worker；原物理修改、oracle 行袋/顺序与拒绝断言保留 |
+| `native_physical_errors` | IT：聚合最终 CAST/正需求错误、Join 谓词 CAST 错误、Worker 拒绝伪造非等值载荷 | `--pipeline-group errors`，独立双 Worker；同时核对原 oracle 错误及产品反馈，不以规划拒绝替代执行错误 |
 | `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations` | IT：分别拥有 Exchange/Hash 复用，coalesce/广播，窄管线/Union/计算键及组合 | 各自独立双 Worker fixture，原优化断言按组迁入，保持 60 秒超时；`native_window_group_limit` 独立 |
 | `pg_resident_windows` / `pg_resident_relations` / `pg_resident_values` / `pg_resident_aqe` | E2E：分别拥有窗口、关系组合、值/参数及 live AQE | 从默认大包迁出，独立模块显式接收夹具；原断言、SQL、双 Worker/三分区和超时保留，逐项边界见[入口说明](runner.md#resident-专项的夹具与公共检查) |
+| `pg_native_query` / `pg_native_query_*` | E2E：基础查询/Explain、标量参数、Join、作用域/集合、窗口、聚合各自拥有原生交接断言 | 各自独立的 fixture 会话，原双 Worker/五分区与 180 秒超时保留；缓存撤权随 Prepared Statement 归属迁移，公共 oracle/Explain helper 不执行其他场景；见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_resident_protocol` | E2E：正式 PG 协议和故障生命周期 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
+
+`master_control` 分组验证：`runs/test-runner/20261102T101059Z-4a14e99a/report.json` 中 callbacks 2.33 秒、status 4.23 秒、recovery 5.39 秒通过；默认 scheduling 在 `scheduling_cycle` 的原 1024 Task/256 candidate、函数内 3 秒上限报 `cycle did not finish`（入口 4.87 秒），不是环境准备或 CTest 30 秒超时。仅隔离该入口、保持同一代码/原数据/上限及 `--jobs 4` 复核，`runs/test-runner/20261102T101206Z-d6a6589f/report.json` 中 scheduling 完整通过（2.50 秒），其后的调度断言均执行；不能把首轮写成四项通过。一次耗时波动仍未定位，未证明并行负载是原因，不放宽上限或改变调度实现。本轮 runner 39 项、documentation 6 项通过；不重复未变的 PG/物理流水线/全仓，浮点问题、补覆盖和提速继续后置。分组只移动原函数调用与模式循环，函数体/故障强度/等待上限/断言保持，所有原场景默认注册恰好一份。
+
+控制面拆分合并远端物理优化器职责调整 `75d2fcc4` 后，报告 `runs/test-runner/20261102T101731Z-5d146895/report.json` 中四个控制面入口、模块边界和 documentation 均通过；这是合并制品的聚焦证据，不证明此前 3 秒波动已定位或修复，也不外推远端优化器全部行为。
+
+`pg_native_query*` 的 E2E 只固定公开原生入口、编译/Explain/执行交接、精确结果与错误、Describe/缓存/权限/取消行为。移除固定 Stage 数/ID、片段 scope/protocol 编号和过时策略文案，也不把无 Gather 或共享 producer 数量当成所有合法优化配置的硬要求；这些内部合同由 `native_physical_contract`、`native_physical_pipeline`、`native_physical_reuse`、`native_physical_optimizations`、`native_fragment_codec`、`task_protocol` 及 Worker 合同按各自实际范围负责。取消场景从实际 Explain 读取 result-stage/task 身份后等待其真实派发，不用旧 Stage/task 编号推测。
 
 PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... stored_bytes=...` 或优化器描述文字；正式入口保留原 SQL 行袋、当前 native 计划及显式开关验证，分布证明、统计和合法广播侧由物理管线的合同与自适应组维护。生命周期组显式准备原来由 SQL 大包提供的 oracle orders 视图，不依赖另一测试先运行。
 

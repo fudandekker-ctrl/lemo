@@ -1,0 +1,53 @@
+#pragma once
+// Each control-plane group owns its original calls and independent fixture directories.
+void run_control_group(const fs::path &root, const std::string &group) {
+    if (group == "scheduling") {
+        scheduling_cycle(root / "cycle");
+        offer_batch_contract();
+        capability_snapshot_query(root / "capability-snapshot");
+        taskset_offers(root / "taskset-offers");
+        pending_offer_bound(root / "pending-offer-bound");
+        detached_readiness(root / "detach-ready");
+        completed_readiness(root / "completed-ready");
+        global_progress(root / "global-submit-result",false);
+        global_progress(root / "global-prepare-status",true);
+        global_progress(root / "global-cancel",0,true);
+        global_progress(root / "global-cancel-preparation",1,true);
+        global_progress(root / "global-cancel-validation",2,true);
+        fifo(); backend_close(root / "close");
+    }
+    else if (group == "callbacks") {
+        async_completion_notification();
+        callback_scheduler(root / "callback-scheduler");
+        dispatch_fence_contract();
+        dispatch_retry(root / "dispatch-retry", false);
+        dispatch_retry(root / "dispatch-cancel-retry", true);
+        asynchronous_worker_client(root / "async-client");
+        coordinator_dispatch(root / "coordinator-dispatch");
+        callback_concurrency(root / "callback-concurrency");
+        serial_prepare_callbacks(root / "legacy-preparation", false);
+        serial_prepare_callbacks(root / "stateful-preparation", true);
+        cancel_result_read(root / "cancel-read");
+        failed_result_read(root / "failed-read");
+    }
+    else if (group == "status") {
+        pushed_task_status(root/"pushed-status");
+        sparse_task_events(root / "sparse-events");
+        event_deadlines(root / "notice-deadline", false);
+        event_deadlines(root / "admission-deadline", true);
+        indexed_status_queries(root / "indexed-status");
+    }
+    else if (group == "recovery") {
+        for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
+            RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
+            RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand})
+            dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario);
+        delayed_stage_validation(root / "delayed-stage-validation");
+        delayed_stage_validation(root / "delayed-stage-read", true);
+        membership_loss_classification(); membership_reclamation(); selected_worker_loss(root / "batch-loss");
+        retired_rounds(root / "retire",false);
+        retired_rounds(root / "executor-loss",true);
+    }
+    else if (group == "pushed-status") pushed_task_status(root/"pushed-status");
+    else throw std::invalid_argument("unknown control-plane group");
+}

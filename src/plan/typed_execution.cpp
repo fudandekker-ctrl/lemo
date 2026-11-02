@@ -115,8 +115,98 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
     }
     return spec;
 }
+// Expand only for contract checking. These computation records never become
+// schedulable Stages or selected outputs. Runtime identity remains the outer
+// Stage/Task/Attempt; an internal failure retries that entire Task.
+ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {
+    ExecutionPlan expanded = plan; expanded.stages.clear();
+    uint32_t next = 1;
+    for (const auto &stage : plan.stages) {
+        require(stage.id < UINT32_MAX, "Stage identity exhausted");
+        next = std::max(next, stage.id + 1);
+    }
+    for (const auto &stage : plan.stages) {
+        if (!is_native_region(*stage.native_fragment)) { expanded.stages.push_back(stage); continue; }
+        require(stage.native_variants.size() <= 128 && !stage.physical_read, "invalid region variants/read revision");
+        for (const auto &variant : stage.native_variants)
+            require(is_native_region(variant) && variant.output_schema == stage.native_fragment->output_schema,
+                "region variant changes output or computation format");
+        std::map<uint32_t, PlanStage> computations;
+        std::map<uint32_t, uint32_t> identities;
+        for (const auto &task : stage.tasks) {
+            require(task.native_variant <= stage.native_variants.size(), "unknown region Task variant");
+            const auto &fragment = plan_native_fragment(stage, task);
+            require(is_native_region(fragment), "region Stage mixes ordinary variants");
+            validate_task_spec(plan_task_spec(plan, stage, task, {"region-proof",stage.id,task.id,0}, "/validate"));
+            const auto region = decode_native_region(fragment);
+            for (size_t n = 0; n < region.nodes.size(); ++n) {
+                const auto &node = region.nodes[n]; const bool root = n + 1 == region.nodes.size();
+                auto identity = identities.find(node.identity);
+                if (identity == identities.end()) {
+                    require(next < UINT32_MAX, "region proof identity exhausted");
+                    identity = identities.emplace(node.identity, root ? stage.id : next++).first;
+                }
+                auto &computation = computations[node.identity];
+                computation.id = identity->second;
+                uint32_t variant = 0;
+                if (!computation.native_fragment) computation.native_fragment = node.fragment;
+                else if (encode_native_task_fragment(*computation.native_fragment) != encode_native_task_fragment(node.fragment)) {
+                    const auto encoded = encode_native_task_fragment(node.fragment);
+                    auto found = std::find_if(computation.native_variants.begin(), computation.native_variants.end(),
+                        [&](const auto &value) { return encode_native_task_fragment(value) == encoded; });
+                    if (found == computation.native_variants.end()) {
+                        computation.native_variants.push_back(node.fragment); variant = computation.native_variants.size();
+                    } else variant = 1 + (found - computation.native_variants.begin());
+                }
+                PlanTask part; part.id = task.id; part.partition_id = task.partition_id; part.native_variant = variant;
+                for (const auto &binding : node.inputs) {
+                    PlanInputPort input; input.port = binding.port; input.read_group = binding.read_group;
+                    if (binding.node) {
+                        const auto producer = identities.at(region.nodes.at(binding.node - 1).identity);
+                        input.kind = PartitionReadKind::Narrow; input.inputs.push_back(part.inputs.size());
+                        PlanInput value; value.producer = ProducerPartition{producer,task.id,0,0}; part.inputs.push_back(value);
+                    } else {
+                        const auto external = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+                            [&](const auto &port) { return port.port == binding.external; });
+                        require(external != task.input_ports.end(), "region Task external port missing");
+                        require(external->read_group == binding.read_group,
+                            "region external read group differs from frozen computation");
+                        input.kind = external->kind; input.exchange = external->exchange;
+                        for (auto index : external->inputs) {
+                            input.inputs.push_back(part.inputs.size()); part.inputs.push_back(task.inputs.at(index));
+                        }
+                    }
+                    part.input_ports.push_back(std::move(input));
+                }
+                part.output_ports = root ? task.output_ports : std::vector<TaskOutputPort>{{0,OutputLayout::Single,1,0,0}};
+                computation.tasks.push_back(std::move(part));
+                if (root) { computation.exchanges = stage.exchanges; computation.table_output = stage.table_output; }
+            }
+        }
+        for (auto &entry : computations) expanded.stages.push_back(std::move(entry.second));
+    }
+    return expanded;
+}
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
+    if (std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+            return stage.native_fragment && is_native_region(*stage.native_fragment);
+        })) {
+        std::set<uint32_t> originals;
+        for (const auto &stage : plan.stages) require(originals.insert(stage.id).second, "duplicate region Stage");
+        for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty()) {
+            require(!stage.physical_read, "ambiguous region Shuffle reads");
+            require(analyze_physical_shuffle_reads(plan,stage).groups == stage.shuffle_reads,
+                "region Shuffle read groups differ from computation/input domains");
+        }
+        const auto expanded = expand_native_execution_regions_for_validation(plan);
+        const auto proof_order = validate_typed_execution_plan(expanded);
+        std::vector<uint32_t> order;
+        for (auto id : proof_order) if (originals.count(id)) order.push_back(id);
+        require(order.size() == plan.stages.size(), "region proof lost a Stage");
+        return order;
+    }
+
     std::map<uint32_t, const PlanStage *> stages;
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
@@ -138,7 +228,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26), "native Stage requires supported format 2 through 25 (18 retired)");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27), "native Stage requires supported format 2 through 25 (18 retired)");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");

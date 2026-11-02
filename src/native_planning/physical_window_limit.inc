@@ -3,10 +3,13 @@
 // safe local candidates. Final uses the existing complete-domain Window.
 struct WindowLimitCandidate { uint32_t function; uint64_t limit; };
 std::map<const d::LogicalOperator *,WindowLimitCandidate> window_limits;
-bool window_group_limit_enabled = true;
-void infer_window_limits(d::LogicalOperator &op) {
-    for(auto &child:op.children)infer_window_limits(*child);
-    if(!window_group_limit_enabled || op.type!=d::LogicalOperatorType::LOGICAL_FILTER || op.children.size()!=1)return;
+p::WindowGroupLimitSelector window_group_limit_selector;
+void collect_window_limits(d::LogicalOperator &op,
+    std::vector<p::WindowGroupLimitCandidate> &candidates,
+    std::map<const d::LogicalOperator *, uint64_t> &identities,
+    std::map<uint64_t, const d::LogicalOperator *> &windows) {
+    for(auto &child:op.children)collect_window_limits(*child,candidates,identities,windows);
+    if(op.type!=d::LogicalOperatorType::LOGICAL_FILTER || op.children.size()!=1)return;
     for(const auto &e:op.expressions)if(e->CanThrow() || e->IsVolatile() || !e->IsConsistent())return;
     std::function<void(const d::Expression &)> predicate=[&](const d::Expression &expression) {
         if(expression.GetExpressionType()==d::ExpressionType::CONJUNCTION_AND) {
@@ -27,10 +30,26 @@ void infer_window_limits(d::LogicalOperator &op) {
         const auto bindings=node->GetColumnBindings();const auto width=node->children[0]->types.size();
         const auto found=std::find(bindings.begin()+width,bindings.end(),wanted[0]);if(found==bindings.end())return;
         const auto ordinal=static_cast<uint32_t>(found-bindings.begin()-width);
-        auto prior=window_limits.find(node);
-        if(prior==window_limits.end() || bound->limit<prior->second.limit)window_limits[node]={ordinal,bound->limit};
+        auto identity=identities.find(node);
+        if(identity==identities.end()) {
+            const auto id=static_cast<uint64_t>(identities.size()+1);
+            identity=identities.emplace(node,id).first; windows.emplace(id,node);
+        }
+        candidates.push_back({identity->second,ordinal,bound->limit});
     };
     for(const auto &e:op.expressions)predicate(*e);
+}
+void select_window_limits(d::LogicalOperator &op) {
+    window_limits.clear();
+    if(!window_group_limit_selector)return;
+    std::vector<p::WindowGroupLimitCandidate> candidates;
+    std::map<const d::LogicalOperator *, uint64_t> identities;
+    std::map<uint64_t, const d::LogicalOperator *> windows;
+    collect_window_limits(op,candidates,identities,windows);
+    const auto selected=window_group_limit_selector(candidates);
+    p::validate_window_group_limit_selection(candidates,selected);
+    for(const auto &choice:selected)
+        window_limits.emplace(windows.at(choice.window),WindowLimitCandidate{choice.function,choice.limit});
 }
 p::OutputRef window_candidates(d::LogicalOperator &op,p::OutputRef parent,p::DraftPhysicalPlan &draft,
                                const std::vector<uint32_t> &path,const WindowLimitCandidate &candidate) {

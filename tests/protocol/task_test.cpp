@@ -24,6 +24,35 @@ int main() {
         fs::create_directories(root);
         TaskSpec task; task.identity={"native \"task\"",3,8,2}; task.output_directory=root/"output";
         task.native_fragment=test::resource_fragment_fixture(); task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        {
+            const auto seed = *task.native_fragment;
+            auto definition = TableDefinition({root/"region-input.parquet"},seed.output_schema);
+            const auto query = test::scan_query_fixture("region_input",definition);
+            const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
+            require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            NativeTaskRegion graph;
+            graph.nodes.push_back({1,seed,{}});
+            graph.nodes.push_back({2,identity,{{identity.sources.front().port,1,0,{}}}});
+            NativeTaskRegion leaf; leaf.nodes.push_back({1,seed,{}});
+            require(decode_native_region(make_native_region(leaf,{})).nodes.size() == 1,
+                "single-computation Union task variant was rejected");
+            auto region_task = task;
+            region_task.native_fragment = make_native_region(graph,{});
+            const auto encoded = encode_task_spec(region_task);
+            require(encoded.rfind("CSPARK_TASK 36\n",0)==0 && !task_protocol_compatible(region_task,35),
+                "region Task missing minimum capability");
+            require(encode_task_spec(decode_task_spec(encoded))==encoded &&
+                encode_task_spec(protobuf::from_wire(protobuf::to_wire(region_task)))==encoded,
+                "region text/protobuf codec changed computation graph");
+            auto downgraded = encoded; downgraded.replace(0,std::string("CSPARK_TASK 36").size(),"CSPARK_TASK 35");
+            rejects([&]{(void)decode_task_spec(downgraded);});
+            auto cyclic = graph; cyclic.nodes.back().inputs.front().node = 2;
+            rejects([&]{(void)make_native_region(cyclic,{});});
+            auto nested = graph; nested.nodes.front().fragment = *region_task.native_fragment;
+            rejects([&]{(void)make_native_region(nested,{});});
+            auto dangling = graph; dangling.nodes.push_back({3,seed,{}});
+            rejects([&]{(void)make_native_region(dangling,{});});
+        }
         const auto wire=encode_task_spec(task);
         require(encode_task_spec(decode_task_spec(wire))==wire,"native task canonical roundtrip");
         require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==wire,"native task protobuf roundtrip");

@@ -1,3 +1,4 @@
+#include "cspark/optimizer/physical.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include <stdexcept>
@@ -9,7 +10,13 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     if (!buckets || buckets > 4096) throw physical::InvalidPhysicalPlan("bucket count must be 1..4096");
     if (options.join_strategy != JoinStrategy::Auto && options.join_strategy != JoinStrategy::Shuffle && options.join_strategy != JoinStrategy::BroadcastRight)
         throw physical::PhysicalCapabilityUnavailable("unknown fixed Join construction strategy");
-    PhysicalBuildOptions result; result.buckets = buckets; result.optimizer = options.optimizer;
+    PhysicalBuildOptions result;
+    const auto window_limit = options.optimizer.rules.find(NativeOptimizerRule::WindowGroupLimit);
+    const bool window_enabled = window_limit == options.optimizer.rules.end() || window_limit->second;
+    if (window_enabled) result.window_group_limit_selector = [](const auto &candidates) {
+        return physical::select_window_group_limits(candidates);
+    };
+    result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; return result;
 }
 CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options) {
@@ -24,7 +31,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     }
     auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
     physical::PhysicalPreparationOptions preparation;
-    preparation.reuse_hash_partitioning = options.reuse_hash_partitioning;
+    preparation.hash_reuse = physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);
     auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
     auto partitioned = physical::lower_physical_partitions(prepared);
     ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
@@ -37,42 +44,68 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     std::map<physical::NodeId, physical::FragmentRequest> requests;
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
         [&](const physical::FragmentRequest &request) { requests.insert_or_assign(request.node.id,request); return encode_native_region(*build.session, request); },
-        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce, options.narrow_pipeline,
-            [&](const NativeTaskFragment &parent, const NativeTaskFragment &child, uint32_t port) {
-                return compose_native_regions(*build.session, parent, child, port);
-            }}, &selected, verify);
+        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
     lowered.execution.strategy_reason += reuse.enabled ?
         " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
         " / exchange-reuse disabled";
     validate_plan(lowered.execution);
     auto context = std::make_shared<AdaptivePhysicalPlan>();
-    context->policy = optimizer;
+    context->select_broadcast = [optimizer](physical::JoinType type,const std::array<uint32_t,2> &ports,
+        const std::array<std::optional<uint64_t>,2> &bytes,uint64_t threshold)->std::optional<uint32_t> {
+        if(optimizer.join_policy!=physical::JoinSelectionPolicy::Auto)return {};
+        auto policy=optimizer;policy.auto_broadcast=true;policy.auto_broadcast_threshold_bytes=threshold;
+        return physical::select_broadcast_join({type,true,ports,bytes},policy).build_port;
+    };
     auto session = std::shared_ptr<NativePlanningSession>(std::move(build.session));
-    std::map<physical::NodeId,std::vector<physical::FragmentRequest>> tails;
+    std::map<physical::NodeId,NativeTaskFragment> envelopes;
     for (const auto &stage : lowered.execution.stages) {
-        std::vector<physical::FragmentRequest> chain;
-        for (const auto &trace : lowered.traces) if (trace.stage==stage.id && requests.count(trace.node)) chain.push_back(requests.at(trace.node));
-        if(chain.empty() || !stage.native_fragment || !stage.native_variants.empty() || chain.front().kind!=physical::PhysicalNodeKind::HashPartitionedJoin)continue;
+        if(!stage.native_fragment || !stage.native_variants.empty())continue;
+        const bool region=is_native_region(*stage.native_fragment);
+        NativeTaskRegion program;if(region)program=decode_native_region(*stage.native_fragment);
+        const auto &join_fragment=region?program.nodes.front().fragment:*stage.native_fragment;
+        if(join_fragment.partitioning.scope!=NativePartitionScope::HashJoin || join_fragment.partitioning.keys.size()!=2)continue;
         bool local=true;
-        for(size_t i=1;i<chain.size();++i)local &= chain[i].kind==physical::PhysicalNodeKind::PartitionLocal && chain[i].inputs.size()==1;
-        if(!local)continue;
-        tails.emplace(chain.front().node.id,std::vector<physical::FragmentRequest>(chain.begin()+1,chain.end()));
-        context->regions.emplace(stage.id,AdaptivePhysicalRegion{chain.front(),*stage.native_fragment});
-    }
-    context->encode = [session,tails=std::move(tails)](const physical::FragmentRequest &request) {
-        auto encoded=encode_native_region(*session,request);
-        const auto tail=tails.find(request.node.id);
-        if(tail!=tails.end())for(const auto &consumer:tail->second) {
-            const auto child=encode_native_region(*session,consumer);
-            const auto port=std::find_if(child.ports.begin(),child.ports.end(),[&](const auto &p){return p.physical_port==consumer.inputs.front().port;});
-            if(port==child.ports.end())throw physical::InvalidPhysicalPlan("adaptive local input binding missing");
-            const auto fused=compose_native_regions(*session,encoded.fragment,child.fragment,port->native_port);
-            if(!fused)throw physical::PhysicalCapabilityUnavailable("adaptive local region cannot compose");
-            for(auto &binding:encoded.ports)binding.native_port=fused->producer_ports.at(binding.native_port);
-            encoded.fragment=fused->fragment;
+        if(region)for(size_t i=0;i<program.nodes.size();++i) {
+            const auto &node=program.nodes[i];
+            if(!i)for(const auto &input:node.inputs)local &= input.external && !input.node && !input.read_group;
+            else local &= node.fragment.partitioning.scope==NativePartitionScope::RowLocal && node.inputs.size()==1 && node.inputs.front().node==i && !node.inputs.front().external;
         }
-        if(request.partition_pairs){encoded.fragment.partition_pairs=true;encoded.fragment.format_version=26;}
+        if(!local)continue;
+        const physical::FragmentRequest *request=nullptr;
+        for(const auto &trace:lowered.traces)if(trace.stage==stage.id && requests.count(trace.node) &&
+            (!region || trace.computation==program.nodes.front().identity)) {
+            const auto &candidate=requests.at(trace.node);
+            if(candidate.kind==physical::PhysicalNodeKind::HashPartitionedJoin){if(request){request=nullptr;break;}request=&candidate;}
+        }
+        if(!request)continue;
+        auto keys=join_fragment.partitioning.keys;
+        if(region)for(auto &key:keys) {
+            const auto binding=std::find_if(program.nodes.front().inputs.begin(),program.nodes.front().inputs.end(),[&](const auto &p){return p.port==key.port;});
+            if(binding==program.nodes.front().inputs.end())throw physical::InvalidPhysicalPlan("adaptive region key binding missing");
+            key.port=binding->external;
+        }
+        context->regions.emplace(stage.id,AdaptivePhysicalRegion{*request,*stage.native_fragment,keys,!join_fragment.join_keys});
+        if(region)envelopes.emplace(request->node.id,*stage.native_fragment);
+    }
+    context->encode = [session,envelopes=std::move(envelopes)](const physical::FragmentRequest &request) {
+        auto encoded=encode_native_region(*session,request);
+        const auto envelope=envelopes.find(request.node.id);
+        if(envelope!=envelopes.end()) {
+            auto program=decode_native_region(envelope->second);
+            const auto &previous=program.nodes.front().fragment;
+            if(previous.sources.size()!=encoded.fragment.sources.size())throw physical::InvalidPhysicalPlan("adaptive region input arity changed");
+            for(size_t i=0;i<previous.sources.size();++i)if(previous.sources[i].port!=encoded.fragment.sources[i].port ||
+                previous.sources[i].identity!=encoded.fragment.sources[i].identity || previous.sources[i].schema!=encoded.fragment.sources[i].schema)
+                throw physical::InvalidPhysicalPlan("adaptive region input binding changed");
+            for(auto &port:encoded.ports) {
+                const auto binding=std::find_if(program.nodes.front().inputs.begin(),program.nodes.front().inputs.end(),[&](const auto &p){return p.port==port.native_port;});
+                if(binding==program.nodes.front().inputs.end())throw physical::InvalidPhysicalPlan("adaptive region external binding missing");
+                port.native_port=binding->external;
+            }
+            program.nodes.front().fragment=encoded.fragment;
+            encoded.fragment=make_native_region(std::move(program),envelope->second.sources);
+        }
         validate_native_task_fragment(encoded.fragment);return encoded;
     };
     for(auto it=context->regions.begin();it!=context->regions.end();) {

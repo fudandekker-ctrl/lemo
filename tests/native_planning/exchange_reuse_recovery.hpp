@@ -11,7 +11,7 @@ class ExchangeRecoveryWorker final : public SchedulerBackend {
 public:
     enum class Fault { Fetch, CancelBeforeRepair, CancelRunningRepair };
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "reuse-test-worker", true, 64,
-        "reuse-test-registration", true, false, false, 31}};
+        "reuse-test-registration", true, false, false, 36}};
     std::map<std::string, RemoteTask> requests;
     std::set<std::string> active, cancelled;
     uint32_t producer = 0, producer_task = 0;

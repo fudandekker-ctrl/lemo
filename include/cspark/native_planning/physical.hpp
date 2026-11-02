@@ -11,6 +11,7 @@ struct PhysicalBuildOptions {
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     NativeOptimizerOptions optimizer;
+    physical::WindowGroupLimitSelector window_group_limit_selector; // Empty: no optional local pruning.
     bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
     bool state_aggregates = false; // Explicit phase construction; no optimizer rule.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
@@ -74,8 +75,6 @@ private:
         NativePlanningSession &, const physical::FragmentRequest &);
     friend NativePhysicalBuild build_native_physical_query(
         const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
-    friend std::optional<physical::FusedPhysicalFragment> compose_native_regions(
-        NativePlanningSession &, const NativeTaskFragment &, const NativeTaskFragment &, uint32_t);
 };
 struct NativePhysicalBuild {
     // Session outlives every RegionRef until W05 finishes encoding fragments.
@@ -89,10 +88,6 @@ struct NativePhysicalBuild {
 };
 physical::EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const physical::FragmentRequest &);
-std::optional<physical::FusedPhysicalFragment> compose_native_regions(
-    NativePlanningSession &, const NativeTaskFragment &producer, const NativeTaskFragment &consumer,
-    uint32_t consumer_port);
-
 // Query-local proof only. No graph rewrite, persisted cache, or output authority.
 struct ExchangeReuseOptions {
     bool enabled = true;

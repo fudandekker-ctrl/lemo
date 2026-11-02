@@ -1,0 +1,70 @@
+"""Native PG aggregate execution scenarios."""
+from collections import Counter
+import struct
+
+def run_aggregate_execution(*, assert_composition, client, db, distributed_explain, file, literal, native_expected, native_files, native_stats, query):
+    single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
+    single_before=native_stats()
+    _,errors,_,_=client.query(single_overflow)
+    assert errors and native_stats()['portal_starts']==single_before['portal_starts']+1,errors
+    assert query('SELECT count(*) FROM business.orders')==[['1000']]
+
+    aggregate_from=' FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'
+    aggregate_cases=[
+        'SELECT count(*),count(l.amount),min(l.amount),max(r.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from,
+        'SELECT l.amount,count(*),count(r.amount),CAST(sum(r.amount) AS NUMERIC(38,0)),CAST(avg(r.amount) AS NUMERIC(18,2))'+aggregate_from+' GROUP BY l.amount HAVING count(*)>0',
+        'SELECT l.amount,r.amount,count(*)'+aggregate_from+' GROUP BY l.amount,r.amount HAVING count(*)>=1',
+        'SELECT count(*)'+aggregate_from+' GROUP BY l.amount',
+        'SELECT CASE WHEN l.user_id<500 THEN NULL::BIGINT ELSE 1::BIGINT END AS g,count(*),CAST(sum(r.amount) AS NUMERIC(38,0))'+aggregate_from+' GROUP BY CASE WHEN l.user_id<500 THEN NULL::BIGINT ELSE 1::BIGINT END HAVING count(*)>1',
+        'SELECT CASE WHEN l.user_id<500 THEN 0::BIGINT ELSE 1::BIGINT END AS g,l.amount IS NULL AS missing,count(*)'+aggregate_from+' GROUP BY CASE WHEN l.user_id<500 THEN 0::BIGINT ELSE 1::BIGINT END,l.amount IS NULL HAVING count(*)>10',
+        'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY l.amount HAVING count(*)>10000',
+
+        'SELECT count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),min(l.amount),max(l.amount),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from+' WHERE false',
+        'SELECT l.amount,count(*)'+aggregate_from+' WHERE false GROUP BY l.amount',
+        'SELECT count(*)'+aggregate_from+' HAVING count(*)>10000',
+        'SELECT count(*),count(l.amount),min(l.amount),max(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS DOUBLE PRECISION)'+aggregate_from+' WHERE l.amount IS NULL',
+        'SELECT count(*)'+aggregate_from,
+        'SELECT l.amount,count(*)'+aggregate_from+' GROUP BY l.amount HAVING min(l.user_id)<20',
+    ]
+    for aggregate_sql in aggregate_cases:
+        assert Counter(map(tuple,query(aggregate_sql)))==native_expected(aggregate_sql),aggregate_sql
+    reuse_sql='SELECT l.user_id,count(*)'+aggregate_from+' GROUP BY l.user_id HAVING count(*)>0'
+    distributed_explain(reuse_sql,join_strategy='shuffle')
+    for body,strategy in [(aggregate_cases[1],'Hash Exchange / final state merge'),(aggregate_cases[0],'Gather / final state merge')]:
+        distributed_explain(body,join_strategy='shuffle')
+    distributed_explain(aggregate_cases[7])
+    aggregate_wire=query('SELECT cspark_compile('+literal(aggregate_cases[0])+')')[0][0]
+    aggregate_shape=assert_composition(aggregate_wire)
+    assert any(line.startswith('block ') and line.split()[5]=='1' for line in aggregate_shape) and any(line.startswith('aggregates ') and int(line.split()[1])>0 for line in aggregate_shape),aggregate_shape
+    for extended_join_aggregate in ['SELECT count(DISTINCT l.amount)'+aggregate_from,
+                                     'SELECT count(*) FILTER (WHERE l.amount>0)'+aggregate_from]:
+        assert Counter(map(tuple,query(extended_join_aggregate)))==native_expected(extended_join_aggregate),extended_join_aggregate
+    native_grouping_join='SELECT l.amount,count(*)'+aggregate_from+' GROUP BY ROLLUP(l.amount)'
+    assert Counter(map(tuple,query(native_grouping_join)))==native_expected(native_grouping_join),native_grouping_join
+    native_plain_sum='SELECT sum(l.amount)'+aggregate_from
+    sum_rows,sum_errors,sum_desc,_=client.query(native_plain_sum)
+    assert not sum_errors and Counter(map(tuple,sum_rows))==native_expected(native_plain_sum),(sum_rows,sum_errors)
+    at=sum_desc.index(b'\0',2)+1
+    assert struct.unpack_from('!I',sum_desc,at+6)[0]==1700 and struct.unpack_from('!i',sum_desc,at+12)[0]==(38<<16)+4,sum_desc
+    query('PREPARE native_aggregate_parameter(bigint) AS SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1')
+    for value in [0,998,None,2]:
+        sql_value='NULL' if value is None else str(value)
+        expected_aggregate=native_expected('SELECT count(*),CAST(sum(l.amount) AS NUMERIC(38,0))'+aggregate_from+' WHERE l.amount>$1 HAVING count(*)>$1',[value])
+        assert Counter(map(tuple,query('EXECUTE native_aggregate_parameter('+sql_value+')')))==expected_aggregate
+    grouped_parameter='SELECT CASE WHEN l.user_id<$1 THEN NULL::BIGINT ELSE 1::BIGINT END AS g,count(*)'+aggregate_from+' GROUP BY CASE WHEN l.user_id<$1 THEN NULL::BIGINT ELSE 1::BIGINT END'
+    query('SET plan_cache_mode=force_generic_plan; PREPARE native_group_parameter(bigint) AS '+grouped_parameter)
+    for value in [None,500,0,1000]:
+        argument='NULL' if value is None else str(value)
+        assert Counter(map(tuple,query('EXECUTE native_group_parameter('+argument+')')))==native_expected(grouped_parameter,[value])
+    assert Counter(map(tuple,query('EXECUTE native_group_parameter(500)')))==native_expected(grouped_parameter,[500])
+    query('SET plan_cache_mode=auto')
+    overflow_sql='SELECT CAST(sum(l.amount) AS SMALLINT)'+aggregate_from
+    overflow_before=native_stats()
+    _,overflow_errors,_,_=client.query(overflow_sql);assert overflow_errors,overflow_sql
+    assert native_stats()['portal_starts']==overflow_before['portal_starts']+1
+    assert query('SELECT count(*)'+aggregate_from)==[['1000']]
+    for relation in ['native_values','native_empty']:
+        extra='SELECT r.amount,count(*),count(l.amount),CAST(sum(l.amount) AS NUMERIC(38,0)),CAST(avg(l.amount) AS NUMERIC(18,2)) FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id GROUP BY r.amount'
+        expected_rows=db.execute(extra.replace('business.orders',"read_parquet("+literal(file)+")").replace('business.'+relation,"read_parquet("+literal(native_files[relation])+")")).fetchall()
+        assert Counter(map(tuple,query(extra)))==Counter(tuple(None if value is None else str(value) for value in row) for row in expected_rows),extra
+    print('PASS native grouped Hash Exchange and global Gather: groups, HAVING, NULL, empty and parameter rebinding',flush=True)

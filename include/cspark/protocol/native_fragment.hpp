@@ -110,6 +110,24 @@ struct NativeTaskFragment {
     std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
     std::vector<NativeOutputLineage> output_lineage; // Format21: direct retained columns only.
 };
+// A Stage executes this whole graph as one native plan. Internal edges carry
+// values, not file coordinates; constituent contracts remain independently
+// checkable at the master and Worker. Node references are 1-based/topological.
+struct NativeExecutionRegionInput {
+    uint32_t port = 0, node = 0, external = 0;
+    std::optional<uint32_t> read_group;
+};
+struct NativeExecutionRegionNode {
+    uint32_t identity = 0; // Compile-time computation identity, never a runtime Stage.
+    NativeTaskFragment fragment;
+    std::vector<NativeExecutionRegionInput> inputs;
+};
+struct NativeTaskRegion {
+    std::vector<NativeExecutionRegionNode> nodes;
+};
+bool is_native_region(const NativeTaskFragment &);
+NativeTaskRegion decode_native_region(const NativeTaskFragment &);
+NativeTaskFragment make_native_region(NativeTaskRegion, std::vector<NativeTaskSource>);
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment);

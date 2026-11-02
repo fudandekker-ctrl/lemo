@@ -101,12 +101,11 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     const auto &request=region->second.request;
     const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
     if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
-    if(context.policy.join_policy==physical::JoinSelectionPolicy::BroadcastRight)return {};
     if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
     const auto l=checked_blocks(plan,left),rr=checked_blocks(plan,right);
     std::map<Block,uint64_t> sizes=l;for(const auto &b:rr)require(sizes.emplace(b).second,"adaptive sources overlap");
     const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},exchanges[2]{};
-    const auto &keys=sink.native_fragment->partitioning.keys;if(keys.size()!=2)return {};
+    const auto &keys=region->second.keys;if(keys.size()!=2)return {};
     for(size_t side=0;side<2;++side) {
         ports[side]=keys[side].port;
         const auto port=std::find_if(sink.tasks.front().input_ports.begin(),sink.tasks.front().input_ports.end(),[&](const auto &p){return p.port==ports[side];});
@@ -129,20 +128,18 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     bool broadcast_codec=true;
     for(const auto &port:join->inputs())broadcast_codec &= public_columns(port.columns);
     for(const auto &port:join->outputs())broadcast_codec &= public_columns(port.columns);
-    if(options.broadcast && broadcast_codec && context.policy.join_policy!=physical::JoinSelectionPolicy::Shuffle) {
-        physical::BroadcastSelectionInput input;input.type=join->parameters().type;input.hash_keys_supported=true;
-        input.ports={join->inputs()[0].port,join->inputs()[1].port};input.bytes={bytes[0],bytes[1]};
-        auto policy=context.policy;policy.auto_broadcast=true;policy.auto_broadcast_threshold_bytes=options.broadcast_bytes;
-        const auto selected=physical::select_broadcast_join(input,policy);
-        if(selected.build_port) {
-            const size_t build=*selected.build_port==input.ports[0]?0:1,probe=1-build;
+    if(options.broadcast && broadcast_codec && context.select_broadcast) {
+        const std::array<uint32_t,2> input_ports{{join->inputs()[0].port,join->inputs()[1].port}};
+        const auto selected=context.select_broadcast(join->parameters().type,input_ports,{bytes[0],bytes[1]},options.broadcast_bytes);
+        if(selected) {
+            const size_t build=*selected==input_ports[0]?0:1,probe=1-build;
             std::map<uint32_t,std::vector<ProducerPartition>> maps;
             for(const auto &b:sources[probe]->blocks)maps[b.producer.task_id].push_back({b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
             // Avoid replacing a partitioned Hash Join with strictly more
             // replicated input and no reduction in consumer work units.
             if(!maps.empty() && maps.size()<sink.tasks.size() && bytes[build]<=options.replication_bytes/maps.size()) {
                 auto replacement=request;replacement.kind=physical::PhysicalNodeKind::BroadcastJoin;
-                auto description=join->description();physical::BroadcastJoinSpec spec{join->parameters(),input.ports[build],input.ports[probe]};
+                auto description=join->description();physical::BroadcastJoinSpec spec{join->parameters(),input_ports[build],input_ports[probe]};
                 for(auto &port:description.inputs)port.domain=port.port==spec.build_port?physical::ConsumptionDomain::ReplicatedBuild:physical::ConsumptionDomain::PerPartition;
                 replacement.selected_node=std::make_shared<physical::BroadcastJoinNode>(description,spec);replacement.node=description;
                 replacement.broadcast=physical::PhysicalBroadcastPorts{spec.build_port,spec.probe_port};
@@ -179,7 +176,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
             }
         }
     }
-    if(!options.skew || join->parameters().type!=physical::JoinType::Inner || sink.native_fragment->join_keys)return {};
+    if(!options.skew || join->parameters().type!=physical::JoinType::Inner || !region->second.ordinary_join)return {};
     // Spark uses max(median*factor, threshold), with complete map-block ranges.
     std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
     for(size_t side=0;side<2;++side) {

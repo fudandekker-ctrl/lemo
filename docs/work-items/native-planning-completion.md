@@ -669,3 +669,105 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 ### main 同步后的旧 INSERT 测试边界
 
 已合入本地 main 的原生输出指纹、资源终止观察及前端修复，保持已退役入口删除。复查发现旧 InsertRecoveryContext 的保存/读取只由 insert_context 自测调用，insert_publication_callbacks 已无调用方；删除整套旧上下文及 cspark_legacy_entry_fixture，保留原生计算 Schema 与目标 Schema 分离、Stage/Task 不扩张、字段 ID/类型/宽度及端口拒绝边界，迁为直接链接生产 master/native_planning 的 native_insert_contract。该调整不修改当前内部表提交、Catalog 回执或恢复权威。仅做静态核对与注册预览，未编译或执行测试。
+
+
+<a id="pg-native-query-split-open"></a>
+## pg_native_query 断言归属与待闭合验收
+
+六个 E2E 入口和独立会话归属见[测试说明](../testing/runner.md#resident-专项的夹具与公共检查)。本轮移除固定 Stage 数/ID、旧策略文字、片段 scope/protocol 编号和无 Gather/共享 producer 数量等优化布局要求；不改 SQL 语义、结果/错误、Describe、缓存撤权及真实派发后取消的断言。公开原生路径、无 fallback、EXPLAIN 不执行与 ANALYZE 执行仍由公共 helper 核对；分布证明、类型/能力和优化器合同由现有低层测试负责，不用统一单 Task 或强制 Hash 策略修正合法的当前图形。
+
+此前 `f6f43432` 拆分保留原断言时，`runs/test-runner/20261102T080037Z-73da569a/report.json` 记录标量通过、四项旧形状断言失败及 GROUPING 拒绝；使用 `64071bd7` 原脚本的对照 `20261102T080357Z-8c571688` 同样在首个三个 Hash Stage 断言失败。此历史证据只证明当时首个失败，不替代本轮验收。
+
+### GROUPING 隐含完整集合的小修
+
+普通 `GROUPING(user_id) ... GROUP BY user_id` 触发空 grouping_sets 列表进入严格 GroupingSetsSpec，报 `no grouping set occurrences`。固定 DuckDB v2.0.0 的普通 LogicalAggregate 可以保留空列表；PhysicalHashAggregate 构造函数再把它展开为全部分组键的一次集合。cspark 的严格 PP 合同位于该展开之前，因此在普通 LP→PP 与 owned 闭合 grouping 两个构造入口具体化同一隐含集合。显式空集合成员、集合顺序、重复出现和物理节点非空校验保持；不改聚合算法、Worker 执行/恢复或公共协议。
+
+实际读取的固定源码和差异见[GroupingSets 设计](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。两种入口在源码上均有同一表示边界，本轮分别修正，不以修改测试 SQL 为 ROLLUP 掩盖问题。没有声称用断点证明单条 SQL 只经过其中某一个入口；实现与验证证明的是表示转换的兼容性。
+
+聚焦报告 `runs/test-runner/20261102T081132Z-c1ae44dd/report.json`：`native_physical_pipeline` 13.93 秒通过，core 16.19 秒通过；聚合组普通 GROUPING、GROUPING SETS/ROLLUP/CUBE、NULL/重复/空集合、参数、INTEGER Describe 与缓存撤权全部越过原失败并通过，随后在另一项多列 COUNT 场景被拒绝。这个聚合入口整体仍为失败，不能将前段通过写成全部聚合通过。物理流水线证据覆盖既有显式 grouping set 与篡改拒绝；未运行上游测试套件，也未新增覆盖矩阵。
+
+### 内部 STRUCT 键：精确类型已修复，浮点路由待拆分
+
+原失败 SQL `SELECT count(user_id,amount),count(DISTINCT user_id,amount),count(DISTINCT amount,user_id) FROM business.native_values` 使用优化器产生的 STRUCT 分组键；原门禁报 `group hash type: STRUCT(__cspark_count_1 BIGINT, __cspark_count_2 BIGINT)`。修复沿通用 NativeValue codec，以同一递归判定支持规范编码的精确字段和嵌套 STRUCT，保留字段顺序、完整类型、容器/字段 NULL。不修改 `count_compat_arguments`、原有 FILTER、SQL/预期或超时，也不强制 Single。公共 Schema、Task 协议和状态权威未变。源码依据、分桶证明和限制归[内部值合同](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。
+
+聚焦报告 `runs/test-runner/20261102T085814Z-a35dec83/report.json`：`native_physical_pipeline` 12.72 秒通过，包含跨实例 codec 往返、嵌套值/精确值/NULL 容器区分及不支持类型拒绝；完整 `pg_native_query_aggregates` 入口运行 25.25 秒后失败。原 BIGINT 复合键和后续三参数 BOOLEAN 键的全局、分组、ROLLUP、空输入场景已越过；新的首个失败为 `regr_count(DISTINCT amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION)` 产生的 DOUBLE STRUCT，后续场景未执行，不能记为全部聚合通过。这是产品能力边界，不是环境故障。
+
+**处理决定（2026-11-02）：按用户要求暂缓浮点复合键改造。** 后续按通用方案处理，不针对 COUNT/REGR_COUNT；恢复实施前核对固定 DuckDB Hash 源码和测试，再确定路由列及分布证明的改动范围。当前先排查聚合入口中被该失败阻断的剩余场景；已知失败继续保留，不以跳过或修改预期声明入口通过。
+
+后续诊断报告 `runs/test-runner/20261102T090535Z-ea19f9d1/report.json`：仅临时把多参数聚合循环改为逐例收集 AssertionError 并继续，函数结束强制汇总失败；运行后原测试文件完整恢复，没有留下 skip/xfail 或改 SQL/预期。入口 33.38 秒完成，仍记失败。20 个循环场景中仅 4 个失败，均为上述 DOUBLE STRUCT：全局、GROUP BY、ROLLUP、空输入；其余 16 个及循环后全部断言执行通过，包括 100 参数/超限错误、窗口、generic/custom 参数、Describe/Portal、原聚合 ACL、溢出及失败后继续查询、Join 后的分组/全局聚合、HAVING、NULL/空输入和结果类型。本次未观察到第二个独立问题。日志原有的多参数组 PASS 文本不是整组通过证据，须以最终汇总的 4 个失败为准；此报告是临时诊断制品的观测，不是恢复后正式测试入口通过。
+
+浮点问题不宜用放开白名单修复：DuckDB 无损序列化保留浮点表示，分组等值却将正负零及 NaN 视为相等，按整个信封字节 Hash 可能把同组值分到不同桶。pack 时规范化浮点原值又可能改变后续表达式观察到的符号/表示。最小可靠后续方案是将内部复合值与路由键分离：保留无损信封，产生固定 DuckDB 原生等值 Hash 的专用路由列，PP 冻结其计算来源和完整类型身份，Exchange 按该列聚集，Worker 解包原值完成实际比较；Hash 碰撞只影响分桶、不替代比较。该方案需联动 PP 分布证明、片段输出及 Shuffle 路由，须先核对固定上游 Hash/嵌套 NULL/NaN 源码与测试再实现，不能只改 COUNT/REGR_COUNT，也不扩展公共 STRUCT/PG 返回能力。
+
+### RIGHT JOIN 的实际根因与修复
+
+诊断报告 `runs/test-runner/20261102T082723Z-8c67507b/report.json` 在原失败路径额外观察可见的 COALESCE：未匹配行的右键 -1/99999 仍存在，但 `COALESCE(l.user_id,r.user_id)` 却为 NULL。PG owned 编译载荷中左右列身份正确，问题不是仅隐藏排序键；这次临时诊断已移除，不新增默认测试场景。
+
+`task.cpp::lower_map_joins` 在局部优化前把普通 Join 包装为 LogicalMapJoin。DuckDB 的 StatisticsPropagator 对未知扩展仅递归子节点，未执行普通 Outer Join 对 NULL 扩展侧的统计修正；扩展原先返回子表的原 ColumnBinding，使父 COALESCE 读取到子表非空统计并错误裁剪右侧。修复为扩展分配独立输出域、逐层重绑消费者，并让列绑定解析回调按原槽序返回新绑定。DuckDB 的物理 Join、条件、投影映射、输出顺序和已选策略不变，扩展统计保守未知；不关闭全局统计优化，不改公共 Task/Schema/恢复合同。当前跨扩展的估计可能更保守，未做性能结论。
+
+实际上游源码、NULL/COALESCE 测试及保留差异见[Worker 计算合同](../design/worker.md)。聚焦报告 `runs/test-runner/20261102T083406Z-1cea59d7/report.json`：完整 `pg_native_query_joins` 59.62 秒、`native_physical_pipeline` 33.69 秒通过，原排序/截取、后续 Join 组合、参数/缓存/撤权断言全部执行；不是把结果改为无序比较。
+
+### RANGE 身份缺口与修复
+
+`physical.cpp::materialize_keys` 原先只替换 endpoint 内与完整 ORDER 表达式相等的子树。Binder 把 ORDER 的 DECIMAL(12,3) 宽化为 DECIMAL(13,3)，endpoint 原减法仍以 DECIMAL(12,3) 为输入；完整 cast 在 endpoint 中不存在，替换遗漏，产生两个不同绑定。DATE→TIMESTAMP 与月/日 interval 也有同一模式。
+
+现沿 ORDER 的普通 cast 链逐层核对固定 DuckDB `CastIsInvertible`，只对整个可逆链从同一个物化值恢复原操作数类型，再替换 endpoint 的原始引用；原减法/加法绑定签名及结果类型保持。try-cast、不可逆链不借此适配放行，片段的 endpoint/order 身份、方向、NULL 和 offset 校验均保留。依据与实现差异见[RANGE 类型提升合同](../design/physical-plan.md#range-键物化的类型提升)。
+
+`runs/test-runner/20261102T083709Z-b4030a0d/report.json` 已越过原 DECIMAL 失败，随后暴露 DATE 同类提升（当轮仅接数值 cast），不记通过；改为统一使用上游可逆判定后的 `runs/test-runner/20261102T084040Z-af390f79/report.json` 中完整 `pg_native_query_windows` 48.31 秒通过，包括原数值/日历 RANGE、NULL/空域、负 offset 反馈、参数/Describe/ACL。未减少场景或改成近似身份比较。
+
+### 聚合测试按行为拆分
+
+原 `pg_native_query_aggregates` 拆成聚合函数语义（保留原名）、`pg_native_query_grouping_sets`、`pg_native_query_counts`、`pg_native_query_aggregate_execution` 四个 E2E 入口；各自责任与 case 归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。默认集合包含全部入口，原 180 秒期限、双 Worker、五分区请求、数据、SQL 与断言保留；新分组和计数入口独立建立原权限角色，不依赖前组会话。逐语句 AST 对照确认原场景完整迁移，仅增加各自需要的角色前提；不新增矩阵、不调整性能配置、不处理浮点键。原名现在仅代表聚合函数语义，不能用其单项通过声明迁出场景通过。
+
+拆分后最终报告 `runs/test-runner/20261102T091324Z-ecd59e45/report.json`：聚合函数语义 25.31 秒、GROUPING SETS 35.11 秒、聚合执行 14.24 秒通过；计数兼容 22.68 秒失败，仍为原 REGR_COUNT DISTINCT 的 DOUBLE STRUCT 能力拒绝，失败后的计数场景未执行。runner 合同 39 项和 documentation 6 项通过。此前集成 ROLLUP 超时在这次独立 grouping 入口中未复现，未修改产品实现或超时，不记为根因已修复。物理流水线、core/joins/windows、片段 codec 和模块边界复用同一产品制品的集成报告；本次只改变测试组织，不重跑无关 SQL/模块，不宣称全仓通过。计数兼容的浮点问题、额外覆盖和提速保持后置。
+
+### 窗口与标量测试按行为拆分
+
+`pg_native_query_windows` 保留排名/帧/窗口值/统计和消费者，数值/日历 RANGE、offset 参数、负值与空需求、Describe/ACL 迁至 `pg_native_query_range`。`pg_native_query_scalars` 保留标量表达式/NULL/溢出与计算参数变体，混合表达式的参数/协议绑定迁至 `pg_native_query_parameters`，公开类型字面值及文本/二进制参数和时区重绑定迁至 `pg_native_query_types`。各入口职责归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。默认集合包含所有迁出场景；保留原数据、SQL、断言、双 Worker/五分区请求和 180 秒期限，逐语句 AST 对照一致。RANGE 独立创建原 `native_window_reader` 权限角色，标量三组仅显式传递各自 helper，不依赖前组会话。只拆测试责任与运行入口，不增加类型能力/覆盖或提速，不处理浮点复合键。
+
+本批最终报告 `runs/test-runner/20261102T091829Z-6021a212/report.json`：windows 25.92 秒、range 14.60 秒、scalars 8.88 秒、parameters 7.87 秒、types 5.75 秒全部通过；runner 39 项、documentation 6 项通过。只运行本次改变入口/组织的五组和 runner/文档合同，产品实现未变，复用上一批物理/聚合制品证据；未重跑整仓，也不以本批通过覆盖 counts 的已知浮点失败。源文件/依赖/注册预检与逐语句对照均已完成，没有调整超时、数据规模或计算配置来取得通过。
+
+### Join 与集合运算测试按行为拆分
+
+`pg_native_query_joins` 保留等值外连接语义，非等值/计算键/非整数键完整域迁至 `pg_native_query_join_keys`，多关系/嵌套 Join 树迁至 `pg_native_query_join_trees`；原六条缓存撤权断言按 Prepared Statement 所有权迁往 joins（四条）和 join_trees（两条），各自建立原 cspark_reader 角色。`pg_native_query_scopes` 保留作用域、DISTINCT/UNION/共享 CTE、裁剪/需求和缓存撤权，INTERSECT/EXCEPT DISTINCT/ALL 的完整元组行袋及参数消费者迁至 `pg_native_query_set_operations`。职责归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。原场景体与六条 ACL 断言逐语句对照保留；作用域顶层语句的 AST 多重集一致，集合运算独立于后续 CTE/会话。默认集合包含全部新入口，仍用原 PG/master/双 Worker fixture、五分区请求、原数据/SQL/结果/错误和 180 秒期限。仅拆组织和入口，不改产品能力、补覆盖、提速或浮点键。
+
+本批最终报告 `runs/test-runner/20261102T092654Z-55b3037b/report.json`：joins 20.06 秒、join_keys 12.47 秒、join_trees 16.57 秒、scopes 16.59 秒、set_operations 14.00 秒全部通过；runner 39 项和 documentation 6 项通过。预检确认实际注册与资源标签，运行包含独立缓存撤权前提及原结果/错误/排序断言。产品实现没有变化，未重复无关聚合/窗口/标量或全仓回归；counts 的浮点键失败及此前一次 ROLLUP 超时的未定位记录继续保留。
+
+### 核心入口与窗口值测试按行为拆分
+
+`pg_native_query` 保留基础查询/编译/Explain/CLI、单源扫描与聚合、缓存和关系/函数 ACL；排序/Top-N/截取、空域与 NULL 参数、负值错误及 CLI Explain 迁至 `pg_native_query_ordering`；Portal 分批/回滚、真实 Join 派发后取消与后续会话可用性迁至 `pg_native_query_protocol`。原 ACL 仍与其 native_cached/native_single 前提同组，不复制 Prepared Statement 用例。`pg_native_query_windows` 保留排名/聚合窗/动态帧与关系 ACL，窗口值/FILTER/统计、NTILE Describe/Portal 和函数 ACL 迁至 `pg_native_query_window_values`，独立建立原权限角色。职责归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。原 core 场景语句 AST 多重集、窗口场景逐语句对照均保留；只增加独立排序组的 CLI 路径变量和窗口值组的角色前提，拆开原总 PASS 文本。默认集合包含全部新入口，原 SQL/结果/错误、数据、双 Worker、五分区请求与 180 秒期限不变；不改产品机制、浮点键、覆盖或性能配置。
+
+本批最终报告 `runs/test-runner/20261102T093637Z-0ad9aa2a/report.json`：core 21.02 秒、ordering 12.07 秒、protocol 7.01 秒、windows 34.10 秒、window_values 14.47 秒全部通过；runner 39 项、documentation 6 项通过。独立入口实际观察原关系/函数撤权、排序参数错误、Portal 分批/回滚、真实派发后取消及会话恢复、窗口边界和 NTILE 类型/函数 ACL。产品实现未变，仅补本次拆分入口的验证；未重跑其他原生组或全仓，不覆盖 counts 已知浮点失败，也不把耗时比较作提速结论。
+
+### C++ 物理流水线的独立边界与 codec 拆分
+
+`native_physical_pipeline` 保留原关系场景、双 Worker 执行、行袋/错误及与场景查询对象耦合的物理证明。32 个独立检查（默认执行区域、类型/非空/行域、统计/广播选择、端口/CTE/需求/grouping、输入/冻结计算/篡改拒绝）及原公共 HUGEINT 能力拒绝迁至 `native_physical_boundaries`；聚合状态、宽整数与 STRUCT 三个 codec 检查迁至 `native_state_codec`。调用体不改，input-read 检查重建原 Join 输出槽前提；独立检查的唯一所有权移出原默认/优化别名，避免继续由无关组隐式承接。新增 `--pipeline-group boundaries|codec|execution` 选择，默认仍执行 execution；原 optimization/window-limit 分支保留各自场景，默认注册包含全部迁出组。三组保留 60 秒和来源 resource_2，不调整 SQL、数据、错误/预期/故障或性能配置。边界与 codec 是使用真实固定内核/序列化/PP 的 IT，不因未启 Worker 就标成 UT，也不据此声称真实网络/分布式执行通过。职责归[测试架构](../testing/README.md#已拆分场景的断言所有权)。
+
+本批最终报告 `runs/test-runner/20261102T094322Z-f0677d3f/report.json`：pipeline 44.40 秒、boundaries 14.58 秒、state_codec 0.67 秒、reuse 47.70 秒、adaptive 15.20 秒、optimizations 20.14 秒、window_group_limit 9.11 秒全部通过；runner 39 项、documentation 6 项通过。选择覆盖同一 C++ 制品的全部现行入口及新分派/标签合同；编译与注册预检先完成，原数据/超时/resource_2 未调整。边界/codec 迁出后，关系场景组仍包括算子组合、状态收尾和错误需求等混合内容，后续可按查询对象依赖继续拆分；本轮不扩成产品修复、覆盖补齐或提速。未重跑 PG/全仓，复用此前未变产品制品的 PG 证据，counts 浮点缺口和 ROLLUP 未定位记录仍保留。
+
+### C++ 执行组的映射读取与运行错误拆分
+
+从原执行组完整迁出字段/端口映射与 Exchange 读取块到 `native_physical_mapping`：异构 Union 输入及冻结槽篡改、五种结果/输入/Top-N/子集映射、缺列拒绝、Hash/Gather/Broadcast probe 读取；checked final CAST 的普通/混合聚合、正 Limit/Join 需求错误、非等值谓词 CAST 和 Worker 载荷伪造拒绝迁至 `native_physical_errors`。两个执行块仅改变缩进，token 对照一致；独立组重建原 Join 槽序、全局聚合最终 CAST、非等值/可失败谓词及 BroadcastRight 前提，原 oracle/错误文本/行袋/顺序和拒绝断言不改。默认入口保留关系场景矩阵及其查询对象耦合证明，新组各自通过原注册 Coordinator、双 Worker、三分区编译执行，使用同一固定文件/Schema 夹具；保留 60 秒、resource_2 和默认集合成员，不增加覆盖、调小数据或改故障/超时。职责归[夹具表](../testing/README.md#已拆分场景的断言所有权)，产品实现与浮点键能力不变。
+
+本批最终报告 `runs/test-runner/20261102T094936Z-ba33a2fe/report.json`：pipeline 14.36 秒、mapping 1.31 秒、errors 0.78 秒、boundaries 4.40 秒、state_codec 0.32 秒、reuse 17.50 秒、adaptive 5.27 秒、optimizations 6.14 秒、window_group_limit 3.65 秒全部通过；runner 39 项、documentation 6 项通过。所选九个 C++ 入口覆盖同一制品的新分派与既有别名，原关系结果矩阵、映射 oracle/拒绝及实际错误反馈全部保留。产品实现未变，未重跑 PG/全仓；不以此次耗时和旧报告比较作提速结论。关系场景的聚合、Join、排序等结果矩阵仍在默认 execution，后续按查询对象依赖继续拆分；浮点键、额外覆盖和提速后置。
+
+### C++ 关系结果矩阵按行为拆分
+
+原默认 execution 矩阵按查询对象依赖分为基础读取/Filter/Project/空输入（保留 `native_physical_pipeline`）、`native_physical_joins`、`native_physical_ordering`、`native_physical_aggregates`。Join 组拥有等值/Outer/Broadcast/非等值、NULL 扩展、重复输入、Join 后聚合与未需求 CAST；排序组拥有 Sort/Range/空域/切片与嵌套 Top-N Join；聚合组拥有跨文件完整分组、10 万行 fact/重复维表状态、普通/分阶段/压缩聚合、分组与全局收尾、共享消费者及零需求。原十个连续构造块恰好各归一组，迁移仅改缩进，token 对照一致；每块附带的物理证明和查询修改留在同一构造器，不按名称过滤一个仍执行全量前提的大包。基础、排序组显式恢复其原 scan/empty 对象；Join 组恢复写入/Schema/nonnull 前提，聚合组保留原全部数据行数、NULL 规则和统计。所有结果仍走同一三分区编译、注册 Coordinator/双 Worker 执行与原结果/顺序/无序 LIMIT 子集断言。默认集合纳入新三项，均沿用 60 秒、resource_2 和真实 IT 标签，不改产品实现、浮点键、覆盖或性能配置。唯一场景责任归[夹具表](../testing/README.md#已拆分场景的断言所有权)。
+
+本批最终报告 `runs/test-runner/20261102T095613Z-1fb7aa38/report.json`：基础 pipeline 3.08 秒、joins 7.46 秒、ordering 3.91 秒、aggregates 25.93 秒，以及 boundaries/mapping/errors/state_codec/reuse/adaptive/optimizations/window_group_limit 共十二个入口全部通过；runner 39 项、documentation 6 项通过。新四组分别独立构造并执行原场景，原十个构造块的 SQL/选项/物理证明和共用执行/比较循环保留；构建与实际注册预检已先完成。产品实现未变，未重复 PG/全仓回归，不以不同轮次耗时推导提速。原关系结果矩阵至此有四个行为入口；单项 `native_physical_pipeline` 通过只代表基础组，聚合组内部的状态/收尾/共享需求仍是一个完整行为包，不宣称所有测试已细分到底。浮点问题、额外覆盖和性能优化继续后置。
+
+### C++ 聚合矩阵内部按行为拆分
+
+`native_physical_aggregates` 保留完整分组/全局/空聚合、非空 COUNT 收尾与压缩键；`native_physical_aggregate_states` 拥有跨文件完整分组状态、统计驱动/显式分阶段及宽整数状态；`native_physical_aggregate_finalize` 拥有分组/复合键/全局/混合 DISTINCT 的 NULL/空/宽整数收尾；`native_physical_aggregate_demand` 拥有 Limit/Offset 的最终 CAST 需求以及 Join/共享 CTE 的有限与完整消费者。原十二个连续构造块各归一组，原块内容逐字保留，连同物理证明、SQL/选项/结果一起迁移；states 组恢复原 empty 聚合对象，demand 组恢复原 global 查询对象，仅准备依赖，不复制额外断言。10 万行 fact/2000 行维表、空分区、NULL 规则、数据统计、三分区编译、注册 Coordinator/双 Worker、原行袋/排序与错误合同不变。新组均为 IT、60 秒、resource_2，默认集合包含全部组；不按场景名跳过旧大包，也不补覆盖/提速或改变产品/浮点能力。场景唯一责任归[夹具表](../testing/README.md#已拆分场景的断言所有权)。
+
+本批最终报告 `runs/test-runner/20261102T100400Z-ec93fb9d/report.json`：aggregates 4.69 秒、aggregate_states 7.30 秒、aggregate_finalize 1.89 秒、aggregate_demand 1.28 秒全部通过；runner 39 项、documentation 6 项通过。原聚合构造器的十二块均有唯一归属，三分区编译/双 Worker 与原行袋/顺序/需求证明完整执行；数据/超时/统计未改，不以耗时差异作提速结论。验证只补本次聚合四组与分派/注册/文档合同；其余矩阵及优化场景构造、执行和产品库没有变化，复用 `20261102T095613Z-1fb7aa38` 十二入口报告中的对应未变项，不因同一测试程序重新链接而重复全量 C++、PG 或全仓。已知浮点复合键和此前 ROLLUP 未定位记录不在本次修复范围，覆盖补齐和提速后置。
+
+### 与远端 Stage 执行区域集成
+
+本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
+
+### 最终交互验证
+
+最终报告 `runs/test-runner/20261102T084244Z-ac3e8d5b/report.json`：11 个主入口中 10 个通过，唯一失败为聚合入口原有的 STRUCT 分组键能力拒绝。完整 core、scalars、joins（42.37 秒）、scopes、windows（43.95 秒）、物理流水线（17.79 秒）、原生片段 codec/真实网络、Worker 计算、模块边界均通过，documentation 通过（287 文件、0 错误/提示）。不跳过聚合入口，不把其失败点后的场景记作通过。
+
+本轮未新增测试矩阵或改动原 SQL/预期；临时诊断已还原。最终交互回归运行一次，聚焦迭代及旧制品报告分别保留；未跑整仓或上游测试套件，不外推为物理多机、其他平台或性能结论。上文随后记录 STRUCT 的受控修复及新暴露的浮点路由缺口；补覆盖和提速后置。

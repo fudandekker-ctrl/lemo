@@ -55,12 +55,15 @@ std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan
 struct AdaptivePhysicalRegion {
     physical::FragmentRequest request;
     NativeTaskFragment original;
+    std::vector<NativeHashKey> keys;
+    bool ordinary_join = false;
 };
 struct AdaptivePhysicalPlan {
     std::shared_ptr<const physical::PreparedPhysicalPlan> prepared;
     std::map<uint32_t, AdaptivePhysicalRegion> regions;
     physical::NativeFragmentFactory encode;
-    physical::PhysicalOptimizerOptions policy;
+    std::function<std::optional<uint32_t>(physical::JoinType,
+        const std::array<uint32_t,2> &,const std::array<std::optional<uint64_t>,2> &,uint64_t)> select_broadcast;
 };
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &,
     const ExecutionPlan &, uint32_t, const Materialization &, const Materialization &,
