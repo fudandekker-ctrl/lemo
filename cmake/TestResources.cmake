@@ -1,6 +1,39 @@
-# Limit JVM-heavy integration fixtures to one per CTest invocation. Their
-# private warehouses/processes remain isolated; lightweight tests may overlap.
-# PROCESSORS in TestLabels.cmake independently limits CPU/memory concurrency.
+# Preserve per-entry resource costs independently of boundary layers.
+if(COMMAND cspark_label_tests)
+cspark_label_tests(resource_1
+  worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
+  catalog catalog_gc catalog_service cluster_membership_scale cluster_registry
+  console_diagnostics consumption dataset executor iceberg_store
+  immutable_file internal_transaction master_control metadata_runtime module_boundaries
+  native_adaptive native_analysis native_fragment_codec native_insert_contract native_physical_contract
+  native_plan native_query_contract native_source_layout partition_rows partitioned_output_types
+  pg_adapter pg_gateway plan_service result_batch result_cursor
+  result_stream stage_statistics task_protocol transport_depot_churn transport_depot_cross_process
+  transport_endpoint_reuse transport_rpc worker_execution worker_node
+)
+cspark_label_tests(resource_2
+  native_physical_reuse native_physical_adaptive
+  pg_resident_protocol
+  native_physical_optimizations
+  cluster_membership_gc cluster_service console_resident hdfs_transport membership_wire
+  native_analysis_network native_fragment_network native_physical_pipeline native_window_group_limit network_concurrent_recovery
+  network_lifecycle partitioned_output pg_aggregate_demand pg_boolean_exists pg_calendar_expression
+  pg_comparison_exists pg_compound_exists pg_conditional_decimal_avg pg_custom_scan pg_domain_adoption
+  pg_expression_exists pg_extension_assessment pg_fractional_ranking pg_internal pg_lag_lead
+  pg_lazy_offset pg_native_analyzer pg_native_default pg_native_generators pg_native_insert
+  pg_native_lifecycle pg_native_query pg_native_relations pg_native_set_scope pg_native_sql_udf
+  pg_native_subqueries pg_native_values pg_native_with_ties pg_network_frontend pg_quantified_subquery
+  pg_resident pg_resident_blob pg_resident_catalog pg_resident_integer_types pg_resident_temporal
+  pg_resident_timestamp pg_resident_uuid pg_sql_udf pg_window_frames pg_window_initialization
+  pg_window_prefix pg_window_values s3_write scheduler_retry scheduler_scale
+  shuffle_materialization typed_execution worker_resources
+)
+cspark_label_tests(resource_4
+  external_catalog hdfs_bridge iceberg_scan network_cluster s3_scan
+)
+endif()
+# The helper is supplied by TestLabels.cmake; direct fixture includes use
+# the resource lock below without classifying their private registrations.
 foreach(name IN ITEMS external_catalog)
   if(TEST ${name})
     set_property(TEST ${name} APPEND PROPERTY RESOURCE_LOCK cspark_hudi_oracle)

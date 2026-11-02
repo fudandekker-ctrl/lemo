@@ -21,19 +21,21 @@ from bootstrap_provenance import fingerprint
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
 ROOT = Path(__file__).resolve().parents[1]
-TIERS = {'ut': 'core', 'it': 'integration', 'system': 'system'}
+TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
+SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
+AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
-    'tpcds_remote': ('system', 'test_tpcds_remote.py'),
-    'membership_remote': ('system', 'test_membership_remote.py'),
-    'scheduler_remote': ('system', 'test_scheduler_remote.py'),
-    'deployment': ('ut', 'test_deploy_cluster.py'),
-    'runner': ('ut', 'test_test_runner.py'),
-    'fixture_cleanup': ('ut', 'test_fixture_cleanup_contracts.py'),
-    'documentation': ('ut', 'test_documentation.py'),
-    'http_observer': ('ut', 'test_http_observer.py'),
-    'profile_summary': ('ut', 'test_profile_summary.py'),
-    'hudi_oracle_session': ('ut', 'test_hudi_oracle_session.py'),
-    'resident_binding': ('it', 'test_resident_binding.py'),
+    'tpcds_remote': ('e2e', 'test_tpcds_remote.py'),
+    'membership_remote': ('it', 'test_membership_remote.py'),
+    'scheduler_remote': ('it', 'test_scheduler_remote.py'),
+    'deployment': ('tooling', 'test_deploy_cluster.py'),
+    'runner': ('tooling', 'test_test_runner.py'),
+    'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
+    'documentation': ('tooling', 'test_documentation.py'),
+    'http_observer': ('tooling', 'test_http_observer.py'),
+    'profile_summary': ('tooling', 'test_profile_summary.py'),
+    'hudi_oracle_session': ('tooling', 'test_hudi_oracle_session.py'),
+    'resident_binding': ('tooling', 'test_resident_binding.py'),
 }
 
 
@@ -46,7 +48,7 @@ def source_tests(root):
         match = re.search(r'cspark_label_tests\(' + tier + r'\s+(.*?)\)', labels, re.S)
         if not match:
             raise EnvironmentError('Missing CMake tier declaration: ' + tier)
-        for name in match[1].split():
+        for name in re.sub(r'#[^\n]*', '', match[1]).split():
             if name in tiers:
                 raise EnvironmentError('Duplicate tier for ' + name)
             tiers[name] = tier
@@ -54,6 +56,14 @@ def source_tests(root):
     for name in commands:
         if name not in tiers:
             raise EnvironmentError('Unclassified source test: ' + name)
+    service = root / 'services/catalog/CMakeLists.txt'
+    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', service.read_text())) if service.exists() else set()
+    unknown = set(tiers) - set(commands) - metadata_names
+    if unknown:
+        raise EnvironmentError('Layer entries without source tests: ' + ', '.join(sorted(unknown)))
+    for name in metadata_names:
+        if name not in tiers:
+            raise EnvironmentError('Unclassified metadata test: ' + name)
     return commands, tiers
 
 
@@ -64,27 +74,25 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote'):
         if remote not in names:
             auxiliary.discard(remote)
-    if suite == 'tooling':
-        main, auxiliary = set(), {'runner', 'documentation'}
-    metadata = set(metadata_names) if suite == 'all' else set()
+    metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}
     if names:
         allowed = set(commands) | set(AUXILIARY) | metadata_names
         unknown = set(names) - allowed
         if unknown:
             raise EnvironmentError('Unknown test names: ' + ', '.join(sorted(unknown)))
-        # Explicit metadata selection permits focused independent-service checks.
-        if suite != 'tooling':
-            metadata |= set(names) & metadata_names
         main &= set(names)
         auxiliary &= set(names)
         metadata &= set(names)
+        excluded = set(names) - main - auxiliary - metadata
+        if excluded:
+            raise EnvironmentError('Tests outside suite ' + suite + ': ' + ', '.join(sorted(excluded)))
     if not (main or auxiliary or metadata):
         raise EnvironmentError('Selection is empty; no tests were run')
     return {'main': sorted(main), 'auxiliary': sorted(auxiliary), 'metadata': sorted(metadata)}
 
 
-def features_for(selection, commands):
-    features = {'native'} if selection['main'] or selection['metadata'] else set()
+def features_for(selection, commands, prepare_targets=()):
+    features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or selection['metadata'] or prepare_targets else set()
     for name in selection['main']:
         body = commands[name]
         for marker, feature in [('CSPARK_S3_TEST_PYTHON', 'python'),
@@ -102,7 +110,7 @@ def features_for(selection, commands):
     return features
 
 
-def validate_registration(tests, expected, jobs, labelled=True, complete=False):
+def validate_registration(tests, expected, jobs, labelled=True, complete=False, expected_tiers=None):
     by_name = {test['name']: test for test in tests}
     missing = set(expected) - set(by_name)
     if missing:
@@ -116,8 +124,10 @@ def validate_registration(tests, expected, jobs, labelled=True, complete=False):
         properties = {p['name']: p['value'] for p in test.get('properties', [])}
         if labelled:
             labels = set(properties.get('LABELS', []))
-            if len(labels & set(TIERS.values())) != 1 or not labels - set(TIERS.values()):
+            if len(labels & set(TIERS.values())) != 1 or not labels & AREAS:
                 raise EnvironmentError('Invalid test labels: ' + name)
+            if expected_tiers is not None and expected_tiers.get(name) not in labels:
+                raise EnvironmentError('Registered layer differs from source: ' + name)
             if not 1 <= int(properties.get('PROCESSORS', 1)) <= jobs:
                 raise EnvironmentError('Invalid resource slots: ' + name)
         # Executable presence is checked after the selected build targets finish.
@@ -199,7 +209,7 @@ def positive(value):
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument('--suite', choices=['ut', 'it', 'system', 'all', 'tooling'], default='all')
+    result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
     result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
     result.add_argument('--jobs', type=positive, default=jobs, help='CTest resource slots (default %(default)s)')
@@ -324,11 +334,18 @@ class Runner:
                     choices = next(ast.literal_eval(k.value) for k in node.keywords if k.arg == 'choices')
             if self.args.case not in choices:
                 raise EnvironmentError('Unknown pg_resident case: ' + self.args.case)
+        self.report['layers'] = {name: tiers[name] for name in selection['main'] + selection['metadata']}
+        if (not self.args.prepare_target and self.args.build_dir == Path('build/test-runner') and selection['main']
+                and set(selection['main']) <= SCRIPT_ONLY_MAIN):
+            self.build = local_path(self.root, self.root / 'build/test-runner-scripts')
+        self.report['layers'].update({name: TIERS[AUXILIARY[name][0]] for name in selection['auxiliary']})
         self.report['selection'] = selection
         self.report['case'] = self.args.case
         return commands, selection
 
     def prepare_build(self, environment, features, commands, selection, prepare):
+        script_tests_only = (not self.args.prepare_target and bool(selection['main'])
+                             and set(selection['main']) <= SCRIPT_ONLY_MAIN)
         if prepare:
             if (self.build / 'CMakeCache.txt').exists() and not (self.build / 'test-runner.json').exists():
                 raise EnvironmentError('Preserving unmanaged build directory; choose another --build-dir')
@@ -339,6 +356,8 @@ class Runner:
             (self.build / 'test-runner.json').write_text(json.dumps({'root': str(self.root), 'status': 'configuring'}))
             self.command(['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
                           '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
+                          '-DCSPARK_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
+                          '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
                           '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *environment.cmake_arguments(features)])
             targets = sorted(set(selected_targets(self.root, commands, selection['main'])) | set(self.args.prepare_target))
             if targets:
@@ -350,13 +369,14 @@ class Runner:
                 raise EnvironmentError('Prepared build receipt missing; use --prepare-only')
             saved = json.loads(marker.read_text())
             desired = environment.identity(features)
-            if (saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
+            if (saved.get('script_tests_only', False) != script_tests_only
+                    or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
                     or any(saved.get('dependencies', {}).get(k) != v for k, v in desired.items())):
                 raise EnvironmentError('Prepared build/configuration is stale; use --prepare-only')
             registrations = saved['registration']
         chosen = validate_registration(registrations['tests'], selection['main'], self.args.jobs,
-                                       complete=set(selection['main']) == set(commands))
+                                       complete=set(selection['main']) == set(commands), expected_tiers=self.report['layers'])
         self.report['main_registration'] = chosen
         self.report['dependencies'] = environment.identity(features)
         artifacts = {str(Path(arg).resolve()): digest(arg) for test in chosen for arg in test['command']
@@ -376,7 +396,8 @@ class Runner:
                 'dependencies': environment.identity(features),
                 'artifacts_sha256': artifacts,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
-                'build_type': self.args.build_type, 'registration': registrations}, indent=2) + '\n')
+                'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
+                'registration': registrations}, indent=2) + '\n')
         if selection['metadata']:
             if prepare:
                 registered = json.loads(self.command(['ctest', '--test-dir', environment.metadata,
@@ -386,7 +407,7 @@ class Runner:
                 registered = json.loads((environment.metadata / 'test-runner-registration.json').read_text())
             source_names = set(re.findall(r'add_test\(NAME\s+(\w+)', (self.root / 'services/catalog/CMakeLists.txt').read_text()))
             self.report['metadata_registration'] = validate_registration(registered['tests'], selection['metadata'], self.args.jobs,
-                labelled=False, complete=set(selection['metadata']) == source_names)
+                complete=set(selection['metadata']) == source_names, expected_tiers=self.report['layers'])
             metadata_artifacts = {str(Path(arg).resolve()): digest(arg)
                                   for test in self.report['metadata_registration'] for arg in test['command']
                                   if Path(arg).is_file() and Path(arg).resolve().is_relative_to(environment.metadata.resolve())}
@@ -444,7 +465,7 @@ class Runner:
         if self.args.prepare_target and not selection['main']:
             raise EnvironmentError('--prepare-target requires a main-build test selection')
         self.report['prepare_targets'] = self.args.prepare_target
-        features = features_for(selection, commands)
+        features = features_for(selection, commands, self.args.prepare_target)
         self.report['features'] = sorted(features)
         if self.args.list:
             print(json.dumps(self.report, indent=2))
