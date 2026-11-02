@@ -10,7 +10,9 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
     auto rollup_boundary=aggregate_query(tables.at("l"),true);
     rollup_boundary.native_blocks[0].grouping_sets={{0},{},{0}};
     {
-        auto built=build_native_physical_query(rollup_boundary,tables);
+        PhysicalBuildOptions cascade;
+        cascade.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets]=false;
+        auto built=build_native_physical_query(rollup_boundary,tables,cascade);
         bool state=false;
         for(const auto &entry:built.plan.plan().nodes()) {
             check(entry.second->kind()!=physical::PhysicalNodeKind::PartialAggregate,

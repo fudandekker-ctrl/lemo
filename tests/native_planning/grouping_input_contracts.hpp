@@ -23,7 +23,10 @@ inline void verify_grouping_input_contracts(const TableCatalog &tables) {
         return std::make_shared<const BoundExpression>(std::move(expression));
     };
     const auto exercise = [&](NativeQuery query, bool string_keys) {
-        auto build=build_native_physical_query(query,tables);
+        PhysicalBuildOptions conservative;
+        conservative.optimizer.rules[NativeOptimizerRule::InClause]=true;
+        conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets]=false;
+        auto build=build_native_physical_query(query,tables,conservative);
         bool mark=false,chunk=false,compressed=false;
         auto logical=build.session->copy_logical_plan();
         std::function<void(duckdb::LogicalOperator &)> inspect=[&](duckdb::LogicalOperator &node) {

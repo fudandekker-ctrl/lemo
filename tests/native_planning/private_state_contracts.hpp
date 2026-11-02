@@ -10,7 +10,9 @@ inline void verify_private_state_contracts(const NativeQuery &query, const Table
     const auto check = [](bool value, const char *message) {
         if (!value) throw std::runtime_error(message);
     };
-    auto built = build_native_physical_query(query,tables);
+    PhysicalBuildOptions conservative;
+    conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
+    auto built = build_native_physical_query(query,tables,conservative);
     bool states=false;
     for (const auto &entry : built.plan.plan().nodes()) {
         check(entry.second->kind()!=p::PhysicalNodeKind::PartialAggregate,

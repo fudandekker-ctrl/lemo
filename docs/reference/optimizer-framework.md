@@ -93,3 +93,11 @@ Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接
 <a id="多分组域的共同输入"></a>
 
 以上历史专题的实现与专属测试均已退役；保留定位锚点，以便既有引用落到本页的当前入口说明。
+
+### 分布式 GROUPING SETS 与 IN 表达式
+
+原生分布式规划默认开启 `distributed-grouping-sets`：在固定 DuckDB 的节点内 grouping_sets 级联改写之前保留分组集合，再按其显式分支算法构造共享输入 CTE、独立普通聚合、合成 NULL/GROUPING 常量和 UNION ALL。各 occurrence（包括重复集合和空集合）独立保留；易变输入沿固定 `AggregateRewriteHelper::StageVolatileAggregateInputs` 提前求值，所有分支通过精确 ColumnBinding 重绑读取同一输入。普通分布式聚合和必要 Exchange 继续由既有 PP/RDD/Stage 合同承担，未新增 Worker 算子、线协议或调度权威。超过既有 1024 展开界限的集合保留完整原生分组路径，不扩大图容量限制。关闭该开关保留 DuckDB 的原始级联/保守分组路径，不能省略分布准备或校验。
+
+分布式规划默认关闭节点内 `in-clause` 优化，将 IN/NOT IN 保留为原生表达式执行，避免常量列表变成 MARK/CHUNK_GET 后扩大完整子查询域；不是把 MARK 当作 INNER Join 或丢弃 NULL 语义。显式 `in-clause=on` 可恢复原有节点内改写，原完整子查询封闭与标量基数守卫继续生效。仅分布式规划连接采用这些默认值，独立 DuckDB oracle 和任务局部配置不改动。`grouping-sets` 控制原生内核规则；启用分布式展开时由后者优先保留集合，关闭分布式展开后才沿内核配置处理。
+
+源码依据：实际读取固定 DuckDB v2.0.0 `grouping_sets_optimizer.cpp::TryExpandGroupingSets/TryRewriteGroupingSets`、`aggregate_rewrite_helper.hpp`、`in_clause_rewriter.cpp`，以及 `grouping_sets_optimizer.test` 的开关、NULL、重复/空集合场景。显式分支展开适配其原算法；不复制级联 state CTE。另读取 Spark commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Analyzer.scala::constructExpand/constructAggregate`、`DataFrameAggregateSuite`，Doris `3.0.3-rc01` 的 `NormalizeRepeat::normalizeRepeat` 与 `NormalizeRepeatTest` 的 NULL 保留断言。采用分组输入与合成键分离、出现次数及 NULL 保留语义；此实现是共享输入后的独立聚合分支，并非 Spark Expand 或 Doris Repeat 算子的移植。空输入由各分支普通全局聚合负责，聚合失败、取消、重试和物化仍沿既有路径。未执行上游测试，未验证远端性能。

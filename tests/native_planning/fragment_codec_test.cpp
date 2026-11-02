@@ -552,7 +552,8 @@ void optimizer_contract(){
     const std::vector<std::pair<std::string,duckdb::OptimizerType>> rules{
         {"filter-pushdown",duckdb::OptimizerType::FILTER_PUSHDOWN},{"unused-columns",duckdb::OptimizerType::UNUSED_COLUMNS},
         {"join-order",duckdb::OptimizerType::JOIN_ORDER},{"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
-        {"top-n",duckdb::OptimizerType::TOP_N}};
+        {"top-n",duckdb::OptimizerType::TOP_N},
+        {"in-clause",duckdb::OptimizerType::IN_CLAUSE},{"grouping-sets",duckdb::OptimizerType::GROUPING_SETS}};
     for(const auto &[name,type]:rules){
         cspark::set_native_optimizer_rule(options,name,false);cspark::apply_native_optimizer_options(config,options);
         require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);

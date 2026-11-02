@@ -154,6 +154,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=20)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
+    parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
     parser.add_argument('--telemetry', action='store_true', help='retain query/task telemetry and per-query Worker counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
@@ -195,6 +196,7 @@ def main():
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
     report['telemetry'] = args.telemetry
+    report['native_optimizer_rules'] = args.native_optimizer_rule
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
@@ -241,6 +243,8 @@ def main():
     try:
         command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
                    '--frontend-role', getpass.getuser(), '--aqe', args.aqe]
+        for rule in args.native_optimizer_rule:
+            command += ['--native-optimizer-rule', rule]
         if args.coordinator_timeout_ms is not None:
             command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:

@@ -142,6 +142,8 @@ def main():
                         '--scale', '0.01', '--aqe', tpcds_aqe]
         if os.environ.get('CSPARK_TPCDS_QUERIES'):
             command += ['--queries-dir', os.environ['CSPARK_TPCDS_QUERIES']]
+        for rule in filter(None, os.environ.get('CSPARK_TPCDS_NATIVE_OPTIMIZER_RULES', '').split(',')):
+            command += ['--native-optimizer-rule', rule]
         if os.environ.get('CSPARK_TPCDS_TELEMETRY') == '1':
             command += ['--telemetry']
         diagnostic_timeout = os.environ.get('CSPARK_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS')
