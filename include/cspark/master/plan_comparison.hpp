@@ -8,9 +8,10 @@ namespace cspark {
 class ValidatedAdaptivePlan {
     friend class AdaptivePlanState;
     friend class MaterializationState;
-    ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query) : plan_(plan), query_(query) {}
+    ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query, const std::vector<uint32_t> &computations) : plan_(plan), query_(query), computations_(computations) {}
     const ExecutionPlan &plan_;
     const std::string &query_;
+    const std::vector<uint32_t> &computations_;
 };
 namespace adaptive_comparison_detail {
 // Exact execution-contract comparison, not semantic SQL equivalence. Expressions are
@@ -34,7 +35,7 @@ struct Comparison {
         return a.stage_id == b.stage_id && a.task_id == b.task_id && a.port == b.port && a.partition == b.partition;
     }
     static bool same(const PlanInput &a, const PlanInput &b) {
-        return a.file.native() == b.file.native() && optional(a.producer, b.producer) && a.uri == b.uri &&
+        return optional(a.producer, b.producer) && a.uri == b.uri &&
             a.empty == b.empty && a.range == b.range;
     }
     static bool same(const PlanInputPort &a, const PlanInputPort &b) {

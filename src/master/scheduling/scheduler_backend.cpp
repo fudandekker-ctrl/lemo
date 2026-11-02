@@ -85,8 +85,10 @@ void NetworkSchedulerBackend::cancel(size_t index, const TaskIdentity &identity)
     NetworkClient(node.endpoint, timeout_ms_).cancel(node.incarnation, identity);
 }
 bool NetworkSchedulerBackend::close_query(size_t index, const std::string &query) {
-    const auto &node = nodes_.at(index);
-    return NetworkClient(node.endpoint, timeout_ms_).close_query(node.incarnation, query);
+    return close_query(nodes_.at(index).descriptor(), query);
+}
+bool NetworkSchedulerBackend::close_query(const SchedulingWorker &worker, const std::string &query) {
+    return NetworkClient(worker.endpoint, timeout_ms_).close_query(worker.incarnation, query);
 }
 std::function<void()> NetworkSchedulerBackend::send(size_t index, RemoteTask task) {
     const auto node = nodes_.at(index); const auto timeout = timeout_ms_;

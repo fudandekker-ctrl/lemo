@@ -42,6 +42,11 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         // Keep the same declared-field gate without copying untouched Stages.
         // Stage order/identity and every other field still use the full comparator.
         auto expected = previous;
+        if(validated && std::find(validated->computations_.begin(),validated->computations_.end(),previous.id)!=validated->computations_.end()) {
+            if(!previous.native_fragment || !updated.native_fragment || previous.native_fragment->output_schema!=updated.native_fragment->output_schema)
+                throw std::runtime_error("physical AQE changed output Schema");
+            expected.native_fragment=updated.native_fragment;
+        }
         expected.tasks = updated.tasks;
         expected.physical_read = updated.physical_read;
         expected.shuffle_reads = updated.shuffle_reads;

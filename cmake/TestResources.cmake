@@ -9,7 +9,7 @@ cspark_label_tests(resource_1
   native_analysis native_fragment_codec native_insert_contract native_physical_contract native_physical_layout_contract native_physical_distribution_contract
   native_plan native_query_contract native_source_layout partition_rows partitioned_output_types
   pg_adapter pg_gateway plan_service result_batch result_cursor
-  result_stream stage_statistics task_protocol transport_depot_churn transport_depot_cross_process
+  result_stream stage_statistics task_protocol transport_artifact_churn transport_artifact_cross_process
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2
@@ -19,7 +19,7 @@ cspark_label_tests(resource_2
   pg_native_query_join_keys pg_native_query_join_trees pg_native_query_set_operations
   pg_native_query_ordering pg_native_query_protocol pg_native_query_window_values
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
-  native_physical_reuse native_physical_adaptive
+  native_physical_reuse native_physical_adaptive native_physical_skew
   pg_resident_protocol
   native_physical_optimizations
   cluster_membership_gc cluster_service console_resident hdfs_transport membership_wire

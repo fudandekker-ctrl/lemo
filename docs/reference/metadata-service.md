@@ -4,7 +4,9 @@
 
 ## 类型化服务接口
 
-内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。DescribeLayout 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。
+内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。
+
+按版本类型推导要求客户端与元信息服务配套更新；不回退到 acquire 完成描述，以免重新引入绑定 pin。
 
 名称、集合数量、Schema 和布局仍校验。描述不读取 manifests 或数据文件，不建立读取 pin。领域错误通过 gRPC 状态传递，客户端保留原 MetadataErrorCode；PermissionDenied 仍不代表已经实现认证。
 

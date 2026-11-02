@@ -114,7 +114,7 @@ flowchart TD
 
 正常原生片段主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 兼容执行与 materialize helper 仍有各自用途，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
 
-任务只执行一个输出端口，可在该端口发布多个 Hash/Range 桶文件。输出数量和用途须通过当前 Task 协议校验。输入先取得整任务暂存额度，并完成文件下载及摘要校验，再绑定完整输入集合，保留重复文件、NULL 和跨文件计算语义。
+任务只执行一个输出端口，可在该端口发布多个 Hash/Range 桶文件。输出数量和用途须通过当前 Task 协议校验。Shuffle 输入先取得整任务暂存额度，并完成文件下载及摘要校验，再绑定完整输入集合，保留重复文件、NULL 和跨文件计算语义。
 
 计算和 Writer 结束后，execute_task 验收布局、写 manifest 并 rename 候选目录；调用者提供的计算连接此时可以仍然存活。WorkerServer 再读取完整结果、调用配置的原生表/存储适配并按 Direct/Consolidated 生成物理块，最后在状态锁内批量登记 artifact 并设 succeeded。连接释放和 active 清除在执行线程收尾，文件消费持有及查询关闭仍可继续存在。
 
@@ -132,6 +132,10 @@ flowchart TD
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 
+查询/注册退役及结果租约清理先在状态锁内撤销 artifact 读取资格，再非阻塞尝试取得独立清理互斥量；繁忙时保留记录并返回 draining 或交维护线程重试。持有清理资格时释放 Worker 状态锁进行文件删除及广播副本回收，成功后重新加锁删除去重记录、归还额度；删除失败仍保留记录和额度。任务 active、元信息读者和传输读者退出条件不变。扫描结果租约的候选期限须在每次实际清理前复核，避免锁外删除其他文件期间误清理已续租对象。广播缓存也在锁内标记删除、锁外做 I/O；删除中的同键获取回退私有下载，不复用其路径。
+
+机制核对固定 Spark 4.0.1 的 [BlockManagerStorageEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)、[BlockManager.removeBlock](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManager.scala) 及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的移除与重复移除场景：沿用撤销可见性、等待读者、独立执行慢删除的边界。cspark 保留已有维护线程及受信任本地目录，使用串行清理资格，不复制 Spark 线程池/块管理器；删除失败继续保留额度是原有本地合同，未运行上游测试。短状态交接及查询关闭 marker 的持久围栏仍按原职责执行，不声明所有文件系统操作或取消退出均有固定时延。
+
 ### 跨层资源获取与等待关系
 
 下面描述当前物化执行路径的资源顺序，不是一笔跨 master/Worker/DuckDB 的原子预留。每项预算只由其所有者核算；既有数值和配置入口仍由[集群资源协议](../reference/protocols/cluster.md)及[Worker 指南](../guides/deployment/worker.md)维护。
@@ -140,10 +144,10 @@ flowchart TD
 |---|---|---|
 | master 准备/派发额度 | 当前 Query/TaskSet 身份 | 检查本查询管线额度后才尝试 Registry 预留；后台池满不阻塞控制线程，已取得的预留仍保留到重试排入或退出核对 |
 | Registry 槽位与 Worker 接纳 | 指定 Attempt/注册关系及 master 本地管线额度 | Worker 仍可因容量/配置拒绝；提交未知不能归还为“未执行”，同身份核对；成员代次失效的账本边界另见下文 |
-| 广播/固定源缓存 | Worker 已接纳 Attempt，可已持有其他输入副本 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
+| 广播 payload 缓存 | Worker 已接纳 Attempt，可已持有其他输入副本 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
 | 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未缓存文件的完整声明字节；单任务超上限明确失败，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
 | 全局/每 owner 网络许可 | 对应缓存字节或私有暂存预算 | 两项并发条件在同一预算锁下满足后一起登记；等待某 owner 不先占全局许可。主地址失败释放后按备用 owner 重取 |
-| DuckDB 计算及输出连接 | 输入已完整下载并持有整任务暂存预算 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
+| DuckDB 计算及输出连接 | Shuffle 输入已完整下载并持有整任务暂存预算；存储来源按固定 URI 直接读取 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
 | 候选文件/合并容器/artifact | 输入、连接及 Writer 状态可部分重叠 | 当前没有覆盖全部候选文件与编码开销的统一节点磁盘/RSS 预留；Direct/Consolidated 的峰值分别核算，发布不自动归还全部输入或输出资源 |
 | master 结果消费暂存 | Worker 已建立的独立结果保留 | 每分区下载前按完整字节申请，不足直接报消费错误，不排队等待其他消费者；读者关闭并删除本地副本成功才归还 |
 

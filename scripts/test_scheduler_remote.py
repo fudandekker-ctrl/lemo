@@ -280,6 +280,7 @@ class RemoteScheduler(unittest.TestCase):
                       env=['LD_LIBRARY_PATH=/release','CSPARK_WORKER_SLOTS=1','CSPARK_WORKER_THREADS=1',
                            'CSPARK_WORKER_MEMORY_BYTES=64000000','CSPARK_WORKER_MAX_TEMP_BYTES=64000000'])
                 endpoint(host,names[host],'worker')
+                docker(host,['exec',names[host],'/release/fixture','--prepare-source','/state/data.parquet'])
             wait(lambda: len([member for member in members() if member['state']=='alive']) == 2)
             capture('baseline')
             for label, queries, tasks in config.get('cases', [('warmup',1,16),('single-128',1,128),('single-512',1,512),

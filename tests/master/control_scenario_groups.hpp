@@ -31,6 +31,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         failed_result_read(root / "failed-read");
     }
     else if (group == "status") {
+        detached_status_progress();
         pushed_task_status(root/"pushed-status");
         sparse_task_events(root / "sparse-events");
         event_deadlines(root / "notice-deadline", false);

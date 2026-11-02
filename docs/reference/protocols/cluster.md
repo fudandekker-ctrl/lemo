@@ -20,7 +20,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..35；实际派发另检查片段最低Task能力 |
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..37；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
@@ -52,7 +52,7 @@ TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，�
 
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 忽略已安装序号及更早的活动/预算快照。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
-WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 36 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
+WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 37 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
 
 Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。状态通知的批量、序号、状态值和 Query 身份由共享值校验检查；RPC 不通过生成旧文本信封来校验。
 
@@ -74,11 +74,11 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 
 带独立广播缓存资格的输入另走 Worker 临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
 
-本地源范围任务也复用这一临时副本容量：仅 Task 范围非空且来源为 CoordinatorSource 时启用，按查询、depot 地址/key/整文件字节隔离，与 Exchange 摘要键分域。多个范围仍独立读取，不合并或去重结果；URI 直读和普通完整文件任务保持原路径。容量同为上述 256 MiB/4096，0 同时关闭两类复用，超大文件回退；所有任务退出并关闭查询后回收。普通源仍依赖固定文件查询期间不可变，不新增来源 SHA 证明或跨查询缓存。source_bytes 继续计每次逻辑消费的完整来源字节，实际节省应使用 transport files_sent/bytes_sent，不能把缓存命中当成网络传输。
+业务来源只用 Worker 可读 URI，不占用广播 payload 缓存或 Shuffle 下载暂存。旧来源 RPC 分类值1、文本 `source` 及专用范围源缓存已退役；值1在 protobuf 保留，不能重新分配。现行 Worker 的 source_fetch_ns/source_bytes 为历史观测槽，保持0，不表示 Worker 的直接存储读取耗时或字节。
 
 查询关闭后等待全部任务退出，再在原 reap 流程删除广播副本；有租约或删除失败时保留条目和容量，不提前确认完整清理。只复用查询内 Parquet payload，不共享 DuckDB hash table，不跨查询/Worker 重启持久复用；缓存预算独立于下述私有下载预算和 DuckDB spill。
 
-文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/倾斜缓存首次下载共用。暂存预留覆盖整个任务的完整文件输入集合，默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
+文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/分区配对重复块缓存首次下载共用。暂存预留覆盖整个任务的完整文件输入集合，默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
 
 预留覆盖 `.download` 与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留；后续取消清理确认整任务目录删除成功时立即归还，仍失败则继续保留到查询清理确认移除。保留 Attempt 去重记录不再延长已删除输入的额度占用。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。
 
@@ -104,7 +104,7 @@ Master 执行 API execute_remote_partitioned：身份投影查询保留选中的
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
-恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在下载时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费约每 10 分钟续租远端保留，失败约 1 分钟重试，下载前再次确认。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
+恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在下载时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费按 owner/incarnation 独立续租，默认每 10 分钟一次，失败约 1 分钟重试，下载前再次确认。内部 QueryConsumptionOptions.result_renew_ms 允许更短的续租周期（1..600000 ms），不改变一小时的 Worker 保留期限。续租池为4线程/64排队作业，过期清理池独立为2线程/64排队作业；池满延后接纳，同 owner 不重复排队，某 owner 的失败不跳过其他 owner。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
 
 正常 PG 取批使用 fetch_batch 2 的 Pending 轮询，分区下载/解码在独立 4 线程、64 排队作业工作池，每查询仅一份在途序号；不会占用通用 RPC 线程等待整个大分区。Pending 轮询续消费租约，停止轮询仍会过期清理，Close 可中断取得回调。队列满继续 Pending，不预留文件额度；旧 fetch_batch 1 同步接口保留。服务关闭先中断游标、再排空工作池，迟到结果不交付。无性能与取消时延测量。
 

@@ -47,12 +47,12 @@ ExecutionPlan native_fixture(const std::vector<fs::path> &left, const fs::path &
     require(a.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,"native scan lost RowLocal proof");
     a.exchanges={{20,0,ExchangeKind::Hash,3,17}};
     for(const auto &file:left) {
-        PlanTask task;task.id=a.tasks.size();task.inputs={{file,{}}};
+        PlanTask task;task.id=a.tasks.size();task.inputs={{"file://"+file.string(),{}}};
         task.input_ports={{a.native_fragment->sources.at(0).port,{0},PartitionReadKind::Source,0}};
         task.output_ports={{0,OutputLayout::Hash,3,0,17}};a.tasks.push_back(std::move(task));
     }
     auto b=a;b.id=1;b.exchanges={{21,0,ExchangeKind::Hash,3,17}};
-    b.tasks.resize(1);b.tasks[0].inputs={{right,{}}};
+    b.tasks.resize(1);b.tasks[0].inputs={{"file://"+right.string(),{}}};
     const TableCatalog join_sources{{"native_left",source},{"native_right",TableDefinition({right},source_schema)}};
     auto join_query=test::join_query_fixture(join_sources,"native_left","native_right");
     test::query_outputs(join_query,{{"k",test::query_column(join_query,1,"k")},{"v",test::query_column(join_query,1,"v")}});
@@ -117,7 +117,7 @@ ExecutionPlan diamond_plan(const fs::path &a,const fs::path &b) {
         "diamond producer lost scan proof or mapped input port");
     producer.exchanges={{20,0,ExchangeKind::Hash,3,17}};
     for(const auto &file:{a,b}) {
-        PlanTask task;task.id=producer.tasks.size();task.inputs={{file,{}}};
+        PlanTask task;task.id=producer.tasks.size();task.inputs={{"file://"+file.string(),{}}};
         task.input_ports={{1,{0},PartitionReadKind::Source,0}};
         task.output_ports={{0,OutputLayout::Hash,3,0,17}};
         producer.tasks.push_back(task);
@@ -210,7 +210,7 @@ int main() {
             PlanStage producer;producer.id=0;producer.native_fragment=test::fixed_task_fragment(query,{{"coverage_input",source}});
             require(producer.native_fragment->partitioning.scope==NativePartitionScope::RowLocal,"coverage producer lost RowLocal proof");
             const auto source_port=producer.native_fragment->sources.at(0).port;
-            for(uint32_t i=0;i<2;++i){PlanTask task;task.id=i;task.inputs={{{root/("coverage-"+std::to_string(i)+".parquet")},{}}};task.input_ports={{source_port,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};producer.tasks.push_back(task);}
+            for(uint32_t i=0;i<2;++i){PlanTask task;task.id=i;task.inputs={{"file://"+(root/("coverage-"+std::to_string(i)+".parquet")).string(),{}}};task.input_ports={{source_port,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};producer.tasks.push_back(task);}
             NativeQueryWindow count;count.function="count_star";count.type={};count.end=NativeWindowBoundary::UnboundedFollowing;
             query.native_blocks.front().windows={count};
             BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;
@@ -222,6 +222,21 @@ int main() {
             task.input_ports={{consumer.native_fragment->sources.at(0).port,{0,1},PartitionReadKind::Narrow,0}};
             task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
             ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);
+            const auto encoded = encode_plan(plan,"retired-read");
+            for (unsigned kind = 5; kind <= 8; ++kind) {
+                auto bad = plan;
+                bad.stages.front().tasks.front().input_ports.front().kind = static_cast<PartitionReadKind>(kind);
+                bool rejected = false;
+                try { validate_plan(bad); } catch (const std::exception &) { rejected = true; }
+                require(rejected,"retired subset read accepted in memory");
+                auto text = encoded;
+                const auto port = text.find("input_port ");
+                const auto value = text.find(' ',port + 11) + 1;
+                text.replace(value,1,std::to_string(kind));
+                rejected = false;
+                try { (void)decode_plan(text,"retired-read"); } catch (const std::exception &) { rejected = true; }
+                require(rejected,"retired subset read accepted by decoder");
+            }
             for(unsigned fault=0;fault<3;++fault){auto bad=plan;auto &read=bad.stages.back().tasks[0];
                 if(fault==0)read.input_ports[0].inputs.pop_back();
                 else if(fault==1)read.input_ports[0].inputs.push_back(0);

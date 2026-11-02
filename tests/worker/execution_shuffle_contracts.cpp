@@ -208,21 +208,6 @@ void reader_contract(const std::filesystem::path &directory) {
         other.reset(); after_release.reset();
         require(cache.release_query("another-query") && cache.release_query("full-query"), "broadcast leases were retained after use");
     }
-    {
-        BroadcastInputCache cache(directory/"range-source-reuse",file.bytes);
-        auto fixed=file;fixed.origin=InputOrigin::CoordinatorSource;
-        const ShuffleReadRequest request{0,fixed,{},{}};
-        auto first=cache.acquire_source("range-query",request,budget,[]{});
-        auto second=cache.acquire_source("range-query",request,budget,[]{});
-        require(first && second && first->downloaded && !second->downloaded && first->path==second->path,
-            "fixed source ranges did not reuse their complete file");
-        require(!cache.acquire_source("other-query",request,budget,[]{}),"source cache exceeded its byte budget");
-        require(!cache.release_query("range-query"),"source cache released an active range reader");
-        first.reset();second.reset();require(cache.release_query("range-query"),"source cache failed to return capacity");
-        auto other=cache.acquire_source("other-query",request,budget,[]{});
-        require(other && other->downloaded,"source cache reused another query's file");
-        other.reset();require(cache.release_query("other-query"),"source cache cleanup failed");
-    }
     const auto large = directory/"large-transfer";
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);

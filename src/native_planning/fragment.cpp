@@ -989,15 +989,6 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
         roles.probe_port == stream[0] && roles.build_port == replica[0], "non-equi Join source roles mismatch");
     return {NativePartitionScope::PartitionedNestedLoopJoin,{},roles};
 }
-NativePartitionContract skew_contract(d::LogicalOperator &root) {
-    auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
-    require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2 && op->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER,"native Skew requires ordinary Inner Join");
-    auto contract=partition_contract(root,true);
-    require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Skew requires row-local sources and direct equi keys");
-    // partition_contract preserves actual child order; exact vector equality
-    // re-proves probe/build direction as well as public source/key identity.
-    contract.scope=NativePartitionScope::SkewJoin;return contract;
-}
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role) {
     require(role==NativeTopNRole::Local || role==NativeTopNRole::Global,"unknown native Top-N graph role");
     auto *op=&root;
@@ -1335,11 +1326,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 "non-equi Join mixed capabilities or missing roles");
             actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast);
         }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
-        if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin){
-            require(fragment.join_keys && !fragment.topn && !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"native Skew requires clean ordinary graph capability");
-            actual_partition=skew_contract(*root);
+        if(fragment.partition_pairs) {
+            auto *join=root.get();
+            while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER) && join->children.size()==1)join=join->children.front().get();
+            require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER &&
+                actual_partition.scope==NativePartitionScope::HashJoin && !fragment.join_keys,"partition pairs require ordinary Inner Hash domain");
         }
-        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline && actual_partition.scope!=NativePartitionScope::SkewJoin){
+        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");

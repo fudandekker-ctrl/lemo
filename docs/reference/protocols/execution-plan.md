@@ -49,7 +49,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 [保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage/固定占位 SQL、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan；旧 LocalPlan/任务图槽、SQL/key、Schema 及其他已退役槽只接受固定空值。
 
-Task 保存 task ID、固定空的 task_plan 槽和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty、uri 或 file 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。独立 TableOutput、Range 及倾斜读取继续由当前原生图合同校验，不再决定旧图格式版本。
+Task 保存 task ID、固定空的 task_plan 槽和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty、uri 或 file 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。独立 TableOutput、Range 读取继续由当前原生图合同校验，不再决定旧图格式版本。
 
 编码器仅选择四种现行外壳：普通原生图 v13、physical_read 图 v14、原生变体/逻辑分区域 v15、含 shuffle_reads 的图 v16。字段顺序和现行版本含义保持；空 task_plan 不表示存在可选旧图执行路径。删除旧版本特征探测与解析不改变当前输入完整性、分区证明或 AQE 修订校验。
 
@@ -64,7 +64,7 @@ Worker 分别重算真实图与底层域证明，不能从信封角色直接推�
 
 v13 的每个 Stage 在 `local_plan` 前保存 `native_plan "原生值合同文本"`。
 当前只准入全部 Stage 均为原生格式 2、3、4 或 5 的图；local_plan/task_plan 必须为空，
-不混合旧片段、表输出、Range、Broadcast、倾斜或任务专属片段。
+不混合旧片段、表输出、Range、Broadcast 或任务专属片段。
 所有原生任务仍使用 LocalPlan 操作码，计算载荷由 native_fragment 互斥区分。
 
 Single 算子仅允许一个完整 Task，输入为 Source 或完整 Gather；RowLocal 可逐文件并行。
@@ -122,3 +122,7 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 ### 执行计划 v17：复合 Hash
 
 含复合 Hash 的执行图编码为 v17。`exchange` 和 Task 的 `output_port` 在原 `key_field` 后追加 `key_fields` 数量和有序字段 ID；其他字段沿 v16。无复合键的图继续使用原版本。仅 Hash 可携带至少两列的列表且标量字段必须为 0；Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。范围桶、广播、Gather 及结果布局不变。Task 派发能力另见 [Task v34](task.md#task-v34-复合-hash-键)。
+
+## Worker 直接读取来源
+
+PlanInput 只携带 Worker 可读 URI、选中生产分区或显式空源；不再有 master 本地文件成员。现行编码只写 `uri`/`producer`/`empty`，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。

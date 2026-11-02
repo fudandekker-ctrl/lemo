@@ -120,6 +120,11 @@ int main(int argc, char **argv) {
         ok(restarted.Initialize());
         check(unwrap(restarted.receipt(create))->metadata_location == first->metadata_location,
               "old receipt lost");
+        check(unwrap(restarted.revision_of("db","t",first->metadata_location))==1 &&
+              unwrap(restarted.revision_of("db","t",second->metadata_location))==2,
+              "historical metadata revision changed after head update");
+        check(unwrap(restarted.revision_of("db","absent",first->metadata_location))==0 &&
+              unwrap(restarted.revision_of("db","t","absent.metadata.json"))==0,"unregistered metadata version accepted");
         auto mismatch = create;
         mismatch.payload = "different";
         check(!restarted.receipt(mismatch), "payload identity not fenced");

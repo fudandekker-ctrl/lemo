@@ -15,7 +15,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
     textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
     assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual,textual
     cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
-    cli_plan=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+    cli_plan=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
     assert_native_explain(cli_plan)
     for relation in ['native_values','native_empty']:
         extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
@@ -63,7 +63,7 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
     for body in [single_scan,single_group,single_global]:
         distributed_explain(body)
     cli_wire.write_text(single_wire)
-    single_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+    single_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
     assert_native_explain(single_cli)
     query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
     assert query('EXECUTE native_single(998)')==[['999']]

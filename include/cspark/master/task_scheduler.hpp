@@ -66,6 +66,10 @@ public:
     // Cleanup remains available after cancellation/retirement. Coordinator owns
     // retries and reports confirmation to the authoritative resource ledger.
     bool close_query(size_t worker);
+    bool close_query(const SchedulingWorker &worker);
+    // Exact registrations that acquired a reservation, including unknown sends.
+    // Owned descriptors survive Backend member compaction. Read after detach.
+    std::vector<SchedulingWorker> cleanup_workers() const;
     std::unique_lock<std::recursive_mutex> lock_state() { return std::unique_lock<std::recursive_mutex>(mutex_); }
     // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
@@ -90,10 +94,15 @@ private:
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
     bool receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
+    bool post_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
+    void consume_task_status();
     bool uses_task_status_updates(size_t worker) const;
     const TaskStatusUpdate *task_status_notice(size_t worker,const TaskIdentity &identity) const;
     struct PushedStatus { SchedulingWorker worker;TaskStatusUpdate update; };
     std::map<std::string,PushedStatus> pushed_status_;
+    std::mutex status_mutex_, detach_mutex_;
+    bool accepting_status_ = true;
+    std::map<std::string,PushedStatus> status_inbox_;
     std::string query_;
     bool initialized_ = false, stopped_ = false;
     NetworkOptions options_;
@@ -102,6 +111,7 @@ private:
     std::unique_ptr<SchedulerBackend> backend_;
     std::set<std::tuple<std::string, std::string, std::string>> reported_worker_losses_;
     std::vector<SchedulingWorker> worker_losses_;
+    std::map<std::tuple<std::string, std::string, std::string>, SchedulingWorker> cleanup_workers_;
     uint64_t next_task_set_ = 0;
     uint64_t advance_cursor_ = 0;
     bool admitting_ = false;

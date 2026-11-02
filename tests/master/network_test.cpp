@@ -167,10 +167,10 @@ void verify(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &input
           "network query differs from single DuckDB");
 }
 
-cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFile &file) {
+cspark::RemoteTask simple_task(const std::string &query, const fs::path &file) {
     cspark::RemoteTask task;
     task.spec.identity = {query, 0, 0, 0};
-    task.spec.inputs = {{"/network/input.parquet", file.bytes}};
+    task.spec.inputs = {{{},0,"file://"+file.string()}};
     const cspark::TableDefinition source({"/fixture/input.parquet"},cspark::raw_schema());
     auto bound=cspark::test::scan_query_fixture("replay_input",source);
     auto &block=bound.native_blocks.front();block.aggregation=true;
@@ -182,7 +182,7 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
     task.spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
     task.spec.output_directory = "/network/output";
-    task.files = {file};
+    task.files = {{}};
     return task;
 }
 
@@ -206,7 +206,7 @@ cspark::ExecutionPlan aggregate_plan(const std::vector<fs::path> &files, uint32_
     PlanStage map;map.native_fragment=test::fixed_task_fragment(aggregate_query(input),{{"task_input",input}});
     map.exchanges={{1,0,ExchangeKind::Hash,partitions,1}};
     for(const auto &file:files) {
-        PlanTask task;task.id=map.tasks.size();task.inputs={{fs::absolute(file).lexically_normal(), {}}};
+        PlanTask task;task.id=map.tasks.size();task.inputs={{"file://"+fs::absolute(file).lexically_normal().string(), {}}};
         task.input_ports={{map.native_fragment->sources.at(0).port,{0}}};
         task.output_ports={{0,OutputLayout::Hash,partitions,0,1}};map.tasks.push_back(std::move(task));
     }
@@ -362,6 +362,33 @@ void run_rpc_reuse(const fs::path &root) {
 
 void run_lifecycle(const fs::path &root) {
     run_rpc_reuse(root);
+    {
+        // A one-task query must close only its participant, even though both
+        // Workers are registered and available throughout execution.
+        const auto directory=root/"participant-cleanup";
+        cspark::DuckDBExecutor db((directory/"spill").string());
+        const auto file=directory/"input.parquet";
+        db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+cspark::sql_string(file.string())+" (FORMAT PARQUET)");
+        cspark::WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory/"first");first.start();
+        cspark::WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory/"second");second.start();
+        const cspark::TableDefinition source({file},cspark::raw_schema());
+        cspark::PlanStage stage;
+        stage.native_fragment=cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("input",source),{{"input",source}});
+        cspark::PlanTask task;task.inputs={{"file://"+file.string(),{}}};
+        task.input_ports={{stage.native_fragment->sources.at(0).port,{0}}};
+        task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};stage.tasks={task};
+        cspark::ExecutionPlan plan;plan.stages={stage};
+        cspark::test::RegisteredCoordinator query(directory/"query",{first.endpoint(),second.endpoint()});
+        const auto output=query.execute(plan);
+        check(scalar(db,"SELECT amount FROM read_parquet("+cspark::sql_string(output.string())+")")==2,
+            "participant cleanup changed query output");
+        unsigned fenced=0;
+        for(const auto &worker_root:{directory/"first",directory/"second"}) {
+            for(const auto &entry:fs::recursive_directory_iterator(worker_root))
+                if(entry.is_regular_file() && entry.path().parent_path().filename()=="closed-queries")++fenced;
+        }
+        check(fenced==1,"query closed an unused Worker or failed to close its participant");
+    }
     // Exercise both RPC and task waiters, including stop immediately after
     // thread creation and after a completed request. CTest bounds any hang.
     for (int i = 0; i < 40; ++i) {
@@ -390,9 +417,16 @@ void run_memory_state(const fs::path &root) {
     cspark::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
     cspark::test::RegisteredCoordinator query(root/"query",{server.endpoint()});
     const auto output=query.execute(aggregate_plan({source},4));
+    check(!fs::exists(root/"query"/"depot"),"query created a master source depot");
     int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
     check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
     check(!query.request_cancel(),"late cancellation overwrote successful publication");
+    cspark::test::RegisteredCoordinator missing(root/"missing-query",{server.endpoint()});
+    bool storage_failed=false;
+    try {missing.execute(aggregate_plan({root/"missing-storage.parquet"},1));}
+    catch(const std::exception &error) {storage_failed=std::string(error.what()).find("shared local input missing")!=std::string::npos;}
+    check(storage_failed && !missing.attempts().empty() && !fs::exists(root/"missing-query"/"depot"),
+        "missing storage was not rejected by Worker or master supplied a fallback");
     for(const auto &entry:fs::recursive_directory_iterator(root/"query")) {
         const auto name=entry.path().filename().string(),ext=entry.path().extension().string();
         check(ext!=".reservation" && ext!=".remote" && ext!=".selected" && name!="execution.context" && name!="stage-rounds" && name!="coordinator.lock","memory query persisted recovery state");
@@ -401,9 +435,7 @@ void run_memory_state(const fs::path &root) {
     rejects([&]{failed.execute(aggregate_plan({root/"missing.parquet"}));},"missing input");
     check(!fs::exists(root/"failed/query.failed") && !fs::exists(root/"failed/tasks"),"failed query wrote recovery authority");
     check(!failed.request_cancel(true),"pre-commit cancellation overwrote failed execution");
-    cspark::NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"replay-source");
-    depot.publish("source",source);depot.start();
-    const auto request=simple_task("dispatch-replay",{depot.endpoint(),"source",fs::file_size(source),{},{},cspark::InputOrigin::Unknown});
+    const auto request=simple_task("dispatch-replay",source);
     cspark::NetworkClient client(server.endpoint());const auto session=client.health();
     drop_submit_reply(server.endpoint(),session,request);
     client.submit(session,request);

@@ -854,7 +854,8 @@ std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const Nativ
                 throw NativeQueryPlanningError("source_binding","stale_source_snapshot","stale native source snapshot: "+relation.table);
         }
         if((!actual.files.empty() && !actual.object_uris.empty()) ||
-            (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):(actual.files.empty() && actual.object_uris.empty())))
+            (actual.empty_source?(!actual.files.empty() || !actual.object_uris.empty()):
+                (!query.native_analysis_only && actual.files.empty() && actual.object_uris.empty())))
             throw NativeQueryPlanningError("source_binding","unsupported_source","native Query requires fixed files or objects/typed empty: "+relation.table);
         auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,actual.schema},actual,options);
         sources.push_back(std::move(source));

@@ -17,6 +17,31 @@ int main() {
         std::filesystem::create_directories(directory);
         ShuffleReadBudget budget(100, 1);
     {
+        std::mutex state,serial;
+        std::promise<void> entered,finish;auto released=finish.get_future().share();
+        auto cleanup=std::async(std::launch::async,[&] {
+            std::unique_lock<std::mutex> lock(state);
+            worker_detail::CleanupClaim claim(lock,serial);
+            if(!claim)return false;
+            const bool result=claim.run([&]{entered.set_value();released.wait();return true;});
+            return result && lock.owns_lock();
+        });
+        entered.get_future().wait();
+        bool responsive=false,exclusive=false;
+        {
+            std::unique_lock<std::mutex> lock(state,std::try_to_lock);
+            responsive=lock.owns_lock();
+            if(responsive){worker_detail::CleanupClaim competing(lock,serial);exclusive=!competing;}
+        }
+        finish.set_value();const bool restored=cleanup.get();
+        require(responsive && exclusive && restored,"blocking cleanup held Worker state or allowed duplicate deletion");
+        std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim claim(lock,serial);
+        bool failed=false;
+        try {claim.run([]()->bool{throw std::runtime_error("delete failure");});}
+        catch(const std::runtime_error &){failed=true;}
+        require(failed && lock.owns_lock(),"cleanup exception lost Worker state locking");
+    }
+    {
         ShuffleReadBudget owners(100, 4, 1);
         const Endpoint a{"127.0.0.1",2}; const Endpoint b{"127.0.0.1",1};
         auto first = owners.reserve_read(a,[]{});

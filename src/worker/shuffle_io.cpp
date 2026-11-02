@@ -126,7 +126,7 @@ struct BroadcastInputCache::Impl {
         std::string query;
         std::filesystem::path path;
         uint64_t bytes = 0;
-        bool loading = true, ready = false;
+        bool loading = true, ready = false, removing = false;
         std::condition_variable changed;
     };
     std::filesystem::path root;
@@ -144,21 +144,12 @@ BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t by
 BroadcastInputCache::~BroadcastInputCache() = default;
 std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
     ShuffleReadBudget &budget, const std::function<void()> &check_cancelled) {
-    return acquire_impl(query,request,budget,check_cancelled,false);
-}
-std::optional<BroadcastInputLease> BroadcastInputCache::acquire_source(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled) {
-    return acquire_impl(query,request,budget,check_cancelled,true);
-}
-std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, bool source) {
     check_cancelled();
-    const bool valid=source ? request.source.origin==InputOrigin::CoordinatorSource && request.expected_sha256.empty() :
-        request.source.origin==InputOrigin::ExchangeOutput && request.expected_sha256.size()==64 &&
+    const bool valid=request.source.origin==InputOrigin::ExchangeOutput && request.expected_sha256.size()==64 &&
         request.expected_sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
-    if (query.empty() || !valid)throw std::invalid_argument("input cache requires fixed source identity or selected block proof");
+    if (query.empty() || !valid)throw std::invalid_argument("input cache requires selected Exchange block proof");
     std::ostringstream identity;
-    identity << source << ' ' << std::quoted(query) << ' ' << std::quoted(request.source.owner.str()) << ' ' << std::quoted(request.source.key)
+    identity << std::quoted(query) << ' ' << std::quoted(request.source.owner.str()) << ' ' << std::quoted(request.source.key)
         << ' ' << request.source.bytes << ' ' << request.expected_sha256;
     const auto key = identity.str();
     std::shared_ptr<Impl::Entry> entry;
@@ -166,6 +157,7 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::
         std::unique_lock<std::mutex> lock(impl_->mutex);
         const auto existing = impl_->entries.find(key);
         if (existing != impl_->entries.end()) {
+            if(existing->second->removing)return {};
             entry = existing->second;
             while (entry->loading) {
                 lock.unlock(); check_cancelled(); lock.lock();
@@ -186,14 +178,6 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::
         if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
         auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget, request.expected_sha256);
         check_cancelled();
-        // Selected Exchange blocks were verified while holding the successful
-        // owner's permit. Preserve the existing size check for fixed sources.
-        if (source) {
-            const auto actual = fingerprint_local_file(entry->path, check_cancelled);
-            check_cancelled();
-            if (actual.bytes != entry->bytes)
-                throw ShuffleFetchFailure(request.input, "broadcast source size differs from fixed input");
-        }
     } catch (...) {
         std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
         {
@@ -211,15 +195,21 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::
     return BroadcastInputLease{entry->path, entry, true};
 }
 bool BroadcastInputCache::release_query(const std::string &query) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::unique_lock<std::mutex> lock(impl_->mutex);
     bool released = true;
-    for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
-        const auto &entry = it->second;
-        if (entry->query != query) { ++it; continue; }
-        if (entry->loading || entry.use_count() != 1) { released = false; ++it; continue; }
-        std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
-        if (error) { released = false; ++it; continue; }
-        impl_->used -= entry->bytes; it = impl_->entries.erase(it);
+    std::vector<std::string> keys;
+    for(const auto &item:impl_->entries)if(item.second->query==query)keys.push_back(item.first);
+    for(const auto &key:keys) {
+        auto it=impl_->entries.find(key);if(it==impl_->entries.end())continue;
+        if(it->second->loading || it->second->removing || it->second.use_count()!=1) {released=false;continue;}
+        auto entry=it->second;entry->removing=true;
+        lock.unlock();
+        std::error_code error;
+        try {std::filesystem::remove_all(entry->path.parent_path(),error);}
+        catch(...) {lock.lock();entry->removing=false;throw;}
+        lock.lock();
+        if(error) {entry->removing=false;released=false;continue;}
+        impl_->used-=entry->bytes;impl_->entries.erase(key);
     }
     return released;
 }

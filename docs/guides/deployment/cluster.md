@@ -22,7 +22,7 @@
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=/absolute/a.parquet --frontend-role "$USER"
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=/absolute/a.parquet --frontend-role "$USER"
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
@@ -88,8 +88,8 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--auto-broadcast on|off`：初始自动广播候选选择，默认 `on`；`--auto-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，无合格统计则保留 Hash。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
 - `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
-- `--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off` 独立关闭 Shuffle coalesce，默认开启。
-- 普通 SQL 主链路当前接通受限单输入及兼容读取组 coalesce；总开关或 coalesce 子开关关闭时保持合法初始任务域。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
+- `--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。
+- 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
 - 旧 Join AQE 广播/skew 变换及其未接入生产的 inspector 已退役；`broadcast`、`skew`、`avoid-sparse-broadcast` 不再是可接受的 AQE 规则名。初始物理规划的广播 Join 选择独立保留。
 
 旧关系优化器及其 `--optimizer-rule`、`--projection-normalization` 参数已移入或退出测试夹具，不属于生产配置。历史 MapJoin/CBO 基准不能证明原生路径具备相同策略或性能。
@@ -160,6 +160,6 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 ### 所有 Worker 均有本地副本
 
-常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。普通 `--table` 仍采用 master 文件传输。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
+常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。旧 `--table` 已删除，不提供 master 文件分发；所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
 调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。

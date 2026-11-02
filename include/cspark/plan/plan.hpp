@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <stdexcept>
 
 #include "cspark/protocol/task.hpp"
 #include "cspark/common/schema.hpp"
@@ -7,6 +8,11 @@
 #include <optional>
 
 namespace cspark {
+
+class PlanCapacityExceeded : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 enum class PartitionRule { DuckDBHash };
 
@@ -17,14 +23,13 @@ struct ProducerPartition {
     uint32_t port = 0;
 };
 struct PlanInput {
-    // Exactly one source: coordinator-local file or selected producer partition.
-    std::filesystem::path file;
+    // Exactly one source: Worker-readable storage URI, selected producer, or empty.
+    std::string uri;
     std::optional<ProducerPartition> producer;
-    std::string uri = {};
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
 };
-enum class PartitionReadKind { Source, Narrow, Shuffle, Broadcast, Gather, SkewProbe, SkewBuild, SkewPairLeft, SkewPairRight };
+enum class PartitionReadKind { Source = 0, Narrow = 1, Shuffle = 2, Broadcast = 3, Gather = 4, PartitionPairs = 9, MapRange = 10 /* 5..8 retired; never reuse */ };
 struct PlanInputPort {
     uint32_t port = 0;
     std::vector<uint32_t> inputs;

@@ -216,8 +216,8 @@ struct ComputationContext : VisitContext {
         for (const auto &slice : split.slices) {
             const auto &fixed = source.ranges.at(slice.range);
             PlanInput input;
-            if (fixed.location.find("://") == std::string::npos) input.file = fixed.location;
-            else input.uri = fixed.location;
+            input.uri = fixed.location.find("://") == std::string::npos ?
+                "file://" + std::filesystem::absolute(fixed.location).lexically_normal().string() : fixed.location;
             const auto range = slice.rows ? slice.rows : fixed.rows;
             if (range) input.range = ParquetReadRange{range->begin, range->end};
             read.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(input));

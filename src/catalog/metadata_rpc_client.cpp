@@ -72,6 +72,10 @@ MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &
     auto q=protobuf::to_wire(t);
     auto r=exchange<wire::MetadataTableDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeTable);return protobuf::from_wire(r);
 }
+MetadataTableDescription MetadataClient::describe_table_version(const MetadataTable &table,const std::string &metadata_uri) {
+    wire::MetadataDescribeVersionRequest request;*request.mutable_table()=protobuf::to_wire(table);request.set_metadata_uri(metadata_uri);
+    return protobuf::from_wire(exchange<wire::MetadataTableDescription>(endpoint_,request,&wire::Metadata::Stub::DescribeTableVersion));
+}
 bool MetadataClient::table_exists(const MetadataTable &t) {
     auto q=protobuf::to_wire(t);
     auto r=exchange<wire::BoolResponse>(endpoint_,q,&wire::Metadata::Stub::TableExists);return r.value();

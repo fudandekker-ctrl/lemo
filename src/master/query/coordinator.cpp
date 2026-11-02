@@ -4,7 +4,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
-#include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
@@ -54,7 +53,7 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
-    std::unique_ptr<NetworkServer> depot;
+    std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
     std::ofstream events;
     bool used = false;
     std::atomic<bool> cancelled{false};
@@ -183,8 +182,6 @@ struct NetworkCoordinator::Impl {
         check(fs::create_directory(job), "job directory already exists");
         events.open(job / "events.log", std::ios::out);
         check(bool(events), "cannot create event log");
-        depot = std::make_unique<NetworkServer>(Endpoint{"0.0.0.0", static_cast<uint16_t>(0)}, options.advertise_host, job / "depot");
-        depot->start();
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
@@ -336,23 +333,10 @@ struct NetworkCoordinator::Impl {
         }
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
-        // Preflight every external source before any worker task is submitted.
-        std::map<fs::path, RemoteFile> external;
-        for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) {
-            for (const auto &input : task.inputs) {
-                if (input.producer || input.empty || !input.uri.empty() || external.count(input.file)) continue;
-                check(fs::is_regular_file(input.file), "missing input: " + input.file.string());
-                const auto key = "input-" + query + '-' + std::to_string(external.size());
-                external.emplace(input.file, RemoteFile{depot->endpoint(), key, fs::file_size(input.file), {}, {}, InputOrigin::CoordinatorSource});
-            }
-        }
-        intervals.record("setup_sources",detail_started);detail_started=std::chrono::steady_clock::now();
         used = true;
         save_plan(job / "execution.plan", plan, query);
         { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
         intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
-        for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
-        intervals.record("setup_publish",detail_started);
         setup_ns = elapsed(phase_start);
         intervals.record("setup", phase_start);
         phase_start = std::chrono::steady_clock::now();
@@ -375,14 +359,13 @@ struct NetworkCoordinator::Impl {
                     request.files.push_back({}); continue;
                 }
                 RemoteFile file;
-                if (!input.producer) file = external.at(input.file);
-                else {
+                check(input.producer.has_value(), "input requires Worker-readable storage or selected producer");
+                {
                     std::string sha256;
                     file = outputs->input(*input.producer, &sha256);
                     const auto index = static_cast<uint32_t>(request.files.size());
                     request.input_sha256.emplace(index, sha256);
-                    for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::SkewBuild ||
-                        port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) &&
+                    for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::PartitionPairs) &&
                         std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
                         request.broadcast_inputs.emplace(index, sha256);
                 }
@@ -419,6 +402,11 @@ struct NetworkCoordinator::Impl {
                 if (!sources.empty() && sources.size() <= 2) source_groups.emplace(*sources.begin(),sources.size()==2 ? *sources.rbegin() : UINT32_MAX);
                 else adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape,AdaptiveRule::Coalesce,{},0,0,"unsupported-compatible-source-count");
             }
+            if(physical_plan && physical_plan->regions.count(id) && source_groups.empty() && !initial.tasks.empty()) {
+                std::set<uint32_t> sources;
+                for(const auto &input:initial.tasks.front().inputs)if(input.producer)sources.insert(input.producer->stage_id);
+                if(sources.size()==2)source_groups.emplace(*sources.begin(),*sources.rbegin());
+            }
             const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
@@ -426,7 +414,9 @@ struct NetworkCoordinator::Impl {
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
-            if (!sink.shuffle_reads.empty()) {
+            if(read_source && read_secondary && physical_plan && physical_plan->regions.count(id)) {
+                materialized=read_source;secondary=read_secondary;
+            } else if (!sink.shuffle_reads.empty()) {
                 if (!adaptive_rules.coalesce) {
                     adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled,AdaptiveRule::Coalesce); return;
                 }
@@ -439,9 +429,13 @@ struct NetworkCoordinator::Impl {
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
-            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
-            const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
-            for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1),{},0,0,i==2?choice.coalesce_reason.c_str():nullptr);
+            std::optional<AdaptiveResultPlan> decision;
+            if(physical_plan && secondary)decision=replan_physical_stage(*physical_plan,plan,id,*materialized,*secondary,adaptive_rules);
+            if(!decision)decision=select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
+            const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached};
+            if(decision && decision->rule!=AdaptiveRule::Coalesce)
+                adaptive_diagnostics.record(AdaptivePhase::Candidate,AdaptiveOutcome::Selected,decision->rule);
+            else adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.coalesce)],AdaptiveRule::Coalesce,{},0,0,choice.coalesce_reason.c_str());
             decision_timer.stop();
             if (!decision) return;
             for (const auto stage_id : decision->revised_stages) {
@@ -467,7 +461,7 @@ struct NetworkCoordinator::Impl {
             {
                 AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
                 AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
-                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry)) {
+                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry, physical_plan.get(), &adaptive_rules)) {
                     adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);
                     return;
                 }
@@ -498,7 +492,7 @@ struct NetworkCoordinator::Impl {
             swap(plan, next_plan);
             coordinator_scope.complete();activation_scope.complete();
             };
-            if (initial.shuffle_reads.empty()) prepare_one(nullptr,nullptr);
+            if (source_groups.empty()) prepare_one(nullptr,nullptr);
             else for (const auto &sources : source_groups) {
                 const auto *left = outputs->materialization(sources.first);
                 const auto *right = sources.second == UINT32_MAX ? nullptr : outputs->materialization(sources.second);
@@ -603,14 +597,13 @@ struct NetworkCoordinator::Impl {
                 // revoking uncertain result holds or skip Worker shutdown.
                 log << "remote result cleanup unconfirmed " << std::quoted(error.what()) << '\n';
             }
-            const auto &workers = task_scheduler->workers();
-            for (size_t index = 0; index < workers.size(); ++index) {
-                const auto &node = workers[index];
+            const auto workers = task_scheduler->cleanup_workers();
+            for (const auto &node : workers) {
                 if (node.incarnation.empty()) continue;
                 bool closed = false;
                 try {
                     for (int retry = 0; retry < 3; ++retry) {
-                        closed = task_scheduler->close_query(index);
+                        closed = task_scheduler->close_query(node);
                         if (closed) break;
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
@@ -621,7 +614,7 @@ struct NetworkCoordinator::Impl {
                         << std::quoted(error.what()) << '\n';
                 }
                 try {
-                    if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
+                    if (scheduling.finish_query) scheduling.finish_query(node,query,closed);
                 } catch (const std::exception &error) {
                     // This registration's ledger remains unconfirmed. Continue
                     // closing other Workers and draining local file readers.
@@ -634,11 +627,8 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<std::mutex> lock(terminal_mutex);
                 final_executor.reset();
             }
-            // Stop file serving and join in-flight handlers before deleting mirrors.
-            depot.reset();
-            intervals.record("cleanup_depot",detail_started);detail_started=std::chrono::steady_clock::now();
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
+            for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
                 if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-remote.tmp")) {
                     log << "local " << name << " retained for publication recovery\n"; continue;
                 }
@@ -885,6 +875,17 @@ DeliveredQueryResult NetworkCoordinator::execute_result(const ExecutionPlan &pla
     auto artifact = run(plan);
     if (impl_->remote_result) check(!impl_->remote_result_files.empty(), "remote execution did not publish its files");
     return {std::move(artifact), std::move(impl_->remote_result_files)};
+}
+DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
+    impl_->physical_plan=plan.adaptive;
+    struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
+    return execute_result(static_cast<const ExecutionPlan &>(plan),delivery);
+}
+std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const CompiledQuery &plan) {
+    return execute_result(plan,QueryResultDelivery::RemotePartitions).remote_files;
+}
+fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
+    return execute_result(plan,QueryResultDelivery::LocalFile).artifact;
 }
 fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     return execute_result(plan, QueryResultDelivery::LocalFile).artifact;
