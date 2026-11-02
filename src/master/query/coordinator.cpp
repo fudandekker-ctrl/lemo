@@ -226,8 +226,7 @@ struct NetworkCoordinator::Impl {
             const std::vector<std::string> &hashes) {
             auto selected = std::make_shared<Selected>(select_output(request, worker, result));
             PreparedTaskResult prepared;
-            prepared.output_sha256 = hashes;
-            selected->sha256 = prepared.output_sha256;
+            selected->sha256 = hashes;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
             };

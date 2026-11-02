@@ -137,8 +137,8 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
             require(remote_task_key(task.spec.identity) == remote_task_key(result.identity), "scale result identity mismatch");
             return std::vector<std::string>{std::string(64, 'a')};
         };
-        callbacks.confirm_result = [q](const auto &, const auto &, const auto &, const auto &hashes) {
-            return PreparedTaskResult{hashes, [q] {
+        callbacks.confirm_result = [q](const auto &, const auto &, const auto &, const auto &) {
+            return PreparedTaskResult{ [q] {
                 q->selected_ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - q->admitted).count());
             }};
         };

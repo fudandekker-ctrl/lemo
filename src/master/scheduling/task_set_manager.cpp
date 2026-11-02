@@ -428,11 +428,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (state.reading_result.valid() && !reply_ready(state.reading_result)) continue;
         if (state.validating.valid() && !reply_ready(state.validating)) continue;
         if (state.active && nodes_[state.node].outputs_lost) {
-            if (state.submitting.valid()) { try { state.submitting.get(); } catch (...) {} }
-            release_submission(state, scheduler);
-            if (state.reading.valid()) { try { state.reading.get(); } catch (...) {} }
-            if (state.validating.valid()) { try { state.validating.get(); } catch (...) {} scheduler.validation_busy_ = false; }
-            state.candidate.reset(); state.candidate_sequence = 0; state.prepared_result.reset();
+            // lose() drains all ready replies and releases local pipeline permits;
+            // membership loss must not maintain a second partial drain sequence.
             lose(i, "Worker membership/session confirmed lost");
             continue;
         }
@@ -671,7 +668,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         { auto timer = control->measure(ControlTimings::ResultCheckpoint);
                             check(bool(state.request_snapshot), "missing owned request snapshot");
                             validate_memory_selection(*state.request_snapshot, *status.result,
-                                prepared.output_sha256); }
+                                state.output_hashes.value()); }
                         { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };
