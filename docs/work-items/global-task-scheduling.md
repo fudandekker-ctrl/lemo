@@ -67,3 +67,15 @@ Q78 的三机记录暴露了旧心跳占用：TaskSetManager 已选中结果并�
 统一到 main `39be865` 后的范围验证：`runs/test-runner/20261029T154540Z-45d9fac3/report.json` 主入口11/11通过（master_control、cluster_registry、scheduler_scale、scheduler_retry、network_cluster、cluster_service、network_lifecycle、consumption、pg_internal、membership_wire、module_boundaries）；documentation及runner通过，runner含33个契约用例。保留原数据量、故障和超时。该证据覆盖TaskSet FIFO与事件预算、并发准备/结果读取、派发取消、真实Worker重试/清理及PG内部表交接；没有重新执行物理跨机或万节点测试，transport_rpc此前超时仍需单独报告。
 
 随后接入 main `54f7407` 的Shuffle存储实现，调度源码无新增差异；补验其分桶、输出布局、对象段读取及网络恢复交接。`runs/test-runner/20261029T154920Z-e3690488/report.json` 中 partition_rows、module_boundaries、transport_rpc、worker_local_plan、partitioned_output、shuffle_materialization、immutable_file、network_cluster共8/8通过，documentation通过。transport_rpc原60000次串行调用及原60秒期限保持，完整入口42.73秒通过，不据此判定此前其他制品超时的根因。上述11项调度整合检查中未受Shuffle增量影响的状态机/runner证据复用，不重跑同一范围；这是两批按最终变更交互选择的证据，不是最终制品全仓一次回归。没有新增物理集群验收或性能排名。
+
+
+## 共享输出恢复夹具与验收
+
+2026-11-02，在 `4978de32` 基线上定位此前两项恢复失败，根因均为测试夹具与共享异步调度合同不匹配，本次不修改生产 DAG、TaskSet 或输出权威：
+
+- `network_concurrent_recovery` 直接向 Registry 注册 Worker，没有 WorkerRegistrationLoop 状态传输，却保留 inventory 的推送能力声明；调度器等待终态通知而非轮询，造成超时。夹具的 inventory reader 现与 RegisteredWorkers 一致，显式声明使用受支持的轮询路径。原故障删除、200000000 行慢兄弟分支、仅补算必要分支的断言和 60 秒期限均保持。
+- `native_physical_reuse` 的 ExchangeRecoveryWorker 假定每次 status 都已有 submit 记录；同轮一个消费者 FetchFailed 后，其他已预留但尚未发送的 Attempt 也会进入取消/退出核对。替身 cancel 已记录取消身份，但 status 忽略该记录，直接 map::at，造成异常。现按替身已确认的取消围栏返回 cancelled，未知且未取消的身份仍报错；并给并发 submit/status/cancel 的容器加锁，跨线程故障标志与计数改为 atomic。保留一次共享生产任务补算、健康任务不重跑、迟到失败不得撤销替换输出、修复前/修复中取消及查询清理断言。
+
+两项聚焦复验分别通过：`runs/test-runner/20261102T073845Z-7baa4cf4/report.json` 中 network_concurrent_recovery 5.53 秒，`runs/test-runner/20261102T073958Z-4658eed1/report.json` 中 native_physical_reuse 7.12 秒。前一报告中的 reuse 是定位过程失败，不能将整份报告记为通过；后续最终范围报告见交付说明。本机 Debug 结果不代表整仓、物理多机或 master 重启恢复通过。本次仅修正夹具，不构成新的上游恢复机制迁移。
+
+同一验证中的 TaskSet 重试、内存网络状态、服务消费、typed 执行、PG 协议生命周期及物理 coalesce 组分别检查，不以它们通过替代上述恢复场景。`master_control` 的 scheduling_cycle 改为验证批量接纳接口和完整预留/选中/释放计数，不再把一次 poll 内多个合法 offer 轮次的内存地址相同当作产品契约；保留 1024 Task、256 Worker、原期限及逐 Task vector placement 拒绝检查。无容量检查保留 2000 个 pending Task，按每次拒绝都仍指向首个 pending Task 且不创建 Attempt 验证停止扫描，不再把自主控制线程的 offer 次数固定为调用者 poll 次数。

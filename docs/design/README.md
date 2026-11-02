@@ -7,9 +7,9 @@
 cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 复用固定 DuckDB Binder/Planner/Optimizer，承担分布式物理规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
 
 <a id="cpp-spark-target"></a>
-### C++ Spark 迁移目标
+### 分布式计算设计依据
 
-沿固定 Spark 源码迁移所选范围的关系规划、分布式执行和调度机制，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。迁移不等于名称相似，也不承诺 Spark API、流处理、完整 PG 兼容或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
+以固定 Spark 源码作为所选分布式规划、执行和调度机制的设计依据，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。不承诺 Spark API、流处理、完整 PG 兼容或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
 
 生产计算主体保持 C++ master/worker。既有 Java 表格式适配和显式 JVM oracle 各有独立边界，不引入 JVM Spark/Catalyst/JNI 生产执行链路。
 
@@ -59,8 +59,7 @@ flowchart LR
 ## 计划分层与执行主链路
 
 新业务查询默认复用 DuckDB 规划内核，cspark 负责分布式计算。
-PG Query 接入、adapter、片段和 BoundPlan 演进见[规划复用方案](duckdb-distributed-planning.md)；
-剩余迁移与验收门槛见[整体跟踪](../work-items/native-planning-completion.md)。默认切换不表示全部门槛通过。
+PG Query 接入、adapter、规划内核与原生片段的契约见[规划内核集成设计](duckdb-distributed-planning.md)。实现范围和验证边界由[能力矩阵](../development/capabilities.md)维护。
 
 ```text
 PG analyze/rewrite Query → owned 作用域/身份/参数和方言映射
@@ -76,15 +75,12 @@ SQL 的排序、LIMIT、NULL、重复行、字段身份及已登记兼容边界�
 
 查询交接使用 `NativeQuery`，来源读取和 INSERT 目标使用独立的 `SourceBinding`。
 来源绑定只携带名称、Schema 和固定快照，不构造可执行 Scan/Project 图。
-旧 BoundPlan、旧关系 lowering、历史执行入口及其兼容测试库均已删除；
-LocalPlan 图及其旧测试已删除；Stage 故障 fixture 使用当前原生片段合同。
 Worker 必须向常驻 master 注册并续租；查询仅由 master 接纳和调度，不提供 CLI 自带
 Coordinator 直派 Worker 或按静态端点建立第二套成员表的入口。
 
 目标分层为 `DuckDB LogicalPlan → cspark 分布式 PhysicalPlan → RDD/Stage/Task → Worker 执行`。
 物理策略、Exchange 和输入输出合同集中到显式 PhysicalPlan，Stage/Task 只具体化和展开已选方案；
-Worker 继续由 DuckDB 生成本地 PhysicalPlan。W01～W07 首批源码和普通编译入口切换已写入，旧直接 Stage 分派已删除；生产目标已编译链接，首批查询的本机聚焦验证范围与未恢复能力见下文链接，不能外推为完整 SQL 可用。自有物理优化入口已接初始自动广播选择及分布实现转换，结构、职责与迁移验收统一见
-[分布式物理计划设计](physical-plan.md)。
+Worker 由 DuckDB 生成本地 PhysicalPlan。物理节点、属性准备、优化与展开合同见[分布式物理计划设计](physical-plan.md)。
 
 ## 跨模块交接契约
 
@@ -156,7 +152,7 @@ master HA、重启后查询接续、流式 Exchange、单实例 Task 固定份�
 |---|---|
 | PG 与 adapter、Portal、权限和取消 | [frontend](frontend.md) |
 | 字段、Dataset/RDD 与物理属性 | [数据描述与规划分层](data-description.md) |
-| LogicalPlan 到分布式 PhysicalPlan、Stage/Task 的分层与收敛目标 | [分布式物理计划](physical-plan.md) |
+| LogicalPlan 到分布式 PhysicalPlan、Stage/Task 的分层与契约 | [分布式物理计划](physical-plan.md) |
 | 调度、状态归属、恢复与 AQE | [master](master.md) |
 | 节点内执行、资源和生命周期 | [Worker](worker.md) |
 | Exchange、Stage、Shuffle 与物化绑定 | [分布式执行](distributed-execution.md) |
@@ -164,4 +160,4 @@ master HA、重启后查询接续、流式 Exchange、单实例 Task 固定份�
 | 类型、表达式和扩展 | [类型系统](types.md) |
 | 内部快照、提交和回收 | [内部事务](internal-transactions.md) |
 
-逐版本实施、旧方案、反例和测试结果保留在[工作项](../work-items/README.md)与[历史资料](../history/README.md)。整理前的[总体设计快照](../history/architecture-snapshot-2026-10-27.md)仅供追溯，不作为当前设计入口。
+实现状态见[开发进展](../development/README.md)，实际支持和限制见[能力矩阵](../development/capabilities.md)。历史决策与必要反例按需查阅[工作项](../work-items/README.md)，不作为现行架构的替代。

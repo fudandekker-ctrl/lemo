@@ -194,7 +194,7 @@ class Contracts(unittest.TestCase):
 
     def test_documentation_selection_has_no_engine_dependencies(self):
         commands, tiers = runner.source_tests(runner.ROOT)
-        for suite in ['tooling', 'ut', 'all']:
+        for suite in ['tooling', 'all']:
             selection = runner.select_tests(commands, tiers, suite, ['documentation'])
             self.assertEqual(selection, {'main': [], 'metadata': [], 'auxiliary': ['documentation']})
             self.assertEqual(runner.features_for(selection, commands), set())
@@ -204,6 +204,58 @@ class Contracts(unittest.TestCase):
         for suite, names in [('ut', ['typo']), ('ut', ['hudi_cow'])]:
             with self.assertRaises(environment.EnvironmentError):
                 runner.select_tests(commands, tiers, suite, names)
+
+    def test_layers_partition_default_selection_and_reject_partial_matches(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        whole = runner.select_tests(commands, tiers, 'all', [])
+        seen = set()
+        for suite in ('ut', 'it', 'e2e', 'tooling'):
+            selected = runner.select_tests(commands, tiers, suite, [])
+            current = {(space, name) for space, names in selected.items() for name in names}
+            self.assertFalse(seen & current)
+            seen |= current
+        self.assertEqual(seen, {(space, name) for space, names in whole.items() for name in names})
+        self.assertEqual(runner.select_tests(commands, tiers, 'it', ['iceberg_store'])['metadata'], ['iceberg_store'])
+        for suite, names in [('ut', ['pg_adapter', 'pg_resident']),
+                             ('ut', ['iceberg_store']), ('it', ['documentation'])]:
+            with self.subTest(suite=suite, names=names), self.assertRaisesRegex(environment.EnvironmentError, 'outside suite'):
+                runner.select_tests(commands, tiers, suite, names)
+        for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
+            selected = runner.select_tests(commands, tiers, suite, [])
+            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote'} & set(selected['auxiliary']))
+
+    def test_registered_layer_must_match_source(self):
+        entry = {'name': 'a', 'command': [sys.executable],
+                 'properties': [{'name': 'LABELS', 'value': ['it', 'worker']}]}
+        with self.assertRaisesRegex(environment.EnvironmentError, 'differs from source'):
+            runner.validate_registration([entry], ['a'], 4, expected_tiers={'a': 'ut'})
+
+    def test_engineering_selection_and_explicit_runtime_preparation(self):
+        args = runner.parser().parse_args(['--tests', 'module_boundaries', '--list'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            checks = runner.Runner(runner.ROOT, args)
+            self.assertEqual(checks.run(), 0)
+        self.assertEqual(checks.report['features'], [])
+        self.assertEqual(checks.build.name, 'test-runner-scripts')
+        args = runner.parser().parse_args(['--suite', 'ut', '--tests', 'console_diagnostics', '--list'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            console = runner.Runner(runner.ROOT, args)
+            self.assertEqual(console.run(), 0)
+        self.assertEqual(console.report['layers'], {'console_diagnostics': 'ut'})
+        self.assertEqual(console.report['features'], [])
+        self.assertEqual(console.build.name, 'test-runner-scripts')
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for name in ('catalog', 'catalog_gc', 'executor', 'native_plan'):
+            self.assertEqual(runner.select_tests(commands, tiers, 'ut', [name])['main'], [name])
+        with self.assertRaisesRegex(environment.EnvironmentError, 'outside suite'):
+            runner.select_tests(commands, tiers, 'tooling', ['console_diagnostics'])
+
+        args = runner.parser().parse_args(['--tests', 'module_boundaries', '--prepare-target', 'cspark', '--list'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            runtime = runner.Runner(runner.ROOT, args)
+            self.assertEqual(runtime.run(), 0)
+        self.assertIn('native', runtime.report['features'])
+        self.assertEqual(runtime.build.name, 'test-runner')
 
     def test_optional_dependencies_cannot_hide_expected_tests(self):
         with self.assertRaisesRegex(environment.EnvironmentError, 'hudi_cow'):
@@ -253,7 +305,7 @@ class Contracts(unittest.TestCase):
 
     def test_missing_binary_and_labels_fail_preflight(self):
         for test in [{'name': 'a', 'properties': []},
-                     {'name': 'a', 'properties': [{'name': 'LABELS', 'value': ['core', 'worker']}]}]:
+                     {'name': 'a', 'properties': [{'name': 'LABELS', 'value': ['ut', 'worker']}]}]:
             with self.assertRaises(environment.EnvironmentError):
                 runner.validate_registration([test], ['a'], 4)
 
@@ -353,14 +405,20 @@ class RealDriver(unittest.TestCase):
             + 'include(cmake/TestLabels.cmake)\n')
         (self.root / 'cmake/TestLabels.cmake').write_text('''function(cspark_label_tests label)
 foreach(name IN LISTS ARGN)
+if(TEST ${name})
 set_property(TEST ${name} APPEND PROPERTY LABELS ${label})
+endif()
 endforeach()
 endfunction()
-cspark_label_tests(core ok bad)
-cspark_label_tests(integration absent_it)
-cspark_label_tests(system absent_system)
+cspark_label_tests(ut ok bad)
+cspark_label_tests(it
+)
+cspark_label_tests(e2e
+)
+cspark_label_tests(engineering
+)
 cspark_label_tests(tooling ok bad)
-'''.replace('cspark_label_tests(integration absent_it)', '# cspark_label_tests(integration absent_it)').replace('cspark_label_tests(system absent_system)', '# cspark_label_tests(system absent_system)'))
+''')
         # A real CTest process is used, while dependency downloads/builds are
         # replaced by an explicit empty environment owned by this fixture.
         class EmptyEnvironment:
@@ -422,7 +480,7 @@ else:
             + 'set_tests_properties(jvm_peer_a jvm_peer_b PROPERTIES RESOURCE_LOCK "${jvm_lock}")\n'
             + 'include(cmake/TestLabels.cmake)\n')
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('core ok bad', 'core ' + ' '.join(names))
+        labels.write_text(labels.read_text().replace('ut ok bad', 'ut ' + ' '.join(names))
                           .replace('tooling ok bad', 'tooling ' + ' '.join(names)))
         result, instance = self.invoke('--tests', *names)
         self.assertEqual(result, 0)
@@ -488,7 +546,7 @@ else:
                    + 'add_test(NAME local COMMAND "${CMAKE_BINARY_DIR}/local")\n')
         cmake.write_text(cmake.read_text().replace('include(cmake/TestLabels.cmake)', snippet + 'include(cmake/TestLabels.cmake)'))
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('cspark_label_tests(core ok bad)', 'cspark_label_tests(core ok bad local)')
+        labels.write_text(labels.read_text().replace('cspark_label_tests(ut ok bad)', 'cspark_label_tests(ut ok bad local)')
                           .replace('cspark_label_tests(tooling ok bad)', 'cspark_label_tests(tooling ok bad local)'))
         self.invoke('--prepare-only', '--tests', 'local')
         executable.write_text('#!%s\nprint(2)\n' % sys.executable)
@@ -515,26 +573,29 @@ else:
             'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture NONE)\nenable_testing()\n'
             + 'file(WRITE "${CMAKE_BINARY_DIR}/iceberg_store" "#!%s\\nprint(1)\\n")\n' % sys.executable
             + 'file(CHMOD "${CMAKE_BINARY_DIR}/iceberg_store" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)\n'
-            + 'add_test(NAME iceberg_store COMMAND "${CMAKE_BINARY_DIR}/iceberg_store")\n')
+            + 'add_test(NAME iceberg_store COMMAND "${CMAKE_BINARY_DIR}/iceberg_store")\n'
+            + 'set_tests_properties(iceberg_store PROPERTIES LABELS "it;table")\n')
         subprocess.run(['cmake', '-S', str(source), '-B', str(self.root / 'metadata'), '-G', 'Ninja'],
                        check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.invoke('--prepare-only', '--tests', 'iceberg_store')
-        result, _ = self.invoke('--check-only', '--tests', 'iceberg_store')
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text().replace('cspark_label_tests(it\n)', 'cspark_label_tests(it iceberg_store)'))
+        self.invoke('--suite', 'it', '--prepare-only', '--tests', 'iceberg_store')
+        result, _ = self.invoke('--suite', 'it', '--check-only', '--tests', 'iceberg_store')
         self.assertEqual(result, 0)
         (self.root / 'metadata/iceberg_store').write_text('#!%s\nprint(2)\n' % sys.executable)
         with self.assertRaisesRegex(environment.EnvironmentError, 'Prepared metadata binary changed'):
-            self.invoke('--check-only', '--tests', 'iceberg_store')
+            self.invoke('--suite', 'it', '--check-only', '--tests', 'iceberg_store')
 
     def test_case_is_recorded_as_only_that_scenario(self):
         with (self.root / 'CMakeLists.txt').open('a') as stream:
             stream.write('add_test(NAME pg_resident COMMAND "%s" "%s" "%s" pg_resident)\n' %
                          (sys.executable, self.root / 'fixture.py', self.marker))
-            stream.write('set_tests_properties(pg_resident PROPERTIES LABELS "integration;frontend" TIMEOUT 3)\n')
+            stream.write('set_tests_properties(pg_resident PROPERTIES LABELS "e2e;frontend" TIMEOUT 3)\n')
         labels = self.root / 'cmake/TestLabels.cmake'
-        labels.write_text(labels.read_text().replace('cspark_label_tests(integration absent_it)',
-                                                     'cspark_label_tests(integration pg_resident)'))
+        labels.write_text(labels.read_text().replace('cspark_label_tests(e2e\n)',
+                                                     'cspark_label_tests(e2e pg_resident)'))
         (self.root / 'scripts/test_pg_resident.py').write_text("parser.add_argument('--case', choices=['tiny'])\n")
-        result, instance = self.invoke('--suite', 'it', '--tests', 'pg_resident', '--case', 'tiny')
+        result, instance = self.invoke('--suite', 'e2e', '--tests', 'pg_resident', '--case', 'tiny')
         self.assertEqual(result, 0)
         self.assertEqual(instance.report['results'][0]['case'], 'tiny')
         self.assertEqual(instance.report['commands'][-1]['argv'][-2:], ['--case', 'tiny'])
@@ -570,6 +631,31 @@ emit('start');time.sleep(.3);emit('end')
         properties = {p['name']: p['value'] for p in test['properties']}
         self.assertEqual(properties['PROCESSORS'], 4)
         self.assertTrue(properties['RUN_SERIAL'])
+
+    def test_production_manifest_registers_layers_owners_and_independent_costs(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        names = sorted(set(commands) | {'iceberg_store', 'metadata_runtime'})
+        for filename in ('TestLabels.cmake', 'TestResources.cmake'):
+            shutil.copyfile(runner.ROOT / 'cmake' / filename, self.root / 'cmake' / filename)
+        (self.root / 'CMakeLists.txt').write_text(
+            'cmake_minimum_required(VERSION 3.20)\nproject(manifest NONE)\nenable_testing()\n'
+            + ''.join('add_test(NAME %s COMMAND "%s" -c "pass")\n' % (n, sys.executable) for n in names)
+            + 'include(cmake/TestLabels.cmake)\n')
+        _, instance = self.invoke('--suite', 'all', '--tests', *names, '--prepare-only')
+        registered = {test['name']: {p['name']: p['value'] for p in test['properties']}
+                      for test in instance.report['main_registration']}
+        self.assertEqual(set(registered), set(names))
+        for name, properties in registered.items():
+            labels = set(properties['LABELS'])
+            self.assertEqual(labels & set(runner.TIERS.values()), {tiers[name]})
+            self.assertTrue(labels & runner.AREAS)
+            self.assertEqual(len(labels & {'resource_1', 'resource_2', 'resource_4'}), 1)
+        for name, layer, cost in [('worker_execution', 'it', 1), ('pg_resident', 'e2e', 2),
+                                  ('network_cluster', 'it', 4), ('external_catalog', 'e2e', 4),
+                                  ('metadata_runtime', 'it', 1)]:
+            self.assertIn(layer, registered[name]['LABELS'])
+            self.assertIn('resource_' + str(cost), registered[name]['LABELS'])
+            self.assertEqual(registered[name].get('PROCESSORS', 1), min(cost, 2))
 
 
 if __name__ == '__main__':

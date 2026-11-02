@@ -6,7 +6,7 @@
 
 ## 当前 NativeQuery 物理链的支持边界
 
-公共类型仍为 19 种；协议版本由[执行计划](../reference/protocols/execution-plan.md)和[Task/片段](../reference/protocols/task.md)维护。旧 BoundPlan、直接 Stage 分派、自动 partial/final、Exchange 复用和局部 TopN 候选的历史记录不代表已恢复到新链。完整物理节点实现清单及运行证据入口见[物理计划当前边界](../design/physical-plan.md#当前实现与验证边界)。
+公共类型仍为 19 种；协议版本由[执行计划](../reference/protocols/execution-plan.md)和[Task/片段](../reference/protocols/task.md)维护。旧 BoundPlan、直接 Stage 分派、自动 partial/final、Exchange 复用和局部 TopN 候选的历史记录不代表已恢复到新链。完整物理节点实现清单及运行证据入口见[物理计划当前边界](../design/physical-plan.md#实现与验证入口)。
 
 原生聚合状态与内部 HUGEINT/UHUGEINT 可经普通 PP/Exchange/SharedRead 的版本化 BLOB codec 无损传输；宽整数不成为公共业务类型；仅以规范编码证明等值分组 Hash，不按信封排序。已展开的 GroupingSets 走正常 CTE/聚合/Union，不选旧状态/字符串压缩 Single builder。当前本机双 Worker、SF 0.01、默认 20 秒、AQE 关闭的原始 TPC-DS **99/99 结果匹配**。完整身份、native-2 构建门槛、验证制品边界与逐查询证据见[状态和内部宽整数](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。未新增优化规则或 AQE。
 
@@ -14,7 +14,7 @@
 
 `pg_resident --case physical-combinations` 另已验证 9 个代表组合：Join/聚合/HAVING/排序/Limit、三表 Join、嵌套聚合、聚合 CTE 多消费者、EXISTS 后聚合、Union 后聚合、窗口后过滤、GroupingSets/HAVING/切片与空 Join 全局聚合。聚合使用现有 DOUBLE 路径；类型对齐、其他组合及故障行为未因此获得验证。
 
-`pg_resident --case physical-runtime-boundaries` 已通过普通 Parquet 主干的运行中取消、事务内超时、Worker 溢出和 Scalar 多行错误；检查错误后查询/Worker 活动清空与同连接复用。资源额度、其他取消时序、HDFS 停止回调和物理多机/恢复未由这些场景覆盖；详见[物理计划运行边界](../design/physical-plan.md#架构阶段收尾与后续事项)。
+`pg_resident --case physical-runtime-boundaries` 已通过普通 Parquet 主干的运行中取消、事务内超时、Worker 溢出和 Scalar 多行错误；检查错误后查询/Worker 活动清空与同连接复用。资源额度、其他取消时序、HDFS 停止回调和物理多机/恢复未由这些场景覆盖；详见[物理计划运行边界](../design/physical-plan.md#8-执行失败与生命周期)。
 
 已准入的内部零列关系已用 RowWitness 保留行袋，typed empty 保持零行；无外部输入的闭合子查询显式求值一次，保留 scalar 多行错误和原生作用域。载体不能作为公开结果，公开零列协议、一般零列 CTE 和未登记来源仍拒绝，见[行域合同](../design/physical-plan.md#零列空输入与一次求值的行域)。
 
@@ -179,3 +179,9 @@ right保留原SQL右侧身份；旧saved Single不重新推导新资格，Auto�
 原生倾斜拆分新增图格式18/Task27，复用单桶子集/Cartesian证明；本批实现及最新验收状态以
 [原生AQE工作项](../work-items/native-adaptive-planning.md)为准。
 不据此宣称下游窄链、全局聚合/窗口闭域或默认入口切换完成。
+
+## 物理计划的既有验证证据
+
+以下从设计正文归位，属于固定历史制品证据；本次文档整理未重新运行引擎，未核验原报告目录仍可访问。
+
+最终本机双 Worker、SF 0.01、默认 20 秒、AQE 关闭的原始 TPC-DS **99/99 执行成功且结果完整匹配**：`runs/tpcds-local-yddkpyz8/observation/report.json`，runner `runs/test-runner/20261031T170425Z-ede7763d/report.json`，binary SHA256 `e7530666a247cee5396dc2370dc6e8d641f975322e7c8e554cc603fa5e6c3eeb`。此规模功能验证不外推为全部 SQL、容量、物理多机性能或当前 HEAD 的重新验收。

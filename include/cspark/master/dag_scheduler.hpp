@@ -18,10 +18,12 @@ public:
         std::function<void(uint32_t)> prepare;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs);
-    // Preflight before any output/Shuffle owner installs an AQE revision.
-    void validate_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) const;
+    // Prepare/check task domains before the Coordinator installs output state.
+    // The callback runs synchronously on the same serialized control turn; it
+    // must not reenter this DAG. Failure propagates and terminates the query.
+    // After it returns, task domains are installed without further allocation.
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
-        AqeTelemetry *telemetry = nullptr);
+        const std::function<void()> &install_outputs, AqeTelemetry *telemetry = nullptr);
     // Event-loop entry points: submit ready work, then consume one delivered
     // batch. Neither waits nor polls the backend. The caller serializes them.
     bool finished() const;

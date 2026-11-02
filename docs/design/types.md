@@ -1,12 +1,12 @@
-# 类型系统详细设计与当前收口
+# 类型系统设计
 
-更新日期：2026-10-31；本轮实现基线`1edbe380`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。公共类型19种；整数类型切片最低 LocalPlan v44，当前计划最高版本见[能力矩阵](../development/capabilities.md)。剩余类型依赖和暂缓理由见下文。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
+本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。实际公共类型和协议支持见[能力矩阵](../development/capabilities.md)；未明确的类型扩展只规定目标与接入前提。
 
 ## 1. 语义基准与职责
 
-默认采用固定DuckDB 2.0.0的类型和任务内计算语义；PG 17.4负责协议、会话、解析绑定、权限和初始规划，adapter将其转换为自有类型化关系计划。C++ master保留Spark方向的全局规划、Dataset/RDD/Stage/Task/Shuffle、调度、恢复和AQE；DuckDB只执行Task本地计划。这里没有一套JVM Spark DataType在生产链路中传递，Spark机制也不代替公共类型合同。
+默认采用固定DuckDB 2.0.0的类型和任务内计算语义；PG 17.4负责协议、会话、解析绑定、权限和前端规范化，adapter交接owned查询语义。C++ master保留Spark方向的全局规划、Dataset/RDD/Stage/Task/Shuffle、调度、恢复和AQE；固定DuckDB内核承担master关系规划与Task局部执行。这里没有一套JVM Spark DataType在生产链路中传递，Spark机制也不代替公共类型合同。
 
-PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。现有差异与待迁移行为由[差异清单](../reference/type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
+PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。已登记差异与待明确行为由[差异清单](../reference/type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
 
 ## 2. 逻辑类型、物理表示与公共Schema
 
@@ -40,15 +40,15 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 `duckdb/types.hpp` 的 `decode_duckdb_type/encode_duckdb_type` 是唯一标量编码边界：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
 
-日历窗口偏移值由 `common/calendar_offset.hpp` 的 `CalendarOffset` 描述，原生查询使用；现有线协议名称及编码不变。整数序列的含端点基数准入由 `common/integer_series.hpp` 接收已绑定字面量参数，保留 NULL、零步长和有符号行索引边界；原生查询不再为此构造 LocalPlan 节点。
+日历窗口偏移值由 `common/calendar_offset.hpp` 的 `CalendarOffset` 描述，原生查询使用；现有线协议名称及编码不变。整数序列的含端点基数准入由 `common/integer_series.hpp` 接收已绑定字面量参数，保留 NULL、零步长和有符号行索引边界。
 
-NativeQuery 和 Catalog 值仍是接入/交接描述，不作为另一套 DuckDB LP；LocalPlan 已退役。生产表达式与聚合的定型交给原生规划的固定 DuckDB Binder，common/protocol 不复制精度、scale 或提升公式。仅供 fixture 使用的手工比较、算术及标量描述推导已移到测试专用 expression_builders，不再编入生产类型适配库。PG adapter 导出已绑定的声明和显式 CAST，仍不链接 DuckDB。
+NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP。表达式与聚合的定型交给固定 DuckDB Binder；common/protocol 不复制精度、scale 或提升公式。PG adapter 导出已绑定声明和显式 CAST，不链接 DuckDB；测试辅助推导不成为生产类型权威。
 
 表达式绑定优先借用当前事务上下文；没有借用上下文时，备用元数据数据库与连接仅在本次绑定作用域内持有，嵌套绑定复用该上下文。数据库须在线程仍运行时析构，不能依赖线程退出时它与 DuckDB 分配器内部 TLS 的跨库析构顺序。此生命周期约束不改变表达式定型或查询调度策略。
 
-LocalPlan decoder 保留结构、版本、kind/参数编码、字段引用及声明一致性检查；具体标量/算术参数与结果、SUM 结果是否合法由 Worker 的 DuckDB 绑定检查。用户已确认允许该错误时点后移；非法声明仍在输出发布前拒绝，不通过隐式结果 CAST 掩盖不匹配。旧保存计划若与固定内核签名不符也明确拒绝，不改写其声明后继续执行。Worker 借用已有事务绑定上下文；独立描述构造器使用禁止外部访问和自动加载扩展的私有元数据上下文，不执行行计算。
+查询和任务解码负责结构、版本、类型参数、字段引用及声明一致性；固定 DuckDB Binder 检查具体函数与参数的计算签名，片段重建再次核对固定输入及输出类型。非法声明必须在候选发布前拒绝，不通过隐式结果 CAST 掩盖不匹配。元数据分析上下文不得读取业务行或自动加载外部扩展；绑定上下文不跨其所有者生命周期保存。
 
-显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、LocalPlan 的 SIGN/整数 FLOOR/CEIL/TRUNC 公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换；与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](physical-plan.md#global-aggregate-finalize)。
+显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、SIGN/整数 FLOOR/CEIL/TRUNC 的已登记公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换；与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](physical-plan.md#global-aggregate-finalize)。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
 
@@ -102,11 +102,12 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 
 公共结果描述可以比内部计算证明保守：例如 PG 表达式结果 nullable=true，而 COUNT 在内部已证明非空。`ResultContract` 保留这种公开视图，终端编码仅允许 nullable=false→true，内部 ValueId/类型/比较域/非空证明及中间输入输出不变；禁止无证明的反向收窄。该适配不引入新 kind，也不通过放松 Gateway 描述相等性解决差异。实现与验收见[公共结果边界](physical-plan.md#公共结果边界可空性与名称对齐)。
 
-## 4. 为什么剩余类型暂不实现
+<a id="4-为什么剩余类型暂不实现"></a>
+## 4. 类型扩展的表示约束
 
-暂缓原因是表示/协议链路尚未闭合，不能据此认定 DuckDB 缺少这些类型。当前正常输入/Shuffle/输出链路使用Parquet；只验证DuckDB内存中的SELECT会漏掉落盘后的损失。固定版本的`runs/integer-types-validation/remaining-types-probe.json`（当前工作区未保留）及[原生类型清单](../work-items/duckdb-type-compute-source-review.md)是下面取舍的依据。
+类型扩展必须证明来源、Shuffle、持久输出与客户端之间的无损表示；仅验证 DuckDB 内存 SELECT 不足以覆盖文件往返。下表保留既有[原生类型分析](../work-items/duckdb-type-compute-source-review.md)提出的表示风险与设计前提，属于待闭合问题，不将历史探针观测推广为当前版本所有路径的运行结论。
 
-| 类型 | 暂缓原因 | 重新启动前必须补齐 |
+| 类型 | 表示风险或设计缺口 | 接入前须明确 |
 |---|---|---|
 | HUGEINT / UHUGEINT | 默认 Parquet 往返变 DOUBLE；公共 Decimal 上限38位。HUGEINT/UHUGEINT 已有内部精确值信封及等值分组证明 | 公共表示、完整运算/排序键能力与 PG 结果/参数映射仍须单独补齐；内部信封见[物理计划](physical-plan.md#内部宽整数与已展开-groupingsets)，不能借 DOUBLE 或截到 Decimal38 |
 | BIGNUM / VARINT | Parquet变VARCHAR，公共类型没有变长大整数及其范围/资源合同 | 独立类型身份、精确编码、PG表示和算术/比较能力；不能仅保留十进制显示串 |
@@ -129,7 +130,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 兼容路径按依赖推进：先确定无损表示及PG边界，再定公共参数/子结构和稳定编码，随后接原生绑定与操作，最后验证分布/持久重放。INTERVAL可作为未来无损存储切片的候选；纳秒、大整数、嵌套/枚举各需独立合同。此处只记录前提，不排期、不继续实现，也不预选新的文件格式或建立旁路执行链路。
 
-新增公共kind只能追加稳定ID，必须设LocalPlan最低版本；UUID为v40、BLOB为v41、TIMESTAMP为v42、TIME/TIMESTAMPTZ为v43、5种窄/无符号整数为v44。decoder、嵌套表达式、master新造片段及保存计划均应保留要求，旧接收端拒绝未知能力，不承诺滚动混用。持久输出的类型身份、精度、Hash和函数实现版本也属于恢复合同。
+新增公共 kind 只能追加稳定 ID，并在相应查询、Task 和结果协议中声明能力要求；具体版本由协议参考维护。解码、表达式、派发及持久输出均须核对类型身份、精度、Hash 和函数实现版本，接收端明确拒绝未知能力，不由本节承诺混版本运行。
 
 ## 函数扩展的前置契约（目标，尚未实现）
 
@@ -141,14 +142,12 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 | 原生 C++ 标量函数 | 固定函数身份/实现摘要、精确入出类型、逐参数 NULL 策略、结果 nullable、确定性/状态性、错误与取消行为。计划携带解析后的身份，不携带函数指针；Worker 执行前和恢复重放都核对同一实现 |
 | UDAF | 除签名外，定义 initialize/update/combine/finalize/析构、稳定的跨 Task 状态编码与版本、空输入/全 NULL、DISTINCT/FILTER 和可合并性。DuckDB 进程内 combine 不等于已具备跨 Task 状态协议；没有合并证明则完整组执行或拒绝 |
 
-原生函数优先研究静态注册和固定 DuckDB 向量函数接口；逐值包装与批量回调都不能自动证明 SIMD 或另一套执行器已实现。有状态实例按 Task 隔离，长回调须协作处理中断，失败/取消后析构并沿 Attempt 围栏丢弃未发布输出。首批不准入外部副作用；非确定性不能随意复制或常量折叠，重试也不承诺外部 exactly-once。
+原生函数优先研究静态注册和固定 DuckDB 向量函数接口；逐值包装与批量回调都不能自动证明 SIMD 或另一套执行器已实现。有状态实例按 Task 隔离，长回调须协作处理中断，失败/取消后析构并沿 Attempt 围栏丢弃未发布输出。外部副作用需要独立的执行与重试契约；非确定性不能随意复制或常量折叠，重试也不承诺外部 exactly-once。
 
 函数定义和版本的持久权威、PG 名称/ACL 映射、替换/撤权失效尚需明确；已固定的保存计划不能静默换实现。动态库分发、其他语言、环境和隔离须单独决策，不能从本节推导加载器或 Python 进程执行已获批准。
 
 验证应覆盖重载/替换/撤权、参数与 NULL 违约、求值次数、嵌套、取消和资源释放、发布前错误、Worker 未知实现及持久重放。固定 Spark 注册/表达式展开机制与 DuckDB 原生接口的对照见[源码梳理](../work-items/duckdb-type-compute-source-review.md)；PG 可解析或标记 IMMUTABLE 不足以证明安全内联，须保留原函数 ACL、依赖和实际参数需求。
 
-## 6. 当前交付与证据边界
+## 6. 实现与验证入口
 
-19个kind不代表所有CAST/函数或Iceberg/Hudi业务读写都已开放。新增类型的逐项支持与实际制品证据见[能力矩阵](../development/capabilities.md)，其中UUID、BLOB、时间和整数分别链接交付记录。现有Catalog Schema持久化/服务、Parquet原生链路与外部原生表系统的支持范围必须分开判断。
-
-类型切片的对应制品验收与首次失败记录保留在各工作项；这些证据不等于最新组合制品全仓回归、物理多机或所有平台验证。当前能力和验证边界见开发入口。
+逐类型、逐操作与各格式的实际支持见[能力矩阵](../development/capabilities.md)，接口编码由协议参考维护。验证须覆盖来源/文件往返、参数与结果、NULL、精度与溢出，以及比较/Hash/排序的一致性；内核类型存在或公共 kind 已定义均不代表整条链路支持。实际测试选择见[测试规则](../testing/README.md)。
