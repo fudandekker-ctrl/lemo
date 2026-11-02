@@ -60,6 +60,9 @@ struct RemoteTask {
 std::string remote_task_key(const TaskIdentity &id);
 std::string encode_remote_task(const RemoteTask &task);
 RemoteTask decode_remote_task(const std::string &text);
+// Owned, canonical local snapshot. Retains TaskSpec codec checks without
+// quoting and parsing the entire TaskSpec again inside a Remote text envelope.
+RemoteTask make_remote_task_snapshot(RemoteTask task);
 
 struct RemoteStatus {
     std::string state;

@@ -199,4 +199,27 @@ RemoteTask decode_remote_task(const std::string &text) {
     return task;
 }
 
+RemoteTask make_remote_task_snapshot(RemoteTask task) {
+    task.spec = make_task_spec_snapshot(task.spec);
+    validate_remote_envelope(task);
+    // Match the Remote decoder's canonical values and endpoint checks. Source
+    // placeholders and absent fallbacks have no serialized endpoint fields.
+    for (size_t i = 0; i < task.files.size(); ++i) {
+        auto &file = task.files[i];
+        if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
+            file = {};
+            continue;
+        }
+        file.owner = Endpoint::parse(file.owner.str());
+        file.fallback = file.fallback_key.empty() ? Endpoint{} : Endpoint::parse(file.fallback.str());
+    }
+    if (task.publication) task.publication->catalog = Endpoint::parse(task.publication->catalog.str());
+    if (!task.input_sha256.empty()) {
+        for (size_t i = 0; i < task.files.size(); ++i)
+            require(task.files[i].origin != InputOrigin::ExchangeOutput ||
+                task.input_sha256.count(static_cast<uint32_t>(i)), "selected Exchange input lacks digest");
+    } else task.input_sha256 = task.broadcast_inputs;
+    return task;
+}
+
 } // namespace cspark

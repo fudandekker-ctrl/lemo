@@ -2001,6 +2001,16 @@ print(json.dumps(result))
         # duplicates and NULL join keys, on two independently owned Workers.
         peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-peer'],'worker-peer')
         peer_process=children[-1]
+        # Listening precedes the asynchronous registration handshake. Even a
+        # short focused case must start with both Workers actually schedulable.
+        peer_deadline=time.monotonic()+15
+        while True:
+            members=run([binary,'cluster-members',endpoint])
+            if any(fields[3]==peer_endpoint and fields[4]=='alive'
+                   for fields in map(shlex.split,members.splitlines()[1:])):break
+            assert peer_process.poll() is None,(root/'worker-peer.log').read_text()
+            assert time.monotonic()<peer_deadline,('peer Worker registration deadline',members)
+            time.sleep(.03)
         query('SET search_path=business,pg_catalog,public; SET cspark.partitions=3')
         if args.case is None:
             q96=q96_path.read_text()

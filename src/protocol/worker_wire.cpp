@@ -101,8 +101,8 @@ void native_key_to_wire(const NativeTopNKey &key,wire::NativeTopNKey &out) {
     out.set_column_index(key.column_index);out.set_descending(key.descending);out.set_nulls_first(key.nulls_first);
 }
 NativeTopNKey native_key_from_wire(const wire::NativeTopNKey &key) {return {key.column_index(),key.descending(),key.nulls_first()};}
-wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value) {
-    validate_native_task_fragment(value);
+wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value, bool checked = false) {
+    if (!checked) validate_native_task_fragment(value);
     wire::NativeTaskFragment out;
     out.set_format_version(value.format_version);out.set_engine_version(value.engine_version);out.set_build_id(value.build_id);out.set_payload(value.payload);
     for(const auto &source:value.sources){auto *item=out.add_sources();item->set_port(source.port);item->set_identity(source.identity);for(const auto &field:source.schema)*item->add_schema()=to_wire(field);}
@@ -144,7 +144,8 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
-    if(value.native_fragment)*result.mutable_native_fragment()=native_to_wire(*value.native_fragment);
+    if (const auto *fragment = task_native_fragment(value))
+        *result.mutable_native_fragment() = native_to_wire(*fragment, bool(value.computation_base));
     return result;
 }
 TaskSpec from_wire(const wire::TaskSpec &value) {

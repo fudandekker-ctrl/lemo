@@ -418,11 +418,13 @@ RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t tas
 // through the same typed inventory RPC that the production client checks.
 class NativeWorkerFixture final : public WorkerFixture {
 public:
+    std::atomic<unsigned> inventories{0};
     NativeWorkerFixture(NetworkServer &server, std::function<RpcResponse(uint8_t,const std::string &)> handler)
         : WorkerFixture(server,std::move(handler)), server_(server) {}
     grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
         const wire::WorkerSession *request, wire::WorkerInventory *response) override {
         return server_.dispatch(context,[this,request,response] {
+            ++inventories;
             check(request->incarnation()==server_.incarnation(),"native fixture inventory session mismatch");
             WorkerInventory inventory; inventory.worker_id="native-fixture";
             inventory.slots=8; inventory.threads=8; inventory.memory_bytes=512000000;
@@ -974,6 +976,99 @@ void asynchronous_worker_client(const fs::path &root) {
     rejects([&] { client.submit_async(worker.incarnation(), task, acquire, {}).get(); });
     check(sends == 4, "closed fence started an async send");
 }
+void registered_capability_submission(const fs::path &root) {
+    NetworkServer worker({"127.0.0.1",0},"127.0.0.1",root);
+    std::mutex mutex;
+    std::string accepted_registration = "registration-1";
+    std::vector<std::string> requests;
+    std::atomic<unsigned> sends{0}, mode{0}, acquired{0};
+    std::atomic<bool> lose_next{false};
+    NativeWorkerFixture service(worker,[&](uint8_t command,const std::string &payload) -> RpcResponse {
+        check(command == worker_rpc::submit_command, "unexpected registered submission RPC");
+        std::istringstream in(payload); std::string incarnation, separator;
+        in >> std::quoted(incarnation); std::getline(in,separator);
+        const auto request = decode_remote_task({std::istreambuf_iterator<char>(in),{}});
+        std::lock_guard<std::mutex> lock(mutex);
+        requests.push_back(payload); ++sends;
+        if (incarnation != worker.incarnation() || request.registration != accepted_registration)
+            return {2,"Worker session changed"};
+        if (lose_next.exchange(false)) return {2,"lost reply"};
+        if (mode == 1) return {3,"busy"};
+        if (mode == 2) return {0,"invalid"};
+        return {0,"accepted"};
+    });
+    worker.start();
+    SchedulingWorker descriptor{worker.endpoint(),worker.incarnation(),accepted_registration,8};
+    descriptor.task_protocol = WorkerInventory{}.task_protocol;
+    SchedulingHooks hooks;
+    hooks.discover = [&] { return std::vector<SchedulingWorker>{descriptor}; };
+    hooks.valid = [&](const SchedulingWorker &value) {
+        return value.endpoint.str() == descriptor.endpoint.str() && value.incarnation == descriptor.incarnation &&
+            value.registration == descriptor.registration;
+    };
+    NetworkSchedulerBackend backend(1000,hooks); backend.initialize();
+    std::mutex terminal; DispatchFence fence(terminal);
+    auto acquire = [&] { ++acquired; return fence.acquire(); };
+    auto task = simulated_task("registered-client",1,0); task.registration = descriptor.registration;
+    lose_next = true;
+    check(NetworkClient(worker.endpoint(),1000).submit_async(worker.incarnation(),task,acquire,{}).get() == 0 &&
+        service.inventories == 2 && sends == 2, "standalone retry lost its capability probes");
+    task.spec.identity.task_id = 1; lose_next = true;
+    check(backend.submit_async(0,task,acquire,{}).get() == 0 && service.inventories == 2 && sends == 4,
+        "registered retry repeated Inventory or changed submission count");
+    { std::lock_guard<std::mutex> lock(mutex);
+        check(requests[0] == requests[1] && requests[2] == requests[3], "capability reuse changed retry payload"); }
+    for (unsigned i = 2; i < 6; ++i) {
+        task.spec.identity.task_id = i;
+        check(backend.submit_async(0,task,acquire,{}).get() == 0, "registered task was not accepted");
+    }
+    check(service.inventories == 2 && sends == 8, "registered Tasks performed per-Task Inventory");
+    const auto before = acquired.load();
+    auto mismatched = task; mismatched.registration = "registration-2";
+    rejects([&] { backend.submit_async(0,mismatched,acquire,{}).get(); });
+    for (const auto protocol : {0u,required_task_protocol(task.spec)-1}) {
+        backend.workers()[0].task_protocol = protocol;
+        bool incompatible = false;
+        try { backend.submit_async(0,task,acquire,{}).get(); }
+        catch (const WorkerCapabilityError &) { incompatible = true; }
+        check(incompatible, "unknown/incompatible registered capability was accepted");
+    }
+    backend.workers()[0].task_protocol = descriptor.task_protocol;
+    check(acquired == before && sends == 8 && service.inventories == 2,
+        "rejected session/capability acquired dispatch or sent an RPC");
+    descriptor.registration = "registration-2";
+    { std::lock_guard<std::mutex> lock(mutex); accepted_registration = descriptor.registration; }
+    backend.refresh();
+    check(backend.workers().size() == 2 && !backend.workers()[0].alive, "old registration remained eligible");
+    rejects([&] { backend.submit_async(1,task,acquire,{}).get(); });
+    check(backend.submit_async(0,task,acquire,{}).get() == 2 && service.inventories == 2,
+        "old registration bypassed Worker fencing or fell back to Inventory");
+    task.registration = descriptor.registration;
+    check(backend.submit_async(1,task,acquire,{}).get() == 0, "replacement registration did not dispatch");
+    mode = 1;
+    const auto busy_sends = sends.load();
+    check(backend.submit_async(1,task,acquire,{}).get() == 1 && sends == busy_sends+1,
+        "registered Busy was retried or reclassified");
+    mode = 2;
+    rejects([&] { backend.submit_async(1,task,acquire,{}).get(); });
+    check(sends == busy_sends+2 && service.inventories == 2, "invalid acknowledgement retried or probed Inventory");
+    mode = 0;
+    descriptor.incarnation = "replacement-incarnation"; descriptor.registration = "registration-3";
+    backend.refresh(); task.registration = descriptor.registration;
+    check(backend.submit_async(2,task,acquire,{}).get() == 2 && service.inventories == 2,
+        "stale endpoint accepted replacement incarnation or reused a probe");
+    { std::unique_lock<std::mutex> lock(terminal); fence.close_and_wait(lock); }
+    const auto cancelled_sends = sends.load();
+    rejects([&] { backend.submit_async(2,task,acquire,{}).get(); });
+    check(sends == cancelled_sends && service.inventories == 2, "closed fence sent a registered RPC");
+    // Unregistered embedding retains the public client's conservative probe.
+    descriptor.incarnation = worker.incarnation(); descriptor.registration.clear(); descriptor.task_protocol = 0;
+    { std::lock_guard<std::mutex> lock(mutex); accepted_registration.clear(); }
+    backend.refresh(); task.registration.clear();
+    check(backend.submit_async(3,task,[] { return std::make_shared<int>(1); },{}).get() == 0 &&
+        service.inventories == 3, "unregistered Backend bypassed capability discovery");
+    std::cout << "PASS registered submission: no Inventory per Task/retry; standalone probes and session/cancel fences retained\n";
+}
 void coordinator_dispatch(const fs::path &root) {
     fs::create_directories(root);
     AsyncGate gate;
@@ -1058,6 +1153,111 @@ void coordinator_dispatch(const fs::path &root) {
     check(first_cancel.get() && second_cancel.get() && execution.get(), "Coordinator lost cancellation outcome");
     check(sends == 2 && maximum <= 4 && releases == 0, "cancellation launched queued work or released unknown attempts");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(), "confirmed query close failed to reconcile occupancy"); }
+}
+// Exercise the actual Coordinator callback composition, rather than opting in
+// directly on a scheduler fixture. Worker-side gates are the only fault hooks.
+void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
+    fs::create_directories(root);
+    AsyncGate gate;
+    std::atomic<unsigned> checking{0}, checks{0}, peak{0}, sends{0}, rejected_sends{0}, released{0};
+    std::mutex ledger;
+    std::map<std::string,std::string> held;
+    const auto update_peak = [](auto &maximum,unsigned value) {
+        auto old = maximum.load(); while (old < value && !maximum.compare_exchange_weak(old,value)) {}
+    };
+    NetworkServer first({"127.0.0.1",0},"127.0.0.1",root/"first");
+    NetworkServer second({"127.0.0.1",0},"127.0.0.1",root/"second");
+    const auto handler = [&](NetworkServer &server,bool unsupported) {
+        return [&,server_ptr=&server,unsupported](uint8_t command,const std::string &payload) -> RpcResponse {
+            std::istringstream in(payload); std::string incarnation; in >> std::quoted(incarnation);
+            check(incarnation == server_ptr->incarnation(), "parallel preparation changed Worker incarnation");
+            if (command == worker_rpc::inventory_command) {
+                const auto active = ++checking; update_peak(peak,active); ++checks;
+                struct Exit { std::atomic<unsigned> &active; ~Exit() { --active; } } exit{checking};
+                check(active <= 2, "Coordinator exceeded its preparation budget");
+                gate.wait();
+                WorkerResourceConfig config; config.slots=8; config.threads=8; config.memory_bytes=64000000;
+                std::ostringstream out;
+                out << "CSPARK_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
+                    << WorkerInventory{}.task_protocol << " 8 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
+                    << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 1);
+                return {0,out.str()};
+            }
+            if (command == worker_rpc::submit_command) {
+                ++sends; if (unsupported) ++rejected_sends;
+                return {0,"accepted"};
+            }
+            if (command == worker_rpc::status_command) return {0,"running 1 \"\" \"\""};
+            if (command == worker_rpc::cancel_command) return {0,"accepted"};
+            if (command == worker_rpc::close_query_command) return {0,"closed"};
+            return {1,"no diagnostic RPC"};
+        };
+    };
+    WorkerFixture first_rpc(first,handler(first,false)), second_rpc(second,handler(second,scenario==2));
+    first.start(); second.start();
+    std::vector<SchedulingWorker> workers{{first.endpoint(),first.incarnation(),"first-registration",8}};
+    if (scenario != 3) workers.push_back({second.endpoint(),second.incarnation(),"second-registration",8});
+    for (auto &worker : workers) worker.task_protocol = WorkerInventory{}.task_protocol;
+    SchedulingHooks hooks;
+    hooks.discover = [&] { return workers; };
+    hooks.valid = [](const auto &) { return true; };
+    hooks.reserve = [&](const SchedulingWorker &worker,const TaskIdentity &id) {
+        std::lock_guard<std::mutex> lock(ledger);
+        check(held.emplace(remote_task_key(id),worker.endpoint.str()).second,"parallel preparation reserved an Attempt twice");
+        return true;
+    };
+    hooks.release = [&](const auto &,const TaskIdentity &id) {
+        std::lock_guard<std::mutex> lock(ledger); held.erase(remote_task_key(id)); ++released;
+    };
+    hooks.accept = [](const auto &,const auto &publish) { publish(); return true; };
+    hooks.finish_query = [&](const SchedulingWorker &worker,const auto &,bool closed) {
+        if (!closed) return;
+        std::lock_guard<std::mutex> lock(ledger);
+        for (auto i=held.begin();i!=held.end();) {
+            if (i->second==worker.endpoint.str()) i=held.erase(i); else ++i;
+        }
+    };
+    auto owner = std::make_shared<TaskSchedulerImpl>();
+    NetworkOptions options; options.rpc_timeout_ms=5000;
+    NetworkCoordinator coordinator(root/"query",options,hooks,owner);
+    std::vector<fs::path> inputs;
+    for (unsigned i=0;i<6;++i) {
+        inputs.push_back(root/("input-"+std::to_string(i)));
+        std::ofstream(inputs.back()) << "fixture input is never executed";
+    }
+    const auto plan = cspark::test::native_shuffle_tasks(inputs,2);
+    auto execution = std::async(std::launch::async,[&] {
+        try { coordinator.execute_remote_partitioned(plan); return 0; }
+        catch (const Cancelled &) { return 1; }
+        catch (const WorkerCapabilityError &) { return 2; }
+    });
+    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    const auto wait = [](const auto &predicate) {
+        const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while (!predicate()) {
+            check(std::chrono::steady_clock::now()<deadline,"Coordinator parallel preparation deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    wait([&] { return checks == 2; });
+    check(peak == 2 && checking == 2 && sends == 0,"Coordinator preparation did not overlap or submitted unchecked work");
+    { std::lock_guard<std::mutex> lock(ledger); check(held.size()==2,"blocked preparation exceeded reserved task budget"); }
+    if (scenario == 1) {
+        check(coordinator.request_cancel(),"preparation cancellation was rejected");
+        check(execution.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout,
+            "execution destroyed blocked preparation callbacks");
+    }
+    gate.open();
+    if (scenario == 0 || scenario == 3) {
+        wait([&] { return sends >= 2; });
+        check(coordinator.request_cancel(),"prepared query cancellation was rejected");
+    }
+    check(execution.get() == (scenario==2 ? 2 : 1),"parallel preparation lost failure/cancellation outcome");
+    check(checking == 0 && peak == 2 && checks == 2 && rejected_sends == 0 && released == 0,
+        "parallel capability preparation leaked work, submitted unsupported Task or released unknown occupancy");
+    if (scenario==1) check(sends==0,"cancelled preparation submitted a Task");
+    { std::lock_guard<std::mutex> lock(ledger); check(held.empty(),"query close left preparation reservations"); }
+    std::cout << "PASS Coordinator parallel preparation scenario=" << scenario << " peak=2\n";
 }
 void callback_concurrency(const fs::path &root) {
     TaskSchedulerImpl owner;

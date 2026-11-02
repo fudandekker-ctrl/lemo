@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 #include <optional>
+#include <memory>
+#include <utility>
 
 namespace cspark {
 
@@ -58,6 +60,24 @@ struct TableOutput {
     uint32_t port = 0;
     Schema schema;
 };
+// Immutable Stage computation version. Only the checked factory can create a
+// base; Task-local inputs, output layout and Attempt identity remain separate.
+class TaskComputationBase {
+public:
+    const NativeTaskFragment &fragment() const { return fragment_; }
+    const std::string &encoded_fragment() const { return encoded_fragment_; }
+    uint32_t required_protocol() const { return required_protocol_; }
+private:
+    TaskComputationBase(const TaskComputationBase &) = delete;
+    TaskComputationBase &operator=(const TaskComputationBase &) = delete;
+    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol)
+        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol) {}
+    NativeTaskFragment fragment_;
+    std::string encoded_fragment_;
+    uint32_t required_protocol_;
+    friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
+};
+std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
 struct TaskSpec {
     TaskIdentity identity;
     std::vector<TaskInput> inputs;
@@ -66,7 +86,11 @@ struct TaskSpec {
     std::vector<TaskOutputPort> output_ports = {};
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
+    std::shared_ptr<const TaskComputationBase> computation_base = {};
 };
+// Exactly one of a standalone fragment and an immutable base may be present.
+const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);
+TaskSpec make_task_spec_snapshot(const TaskSpec &spec);
 
 struct OutputFile {
     uint32_t partition = 0;

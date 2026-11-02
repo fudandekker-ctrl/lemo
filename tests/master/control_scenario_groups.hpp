@@ -23,7 +23,10 @@ void run_control_group(const fs::path &root, const std::string &group) {
         dispatch_retry(root / "dispatch-retry", false);
         dispatch_retry(root / "dispatch-cancel-retry", true);
         asynchronous_worker_client(root / "async-client");
+        registered_capability_submission(root / "registered-client");
         coordinator_dispatch(root / "coordinator-dispatch");
+        for (unsigned scenario=0;scenario<4;++scenario)
+            coordinator_parallel_preparation(root/ ("coordinator-prepare-"+std::to_string(scenario)),scenario);
         callback_concurrency(root / "callback-concurrency");
         serial_prepare_callbacks(root / "legacy-preparation", false);
         serial_prepare_callbacks(root / "stateful-preparation", true);

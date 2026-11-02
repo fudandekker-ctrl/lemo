@@ -130,6 +130,18 @@ const Schema &stage_output_schema(const PlanStage &stage, uint32_t port = 0);
 // locations remain placeholders until the coordinator selects valid Attempts.
 TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const PlanTask &task,
     const TaskIdentity &identity, const std::filesystem::path &output_directory);
+// Stage/version-owned base: bind only per-partition values, never compare or
+// copy the computation payload again for every Task.
+class StageTaskBase {
+public:
+    StageTaskBase(const PlanStage &stage, uint32_t native_variant);
+    TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
+        const std::filesystem::path &directory) const;
+private:
+    uint32_t stage_id_, native_variant_;
+    std::optional<TableOutput> table_output_;
+    std::shared_ptr<const TaskComputationBase> computation_;
+};
 // Contract inspection only: the expanded computation records must never be scheduled.
 ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &);
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan);

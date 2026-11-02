@@ -4,6 +4,8 @@
 #include "cspark/worker/task_execution.hpp"
 #include <filesystem>
 #include <iostream>
+#include <chrono>
+#include <type_traits>
 #include <unistd.h>
 
 using namespace cspark;
@@ -22,6 +24,139 @@ template<class F> void rejects(F action) {
     bool rejected = false;
     try { action(); } catch (const std::exception &) { rejected = true; }
     require(rejected, "unsupported task accepted");
+}
+void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
+    static_assert(!std::is_copy_constructible_v<TaskComputationBase> &&
+        !std::is_copy_assignable_v<TaskComputationBase>, "base must not acquire a mutable shared alias");
+    const auto equivalent = [](const RemoteTask &request) {
+        const auto old = decode_remote_task(encode_remote_task(request));
+        const auto snapshot = make_remote_task_snapshot(request);
+        require(protobuf::to_wire(old).SerializeAsString() == protobuf::to_wire(snapshot).SerializeAsString(),
+            "local snapshot differs from Remote codec snapshot");
+        require(encode_remote_task(old) == encode_remote_task(snapshot), "snapshot canonical text changed");
+        return snapshot;
+    };
+    const auto rejected = [](const RemoteTask &request) {
+        rejects([&] { (void)decode_remote_task(encode_remote_task(request)); });
+        rejects([&] { (void)make_remote_task_snapshot(request); });
+    };
+    RemoteTask request; request.spec = seed;
+    equivalent(request);
+    request.spec.table_output = TableOutput{0, seed.native_fragment->output_schema};
+    request.publication = RemoteTableWrite{{"localhost", 1234}, "request \"one\"", "s3://bucket/object"};
+    equivalent(request);
+    auto invalid_publication = request; invalid_publication.publication->request_id.push_back('\0');
+    rejected(invalid_publication);
+    request.publication.reset(); request.spec.table_output.reset();
+    const TableDefinition source({root/"input.parquet"}, seed.native_fragment->output_schema);
+    const auto query = test::scan_query_fixture("snapshot_input", source);
+    request.spec.native_fragment = test::fixed_task_fragment(query, {{"snapshot_input", source}});
+    request.spec.inputs = {{root/"input.parquet", 123}};
+    request.spec.input_ports = {{request.spec.native_fragment->sources.front().port, {0}}};
+    request.files = {{{"localhost", 1234}, "block-1", 123}};
+    equivalent(request); // Remote1, no registration or classification.
+    request.registration = "registration-1";
+    request.files.front().origin = InputOrigin::ExchangeOutput;
+    request.files.front().fallback = {"localhost", 1235};
+    request.files.front().fallback_key = "fallback-1";
+    equivalent(request);
+    request.broadcast_inputs = {{0, std::string(64, 'a')}};
+    const auto broadcast = equivalent(request); // Remote7 fills selected digests.
+    require(broadcast.input_sha256 == request.broadcast_inputs, "snapshot lost legacy digest normalization");
+    request.input_sha256 = request.broadcast_inputs;
+    auto snapshot = equivalent(request); // Remote8.
+    request.spec.native_fragment->payload.front() ^= 1;
+    request.files.front().key = "changed";
+    require(snapshot.files.front().key == "block-1" &&
+        snapshot.spec.native_fragment->payload != request.spec.native_fragment->payload,
+        "snapshot retained caller-mutable data");
+    request = snapshot;
+    auto invalid = request; invalid.files.front().owner.host = "bad host"; rejected(invalid);
+    invalid = request; invalid.files.front().fallback.host = "bad host"; rejected(invalid);
+    invalid = request; invalid.files.front().bytes++; rejected(invalid);
+    invalid = request; invalid.input_sha256[0] = "invalid"; rejected(invalid);
+    invalid = request; invalid.broadcast_inputs[0] = std::string(64, 'b'); rejected(invalid);
+    invalid = request; invalid.registration = "bad registration"; rejected(invalid);
+    invalid = request; invalid.spec.native_fragment.reset(); rejected(invalid);
+    invalid = request; invalid.spec.native_fragment->payload.resize(1024*1024+1); rejected(invalid);
+    // Tasks retain only a shared immutable computation plus their own bindings.
+    auto based = request;
+    based.spec.computation_base = make_task_computation_base(*request.spec.native_fragment);
+    based.spec.native_fragment.reset();
+    TaskSpecValidator base_validator;
+    base_validator.validate(request.spec);
+    base_validator.validate(based.spec);
+    auto invalid_binding = based.spec; invalid_binding.input_ports.front().inputs = {1};
+    rejects([&] { base_validator.validate(invalid_binding); });
+    base_validator.validate(request.spec);
+    auto first = equivalent(based), second = make_remote_task_snapshot(based);
+    require(!first.spec.native_fragment && first.spec.computation_base == based.spec.computation_base &&
+        second.spec.computation_base == first.spec.computation_base &&
+        task_native_fragment(first.spec) == task_native_fragment(second.spec), "Task snapshots copied the base");
+    second.spec.identity.task_id++;
+    second.files.front().key = "second-task";
+    require(first.spec.identity.task_id != second.spec.identity.task_id && first.files.front().key == "block-1",
+        "Tasks share mutable bindings");
+    auto changed = *request.spec.native_fragment; changed.payload.front() ^= 1;
+    require(based.spec.computation_base->fragment().payload != changed.payload, "base matched a different computation version");
+    auto replacement = make_task_computation_base(changed);
+    require(replacement != first.spec.computation_base && first.spec.computation_base->fragment().payload == request.spec.native_fragment->payload,
+        "new computation changed an in-flight base");
+    invalid = based; invalid.spec.native_fragment = *request.spec.native_fragment; rejected(invalid);
+    invalid = based; invalid.spec.inputs.front().bytes++; rejected(invalid);
+    invalid = based; invalid.spec.input_ports.front().inputs = {1}; rejected(invalid);
+    invalid = based; invalid.spec.inputs.front().range = ParquetReadRange{5,4}; rejected(invalid);
+    invalid = based; invalid.spec.output_ports.front().buckets = 0; rejected(invalid);
+    // The omitted base still counts against the public TaskSpec byte budget.
+    invalid = based; invalid.spec.output_directory = "/" + std::string(16*1024*1024,'x'); rejected(invalid);
+    {
+        PlanStage stage; stage.id = 1; stage.native_fragment = *seed.native_fragment;
+        PlanTask task; task.id = 0; task.output_ports = seed.output_ports;
+        StageTaskBase base(stage, 0);
+        const auto original = base.bind(task,{"base",1,0,0},root/"output");
+        const auto sibling = base.bind(task,{"base",1,1,0},root/"output");
+        require(original.computation_base == sibling.computation_base && !original.native_fragment, "planner expanded the base");
+        stage.native_variants.push_back(changed); task.native_variant = 1;
+        rejects([&] { (void)base.bind(task,{"base",1,0,0},root/"output"); });
+        StageTaskBase variant_base(stage, 1);
+        const auto variant = variant_base.bind(task,{"base",1,0,0},root/"output");
+        require(encode_native_task_fragment(variant.computation_base->fragment()) == encode_native_task_fragment(changed), "planner lost the task variant base");
+        rejects([&] { (void)variant_base.bind(task,{"base",2,0,0},root/"output"); });
+    }
+    // Remote8 requires every selected Exchange block to have its digest.
+    invalid = request; invalid.spec.inputs.push_back(invalid.spec.inputs.front());
+    invalid.spec.input_ports.front().inputs.push_back(1); invalid.files.push_back(invalid.files.front());
+    rejected(invalid);
+    request.input_sha256.clear(); request.broadcast_inputs.clear(); request.files = {{}};
+    request.files.front().owner.host = "ignored-source-placeholder";
+    request.spec.inputs = {{{}, 0, "file:///snapshot/input.parquet"}};
+    snapshot = equivalent(request);
+    require(snapshot.files.front().owner.host == Endpoint{}.host, "source placeholder was not cleared");
+    request.spec.inputs = {{{}, 0, {}, true}}; equivalent(request);
+    request = broadcast; request.files.front().fallback_key.clear();
+    snapshot = equivalent(request);
+    require(snapshot.files.front().fallback.host == Endpoint{}.host && !snapshot.files.front().fallback.port,
+        "absent fallback was not cleared");
+    // Report local codec cost without a timing assertion or a SQL speed claim.
+    {
+        request.spec.native_fragment->payload.assign(128*1024, 'x');
+        const auto base_begin = std::chrono::steady_clock::now();
+        auto shared = request;
+        shared.spec.computation_base = make_task_computation_base(*request.spec.native_fragment);
+        shared.spec.native_fragment.reset();
+        const auto base_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-base_begin).count();
+        const auto measure = [&](bool legacy) {
+            const auto begin = std::chrono::steady_clock::now();
+            for (unsigned i = 0; i < 8; ++i) {
+                const auto value = legacy ? decode_remote_task(encode_remote_task(request)) : make_remote_task_snapshot(shared);
+                require(task_native_fragment(value.spec)->payload == request.spec.native_fragment->payload, "benchmark payload changed");
+            }
+            return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count()/8;
+        };
+        const auto legacy_ms = measure(true), snapshot_ms = measure(false);
+        std::cout << "SNAPSHOT 128KiB payload, 8 iterations: legacy_ms=" << legacy_ms
+            << " base_once_ms=" << base_ms << " task_binding_ms=" << snapshot_ms << '\n';
+    }
 }
 }
 int main() {
@@ -70,6 +205,17 @@ int main() {
             require(encode_task_spec(decode_task_spec(encoded))==encoded &&
                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(region_task)))==encoded,
                 "region text/protobuf codec changed computation graph");
+            RemoteTask region_request; region_request.spec = region_task;
+            require(encode_remote_task(make_remote_task_snapshot(region_request)) ==
+                encode_remote_task(decode_remote_task(encode_remote_task(region_request))),
+                "local snapshot changed native region");
+            auto region_base = make_task_computation_base(*region_task.native_fragment);
+            region_request.spec.computation_base = region_base;
+            region_request.spec.native_fragment.reset();
+            const auto region_snapshot = make_remote_task_snapshot(region_request);
+            require(region_snapshot.spec.computation_base == region_base &&
+                encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == 36,
+                "region base changed wire/capability or was expanded");
             auto downgraded = encoded; downgraded.replace(0,std::string("CSPARK_TASK 36").size(),"CSPARK_TASK 35");
             rejects([&]{(void)decode_task_spec(downgraded);});
             auto cyclic = graph; cyclic.nodes.back().inputs.front().node = 2;
@@ -137,6 +283,7 @@ int main() {
         rejects([&]{decode_task_spec("CSPARK_TASK 27\n");});
         RemoteTask remote;remote.spec=task;const auto canonical=encode_remote_task(remote);
         require(encode_remote_task(decode_remote_task(canonical))==canonical,"native remote canonical roundtrip");
+        remote_snapshots(task, root);
         wire::RemoteFile retired_source;
         retired_source.set_origin(static_cast<wire::InputOriginValue>(1));
         rejects([&]{protobuf::from_wire(retired_source);});

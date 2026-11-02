@@ -14,7 +14,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const std::shared_ptr<HdfsRangeBridge> &hdfs, const std::optional<TableOutput> &table_output,
     PartitionWriteMode mode, std::vector<std::string> *hashes) {
     executor.check_stopped();
-    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : spec.native_fragment->output_schema, port,
+    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : task_native_fragment(spec)->output_schema, port,
         temporary, committed, table_output.has_value(), table_output ? PartitionWriteMode::Immediate : mode);
     executor.set_stop_handler([hdfs, writer] {
         if (hdfs) hdfs->request_stop();
@@ -29,8 +29,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     } writer_registration{executor, hdfs};
     std::vector<NativeFileInput> inputs;
     for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
-    const auto native_schema = decode_duckdb_schema(spec.native_fragment->output_schema);
-    DuckDBPlan plan{[fragment = *spec.native_fragment, inputs = std::move(inputs)](duckdb::Connection &connection) {
+    const auto native_schema = decode_duckdb_schema(task_native_fragment(spec)->output_schema);
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs)](duckdb::Connection &connection) {
         return restore_native_task(connection, fragment, inputs);
     }};
     executor.query(plan, [&](duckdb_data_chunk chunk) {
