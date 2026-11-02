@@ -26,9 +26,9 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 执行适配器将 Stage 计算片段转换为 DuckDB 可执行操作；一个物理 Task 可以使用多条语句。DuckDB 可优化片段内部，不改变全局分布契约。任务取消定位到目标连接，并停止该任务后续语句及成功发布；不能关闭整个共享实例。
 
-选定 MapPipeline 中的 Join 用连接内 `LogicalMapJoin` 适配器保持既定关联与物理 Join；扩展输出使用 Binder 分配的独立列绑定域，并把上层消费者一并重绑。DuckDB 对未知扩展只传播子节点统计，不会自动执行普通 Outer Join 的 NULL 扩展统计修正；不能让父表达式直接继承子表的非空证明。独立输出域使该处统计保守未知，原输出槽序、Join 条件、投影映射及物理执行保留；不关闭整个统计优化，也不改变跨 Task 的 Schema/身份或输出选择。
+选定 MapPipeline 中的 Join 用连接内 `LogicalMapJoin` 适配器保持既定关联与物理 Join；扩展输出使用扫描当前图后分配的独立列绑定域，并把上层消费者一并重绑。DuckDB 对未知扩展只传播子节点统计，不会自动执行普通 Outer Join 的 NULL 扩展统计修正；不能让父表达式直接继承子表的非空证明。独立输出域使该处统计保守未知，原输出槽序、Join 条件、投影映射及物理执行保留；不关闭整个统计优化，也不改变跨 Task 的 Schema/身份或输出选择。
 
-本适配实际对照固定 DuckDB v2.0.0 的 `statistics_propagator.cpp` 默认扩展分支、`statistics/operator/propagate_join.cpp` 的左右 NULL 扩展处理、`statistics/expression/propagate_operator.cpp` 的 COALESCE 裁剪，以及 `bind_logical_plan.cpp` 的新表编号分配和 `column_binding_resolver.cpp` 的扩展绑定回调；核对 `test/optimizer/statistics/statistics_coalesce.test`、`test/optimizer/pushdown/pushdown_filter_on_coalesced_equal_outer_join_keys.test`。保留普通 Join 的 NULL 语义，通过 cspark 扩展的独立输出域隔离不能成立的统计，不向固定依赖添加新的优化器接口。源码归档摘要同[物理计划固定依赖](physical-plan.md#内部宽整数与已展开-groupingsets)；未执行上游套件，项目验证范围见[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)。
+本适配实际对照固定 DuckDB v2.0.0 的 `statistics_propagator.cpp` 默认扩展分支、`statistics/operator/propagate_join.cpp` 的左右 NULL 扩展处理、`statistics/expression/propagate_operator.cpp` 的 COALESCE 裁剪，以及 `bind_logical_plan.cpp` 的表编号隔离原则和 `column_binding_resolver.cpp` 的扩展绑定回调；核对 `test/optimizer/statistics/statistics_coalesce.test`、`test/optimizer/pushdown/pushdown_filter_on_coalesced_equal_outer_join_keys.test`。保留普通 Join 的 NULL 语义，通过 cspark 扩展的独立输出域隔离不能成立的统计，不向固定依赖添加新的优化器接口。源码归档摘要同[物理计划固定依赖](physical-plan.md#内部宽整数与已展开-groupingsets)；未执行上游套件，项目验证范围见[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)。
 
 任务内表达式、聚合和标量子查询交给固定 DuckDB 在同一原生计划中优化执行，不因表达式可能失败而逐节点写临时 Parquet。DuckDB 决定未消费计算的裁剪及原生计算错误；cspark 不强制求值已经裁剪的子树。输出批次检查列数、类型及非空约束，不重复逐值检查 DECIMAL 精度或将其转换为字符串。
 
