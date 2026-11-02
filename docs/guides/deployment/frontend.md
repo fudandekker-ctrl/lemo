@@ -7,7 +7,7 @@
 先按 README bootstrap 固定的 PG 17.4 / DuckDB 并构建，`build/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认安装到 `.deps/pg-portal`，原 `.deps/pg` 保留。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/master --table orders=/absolute/orders.parquet --frontend-role "$USER"
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/master --shared-table orders=/absolute/orders.parquet --frontend-role "$USER"
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
 python3 scripts/pg_frontend.py init runs/frontend --master 127.0.0.1:19090 --password-file /secure/pg-password --socket-dir /tmp/cspark-frontend --port 55432
 python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password

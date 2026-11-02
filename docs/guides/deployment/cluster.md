@@ -22,7 +22,7 @@
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=/absolute/a.parquet --frontend-role "$USER"
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=/absolute/a.parquet --frontend-role "$USER"
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
@@ -160,6 +160,6 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 ### 所有 Worker 均有本地副本
 
-常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。普通 `--table` 仍采用 master 文件传输。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
+常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。旧 `--table` 已删除，不提供 master 文件分发；所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
 调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。

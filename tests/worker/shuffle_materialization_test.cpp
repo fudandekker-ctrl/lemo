@@ -130,11 +130,15 @@ void child(const std::string &executable, std::vector<std::string> args) {
     require(result==pid && WIFEXITED(status) && WEXITSTATUS(status)==0,"comparison child failed; preserve fixture");
 }
 // Optional deployment acceptance: all endpoints must be exclusive test Workers.
-void external_cluster_contract(const fs::path &root) {
+void external_cluster_contract(const fs::path &diagnostics) {
     const auto configured = std::getenv("CSPARK_TEST_SHUFFLE_WORKERS");
     if (!configured) return;
-    const auto advertise = std::getenv("CSPARK_TEST_SHUFFLE_ADVERTISE_HOST");
-    require(advertise && std::string(advertise)!="127.0.0.1", "external Workers require reachable advertise host");
+    const auto shared = std::getenv("CSPARK_TEST_SHUFFLE_SHARED_ROOT");
+    require(shared && fs::path(shared).is_absolute() && fs::is_directory(shared),
+        "external Workers require an explicitly mounted shared storage root");
+    const auto root=fs::path(shared)/("cspark-shuffle-"+std::to_string(getpid()));
+    fs::create_directories(diagnostics);
+    {std::ofstream out(diagnostics/"storage-path.txt");out<<root.string()<<'\n';}
     std::vector<Endpoint> workers;
     std::istringstream endpoints(configured); std::string endpoint;
     while (std::getline(endpoints,endpoint,',')) workers.push_back(Endpoint::parse(endpoint));
@@ -157,7 +161,7 @@ void external_cluster_contract(const fs::path &root) {
             std::to_string(file<3?10000:100)+") t(i)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
         (file<3?left:right).push_back(path);
     }
-    NetworkOptions options;options.advertise_host=advertise;options.rpc_timeout_ms=3000;
+    NetworkOptions options;options.rpc_timeout_ms=3000;
     std::set<std::string> used; uint64_t selected=0;
     for(bool empty_input:{false,true}) {
         const auto name=empty_input?"empty-join":"join";
@@ -195,10 +199,11 @@ void external_cluster_contract(const fs::path &root) {
         after_bytes+=client.timings().exchange_bytes;
     }
     require(after_bytes>before_bytes,"external queries transferred no Shuffle data");
-    std::ofstream summary(root/"cluster-summary.json");
+    std::ofstream summary(diagnostics/"cluster-summary.json");
     summary<<"{\"hosts\":3,\"queries\":2,\"selected_attempts\":"<<selected
         <<",\"exchange_bytes\":"<<after_bytes-before_bytes<<"}\n";
     require(bool(summary),"cannot save external acceptance summary");
+    summary.close();fs::remove_all(root);
     std::cout<<"PASS external three-host Shuffle exchange_bytes="<<after_bytes-before_bytes<<std::endl;
 }
 // Exercise the same fixed Join DAG locally when no external deployment is configured.
@@ -280,11 +285,10 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     RemoteTask task;task.spec.identity={"default-storage",0,0,0};
     task.spec.native_fragment=test::fixed_task_fragment(query,{{"storage_input",source}});
     task.spec.output_directory="/remote/output";
-    task.spec.inputs={{"/remote/source",fs::file_size(input)}};
+    task.spec.inputs={{{},0,"file://"+input.string()}};
     task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
     task.spec.output_ports={{0,OutputLayout::Hash,4,0,1}};
-    server.publish("source",input);
-    task.files={{server.endpoint(),"source",fs::file_size(input),{},{},InputOrigin::CoordinatorSource}};
+    task.files={{}};
     NetworkClient client(server.endpoint(),3000);client.submit(server.incarnation(),task);
     const auto deadline=Clock::now()+std::chrono::seconds(10);
     RemoteStatus status;

@@ -70,10 +70,10 @@ def ledger(spans, begin, end):
             elif master['initialization']:
                 name = 'outside.coordinator_initialization'
             elif master['setup']:
-                child = next((p for p in ['setup_validation', 'setup_sources', 'setup_records', 'setup_publish'] if master[p]), 'setup_other')
+                child = next((p for p in ['setup_validation', 'setup_records'] if master[p]), 'setup_other')
                 name = 'outside.' + child
             elif master['cleanup']:
-                child = next((p for p in ['cleanup_detach', 'cleanup_workers', 'cleanup_depot', 'cleanup_files'] if master[p]), 'cleanup_other')
+                child = next((p for p in ['cleanup_detach', 'cleanup_workers', 'cleanup_files'] if master[p]), 'cleanup_other')
                 name = 'outside.' + child
             elif any(master[p] for p in ['final_fetch', 'finish', 'statistics']):
                 name = 'outside.' + next(p for p in ['final_fetch', 'finish', 'statistics'] if master[p])

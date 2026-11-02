@@ -30,7 +30,7 @@ def calibrate(binary, root, cases, tables, query, db, run, literal):
                        '--partitions', '3',
                        '--optimizer-rule', 'remove-identity-project=off']
             for table, path in tables:
-                command += ['--table', table + '=' + str(path)]
+                command += ['--shared-table', table + '=' + str(path)]
             text = run(command)
             (root / (name + '-' + mode + '.explain')).write_text(text)
             strategies = [shlex.split(line)[1] for line in text.splitlines() if line.startswith('strategy ')]

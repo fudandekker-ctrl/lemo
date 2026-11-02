@@ -54,7 +54,6 @@ int main() {
                   plan.stages.front().native_fragment.has_value(),"Worker fixture must compile to one native task");
             auto spec=plan_task_spec(plan,plan.stages.front(),plan.stages.front().tasks.front(),
                 {"local",0,static_cast<uint32_t>(id),0},root/("task-"+std::to_string(id)));
-            for(auto &input:spec.inputs)input.bytes=fs::file_size(input.path);
             return spec;
         };
         auto task=[&](int id) {

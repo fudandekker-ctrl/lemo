@@ -320,7 +320,6 @@ int main(int argc, char **argv) {
             std::vector<std::string> plan_uris;
             for (const auto &stage : mapped_plan.stages) for (const auto &task : stage.tasks)
                 for (const auto &input : task.inputs) if (!input.producer && !input.empty) {
-                    check(input.file.empty(), "local scan path leaked into compiled plan");
                     plan_uris.push_back(input.uri);
                 }
             check(plan_uris == mapped.table.object_uris, "compiled plan lost durable identity");
@@ -476,14 +475,11 @@ int main(int argc, char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             auto c = std::async(std::launch::async, [&] { return waiting.execute(old_plan); });
-            bool backpressured = false;
             const auto busy_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            while (std::chrono::steady_clock::now() < busy_deadline) {
-                std::ifstream events(root / "capacity-wait/events.log");
-                std::ostringstream text; text << events.rdbuf();
-                if (text.str().find("waiting_capacity") != std::string::npos) { backpressured = true; break; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
+            // The shared scheduler queues work before creating an Attempt.
+            // Observe the blocked query, not an obsolete per-Attempt event.
+            const bool backpressured = c.wait_until(busy_deadline) == std::future_status::timeout &&
+                fs::is_regular_file(root / "capacity-wait/execution.plan");
             NetworkOptions short_wait; short_wait.max_attempts = 1; short_wait.admission_timeout_ms = 100;
             cspark::test::RegisteredCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
             bool admission_timed_out = false;
@@ -502,9 +498,12 @@ int main(int argc, char **argv) {
             check(waiting.attempts().size() == 1 && waiting.attempts()[0].identity.attempt_id == 0 &&
                   waiting.attempts()[0].state == "selected", "busy worker consumed failure attempts");
             fs::remove(gate / "release"); fs::remove(gate / "entered");
-            WorkerProcess doomed(argv[3], root / "doomed-worker");
+            // Both candidates must be cold. Observe the actual reader rather
+            // than assuming discovery order determines scheduler placement.
+            WorkerProcess recovery_a(argv[3], root / "recovery-worker-a");
+            WorkerProcess recovery_b(argv[3], root / "recovery-worker-b");
             NetworkOptions options; options.rpc_timeout_ms = 200; options.task_timeout_ms = 10000;
-            cspark::test::RegisteredCoordinator recovery(root / "s3-recovery", {doomed.endpoint(), worker.endpoint()}, options);
+            cspark::test::RegisteredCoordinator recovery(root / "s3-recovery", {recovery_a.endpoint(), recovery_b.endpoint()}, options);
             { std::ofstream armed(gate / "armed"); armed << "arm"; }
             auto running = std::async(std::launch::async, [&] { return recovery.execute(old_plan); });
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -512,18 +511,27 @@ int main(int argc, char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             const bool reading = fs::exists(gate / "entered");
             const bool published_early = fs::exists(root / "s3-recovery/result.parquet");
-            doomed.stop();
+            WorkerProcess *interrupted = nullptr;
+            for (auto *candidate : {&recovery_a, &recovery_b}) {
+                NetworkClient client(candidate->endpoint());
+                if (!client.inventory(client.health()).active_attempts.empty()) {
+                    check(!interrupted, "single source task ran on both recovery Workers");
+                    interrupted = candidate;
+                }
+            }
+            check(reading && !published_early && interrupted, "worker was not interrupted during a real object GET");
+            const auto survivor = (interrupted == &recovery_a ? recovery_b.endpoint() : recovery_a.endpoint()).str();
+            interrupted->stop();
             fs::remove(gate / "armed");
             { std::ofstream release(gate / "release"); release << "release"; }
             const auto recovered = running.get();
-            check(reading && !published_early, "worker was not interrupted during a real object GET");
             check(rows(recovered, root / "check-recovery") == 4, "S3 retry refreshed the Catalog snapshot");
             compare(old, recovered);
             check(recovery.attempts().size() >= 2, "S3 worker failure did not retry");
             bool lost = false, selected = false;
             for (const auto &attempt : recovery.attempts()) {
                 lost |= attempt.state == "lost";
-                selected |= attempt.state == "selected" && attempt.identity.attempt_id > 0 && attempt.worker.str() == worker.endpoint().str();
+                selected |= attempt.state == "selected" && attempt.identity.attempt_id > 0 && attempt.worker.str() == survivor;
                 check(attempt.stage_round>0,"retry lost live stage generation");
             }
             check(lost && selected, "S3 failure attempt was not replaced on healthy worker");

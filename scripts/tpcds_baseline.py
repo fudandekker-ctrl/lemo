@@ -244,7 +244,7 @@ def main():
         if args.coordinator_timeout_ms is not None:
             command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:
-            command += ['--table', table['name'] + '=' + str(dataset / table['file'])]
+            command += ['--shared-table', table['name'] + '=' + str(dataset / table['file'])]
         endpoint = start(command, 'coordinator')
         workers = [start([binary, 'join-worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
                          f'worker-{i}') for i in range(2)]

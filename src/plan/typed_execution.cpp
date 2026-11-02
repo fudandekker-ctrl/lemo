@@ -126,7 +126,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
         if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
-        else spec.inputs.push_back({input.producer ? directory / ("input-" + std::to_string(i)) : input.file, 0});
+        else spec.inputs.push_back({directory / ("input-" + std::to_string(i)), 0});
         spec.inputs.back().range = input.range;
     }
     return spec;
@@ -566,7 +566,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             std::set<Block> task_blocks;
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index);
-                require(unsigned(!input.file.empty()) + unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1, "input needs one source");
+                require(unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1, "input needs one Worker storage URI, producer or empty source");
                 if (input.range) require(!input.producer && !input.empty && input.range->begin < input.range->end &&
                     input.range->end <= uint64_t(INT64_MAX), "invalid Parquet source range");
                 if (input.empty && port.kind == PartitionReadKind::Narrow) { require(!stage.native_fragment, "native narrow read requires producer blocks"); require(!port.exchange, "empty narrow read has exchange"); continue; }

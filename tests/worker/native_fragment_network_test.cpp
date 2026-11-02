@@ -152,17 +152,13 @@ void run(const fs::path &executable,const fs::path &root) {
             "FROM range("+std::to_string(i*6000)+","+std::to_string((i+1)*6000)+") t(i) "
             "UNION ALL SELECT 2::BIGINT,6::BIGINT,'row-2') TO "+sql_string(path.string())+" (FORMAT PARQUET)");
     }
-    NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot");
-    depot.publish("source-a",a);depot.publish("source-b",b);depot.start();
     Worker first(executable,root/"first"),second(executable,root/"second");
     NetworkClient left(first.endpoint,1000),right(second.endpoint,1000);
     require(left.inventory(first.incarnation).task_protocol==WorkerInventory{}.task_protocol && right.inventory(second.incarnation).task_protocol==WorkerInventory{}.task_protocol,
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
-    auto produce=task(root,"native-network",0,producer,{{a,fs::file_size(a)},{b,fs::file_size(b)}},
-        {{depot.endpoint(),"source-a",fs::file_size(a),{},{},InputOrigin::CoordinatorSource},
-         {depot.endpoint(),"source-b",fs::file_size(b),{},{},InputOrigin::CoordinatorSource}});
+    auto produce=task(root,"native-network",0,producer,{{{},0,"file://"+a.string()},{ {},0,"file://"+b.string()}},{{},{}});
     for (uint32_t old_protocol : {5u,6u}) {
         NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-worker");
         WorkerFixture old_rpc(old,[&](uint8_t command,const std::string &) {
@@ -232,8 +228,8 @@ void run(const fs::path &executable,const fs::path &root) {
     require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) "
         "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
         "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"cross-Worker bag/schema result mismatch");
-    require(right.timings().exchange_bytes>=file.bytes && left.timings().source_bytes>=fs::file_size(a)+fs::file_size(b),
-        "native input transfer bypassed Worker fetch accounting");
+    require(right.timings().exchange_bytes>=file.bytes && left.timings().source_bytes==0,
+        "storage scan used master input transport or Exchange bypassed accounting");
 
     // Invalid native payload passes value-level framing, fails at Worker restore and publishes nothing.
     auto bad=produce;bad.spec.identity.stage_id=2;bad.spec.native_fragment->payload.resize(bad.spec.native_fragment->payload.size()/2);
@@ -250,10 +246,9 @@ void run(const fs::path &executable,const fs::path &root) {
     const auto reordered=root/"reordered.parquet";
     oracle.query("COPY (SELECT v,k,unused FROM read_parquet("+sql_string(a.string())+")) TO "+
         sql_string(reordered.string())+" (FORMAT PARQUET)");
-    depot.publish("reordered",reordered);
     auto wrong_fields=produce;wrong_fields.spec.identity.stage_id=9;
-    wrong_fields.spec.inputs={{reordered,fs::file_size(reordered)}};wrong_fields.spec.input_ports={{1,{0}}};
-    wrong_fields.files={{depot.endpoint(),"reordered",fs::file_size(reordered),{},{},InputOrigin::CoordinatorSource}};
+    wrong_fields.spec.inputs={{{},0,"file://"+reordered.string()}};wrong_fields.spec.input_ports={{1,{0}}};
+    wrong_fields.files={{}};
     right.submit(second.incarnation,wrong_fields);
     const auto mismapped=await(second,wrong_fields.spec.identity);
     require(mismapped.state=="failed" && !mismapped.result && mismapped.detail.find("physical schema mismatch")!=std::string::npos,

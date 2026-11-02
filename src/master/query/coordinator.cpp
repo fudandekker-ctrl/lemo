@@ -4,7 +4,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
-#include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
@@ -54,7 +53,6 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
-    std::unique_ptr<NetworkServer> depot;
     std::ofstream events;
     bool used = false;
     std::atomic<bool> cancelled{false};
@@ -183,8 +181,6 @@ struct NetworkCoordinator::Impl {
         check(fs::create_directory(job), "job directory already exists");
         events.open(job / "events.log", std::ios::out);
         check(bool(events), "cannot create event log");
-        depot = std::make_unique<NetworkServer>(Endpoint{"0.0.0.0", static_cast<uint16_t>(0)}, options.advertise_host, job / "depot");
-        depot->start();
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
@@ -336,23 +332,10 @@ struct NetworkCoordinator::Impl {
         }
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
-        // Preflight every external source before any worker task is submitted.
-        std::map<fs::path, RemoteFile> external;
-        for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) {
-            for (const auto &input : task.inputs) {
-                if (input.producer || input.empty || !input.uri.empty() || external.count(input.file)) continue;
-                check(fs::is_regular_file(input.file), "missing input: " + input.file.string());
-                const auto key = "input-" + query + '-' + std::to_string(external.size());
-                external.emplace(input.file, RemoteFile{depot->endpoint(), key, fs::file_size(input.file), {}, {}, InputOrigin::CoordinatorSource});
-            }
-        }
-        intervals.record("setup_sources",detail_started);detail_started=std::chrono::steady_clock::now();
         used = true;
         save_plan(job / "execution.plan", plan, query);
         { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
         intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
-        for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
-        intervals.record("setup_publish",detail_started);
         setup_ns = elapsed(phase_start);
         intervals.record("setup", phase_start);
         phase_start = std::chrono::steady_clock::now();
@@ -375,8 +358,8 @@ struct NetworkCoordinator::Impl {
                     request.files.push_back({}); continue;
                 }
                 RemoteFile file;
-                if (!input.producer) file = external.at(input.file);
-                else {
+                check(input.producer.has_value(), "input requires Worker-readable storage or selected producer");
+                {
                     std::string sha256;
                     file = outputs->input(*input.producer, &sha256);
                     const auto index = static_cast<uint32_t>(request.files.size());
@@ -633,11 +616,8 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<std::mutex> lock(terminal_mutex);
                 final_executor.reset();
             }
-            // Stop file serving and join in-flight handlers before deleting mirrors.
-            depot.reset();
-            intervals.record("cleanup_depot",detail_started);detail_started=std::chrono::steady_clock::now();
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
+            for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
                 if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-remote.tmp")) {
                     log << "local " << name << " retained for publication recovery\n"; continue;
                 }

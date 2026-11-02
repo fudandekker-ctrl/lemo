@@ -120,26 +120,26 @@ void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
 int main(int argc,char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark-grpc-" + std::to_string(getpid()));
     try {
-        if(argc==4 && std::string(argv[1])=="--depot-server-child") {
+        if(argc==4 && std::string(argv[1])=="--artifact-server-child") {
             const fs::path directory=argv[2];const auto port=std::stoul(argv[3]);check(port<=65535,"invalid child port");
-            NetworkServer depot({"127.0.0.1",static_cast<uint16_t>(port)},"127.0.0.1",directory);depot.start();depot.publish("source",directory/"source.bin");
-            {std::ofstream ready(directory/"ready.tmp");ready<<depot.endpoint().str()<<' '<<depot.incarnation()<<'\n';}fs::rename(directory/"ready.tmp",directory/"ready");
+            NetworkServer artifact_server({"127.0.0.1",static_cast<uint16_t>(port)},"127.0.0.1",directory);artifact_server.start();artifact_server.publish("source",directory/"source.bin");
+            {std::ofstream ready(directory/"ready.tmp");ready<<artifact_server.endpoint().str()<<' '<<artifact_server.incarnation()<<'\n';}fs::rename(directory/"ready.tmp",directory/"ready");
             const auto deadline=std::chrono::steady_clock::now()+30s;
             while(!fs::exists(directory/"stop")){check(std::chrono::steady_clock::now()<deadline,"child stop IPC expired");std::this_thread::sleep_for(1ms);}
-            depot.stop();depot.join();return 0;
+            artifact_server.stop();artifact_server.join();return 0;
         }
         fs::create_directories(root);
-        if(argc==2 && std::string(argv[1])=="--depot-cross-process-only") {
+        if(argc==2 && std::string(argv[1])=="--artifact-cross-process-only") {
             Endpoint fixed;std::set<std::string> incarnations;
             const auto contents=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
             for(unsigned ordinal=0;ordinal<16;++ordinal){
                 const auto directory=root/("process-"+std::to_string(ordinal));fs::create_directories(directory);
                 const std::string payload(1329,static_cast<char>('A'+ordinal));{std::ofstream out(directory/"source.bin",std::ios::binary);out.write(payload.data(),payload.size());}
-                const auto executable=fs::absolute(argv[0]).string();std::vector<std::string> args{executable,"--depot-server-child",directory.string(),std::to_string(ordinal?fixed.port:0)};
+                const auto executable=fs::absolute(argv[0]).string();std::vector<std::string> args{executable,"--artifact-server-child",directory.string(),std::to_string(ordinal?fixed.port:0)};
                 std::vector<char *> arguments;for(auto &arg:args)arguments.push_back(arg.data());arguments.push_back(nullptr);
                 posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
                 const auto log=directory/"child.log";posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,log.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);posix_spawn_file_actions_adddup2(&actions,STDOUT_FILENO,STDERR_FILENO);
-                pid_t pid=-1;const int status=posix_spawn(&pid,executable.c_str(),&actions,nullptr,arguments.data(),environ);posix_spawn_file_actions_destroy(&actions);check(status==0,"cannot spawn depot child");
+                pid_t pid=-1;const int status=posix_spawn(&pid,executable.c_str(),&actions,nullptr,arguments.data(),environ);posix_spawn_file_actions_destroy(&actions);check(status==0,"cannot spawn artifact_server child");
                 struct Child {pid_t pid;~Child(){if(pid>0){kill(pid,SIGKILL);int status;waitpid(pid,&status,0);}}} child{pid};
                 const char *phase="readiness";
                 try {
@@ -150,39 +150,39 @@ int main(int argc,char **argv) {
                     phase="health_after_download";check(client.health()==incarnation,"cross-process control identity differs");
                     {std::ofstream stop(directory/"stop");stop<<"stop\n";}
                     phase="stop_join";int exit_status=0;wait_for([&]{const auto result=waitpid(child.pid,&exit_status,WNOHANG);if(result==child.pid){child.pid=-1;return true;}check(result==0,"child wait failed");return false;});
-                    check(WIFEXITED(exit_status) && WEXITSTATUS(exit_status)==0,"depot child failed");
-                } catch(const std::exception &error){throw std::runtime_error("cross-process depot phase="+std::string(phase)+" ordinal="+std::to_string(ordinal)+" endpoint="+fixed.str()+" child_log="+log.string()+" "+error.what());}
+                    check(WIFEXITED(exit_status) && WEXITSTATUS(exit_status)==0,"artifact_server child failed");
+                } catch(const std::exception &error){throw std::runtime_error("cross-process artifact_server phase="+std::string(phase)+" ordinal="+std::to_string(ordinal)+" endpoint="+fixed.str()+" child_log="+log.string()+" "+error.what());}
             }
             check(incarnations.size()==16,"cross-process incarnation coverage differs");
-            std::cout<<"PASS cross-process depot fixed_endpoint="<<fixed.str()<<" incarnations=16 bytes=1329 timeout_ms=3000 download_first=1\n";fs::remove_all(root);return 0;
+            std::cout<<"PASS cross-process artifact_server fixed_endpoint="<<fixed.str()<<" incarnations=16 bytes=1329 timeout_ms=3000 download_first=1\n";fs::remove_all(root);return 0;
         }
-        if(argc==2 && std::string(argv[1])=="--depot-churn-only") {
+        if(argc==2 && std::string(argv[1])=="--artifact-churn-only") {
             std::set<std::string> endpoints;Endpoint reused;unsigned iterations=0;
             const auto contents=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
             while(endpoints.size()<160 && iterations<512){
-                const auto ordinal=iterations++;const auto directory=root/("depot-"+std::to_string(ordinal));
-                NetworkServer depot({"127.0.0.1",0},"127.0.0.1",directory);depot.start();
-                if(!ordinal)reused=depot.endpoint();endpoints.insert(depot.endpoint().str());
+                const auto ordinal=iterations++;const auto directory=root/("artifact_server-"+std::to_string(ordinal));
+                NetworkServer artifact_server({"127.0.0.1",0},"127.0.0.1",directory);artifact_server.start();
+                if(!ordinal)reused=artifact_server.endpoint();endpoints.insert(artifact_server.endpoint().str());
                 std::string payload(1329,static_cast<char>('a'+ordinal%26));payload.replace(0,std::to_string(ordinal).size(),std::to_string(ordinal));
                 const auto source=root/("source-"+std::to_string(ordinal)),download=root/("download-"+std::to_string(ordinal));
                 {std::ofstream out(source,std::ios::binary);out.write(payload.data(),payload.size());}
-                depot.publish("source",source);RpcClient client(depot.endpoint(),3000);
-                try{client.download("source",payload.size(),download);check(contents(download)==payload,"churn artifact content differs");check(client.health()==depot.incarnation(),"churn incarnation differs");}
-                catch(const std::exception &error){throw std::runtime_error("depot churn ordinal="+std::to_string(ordinal)+" unique="+std::to_string(endpoints.size())+" endpoint="+depot.endpoint().str()+" "+error.what());}
-                depot.stop();depot.join();
+                artifact_server.publish("source",source);RpcClient client(artifact_server.endpoint(),3000);
+                try{client.download("source",payload.size(),download);check(contents(download)==payload,"churn artifact content differs");check(client.health()==artifact_server.incarnation(),"churn incarnation differs");}
+                catch(const std::exception &error){throw std::runtime_error("artifact_server churn ordinal="+std::to_string(ordinal)+" unique="+std::to_string(endpoints.size())+" endpoint="+artifact_server.endpoint().str()+" "+error.what());}
+                artifact_server.stop();artifact_server.join();
             }
             check(endpoints.size()==160,"churn did not cross distinct endpoint cache threshold");
             RpcClient cached(reused,3000);
             for(unsigned incarnation=0;incarnation<16;++incarnation){
-                NetworkServer depot(reused,reused.host,root/("fixed-"+std::to_string(incarnation)));depot.start();
+                NetworkServer artifact_server(reused,reused.host,root/("fixed-"+std::to_string(incarnation)));artifact_server.start();
                 const auto source=root/("fixed-source-"+std::to_string(incarnation)),download=root/("fixed-download-"+std::to_string(incarnation));
                 const std::string payload(1329,static_cast<char>('A'+incarnation));{std::ofstream out(source,std::ios::binary);out.write(payload.data(),payload.size());}
-                depot.publish("source",source);
-                try{cached.download("source",payload.size(),download);check(contents(download)==payload,"fixed-port artifact reached retired incarnation");check(cached.health()==depot.incarnation(),"fixed-port control reached retired incarnation");}
-                catch(const std::exception &error){throw std::runtime_error("fixed depot incarnation="+std::to_string(incarnation)+" endpoint="+reused.str()+" "+error.what());}
-                depot.stop();depot.join();
+                artifact_server.publish("source",source);
+                try{cached.download("source",payload.size(),download);check(contents(download)==payload,"fixed-port artifact reached retired incarnation");check(cached.health()==artifact_server.incarnation(),"fixed-port control reached retired incarnation");}
+                catch(const std::exception &error){throw std::runtime_error("fixed artifact_server incarnation="+std::to_string(incarnation)+" endpoint="+reused.str()+" "+error.what());}
+                artifact_server.stop();artifact_server.join();
             }
-            std::cout<<"PASS depot churn unique="<<endpoints.size()<<" iterations="<<iterations<<" fixed_incarnations=16 timeout_ms=3000\n";
+            std::cout<<"PASS artifact_server churn unique="<<endpoints.size()<<" iterations="<<iterations<<" fixed_incarnations=16 timeout_ms=3000\n";
             fs::remove_all(root);return 0;
         }
         if(argc==2 && std::string(argv[1])=="--endpoint-reuse-only") {

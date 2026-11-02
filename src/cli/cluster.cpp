@@ -61,13 +61,12 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
         cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool narrow_pipeline=true;bool state_aggregates=false;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
-        std::set<std::string> shared_tables;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -133,13 +132,11 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
-                require(option=="--table" || option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
+                require(option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for Worker-readable files");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
                 const auto name=value.substr(0,equal),source=value.substr(equal+1);
-                if(option=="--table" || option=="--shared-table"){
+                if(option=="--shared-table"){
                     require(!catalog_tables.count(name),"duplicate source");
-                    require(!tables.count(name) || (shared_tables.count(name)!=0)==(option=="--shared-table"),"mixed local/shared table source");
-                    if(option=="--shared-table")shared_tables.insert(name);
                     tables[name].files.push_back(fs::absolute(source));
                 }
                 else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
@@ -149,9 +146,7 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
-        for(auto &entry:tables)entry.second=shared_tables.count(entry.first) ?
-            cspark::discover_shared_parquet_table(entry.second.files) :
-            cspark::discover_parquet_table(entry.second.files);
+        for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);

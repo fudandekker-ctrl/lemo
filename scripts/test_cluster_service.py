@@ -86,6 +86,11 @@ try:
     db=duckdb.connect()
     data=root/'data.parquet'
     db.execute(f"COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
+    retired_root=root/'retired-source-master'
+    retired=subprocess.run([str(binary),'coordinator-serve','127.0.0.1:0',str(retired_root),
+                            '--table','orders='+str(data)],capture_output=True,text=True,timeout=10)
+    assert retired.returncode and 'unknown Coordinator option' in retired.stderr,(retired.stdout,retired.stderr)
+    assert not retired_root.exists(),'retired source option created a master service'
     fixture_query=root/'fixture.native'
     subprocess.run([str(fixture),'--query-plan',str(fixture_query)],check=True)
     fixture_message=convert('decode-plan',fixture_query.read_bytes(),values().NativeQuery)
@@ -237,7 +242,7 @@ try:
     db.execute('CREATE TABLE orders AS SELECT (i%13)::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END amount FROM range(20000) t(i)')
     for i,path in enumerate((a,b)):
         db.execute(f"COPY (SELECT * FROM orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
-    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--frontend-role','fixture','--table',f'orders={a}','--table',f'orders={b}'],root/'pg','coordinator')
+    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--frontend-role','fixture','--shared-table',f'orders={a}','--shared-table',f'orders={b}'],root/'pg','coordinator')
     w1,_,_=worker(address,'pg-w1');w2,_,_=worker(address,'pg-w2')
     wait(lambda: len(members(address))==2)
     queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",

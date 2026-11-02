@@ -177,7 +177,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
                 ServerOptions{32768,1024,12});
             server->add_service(this);
-            options.advertise_host=advertise;
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });
             sweeper=std::thread([this]{sweep();});

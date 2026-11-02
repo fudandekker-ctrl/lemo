@@ -25,7 +25,7 @@ cspark_label_tests(it
   native_source_layout native_window_group_limit network_cluster network_concurrent_recovery network_lifecycle
   partitioned_output partitioned_output_types pg_custom_scan pg_gateway plan_service
   result_cursor s3_scan s3_write scheduler_retry scheduler_scale
-  shuffle_materialization transport_depot_churn transport_depot_cross_process transport_endpoint_reuse transport_rpc
+  shuffle_materialization transport_artifact_churn transport_artifact_cross_process transport_endpoint_reuse transport_rpc
   typed_execution worker_execution worker_node worker_resources
 )
 cspark_label_tests(e2e
@@ -119,7 +119,7 @@ cspark_label_tests(protocol
   pg_native_lifecycle pg_native_query pg_native_relations pg_native_set_scope pg_native_sql_udf
   pg_native_subqueries pg_native_values pg_native_with_ties pg_network_frontend pg_quantified_subquery
   pg_sql_udf pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
-  result_batch result_stream task_protocol transport_depot_churn transport_depot_cross_process
+  result_batch result_stream task_protocol transport_artifact_churn transport_artifact_cross_process
   transport_endpoint_reuse transport_rpc
 )
 cspark_label_tests(console

@@ -73,8 +73,8 @@ PY
 
 ```sh
 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/first-sql/master \
-  --table orders=runs/first-sql/input/a.parquet \
-  --table orders=runs/first-sql/input/b.parquet \
+  --shared-table orders=runs/first-sql/input/a.parquet \
+  --shared-table orders=runs/first-sql/input/b.parquet \
   --frontend-role "$(id -un)"
 ```
 

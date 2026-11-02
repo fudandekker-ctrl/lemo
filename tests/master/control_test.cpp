@@ -240,7 +240,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
             const auto source=std::find_if(stage.native_fragment->sources.begin(),stage.native_fragment->sources.end(),
                 [&](const auto &input){return input.identity=="dependency_"+std::to_string(i);});
             check(source!=stage.native_fragment->sources.end(),"missing native DAG dependency binding");
-            task.inputs.push_back(parents.empty()?PlanInput{{},{},{},true}:PlanInput{{},ProducerPartition{parents[i],0,0,0}});
+            task.inputs.push_back(parents.empty()?PlanInput{{},{},true}:PlanInput{{},ProducerPartition{parents[i],0,0,0}});
             task.input_ports.push_back({source->port,{i},parents.empty()?PartitionReadKind::Source:PartitionReadKind::Narrow,0});
         }
         task.output_ports={{0,OutputLayout::Single,1,0,0}};

@@ -8,7 +8,7 @@ cspark_label_tests(resource_1
   native_analysis native_fragment_codec native_insert_contract native_physical_contract
   native_plan native_query_contract native_source_layout partition_rows partitioned_output_types
   pg_adapter pg_gateway plan_service result_batch result_cursor
-  result_stream stage_statistics task_protocol transport_depot_churn transport_depot_cross_process
+  result_stream stage_statistics task_protocol transport_artifact_churn transport_artifact_cross_process
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2

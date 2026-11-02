@@ -47,9 +47,12 @@ private:
             try {
                 NetworkClient client(endpoint, 500);
                 const auto incarnation = client.health();
-                const auto inventory = client.inventory(incarnation);
+                auto inventory = client.inventory(incarnation);
+                // Keep registration and renewal on the same polling-only
+                // capability view; this fixture has no status transport.
+                inventory.task_status_protocol = 0;
                 const auto registration = registry_.register_worker(inventory.worker_id, incarnation, endpoint);
-                registry_.heartbeat(inventory.worker_id, incarnation, registration);
+                registry_.heartbeat_report(inventory.worker_id, incarnation, registration, inventory);
             } catch (const std::exception &) {
                 // An injected loss stops renewal; the actual Registry expires it.
             }

@@ -376,32 +376,32 @@ def main():
             path=root/'audit_values.parquet'
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
-        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--frontend-role','cspark_generator_reader','--consumer-lease-ms','2500']
-        master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
-        for name,path in statistics_tables:master_args.extend(['--table',name+'='+str(path)])
-        for name,path in optimizer_tables:master_args.extend(['--table',name+'='+str(path)])
+        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--frontend-role','cspark_generator_reader','--consumer-lease-ms','2500']
+        master_args.extend(['--shared-table','floating='+str(floating_file),'--shared-table','small_numbers='+str(small_file),'--shared-table','real_numbers='+str(real_file),'--shared-table','date_values='+str(dates_file),'--shared-table','date_infinite='+str(date_inf_file)])
+        for name,path in statistics_tables:master_args.extend(['--shared-table',name+'='+str(path)])
+        for name,path in optimizer_tables:master_args.extend(['--shared-table',name+'='+str(path)])
         if args.case=='integer-types':
-            for name,path in integer_files.items():master_args.extend(['--table',name+'='+str(path)])
+            for name,path in integer_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
         if args.case=='temporal':
-            for name,path in temporal_files.items():master_args.extend(['--table',name+'='+str(path)])
-        if args.case=='timestamp':master_args.extend(['--table','timestamp_values='+str(timestamp_file)])
-        if args.case=='blob':master_args.extend(['--table','blob_values='+str(blob_file)])
-        if args.case=='uuid':master_args.extend(['--table','uuid_values='+str(uuid_file)])
+            for name,path in temporal_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
+        if args.case=='timestamp':master_args.extend(['--shared-table','timestamp_values='+str(timestamp_file)])
+        if args.case=='blob':master_args.extend(['--shared-table','blob_values='+str(blob_file)])
+        if args.case=='uuid':master_args.extend(['--shared-table','uuid_values='+str(uuid_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
-            master_args.extend(['--table',name+'='+str(path)])
-        for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
+            master_args.extend(['--shared-table',name+'='+str(path)])
+        for name,path in using_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
         if args.case=='optimizer':master_args.extend(['--native-optimizer-rule','join-order=on'])
         if args.case=='optimizer-next':master_args.extend(['--native-optimizer-rule','join-order=on'])
         if args.case=='physical-input-reads':master_args.extend(['--join-strategy','broadcast-right'])
-        for name,path in native_files.items():master_args.extend(['--table',name+'='+str(path)])
+        for name,path in native_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
         # The full lifecycle fixture observes Shuffle -> AQE broadcast below.
         # Initial Auto MapJoin would remove that transition before execution.
         if args.case in (None,'resident-lifecycle','resident-windows','resident-relations','resident-values','resident-aqe'):master_args.extend(['--join-strategy','shuffle'])
         (root/'fixture-manifest.json').write_text(json.dumps({
             'case':args.case, 'tpcds_fixtures':args.case not in FOCUSED_WITHOUT_TPCDS,
             'common_checks_owner':'pg_resident', 'common_checks_executed':args.case is None,
-            'tables':[str(master_args[i+1]).split('=',1)[0] for i,arg in enumerate(master_args) if arg=='--table'],
+            'tables':[str(master_args[i+1]).split('=',1)[0] for i,arg in enumerate(master_args) if arg=='--shared-table'],
         },indent=2)+'\n')
         timing_phase('coordinator_start')
         endpoint=start(master_args,'coordinator')
@@ -430,11 +430,11 @@ def main():
             assert len(options)%2==0,options
             saved=None;partitions=2;policy=[]
             registered={str(master_args[i+1]).split('=',1)[0]:str(master_args[i+1]).split('=',1)[1]
-                        for i,key in enumerate(master_args) if key=='--table'}
+                        for i,key in enumerate(master_args) if key=='--shared-table'}
             for key,value in zip(options[::2],options[1::2]):
                 if key=='--native-query':assert saved is None; saved=Path(value)
                 elif key=='--partitions':partitions=int(value)
-                elif key=='--table':
+                elif key=='--shared-table':
                     name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
                 else:
                     assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'),key
@@ -1292,7 +1292,7 @@ print(json.dumps(result))
             query('SET plan_cache_mode=auto')
             saved=root/'native-sql-explain.bound'
             saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id/2 AS quotient FROM business.items WHERE id=3')+')')[0][0])
-            description=explain_native(['--native-query',saved,'--table','items='+str(typed)])
+            description=explain_native(['--native-query',saved,'--shared-table','items='+str(typed)])
             assert 'native_fragment' in description and 'planning_path legacy' not in description,description
             (root/'native-master-sql-explain.log').write_text(description)
             (root/'native-analyzer.json').write_text(json.dumps({'queries':evidence,'unbounded_numeric_output_rejected':True,'fixed_numeric_parameter_supported':True},indent=2)+'\n')
@@ -1745,8 +1745,8 @@ print(json.dumps(result))
                     assert not analyze and join_strategy=='shuffle'
                     bound=root/'native-explicit-strategy.bound'
                     bound.write_text(query('SELECT cspark_compile('+literal(body)+')')[0][0])
-                    command=['--native-query',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
-                    for name,path in native_files.items():command.extend(['--table',name+'='+str(path)])
+                    command=['--native-query',bound,'--shared-table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
+                    for name,path in native_files.items():command.extend(['--shared-table',name+'='+str(path)])
                     return explain_native(command)
                 before=native_stats()
                 document=json.loads(query('EXPLAIN (FORMAT JSON'+(', ANALYZE' if analyze else '')+') '+body)[0][0])
@@ -1766,7 +1766,7 @@ print(json.dumps(result))
             textual='\n'.join(row[0] for row in query('EXPLAIN '+sql))
             assert 'Planning Path: native' in textual and 'Distributed Plan:' in textual and 'stage 3 native_fragment' in textual,textual
             cli_wire=root/'native-explain.bound';cli_wire.write_text(wire)
-            cli_plan=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            cli_plan=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
             assert 'stage 3 native_fragment' in cli_plan and 'native two-sided Hash Exchange' in cli_plan,cli_plan
             for relation in ['native_values','native_empty']:
                 extra='SELECT l.user_id,r.amount FROM business.orders l JOIN business.'+relation+' r ON l.user_id=r.user_id WHERE l.amount>=0 OR l.amount IS NULL'
@@ -1891,7 +1891,7 @@ print(json.dumps(result))
                 physical=distributed_explain(body)
                 assert physical.count(' native_fragment\n')==stages and strategy in physical,(body,physical)
             cli_wire.write_text(single_wire)
-            single_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            single_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
             assert single_cli.count(' native_fragment\n')==1 and 'single-source' in single_cli,single_cli
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_single(bigint) AS SELECT o.user_id FROM business.orders o WHERE o.amount>$1')
             assert query('EXECUTE native_single(998)')==[['999']]
@@ -1936,7 +1936,7 @@ print(json.dumps(result))
             assert 'partition-local Top-N candidates 4' in grouped_topn_explain and 'required_task_protocol 11' in grouped_topn_explain,grouped_topn_explain
 
             cli_wire.write_text(order_wire)
-            order_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+            order_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
             assert order_cli.count(' native_fragment\n')==2 and 'Gather' in order_cli,order_cli
             parameter_order='SELECT o.user_id FROM business.orders o ORDER BY o.user_id DESC LIMIT $1 OFFSET $2'
             query('SET plan_cache_mode=force_generic_plan; PREPARE native_order(bigint,bigint) AS '+parameter_order)
@@ -3035,7 +3035,7 @@ print(json.dumps(result))
             for name,path in statistics_tables:
                 sql='SELECT k FROM business.'+name+' WHERE k IS NULL'
                 bound=root/(name+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=['--native-query',bound,'--table',name+'='+str(path)]
+                command=['--native-query',bound,'--shared-table',name+'='+str(path)]
                 text=explain_native(command);(root/(name+'-explain.txt')).write_text(text)
                 assert 'native_fragment' in text and ' local_plan' not in text and str(path) in text,text
                 # Collection provenance is covered by scan_test; native Explain
@@ -3066,7 +3066,7 @@ print(json.dumps(result))
                    ("SELECT m.id,i.amount FROM business.items i JOIN business.money m ON m.id=i.id",'build=1')]
             for index,(sql,build) in enumerate(cases):
                 saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                command=['--native-query',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
+                command=['--native-query',saved,'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--partitions','3']
                 normal=explain_native(command);costed=explain_native(command+['--native-optimizer-rule','join-order=off','--native-optimizer-rule','build-side-probe-side=off'])
                 # Physical selection/proof belongs to native_physical_optimizations.
                 # Explain exposes materialized native stages, not the retired selector trace.
@@ -3091,7 +3091,7 @@ print(json.dumps(result))
             replay_plan=root/'aqe-rules.bound';replay_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(replay_sql)+')')[0][0])
             for mode in ('off','master-off','coalesce'):
                 job=root/('aqe-'+mode)
-                arguments=['--native-query',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
+                arguments=['--native-query',replay_plan,'--shared-table','orders='+str(file),'--shared-table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
                 if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','coalesce=on'])
                 output=execute_native(job,arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -3133,7 +3133,7 @@ print(json.dumps(result))
             sql='SELECT COUNT(*),SUM(a.v+b.v+c.v+d.v) FROM business.join_order_1 a JOIN business.join_order_3 c ON a.k=c.k JOIN business.join_order_4 d ON c.k=d.k JOIN business.join_order_2 b ON d.k=b.k'
             bound=root/'join-order.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
             command=['--native-query',bound,'--partitions','3']
-            for name,path in optimizer_tables:command.extend(['--table',name+'='+str(path)])
+            for name,path in optimizer_tables:command.extend(['--shared-table',name+'='+str(path)])
             described=explain_native(command+['--native-optimizer-rule','join-order=on'])
             (root/'join-order-explain.txt').write_text(described)
             assert 'native_fragment' in described,described
@@ -3273,7 +3273,7 @@ print(json.dumps(result))
                         composition=shlex.split(saved.read_text())[2]
                         source_kind={'tinyint':14,'utinyint':15,'usmallint':16,'uinteger':17,'ubigint':18}[typ]
                         assert 'field 2 "value" '+str(source_kind)+' ' in composition,composition
-                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
+                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table',name+'='+str(integer_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                         assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -3336,7 +3336,7 @@ print(json.dumps(result))
                     record={'sql':sql,'rows':len(actual)}
                     if index in (0,2,3):
                         saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
+                        physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table',name+'='+str(temporal_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                         assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -3406,7 +3406,7 @@ print(json.dumps(result))
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 if sql in queries[:4]:
                     saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
+                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','timestamp_values='+str(timestamp_file)])
                     saved.with_suffix('.txt').write_text(physical)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -3481,7 +3481,7 @@ print(json.dumps(result))
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[6],queries[9]):
                     saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
+                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','blob_values='+str(blob_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -3549,7 +3549,7 @@ print(json.dumps(result))
                 record={'sql':sql,'rows':len(actual)}
                 if sql in (queries[0],queries[7],queries[10]):
                     saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
+                    physical=explain_native(['--native-query',saved,'--partitions','3','--join-strategy','shuffle','--shared-table','uuid_values='+str(uuid_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     # Native Gather is valid for these tiny sources; full row/type/binary checks remain.
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
@@ -5565,7 +5565,7 @@ print(json.dumps(result))
                         else:assert value==str(reference),(sql,value,reference)
                 saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 command=['--native-query',saved,'--partitions','3']
-                for table,path in mapping.items():command.extend(['--table',table+'='+str(path)])
+                for table,path in mapping.items():command.extend(['--shared-table',table+'='+str(path)])
                 physical=explain_native(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
                 if label=='window':assert 'complete keyed domains after typed composite partition-key Project' in physical,(sql,physical)
                 if label=='computed-outer':assert 'Hash shuffle co-locates complete matching domains' in physical or 'composite equi-key Shuffle' in physical,(sql,physical)
@@ -5648,7 +5648,7 @@ print(json.dumps(result))
                 assert actual==expected,(sql,actual,expected)
                 bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','broadcast-right'] if hashable else ['auto']:
-                    described=explain_native(['--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     assert hashes==(2 if hashable and strategy=='auto' else 0) and broadcasts==(0 if hashable and strategy=='auto' else 1),(predicate,strategy,described)
@@ -5965,7 +5965,7 @@ print(json.dumps(result))
                 sql='SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active '+comparison+' b.active WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id'
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 for strategy in ['auto','shuffle','broadcast-right'] if comparison=='IS NOT DISTINCT FROM' else ['auto']:
-                    described=explain_native(['--native-query',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                     expected_hash=comparison=='IS NOT DISTINCT FROM' and strategy!='broadcast-right'
@@ -5975,7 +5975,7 @@ print(json.dumps(result))
             for table,field,file in typed_keys:
                 sql=typed_join(table,field)
                 bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                described=explain_native(['--native-query',bound,'--table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
+                described=explain_native(['--native-query',bound,'--shared-table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                 hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
                 assert hashes==2 and broadcasts==0,(table,field,described)
@@ -6182,7 +6182,7 @@ print(json.dumps(result))
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_NATIVE_QUERY '),path
-                explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
+                explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
             query('CREATE SEQUENCE public.cte_inline_calls')
@@ -6235,7 +6235,7 @@ print(json.dumps(result))
                         elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 saved=root/('regression-means-'+str(len(evidence))+'.txt');saved.write_text(physical);evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved)})
             for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
                 observed=float(query('SELECT '+function+'(DISTINCT y,x) FROM '+source)[0][0]);expected=db.execute('SELECT AVG('+field+') FROM (SELECT DISTINCT y::DOUBLE y,x::DOUBLE x FROM '+source.replace('business.items',"read_parquet("+literal(typed)+")")+' WHERE x IS NOT NULL AND y IS NOT NULL) p').fetchone()[0]
@@ -6286,7 +6286,7 @@ print(json.dumps(result))
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
                 path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 if partial and 'WHERE false' not in sql:assert 'partial/merge' in physical,(sql,physical)
                 saved=root/('regr-count-'+str(len(evidence))+'.txt');saved.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved),'partial_merge_expected':partial})
@@ -6346,7 +6346,7 @@ print(json.dumps(result))
                         elif isinstance(reference,float):assert value is not None and math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
             # Independent positive/negative affine data and PG zero-variance contract.
             finite=query('SELECT CORR(id,2*id),CORR(id,-2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
@@ -6402,7 +6402,7 @@ print(json.dumps(result))
                         elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('covariance-'+str(len(evidence))+'.txt');output.write_text(physical)
                 evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
@@ -6472,7 +6472,7 @@ print(json.dumps(result))
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
                 path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 if not sql.startswith('SELECT DISTINCT NULL::TEXT'):assert 'partial/merge' in physical,(sql,physical)
                 output=root/('local-distinct-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'partial_merge':'partial/merge' in physical,'physical_plan':str(output)})
             query('PREPARE distinct_parameter(integer) AS SELECT DISTINCT $1 AS x,active FROM business.items ORDER BY x NULLS FIRST,active NULLS FIRST')
@@ -6513,7 +6513,7 @@ print(json.dumps(result))
                             elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                             else:assert value==str(reference),(sql,value,reference)
                     path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                    physical=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
+                    physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
                     output=root/('multi-group-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'partial_merge':partial,'rows':len(rows),'physical_plan':str(output)})
             for sql in [
                 'SELECT active,label,COUNT(id,MOD(1,id-id)) FROM business.items GROUP BY active,label HAVING COUNT(*)=0',
@@ -6545,7 +6545,7 @@ print(json.dumps(result))
                 expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
                 rows=query(sql);assert rows==expected,(sql,rows,expected)
                 path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                described=explain_native(['--native-query',path,'--table','items='+str(typed),'--partitions','3'])
+                described=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3'])
                 assert ('partial/merge' in described)==partial,(sql,partial,described)
                 physical=root/('count-partial-'+str(len(evidence))+'.txt');physical.write_text(described)
                 evidence.append({'sql':sql,'rows':rows,'partial_merge':partial,'physical_plan':str(physical)})

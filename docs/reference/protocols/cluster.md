@@ -74,7 +74,7 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 
 带独立广播缓存资格的输入另走 Worker 临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
 
-本地源范围任务也复用这一临时副本容量：仅 Task 范围非空且来源为 CoordinatorSource 时启用，按查询、depot 地址/key/整文件字节隔离，与 Exchange 摘要键分域。多个范围仍独立读取，不合并或去重结果；URI 直读和普通完整文件任务保持原路径。容量同为上述 256 MiB/4096，0 同时关闭两类复用，超大文件回退；所有任务退出并关闭查询后回收。普通源仍依赖固定文件查询期间不可变，不新增来源 SHA 证明或跨查询缓存。source_bytes 继续计每次逻辑消费的完整来源字节，实际节省应使用 transport files_sent/bytes_sent，不能把缓存命中当成网络传输。
+业务来源只用 Worker 可读 URI，不占用广播 payload 缓存或 Shuffle 下载暂存。旧来源 RPC 分类值1、文本 `source` 及专用范围源缓存已退役；值1在 protobuf 保留，不能重新分配。现行 Worker 的 source_fetch_ns/source_bytes 为历史观测槽，保持0，不表示 Worker 的直接存储读取耗时或字节。
 
 查询关闭后等待全部任务退出，再在原 reap 流程删除广播副本；有租约或删除失败时保留条目和容量，不提前确认完整清理。只复用查询内 Parquet payload，不共享 DuckDB hash table，不跨查询/Worker 重启持久复用；缓存预算独立于下述私有下载预算和 DuckDB spill。
 

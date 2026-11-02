@@ -160,7 +160,7 @@ std::string describe_plan(const ExecutionPlan &plan) {
                     if (input.producer) out << "producer " << input.producer->stage_id << ' ' << input.producer->task_id << ' '
                         << input.producer->port << ' ' << input.producer->partition << '\n';
                     else if (input.empty) out << "empty_source\n";
-                    else out << "source " << std::quoted(input.uri.empty() ? input.file.string() : input.uri) << '\n';
+                    else out << "source " << std::quoted(input.uri) << '\n';
                     if (input.range) out << "rows " << input.range->begin << ' ' << input.range->end << '\n';
                 }
             }

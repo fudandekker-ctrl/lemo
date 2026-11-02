@@ -10,7 +10,7 @@
 - 下游通过现有 ShuffleReader 向生产 Worker 拉取。缺失仍通过 fetch_failed/input index 精确撤销对应生产 Attempt，并沿现有 DAG 机制补算；保留健康兄弟任务与重试预算。
 - 最终结果单独在 DAG 完成后拉到 final-input，核对摘要并交给原结果汇总/表交付流程；丢失重新调度对应任务。该目录随查询清理。远端表发布仍沿原 Catalog receipt 流程，不经此目录。
 
-Master 本地输入 depot、最终结果汇总仍存在；本切片针对中间 Exchange 数据，不是把查询终端执行器迁到 Worker。旧 check_local_selection/fetch_remote_selection 工具保留历史 fixture 兼容，Coordinator 正常与恢复路径不再调用。
+本文记录中间 Exchange 切换时的历史边界；master 本地输入 depot 现已删除，来源统一由 Worker 直接读取存储，当前合同见[扫描规划](../reference/scan-planning.md)。旧 check_local_selection/fetch_remote_selection 工具保留历史 fixture 兼容，Coordinator 正常与恢复路径不再调用。
 
 ## 验证与限制
 

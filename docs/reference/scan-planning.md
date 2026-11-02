@@ -6,7 +6,7 @@
 
 生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区；默认 `fixed_source_partitions` 为每个固定文件/对象出现次数生成一个完整读取分区，空来源保留一个有 Schema 的空分区。重复文件保留袋重数，运行中重试沿用固定输入身份。默认入口没有接入按字节打包或按行组拆分的自动策略，也不提供扫描大小、打开开销、最小分区数 CLI 配置。
 
-固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。本地来源仍经完整文件 RPC 下载，范围读取不表示已经减少对应网络文件传输；S3/HDFS URI 使用原读取适配。
+固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
 
 按字节打包和行组拆分的旧独立 helper、配置与专属测试已删除。未来如接入自动扫描策略，应沿现有 `SourceSplitProvider` 实现，并独立验证完整覆盖与重复来源语义。此前实现与验收仅见[历史工作项](../work-items/native-source-scans.md)，不代表当前生产能力。
 
@@ -16,7 +16,7 @@
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
-SQL CLI 新增 `--catalog HOST:PORT --catalog-table orders --extensions DIR`，可与其他 `--table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:/// URI，或通过 --storage s3 使用 S3 对象；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地源仍由 Coordinator 传输；S3 对象由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
+常驻入口使用 `--catalog HOST:PORT --catalog-table orders=TABLE --extensions DIR`，可与 `--shared-table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
 
 ## Iceberg 选择与边界
 
@@ -54,10 +54,6 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 读取依赖还包括显式固定的 Avro 扩展 `93da8a1`，由同一 bootstrap 脚本安装；不再依赖用户缓存中的隐式 Avro。写入方案与独立编码验证见 [Iceberg 写入](iceberg-writing.md)。
 
-## 同 Worker 的范围源文件复用
-
-范围任务通过 CoordinatorSource 下载本地源时，Worker 使用既有查询内有界副本存储归并同一 depot/key/字节的下载；每任务保持原 ParquetReadRange，读取同一完整副本的各自范围。独立任务和重复来源的 bag 语义保持，失败或取消遵守原许可/租约退出，关闭查询后删除副本。共享副本与广播 payload 共用 CSPARK_BROADCAST_CACHE_BYTES 容量（默认 256 MiB/4096 条目），容量不足或文件超限回退私有输入下载；URI 直接读取不走此路径。它减少重复整文件下载，不提供网络 byte-range 传输或跨 Worker 共享，首次下载延迟仍存在。
-
 <a id="显式来源列统计"></a>
 ## 来源元信息统计
 
@@ -69,11 +65,13 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 ## 显式共享本地文件
 
-`coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数与同表的普通 `--table` 不可混用，且仅支持类型化前端。
+`coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数仅支持类型化前端；旧 `--table` 入口已删除，传入时明确拒绝。
 
 master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信息键转换为精确 `file:///absolute/path` 输入；Worker 直接读取本机路径，不从 master 下载。保留重复文件的袋重数、原行组范围和任务恢复身份。该输入沿现有 URI Task/Remote 编码，无版本变更；仅接受无 host、百分号转义、query 或 glob 的绝对路径。Worker 缺失文件或读取失败明确失败，不跳过文件、不回退到另一份来源；清理只移除任务输出，不删除共享源。既有不可变来源约定适用，当前没有新增逐任务 SHA 校验或运行时副本注册权威。
 
-普通 `--table` 保持 CoordinatorSource 文件传输；S3/HDFS 读取不变。共享本地是要求所有候选节点具有副本的部署模式，不提供仅部分节点持有副本时的 locality 调度。验证记录见[共享本地 Q2](../work-items/q2-shared-local-source-20261028.md)。
+普通 `--table`、Coordinator 输入 depot 和源文件 RPC 缓存已删除；旧执行计划的 `file` 来源和 Remote 的 `source` 分类明确拒绝，不能回退到 master 下载。共享本地是要求所有候选节点具有副本的部署模式，不提供仅部分节点持有副本时的 locality 调度。验证记录见[共享本地 Q2](../work-items/q2-shared-local-source-20261028.md)。
+
+来源执行边界核对固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [FileScanRDD.compute/readCurrentFile](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileScanRDD.scala) 与 [FileBasedDataSourceSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/FileBasedDataSourceSuite.scala) 的 ignoreMissingFiles 开关/文件删除场景。采用执行节点按固定文件描述打开存储、默认缺失失败及任务结束关闭读者的职责；cspark 使用固定 DuckDB Reader 和现有取消路径，不引入 Hadoop/JVM，不开放跳过缺失文件，也不迁移 Spark locality 调度。
 
 ## 固定读取上下文的生命周期核对
 
