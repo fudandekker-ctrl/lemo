@@ -10,6 +10,13 @@
 int main(int argc,char **argv) {
     if (argc!=3 && argc!=4) return 2;
     try {
+        if (argc==3 && std::string(argv[1])=="--prepare-source") {
+            const auto file=std::filesystem::path(argv[2]);
+            if(std::filesystem::exists(file))throw std::runtime_error("remote fixture source already exists");
+            cspark::DuckDBExecutor db((file.parent_path()/"fixture-spill").string(),{1,64000000,{}});
+            db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+cspark::sql_string(file.string())+" (FORMAT PARQUET)");
+            return 0;
+        }
         const auto query=cspark::test::scan_query_fixture("fixture",cspark::TableDefinition({},cspark::raw_schema()));
         if(argc==3 && std::string(argv[1])=="--query-plan") {
             std::ofstream out(argv[2]);out<<cspark::encode_native_query(query);
@@ -61,7 +68,7 @@ int main(int argc,char **argv) {
                     count=partitions;
                 }
                 for(uint32_t i=0;i<count;++i) {
-                    auto task=cspark::test::source_task(i,{{file,{}}});
+                    auto task=cspark::test::source_task(i,{{"file://"+file.string(),{}}});
                     task.input_ports[0].port=stage.native_fragment->sources.at(0).port;
                     stage.tasks.push_back(std::move(task));
                 }

@@ -66,6 +66,10 @@ public:
     // Cleanup remains available after cancellation/retirement. Coordinator owns
     // retries and reports confirmation to the authoritative resource ledger.
     bool close_query(size_t worker);
+    bool close_query(const SchedulingWorker &worker);
+    // Exact registrations that acquired a reservation, including unknown sends.
+    // Owned descriptors survive Backend member compaction. Read after detach.
+    std::vector<SchedulingWorker> cleanup_workers() const;
     std::unique_lock<std::recursive_mutex> lock_state() { return std::unique_lock<std::recursive_mutex>(mutex_); }
     // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
@@ -102,6 +106,7 @@ private:
     std::unique_ptr<SchedulerBackend> backend_;
     std::set<std::tuple<std::string, std::string, std::string>> reported_worker_losses_;
     std::vector<SchedulingWorker> worker_losses_;
+    std::map<std::tuple<std::string, std::string, std::string>, SchedulingWorker> cleanup_workers_;
     uint64_t next_task_set_ = 0;
     uint64_t advance_cursor_ = 0;
     bool admitting_ = false;

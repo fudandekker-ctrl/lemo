@@ -205,6 +205,7 @@ void backend_close(const fs::path &root) {
     hooks.event = [](const auto &) {};
     TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("closing-query",{},resources,hooks,std::move(backend)); auto &scheduler = *scheduler_context;
     scheduler.initialize();
+    check(scheduler.cleanup_workers().empty(), "discovery alone created query cleanup targets");
     cancelled = true;
     scheduler.abandon(true);
     check(scheduler.close_query(1), "confirmed close did not cross Backend boundary");
@@ -239,7 +240,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
             const auto source=std::find_if(stage.native_fragment->sources.begin(),stage.native_fragment->sources.end(),
                 [&](const auto &input){return input.identity=="dependency_"+std::to_string(i);});
             check(source!=stage.native_fragment->sources.end(),"missing native DAG dependency binding");
-            task.inputs.push_back(parents.empty()?PlanInput{{},{},{},true}:PlanInput{{},ProducerPartition{parents[i],0,0,0}});
+            task.inputs.push_back(parents.empty()?PlanInput{{},{},true}:PlanInput{{},ProducerPartition{parents[i],0,0,0}});
             task.input_ports.push_back({source->port,{i},parents.empty()?PartitionReadKind::Source:PartitionReadKind::Narrow,0});
         }
         task.output_ports={{0,OutputLayout::Single,1,0,0}};
@@ -634,6 +635,7 @@ void membership_reclamation() {
             check(std::chrono::steady_clock::now()<deadline,"retired query node was not reclaimed");
         }
     }
+    {auto lock=query->lock_state();check(query->cleanup_workers().empty(),"unused member generations became cleanup targets");}
     query->submit_tasks({1,1},{simulated_task("reclaim-generations",1,0)});
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(!preparing) {
@@ -654,6 +656,9 @@ void membership_reclamation() {
         check(std::chrono::steady_clock::now()<deadline,"completed old preparation retained node");
     }
     query->abandon(true);query->detach();
+    const auto cleanup=query->cleanup_workers();
+    check(cleanup.size()==1 && cleanup[0].incarnation==current.incarnation && cleanup[0].registration=="r100",
+        "compaction forgot the reserved Worker cleanup identity");
 }
 // Blocking gates live only in the test backend/callbacks. A third query must
 // complete while both gates remain closed; no elapsed-time performance claim.

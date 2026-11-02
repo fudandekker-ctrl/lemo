@@ -273,6 +273,9 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
+| `native_physical_contract` | UT：原生类型/宽度与统计估计、闭合求值/完整输入、seed、公开结果合同 | 默认 core，仅使用 plan/准备/lowering 模块及受控 fragment 回调，不启动 Worker |
+| `native_physical_layout_contract` | UT：Union 各分支/重复输入、Narrow 隔离、输入/输出列映射 | `--group layout`，原非法端口/列身份/Schema/布局拒绝保留 |
+| `native_physical_distribution_contract` | UT：Hash 属性保留、已选 Hash 复用的准备边界、Exchange writer 与有序局部属性 | `--group distribution`，只验证已选规格；优化决策仍由独立 `physical_optimizer` 负责 |
 | `master_control` | IT：调度周期、offers/容量、就绪/分离、跨查询推进、FIFO 和关闭 | 默认仅 scheduling 组；原 global_progress 各模式保留 |
 | `master_control_callbacks` | IT：异步通知/派发 fence/retry、回调并发、串行 prepare、结果读取消/错误 | `--group callbacks`，原 gate、并发计数与错误断言保留 |
 | `master_control_status` | IT：推送/稀疏状态、重复/过期围栏、通知/接纳 deadline、索引状态查询 | `--group status`；旧 `--task-status-only` 仍仅跑原推送场景，不另在默认集合重复注册 |
@@ -296,6 +299,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 `master_control` 分组验证：`runs/test-runner/20261102T101059Z-4a14e99a/report.json` 中 callbacks 2.33 秒、status 4.23 秒、recovery 5.39 秒通过；默认 scheduling 在 `scheduling_cycle` 的原 1024 Task/256 candidate、函数内 3 秒上限报 `cycle did not finish`（入口 4.87 秒），不是环境准备或 CTest 30 秒超时。仅隔离该入口、保持同一代码/原数据/上限及 `--jobs 4` 复核，`runs/test-runner/20261102T101206Z-d6a6589f/report.json` 中 scheduling 完整通过（2.50 秒），其后的调度断言均执行；不能把首轮写成四项通过。一次耗时波动仍未定位，未证明并行负载是原因，不放宽上限或改变调度实现。本轮 runner 39 项、documentation 6 项通过；不重复未变的 PG/物理流水线/全仓，浮点问题、补覆盖和提速继续后置。分组只移动原函数调用与模式循环，函数体/故障强度/等待上限/断言保持，所有原场景默认注册恰好一份。
 
 控制面拆分合并远端物理优化器职责调整 `75d2fcc4` 后，报告 `runs/test-runner/20261102T101731Z-5d146895/report.json` 中四个控制面入口、模块边界和 documentation 均通过；这是合并制品的聚焦证据，不证明此前 3 秒波动已定位或修复，也不外推远端优化器全部行为。
+
+物理合同拆分验证：`runs/test-runner/20261102T102017Z-65dc42b5/report.json` 中 native_physical_contract（0.47 秒）、layout（0.50 秒）、distribution（0.48 秒）及相邻 physical_optimizer（0.75 秒）全部通过；runner 39 项、documentation 6 项通过。原十四个具名检查各归一组，闭合区域内联块仅改缩进，原断言/拒绝/回调不变；三组仍为 UT、30 秒、resource_1、plan。本批只改变测试路由和责任，远端已迁出的优化决策保持其独立所有者；未改变产品实现或重复 SQL/控制面/全仓回归，也不由此判定浮点、ROLLUP 或调度 3 秒波动已修复。
 
 `pg_native_query*` 的 E2E 只固定公开原生入口、编译/Explain/执行交接、精确结果与错误、Describe/缓存/权限/取消行为。移除固定 Stage 数/ID、片段 scope/protocol 编号和过时策略文案，也不把无 Gather 或共享 producer 数量当成所有合法优化配置的硬要求；这些内部合同由 `native_physical_contract`、`native_physical_pipeline`、`native_physical_reuse`、`native_physical_optimizations`、`native_fragment_codec`、`task_protocol` 及 Worker 合同按各自实际范围负责。取消场景从实际 Explain 读取 result-stage/task 身份后等待其真实派发，不用旧 Stage/task 编号推测。
 

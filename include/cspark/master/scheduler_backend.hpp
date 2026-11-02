@@ -39,6 +39,13 @@ public:
     // True confirms all work for this query closed on the exact incarnation;
     // false means draining. Exceptions mean unknown. No resource-ledger changes.
     virtual bool close_query(size_t worker, const std::string &query) = 0;
+    virtual bool close_query(const SchedulingWorker &worker, const std::string &query) {
+        auto &nodes = workers();
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].endpoint.str() == worker.endpoint.str() && nodes[i].incarnation == worker.incarnation &&
+                nodes[i].registration == worker.registration) return close_query(i, query);
+        throw std::runtime_error("query cleanup Worker no longer retained by Backend");
+    }
     virtual bool asynchronous() const { return false; }
     virtual std::future<int> submit_async(size_t, const RemoteTask &,
         std::function<std::shared_ptr<void>()>, std::function<void()>) { throw std::logic_error("async backend unavailable"); }
@@ -70,6 +77,7 @@ public:
     RemoteStatus status(size_t worker, const TaskIdentity &identity) override;
     void cancel(size_t worker, const TaskIdentity &identity) override;
     bool close_query(size_t worker, const std::string &query) override;
+    bool close_query(const SchedulingWorker &worker, const std::string &query) override;
     bool asynchronous() const override { return true; }
     std::future<int> submit_async(size_t worker, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) override;

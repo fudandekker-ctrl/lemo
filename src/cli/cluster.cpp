@@ -61,13 +61,12 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--aqe on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
         cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=false;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
-        std::set<std::string> shared_tables;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -129,13 +128,11 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
-                require(option=="--table" || option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
+                require(option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for Worker-readable files");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
                 const auto name=value.substr(0,equal),source=value.substr(equal+1);
-                if(option=="--table" || option=="--shared-table"){
+                if(option=="--shared-table"){
                     require(!catalog_tables.count(name),"duplicate source");
-                    require(!tables.count(name) || (shared_tables.count(name)!=0)==(option=="--shared-table"),"mixed local/shared table source");
-                    if(option=="--shared-table")shared_tables.insert(name);
                     tables[name].files.push_back(fs::absolute(source));
                 }
                 else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
@@ -145,11 +142,11 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
-        for(auto &entry:tables)entry.second=shared_tables.count(entry.first) ?
-            cspark::discover_shared_parquet_table(entry.second.files) :
-            cspark::discover_parquet_table(entry.second.files);
+        for(auto &entry:tables)entry.second=cspark::discover_shared_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
+        enum class SourceAccess { Describe, Read };
+        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot,SourceAccess access) {
+            const auto revision=snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt;
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
             const auto remote=catalog_tables.find(name);require(remote!=catalog_tables.end(),"unregistered source");
@@ -157,6 +154,10 @@ bool run_cluster_cli(int argc,char **argv) {
             if(iceberg_metadata){
                 const auto &s=remote->second;auto a=s.find('.'),b=s.find('.',a==s.npos?0:a+1);require(a!=s.npos&&b!=s.npos,"metadata registration requires CATALOG.NAMESPACE.TABLE");
                 cspark::MetadataClient client(*catalog_endpoint);cspark::MetadataTable id{s.substr(0,a),s.substr(a+1,b-a-1),s.substr(b+1)};
+                if(access==SourceAccess::Describe){
+                    const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri).table:client.describe_table(id);cspark::TableDefinition result;result.schema=description.schema;
+                    result.snapshot=cspark::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
+                }
                 const auto read_id="resident-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
                 auto read=client.acquire(id,read_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
                 result.snapshot=cspark::SourceSnapshot{read.table_id,read.revision,read.metadata,read.snapshot};return result;
@@ -167,10 +168,10 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal) {
+        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access) {
                 authorize(principal);cspark::TableCatalog fixed;
                 const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
-                    const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
+                    const auto table=resolve(name,snapshot,access);
                     fixed.emplace(name,table);
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
@@ -178,7 +179,7 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
-                const auto fixed=fixed_sources(plan,principal);
+                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read);
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.state_aggregates=state_aggregates;
@@ -191,7 +192,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::SourceBinding> bindings;
-                for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
+                for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
             [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse]
@@ -227,7 +228,7 @@ bool run_cluster_cli(int argc,char **argv) {
                         catch(const std::exception &e){throw cspark::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
                     }};
             },[fixed_sources](const cspark::NativeAnalysisRequest &request,const std::string &principal) {
-                return cspark::analyze_native_query(request,fixed_sources(request.query,principal));
+                return cspark::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe));
             });
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         wait_for_stop(); return true;

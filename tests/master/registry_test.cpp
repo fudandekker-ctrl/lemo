@@ -591,9 +591,8 @@ int main(int argc,char **argv) {
             // Use a real input so rejection is specifically membership admission, before execution.
             const auto data=root/"a.parquet"; DuckDBExecutor db((root/"db").string());
             db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+sql_string(data.string())+" (FORMAT PARQUET)");
-            NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot"); depot.publish("data",data); depot.start();
-            task.spec.inputs={{"/remote/input.parquet",fs::file_size(data)}};
-            task.files={{depot.endpoint(),"data",fs::file_size(data),{},{}}}; task.registration=lease;
+            task.spec.inputs={{{},0,"file://"+data.string()}};
+            task.files={{}}; task.registration=lease;
             const auto wire=encode_remote_task(task);
             check(wire.rfind("CSPARK_REMOTE 5",0)==0 && decode_remote_task(wire).registration==lease,"remote v5 round trip");
             rejects([&] { NetworkClient(worker.endpoint()).submit(old_incarnation,task); });

@@ -46,7 +46,14 @@ int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+st
     NativePlanningOptions options;options.source_layout=[&](const std::string &name,const TableDefinition &value)->std::optional<NativeSourceLayout>{check(name=="orders" && value.schema==logical,"layout lost logical fixed source contract");return NativeSourceLayout{physical,{2,1}};};
     const auto query=owned(logical);const auto expected=std::vector<std::string>{"a|11","b|12","b|12"};
     const auto compiled=compile_native_query(query,fixed,1,options);
-    check(compiled.stages[0].native_fragment->output_schema==logical,"owned output logical IDs/order changed");
+    check(compiled.stages[0].tasks[0].inputs[0].uri=="file://"+file.string(),"source was not bound to Worker storage");
+    auto retired_plan=encode_plan(compiled,"retired-source");
+    const auto uri_position=retired_plan.find("uri \"");check(uri_position!=std::string::npos,"source URI missing from plan");
+    retired_plan.replace(uri_position,3,"file");
+    rejects([&]{decode_plan(retired_plan,"retired-source");});
+    auto public_schema=logical;
+    for(size_t i=0;i<public_schema.size();++i)public_schema[i].id=static_cast<uint32_t>(i+1);
+    check(compiled.stages[0].native_fragment->output_schema==public_schema,"public output slots/order changed");
     check(execute(compiled,{file.string()})==expected,"owned physical-to-logical projection changed bag");
     auto hidden=query;auto reference=*hidden.native_blocks[0].projections[0].expression;reference.column_id=1;reference.name="_hoodie_commit_time";
     hidden.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(reference);

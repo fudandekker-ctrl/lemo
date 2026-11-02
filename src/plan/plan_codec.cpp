@@ -158,7 +158,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
                 }
                 else if (i.empty) out << "empty";
                 else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
-                else out << "file " << std::quoted(i.file.string());
+                else throw std::invalid_argument("input requires a Worker-readable storage URI");
                 out << " range " << i.range.has_value();
                 if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
                 out << '\n';
@@ -276,7 +276,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 PlanInput input; const auto kind = r.token();
                 if (kind == "empty") input.empty = true;
                 else if (kind == "uri") input.uri = r.quoted();
-                else if (kind == "file") input.file = r.quoted();
+                else if (kind == "file") throw std::invalid_argument("master-local input files are retired; use Worker-readable storage URI");
                 else if (kind == "producer") {
                     const auto stage = static_cast<uint32_t>(r.number());
                     const auto task = static_cast<uint32_t>(r.number());

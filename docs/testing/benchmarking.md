@@ -114,7 +114,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 `consolidation_copy_bytes` 是合并循环实际复制的 payload 字节；Consolidated 为一份输出大小，Direct 为零，不代表缓存、Parquet spill、文件系统或网络的总 IO。`physical_output_files` 只统计生产端最终数据文件，排除 manifest、来源和消费者暂存文件。夹具及测量保留在输出打印的私有临时目录，失败样本同样保留；它们不是默认冷缓存样本，也不验证真实多机及容量。比较结果需连同固定源码/制品、主机负载、原始样本和注册报告一起解释；两轮样本只作诊断，不产生稳定百分比收益结论。
 
-三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和可被 Worker 访问的 `CSPARK_TEST_SHUFFLE_ADVERTISE_HOST`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景仅执行原生重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。 旧 LocalPlan 值型部分和聚合场景已删除，不再保留其三机两阶段、3＋6 Task 的特定验收；聚合结果与 NULL／空输入、原生聚合状态由 `typed_execution` 和 `native_physical_pipeline` 的当前路径检查，不将这些本地证据解释为该旧三机拓扑仍受验收。
+三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和三台 Worker 以相同绝对路径挂载的 `CSPARK_TEST_SHUFFLE_SHARED_ROOT`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景仅执行原生重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。 旧 LocalPlan 值型部分和聚合场景已删除，不再保留其三机两阶段、3＋6 Task 的特定验收；聚合结果与 NULL／空输入、原生聚合状态由 `typed_execution` 和 `native_physical_pipeline` 的当前路径检查，不将这些本地证据解释为该旧三机拓扑仍受验收。
 
 ## 调度控制面规模 fixture
 

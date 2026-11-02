@@ -28,7 +28,7 @@ def run_ordering(*, assert_composition, distributed_explain, explain_native, fai
     distributed_explain(order_cases[4])
 
     cli_wire.write_text(order_wire)
-    order_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+    order_cli=explain_native(['--native-query',cli_wire,'--shared-table','orders='+str(file),'--partitions','5'])
     assert_native_explain(order_cli)
     parameter_order='SELECT o.user_id FROM business.orders o ORDER BY o.user_id DESC LIMIT $1 OFFSET $2'
     query('SET plan_cache_mode=force_generic_plan; PREPARE native_order(bigint,bigint) AS '+parameter_order)

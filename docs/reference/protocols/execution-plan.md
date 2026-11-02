@@ -122,3 +122,7 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 ### 执行计划 v17：复合 Hash
 
 含复合 Hash 的执行图编码为 v17。`exchange` 和 Task 的 `output_port` 在原 `key_field` 后追加 `key_fields` 数量和有序字段 ID；其他字段沿 v16。无复合键的图继续使用原版本。仅 Hash 可携带至少两列的列表且标量字段必须为 0；Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。范围桶、广播、Gather 及结果布局不变。Task 派发能力另见 [Task v34](task.md#task-v34-复合-hash-键)。
+
+## Worker 直接读取来源
+
+PlanInput 只携带 Worker 可读 URI、选中生产分区或显式空源；不再有 master 本地文件成员。现行编码只写 `uri`/`producer`/`empty`，旧计划的 `file` 来源在解码时明确拒绝。普通本地路径由来源 lowering 固定为 file:/// 绝对路径，传给 Worker 直接打开；不存在 master 补传回退。固定版本、范围、重复来源的袋重数和 Shuffle 选中输出合同保持。

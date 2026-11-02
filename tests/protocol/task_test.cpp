@@ -107,6 +107,9 @@ int main() {
         rejects([&]{decode_task_spec("CSPARK_TASK 27\n");});
         RemoteTask remote;remote.spec=task;const auto canonical=encode_remote_task(remote);
         require(encode_remote_task(decode_remote_task(canonical))==canonical,"native remote canonical roundtrip");
+        wire::RemoteFile retired_source;
+        retired_source.set_origin(static_cast<wire::InputOriginValue>(1));
+        rejects([&]{protobuf::from_wire(retired_source);});
         execute_task(task);
         const auto result=read_result_manifest(task.output_directory/"manifest.txt");
         require(result.identity==task.identity && result.outputs.size()==1 && result.outputs[0].rows==1,"native task result mismatch");

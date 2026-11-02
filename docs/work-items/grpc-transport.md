@@ -112,12 +112,12 @@ NetworkServer可接受同一endpoint，32个新独立连接全部命中第二inc
 上述probe仅证明一个可造成错误路由的端点漏洞，尚未证明它是这两次失败的根因。
 不以单轮通过关闭该诊断，也不通过提高超时或放宽断言取得通过。
 
-## 短命来源 depot / Channel 缓存诊断
+## 短命 artifact 服务 / Channel 缓存诊断
 
 `20261030T000728Z-92341539` 的native PG长case在尚未注入相关故障的源输入读取中，
 1329字节artifact于3004ms、收到0字节、watchdog_expired=1失败；endpoint为127.0.0.1:50010，
 来源为 `runs/pg-resident-2byrcs_i/coordinator.log:8590`。这不是已证明的文件缺失、
-REUSEPORT回归或恢复权威问题。协调器先启动depot并publish，再派Task；cleanup才stop/join。
+REUSEPORT回归或恢复权威问题。该故障来自已退役的 master 输入 depot；当前保留通用 artifact 服务的连接缓存与端点重入反例，服务仍用于 Worker Shuffle 和结果传输。
 
 合并前故障制品的 `RpcClient::download` 在cache lookup及本地输出准备之前启动原3秒进度watchdog，
 `rpc_pool.cpp::stub_for`当时在全局锁内维护默认128项Stub LRU，淘汰可释放其Channel引用。
@@ -127,7 +127,7 @@ Channel创建、同步Download reader创建、首次Read完成及首次数据时
 同步Read隐式处理header，因此该阶段不伪称独立header回调。
 `CSPARK_TRACE_ARTIFACT_PHASES=1`仅供诊断fixture选用，服务端才记录entry/首次dispatch，默认不逐RPC日志。
 
-新增登记 `transport_depot_churn`（`transport_rpc_test --depot-churn-only`）：同一client进程读取160个不同短命depot的
+新增登记 `transport_artifact_churn`（`transport_rpc_test --artifact-churn-only`）：同一client进程读取160个不同短命depot的
 1329字节artifact并校验内容/身份，跨128项缓存门槛；再复用同一port/client验证16个incarnation。
 每次publish/download/stop/join均沿现实现，保持3000ms、无RPC retry及原reconnect backoff。
 `20261030T001541Z-3a9aae8e`中churn通过（4.09秒），endpoint复用通过（1.20秒）；未复现不自动证明长PG失败已解决。
@@ -140,8 +140,8 @@ Channel创建、同步Download reader创建、首次Read完成及首次数据时
 
 ### 跨进程诊断补充
 
-同进程churn通过不能覆盖真实master depot / Worker client的隔离运行时。
-新增 `transport_depot_cross_process`（`transport_rpc_test --depot-cross-process-only`）：
+同进程churn通过不能覆盖独立 artifact server / Worker client的隔离运行时。
+新增 `transport_artifact_cross_process`（`transport_rpc_test --artifact-cross-process-only`）：
 父进程不启动server，以posix_spawn/exec启动同binary专用child，文件ready/stop IPC交接，
 没有fork-after-gRPC或RPC预热。16个child依次占用同endpoint，必须不同incarnation；
 每次先下载1329字节并精确核内容，再校验控制身份，仍3000ms/noRetry。

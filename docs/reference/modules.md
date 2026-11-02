@@ -218,6 +218,7 @@ DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，
 - master Query 管理幂等计划提交、消费租约、类型化结果游标与清理；结果读取使用 master 独立 DuckDB 连接，frontend 仅消费有界批次。
 - 正常阶段推进在 `master/query/dag_scheduler.cpp`，资源竞争在 `master/scheduling/task_scheduler.cpp`，TaskSet 内运行处理在 `task_set_manager.cpp`，RPC 在 `scheduler_backend.cpp`。依赖恢复决策在 DAGScheduler，StageOutputTracker 管理输出事实，Coordinator 衔接 Worker 元信息恢复核验及最终文件交付；没有新增独立服务进程。
 - 中间输出由 Worker 直传，Coordinator 保存原 Worker、Manifest 和摘要；输出丢失交 DAG 重算，不创建 Master 中间镜像。普通 PG 结果走远端分区保留、按需完整分区暂存及 DuckDB 有界读取；普通合并 Parquet 导出入口保留；已移除无调用方的本地分区结果下载/发布入口及其 marker 读取器。`NetworkServer` 提供通用文件服务，尚无独立 Shuffle 服务。
+- 业务来源由 Worker 直接读取存储 URI；lowering 将本地元信息路径规范化为 file:/// URI。PlanInput 不持有 master 文件来源，Coordinator 不创建输入 depot；Worker 仅保留选中 Exchange 的下载/广播缓存。常驻入口保留显式 --shared-table 及 Catalog/表格式来源，元信息读取、结果返回和 Shuffle 各自保持原职责。
 - Catalog 中已有 Prepared/Committed/Aborted 写入状态、文件回执和引用记录保留；现有事务和 Iceberg 逻辑保留，不据目录整理宣称完成目标 TM。
 - TableFormat、Scan 和 FileIO 仍共处现有 `table/` 模块；执行器与存储适配的公共使用关系保留。
 

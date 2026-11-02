@@ -6,7 +6,7 @@
 
 生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区；默认 `fixed_source_partitions` 为每个固定文件/对象出现次数生成一个完整读取分区，空来源保留一个有 Schema 的空分区。重复文件保留袋重数，运行中重试沿用固定输入身份。默认入口没有接入按字节打包或按行组拆分的自动策略，也不提供扫描大小、打开开销、最小分区数 CLI 配置。
 
-固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。本地来源仍经完整文件 RPC 下载，范围读取不表示已经减少对应网络文件传输；S3/HDFS URI 使用原读取适配。
+固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
 
 按字节打包和行组拆分的旧独立 helper、配置与专属测试已删除。未来如接入自动扫描策略，应沿现有 `SourceSplitProvider` 实现，并独立验证完整覆盖与重复来源语义。此前实现与验收仅见[历史工作项](../work-items/native-source-scans.md)，不代表当前生产能力。
 
@@ -16,7 +16,7 @@
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
-SQL CLI 新增 `--catalog HOST:PORT --catalog-table orders --extensions DIR`，可与其他 `--table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:/// URI，或通过 --storage s3 使用 S3 对象；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地源仍由 Coordinator 传输；S3 对象由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
+常驻入口使用 `--catalog HOST:PORT --catalog-table orders=TABLE --extensions DIR`，可与 `--shared-table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
 
 ## Iceberg 选择与边界
 
@@ -54,10 +54,6 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 读取依赖还包括显式固定的 Avro 扩展 `93da8a1`，由同一 bootstrap 脚本安装；不再依赖用户缓存中的隐式 Avro。写入方案与独立编码验证见 [Iceberg 写入](iceberg-writing.md)。
 
-## 同 Worker 的范围源文件复用
-
-范围任务通过 CoordinatorSource 下载本地源时，Worker 使用既有查询内有界副本存储归并同一 depot/key/字节的下载；每任务保持原 ParquetReadRange，读取同一完整副本的各自范围。独立任务和重复来源的 bag 语义保持，失败或取消遵守原许可/租约退出，关闭查询后删除副本。共享副本与广播 payload 共用 CSPARK_BROADCAST_CACHE_BYTES 容量（默认 256 MiB/4096 条目），容量不足或文件超限回退私有输入下载；URI 直接读取不走此路径。它减少重复整文件下载，不提供网络 byte-range 传输或跨 Worker 共享，首次下载延迟仍存在。
-
 <a id="显式来源列统计"></a>
 ## 来源元信息统计
 
@@ -69,15 +65,17 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 ## 显式共享本地文件
 
-`coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数与同表的普通 `--table` 不可混用，且仅支持类型化前端。
+`coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数仅支持类型化前端；旧 `--table` 入口已删除，传入时明确拒绝。
 
 master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信息键转换为精确 `file:///absolute/path` 输入；Worker 直接读取本机路径，不从 master 下载。保留重复文件的袋重数、原行组范围和任务恢复身份。该输入沿现有 URI Task/Remote 编码，无版本变更；仅接受无 host、百分号转义、query 或 glob 的绝对路径。Worker 缺失文件或读取失败明确失败，不跳过文件、不回退到另一份来源；清理只移除任务输出，不删除共享源。既有不可变来源约定适用，当前没有新增逐任务 SHA 校验或运行时副本注册权威。
 
-普通 `--table` 保持 CoordinatorSource 文件传输；S3/HDFS 读取不变。共享本地是要求所有候选节点具有副本的部署模式，不提供仅部分节点持有副本时的 locality 调度。验证记录见[共享本地 Q2](../work-items/q2-shared-local-source-20261028.md)。
+普通 `--table`、Coordinator 输入 depot 和源文件 RPC 缓存已删除；旧执行计划的 `file` 来源和 Remote 的 `source` 分类明确拒绝，不能回退到 master 下载。共享本地是要求所有候选节点具有副本的部署模式，不提供仅部分节点持有副本时的 locality 调度。验证记录见[共享本地 Q2](../work-items/q2-shared-local-source-20261028.md)。
+
+来源执行边界核对固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [FileScanRDD.compute/readCurrentFile](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileScanRDD.scala) 与 [FileBasedDataSourceSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/FileBasedDataSourceSuite.scala) 的 ignoreMissingFiles 开关/文件删除场景。采用执行节点按固定文件描述打开存储、默认缺失失败及任务结束关闭读者的职责；cspark 使用固定 DuckDB Reader 和现有取消路径，不引入 Hadoop/JVM，不开放跳过缺失文件，也不迁移 Spark locality 调度。
 
 ## 固定读取上下文的生命周期核对
 
-核对日期：2026-10-30；源码基线 `f710057aa22a`。以下为 PG、既有扫描和独立 Iceberg 服务的静态调用链核对；有效职责见[元信息设计](../design/metadata.md#固定读取与执行交接)，服务使用边界见[读取保护与回收](../guides/tables/iceberg.md#读取保护与回收)。未运行引擎或服务测试。
+以下核对当前 PG、既有扫描和独立 Iceberg 服务的调用链；有效职责见[元信息设计](../design/metadata.md#固定读取与执行交接)，服务使用边界见[读取保护与回收](../guides/tables/iceberg.md#读取保护与回收)。静态调用链和已有测试断言不证明自动事务回收。
 
 | 边界 | 已读取源码与结论 |
 |---|---|
@@ -86,20 +84,17 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 | 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含 read_id 或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::pin` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 acquire_read，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，按 Catalog/read_id 幂等确认，release 标记 released，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
-| CLI 退出 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 在 client.acquire 成功返回后建立 Release 守卫，普通返回/栈展开时尽力释放；释放异常被忽略，调用方不记录后续重试责任，不能确认已释放。acquire 响应失败或服务 describe 失败发生在守卫安装前，不能据 RAII 推导这些场景已清理 |
-| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 每次独立元信息 resolve 生成 read_id，但返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口无来源释放回调；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
+| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供显式 acquire/release 管理调用；不再包含查询执行的 Release 守卫，不能据管理接口存在推导 resident 自动释放 |
+| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 绑定描述使用无 pin 的 table-describe；类型推导按绑定 URI 使用 DescribeTableVersion；执行规划的来源适配按固定 revision acquire 并生成 read_id，返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口不承接读取保护；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
 
-服务在 pin 登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记 pin。网关重试 read_context 时，resident 服务可能再次分配身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
+服务在 pin 登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记 pin。read_context 现仅取描述；执行规划重复或重试 acquire 时仍可能再次分配身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
 
 已阅读 [iceberg_store_test.cpp](../../tests/catalog/iceberg_store_test.cpp) 的重启后固定 pin、幂等 release 及已释放身份拒绝断言，以及 [metadata_runtime_test.cpp](../../tests/catalog/metadata_runtime_test.cpp) 的 describe 不建 pin 和 acquire/release 场景。它们不证明 resident 在绑定失败、丢回复、取消或停服时自动释放。未审计 Hudi cleaner、任意远程 Catalog 保留机制、全部 FileIO 生命周期或固定上游的快照过期实现；本次没有迁移或修改这些机制。
 
-### 读取持有候选的机制依据与差异
+### 描述与读取保护的机制依据
 
-候选设计见[自动释放目标](../design/metadata.md#自动释放的目标与尚未闭合处)。读取本机主 checkout 的固定依赖源码，仅作只读证据，不复用其构建目录。`scripts/bootstrap_iceberg.py` 固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`，本次核对源码归档 SHA-256 为 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`，与脚本匹配；下列四个已读取文件也逐字节匹配归档成员，未用父仓库的 git HEAD 冒充依赖提交。
+当前职责见[元信息设计](../design/metadata.md#自动释放的目标与尚未闭合处)。本次读取本机主 checkout 中固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `src/iceberg/table_metadata.cc::TableMetadataUtil::Read` 及 `src/iceberg/test/metadata_io_test.cc::ReadWriteMetadata`：读取指定 JSON 并解析 Schema/快照描述，不枚举其中 manifest。沿用现有 `InternalIcebergProvider::load`，通过 DescribeTable / DescribeTableVersion 分别描述当前与已绑定的历史版本；历史版本须属于目标表。没有新增 TM 状态、租约或回收机制，未运行上游测试。
 
-- 上游 `src/iceberg/table_scan.cc` 的 `TableScanBuilder::UseSnapshot` 按 ID 检查快照，`test/table_scan_test.cc` 检查固定 ID 进入扫描上下文；采用固定版本失败不隐式追随 latest 的约束，不将 scan 对象视为本项目持久 pin。
-- 上游 `src/iceberg/update/expire_snapshots.cc` 的提交后清理区分保留元信息、可达性和增量清理；`test/expire_snapshots_test.cc::CommitSkipsWhenNothingExpired` 检查没有过期快照时不删除文件。仅据所读路径区分选择快照与删除文件，不宣称上游提供 cspark 的查询读取租约，也不启用其快照过期机制。
-- cspark `SqliteStore::acquire_read/release_read` 是当前持久读取权威；release 对不存在身份仅更新零行，不留下防止迟到 acquire 的终态。候选关闭围栏需要扩展当前合同，不是上述上游扫描 API 的直接移植。
-- QueryService 的 release 会删除查询目录并移除登记，Coordinator cleanup 的 Worker close 可能返回 draining 或未知；因此候选清理责任不能仅藏在将被销毁的 Query 对象中。读取 pin 的保守保留与 Registry 的资源预留分别判断，不能将成员失效视为来源读取终止。
+同时读取固定 DuckDB 2.0.0 源码包的 `src/planner/binder/tableref/bind_table_function.cpp` 与 `test/api/capi/v1/capi_table_functions.cpp`：Binder 通过 table function 的 bind 回调取得列名/类型，计算回调独立。继续使用现有 Schema 代理，只对已验证的 analysis-only 模板放开执行文件集合要求；真实执行仍严格要求固定来源，未用假路径或伪造空源代替描述。
 
-本次仅完成上述路径和测试断言的静态阅读；没有运行上游测试，没有证明全部快照 GC、远端失败/恢复及文件保留机制。候选状态、关闭围栏和服务级清理尚未实现或验证。
+`SqliteStore::acquire_read/release_read` 继续是已有持久读取保护的权威。执行规划仍可能取得并保守保留 pin；QueryService、SourceSnapshot 和 Worker 不增加持有、续租、释放或恢复能力。自动事务超时、读取资格失效及快照文件 GC 尚未实现，不据本次接口拆分宣称这些机制已闭合。

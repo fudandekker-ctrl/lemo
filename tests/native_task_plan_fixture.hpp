@@ -60,7 +60,7 @@ inline ExecutionPlan native_partitioned_scan(const std::vector<std::filesystem::
     scan.exchanges = {{1, 0, ExchangeKind::Hash, partitions, 1}};
     for (const auto &file : files) {
         PlanTask task; task.id = scan.tasks.size();
-        task.inputs = {{std::filesystem::absolute(file).lexically_normal(), {}}};
+        task.inputs = {{"file://"+std::filesystem::absolute(file).lexically_normal().string(), {}}};
         task.input_ports = {{scan.native_fragment->sources.front().port, {0}, PartitionReadKind::Source, 0}};
         task.output_ports = {{0, OutputLayout::Hash, partitions, 0, 1}};
         scan.tasks.push_back(std::move(task));

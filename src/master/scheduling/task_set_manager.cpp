@@ -475,6 +475,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             state.node = selected; state.cancel_sent=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
+            const auto cleanup_worker = nodes_[selected].descriptor();
+            scheduler.cleanup_workers_.emplace(std::make_tuple(cleanup_worker.endpoint.str(),
+                cleanup_worker.incarnation, cleanup_worker.registration), cleanup_worker);
 
             ++state.tries;
             state.history_index = history_.size();

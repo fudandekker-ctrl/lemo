@@ -17,10 +17,9 @@ struct ProducerPartition {
     uint32_t port = 0;
 };
 struct PlanInput {
-    // Exactly one source: coordinator-local file or selected producer partition.
-    std::filesystem::path file;
+    // Exactly one source: Worker-readable storage URI, selected producer, or empty.
+    std::string uri;
     std::optional<ProducerPartition> producer;
-    std::string uri = {};
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
 };

@@ -47,7 +47,7 @@ T01 历史验证：macOS 13.5.1 ARM64、本地/回环；完整回归 57/57。该
 T02 在现有入口新增内部表注册。Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
+./build/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
 ./build/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
 ```
 

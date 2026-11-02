@@ -99,7 +99,7 @@ psql "$CSPARK_FRONTEND_DSN" -c 'SELECT COUNT(*) AS n FROM business.orders'
 ```
 
 
-Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--table` 仍用于本地 Parquet 文件，HDFS 表使用 `--catalog-table`。HDFS INSERT 在任何 Catalog/存储访问前明确拒绝，尚未实现写入。
+Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--shared-table` 用于 Worker 可直接读取的本地 Parquet 文件，HDFS 表使用 `--catalog-table`。HDFS INSERT 在任何 Catalog/存储访问前明确拒绝，尚未实现写入。
 
 新增测试启动独立 Catalog、Worker 和 CLI 进程，以模拟 WebHDFS 提供无快照的 Iceberg 元信息，验证 EXPLAIN、SQL COUNT=0、引用回填与写入提前拒绝。空表不触发 Worker 的 HDFS 数据读取，不能据此宣称非空表全链路或真实集群已通过。
 

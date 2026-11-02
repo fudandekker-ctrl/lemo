@@ -10,6 +10,7 @@ from pathlib import Path
 from test_fixture_cleanup import cleanup_frontend
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,9 +52,12 @@ class Fixture:
         a=self.args;self.catalog=self.start([a.metadata,'127.0.0.1:0',self.root/'catalog'],'metadata')
         schema=self.root/'schema';schema.write_text('2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
         self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])
-        data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]}),data)
+        source_schema=pa.schema([pa.field(name,pa.int64(),metadata={b'PARQUET:field_id':str(index).encode()})
+                                 for index,name in enumerate(('user_id','amount'),1)])
+        data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]},schema=source_schema),data)
         # Prepare Catalog fixture data directly; query execution starts only at the resident master.
         self.run([Path(a.binary).parent/'metadata_seed_fixture',self.catalog,data,'3000'])
+        self.seed_reads=self.read_pins()
         self.master=self.start([a.binary,'coordinator-serve','127.0.0.1:0',self.root/'master',
                                 '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
                                 '--frontend-role',getpass.getuser()],'coordinator')
@@ -65,6 +69,7 @@ class Fixture:
                   '--master',self.master,'--socket-dir',self.socket,'--port',str(port),'--listen','127.0.0.1','--auth-local','trust','--password-file',password])
         self.run([sys.executable,ROOT/'scripts/pg_frontend.py','start',self.frontend]);self.pg_started=True
         self.run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
+        assert self.read_pins()==self.seed_reads,'frontend binding created a read pin'
         self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
         ready=self.root/'web-ready.json';log=(self.root/'web.log').open('w');self.logs.append(log)
         self.server=subprocess.Popen([sys.executable,str(ROOT/'tools/console/server.py'),'--frontend-dir',str(self.frontend),
@@ -85,6 +90,9 @@ class Fixture:
             if len(state['catalogs'])==1 and len(state['workers'])==2 and not state['errors']:return state
             time.sleep(.1)
         raise AssertionError(state)
+    def read_pins(self):
+        with sqlite3.connect((self.root/'catalog'/'catalog.db').as_uri()+'?mode=ro',uri=True) as database:
+            return database.execute('SELECT read_id,metadata,released FROM ice_reads ORDER BY catalog,read_id').fetchall()
     def query(self,sql,mode='execute'):
         job=self.api('/api/queries',{'sql':sql,'mode':mode,'partitions':4})
         deadline=time.monotonic()+45
@@ -135,6 +143,9 @@ def main():
             for manifest in manifests:manifest.rename(manifest.with_suffix('.avro.hidden'))
             binding=fixture.api('/api/catalog/resolve',{'table':'local.default.orders'})
             assert 'layout' in binding and 'layout_error' not in binding
+            preview=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
+            assert preview['status']=='succeeded' and preview['plan_origin']=='preview',preview
+            assert fixture.read_pins()==fixture.seed_reads,'binding/compile preview acquired a read pin'
         finally:
             for manifest in manifests:
                 hidden=manifest.with_suffix('.avro.hidden')
@@ -152,11 +163,14 @@ def main():
         assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('CSPARK_NATIVE_QUERY ')
         assert explain['plan_origin']=='preview' and not explain['stages'] and not explain['attempts']
         assert observations(fixture.master)==before
-        passed.append('resident compile-only produces no execution or Worker tasks')
+        assert fixture.read_pins()==fixture.seed_reads,'compile-only created a read pin'
+        passed.append('binding and compile-only preview create no pins or Worker tasks, including with unavailable manifests')
         expected=str(sum(i for i in range(3000) if i%17))
         query=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
         assert query['status']=='succeeded',query
         assert query['result']['rows']==[[expected]] and query['execution_id'],query
+        reads=fixture.read_pins()
+        assert len(reads)>len(fixture.seed_reads) and any(not row[2] for row in reads),'execution lost conservative snapshot protection'
         execution=fixture.api('/api/executions/'+query['execution_id'])
         assert execution['sql_query_id']==query['id'] and execution['attempts'] and execution['timings']
         assert sum(s['tasks'] for s in execution['stages'])>0 and any(s['parents'] for s in execution['stages'])
@@ -169,8 +183,10 @@ def main():
         with urlopen(fixture.url+'/api/queries/'+scan['id']+'/result') as response:
             rows=list(csv.reader(response.read().decode().splitlines()))
             assert response.headers['Content-Type'].startswith('text/csv') and len(rows)==3001 and any(r[1]=='\\N' for r in rows[1:])
+        before_bad=fixture.read_pins()
         bad=fixture.query('SELECT missing_column FROM business.orders')
         assert bad['status']=='failed' and bad['sqlstate']=='42703' and not bad['execution_id']
+        assert fixture.read_pins()==before_bad,'failed binding acquired a read pin'
         multiple=fixture.query('SELECT * FROM business.orders; SELECT * FROM business.orders')
         assert multiple['status']=='failed' and not multiple['execution_id']
         passed.append('bounded preview, full streamed CSV, NULL distinction, PG errors and multiple-statement rejection')

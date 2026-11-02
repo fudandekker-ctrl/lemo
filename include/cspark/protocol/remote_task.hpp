@@ -30,7 +30,7 @@ struct WorkerInventory {
 };
 
 
-enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
+enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };
 struct RemoteFile {
     Endpoint owner;
     std::string key;

@@ -144,21 +144,12 @@ BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t by
 BroadcastInputCache::~BroadcastInputCache() = default;
 std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
     ShuffleReadBudget &budget, const std::function<void()> &check_cancelled) {
-    return acquire_impl(query,request,budget,check_cancelled,false);
-}
-std::optional<BroadcastInputLease> BroadcastInputCache::acquire_source(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled) {
-    return acquire_impl(query,request,budget,check_cancelled,true);
-}
-std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, bool source) {
     check_cancelled();
-    const bool valid=source ? request.source.origin==InputOrigin::CoordinatorSource && request.expected_sha256.empty() :
-        request.source.origin==InputOrigin::ExchangeOutput && request.expected_sha256.size()==64 &&
+    const bool valid=request.source.origin==InputOrigin::ExchangeOutput && request.expected_sha256.size()==64 &&
         request.expected_sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
-    if (query.empty() || !valid)throw std::invalid_argument("input cache requires fixed source identity or selected block proof");
+    if (query.empty() || !valid)throw std::invalid_argument("input cache requires selected Exchange block proof");
     std::ostringstream identity;
-    identity << source << ' ' << std::quoted(query) << ' ' << std::quoted(request.source.owner.str()) << ' ' << std::quoted(request.source.key)
+    identity << std::quoted(query) << ' ' << std::quoted(request.source.owner.str()) << ' ' << std::quoted(request.source.key)
         << ' ' << request.source.bytes << ' ' << request.expected_sha256;
     const auto key = identity.str();
     std::shared_ptr<Impl::Entry> entry;
@@ -186,14 +177,6 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire_impl(const std::
         if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
         auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget, request.expected_sha256);
         check_cancelled();
-        // Selected Exchange blocks were verified while holding the successful
-        // owner's permit. Preserve the existing size check for fixed sources.
-        if (source) {
-            const auto actual = fingerprint_local_file(entry->path, check_cancelled);
-            check_cancelled();
-            if (actual.bytes != entry->bytes)
-                throw ShuffleFetchFailure(request.input, "broadcast source size differs from fixed input");
-        }
     } catch (...) {
         std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
         {

@@ -60,7 +60,7 @@ void validate_remote_envelope(const RemoteTask &task) {
                     "object input cannot carry network source");
             continue;
         }
-        require(file.origin == InputOrigin::Unknown || file.origin == InputOrigin::CoordinatorSource || file.origin == InputOrigin::ExchangeOutput,
+        require(file.origin == InputOrigin::Unknown || file.origin == InputOrigin::ExchangeOutput,
             "invalid input origin");
         require(valid_key(file.key) && file.owner.port && file.bytes == task.spec.inputs[i].bytes,
                 "invalid remote input");
@@ -92,8 +92,7 @@ std::string encode_remote_task(const RemoteTask &task) {
             out << (task.spec.inputs[i].empty ? "empty\n" : "object\n"); continue;
         }
         if (objects) out << "file ";
-        if (classified) out << (file.origin == InputOrigin::CoordinatorSource ? "source " :
-            (file.origin == InputOrigin::ExchangeOutput ? "exchange " : "unknown "));
+        if (classified) out << (file.origin == InputOrigin::ExchangeOutput ? "exchange " : "unknown ");
         out << std::quoted(file.owner.str()) << ' ' << std::quoted(file.key) << ' ' << file.bytes << ' '
             << std::quoted(file.fallback_key.empty() ? "" : file.fallback.str()) << ' ' << std::quoted(file.fallback_key) << '\n';
     }
@@ -141,9 +140,8 @@ RemoteTask decode_remote_task(const std::string &text) {
         RemoteFile file;
         if (version == "4" || version == "5" || version == "7" || version == "8") {
             std::string origin; in >> origin;
-            require(origin == "source" || origin == "exchange" || origin == "unknown", "invalid input origin");
-            file.origin = origin == "source" ? InputOrigin::CoordinatorSource :
-                (origin == "exchange" ? InputOrigin::ExchangeOutput : InputOrigin::Unknown);
+            require(origin == "exchange" || origin == "unknown", "retired or invalid input origin");
+            file.origin = origin == "exchange" ? InputOrigin::ExchangeOutput : InputOrigin::Unknown;
         }
         file.owner = Endpoint::parse(quoted(in));
         file.key = quoted(in);

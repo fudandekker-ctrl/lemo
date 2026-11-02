@@ -111,6 +111,7 @@ class MetadataClient {
     explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
     MetadataCatalogDescription describe_catalog_v2(const std::string &);
     MetadataTableDescription describe_table_v2(const MetadataTable &);
+    MetadataTableDescription describe_table_version(const MetadataTable &, const std::string &metadata_uri);
     MetadataTableDescription describe_layout(const MetadataTable &,const std::string &metadata_uri);
     void attach_catalog(const std::string &name, const std::string &connector,
                         const std::string &warehouse, const std::string &operation);

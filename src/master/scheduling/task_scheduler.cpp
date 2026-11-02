@@ -96,6 +96,14 @@ TaskSchedulerQuery::~TaskSchedulerQuery() {
 bool TaskSchedulerQuery::close_query(size_t worker) {
     return backend_->close_query(worker, query_);
 }
+bool TaskSchedulerQuery::close_query(const SchedulingWorker &worker) {
+    return backend_->close_query(worker, query_);
+}
+std::vector<SchedulingWorker> TaskSchedulerQuery::cleanup_workers() const {
+    std::vector<SchedulingWorker> result;
+    for (const auto &entry : cleanup_workers_) result.push_back(entry.second);
+    return result;
+}
 void TaskSchedulerQuery::withdraw(TaskSetManager &manager) {
     if (scheduling_.task_set_pending)
         scheduling_.task_set_pending(manager.execution_.stage_id, manager.execution_.round, 0);

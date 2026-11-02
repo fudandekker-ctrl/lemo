@@ -35,7 +35,7 @@ struct Comparison {
         return a.stage_id == b.stage_id && a.task_id == b.task_id && a.port == b.port && a.partition == b.partition;
     }
     static bool same(const PlanInput &a, const PlanInput &b) {
-        return a.file.native() == b.file.native() && optional(a.producer, b.producer) && a.uri == b.uri &&
+        return optional(a.producer, b.producer) && a.uri == b.uri &&
             a.empty == b.empty && a.range == b.range;
     }
     static bool same(const PlanInputPort &a, const PlanInputPort &b) {

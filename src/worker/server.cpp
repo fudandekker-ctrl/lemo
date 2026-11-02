@@ -1033,19 +1033,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<BroadcastInputLease> broadcast_leases;
         {
             PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
-            for(size_t i=0;i<spec.inputs.size();++i) {
-                const auto &source=entry->request.files[i];
-                if(!spec.inputs[i].range || !spec.inputs[i].uri.empty() || spec.inputs[i].empty ||
-                    source.origin!=InputOrigin::CoordinatorSource)continue;
-                const auto start=std::chrono::steady_clock::now();
-                auto lease=broadcast_cache->acquire_source(spec.identity.query_id,
-                    {static_cast<uint32_t>(i),source,{},{}},read_budget,check_cancel);
-                if(!lease)continue;
-                measurement.value.source_fetch_ns+=elapsed_ns(start);
-                measurement.value.source_bytes+=source.bytes;
-                spec.inputs[i].path=lease->path;cached_inputs.insert(static_cast<uint32_t>(i));
-                broadcast_leases.push_back(std::move(*lease));
-            }
             for (const auto &binding : entry->request.broadcast_inputs) {
                 const auto start = std::chrono::steady_clock::now();
                 const auto &source = entry->request.files[binding.first];
@@ -1089,10 +1076,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto finished = [&](uint32_t i, uint64_t elapsed, bool succeeded) {
             std::lock_guard<std::mutex> lock(measurements);
             const auto &file = entry->request.files[i];
-            auto &fetch_ns = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_fetch_ns :
-                (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns);
-            auto &fetch_bytes = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_bytes :
-                (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes);
+            auto &fetch_ns = file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns;
+            auto &fetch_bytes = file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes;
             fetch_ns += elapsed;
             if (succeeded) fetch_bytes += file.bytes;
         };

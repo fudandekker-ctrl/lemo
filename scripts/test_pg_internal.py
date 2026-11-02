@@ -169,8 +169,8 @@ def main():
             native_proxy.dropped = True  # Arm only the specific native commit fault below.
             _, endpoint = start([binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
                                  '--catalog', native_proxy.endpoint, '--internal-warehouse', warehouse,
-                                 '--internal-table', 'orders=orders', '--table', 'input=' + str(source), '--table', 'other=' + str(source),
-                                 '--table', 'input=' + str(source_second), '--table', 'other=' + str(source_second),
+                                 '--internal-table', 'orders=orders', '--shared-table', 'input=' + str(source), '--shared-table', 'other=' + str(source),
+                                 '--shared-table', 'input=' + str(source_second), '--shared-table', 'other=' + str(source_second),
                                  '--aqe-rule', 'coalesce=off',
                                  '--frontend-role', getpass.getuser(), '--frontend-role', 'native_writer',
                                  '--frontend-role', 'native_reader', '--consumer-lease-ms', '2500'], 'coordinator')
@@ -368,7 +368,8 @@ def main():
                             for ep in (worker_endpoint, second_endpoint)}
             for ep, counters in worker_stats.items():
                 assert all(counters[key] > 0 for key in
-                           ('completed_attempts', 'source_bytes', 'exchange_bytes', 'bytes_sent')), (ep, counters)
+                           ('completed_attempts', 'exchange_bytes', 'bytes_sent')), (ep, counters)
+                assert counters['source_bytes'] == 0 and counters['source_fetch_ns'] == 0, (ep, counters)
             # Query cleanup and the latest heartbeat inventory are independent.
             # Require both Workers to converge, rather than treating a stale
             # activity snapshot as an immediate resource leak.

@@ -542,7 +542,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if(verb=="tables"){identifier(call.name);identifier(call.ns);response.tables=router->tables(call.name,call.ns);return response;}
         if(verb=="table-describe" || verb=="table-exists") {
             table_identifier(call.table);
-            if(verb=="table-describe")response.table=router->table(call.table);
+            if(verb=="table-describe")response.table=router->table(call.table,call.root);
             else response.exists=router->exists(call.table);return response;
         }
         if(verb=="table-layout"){table_identifier(call.table);require(!call.root.empty(),"missing layout metadata URI");response.table=router->table_layout(call.table,call.root);return response;}
@@ -744,6 +744,14 @@ struct Service::Impl : wire::Metadata::CallbackService {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="table-describe";call.table=protobuf::from_wire(*request);
             const auto value=execute(call);*response=protobuf::to_wire(value.table);
+        });},false);
+    }
+    grpc::ServerUnaryReactor *DescribeTableVersion(grpc::CallbackServerContext *context,const wire::MetadataDescribeVersionRequest *request,wire::MetadataTableDescription *response) override {
+        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");
+            require(!request->metadata_uri().empty(),"missing description metadata URI");
+            Command call;call.action="table-describe";call.table=protobuf::from_wire(request->table());call.root=request->metadata_uri();
+            *response=protobuf::to_wire(execute(call).table);
         });},false);
     }
     grpc::ServerUnaryReactor *TableExists(grpc::CallbackServerContext *context,const wire::MetadataTable *request,wire::BoolResponse *response) override {
