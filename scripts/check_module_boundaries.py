@@ -13,6 +13,7 @@ ALLOWED = {
     "protocol": {"protocol", "common", "transport", "storage"},
     "plan": {"plan", "common", "protocol", "storage", "duckdb"},
     "executor": {"executor", "common", "duckdb"},
+    "optimizer": {"optimizer", "plan", "common"},
     "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},

@@ -91,7 +91,8 @@ private:
     ExchangeReuseAnalysis proof_;
     std::map<OutputRef,OutputRef> references_;
 };
-PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &,
+// Mandatory pure contract verification, independent of optional selection.
+void validate_physical_exchange_reuse_analysis(const PreparedPhysicalPlan &,
     const PartitionedPhysicalPlan &, const ExchangeReuseAnalysis &, const ExchangeReuseProofVerifier &);
 void validate_physical_exchange_reuse(const PreparedPhysicalPlan &, const PartitionedPhysicalPlan &,
     const PhysicalExchangeReusePlan &, const ExchangeReuseProofVerifier &);

@@ -690,63 +690,27 @@ void statistics_contract() {
     check(copied.plan().estimates().empty(), "replacement retained stale estimates");
     auto prepared = p::prepare_physical_plan(std::move(draft));
     check(prepared.plan().estimates().at(output).bytes == 160, "preparation lost planning statistics");
-    check(p::PhysicalOptimizerOptions{}.auto_broadcast, "automatic broadcast default is disabled");
 }
-void broadcast_selection_contract() {
-    p::BroadcastSelectionInput input;
-    input.hash_keys_supported = true; input.ports = {{7,9}};
-    p::PhysicalOptimizerOptions options;
-    const auto choose = [&](p::JoinType type, std::optional<uint64_t> left,
-                            std::optional<uint64_t> right) {
-        input.type = type; input.bytes = {{left,right}};
-        return p::select_broadcast_join(input, options);
-    };
-    check(options.auto_broadcast && options.auto_broadcast_threshold_bytes == 10*1024*1024,
-        "Spark automatic broadcast defaults changed");
-    check(!choose(p::JoinType::Inner, {}, {}).build_port, "unknown sizes selected broadcast");
-    check(choose(p::JoinType::Inner, 100, {}).build_port == 7, "known left requires right statistics");
-    check(choose(p::JoinType::Inner, {}, 100).build_port == 9, "known right requires left statistics");
-    check(choose(p::JoinType::Inner, 100, 200).build_port == 7, "smaller left not selected");
-    check(choose(p::JoinType::Inner, 200, 100).build_port == 9, "smaller right not selected");
-    check(choose(p::JoinType::Inner, 100, 100).build_port == 9, "equal sizes did not prefer right");
-    const uint64_t threshold = options.auto_broadcast_threshold_bytes;
-    check(choose(p::JoinType::Inner, threshold, {}).build_port == 7, "threshold equality was excluded");
-    check(!choose(p::JoinType::Inner, threshold+1, UINT64_MAX).build_port, "oversized inputs selected broadcast");
-    check(choose(p::JoinType::Left, 1, 100).build_port == 9, "Left Join broadcast its preserved side");
-    check(!choose(p::JoinType::Left, 1, {}).build_port, "Left Join used illegal small side");
-    check(choose(p::JoinType::Right, 100, 1).build_port == 7, "Right Join broadcast its preserved side");
-    for (auto type : {p::JoinType::LeftSemi,p::JoinType::LeftAnti})
-        check(choose(type, 1, 100).build_port == 9, "semi/anti Join chose an illegal side");
-    for (auto type : {p::JoinType::Full,p::JoinType::Cross,p::JoinType::RightSemi,p::JoinType::RightAnti})
-        check(!choose(type, 1, 1).build_port, "unsupported broadcast Join selected a side");
-    options.auto_broadcast = false;
-    check(choose(p::JoinType::Inner, 1, 1).reason == "automatic-disabled", "off switch did not suppress Auto");
-    options.join_policy = p::JoinSelectionPolicy::BroadcastRight;
-    options.auto_broadcast_threshold_bytes = -1;
-    check(choose(p::JoinType::Inner, {}, {}).build_port == 9,
-        "explicit broadcast depended on automatic switch, threshold or statistics");
-    rejects([&]{choose(p::JoinType::Full, 1, 1);}, "explicit broadcast bypassed Join legality");
-    options.join_policy = p::JoinSelectionPolicy::Shuffle;
-    options.auto_broadcast = true;
-    check(choose(p::JoinType::Inner, 1, 1).reason == "explicit-shuffle", "explicit Shuffle lost precedence");
-    options.join_policy = p::JoinSelectionPolicy::Auto;
-    check(choose(p::JoinType::Inner, 0, 0).reason == "threshold-disabled", "negative threshold did not disable Auto");
-    options.auto_broadcast_threshold_bytes = 0;
-    check(choose(p::JoinType::Inner, 0, {}).build_port == 7, "known zero bytes became unknown");
-    check(!choose(p::JoinType::Inner, 1, 1).build_port, "zero threshold admitted positive bytes");
-    input.hash_keys_supported = false;
-    check(choose(p::JoinType::Inner, 0, 0).reason == "unsupported-hash-keys", "unsupported keys admitted broadcast");
-    options.join_policy = p::JoinSelectionPolicy::BroadcastRight;
-    rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "explicit broadcast bypassed key support");
-    input.ports = {{7,7}};
-    rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
+void hash_reuse_preparation_boundary() {
+    auto base = narrow_plan();
+    p::PhysicalPreparationOptions options;
+    p::HashPartitioningReusePlan selected{base.plan().identity(),base.plan().session(),{{p::NodeId(3),0}}, {}};
+    options.hash_reuse = selected;
+    const auto prepared = p::prepare_physical_plan(base.clone(),options);
+    check(prepared.properties().at({p::NodeId(3),0}).partitioning.kind == p::PartitioningKind::Unknown,
+        "selection invented a Hash fact for unknown source layout");
+    options.hash_reuse->identity.revision += 1;
+    rejects([&]{p::prepare_physical_plan(base.clone(),options);}, "preparation accepted stale Hash selection");
+    options.hash_reuse = selected;
+    options.hash_reuse->retained_outputs.insert({p::NodeId(1),0});
+    rejects([&]{p::prepare_physical_plan(base.clone(),options);}, "preparation accepted unsupported propagation");
 }
 int main() {
     try {
         native_type_boundaries();
         retained_hash_contract();
+        hash_reuse_preparation_boundary();
         statistics_contract();
-        broadcast_selection_contract();
         const p::RegionRef ref{p::SessionId(1),p::RegionId(1)};
         p::NodeDescription demand{p::NodeId(1),{},{{0,p::DatasetId(1),columns(1,true)}},{ref},{}};
         p::SingleRegionSpec spec;

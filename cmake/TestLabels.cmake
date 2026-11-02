@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(ut
+  physical_optimizer
   worker_input_budget
   catalog catalog_gc console_diagnostics dataset executor
   immutable_file native_physical_contract native_plan native_query_contract
@@ -95,6 +96,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  physical_optimizer
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   native_physical_reuse native_physical_adaptive
   native_physical_optimizations

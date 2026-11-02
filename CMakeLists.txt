@@ -52,7 +52,8 @@ endif()
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_storage_base cspark_transport)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp
-  src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp)
+  src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp
+  src/plan/physical_reuse.cpp src/plan/physical_optimization.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_query_plan cspark_protocol)
 
 # Backend plans and execution share native type values. The frontend/query,
@@ -75,6 +76,11 @@ target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRAR
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
 target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
 
+# Optional distributed choices depend only on owned plan contracts.
+cspark_module(cspark_physical_optimizer src/optimizer/broadcast.cpp src/optimizer/exchange_reuse.cpp
+  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp)
+target_link_libraries(cspark_physical_optimizer PUBLIC cspark_plan)
+
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
@@ -82,7 +88,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/server.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
-cspark_module(cspark_master_planning src/master/planning/physical_reuse.cpp src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
+cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
   src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
@@ -107,7 +113,7 @@ target_link_libraries(cspark_transaction PUBLIC cspark_table)
 # Current cross-role convenience entry points, not role-owned services.
 cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp src/cli/worker_host.cpp)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
-target_link_libraries(cspark_entry PUBLIC cspark_master cspark_transaction cspark_metadata_client cspark_duckdb_planning cspark_worker)
+target_link_libraries(cspark_entry PUBLIC cspark_physical_optimizer cspark_master cspark_transaction cspark_metadata_client cspark_duckdb_planning cspark_worker)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)
 target_compile_options(cspark PRIVATE -Wall -Wextra -Wpedantic)
@@ -130,14 +136,17 @@ function(cspark_forbid_dependencies target)
     endif()
   endwhile()
 endfunction()
-set(cspark_role_targets cspark_pg cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_duckdb_planning)
+set(cspark_role_targets cspark_pg cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_duckdb_planning cspark_physical_optimizer)
 foreach(foundation cspark_cluster_client cspark_common cspark_storage_base cspark_transport cspark_query_protocol cspark_query_plan cspark_protocol cspark_plan cspark_duckdb_types)
   cspark_forbid_dependencies(${foundation} ${cspark_role_targets} cspark_executor)
 endforeach()
-cspark_forbid_dependencies(cspark_duckdb_planning cspark_pg cspark_frontend_runtime
+cspark_forbid_dependencies(cspark_duckdb_planning cspark_physical_optimizer cspark_pg cspark_frontend_runtime
   cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_executor)
 cspark_forbid_dependencies(cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_executor cspark_entry)
 cspark_forbid_dependencies(cspark_master_planning ${cspark_role_targets} cspark_executor)
+cspark_forbid_dependencies(cspark_physical_optimizer cspark_master_planning cspark_duckdb_planning
+  cspark_pg cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table
+  cspark_transaction cspark_entry cspark_executor)
 cspark_forbid_dependencies(cspark_worker_client ${cspark_role_targets} cspark_executor)
 cspark_forbid_dependencies(cspark_master cspark_frontend_runtime cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry)
 cspark_forbid_dependencies(cspark_worker cspark_frontend_runtime cspark_master cspark_catalog cspark_table cspark_transaction cspark_entry)
@@ -497,6 +506,10 @@ if(BUILD_TESTING)
   target_link_libraries(native_analysis_network_test PRIVATE cspark_duckdb_planning cspark_master cspark_frontend_runtime)
   add_test(NAME native_analysis_network COMMAND native_analysis_network_test)
   set_tests_properties(native_analysis_network PROPERTIES TIMEOUT 30)
+  add_executable(physical_optimizer_test tests/optimizer/physical_optimizer_test.cpp)
+  target_link_libraries(physical_optimizer_test PRIVATE cspark_physical_optimizer)
+  add_test(NAME physical_optimizer COMMAND physical_optimizer_test)
+  set_tests_properties(physical_optimizer PROPERTIES TIMEOUT 30)
   add_executable(native_physical_pipeline_test tests/native_planning/physical_pipeline_test.cpp)
   target_link_libraries(native_physical_pipeline_test PRIVATE cspark_entry)
   add_test(NAME native_physical_pipeline COMMAND native_physical_pipeline_test)

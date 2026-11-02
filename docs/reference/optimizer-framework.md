@@ -4,7 +4,19 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-必要物理属性准备与 RDD 展开由 master 负责；自有物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由 master 安装代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 不属于当前能力；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 不属于当前能力；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+## 独立 PP 优化模块
+
+`cspark_physical_optimizer` 的公开入口为 `optimizer/physical.hpp`，只链接 `cspark_plan`。`src/optimizer/broadcast.cpp` 拥有 `select_broadcast_join` 和 `optimize_physical_plan`；`src/optimizer/exchange_reuse.cpp` 拥有 `select_physical_exchange_reuse`；`hash_partitioning.cpp` 和 `window_group_limit.cpp` 分别拥有 Hash 利用与局部排名选择。保留 `cspark::physical` 名字空间、原选择顺序、大小阈值、开关、诊断及拒绝行为，不增加总开关或动态插件 ABI。
+
+组合层 `cli/sql_execution.cpp` 显式链接并调用优化库。必需的 `prepare_physical_plan`、RDD/Stage 展开不依赖优化库；基础 plan 与原生桥接也不能反向链接它。`BroadcastSelection` 等已有计划诊断值继续归 plan。`validate_physical_exchange_reuse_analysis` / `validate_physical_exchange_reuse` 归 `plan/physical_reuse.cpp`：选择时和展开前均按原条件验证，关闭选择不关闭合同校验。原生计算等价分析及同步 proof verifier 继续归 native_planning。
+
+输入为携带可选规模估计的 DraftPhysicalPlan 和 PhysicalOptimizerOptions；输出仍为待必要准备的 DraftPhysicalPlan。后置复用入口接收 PreparedPhysicalPlan、PartitionedPhysicalPlan、ExchangeReuseAnalysis 及同步证明回调，输出只读 PhysicalExchangeReusePlan。未知规模保留 Hash，损坏合同报错，不吞异常回退。没有新增统计采集、成本模型或多候选搜索。
+
+Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接给必要准备/原生构造；窄依赖/Union 组合仍在 Stage 编译阶段，AQE coalesce 仍在运行时入口。长期边界及扩展目标见[独立优化器设计](../design/physical-plan.md#独立的分布式-pp-优化器)。
+
+`physical_optimizer` 独立测试仅链接优化库，维护广播选择的默认值、合法侧、阈值、未知、显式策略与关闭反例，以及 Hash 选择范围/身份和 Window 上界/并列首次选择；真实编译/执行及复用证明继续由 `native_physical_contract`、`native_physical_adaptive`、`native_physical_reuse` 和相关物理管线维护。运行结果需读取 runner 报告，不以构建目标独立代替执行验证。
+
 ## 可选优化的独立开关
 
 原生逻辑优化配置直接应用各规则开关；JoinOrder 与 BuildSideProbeSide 由各自开关控制。为保留分布式证明所需的逻辑 Window，`WINDOW_SELF_JOIN` 和 `TOP_N_WINDOW_ELIMINATION` 固定禁用。
@@ -31,7 +43,7 @@
 
 ## 已有单键 Hash 分区利用
 
-`PhysicalPreparationOptions::reuse_hash_partitioning` / `NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。关闭时 PartitionLocal / HashPartitionedJoin 不公布新增 Hash 属性和候选，恢复保守准备；真实 HashExchange 的事实与必要检查保持生效。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
+`NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。组合层调用 `select_hash_partitioning_reuse`，将带 PlanIdentity/SessionId 的输出与消费者选择记录放入 `PhysicalPreparationOptions::hash_reuse`；准备层先验证身份/准入，再从实际输入推导保证。直接调用底层 prepare 而不提供记录时采用保守准备，不隐式调用优化器。关闭时 PartitionLocal / HashPartitionedJoin 不公布新增 Hash 属性和候选，恢复保守准备；真实 HashExchange 的事实与必要检查保持生效。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
 
 从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project 和 Inner HashJoin 传播。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
 
@@ -40,6 +52,14 @@
 迁移依据为旧提交 `9f56c573` 的真实 HashExchange → Filter/直接 Project/Inner Join 证明，以及 Spark **v4.0.1** 的 [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[partitioning.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)、[AliasAwareOutputExpression](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala)、[ShuffledJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledJoin.scala) 和 [PlannerSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala)。采用先满足后补交换、保留直接列和 Inner 两侧候选机制；沿本项目 owned ValueId、固定桶数及 DuckDB Hash/比较语义适配，不迁移 Spark JVM 对象、一般表达式别名枚举、桶数重选或旧 Stage 融合。未运行上游测试，也未迁移上游全部分区优化。
 
 验证入口：`native_physical_contract` 的候选/键/Hash合同边界，`native_physical_pipeline` 的连续 Join 开关对照及双 Worker 行袋，`task_protocol` 的格式21/Task30编解码和降级拒绝；真实验证结果以本次 runner 报告为准。
+
+## WindowGroupLimit 的独立选择接口
+
+`plan/physical_optimization.hpp` 定义 `WindowGroupLimitCandidate`（调用内窗口编号、函数序号、已证明上界）和同步 `WindowGroupLimitSelector`。桥接 `collect_window_limits` 负责原生安全证明与绑定，`select_window_group_limits` 在独立优化库中选每窗口最小上界、相同上界保留首次候选，不增加 row_number 优先或成本阈值；现有 1..1000 上界资格保持。
+
+`PhysicalBuildOptions::window_group_limit_selector` 由生产组合层按原 `NativeOptimizerRule::WindowGroupLimit` 开关注入；未注入时底层 build 保留完整 Window，不自行执行规则。`validate_window_group_limit_selection` 在 plan 中核对每个返回项来自当前候选、每窗口至多一次，拒绝虚构窗口/函数/上界；桥接验证后才构造并冻结局部候选区域。最终 Window/Filter、Task/Worker 的真实树验证和传输版本均不变。
+
+`native_window_group_limit` 保留原多 Worker 结果/开关/不支持形状反例，并验证无选择器的保守图、真实选择器交接及篡改选择拒绝。完整语义资格见[窗口合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。
 
 ## 初始自动广播的选择合同
 
