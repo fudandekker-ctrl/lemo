@@ -732,6 +732,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 本批最终报告 `runs/test-runner/20261102T092654Z-55b3037b/report.json`：joins 20.06 秒、join_keys 12.47 秒、join_trees 16.57 秒、scopes 16.59 秒、set_operations 14.00 秒全部通过；runner 39 项和 documentation 6 项通过。预检确认实际注册与资源标签，运行包含独立缓存撤权前提及原结果/错误/排序断言。产品实现没有变化，未重复无关聚合/窗口/标量或全仓回归；counts 的浮点键失败及此前一次 ROLLUP 超时的未定位记录继续保留。
 
+### 核心入口与窗口值测试按行为拆分
+
+`pg_native_query` 保留基础查询/编译/Explain/CLI、单源扫描与聚合、缓存和关系/函数 ACL；排序/Top-N/截取、空域与 NULL 参数、负值错误及 CLI Explain 迁至 `pg_native_query_ordering`；Portal 分批/回滚、真实 Join 派发后取消与后续会话可用性迁至 `pg_native_query_protocol`。原 ACL 仍与其 native_cached/native_single 前提同组，不复制 Prepared Statement 用例。`pg_native_query_windows` 保留排名/聚合窗/动态帧与关系 ACL，窗口值/FILTER/统计、NTILE Describe/Portal 和函数 ACL 迁至 `pg_native_query_window_values`，独立建立原权限角色。职责归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。原 core 场景语句 AST 多重集、窗口场景逐语句对照均保留；只增加独立排序组的 CLI 路径变量和窗口值组的角色前提，拆开原总 PASS 文本。默认集合包含全部新入口，原 SQL/结果/错误、数据、双 Worker、五分区请求与 180 秒期限不变；不改产品机制、浮点键、覆盖或性能配置。
+
+本批最终报告 `runs/test-runner/20261102T093637Z-0ad9aa2a/report.json`：core 21.02 秒、ordering 12.07 秒、protocol 7.01 秒、windows 34.10 秒、window_values 14.47 秒全部通过；runner 39 项、documentation 6 项通过。独立入口实际观察原关系/函数撤权、排序参数错误、Portal 分批/回滚、真实派发后取消及会话恢复、窗口边界和 NTILE 类型/函数 ACL。产品实现未变，仅补本次拆分入口的验证；未重跑其他原生组或全仓，不覆盖 counts 已知浮点失败，也不把耗时比较作提速结论。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
