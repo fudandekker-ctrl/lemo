@@ -29,6 +29,7 @@ cspark_label_tests(it
   typed_execution worker_execution worker_node worker_resources
 )
 cspark_label_tests(e2e
+  pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   console_resident external_catalog pg_aggregate_demand pg_boolean_exists pg_calendar_expression
   pg_comparison_exists pg_compound_exists pg_conditional_decimal_avg pg_domain_adoption pg_expression_exists
@@ -44,6 +45,7 @@ cspark_label_tests(engineering
   module_boundaries
 )
 cspark_label_tests(master
+  pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   cluster_membership_gc cluster_membership_scale cluster_registry cluster_service consumption
   dataset master_control membership_wire native_analysis_network native_insert_contract
@@ -57,6 +59,7 @@ cspark_label_tests(master
   result_cursor scheduler_retry scheduler_scale stage_statistics
 )
 cspark_label_tests(worker
+  pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
   executor native_fragment_network native_plan network_cluster network_concurrent_recovery
@@ -70,6 +73,7 @@ cspark_label_tests(worker
   worker_execution worker_node worker_resources
 )
 cspark_label_tests(frontend
+  pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   console_resident native_analysis_network pg_adapter pg_aggregate_demand pg_boolean_exists
   pg_calendar_expression pg_comparison_exists pg_compound_exists pg_conditional_decimal_avg pg_custom_scan
@@ -91,6 +95,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   native_physical_reuse native_physical_adaptive
   native_physical_optimizations
   dataset native_analysis native_analysis_network native_fragment_codec
@@ -105,6 +110,7 @@ cspark_label_tests(plan
   typed_execution
 )
 cspark_label_tests(protocol
+  pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
   membership_wire native_analysis_network pg_adapter pg_aggregate_demand pg_boolean_exists
   pg_calendar_expression pg_comparison_exists pg_compound_exists pg_conditional_decimal_avg pg_domain_adoption

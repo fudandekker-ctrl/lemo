@@ -45,14 +45,14 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ### 现有入口如何承接
 
-现有入口已按实际跨越的生产边界归类；完整名单由 `cmake/TestLabels.cmake` 维护。混合入口按其真实交接归 IT，或按正式产品链路归 E2E，不因其中含值断言而归 UT。混合入口内部按行为逐步拆开；已经拆分的入口与断言归属见下表和夹具职责节。
+现有入口已按实际跨越的生产边界归类；完整名单由 `cmake/TestLabels.cmake` 维护。混合入口按其真实交接归 IT，或按正式产品链路归 E2E，不因其中含值断言而归 UT。混合入口内部按行为逐步拆开；已经拆分的入口与断言归属见下表和夹具职责节，resident 语义入口的逐项归属见[入口说明](runner.md#resident-专项的夹具与公共检查)。
 
 | 目标责任 | 当前入口示例 | 使用与迁移边界 |
 |---|---|---|
 | 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics`、`worker_input_budget` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
 | 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
-| 正式入口产品行为 | `pg_resident`、`pg_resident_protocol`、`pg_native_query`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
+| 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
 | 存储/表格式互操作 | `s3_scan`、`s3_write`、`hdfs_bridge`、`iceberg_scan`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
 | 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`，以及 `pg_resident --case tpcds-local` | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
 
@@ -260,7 +260,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 后端、扫描与表测试通过直接 owned 计划覆盖其合同；SQL 前端专项使用真实 resident PG，二者不能互相代替。普通文件、内部表、Hudi/Iceberg 与独立 oracle 的准备分别归对应夹具，不能为了减少进程而删掉隔离、快照或故障检查。
 
-`pg_resident` 拥有公共 SQL、关系计算与 live AQE 检查；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。二者各自启动与清理 fixture，运行其中一项不代表另一项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
+`pg_resident` 拥有公共绑定与代表查询检查，窗口、关系组合、值/参数及 live AQE 分别归 `pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。各入口各自启动与清理 fixture，运行其中一项不代表其他项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
 
 ### 已拆分场景的断言所有权
 
@@ -273,6 +273,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
 | `native_physical_pipeline` | IT：物理准备合同、关系场景及结果/错误与 oracle 的真实交接 | 不再附带优化组合整组 |
 | `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations` | IT：分别拥有 Exchange/Hash 复用，coalesce/广播，窄管线/Union/计算键及组合 | 各自独立双 Worker fixture，原优化断言按组迁入，保持 60 秒超时；`native_window_group_limit` 独立 |
+| `pg_resident_windows` / `pg_resident_relations` / `pg_resident_values` / `pg_resident_aqe` | E2E：分别拥有窗口、关系组合、值/参数及 live AQE | 从默认大包迁出，独立模块显式接收夹具；原断言、SQL、双 Worker/三分区和超时保留，逐项边界见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_resident_protocol` | E2E：正式 PG 协议和故障生命周期 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
 
 PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... stored_bytes=...` 或优化器描述文字；正式入口保留原 SQL 行袋、当前 native 计划及显式开关验证，分布证明、统计和合法广播侧由物理管线的合同与自适应组维护。生命周期组显式准备原来由 SQL 大包提供的 oracle orders 视图，不依赖另一测试先运行。

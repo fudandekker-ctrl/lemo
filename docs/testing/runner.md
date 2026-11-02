@@ -52,7 +52,18 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 ## resident 专项的夹具与公共检查
 
-`pg_resident`（不指定 case）拥有公共 DECIMAL 往返/错误、固定 Q96/Q19、关系计算与 live AQE 检查；`pg_resident_protocol` 使用 `--case resident-lifecycle` 独立运行 PG 协议与故障生命周期，不重复前者的 SQL 大包。两者及其他专项仍独立启动自己的 PG/master/Worker，保留其全部场景、分区数和故障检查。单独运行专项不代表公共检查也已通过。
+resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
+
+| 入口 | 拥有的场景 | 源码 |
+|---|---|---|
+| `pg_resident` | 公共 DECIMAL 往返/错误、绑定一致性、固定 Q96/Q19、统计/优化器及 DISTINCT ON、Join USING 代表检查 | `test_pg_resident.py` |
+| `pg_resident_windows` | 排名、整窗/累计窗、帧与 NULL/空输入、固定 Q49/Q51/Q63/Q12 | `pg_resident_windows.py` |
+| `pg_resident_relations` | 集合 DISTINCT/ALL、Outer Join、派生表/CTE、嵌套排序和 UNION 行袋 | `pg_resident_relations.py` |
+| `pg_resident_values` | 标量与聚合值、类型转换、错误、参数重绑定、跨关系值语义及固定 Q71 | `pg_resident_values.py` |
+| `pg_resident_aqe` | live Portal 下的聚合/Join coalesce、物化快照、安装顺序、最终行袋及拒绝旧 resume 入口 | `pg_resident_aqe.py` |
+| `pg_resident_protocol` | PG 协议与故障生命周期 | `pg_resident_lifecycle.py` |
+
+四个语义入口分别使用 `--case resident-windows` / `resident-relations` / `resident-values` / `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 执行/Shuffle 总计检查归 `pg_resident`，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的大场景及其他专属分支继续保留，后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
 
 明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
 
