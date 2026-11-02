@@ -3126,7 +3126,7 @@ print(json.dumps(result))
             assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
 
 
-            print('PASS native metadata build sides, stored bytes, explicit Shuffle policy, AQE lifecycle and rows',root)
+            print('PASS native plans, explicit Shuffle policy, AQE lifecycle and SQL row bags',root)
             if args.case=='optimizer':return
         if args.case in (None,'optimizer-next'):
             query('SET join_collapse_limit=1');query('SET from_collapse_limit=1')
@@ -7746,16 +7746,8 @@ print(json.dumps(result))
             diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
             assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
             events=diagnostic['events'];rule='coalesce'
-            if not join:
-                assert not any(e['phase']=='activation' or (e['phase']=='candidate' and e['outcome']=='selected') for e in events),diagnostic
-                assert any(e['phase']=='eligibility' and e['outcome']=='unsupported-shape' for e in events),diagnostic
-                evidence=root/label;shutil.copytree(job,evidence)
-                client.socket.sendall(execute_aqe(0)+packet(b'H'))
-                rest,errors,_,kind=client.read_until(b's');assert not errors and kind==b'C',(errors,kind)
-                assert Counter(map(tuple,aqe_first+rest))==Counter(map(tuple,aqe_expected))
-                client.socket.sendall(packet(b'C',b'Saqe_stmt\0')+packet(b'S'));client.read_until(b'Z')
-                (root/(label+'-acceptance.json')).write_text(json.dumps({'sql':aqe_sql,'rows':len(aqe_first+rest),'eligibility':'native terminal INNER Join only; aggregate unchanged','diagnostics':diagnostic},indent=2)+'\n')
-                return
+            # Current coalesce accepts both unary aggregate and binary Join read groups.
+            # Both must prove their input snapshots, installation order and task reduction.
             activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
             assert activated and any(e['phase']=='candidate' and e['rule']==rule and e['outcome']=='selected' for e in events),diagnostic
             assert not any(e['phase'] in ('publication','writer-install') for e in events),diagnostic
