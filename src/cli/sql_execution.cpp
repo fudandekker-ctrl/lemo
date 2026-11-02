@@ -85,7 +85,11 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             if(binding==program.nodes.front().inputs.end())throw physical::InvalidPhysicalPlan("adaptive region key binding missing");
             key.port=binding->external;
         }
-        context->regions.emplace(stage.id,AdaptivePhysicalRegion{*request,*stage.native_fragment,keys,!join_fragment.join_keys});
+        const bool ordinary=!join_fragment.join_keys && !join_fragment.state_codec && !join_fragment.composition &&
+            !join_fragment.window && !join_fragment.window_frames && !join_fragment.window_values && !join_fragment.window_ranges &&
+            !join_fragment.topn && !join_fragment.range && !join_fragment.any_join && !join_fragment.set_operations &&
+            !join_fragment.values && !join_fragment.subqueries && !join_fragment.generators && join_fragment.output_lineage.empty();
+        context->regions.emplace(stage.id,AdaptivePhysicalRegion{*request,*stage.native_fragment,keys,ordinary});
         if(region)envelopes.emplace(request->node.id,*stage.native_fragment);
     }
     context->encode = [session,envelopes=std::move(envelopes)](const physical::FragmentRequest &request) {

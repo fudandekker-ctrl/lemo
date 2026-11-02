@@ -285,7 +285,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             total_inputs += task.inputs.size();
             for (const auto &output : task.output_ports) total_blocks += partitioned_output(output.layout) ? output.buckets : 1;
-            require(total_blocks <= 100000 && total_inputs <= 100000, "physical graph metadata limit");
+            if(total_blocks>100000 || total_inputs>100000)throw PlanCapacityExceeded("physical graph metadata limit");
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");

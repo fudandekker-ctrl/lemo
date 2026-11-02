@@ -85,6 +85,10 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
         }
     }return true;
 }
+bool candidate_fits(const ExecutionPlan &plan,const std::string &query) {
+    try { (void)encode_plan(plan,query);return true; }
+    catch(const PlanCapacityExceeded &) { return false; }
+}
 void append_input(PlanTask &task,PlanInputPort &port,const ProducerPartition &ref) {
     port.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ref});
 }
@@ -172,7 +176,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 (void)replacement.selected_node->derive_output_properties(children);
                 result.selected_node=replacement.selected_node;
                 result.rule=AdaptiveRule::Broadcast;
-                if(!rebind_consumers(plan,result,mapping))return {};validate_plan(result.plan);return result;
+                if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result.plan,result.query_id))return {};return result;
             }
         }
     }
@@ -224,6 +228,6 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     auto replacement=request;replacement.partition_pairs=true;const auto encoded=context.encode(replacement);
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
     updated.native_fragment=encoded.fragment;result.selected_node=request.selected_node;result.rule=AdaptiveRule::Skew;
-    if(!rebind_consumers(plan,result,mapping))return {};validate_plan(result.plan);return result;
+    if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result.plan,result.query_id))return {};return result;
 }
 } // namespace cspark

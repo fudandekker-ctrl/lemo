@@ -311,7 +311,7 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
         fragment.build_id == native_fragment_build_id, "unsupported native fragment format/engine/build");
     require((fragment.format_version==27)==fragment.partition_pairs,"partition pair capability requires format27");
     if(fragment.partition_pairs)require(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.sources.size()==2 && !fragment.join_keys &&
-        !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range && !fragment.any_join &&
+        !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.window_frames && !fragment.window_values && !fragment.window_ranges && !fragment.topn && !fragment.range && !fragment.any_join &&
         !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"partition pairs require clean Hash Join");
     require(fragment.output_lineage.size()<=10000 && (fragment.format_version==21)==!fragment.output_lineage.empty(),"native lineage requires format21");
     if(fragment.format_version==21) {
@@ -644,7 +644,7 @@ TaskSpec decode_task_spec(const std::string &text) {
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
         spec.native_fragment = native_fragment(in);
-        require(!is_native_region(*spec.native_fragment) || version == 36 || version == 37, "native region requires Task36");
+        require(!is_native_region(*spec.native_fragment) || version >= native_task_protocol(*spec.native_fragment), "native region Task capability mismatch");
         require(spec.native_fragment->format_version != 23 || version == 32 || version == 34, "Union local requires Task32");
         require(spec.native_fragment->format_version != 24 || version == 33 || version == 34, "Grouped Union requires Task33");
         require(spec.native_fragment->format_version!=27 || version==37,"Partition pairs require Task37");

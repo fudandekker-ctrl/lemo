@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <stdexcept>
 
 #include "cspark/protocol/task.hpp"
 #include "cspark/common/schema.hpp"
@@ -7,6 +8,11 @@
 #include <optional>
 
 namespace cspark {
+
+class PlanCapacityExceeded : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 enum class PartitionRule { DuckDBHash };
 
