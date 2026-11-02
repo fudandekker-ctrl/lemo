@@ -292,6 +292,16 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     bool removed=false, repair_started=false, repair_completed=false;
     const auto job=root/"query";
     hooks.place_offers=[&](auto &offers,size_t start,const cspark::TaskIdentity &id) {
+        if(id.stage_id==1 && id.attempt_id==0 && !removed) {
+            // This scenario requires a RUNNING unrelated sibling before
+            // injecting FetchFailed. Independent preparation may make the
+            // consumer ready before that sibling's first Submit is accepted.
+            const cspark::TaskIdentity sibling_id{id.query_id,2,0,0};
+            const auto inventory=client.inventory(instance);
+            if(std::find(inventory.active_attempts.begin(),inventory.active_attempts.end(),
+                    cspark::remote_task_key(sibling_id))==inventory.active_attempts.end() ||
+                client.status(instance,sibling_id).state!="running") return decltype(place(offers,start,id)){};
+        }
         auto assigned=place(offers,start,id);
         if(!assigned)return assigned;
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {

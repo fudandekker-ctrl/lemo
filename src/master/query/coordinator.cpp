@@ -219,6 +219,7 @@ struct NetworkCoordinator::Impl {
         // no stateful prepare_attempt; capability cache access is mutex-protected
         // and cancellation is atomic. DAG/output/Attempt transitions stay serial.
         callbacks.concurrent_preparation = [](const RemoteTask &) { return true; };
+        callbacks.prepare_task = [](RemoteTask request) { return make_remote_task_snapshot(std::move(request)); };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             validate_output_candidate(request, result);
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);

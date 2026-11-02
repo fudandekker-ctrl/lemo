@@ -186,6 +186,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 ## master 基础接口
 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
+- `master/dispatch_budget.hpp`：调度子系统的本地准备/发送条目及字节额度，不拥有 Registry 资源或 Attempt 状态。
 - `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
 - `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划使用原生类型值，不直接调用 DuckDB 执行器。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 5，避免旧节点忽略范围。

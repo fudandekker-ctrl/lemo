@@ -104,12 +104,18 @@ std::function<void()> NetworkSchedulerBackend::send_cancel(size_t index, TaskIde
 }
 std::future<int> NetworkSchedulerBackend::submit_async(size_t index, const RemoteTask &task,
     std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
-    const auto node = nodes_.at(index);
-    if (!node.registration.empty())
-        return NetworkClient(node.endpoint, timeout_ms_).submit_registered_async(node.incarnation,
-            node.registration, node.task_protocol, task, std::move(acquire), std::move(completed));
-    return NetworkClient(node.endpoint, timeout_ms_).submit_async(node.incarnation, task, std::move(acquire), std::move(completed));
+    return submission(index)(task,std::move(acquire),std::move(completed));
 }
+SchedulerBackend::AsyncSubmitter NetworkSchedulerBackend::submission(size_t index) {
+    const auto node = nodes_.at(index); const auto timeout=timeout_ms_;
+    return [node,timeout](const RemoteTask &task, auto acquire, auto completed) {
+        if (!node.registration.empty())
+            return NetworkClient(node.endpoint,timeout).submit_registered_async(node.incarnation,
+                node.registration,node.task_protocol,task,std::move(acquire),std::move(completed));
+        return NetworkClient(node.endpoint,timeout).submit_async(node.incarnation,task,std::move(acquire),std::move(completed));
+    };
+}
+
 std::future<RemoteStatus> NetworkSchedulerBackend::status_async(size_t index, const TaskIdentity &identity,
     std::function<void()> completed) {
     const auto node = nodes_.at(index);
