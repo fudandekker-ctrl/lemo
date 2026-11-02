@@ -838,6 +838,12 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.aggregate.computation = ref;
         spec.aggregate.buckets = 1;
         spec.sets = grouping->grouping_sets; // Preserve order and duplicate occurrences.
+        // The owned ordinary GROUP BY has the same implicit full-key set as
+        // DuckDB's LogicalAggregate. Keep explicit empty/duplicate sets intact.
+        if (spec.sets.empty()) {
+            spec.sets.emplace_back();
+            for (uint32_t i = 0; i < grouping->groups.size(); ++i) spec.sets.back().push_back(i);
+        }
         std::function<bool(const Expression &,const Expression &)> same_expression=[&](const Expression &left,const Expression &right) {
             if(!left || !right) return left==right;
             if(left->kind!=right->kind || left->type!=right->type || left->nullable!=right->nullable ||

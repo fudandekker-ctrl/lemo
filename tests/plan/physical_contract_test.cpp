@@ -193,12 +193,13 @@ void union_contract() {
     rejects([&]{p::validate_physical_rdd_graph(prepared,tampered);},"Source masqueraded as Union");
     const auto lowered = p::lower_physical_stages(prepared,partitioned,fragment);
     validate_plan(lowered.execution); // Includes safe false -> true widening on the first branch.
-    const auto &consumer = lowered.execution.stages.back();
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto &consumer = proof.stages.back();
     check(consumer.tasks.size()==3 && consumer.native_fragment->sources[0].schema[0].nullable,
         "Union did not use common widened input Schema");
     rejects([&]{p::prepare_physical_plan(union_plan(false,false));},"Union true -> false nullability accepted");
     for (int mismatch=0;mismatch<4;++mismatch) {
-        auto plan = lowered.execution;
+        auto plan = proof;
         auto &field = plan.stages.back().native_fragment->sources[0].schema[0];
         if (mismatch==0) field.id=2;
         if (mismatch==1) field.name="another_field";
@@ -264,7 +265,8 @@ void heterogeneous_union_contract() {
         "Union final Stage trace lost normalized-input phase");
     check(source_widths==std::vector<uint32_t>({3,2,3}) && selected_slots==std::vector<uint32_t>({2,1,0}),
         "Union lost heterogeneous occurrence source widths or selected slots");
-    const auto &terminal=lowered.execution.stages.back();
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto &terminal=proof.stages.back();
     check(terminal.tasks.size()==5,"heterogeneous Union lost branch partitions");
     check(terminal.tasks[0].input_ports[0].read_group==std::optional<uint32_t>(3) &&
         terminal.tasks[2].input_ports[0].read_group==std::optional<uint32_t>(8) &&
@@ -281,13 +283,17 @@ void repeated_branch_contract() {
     read_is(partitioned,root,3,0,7); read_is(partitioned,root,3,1,9);
     read_is(partitioned,root,8,2,7); read_is(partitioned,root,8,3,9);
     const auto lowered = p::lower_physical_stages(prepared,partitioned,fragment);
-    const auto &tasks = lowered.execution.stages.back().tasks;
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto &tasks = proof.stages.back().tasks;
     check(tasks.size()==4,"repeated Union branch lost tasks");
     for (size_t i=0;i<tasks.size();++i) {
         check(tasks[i].input_ports.size()==1 && tasks[i].input_ports[0].read_group==std::optional<uint32_t>(i<2?3:8),
             "repeated Union branch lost occurrence coverage group");
-        check(tasks[i].inputs.size()==1 && tasks[i].inputs[0].producer &&
-            tasks[i].inputs[0].producer->task_id==(i%2?9u:7u),"repeated Union branch changed producer task");
+        check(tasks[i].inputs.size()==1 && tasks[i].inputs[0].producer,"repeated Union branch lost its producer");
+        const auto &ref = *tasks[i].inputs[0].producer;
+        const auto parent = std::find_if(proof.stages.begin(),proof.stages.end(),[&](const auto &stage){return stage.id==ref.stage_id;});
+        const auto part = std::find_if(parent->tasks.begin(),parent->tasks.end(),[&](const auto &task){return task.id==ref.task_id;});
+        check(part->partition_id.value_or(part->id)==(i%2?9u:7u),"repeated Union branch changed logical producer partition");
     }
 }
 void narrow_contract() {

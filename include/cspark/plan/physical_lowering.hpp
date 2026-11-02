@@ -55,12 +55,6 @@ struct EncodedPhysicalFragment {
     NativeTaskFragment fragment;
     std::vector<FragmentPortBinding> ports;
 };
-struct FusedPhysicalFragment {
-    NativeTaskFragment fragment;
-    std::map<uint32_t, uint32_t> producer_ports, consumer_ports;
-};
-using NativeFragmentComposer = std::function<std::optional<FusedPhysicalFragment>(
-    const NativeTaskFragment &, const NativeTaskFragment &, uint32_t)>;
 using NativeFragmentFactory = std::function<EncodedPhysicalFragment(const FragmentRequest &)>;
 struct ExchangeReuseField {
     PhysicalValueRef representative, requested;
@@ -115,8 +109,6 @@ struct PhysicalStageTrace {
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;
-    bool narrow_pipeline = false;
-    NativeFragmentComposer compose;
 };
 struct LoweringResult {
     PlanIdentity identity;

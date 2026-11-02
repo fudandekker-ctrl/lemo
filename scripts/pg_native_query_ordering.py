@@ -1,0 +1,48 @@
+"""Native PG ordering scenarios, independent of other scenario sessions."""
+from decimal import Decimal
+from pg_native_query_checks import assert_native_explain
+
+def run_ordering(*, assert_composition, distributed_explain, explain_native, failed, file, literal, native_ordered_expected, query, root, sql):
+    cli_wire=root/'native-explain.bound'
+    order_cases=[
+        'SELECT o.user_id,o.amount FROM business.native_values o ORDER BY o.user_id ASC NULLS LAST,o.amount DESC NULLS FIRST',
+        'SELECT o.amount FROM business.native_values o ORDER BY o.user_id DESC NULLS FIRST,o.amount ASC NULLS LAST LIMIT 4 OFFSET 1',
+        'SELECT o.user_id,o.amount FROM business.orders o ORDER BY o.user_id DESC LIMIT 7 OFFSET 3',
+        sql+' ORDER BY 1 DESC LIMIT 5 OFFSET 2',
+        'SELECT o.user_id,count(*) AS n FROM business.native_values o GROUP BY o.user_id ORDER BY n DESC,o.user_id NULLS LAST LIMIT 3 OFFSET 1',
+        'SELECT count(*) FROM business.native_values o GROUP BY o.user_id ORDER BY o.user_id NULLS FIRST LIMIT 4',
+        'SELECT o.user_id FROM business.native_values o ORDER BY o.user_id NULLS LAST LIMIT 0',
+        'SELECT o.user_id FROM business.native_values o ORDER BY o.user_id NULLS LAST LIMIT 3 OFFSET 10000',
+        'SELECT o.user_id FROM business.native_empty o ORDER BY o.user_id LIMIT 3',
+        'SELECT o.user_id FROM business.native_values o ORDER BY o.user_id NULLS LAST LIMIT NULL OFFSET NULL']
+    for body in order_cases:
+        actual=query(body)
+        assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
+    assert len(query('SELECT user_id FROM business.native_values LIMIT 3 OFFSET 2'))==3
+    assert len(query('SELECT user_id FROM business.native_values OFFSET 4'))==2
+    order_wire=query('SELECT cspark_compile('+literal(order_cases[2])+')')[0][0]
+    order_shape=assert_composition(order_wire)
+    assert any(line.startswith('orders ') and int(line.split()[1])>0 for line in order_shape) and any(line.startswith('slice 1 ') for line in order_shape),order_shape
+    distributed_explain(order_cases[2])
+    distributed_explain(sql+' ORDER BY 1 DESC LIMIT 5 OFFSET 2')
+    distributed_explain(order_cases[4])
+
+    cli_wire.write_text(order_wire)
+    order_cli=explain_native(['--native-query',cli_wire,'--table','orders='+str(file),'--partitions','5'])
+    assert_native_explain(order_cli)
+    parameter_order='SELECT o.user_id FROM business.orders o ORDER BY o.user_id DESC LIMIT $1 OFFSET $2'
+    query('SET plan_cache_mode=force_generic_plan; PREPARE native_order(bigint,bigint) AS '+parameter_order)
+    for limit,offset in [(3,2),(0,0),(None,998),(2,None),(3,10000)]:
+        args_text=','.join('NULL' if value is None else str(value) for value in [limit,offset])
+        actual=query('EXECUTE native_order('+args_text+')')
+        assert [tuple(Decimal(value) for value in row) for row in actual]==native_ordered_expected(parameter_order,[limit,offset]),(limit,offset,actual)
+    query('PREPARE native_order_constant(bigint) AS SELECT user_id FROM business.orders ORDER BY $1,user_id DESC LIMIT 2')
+    for argument in ['0','1','NULL']:
+        assert query('EXECUTE native_order_constant('+argument+')')==[['999'],['998']]
+    failed('EXECUTE native_order(-1,0)','2201W')
+    failed('EXECUTE native_order(1,-1)','2201X')
+    assert query('EXECUTE native_order(2,1)')==[['998'],['997']]
+    distributed_explain('EXECUTE native_order(2,1)')
+    query('SET plan_cache_mode=auto')
+    assert query('SELECT user_id FROM business.orders ORDER BY user_id FETCH FIRST 1 ROW WITH TIES')==[['0']]
+    print('PASS native PG ordering scenarios',flush=True)

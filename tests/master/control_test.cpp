@@ -1228,6 +1228,7 @@ void scheduling_cycle(const fs::path &root) {
     }
     std::set<std::string> reservations;
     size_t selected = 0, admitted = 0;
+    const SchedulingCandidate *offer_data = nullptr;
     SchedulingHooks ledger;
     ledger.discover = [&] { return workers; };
     ledger.reserve = [&](const auto &worker, const auto &id) {
@@ -1240,9 +1241,19 @@ void scheduling_cycle(const fs::path &root) {
     ledger.accept = [](const auto &, const auto &publish) { publish(); return true; };
     ledger.finish_query = [](const auto &, const auto &, bool) {};
     ledger.can_reserve = [&](const auto &worker, const auto &) { return !reservations.count(worker.endpoint.str()); };
+    // poll() observes an independently advancing host; a poll interval can
+    // span multiple scheduling rounds. Reset at the actual snapshot boundary,
+    // on the control thread, rather than racing a pointer reset in poll().
+    ledger.offers = [&] {
+        offer_data = nullptr;
+        std::vector<SchedulingCandidate> snapshot;
+        for (const auto &worker : workers)
+            snapshot.push_back({worker,!reservations.count(worker.endpoint.str()),
+                static_cast<uint32_t>(reservations.count(worker.endpoint.str()))});
+        return snapshot;
+    };
     FifoTaskQueue fifo;
     auto hooks = fifo.scheduling(fifo.admit("cycle"), ledger);
-    const SchedulingCandidate *offer_data = nullptr;
     const auto place_offers = hooks.place_offers;
     hooks.place_offers = [&](auto &offers, size_t start, const auto &id) {
         if (!offer_data) offer_data = offers.candidates().data();

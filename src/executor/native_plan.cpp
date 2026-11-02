@@ -117,7 +117,8 @@ void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema) {
     for (size_t column = 0; column < schema.size(); ++column) {
         const auto &field = schema[column];
         if (!native.data[column].GetType().EqualsIncludingCollation(field.type))
-            throw std::runtime_error("native chunk type differs from contract");
+            throw std::runtime_error("native chunk type differs from contract: column=" + std::to_string(column) +
+                " actual=" + native.data[column].GetType().ToString() + " expected=" + field.type.ToString());
         // Values and DECIMAL range checks belong to DuckDB's operators and
         // casts. Only the output's declared NOT NULL contract is ours.
         if (!field.nullable) {

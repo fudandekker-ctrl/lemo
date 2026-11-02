@@ -63,7 +63,34 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 | `pg_resident_aqe` | live Portal 下的聚合/Join coalesce、物化快照、安装顺序、最终行袋及拒绝旧 resume 入口 | `pg_resident_aqe.py` |
 | `pg_resident_protocol` | PG 协议与故障生命周期 | `pg_resident_lifecycle.py` |
 
-四个语义入口分别使用 `--case resident-windows` / `resident-relations` / `resident-values` / `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 执行/Shuffle 总计检查归 `pg_resident`，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的大场景及其他专属分支继续保留，后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
+四个语义入口分别使用 `--case resident-windows` / `resident-relations` / `resident-values` / `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 执行/Shuffle 总计检查归 `pg_resident`，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的分层归属见下表，其他专属分支后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
+
+`pg_native_query` 大包也按行为拆为十八个独立 E2E 入口；每项仍经相同 PG/master/双 Worker fixture、五分区请求配置和原 180 秒期限（实际计划布局以 Explain 为准）。`pg_native_query_checks.py` 仅维护公共 codec/Explain 与 pinned DuckDB oracle 比较，场景通过显式参数接收所需 helper，不共享其他测试的连接、Prepared Statement 或权限状态。
+
+| 入口 | case / 源码 | 唯一场景责任 |
+|---|---|---|
+| `pg_native_query` | `native-query` / `pg_native_query_core.py` | 基础查询、编译/Explain/Analyze/CLI 一致性、单源扫描/聚合、缓存与关系/函数 ACL |
+| `pg_native_query_ordering` | `native-query-ordering` / `pg_native_query_ordering.py` | 排序/Top-N/LIMIT/OFFSET、NULL/空域、聚合/Join 排序消费者、CLI Explain、参数与负值错误 |
+| `pg_native_query_protocol` | `native-query-protocol` / `pg_native_query_protocol.py` | 原生查询 Portal 分批/回滚、真实 Join 已派发后取消、错误码和后续会话可用性 |
+| `pg_native_query_scalars` | `native-query-scalars` / `pg_native_query_scalars.py` | 公共标量计算、NULL/三值逻辑、整数除法、表达式参数重绑定及溢出后恢复 |
+| `pg_native_query_parameters` | `native-query-parameters` / `pg_native_query_parameters.py` | 混合标量表达式的 generic/custom 参数、非法输入、文本/二进制/NULL 绑定、Describe/Portal |
+| `pg_native_query_types` | `native-query-types` / `pg_native_query_types.py` | DATE/UUID/BYTEA/TIME/TIMESTAMP/TIMESTAMPTZ/FLOAT/DOUBLE/DECIMAL 公开字面值与参数编码、稳定类型、时区重绑定 |
+| `pg_native_query_joins` | `native-query-joins` / `pg_native_query_joins.py` | LEFT/RIGHT/FULL 等值外连接、NULL 扩展、ON/WHERE、空输入、聚合/排序消费者、缓存撤权 |
+| `pg_native_query_join_keys` | `native-query-join-keys` / `pg_native_query_join_keys.py` | 非等值/计算键/非整数键 Join、完整输入域、Outer NULL/重复/空域、ON/WHERE、参数与消费者 |
+| `pg_native_query_join_trees` | `native-query-join-trees` / `pg_native_query_join_trees.py` | 多关系身份、left/right-deep/bushy Join、组合外连接、聚合/Top-N、参数/缓存撤权 |
+| `pg_native_query_scopes` | `native-query-scopes` / `pg_native_query_scopes.py` | 派生作用域、DISTINCT/UNION 行袋与局部排序、共享 CTE、投影裁剪、需求错误和缓存撤权 |
+| `pg_native_query_set_operations` | `native-query-set-operations` / `pg_native_query_set_operations.py` | INTERSECT/EXCEPT DISTINCT/ALL、完整元组/重复次数、NULL/空域、嵌套消费者、排序与参数重绑定 |
+| `pg_native_query_windows` | `native-query-windows` / `pg_native_query_windows.py` | 排名/聚合窗、ROWS/GROUPS/帧排除、动态边界、过滤/排序消费者、参数/关系 ACL |
+| `pg_native_query_window_values` | `native-query-window-values` / `pg_native_query_window_values.py` | LAG/LEAD/FIRST/LAST/NTH/NTILE、FILTER/统计窗口、默认/动态控制、消费者、参数、Describe/Portal/函数 ACL |
+| `pg_native_query_range` | `native-query-range` / `pg_native_query_range.py` | 数值与日历 RANGE、无约束 NUMERIC cast、负 offset/空需求、精度/interval 参数重绑定、Describe/Portal/ACL |
+| `pg_native_query_aggregates` | `native-query-aggregates` / `pg_native_query_aggregates.py` | DISTINCT/FILTER/统计聚合描述、NULL/空输入、消费者、参数和原函数 ACL |
+| `pg_native_query_grouping_sets` | `native-query-grouping-sets` / `pg_native_query_grouping_sets.py` | GROUPING SETS/ROLLUP/CUBE、重复集合/NULL provenance、GROUPING 类型、参数/Portal/ACL |
+| `pg_native_query_counts` | `native-query-counts` / `pg_native_query_counts.py` | PG 多参数 COUNT/REGR_COUNT、NULL 元组、DISTINCT/FILTER、窗口、2..100 参数及超限、Describe/Portal/ACL；保留浮点 STRUCT 已知失败 |
+| `pg_native_query_aggregate_execution` | `native-query-aggregate-execution` / `pg_native_query_aggregate_execution.py` | Join 后分组 Hash/全局 Gather、状态结果、HAVING、溢出与后续可用性、空输入/NULL、参数与公开类型 |
+
+原大包末尾依赖 `native_single`、`native_left/right/full/multi`、`native_composition` 的缓存撤权检查分别迁回 core、joins/join_trees、scopes；各组自行准备权限角色。windows、window_values、range、aggregates、grouping_sets 与 counts 各自建立原 `native_window_reader` 角色，不依赖先运行另一组。原 SQL、错误/Describe/缓存/Portal 断言保留，独立运行所需前提各自准备；E2E 不再固定 Stage 数/ID、旧策略文字、片段 scope/protocol 编号或强制无 Gather。公共原生路径、禁用 fallback、EXPLAIN 不执行与 ANALYZE 执行、行袋/顺序和元信息仍由这些入口验证；节点、分布/端口、优化选择和能力号的合同归现有物理/codec/Worker 入口。不扩充功能覆盖或调整数据规模/超时。默认测试集合包含十八项；单独 `pg_native_query` 或 `--case native-query` 不再代表迁出场景通过。
+
+旧计划形状断言已按上述责任整理，普通 GROUP BY 的隐含 grouping set、RIGHT JOIN 的扩展统计隔离、RANGE 可逆类型提升和精确字段 STRUCT codec 已实现。拆分后的 core/排序/Portal取消/窗口帧/窗口值五组、外连接/计算键/多关系 Join、作用域、INTERSECT/EXCEPT 五组，以及窗口/RANGE、标量/参数/公开类型五组通过；拆分后的聚合函数语义、GROUPING SETS、聚合执行三组通过；counts 仍在 DOUBLE 复合键被拒绝，后续场景不能记为通过。集成时一次 ROLLUP 超时在独立 grouping 入口中未复现，尚未定位根因。历史临时诊断与各制品的实际验证范围归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)，不得把拆分完成写成全部入口已通过。
 
 明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
 
@@ -72,6 +99,8 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 `pg_resident --case physical-chain-audit` 是四条主干组合与消费需求的观测入口，分别记录 oracle、原生 EXPLAIN、产品结果/错误和提交基线。`observation_complete` 只说明采集完成，必须读取 `product_pass` 及逐项 `matched` / `execution_error` / `mismatch` / `explicit_capability` / `type_blocker`；oracle 场景前提不成立会在采集结束后失败。晚错误场景沿固定 DuckDB 2.0.0 上游测试的 1000 万/500 万行边界，不能通过删错误、缩规模或改超时获得通过。
 
 `pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
+
+C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/Project/空输入；Join 及消费者选 `--tests native_physical_joins`，排序/Range/截取及嵌套 Top-N 选 `--tests native_physical_ordering`，完整聚合/非空计数/压缩键选 `--tests native_physical_aggregates`，状态传输/分阶段矩阵选 `--tests native_physical_aggregate_states`，分组/全局/混合收尾选 `--tests native_physical_aggregate_finalize`，Limit/共享消费者需求选 `--tests native_physical_aggregate_demand`；独立边界合同选 `--tests native_physical_boundaries`，状态/内部值 codec 选 `--tests native_state_codec`，列/端口映射和 Exchange 读取选 `--tests native_physical_mapping`，运行错误传播及 Worker 载荷拒绝选 `--tests native_physical_errors`。这十一组共同承接原默认入口，均保留 60 秒和原 resource_2；mapping/errors 各自准备原查询对象并启动双 Worker，不依赖默认组先执行。边界和 codec 复用固定文件/Schema 夹具但不启动 Worker。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出合同。精确责任归下方链接的夹具职责表，制品及验证状态归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)，不据组名声明全仓通过。本批聚合四组通过，其他未变入口复用上一轮十二入口报告中的对应通过项；本批范围与精确制品见工作项，不代表十五个现行 C++ 入口重新全部运行。
 
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 

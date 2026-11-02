@@ -13,7 +13,7 @@
 
 输入为携带可选规模估计的 DraftPhysicalPlan 和 PhysicalOptimizerOptions；输出仍为待必要准备的 DraftPhysicalPlan。后置复用入口接收 PreparedPhysicalPlan、PartitionedPhysicalPlan、ExchangeReuseAnalysis 及同步证明回调，输出只读 PhysicalExchangeReusePlan。未知规模保留 Hash，损坏合同报错，不吞异常回退。没有新增统计采集、成本模型或多候选搜索。
 
-Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接给必要准备/原生构造；窄依赖/Union 组合仍在 Stage 编译阶段，AQE coalesce 仍在运行时入口。长期边界及扩展目标见[独立优化器设计](../design/physical-plan.md#独立的分布式-pp-优化器)。
+Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接给必要准备/原生构造；连续物理区域的 Stage 生成仍在执行编译阶段，AQE coalesce 仍在运行时入口。长期边界及扩展目标见[独立优化器设计](../design/physical-plan.md#独立的分布式-pp-优化器)。
 
 `physical_optimizer` 独立测试仅链接优化库，维护广播选择的默认值、合法侧、阈值、未知、显式策略与关闭反例，以及 Hash 选择范围/身份和 Window 上界/并列首次选择；真实编译/执行及复用证明继续由 `native_physical_contract`、`native_physical_adaptive`、`native_physical_reuse` 和相关物理管线维护。运行结果需读取 runner 报告，不以构建目标独立代替执行验证。
 
