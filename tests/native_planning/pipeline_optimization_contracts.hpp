@@ -876,7 +876,7 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         const auto wire=encode_task_spec(spec);
         check(encode_task_spec(decode_task_spec(wire))==wire,"partition pair Task codec mismatch");
         auto downgraded=wire;const auto header=downgraded.find("CSPARK_TASK 37");
-        check(header==0,"partition pair Task version missing");downgraded.replace(header,13,"CSPARK_TASK 36");
+        check(header==0,"partition pair Task version missing");downgraded.replace(header,std::string("CSPARK_TASK 37").size(),"CSPARK_TASK 36");
         bool downgrade_rejected=false;
         try {(void)decode_task_spec(downgraded);}catch(const std::exception &){downgrade_rejected=true;}
         check(downgrade_rejected,"region accepted downgraded partition pair capability");
