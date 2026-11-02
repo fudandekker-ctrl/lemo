@@ -586,20 +586,28 @@ struct NetworkCoordinator::Impl {
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
         auto detail_started=std::chrono::steady_clock::now();
-        task_scheduler->detach();
-        if (outputs) outputs->retire();
-        intervals.record("cleanup_detach",detail_started);detail_started=std::chrono::steady_clock::now();
         try {
+            // If detaching fails, do not delete resources still reachable by
+            // scheduler callbacks. Cleanup must not replace the query outcome.
+            task_scheduler->detach();
+            if (outputs) outputs->retire();
+            intervals.record("cleanup_detach",detail_started);detail_started=std::chrono::steady_clock::now();
             std::ofstream log(job / "cleanup.log");
             // A prepared publication may already be durable; never revoke its
             // references on uncertain publication. Unpublished holds are garbage.
-            if(remote_result && !preserve_publication_staging && !fs::exists(job/"result-remote.txt")) {
-                std::set<std::pair<std::string,std::string>> released;
-                for(const auto &file:remote_result_files) {
-                    if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
-                    try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
-                    catch(const std::exception &error) {log << "remote result retained until expiry " << std::quoted(error.what()) << '\n';}
+            try {
+                if(remote_result && !preserve_publication_staging && !fs::exists(job/"result-remote.txt")) {
+                    std::set<std::pair<std::string,std::string>> released;
+                    for(const auto &file:remote_result_files) {
+                        if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
+                        try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
+                        catch(const std::exception &error) {log << "remote result retained until expiry " << std::quoted(error.what()) << '\n';}
+                    }
                 }
+            } catch (const std::exception &error) {
+                // An unreadable publication marker cannot authorize
+                // revoking uncertain result holds or skip Worker shutdown.
+                log << "remote result cleanup unconfirmed " << std::quoted(error.what()) << '\n';
             }
             const auto &workers = task_scheduler->workers();
             for (size_t index = 0; index < workers.size(); ++index) {
@@ -618,7 +626,14 @@ struct NetworkCoordinator::Impl {
                     log << node.endpoint.str() << ' ' << node.incarnation << " unconfirmed "
                         << std::quoted(error.what()) << '\n';
                 }
-                if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
+                try {
+                    if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
+                } catch (const std::exception &error) {
+                    // This registration's ledger remains unconfirmed. Continue
+                    // closing other Workers and draining local file readers.
+                    log << node.endpoint.str() << ' ' << node.incarnation << " resource cleanup unconfirmed "
+                        << std::quoted(error.what()) << '\n';
+                }
             }
             intervals.record("cleanup_workers",detail_started);detail_started=std::chrono::steady_clock::now();
             {
