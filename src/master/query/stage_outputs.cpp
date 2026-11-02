@@ -15,6 +15,13 @@ StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string qu
     require(bool(events_), "cannot open materialization events");
     events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
 }
+StageOutputTracker::StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan,
+    std::string query, std::string digest, const std::filesystem::path &directory)
+    : query_(std::move(query)), tracker_(plan,query_,std::move(digest)), shuffle_(plan->plan()),
+      events_(directory / "materializations.log") {
+    require(bool(events_), "cannot open materialization events");
+    events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
+}
 StageOutputTracker::~StageOutputTracker() { events_ << "closed\n"; }
 void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
     shuffle_.require_active();

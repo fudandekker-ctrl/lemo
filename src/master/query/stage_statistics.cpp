@@ -53,7 +53,7 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
 } // namespace
 StageStatistics MaterializationState::summarize_selected(uint32_t dataset,
     const std::vector<ResultManifest> &selected) const {
-    return summarize_validated_stage(plan_, query_, digest_, dataset, selected);
+    return summarize_validated_stage(plan(), query_, digest_, dataset, selected);
 }
 StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &query_id,
     const std::string &plan_sha256, uint32_t stage_id, const std::vector<ResultManifest> &selected, const ValidatedAdaptivePlan *validated) {

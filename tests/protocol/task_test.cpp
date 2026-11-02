@@ -13,6 +13,13 @@ using cspark::test::read_task_spec;
 namespace fs = std::filesystem;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+void check_fragment_size(const NativeTaskFragment &fragment) {
+    const auto wire = encode_native_task_fragment(fragment);
+    const auto size = native_task_fragment_wire_size(fragment);
+    require(size.bytes == wire.size() && size.quotes == uint64_t(std::count(wire.begin(), wire.end(), '"')) &&
+        size.backslashes == uint64_t(std::count(wire.begin(), wire.end(), '\\')),
+        "native wire sizing differs from actual bytes/escaping");
+}
 template<class F> void rejects(F action) {
     bool rejected = false;
     try { action(); } catch (const std::exception &) { rejected = true; }
@@ -173,6 +180,7 @@ int main() {
                 "single-computation Union task variant was rejected");
             auto region_task = task;
             region_task.native_fragment = make_native_region(graph,{});
+            check_fragment_size(*region_task.native_fragment);
             TaskSpecValidator validator;
             validator.validate(region_task);
             auto changed = region_task;
@@ -229,6 +237,10 @@ int main() {
         auto retired_fragment = *task.native_fragment;
         retired_fragment.format_version = 18;
         rejects([&]{validate_native_task_fragment(retired_fragment);});
+        check_fragment_size(*task.native_fragment);
+        auto escaped_fragment = *task.native_fragment;
+        escaped_fragment.output_schema.front().name = "quoted\"name\\with\nnewline";
+        check_fragment_size(escaped_fragment);
         const auto fragment_wire = encode_native_task_fragment(*task.native_fragment);
         auto retired_text = fragment_wire;
         const auto format_end = retired_text.find(' ', std::string("native_fragment ").size());

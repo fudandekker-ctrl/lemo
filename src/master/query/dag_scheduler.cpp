@@ -6,8 +6,13 @@
 
 namespace cspark {
 DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs)
-    : plan_(plan), outputs_(outputs), order_(validate_plan(plan)) {
-    for (const auto &definition : plan.stages) {
+    : plan_(&plan), outputs_(outputs), order_(validate_plan(plan)) { initialize_stages(); }
+DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs)
+    : plan_snapshot_(std::move(plan)),
+      plan_(plan_snapshot_ ? &plan_snapshot_->plan() : throw std::invalid_argument("missing DAG snapshot")),
+      outputs_(outputs), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
+void DAGScheduler::initialize_stages() {
+    for (const auto &definition : plan_->stages) {
         auto &stage = stages_[definition.id];
         for (const auto &task : definition.tasks) {
             stage.tasks.insert(task.id);
@@ -50,6 +55,15 @@ void DAGScheduler::replace_unstarted_tasks(const ExecutionPlan &plan, const std:
     // All stage IDs and domains were checked above. The callback cannot dispatch
     // work or change DAG facts; commit the prepared sets without rebuilding them.
     for (auto &entry : replacements) stages_.at(entry.first).tasks.swap(entry.second);
+}
+void DAGScheduler::replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSnapshot> plan,
+    const std::vector<uint32_t> &stages, const std::function<void()> &install_outputs, AqeTelemetry *telemetry) {
+    require(bool(plan), "missing adaptive plan snapshot");
+    replace_unstarted_tasks(plan->plan(), stages, install_outputs, telemetry);
+    // All fallible preparation/output installation completed. Retain this exact
+    // version before exposing its borrowed definitions to subsequent dispatch.
+    plan_snapshot_ = std::move(plan);
+    plan_ = &plan_snapshot_->plan();
 }
 StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32_t> &tasks) {
     auto &stage = stages_.at(id);
@@ -96,11 +110,11 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
         if (stage.state == State::Running) return;
         for (auto parent : stage.parents) self(self, parent);
     };
-    visit(visit, plan_.result_stage);
+    visit(visit, plan_->result_stage);
     return required;
 }
 bool DAGScheduler::finished() const {
-    return stages_.at(plan_.result_stage).state == State::Completed;
+    return stages_.at(plan_->result_stage).state == State::Completed;
 }
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
     auto lock = scheduler.lock_state();
@@ -114,9 +128,9 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         if (stage.state != State::Waiting || !parents_ready(stage)) continue;
         if (callbacks.prepare) callbacks.prepare(id);
         const auto missing = outputs_.missing(id);
-        const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),
+        const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
             [&](const auto &value) { return value.id == id; });
-        require(definition != plan_.stages.end(), "stage definition missing");
+        require(definition != plan_->stages.end(), "stage definition missing");
         const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
         std::vector<RemoteTask> tasks;
         for (const auto &task : definition->tasks)

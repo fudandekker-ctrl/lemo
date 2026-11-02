@@ -37,6 +37,10 @@
 #include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
+#include <cstdlib>
 #include <iostream>
 #include "cspark/master/planning.hpp"
 #include "cspark/master/plan_comparison.hpp"

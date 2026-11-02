@@ -162,20 +162,25 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // validation. Wire bytes/checks are identical; output is unchanged on rejection.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated);
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id);
-// One full graph validation at the decoding boundary of our own encoder.
-// The immutable snapshot owns independent values and the exact capacity-checked wire.
+// Own the supplied values (move a completed candidate), validate the full graph,
+// and count exact wire capacity. Lvalue callers retain independent-copy semantics.
+// Runtime admission never encodes/decodes the graph; wire() is explicit export.
 class ExecutionPlanSnapshot {
 public:
     const ExecutionPlan &plan() const { return plan_; }
     const std::string &query() const { return query_; }
-    const std::string &wire() const { return wire_; }
+    std::string wire() const;
+    WireSize wire_size() const { return wire_size_; }
+    const std::vector<uint32_t> &topological_order() const { return order_; }
 private:
-    ExecutionPlanSnapshot(const ExecutionPlan &, std::string);
-    friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(const ExecutionPlan &, const std::string &);
+    ExecutionPlanSnapshot(ExecutionPlan, std::string);
+    friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
     ExecutionPlan plan_;
-    std::string query_, wire_;
+    std::string query_;
+    WireSize wire_size_;
+    std::vector<uint32_t> order_;
 };
-std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(const ExecutionPlan &, const std::string &);
+std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
 
 // Trusted, exclusively owned directories; immutable publication, no replacement.
 void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id);

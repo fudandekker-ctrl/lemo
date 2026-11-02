@@ -6,17 +6,21 @@
 namespace cspark {
 void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
     AqeTelemetry::Scope validation(telemetry, AqeTelemetry::MaterializationValidate);
-    ExecutionPlan owned_plan;
+    std::shared_ptr<const ExecutionPlanSnapshot> owned_plan;
     if (validated) {
-        if (validated->query_ != query_ || !same_adaptive_plan(plan, validated->plan_))
-            throw std::runtime_error("adaptive plan differs from codec-validated revision");
-        // The writer's independent decoded graph has no caller-mutable aliases.
-        // Its immutable expressions can be shared after the writer advances.
-        owned_plan = validated->plan_;
+        if (!validated->matches(plan, query_))
+            throw std::runtime_error("adaptive plan differs from validated revision");
+        if (plan_ != validated->snapshot_ && plan_ != validated->base_ &&
+            !same_adaptive_plan(plan_->plan(), validated->base_->plan()))
+            throw std::runtime_error("adaptive base differs from installed version");
+        // Share the exact certified version; never copy the execution graph.
+        owned_plan = validated->snapshot_;
     } else {
         // Standalone callers retain the complete wire limits and round-trip gate.
         // The hot path supplies evidence from the already committed writer.
-        encode_plan(plan, query_, &owned_plan);
+        ExecutionPlan decoded;
+        encode_plan(plan, query_, &decoded);
+        owned_plan = make_plan_snapshot(std::move(decoded), query_);
     }
     validation.stop();
     AqeTelemetry::Scope expected_timer(telemetry, AqeTelemetry::ExpectedBuild);
@@ -24,32 +28,31 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
     for (auto id : stages) {
         if (!unique.insert(id).second) throw std::runtime_error("adaptive stage duplicated");
         const auto updated = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
-        const auto previous = std::find_if(plan_.stages.begin(), plan_.stages.end(), [&](const auto &s) { return s.id == id; });
-        if (updated == plan.stages.end() || previous == plan_.stages.end()) throw std::runtime_error("adaptive stage missing");
+        const auto previous = std::find_if(plan_->plan().stages.begin(), plan_->plan().stages.end(), [&](const auto &s) { return s.id == id; });
+        if (updated == plan.stages.end() || previous == plan_->plan().stages.end()) throw std::runtime_error("adaptive stage missing");
     }
     expected_timer.stop();
     AqeTelemetry::Scope contract(telemetry, AqeTelemetry::ContractEncodeCompare);
     using Comparison = adaptive_comparison_detail::Comparison;
-    bool same = Comparison::same_header(plan_, plan) && plan_.stages.size() == plan.stages.size();
-    for (size_t i = 0; same && i < plan_.stages.size(); ++i) {
-        const auto &previous = plan_.stages[i];
+    bool same = Comparison::same_header(plan_->plan(), plan) && plan_->plan().stages.size() == plan.stages.size();
+    for (size_t i = 0; same && i < plan_->plan().stages.size(); ++i) {
+        const auto &previous = plan_->plan().stages[i];
         const auto &updated = plan.stages[i];
         if (!unique.count(previous.id)) {
             same = Comparison::same(previous, updated);
             continue;
         }
-        // Keep the same declared-field gate without copying untouched Stages.
-        // Stage order/identity and every other field still use the full comparator.
-        auto expected = previous;
-        if(validated && std::find(validated->computations_.begin(),validated->computations_.end(),previous.id)!=validated->computations_.end()) {
-            if(!previous.native_fragment || !updated.native_fragment || previous.native_fragment->output_schema!=updated.native_fragment->output_schema)
-                throw std::runtime_error("physical AQE changed output Schema");
-            expected.native_fragment=updated.native_fragment;
-        }
-        expected.tasks = updated.tasks;
-        expected.physical_read = updated.physical_read;
-        expected.shuffle_reads = updated.shuffle_reads;
-        same = Comparison::same(expected, updated);
+        // Compare exactly the fields that this revision is not allowed to
+        // change. Do not copy a Stage merely to overwrite its permitted fields.
+        const bool computation = validated && std::find(validated->computations_.begin(),
+            validated->computations_.end(), previous.id) != validated->computations_.end();
+        if (computation && (!previous.native_fragment || !updated.native_fragment ||
+            previous.native_fragment->output_schema != updated.native_fragment->output_schema))
+            throw std::runtime_error("physical AQE changed output Schema");
+        same = previous.id == updated.id && Comparison::sequence(previous.exchanges, updated.exchanges) &&
+            Comparison::optional(previous.table_output, updated.table_output) &&
+            Comparison::sequence(previous.native_variants, updated.native_variants) &&
+            (computation || Comparison::optional(previous.native_fragment, updated.native_fragment));
     }
     if (!same) throw std::runtime_error("adaptive plan changes undeclared fields");
     contract.stop();
@@ -60,7 +63,14 @@ MaterializationState::MaterializationState(const ExecutionPlan &plan, std::strin
     : query_(std::move(query)), digest_(std::move(digest)) {
     // Establish ownership/complete validation once at plan admission. Retain
     // the encoder's existing mandatory independent decode, not caller aliases.
-    encode_plan(plan, query_, &plan_);
+    ExecutionPlan decoded;
+    encode_plan(plan, query_, &decoded);
+    plan_ = make_plan_snapshot(std::move(decoded), query_);
+}
+MaterializationState::MaterializationState(std::shared_ptr<const ExecutionPlanSnapshot> plan,
+    std::string query, std::string digest)
+    : plan_(std::move(plan)), query_(std::move(query)), digest_(std::move(digest)) {
+    if (!plan_ || plan_->query() != query_) throw std::invalid_argument("materialization snapshot query mismatch");
 }
 const Materialization &MaterializationState::build(uint32_t dataset, const std::vector<ResultManifest> &selected) {
     // Validate a complete selection before touching a previously ready generation.

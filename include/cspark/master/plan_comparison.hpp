@@ -2,23 +2,24 @@
 #include "cspark/plan/plan.hpp"
 
 namespace cspark {
-// Borrowed only while the query state lock fences the writer. The writer owns
-// a separately decoded, codec-validated snapshot; callers cannot mint evidence
-// from arbitrary plans or mutable expression aliases.
+// Only runtime owners can issue evidence. A proof retains its immutable version
+// and computation-change domain even after the issuing writer advances/exits.
 class ValidatedAdaptivePlan {
     friend class AdaptivePlanState;
     friend class MaterializationState;
-    ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query, const std::vector<uint32_t> &computations) : plan_(plan), query_(query), computations_(computations) {}
+    ValidatedAdaptivePlan(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
+        std::shared_ptr<const ExecutionPlanSnapshot> base, const std::vector<uint32_t> &computations)
+        : snapshot_(std::move(snapshot)), base_(std::move(base)), computations_(computations) {}
 public:
     bool matches(const ExecutionPlan &plan, const std::string &query) const;
+    const std::shared_ptr<const ExecutionPlanSnapshot> &snapshot() const { return snapshot_; }
 private:
-    const ExecutionPlan &plan_;
-    const std::string &query_;
-    const std::vector<uint32_t> &computations_;
+    std::shared_ptr<const ExecutionPlanSnapshot> snapshot_, base_;
+    std::vector<uint32_t> computations_;
 };
 namespace adaptive_comparison_detail {
-// Exact execution-contract comparison, not semantic SQL equivalence. Expressions are
-// shared_ptr<const BoundExpression>; identical pointers denote immutable values.
+// Exact execution-contract comparison, not semantic SQL equivalence. ExecutionPlan and its
+// nested computation contracts contain owned values only.
 // Keep every member when the owned plan structs evolve. Persisted input still
 // goes through the normal codec/graph checks, never through this comparator.
 struct Comparison {
@@ -84,6 +85,7 @@ inline bool same_adaptive_plan(const ExecutionPlan &a, const ExecutionPlan &b) {
     return adaptive_comparison_detail::Comparison::same(a, b);
 }
 inline bool ValidatedAdaptivePlan::matches(const ExecutionPlan &plan, const std::string &query) const {
-    return query == query_ && same_adaptive_plan(plan,plan_);
+    return query == snapshot_->query() &&
+        (&plan == &snapshot_->plan() || same_adaptive_plan(plan,snapshot_->plan()));
 }
 } // namespace cspark

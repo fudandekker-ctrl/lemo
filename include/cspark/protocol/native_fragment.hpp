@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/common/schema.hpp"
+#include "cspark/common/wire_size.hpp"
 #include <cstdint>
 #include <string>
 #include <optional>
@@ -148,5 +149,7 @@ NativeTaskFragment make_native_region(NativeTaskRegion, std::vector<NativeTaskSo
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment);
+// Size inspection only; caller must validate before using it as admission evidence.
+WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment);
 NativeTaskFragment decode_native_task_fragment(const std::string &text);
 } // namespace cspark
