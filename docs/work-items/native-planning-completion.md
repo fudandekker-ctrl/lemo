@@ -669,3 +669,25 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 ### main 同步后的旧 INSERT 测试边界
 
 已合入本地 main 的原生输出指纹、资源终止观察及前端修复，保持已退役入口删除。复查发现旧 InsertRecoveryContext 的保存/读取只由 insert_context 自测调用，insert_publication_callbacks 已无调用方；删除整套旧上下文及 cspark_legacy_entry_fixture，保留原生计算 Schema 与目标 Schema 分离、Stage/Task 不扩张、字段 ID/类型/宽度及端口拒绝边界，迁为直接链接生产 master/native_planning 的 native_insert_contract。该调整不修改当前内部表提交、Catalog 回执或恢复权威。仅做静态核对与注册预览，未编译或执行测试。
+
+
+<a id="pg-native-query-split-open"></a>
+## pg_native_query 拆分后待闭合的验收
+
+2026-11-02，基线 `64071bd7` 的原大包拆为 core、scalars、joins、scopes、windows、aggregates 六个 E2E 入口，归属和入口见[测试说明](../testing/runner.md#resident-专项的夹具与公共检查)。这是测试组织调整，未修改生产规划/执行代码，未补场景、跳过或转为预期失败，原 SQL 和断言均保留。
+
+本机 Debug、双 Worker、五分区请求、4 测试槽位的报告 `runs/test-runner/20261102T080037Z-73da569a/report.json`：scalars 通过（20.18 秒）；core、joins、scopes、windows、aggregates 失败；runner 39 项及 documentation 通过。失败入口在首个失败处终止，不能据此宣称它们后面的语义、权限和清理断言已经通过。
+
+| 入口 | 已观察的首个阻断 | 处理边界 |
+|---|---|---|
+| core | 固定三个 Stage、`native two-sided Hash Exchange` 文字与当前两 Stage/Broadcast 形态不符 | 按当前 PhysicalPlan 的合法策略与必要合同重定断言所有权，不为保留旧图形强制生产 Hash 策略 |
+| joins | LEFT JOIN 的固定三个 Stage 断言失败 | 源码内还有固定 Stage ID/数量与旧 scope 断言，须逐项对照当前产物；未证明后续场景已通过 |
+| scopes | DISTINCT 的 `bucket-local complete tuple deduplication` / protocol 13 文字断言失败；当前输出为 format 6、protocol 12 | 旧策略描述无当前生产输出者；保留行袋、NULL、ALL 重复次数及公共原生入口证据，底层分布证明由物理合同入口承接 |
+| windows | 固定 `format 8 scope 7` 断言失败；当前实际窗口片段为 format 8、scope 0、protocol 14 | 先核对当前窗口节点/输入域的责任，不把旧局部编码布局当成正式 PG 语义 |
+| aggregates | `SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n FROM business.native_values GROUP BY user_id` 被拒绝：`invalid_physical_plan: no grouping set occurrences` | 这是产品规划错误反馈，不只是 Explain 文本变化，需独立核对转换与上游表示 |
+
+为区分迁移问题与历史失败，临时使用 `64071bd7` 原版 `test_pg_resident.py` 对同一构建运行原 `pg_native_query`，在同一个三个 Hash Stage 断言处失败；对照报告 `runs/test-runner/20261102T080357Z-8c571688/report.json`。运行后已恢复拆分源码。该对照只证明原入口首个失败；原大包此前无法执行到后续四组的首个失败，不把它外推为后续所有问题的运行对照。
+
+GROUPING 的静态候选调用边界：`src/native_planning/physical.cpp` 的 LOGICAL_AGGREGATE_AND_GROUP_BY 分支在 `grouping_functions` 非空时创建 GroupingSetsSpec，逐项复制 `aggregate.grouping_sets`；`src/plan/physical_nodes.cpp` 的 GroupingSetsSpec 校验要求 sets 非空，本例在此拒绝。另一个构造点 `src/native_planning/physical_subquery.inc` 的闭合 grouping 分支直接复制 NativeQuery 的 grouping_sets；尚未对失败查询做断点确认究竟经过哪个构造点。下一步应先检查固定 DuckDB 2.0.0 的 LogicalAggregate/Binder/Optimizer 对普通 GROUP BY 隐含完整集合的表示及相应测试，再判断是否需要在转换处具体化该集合；不放宽物理节点非空集合合同，也不通过把 SQL 改成 ROLLUP 掩盖问题。本轮未读取对应上游实现、未实现该候选方案，尚不能宣称完整根因及修复已验证。
+
+优先处理旧计划断言与这项转换拒绝，之后按实际改动补齐受阻入口的验证；覆盖扩充与性能优化继续后置。其余 PG/Worker 通过证据不替代上述五组，未运行整仓回归。

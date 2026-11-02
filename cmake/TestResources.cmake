@@ -12,6 +12,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   native_physical_reuse native_physical_adaptive
   pg_resident_protocol
