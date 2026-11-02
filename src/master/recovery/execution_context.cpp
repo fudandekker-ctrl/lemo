@@ -58,9 +58,8 @@ std::string adaptive_text(const ExecutionPlan &original,
 
 AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string query)
     : query_(std::move(query)) {
-    const auto bytes = encode_plan(original, query_);
+    const auto bytes = encode_plan(original, query_, &current_state_);
     original_sha256_ = fingerprint_bytes(bytes).sha256;
-    current_state_ = decode_plan(bytes, query_);
 }
 bool AdaptivePlanState::append(const ExecutionPlan &current, const Materialization &source,
     const CoalescedResultPlan &decision, const Materialization *secondary,

@@ -3,7 +3,7 @@
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include <algorithm>
-#include "cspark/master/materialization.hpp"
+#include "../selected_output_fixture.hpp"
 #include "cspark/master/control_timings.hpp"
 #include <functional>
 #include <iostream>
@@ -20,22 +20,23 @@ int main() {
         const auto plan = cspark::test::native_shuffle_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{
-            {{"q",0,0,2}, {{0,"a0",0,10},{1,"a1",3,20}}},
-            {{"q",0,1,1}, {{0,"b0",0,15},{1,"b1",4,25}}}};
+            {{"q",0,0,2}, {{0,"/objects/a0",0,10},{1,"/objects/a1",3,20}}},
+            {{"q",0,1,1}, {{0,"/objects/b0",0,15},{1,"/objects/b1",4,25}}}};
         auto summarize = [&](const auto &outputs) {
             const auto single = summarize_stage(plan,"q",digest,0,outputs);
             const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
             check(encode_stage_statistics(single)==encode_stage_statistics(batch.at(0)));
-            MaterializationState state(plan,"q",digest);
-            check(encode_stage_statistics(single)==encode_stage_statistics(state.commit(0,outputs).statistics));
-            check(state.commit(0,outputs).generation==1);
+            OutputTracker state(plan,"q",digest);
+            cspark::test::register_outputs(state,outputs);
+            check(encode_stage_statistics(single)==encode_stage_statistics(state.complete(0)->statistics));
+            check(state.complete(0)->generation==1);
             return single;
         };
         auto reject_selection = [&](const auto &outputs) {
             rejects([&] { summarize_stage(plan,"q",digest,0,outputs); });
             rejects([&] { summarize_stages(plan,"q",digest,{{0,outputs}}); });
-            MaterializationState state(plan,"q",digest);
-            rejects([&] { state.commit(0,outputs); });
+            OutputTracker state(plan,"q",digest);
+            rejects([&] { cspark::test::register_outputs(state,outputs); state.complete(0); });
             check(!state.ready(0));
         };
         const auto result = summarize(selected);
@@ -58,7 +59,7 @@ int main() {
         }
         bad = selected; bad[0].outputs.pop_back(); reject_selection(bad);
         bad = selected; bad[0].outputs[1].partition = 0; reject_selection(bad);
-        bad = selected; bad[0].outputs[1].path = "a0"; reject_selection(bad);
+        bad = selected; bad[0].outputs[1].path = "/objects/a0"; reject_selection(bad);
         bad = selected; bad[0].outputs[0].rows = std::numeric_limits<uint64_t>::max();
         bad[1].outputs[0].rows = 1; reject_selection(bad);
         bad = selected; bad[0].outputs[0].bytes = std::numeric_limits<uint64_t>::max();
@@ -80,18 +81,20 @@ int main() {
         auto invalid_plan=plan;invalid_plan.stages.back().id=invalid_plan.stages.front().id;
         rejects([&] { summarize_stages(invalid_plan,"q",digest,{{0,selected}}); });
         check(summarize_stages(plan,"q",digest,{}).empty());
-        rejects([&] { MaterializationState state(invalid_plan,"q",digest); });
+        rejects([&] { OutputTracker state(invalid_plan,"q",digest); });
         auto invalid_wire_plan=plan;invalid_wire_plan.strategy_reason.push_back('\0');
-        rejects([&] { MaterializationState state(invalid_wire_plan,"q",digest); });
-        rejects([&] { MaterializationState state(plan,"",digest); });
+        rejects([&] { OutputTracker state(invalid_wire_plan,"q",digest); });
+        rejects([&] { OutputTracker state(plan,"",digest); });
         auto caller_plan=plan;
-        MaterializationState fixed(caller_plan,"q",digest);
+        OutputTracker fixed(caller_plan,"q",digest);
         caller_plan.stages.clear();
-        check(encode_stage_statistics(fixed.commit(0,selected).statistics)==encode_stage_statistics(result));
+        cspark::test::register_outputs(fixed,selected);
+        check(encode_stage_statistics(fixed.complete(0)->statistics)==encode_stage_statistics(result));
         fixed.invalidate(selected.front().identity);
-        rejects([&] { fixed.commit(0,selected); });
+        rejects([&] { cspark::test::register_outputs(fixed,selected); });
         auto retry=selected;retry.front().identity.attempt_id++;
-        check(fixed.commit(0,retry).generation==2);
+        cspark::test::register_outputs(fixed,retry);
+        check(fixed.complete(0)->generation==2);
 
         using Timing=ControlTimings;
         const auto nested=Timing::summarize({{Timing::ResultApply,0,10},{Timing::ResultCollect,1,3},

@@ -17,19 +17,21 @@ python3 scripts/run_tests.py --suite ut --tests pg_adapter transport_rpc
 python3 scripts/run_tests.py --tests pg_resident --case optimizer
 # 全仓，包括独立元信息构建和 Python 辅助检查
 python3 scripts/run_tests.py --suite all
-# 只验证测试入口及文档检查；不下载/构建引擎依赖
+# 工程保障全组（来源绑定 helper 需要固定测试 Python）；不构建引擎
 python3 scripts/run_tests.py --suite tooling
+# 正式入口产品行为，先预览再按需运行
+python3 scripts/run_tests.py --suite e2e --list
 # 仅检查文档及检查器反例，不要求构建工具或引擎依赖
 python3 scripts/run_tests.py --suite tooling --tests documentation
 ```
 
 | 参数 | 含义 |
 |---|---|
-| `--suite ut` | 当前 CTest `core` 标签与对应辅助检查。现有 core 包含组件/子进程测试，不能据此宣称全部是纯单元测试 |
-| `--suite it` | 当前 `integration` 标签与 resident binding 辅助检查 |
-| `--suite system` | 当前 `system` 标签 |
-| `--suite tooling` | 统一入口自身与文档检查；可用 `--tests documentation` 单独选择无引擎依赖的文档检查 |
-| `--suite all` | 源码声明的全部主测试、独立 metadata 两项及全部辅助检查；不允许可选依赖缺失而漏注册 |
+| `--suite ut` | 模块契约，CTest `ut` 标签 |
+| `--suite it` | 真实交接，CTest `it` 标签；包含独立 metadata 测试 |
+| `--suite e2e` | 正式入口产品行为，CTest `e2e` 标签 |
+| `--suite tooling` | 工程保障：CTest `engineering` 标签及部署/runner/文档等 Python 辅助检查；所选 helper 按需准备自己的依赖 |
+| `--suite all` | 默认选中全部主测试、独立 metadata 两项及默认辅助检查；三个 remote 入口须按名称显式选择，手动 case 不自动加入。不允许可选依赖缺失而漏注册 |
 | `--tests NAME ...` | 所选范围内的精确名称；拼错、层级不匹配或空集合失败。独立服务可显式选择 iceberg_store / metadata_runtime |
 | `--case NAME` | 当前支持 `--tests pg_resident` 的具名 case，不把它报告成整个入口通过 |
 | `--jobs N` / `--build-jobs N` | 分别控制测试资源槽位和构建并发；PG bootstrap 的 make 也遵循 build-jobs |
@@ -44,11 +46,24 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--venv-python PATH` | 用于新建隔离测试环境的 Python ≥3.11；与只读 --test-python 互斥。默认探测当前解释器与 PATH 中可用的 3.12/3.11/3.13 |
 | `--java-home / --metadata-compiler` | 指定 JDK 17、独立元信息 C++23 编译器 |
 
+UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试架构)。各层互斥，旧 `system` suite 已撤销；原名入口用 `--tests` 选择，不能将旧 system 集合视为新 E2E 集合。任一显式名称不属于所选层次即失败，即使同时有其他名称匹配，也不静默执行部分选择。
+
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
 ## resident 专项的夹具与公共检查
 
-`pg_resident`（不指定case）拥有公共DECIMAL往返/错误及固定Q96/Q19检查；这些断言在完整入口保留，各专项不再重复执行它们。专项仍独立启动自己的PG/master/Worker，保留其全部场景、分区数和故障检查。单独运行专项不代表公共检查也已通过。
+resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
+
+| 入口 | 拥有的场景 | 源码 |
+|---|---|---|
+| `pg_resident` | 公共 DECIMAL 往返/错误、绑定一致性、固定 Q96/Q19、统计/优化器及 DISTINCT ON、Join USING 代表检查 | `test_pg_resident.py` |
+| `pg_resident_windows` | 排名、整窗/累计窗、帧与 NULL/空输入、固定 Q49/Q51/Q63/Q12 | `pg_resident_windows.py` |
+| `pg_resident_relations` | 集合 DISTINCT/ALL、Outer Join、派生表/CTE、嵌套排序和 UNION 行袋 | `pg_resident_relations.py` |
+| `pg_resident_values` | 标量与聚合值、类型转换、错误、参数重绑定、跨关系值语义及固定 Q71 | `pg_resident_values.py` |
+| `pg_resident_aqe` | live Portal 下的聚合/Join coalesce、物化快照、安装顺序、最终行袋及拒绝旧 resume 入口 | `pg_resident_aqe.py` |
+| `pg_resident_protocol` | PG 协议与故障生命周期 | `pg_resident_lifecycle.py` |
+
+四个语义入口分别使用 `--case resident-windows` / `resident-relations` / `resident-values` / `resident-aqe`；仍经同一启动与清理夹具，显式传递所需服务和 oracle，不依赖先执行其他入口所留下的局部变量或会话。浮点/NULL 比较归共享 `pg_resident_comparison.py`。原 SQL、断言、原 Schema 数据、双 Worker/三分区及 300 秒期限保留；大包的逐 Worker 执行/Shuffle 总计检查归 `pg_resident`，不要求独立 AQE 场景中的每台 Worker 都读取 Exchange（来源任务可以独立放置）；本次只拆责任与运行入口，不做补覆盖或启动/执行提速。`pg_native_query` 的大场景及其他专属分支继续保留，后续逐步拆解。单独运行专项不代表公共检查或其他入口也已通过。
 
 明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
 
@@ -57,6 +72,8 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 `pg_resident --case physical-chain-audit` 是四条主干组合与消费需求的观测入口，分别记录 oracle、原生 EXPLAIN、产品结果/错误和提交基线。`observation_complete` 只说明采集完成，必须读取 `product_pass` 及逐项 `matched` / `execution_error` / `mismatch` / `explicit_capability` / `type_blocker`；oracle 场景前提不成立会在采集结束后失败。晚错误场景沿固定 DuckDB 2.0.0 上游测试的 1000 万/500 万行边界，不能通过删错误、缩规模或改超时获得通过。
 
 `pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
+
+Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
 ## 本地 TPC-DS 功能观测
 
@@ -78,9 +95,11 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 
 默认测试槽位 `min(8, CPU 数, max(1, 物理内存 GiB / 2))`；默认构建并发使用同样的内存约束、上限 12。内存探测失败时按 4 GiB 保守处理，可通过参数覆盖。此值是防止默认串行或无上限并发的启发式起点，不是已有性能校准结果，也不保证系统此刻的空闲内存。
 
-CTest core 通常占 1 槽，integration 和较重的 typed_execution 占 2 槽，system 占 4 槽；占用按本次 `--jobs` 上限截断，避免小机器无法调度。JVM较重的 `external_catalog`、`hudi_cow`、`hudi_distributed` 共享 `cspark_hudi_oracle` 资源锁，彼此互斥但允许无关测试使用剩余槽位。已核对私有目录、动态端口和自有进程的 `internal_tables`、`metadata_loop`、`pg_internal`、`pg_domain_adoption` 沿槽位正常并发，不再全局串行。策略由 `cmake/TestResources.cmake` 维护；其他显式 `RUN_SERIAL` 仍由 CTest 遵守。增加并发不会减少断言、故障等待或数据规模，审计和验证见[资源隔离记录](../work-items/test-resource-isolation-20261029.md)。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
+资源槽位由 `cmake/TestResources.cmake` 的 `resource_1/2/4` 分类维护，与 UT/IT/E2E 分层独立；各入口保留迁移前的槽位需求，实际占用按本次 `--jobs` 上限截断。`external_catalog` 保留 `cspark_hudi_oracle` 资源锁，其他显式 RUN_SERIAL 继续由 CTest 遵守。层级迁移不修改超时、故障等待、数据规模或已有互斥关系。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
 
 ## 环境与隔离
+
+仅选择 `module_boundaries` / `console_diagnostics` 这些 CTest 脚本检查且未追加运行制品时，runner 用 `CSPARK_SCRIPT_TESTS_ONLY` 注册同一脚本命令，默认构建目录为 `build/test-runner-scripts`，不进入 frontend/引擎依赖准备。该依赖选择与层级独立，Console 诊断归 UT；选入需要引擎的测试或追加 `--prepare-target` 时沿完整构建准备并注册。源码分类、实际注册和资源检查仍执行，构建回执区分这两种配置。
 
 入口的安装、构建和报告使用本 checkout 的 `.deps/test-runner/`、`build/test-runner/` 和 `runs/test-runner/`（固定 Iceberg bootstrap 的不可变下载/源码仍在本 checkout `.deps/`）。拒绝将写入路径通过 symlink 指向其他 checkout。同一 checkout 的 runner 用非阻塞锁排他，重复启动立即报错。中断只终止自己创建的子进程组，不使用全局 kill 或清理其他终端的进程。
 
@@ -96,13 +115,13 @@ DuckDB C++ 的归档、实际库/头文件与运行版本均核对；PG 核对 1
 
 ## 报告与退出码
 
-每次准备/执行创建新目录，打印 `report.json` 路径。报告记录源码摘要、checkout、测试选择/具名场景、构建与测试并发、依赖需求、实际注册、逐步命令日志及逐项结果；CTest 另有 JUnit XML。预检或准备失败为 `environment-failure`，实际测试失败为 `test-failure`，缺失/跳过项不视为通过。只准备成功为 `prepared`，不声明测试通过。
+每次准备/执行创建新目录，打印 `report.json` 路径。`suite` 是选择参数，完整范围由 `selection`、`case` 与逐项结果共同确定；`suite: all` 搭配 `--tests` 仍是过滤集合，不能报告为完整回归。报告的 `layers` 记录每个选中入口的边界层。报告记录源码摘要、checkout、测试选择/具名场景、构建与测试并发、依赖需求、实际注册、逐步命令日志及逐项结果；CTest 另有 JUnit XML。预检或准备失败为 `environment-failure`，实际测试失败为 `test-failure`，缺失/跳过项不视为通过。只准备成功为 `prepared`，不声明测试通过。
 
 退出码：0 成功（须区分 list/check/prepare/run 模式），1 测试失败，2 环境/选择/准备失败，130 中断。失败复验不会追改首次日志。是否需要完整回归仍按[测试选择规则](README.md)确定；不得因为入口统一而每次默认全量，局部修改优先具名选择。
 
 ## 显式远程组群验收
 
-`membership_remote` 是必须按名称显式选择的外部环境检查，不随 `--suite all` 或 `--suite system` 自动连接远端。通过 `CSPARK_MEMBERSHIP_REMOTE_CONFIG` 指定操作端独立JSON文件；没有配置时明确失败，不用跳过伪装成通过。配置只保存主机、独立目录、已存在的镜像ID、只读依赖位置和SSH control socket目录，不保存口令或私钥。
+`membership_remote` 是必须按名称显式选择的外部环境检查，不随 `--suite all` 或 `--suite it/e2e` 自动连接远端。通过 `CSPARK_MEMBERSHIP_REMOTE_CONFIG` 指定操作端独立JSON文件；没有配置时明确失败，不用跳过伪装成通过。配置只保存主机、独立目录、已存在的镜像ID、只读依赖位置和SSH control socket目录，不保存口令或私钥。
 
 ```sh
 python3 scripts/run_tests.py --tests membership_remote --list
@@ -116,7 +135,7 @@ CSPARK_MEMBERSHIP_REMOTE_CONFIG=/ops/membership.json \
 
 ## 显式跨机 TaskSet 验证
 
-`scheduler_remote` 必须按名称选择，不随 `all` 或 `system` 自动访问远端。它使用 runner 的固定 Python；新建远端构建前，须经本地 runner 准备固定 gRPC 归档缓存 `.deps/grpc-downloads`，入口校验摘要后传入远端独立 checkout，在断网构建容器内沿同一 bootstrap 准备源码，不复用其他 checkout 的对象文件。先由操作端建立 SSH control sockets，再用 `CSPARK_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
+`scheduler_remote` 必须按名称选择，不随 `all` 或 `it` 自动访问远端。它使用 runner 的固定 Python；新建远端构建前，须经本地 runner 准备固定 gRPC 归档缓存 `.deps/grpc-downloads`，入口校验摘要后传入远端独立 checkout，在断网构建容器内沿同一 bootstrap 准备源码，不复用其他 checkout 的对象文件。先由操作端建立 SSH control sockets，再用 `CSPARK_SCHEDULER_REMOTE_CONFIG` 指向独立 JSON；配置只保存主机、socket 目录、已有镜像的完整 ID、只读依赖根、独立远端目录和本 checkout 的输出目录，不保存凭据。
 
 ```sh
 python3 scripts/run_tests.py --tests scheduler_remote --list
@@ -137,6 +156,6 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 ### 显式远程 TPC-DS 观测
 
-`tpcds_remote` 只按名称运行，不随 `all/system` 自动连接环境。操作端先建立 SSH 认证，再以 `CSPARK_TPCDS_REMOTE_CONFIG` 指定不含凭据的 JSON：`output` 是本 checkout 的 `runs/` 子目录，`driver` 是该目录内的观测脚本，`main_commit` 固定被测提交，`queries`、`rounds` 是必须完整记录的查询与轮次。脚本负责独立环境的部署、原始结果、错误、HTML 和 `comparison.json` 收集；构建与环境准备仍调用统一 runner。
+`tpcds_remote` 只按名称运行，不随 `all/e2e` 自动连接环境。操作端先建立 SSH 认证，再以 `CSPARK_TPCDS_REMOTE_CONFIG` 指定不含凭据的 JSON：`output` 是本 checkout 的 `runs/` 子目录，`driver` 是该目录内的观测脚本，`main_commit` 固定被测提交，`queries`、`rounds` 是必须完整记录的查询与轮次。脚本负责独立环境的部署、原始结果、错误、HTML 和 `comparison.json` 收集；构建与环境准备仍调用统一 runner。
 
 先执行 `python3 scripts/run_tests.py --tests tpcds_remote --list`，然后通过同入口执行，按观测总时长设置 `--prepare-timeout`。此项通过仅表示观测及报告完整，不表示 SQL 全部成功、结果一致或性能通过；具体结论必须读取报告中每条查询的状态和比较结果。

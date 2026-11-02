@@ -13,8 +13,8 @@
 namespace cspark {
 // Prepared data has been validated but is not selected until the scheduler
 // selects the owned in-memory request under the current registration fence.
+// Digests remain owned by the independent read phase, never rewritten here.
 struct PreparedTaskResult {
-    std::vector<std::string> output_sha256;
     std::function<void()> selected;
 };
 struct NetworkSchedulingCallbacks {
@@ -83,6 +83,7 @@ private:
     void drain_work();
     std::vector<SchedulingCandidate> resource_candidates(const std::vector<uint32_t> &occupied) const;
     bool has_pending() const;
+    void reclaim_retired_workers();
     void resource_offers(std::vector<SchedulingCandidate> *shared = nullptr);
     void announce_pending();
     void withdraw(TaskSetManager &manager);

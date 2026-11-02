@@ -15,11 +15,19 @@ struct RemoteResultFile {
     uint64_t bytes = 0;
     std::string sha256;
 };
+enum class QueryResultDelivery { LocalFile, RemotePartitions };
+// Published query output. Remote references retain their Worker leases; local
+// delivery owns the published file. Neither form authorizes table commit.
+struct DeliveredQueryResult {
+    std::filesystem::path artifact;
+    std::vector<RemoteResultFile> remote_files;
+};
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
         std::shared_ptr<TaskSchedulerImpl> scheduler);
     ~NetworkCoordinator();
+    DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Publishes only a selected-file manifest; Worker leases retain payloads.
     // Consumer must renew/release those leases. No final payload is downloaded.
@@ -42,6 +50,7 @@ public:
     const std::string &query_id() const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:
+    std::filesystem::path run(const ExecutionPlan &plan);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

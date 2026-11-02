@@ -126,7 +126,8 @@ class DeploymentContracts(unittest.TestCase):
         for call in invoke.call_args_list:
             args = runner.parser().parse_args(call.args[0][2:])
             self.assertEqual(args.prepare_target, ['cspark', 'cspark_pg'])
-            self.assertEqual(runner.features_for({'main': args.tests, 'metadata': [], 'auxiliary': []}, commands), {'native'})
+            self.assertEqual(runner.features_for({'main': args.tests, 'metadata': [], 'auxiliary': []},
+                                                 commands, args.prepare_target), {'native'})
         self.assertIn('deployment', runner.AUXILIARY)
 
     def test_prepare_target_records_module_digest(self):
@@ -135,9 +136,10 @@ class DeploymentContracts(unittest.TestCase):
             root = Path(tmp); (root / 'cmake').mkdir(); (root / 'scripts').mkdir()
             (root / 'tests').mkdir()
             (root / 'tests/ok.c').write_text('int main(void) { return 0; }\n')
-            (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.21)\nproject(fixture C)\nenable_testing()\nadd_executable(cspark tests/ok.c)\nadd_library(cspark_pg MODULE tests/ok.c)\nset_target_properties(cspark_pg PROPERTIES PREFIX "" SUFFIX ".so")\nadd_test(NAME worker_resources COMMAND $<TARGET_FILE:cspark>)\nset_tests_properties(worker_resources PROPERTIES LABELS "core;deployment")\n')
+            (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.21)\nproject(fixture C)\nenable_testing()\nadd_executable(cspark tests/ok.c)\nadd_library(cspark_pg MODULE tests/ok.c)\nset_target_properties(cspark_pg PROPERTIES PREFIX "" SUFFIX ".so")\nadd_test(NAME worker_resources COMMAND $<TARGET_FILE:cspark>)\nset_tests_properties(worker_resources PROPERTIES LABELS "it;worker")\n')
             args = runner.parser().parse_args(['--tests', 'worker_resources', '--prepare-target', 'cspark_pg', '--prepare-only', '--jobs', '1', '--build-jobs', '1'])
             instance = runner.Runner(root, args)
+            instance.report['layers'] = {'worker_resources': 'it'}
             instance.output = root / 'runs/report'; instance.output.mkdir(parents=True)
             class Environment:
                 metadata = root / '.deps/metadata'

@@ -79,3 +79,6 @@ target_link_libraries(metadata_fault_worker PRIVATE cspark_iceberg_service)
 add_executable(metadata_runtime_test ../../tests/catalog/metadata_runtime_test.cpp)
 target_link_libraries(metadata_runtime_test PRIVATE cspark_iceberg_service)
 add_test(NAME metadata_runtime COMMAND metadata_runtime_test)
+
+# Share layer, ownership and resource metadata with the main test entry point.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/TestLabels.cmake")

@@ -3,6 +3,7 @@
 #include "cspark/master/aqe_telemetry.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/resources.hpp"
+#include <tuple>
 
 namespace cspark {
 struct SelectedTaskOutput {

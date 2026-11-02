@@ -278,11 +278,12 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         sink.tasks[0].input_ports.push_back({input.port,{left?0u:1u},left?cspark::PartitionReadKind::Narrow:cspark::PartitionReadKind::Gather,left?0u:3u});
     }
     plan.stages={source,middle,sibling,sink};plan.result_stage=3;
-    // This raw Worker fixture has no WorkerRegistrationLoop notification
-    // channel. Use the production polling path, as RegisteredWorkers does.
-    cspark::ClusterRegistry registry(3600000,500,[](const auto &endpoint,const auto &incarnation) {
-        auto inventory = cspark::NetworkClient(endpoint,500).inventory(incarnation);
-        inventory.task_status_protocol = 0; return inventory;
+    // This fixture registers directly and has no status-notification transport.
+    // Advertise polling, as RegisteredWorkers does for membership-only hosts.
+    cspark::ClusterRegistry registry(3600000, 500, [](const auto &endpoint, const auto &incarnation) {
+        auto inventory = cspark::NetworkClient(endpoint, 500).inventory(incarnation);
+        inventory.task_status_protocol = 0;
+        return inventory;
     });
     cspark::FifoTaskQueue fifo;
     registry.register_worker(client.inventory(instance).worker_id,instance,worker.endpoint);

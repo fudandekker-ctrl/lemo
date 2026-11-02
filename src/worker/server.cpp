@@ -164,12 +164,18 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         for (const auto &item:entries) if(item.second->active || item.second->state=="queued")value.active_attempts.push_back(item.first);
         value.resource_revision=resource_status.revision; value.resource_ready=resources_ready();
         value.resource_config=resource_status.effective; value.result_lease_protocol=1; value.task_status_protocol=1;
+        value.registration_protocol=cluster_managed ? 1 : 0;
+        value.installed_registration=cluster_registration;
+        for (const auto &item:entries)
+            if (cluster_managed && (item.second->registration_retired || item.second->request.registration!=cluster_registration)) ++value.retiring_attempts;
+        value.registration_ready=!cluster_registration.empty() && !value.retiring_attempts && registration_cleanup_queries.empty();
         return value;
     }
     struct Entry {
         RemoteTask request;
         std::string canonical;
         bool cancelled = false;
+        bool registration_retired = false;
         bool active = false;
         uint32_t metadata_readers = 0;
         std::shared_ptr<DuckDBExecutor> executor;
@@ -197,6 +203,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     uint64_t next_observation_sequence = 0;
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
+    uint64_t registration_sequence = 0, registration_request_sequence = 0;
+    std::set<std::string> registration_cleanup_queries;
     uint32_t execution_slots = WorkerNode::execution_slots;
     WorkerResourceStatus resource_status;
     std::mutex resource_request_mutex;
@@ -401,13 +409,34 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     // Caller holds mutex. Active threads own their directories until unwind ends.
     void status_changed(const Entry &entry) {
         const auto &registration=entry.request.registration;
-        if(registration.empty() || (!cluster_registration.empty() && registration!=cluster_registration) ||
+        if(entry.registration_retired || registration.empty() || (!cluster_registration.empty() && registration!=cluster_registration) ||
             closing_queries.count(entry.request.spec.identity.query_id))return;
         require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.request.spec.identity)]={registration,
             {++next_observation_sequence,entry.request.spec.identity,entry.state}};
         if(task_status_callback)task_status_callback();
     }
+    // Caller holds mutex. Never install a query-wide fence: that query may
+    // retry on this Worker under the new registration with a new Attempt.
+    void reap_registration() {
+        for (auto it=entries.begin();it!=entries.end();) {
+            auto &entry=*it->second;
+            if (!cluster_managed || (!entry.registration_retired && entry.request.registration==cluster_registration)) { ++it;continue; }
+            if (entry.active || entry.metadata_readers || !transport.erase_artifacts(it->first+"-port-")) { ++it;continue; }
+            fs::remove_all(session_root/"tasks"/it->first);
+            entry.staging_lease.reset();
+            pending_status.erase(it->first);
+            it=entries.erase(it);
+        }
+        for (auto it=registration_cleanup_queries.begin();it!=registration_cleanup_queries.end();) {
+            const bool held=std::any_of(entries.begin(),entries.end(),[&](const auto &item) {
+                return item.second->request.spec.identity.query_id==*it;
+            });
+            if (!held && broadcast_cache->release_query(*it)) it=registration_cleanup_queries.erase(it);
+            else ++it;
+        }
+    }
+
     bool reap_query(const std::string &query) {
         bool drained = true;
         for (auto it = entries.begin(); it != entries.end();) {
@@ -698,6 +727,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (stopping) { reply(2, "Worker stopping"); return response; }
                 if (cluster_managed && cluster_registration.empty()) { reply(3, "worker registration pending"); return response; }
+                if (cluster_managed && (!registration_cleanup_queries.empty())) { reply(3, "worker registration reconciling"); return response; }
                 if (cluster_managed && request.registration != cluster_registration) { reply(2, "cluster registration changed"); return response; }
                 require(!query_closed(request.spec.identity.query_id), "query is closed");
                 const auto existing = entries.find(key);
@@ -1122,6 +1152,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             while(!stopping) {
                 retained_changed.wait_for(lock,std::chrono::milliseconds(100));
                 if(!stopping) {
+                    try {reap_registration();} catch (...) { /* Keep registration blocked; retry without starving result leases. */ }
                     try {reap_retained();} catch (...) { /* Retain ownership/quota and retry next cycle. */ }
                 }
             }
@@ -1217,13 +1248,38 @@ Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }
 std::string WorkerServer::worker_id() const { return impl_->stable_worker_id; }
 WorkerInventory WorkerServer::inventory_value() const { return impl_->inventory_value(); }
-void WorkerServer::set_cluster_registration(const std::string &registration) {
+uint64_t WorkerServer::begin_cluster_registration() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    require(impl_->registration_request_sequence<UINT64_MAX,"registration sequence exhausted");
+    return ++impl_->registration_request_sequence;
+}
+void WorkerServer::set_cluster_registration(const std::string &registration, uint64_t request_sequence) {
     require(registration.empty() || valid_key(registration), "invalid cluster registration");
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->cluster_managed = true; impl_->cluster_registration = registration;
+    if (request_sequence) {
+        require(request_sequence==impl_->registration_request_sequence && request_sequence>=impl_->registration_sequence,"stale local registration reply");
+        if (request_sequence==impl_->registration_sequence)
+            require(registration==impl_->cluster_registration,"conflicting local registration reply");
+        impl_->registration_sequence=request_sequence;
+    }
+    impl_->cluster_managed = true;
     if(registration.empty()) { impl_->resource_status.confirmed_revision=0;impl_->master_observed_request.clear(); }
-    else for(auto it=impl_->pending_status.begin();it!=impl_->pending_status.end();)
+    if (registration==impl_->cluster_registration) return;
+    impl_->cluster_registration = registration;
+    for (auto &item:impl_->entries) {
+        auto &entry=*item.second;
+        if (entry.request.registration==registration) continue;
+        impl_->registration_cleanup_queries.insert(entry.request.spec.identity.query_id);
+        entry.registration_retired=true;entry.cancelled=true;
+        if (entry.executor) entry.executor->request_stop();
+        if (entry.state=="queued") entry.state="cancelled";
+    }
+    impl_->queue.erase(std::remove_if(impl_->queue.begin(),impl_->queue.end(),
+        [&](const auto &entry){return entry->request.registration!=registration;}),impl_->queue.end());
+    for(auto it=impl_->pending_status.begin();it!=impl_->pending_status.end();)
         if(it->second.registration!=registration)it=impl_->pending_status.erase(it);else ++it;
+    // Slow deletion/retry belongs to the existing bounded maintenance owner.
+    impl_->retained_changed.notify_one();impl_->task_ready.notify_all();
 }
 void WorkerServer::set_task_status_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->task_status_callback=std::move(callback);

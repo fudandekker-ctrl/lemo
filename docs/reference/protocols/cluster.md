@@ -20,7 +20,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..30；实际派发另检查片段最低Task能力 |
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..35；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
@@ -35,6 +35,14 @@
 注册首先反向核验 endpoint 上的 incarnation、稳定身份及 inventory，并发核验最多两项，超额 RESOURCE_EXHAUSTED / WorkerBusy。相同活跃身份/实例/地址重发返回原 registration，不续租或重复反向核验；后续已确认上报才能确认当前资源更新围栏。较早的在途核验不能覆盖新注册代。
 
 Report 在成员锁内核对当前代次、能力、单调资源版本和预算后安装快照并续租，不反向访问 Worker。未知、失联或替换关系返回 reregister，非法 inventory 不续租。普通 Heartbeat 保留显式反向核对语义，不作为规模路径。内部节点与工具使用匹配构建，不降级到旧信封。
+
+### 注册准备能力
+
+WorkerInventory 新增 registration_protocol、installed_registration、registration_ready、retiring_attempts。托管 Worker 声明协议 1；未声明的旧能力及显式无注册循环 fixture 为 0，保留原准入语义，不据此声称具备重入清理保证。能力在 incarnation 内固定。协议 1 注册后必须报告已安装当前 registration 且 ready、retiring_attempts=0 才能进入可派发状态；否则为 reconciling，心跳正常续租。draining/updating 与该准备门禁分别维护，drain/resume 不可绕过准备。
+
+协议 1 要求非零 snapshot_sequence。准备报告遵守 inventory snapshot_sequence，旧观察不覆盖当前状态；registration_ready 必须有非空 installed_registration 且 retiring_attempts=0。token 与 Registry 当前关系不符时不开放容量。普通 Heartbeat 的反向 inventory 核对保留同一门禁。Worker 本地注册请求序号不新增 wire 字段：单在途注册 future 保存其请求序号，安装时由本地 Worker 核验；请求超时后重试仍由原注册幂等合同处理。
+
+清理及回收的状态权威见[master](../../design/master.md#large-cluster-architecture)和[Worker](../../design/worker.md#registration-reentry)。本协议不授权接管旧任务、撤销独立结果租约或回收表提交证据。
 
 ### Task status updates
 

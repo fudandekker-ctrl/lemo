@@ -16,7 +16,7 @@
 <a id="4-compute-master"></a>
 ## compute-master
 
-master 接收自有计划和查询上下文，沿既有 C++ 关系优化与分布式规划链路生成工作，不重新解析业务 SQL。内部保持四个模块：
+master 接收 NativeQuery 和查询上下文，使用固定 DuckDB 关系规划与 C++ 分布式规划生成工作，不重新解析业务 SQL。内部保持四个模块：
 
 | 模块 | 职责及拥有的状态 |
 |---|---|
@@ -33,7 +33,11 @@ master 接收自有计划和查询上下文，沿既有 C++ 关系优化与分�
 
 查询协调组织流程，不重复承担其他模块的决策：它使用调度选择的输出，触发规划模块的 AQE，通知调度执行调整，并在写入时向相应表适配交付有效结果。它不解释表事务状态机；内部表由自有 transaction 承接，外部表由格式适配承接。上游输出丢失由它协调必要依赖修复。
 
-输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义，不再额外浅拷贝。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。当前 AQE 只修订读取/任务域，计算片段不得因持有 codec 证明而改变；旧 Join 广播/skew inspector 和修订器已退役。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本，不再复制整个旧计划。只有全部核验通过才安装新定义，外层不再另行复制同步。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
+输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义。接纳时仍完整编解码以隔离调用方别名；AQE 替换仍核对 live writer 的独立解码证明，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。当前 AQE 只修订读取/任务域，计算片段不得因持有 codec 证明而改变。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，仅为声明修改的 Stage 建立允许字段替换后的临时副本。只有全部核验通过才安装新定义，外层不持有第二份权威定义。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
+
+有效输出的选中、最新 Attempt 和失效事实只由 `OutputTracker` 持有。`MaterializationState` 是其私有派生缓存，不提供独立 Manifest 提交或身份失效入口；完整 Stage 的布局、统计溢出和路径校验通过后才生成物化，重复完成返回同一 generation。精确身份失效先由 Tracker 核对，再撤销派生缓存；旧事件不能撤销替代输出，补算完成递增 generation。AQE 根据 Tracker 的已选历史拒绝修改曾选中输出的 Stage，即使当前输出已失效。表输出继续有就绪状态而不生成 Exchange 物化统计。
+
+Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 安装调用在输出/Shuffle 修改前核对非空任务集合、重复项、不变依赖和从未尝试的状态，并保留准备好的任务集合用于安装。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。
 
 AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工作，保持快照、类型和结果语义；已经运行的任务不原地改变。规划调整与所依据的输出必须对应。行数、存储字节、网络累计量和运行内存分别表达。
 
@@ -49,7 +53,7 @@ AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工�
 | RDD | 下层分区集合、分区计算及 lineage，规划模块生成，不持有某次执行状态 | RDD、Partition、Dependency |
 | Query | 查询协调持有的一次已接纳执行，关联固定计划、上下文、Stage 及结果生命周期 | ActiveJob；不要求 SQL Query 与 Spark Job 一一对应 |
 | Stage 定义与依赖 | 规划模块生成的连续计算片段及其上游数据要求，与运行状态分离 | DAGScheduler、Stage、ShuffleDependency |
-| Stage 运行 | DAGScheduler 持有依赖满足、提交、完成及依赖修复决策；生命周期守卫分配轮次并校验、记录其转移 | DAGScheduler 的阶段推进 |
+| Stage 运行 | DAGScheduler 在一份 Stage 记录中持有父依赖、合法任务集合、执行轮次、运行状态及当前 TaskSet，并作出和校验状态转移 | DAGScheduler 的阶段推进 |
 | TaskSet | 调度模块接收的一批属于同一 Stage 执行轮次、输入已就绪的物理任务 | TaskSet、TaskSetManager |
 | Task 与 Attempt | Task 定义工作，Attempt 记录一次实际执行及其 Worker 绑定；调度模块拥有运行状态 | Task、TaskInfo、TaskSetManager |
 | 有效物化结果 | 已验收并选中的输出身份、位置和统计；查询协调维护引用与失效关系，调度拥有 Attempt 选择决定 | MapOutputTracker 与 DAGScheduler 的输出跟踪 |
@@ -97,6 +101,20 @@ flowchart LR
 
 实现入口为 [Registry](../../src/master/cluster/registry.cpp)、[WorkerRegistration](../../src/worker/registration.cpp)、[SchedulerBackend](../../src/master/scheduling/scheduler_backend.cpp)、[TaskScheduler](../../src/master/scheduling/task_scheduler.cpp) 和 [gRPC channel 缓存](../../src/transport/rpc_pool.cpp)。首次核验、主动心跳、版本快照和原子预留分别承担不同职责，不能合并为每个查询各自管理节点的平行成员表。
 
+#### 重入准备与旧代次回收
+
+匹配构建的托管 Worker 声明 registration_protocol=1。注册反向核验建立成员关系后，Registry 将尚未安装当前 token 或尚未排空旧工作的成员标为 reconciling；它保持租约及成员身份，不提供 offers。drain 策略、资源配置 ready 和注册 ready 独立，只有三者共同允许且容量足够时才派发。有效但不可派发不是输出丢失。准备完成报告必须绑定当前 incarnation/registration，并遵守 inventory 观察序号；旧 token 的 ready 或旧快照不能打开新成员的准入。
+
+Worker 安装新注册时先围栏旧 Submit，按 registration 撤销旧 queued/running/terminal 普通任务，再由 Worker 后台排空和清理；不将旧任务接管到新注册，不使用 Query 关闭围栏清理 registration。同 Query 可在新注册使用新的 Attempt，独立结果租约、表提交及恢复证据不受这项清理授权影响。完整退出与失败重试见[Worker 重入合同](worker.md#registration-reentry)。
+
+Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由 TaskScheduler/DAG 沿原路径撤销旧执行及输出资格。失效描述是 owned 值，不依赖 Backend 元素地址。生产异步 Submit/Status/Cancel 等操作在发送前捕获精确 endpoint/incarnation/registration，不持有可变节点下标；回执邮箱携带 TaskSet 内任务下标及 Attempt，不以成员下标定位新关系。
+
+当前采用控制线程安全点压缩，而非改变公共执行身份：失效事件已从调度邮箱交出，且旧节点没有 active/selected Task、准备/派发/读取/验收/退休 future 后，才从 Backend 删除。一次控制线程临界区内同步重映射仍保留 Task 的 node、counted_node 和 active_by_node；不可重入调度状态转换。无引用旧下标设为无效值，后续 Attempt 放置重新赋值。测试 Backend 默认不启用压缩，不能把生产闭包的身份捕获保证推断给任意扩展 Backend。
+
+回收同时删除该节点的失效去重项；诊断及交出的失效事件保存身份值，不持有运行时成员。远端清理由 Worker 的注册清理集合承担，master 本地对象回收不证明远端已经退出，也不等待远端文件删除。活跃查询保留真实在途引用时仍可能暂存旧节点，不能用 TTL 强制回收；验证应检查引用结束后的下降和持续重入时的节点数量。
+
+采用 Spark v4.0.1 Master.WorkerLatestState 的实际存量核对/终止未知工作，以及 CoarseGrainedSchedulerBackend.removeExecutor 的退出活跃索引、通知调度器语义。cspark 按 registration 清理 Task，保留单 master、精确成员围栏、资源退出确认及独立结果租约；不复制 Executor 进程终止、HA 或查询接管。源码及测试对照见[固定证据](../work-items/large-cluster-membership.md#固定源码证据)。
+
 #### 已知问题与待验证项
 
 以下是对当前源码的静态核对，未据此认定发生过性能故障；不改变现行状态权威或授权新的实现方案。
@@ -106,7 +124,7 @@ flowchart LR
 | 单点锁和剩余全表工作 | Registry 使用共享 mutex；offers 遍历成员，inventory 核对单节点的活动及预留，大量到期在锁内批量处理。版本快照只消除无变化时的重复成员重建 | 当前 gRPC 下混合心跳、资源变化、调度与批量过期时的锁等待、CPU 和控制 RPC 尾延迟 |
 | 万级端点下的 channel 复用 | channel 缓存默认 128 项；超过容量后淘汰可能导致重复建连。扩大容量后，当前淘汰用 min_element 在线性扫描期间持有全局缓存锁 | 实际访问端点数、命中/重建频率，以及不同容量下的内存、FD 和锁开销；容量值不能直接当成 socket 数 |
 | 生命周期突发处理余量 | master 放大普通控制池，但心跳/状态通知等生命周期池仍使用默认独立预算；注册核验另有限额。普通控制池容量不代表续租吞吐 | 同时恢复和状态通知突发下的限流次数、重试分布与成员误失联情况；核对 CPU、线程和队列是否足够 |
-| Backend 历史代次保留 | refresh 为保持节点下标稳定追加新注册关系，失效旧项仍保留在 nodes_，成员变化时遍历这些项 | 长查询期间反复节点重入造成的历史项数量、内存及刷新耗时；Registry 历史 GC 不等于 Backend 历史已回收 |
+| 退休成员的真实持有 | 控制线程安全点只回收失效交接完成且无 Task/future 持有的节点；尚未完成的操作仍保留旧项 | 当前 gRPC 下长查询、多在途操作和反复重入的持有数量、排空时间及内存；聚焦测试不等于万机长期容量证明 |
 | 当前传输的规模证明缺口 | 历史两机 12000 模拟成员结果使用旧传输；逻辑成员测试不建立同等数量的连接，membership_wire 仅为小规模 gRPC 协议交互 | 匹配当前制品的 gRPC 分级加入、稳态、过期重入与重连风暴证据；再按实际目标补业务负载和长期观察 |
 
 验证分别报告逻辑成员、真实协议模拟 Worker、真实 Worker 进程和物理多机业务查询；既有依据与验证边界见[证据索引](#master-evidence)，不能拼接为当前 gRPC 万机生产容量结论。
@@ -136,12 +154,11 @@ flowchart LR
 |---|---|
 | QueryService | 请求身份和幂等、对外查询登记、消费租约、结果游标及释放；组装共享资源、FIFO 和 master 全局任务调度宿主，不决定 Stage 推进 |
 | Coordinator | 单次执行上下文、固定输入、取消/发布围栏、Worker 输出元信息验收与最终文件交付、表交接、最终结果与清理；通过明确接口服务 DAG，不决定缺失任务和 Stage 完成 |
-| DAGScheduler | 依赖就绪、缺失任务选择、Stage 提交及完成/失败、FetchFailed 和最终输出丢失后的必要重算；串行驱动生命周期守卫 |
+| DAGScheduler | 依赖就绪、缺失任务选择、Stage 提交及完成/失败、FetchFailed 和最终输出丢失后的必要重算；在同一 Stage 记录上分配轮次、校验及转移状态 |
 | 输出管理 | 已由调度器选中的完整 Attempt、有效分区、位置、物化 generation 和统计；提供缺失任务及可用性事实，不自行调度或另选 Attempt |
-| Stage 生命周期守卫 | 分配内存轮次、校验依赖及轮次身份、记录转移；不独立制定调度策略，记录本身不授权输出复用 |
 | TaskScheduler / TaskSetManager | 跨查询 TaskSet 竞争与单轮次任务状态、Attempt 编号/预算、重试、退役及有效选择；查询上下文隔离身份、回调、历史和事件；Backend 承接执行集群，Registry 仍为共享容量权威 |
 
-DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输出由输出管理登记；DAG 不持有启动恢复回调或一次性 restored 状态。输出失效观察回调可省略，输出管理、任务调度和 Stage 生命周期仍各自完成实际失效转移。TaskSet 事件先按当前轮次及任务集身份核对，再登记已选结果；派发时要求父依赖可用；执行完成事件具有完整有效选中输出时可以完成 Stage，已消费上游随后丢失不撤销该下游结果。输出失效必须核对完整生产者身份，旧消费者的迟到失败不能失效替换结果。最终结果文件丢失也经同一 DAG 失效入口修复。输出管理提供事实，DAG 作出转移，生命周期守卫校验并记录；Coordinator 不并行维护第二套阶段策略。
+DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输出由输出管理登记；DAG 不持有启动恢复回调或一次性 restored 状态。输出失效观察回调可省略，输出管理、任务调度和 DAG 的 Stage 记录仍各自完成所属失效转移。TaskSet 事件先按当前轮次及任务集身份核对，再登记已选结果；派发时要求父依赖可用；执行完成事件具有完整有效选中输出时可以完成 Stage，已消费上游随后丢失不撤销该下游结果。输出失效必须核对完整生产者身份，旧消费者的迟到失败不能失效替换结果。最终结果文件丢失也经同一 DAG 失效入口修复。输出管理提供有效输出事实，DAG 在一份 Stage 记录上裁决并校验转移；Coordinator 不并行维护第二套阶段策略。
 
 DAG 状态转换提供提交就绪工作和消费 TaskSet/Worker 失效事件的分离入口，由宿主串行调用；它们不等待任务或主动轮询 Backend。测试 fixture 可以通过同步驱动调用同一组状态转换，不能另建一套恢复或完成策略。此接口与全局任务调度宿主分开，具体实现和验证以交付记录为准。
 
@@ -155,7 +172,9 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 托管TaskSet以去重待处理队列、回执邮箱和截止时间索引推进；控制线程先推进所有查询，再按Query接纳优先级、Stage ID进行资源接纳。每Query每轮最多256任务步骤，状态推进阶段每TaskSet最多64并轮转；资源接纳阶段按TaskSet FIFO消费剩余预算及准备/派发额度。每个资源域一轮共享容量快照，最终预留仍由Registry原子裁决，不再保存逐Task候选或证明前序资格。无变化的主动通知运行任务不参与任务扫描，后台回执只携带固定TaskSet内的下标和Attempt号，不能修改状态或授权选中输出。成员刷新、外部容量重试、旧Worker状态读取及取消检查保留周期入口，同步驱动仅供测试夹具，生产查询由常驻宿主推进。
 
-普通准备只有显式声明独立时才允许每Query最多2项在途，未声明及原生准备保持串行；结果统一经过 `read_result` 的独立布局/摘要读取（最多2项）及 `confirm_result` 的串行有状态确认，不再提供合并回调入口。最终选择继续在原取消和注册围栏内进行，不透明原生摘要访问顺序保持。派发非阻塞尝试取得原终态锁并登记在途许可，锁忙时保留原 Attempt 延后重试，许可由异步提交持有至回执完成；重试必须重新通过同一围栏。取消关闭入口后排空全部已接纳动作，并发或重复取消同样等待；异步回调只交付回复，不取得 Task/Attempt 状态权威。每Query最多2个发送future，准备至发送确认最多4项在途；只有当前准备/管线额度允许的任务才能预留，本地额度归还不释放未知远端占用。Query/完整Attempt索引仅定位状态，不能授权接纳或输出选择。上游依据、适配和验证边界见[全局TaskSet调度](../work-items/global-task-scheduling.md)。
+TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attempt 退出记账集中到同一入口：撤销运行标记、提交标记、定位索引和状态通知，并更新本轮占用；成功选中不再保留运行标记。Registry 的确认完成交接仍由对应分支单独执行，失联或终止未知只退出本地运行集合并隔离目标，不释放全局预留。活动集合、就绪队列和计数保留为事件推进的派生索引，不能替代 Attempt、轮次或注册围栏。正常完成和退役排空共用 TaskSet 移除流程，完成事件仅从正常完成分支发出。
+
+普通准备只有显式声明独立时才允许每Query最多2项在途，未声明及原生准备保持串行；结果统一经过 `read_result` 的独立布局/摘要读取（最多2项）及 `confirm_result` 的串行有状态确认，不再提供合并回调入口。准备完成只由已持有的不可变请求快照表示，不另存 prepared 标记；异步准备直接交回规范化 RemoteTask。候选 Manifest 与观测序号共同持有，失联、退役和选中后的候选、摘要及确认动作共用清理入口。摘要由独立读取阶段持有，串行确认只返回待选中动作，不再回传第二份摘要；最终选择用原读取摘要核对不可变请求、完整输出布局、数量与摘要格式。最终选择继续在原取消和注册围栏内进行，不透明原生摘要访问顺序保持。派发非阻塞尝试取得原终态锁并登记在途许可，锁忙时保留原 Attempt 延后重试，许可由异步提交持有至回执完成；重试必须重新通过同一围栏。取消关闭入口后排空全部已接纳动作，并发或重复取消同样等待；异步回调只交付回复，不取得 Task/Attempt 状态权威。每Query最多2个发送future，准备至发送确认最多4项在途；只有当前准备/管线额度允许的任务才能预留，本地额度归还不释放未知远端占用。Query/完整Attempt索引仅定位状态，不能授权接纳或输出选择。上游依据、适配和验证边界见[全局TaskSet调度](../work-items/global-task-scheduling.md)。
 
 查询级状态转换与输出登记串行；DAG 的来源恢复或输入准备阻塞时，全局控制宿主跳过该查询，继续推进其他查询。任务集完成和失联事件按同一交接批次送入查询邮箱，不能让后来的失联越过尚未交接的完成结果。运行中的消费者不因上游失联立即补算其父依赖；已经取得输入的消费者可以正常完成，需要依赖修复时由 FetchFailed 交回 DAG。查询清理先停止宿主推进并等待本查询已接纳的后台操作退出，再销毁回调所有者、关闭 Worker 和释放输出；等待不持有 master 全局控制锁。
 
@@ -180,12 +199,16 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 的执行终态分开。Coordinator 的取消接受与结果发布使用同一个串行裁决边界：取消先被接受则阻止成功发布；发布或失败先终结执行则拒绝后续取消。QueryService 必须使用取消返回值，不能因收到取消请求就改写执行结果。
 
+本地结果文件与远端分区游标保留两种交付合同，内部由 `execute_result` 返回统一的 `DeliveredQueryResult`（实际发布路径和远端租约引用），QueryService 不自行推测产物位置。Coordinator 对同一有序选中输出集合执行一次文件准备遍历；本地适配器下载并核对摘要，远端适配器保留 Worker 租约并在发布前确认续租。两者的最终输出不可用均交同一 DAG 失效/缺失补算循环处理，再从当前选中集合重新准备；未知 hold 回复仍登记待释放引用，补算前撤销本轮临时保留。两种读结果经同一终态锁内的取消检查和 rename 发布；本地合并顺序、远端 TTL/限额及发布后的消费失败边界保持原合同。表输出继续使用独立的事务交接意图与回执，不混入读结果发布。
+
 - 排队或规划期间尚未安装 Coordinator 时，QueryService 接受并保存取消；若仍需安装执行器，必须在执行前转交。已接受的取消不能重新进入派发。
 - 调用 Coordinator 的取消裁决时不持有 QueryService 登记锁，防止在途派发围栏拖住其他查询请求。内部表原生 publication 接纳前等待已开始的取消裁决完成；等待期间释放登记锁，进入 publication 后仍遵守不可宣称回滚的边界。
 - 已安装 Coordinator 时，仅其返回接受才记录执行取消并撤销排队资格；返回已终结时，取消接口返回 terminal，等待原执行结果交接，不把成功或失败改写为取消。
 - Coordinator 正常返回代表成功发布；取消异常代表执行取消，其他异常代表失败。QueryService 不用停服、消费过期等标记覆盖正常返回；规划阶段失败可按此前已接受的取消归类。结果服务登记本身失败仍作为结果交付失败报告。
 - 消费租约过期使消费者不可续租或继续读取，关闭游标并在执行退出后回收结果；若执行尚未终结则请求取消，若已经发布则保留成功事实。消费放弃、资源清理完成和执行取消不是同一状态。服务关闭也遵守相同取消裁决。
 - 结果发布后、Worker 清理尚未结束时，QueryService 可以暂时仍显示 running；此时取消已返回 terminal。执行退出并完成结果登记后才对外报告 succeeded，显式 release 仍须等待执行清理结束。观察历史保留执行结果，不能因消费者离开而写成 cancelled。
+
+QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 admission/planning/execution/publication/result。写入是否正在 publication 由运行状态和该阶段共同确定，不再保存独立的发布布尔副本；取消、租约回收及 publication 未知错误分类读取同一事实。读结果、写确认和执行异常共用结束记账入口，登记结束时间、撤销 FIFO 资格并移除执行器持有；消费租约、结果释放和已接受取消仍保持各自语义。
 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
@@ -194,6 +217,8 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询级入口转交 SchedulerBackend，不能为关闭查询另建一条直接调用 Worker 客户端的执行通信路径。Backend 只发送指定 Worker 启动实例和 Query 的关闭请求，返回已确认关闭或仍在清理；通信/协议异常保留为未知，不转换成关闭成功。
 
 Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
+
+成功、失败和取消共用 Coordinator 的清理流程。调度回调退出并排空后才退役输出；未发布结果持有的回收异常、单个 Worker 的关闭异常或 Registry 交接异常单独记录，不跳过其余 Worker 的关闭及后续本地退出。无法核定结果发布标记时保留远端结果持有，由原租约回收；资源交接异常不声明已释放预留。若调度 detach 本身失败，则停止删除仍可能被回调访问的资源，记录清理未完成且不改写原查询结果。文件服务退出并排空读取者后才删除镜像；已发布结果与不确定的 publication 暂存继续服从原保留条件。
 
 上述关闭确认作用于有效成员关系；Registry 的成员失效/替换会撤销旧域账本，不是向旧 Worker 成功关闭的证据。来源读取持有和远端文件的物理退出仍须独立核对，不能从新注册可派发推导旧任务已经终止。完整持有与等待关系见[Worker 资源设计](worker.md#资源退出与活性边界)。
 
@@ -214,7 +239,7 @@ Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是�
 
 按 Spark 的 TaskSetManager.handleFailedTask / DAGScheduler.handleTaskCompletion 分工：任务内基础设施失败由任务集管理者组织重试；FetchFailed 使当前 Stage Attempt 失效，将输入身份交 DAG 层核对、失效对应生产者输出并重新提交缺失任务。已验收且仍有效的分区结果可以保留；多个消费者报告同一输入丢失不能重复失效已经替换的 Attempt。修复只阻塞必要依赖，不通过排空整个查询或递归调用执行器来推进，无依赖的兄弟分支继续调度。
 
-Stage 执行轮次由查询内存生命周期边界分配并原样关联 TaskSet 及其完成/失败事件；单个 Task 的 Attempt 编号跨轮次保持单调。失效 TaskSet 即使仍有在途任务，也不能选择迟到输出或完成新轮次；资源只有确认终止后释放，无法确认时保留占用可能性。旧轮次只退役自身 TaskSet 与在途 Attempt，pending 摘要按 Stage 轮次核对，不能删除新轮次的就绪资格。节点重启/注册代次围栏与 Stage 轮次围栏共同生效，不互相替代。
+Stage 执行轮次由 DAGScheduler 的查询内存 Stage 记录分配并原样关联 TaskSet 及其完成/失败事件；单个 Task 的 Attempt 编号跨轮次保持单调。失效 TaskSet 即使仍有在途任务，也不能选择迟到输出或完成新轮次；资源只有确认终止后释放，无法确认时保留占用可能性。旧轮次只退役自身 TaskSet 与在途 Attempt，pending 摘要按 Stage 轮次核对，不能删除新轮次的就绪资格。节点重启/注册代次围栏与 Stage 轮次围栏共同生效，不互相替代。
 
 错误是否重试、是否计入任务失败次数和兼容性总 Attempt 上限分别表达；Worker 协议无法区分的通用 SQL/输入错误保持永久错误，不按诊断文本推断可恢复性。取消或终态停止新的接纳、派发与重试，所有在途处理遵守同一取消围栏。
 
@@ -283,11 +308,13 @@ flowchart LR
 
 <a id="adaptive-plan-evolution"></a>
 <a id="45-aqe-的持续迁移与验证边界"></a>
-### AQE 的持续迁移与验证边界
+### AQE 的有效状态与修订边界
 
-当前阶段不做 HA 或 master 重启后的查询恢复。Task/Attempt 身份、不可变请求快照、结果选择、Stage 轮次和有效 AQE 计划仅驻留 master 内存；进程退出使未完成查询失败，不能从日志或旧目录继续。运行中仍保留身份、注册代次、取消/迟到结果围栏以及资源清理。正常派发与结果选择不写 .reservation/.remote/.selected，Stage 不读写轮次标记，查询不保存 execution.context 或恢复锁。表数据提交仍服从表格式的持久化契约。
+HA 与 master 重启后的查询恢复尚未设计完成。Task/Attempt 身份、不可变请求快照、结果选择、Stage 轮次和有效 AQE 计划仅驻留 master 内存；进程退出使未完成查询失败，不能从日志或旧目录继续。运行中仍保留身份、注册代次、取消/迟到结果围栏以及资源清理。诊断日志和查询目录不能作为执行状态的恢复权威。表数据提交仍服从表格式的持久化契约。
 
 AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/统计作为候选依据。候选必须保持完整输入域、Join 匹配对/聚合组、消费者映射及输出属性。AdaptivePlanState 持有独立 codec 校验后的内存图，只有候选与当前图和有效物化匹配后才能安装；不以写入磁盘修订作为前置条件。最多64次修订、单份编码32MiB和累计编码64MiB的预算保持。Coordinator 不另存历史 Manifest 证明缓存；同一 Attempt 输出不可变及失效围栏由 OutputTracker 维护，每个候选在调度状态锁内根据当前有效物化重新核验，不以历史缓存条目数或累计 Manifest 字节拒绝候选。
+
+编译到执行的计划交接保留明确的快照边界：QueryService 将 PreparedClusterWrite 的计划移交到本次编译产物，发布回调单独保留；Coordinator 持有本次可修订执行图，DAG 借用该图；输出管理持有独立 codec 校验定义，AQE 持有独立当前图证明，派发保留完整 Attempt 的不可变规范请求。AQE 初始化直接接收编码器已经独立解码的快照，不再次解码同一字节。查询成功后的统计诊断读取输出管理当前有效物化统计，不再复制全部 Manifest、重验整图和重新汇总；统计仍标识最初接纳计划摘要，不能作为恢复或复用授权。
 
 ### AQE 激活、异常与独立快照契约
 
@@ -296,15 +323,15 @@ AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/�
 | 阶段 | 可见性与失败边界 |
 |---|---|
 | 候选与证明核验 | 仍使用原有效图；候选不适用时保持原方案，证明不足不能激活 |
-| 独立候选快照形成 | codec/证明已校验不等于已生效，Stage 生命周期先预检修改域尚未开始 |
-| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | 各所有者仍独立校验；没有跨对象回滚保证，任一步异常使查询失败并进入清理，不能捕获后继续派发半安装图 |
+| 独立候选快照形成 | codec/证明已校验不等于已生效，DAG 的统一 Stage 记录先核对修改域从未开始并构造完整替换任务集合；Coordinator 在输出安装前准备新计划副本 |
+| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | DAG 在同一串行调用内先准备任务集合，再调用 Coordinator 的输出/布局安装回调，成功返回后交换已准备集合；Coordinator 最后以无抛出交换更新计划。各所有者仍保留职责内校验，不在输出安装后重新分配/构造任务集合；没有跨对象回滚保证，任一步异常使查询失败并进入清理，不能捕获后继续派发半安装图 |
 | 安装完成后继续 DAG 推进 | 新任务只使用有效内存图与当前选中输出；既有运行任务不原地改写 |
 
-异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；当前不实现跨进程接续或持久链重放，旧恢复命令不提供兼容开关。
+异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
 
 ### AQE 候选、核验和激活诊断
 
-计划、trace、统计和日志可以按观测配置导出，都是诊断材料，不是运行时或恢复权威。缺失诊断不能授权任何新执行或结果选择。当前实现、上游证据、验证范围及历史恢复测试下线记录见[内存执行态工作项](../work-items/query-state-memory-only-20261028.md)。
+计划、trace、统计和日志可以按观测配置导出，都是诊断材料，不是运行时或恢复权威。缺失诊断不能授权任何新执行或结果选择。当前实现及既有证据见[内存执行态工作项](../work-items/query-state-memory-only-20261028.md)。
 
 QueryService 在失败查询正常释放时尽力保留有界诊断，再继续原清理；诊断归档在服务状态锁外串行执行。归档失败不能阻止释放、替换原 SQL 错误或改变取消、Attempt 选择及发布围栏。摘要缺失不证明优化未发生，摘要存在也不证明远端资源已回收或写入未提交。文件内容、容量、位置及排查限制由[失败诊断留存指南](../guides/recovery.md#失败诊断留存)维护。
 
@@ -312,21 +339,19 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 <a id="master-evidence"></a>
 ## 实现与证据索引
 
-设计正文维护现行行为和机制；本节集中维护来源及验证范围，不把测试源码存在或历史制品通过当作当前运行结果。
+设计正文维护架构职责、契约和机制；本节链接既有上游依据与实现证据，不将源码阅读或历史制品结果写成当前运行保证。
 
 | 主题 | 源码与版本依据 | 验证入口与边界 |
 |---|---|---|
 | 大规模组群 | [固定 Spark v4.0.1 对照](../work-items/large-cluster-membership.md#固定源码证据)；Registry/注册/成员快照实现见组群架构的源码链接 | [组群验证口径](../work-items/large-cluster-membership.md#验证口径)；区分逻辑成员、旧传输远端实测与当前 gRPC |
 | TaskSet 与 Worker 放置 | [Spark 4.0.1 固定 commit、已读函数与适配](../work-items/global-task-scheduling.md#范围与源码依据)；当前源码入口见分配架构 | [具名制品验证范围](../work-items/global-task-scheduling.md#验证边界)，不推导大集群吞吐或公平性 |
-| AQE 物化依据 | Spark 4.0.1 固定 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)（StageSuccess/StageFailure、createNonResultQueryStages）和 [QueryStageExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala)（resultOption、computeStats）：已物化结果支持重规划，失败走清理；cspark 保留 OutputTracker 选中权威、generation 和完整输入域校验，未引入 Spark stageCache 或 JVM | 已读取 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的 SPARK-33933 物化顺序和 SPARK-34899 不可合并时保留原计划断言；本次仅静态核对，未执行项目或上游测试，不代表完整 AQE 或失败恢复机制迁移 |
+| AQE 物化依据 | Spark 4.0.1 固定 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala)（StageSuccess/StageFailure、createNonResultQueryStages）和 [QueryStageExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala)（resultOption、computeStats）：已物化结果支持重规划，失败走清理；cspark 保留 OutputTracker 选中权威、generation 和完整输入域校验，未引入 Spark stageCache 或 JVM | 已读取 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的 SPARK-33933 物化顺序和 SPARK-34899 不可合并时保留原计划断言；该依据属于既有静态阅读，非当前制品或上游测试通过证明，不代表完整 AQE 或失败恢复机制迁移 |
 | 查询终态 | [QueryService/Coordinator 交接记录](../work-items/query-terminal-handoff.md) | 取消、发布、消费终止分别核对；历史结果按对应制品解释 |
 
 ### 上游适配范围
 
-组群保留 C++ 单 master、反向 inventory 核验、注册代次围栏和未知预留核对；网络使用固定 gRPC，历史自研 TCP 的连接池/回收语义不再适用。Task 下标偏移、Query ticket、Registry 双重准入和有界准备管线是 cspark 适配，不等同于 Spark 完整 Executor 选择策略。上表固定源码记录说明已读范围；未覆盖的 HA、认证和全套调度行为不据此宣称已迁移。
+组群保留 C++ 单 master、反向 inventory 核验、注册代次围栏和未知预留核对；网络传输生命周期采用固定 gRPC 契约。Task 下标偏移、Query ticket、Registry 双重准入和有界准备管线是 cspark 适配，不等同于 Spark 完整 Executor 选择策略。上表固定源码记录说明已读范围；未覆盖的 HA、认证和全套调度行为不据此宣称已迁移。
 
-### 测试源码覆盖与未验证范围
+### 设计验证要求
 
-已有 [master_control 测试源码](../../tests/master/control_test.cpp) 的 offer_batch_contract 覆盖轮转、预留拒绝、满载/不可用与同批释放；taskset_offers 覆盖反向挂接、反向 Stage 提交、Query/Stage 优先级及释放后继续分配；pending_offer_bound 覆盖无资源时停止重复探测。[Registry 测试](../../tests/master/registry_test.cpp) 覆盖陈旧 offers 与占用去重。派发未知、取消、Worker 重试及真实网络交接需结合 scheduler_retry、network_cluster 等对应场景；测试入口和历史制品结果见[验证边界](../work-items/global-task-scheduling.md#验证边界)。这些是测试源码覆盖说明，不代表当前制品已执行通过，不能推出万级业务吞吐或公平性已验收。
-
-Worker 成员仅来自常驻 Registry；Backend 不接收静态端点列表、不自行执行周期健康探测来建立另一套成员权威。CLI 只向 master 提交查询，不能在客户端进程内创建业务 Coordinator。
+验证应分别观察跨查询/Stage 的资源竞争、陈旧 offer 与占用去重、未知派发、迟到完成、取消与重试，以及有效物化失效后的依赖修复。测试源码和固定制品证据见[调度验证入口](../work-items/global-task-scheduling.md#验证边界)，实际选择遵循[测试规则](../testing/README.md)。这些证据不自动证明万级吞吐、公平性、HA 或物理多机容量。

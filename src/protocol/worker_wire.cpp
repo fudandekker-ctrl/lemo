@@ -352,6 +352,10 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_result_lease_protocol(value.result_lease_protocol);
     result.set_task_status_protocol(value.task_status_protocol);
     result.set_snapshot_sequence(value.snapshot_sequence);
+    result.set_registration_protocol(value.registration_protocol);
+    result.set_installed_registration(value.installed_registration);
+    result.set_registration_ready(value.registration_ready);
+    result.set_retiring_attempts(value.retiring_attempts);
     return result;
 }
 WorkerInventory from_wire(const wire::WorkerInventory &value) {
@@ -371,6 +375,15 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.result_lease_protocol = value.result_lease_protocol();
     decoded.task_status_protocol = value.task_status_protocol();
     decoded.snapshot_sequence = value.snapshot_sequence();
+    decoded.registration_protocol = value.registration_protocol();
+    decoded.installed_registration = value.installed_registration();
+    decoded.registration_ready = value.registration_ready();
+    decoded.retiring_attempts = value.retiring_attempts();
+    if (decoded.registration_protocol > 1 || (decoded.registration_protocol && !decoded.snapshot_sequence) ||
+        decoded.retiring_attempts > 4096 ||
+        (!decoded.installed_registration.empty() && !wire_text::valid_key(decoded.installed_registration)) ||
+        (decoded.registration_ready && (decoded.installed_registration.empty() || decoded.retiring_attempts)))
+        throw std::invalid_argument("invalid Worker registration readiness");
     if (!decoded.slots || decoded.slots>10000 || !decoded.threads || !decoded.memory_bytes ||
         decoded.active_attempts.size()>4096 || decoded.task_status_protocol>1 ||
         (decoded.resource_revision && (decoded.resource_config.slots!=decoded.slots ||

@@ -1,8 +1,8 @@
 #pragma once
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
-#include <mutex>
 #include <atomic>
+#include <mutex>
 
 namespace cspark::test {
 // Test Worker at the SchedulerBackend boundary: use the production compiled
@@ -23,7 +23,7 @@ public:
     void refresh() override {}
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &task) override {
-        std::lock_guard<std::mutex> guard(mutex);
+        std::lock_guard<std::mutex> lock(mutex);
         const auto key = remote_task_key(task.spec.identity);
         if (!requests.emplace(key, task).second) throw std::runtime_error("duplicate shared Attempt send");
         active.insert(key);
@@ -35,11 +35,14 @@ public:
         }
     }
     RemoteStatus status(size_t, const TaskIdentity &identity) override {
-        std::lock_guard<std::mutex> guard(mutex);
+        std::lock_guard<std::mutex> lock(mutex);
         const auto key = remote_task_key(identity);
-        if (cancelled.count(key)) return {"cancelled",1,{},{},{}};
-        if (!requests.count(key)) throw NetworkError("unknown test task attempt: " + key);
-        const auto &task = requests.at(key);
+        // Retirement may cancel a reserved Attempt before submit. The fake
+        // Worker fences that identity and acknowledges its terminal cancellation.
+        if (cancelled.count(key)) return {"cancelled", 1, {}, {}, {}};
+        const auto found = requests.find(key);
+        if (found == requests.end()) throw std::runtime_error("reuse Worker status before submit: " + key);
+        const auto &task = found->second;
         if (identity.stage_id == producer && identity.attempt_id > 0 && fault == Fault::CancelRunningRepair)
             return {"running", 1, {}, {}, {}};
         for (uint32_t i = 0; i < task.files.size(); ++i) {
@@ -62,10 +65,12 @@ public:
         return {"succeeded", 1, {}, result, {}};
     }
     void cancel(size_t, const TaskIdentity &id) override {
-        std::lock_guard<std::mutex> guard(mutex);
+        std::lock_guard<std::mutex> lock(mutex);
         const auto key = remote_task_key(id); cancelled.insert(key); active.erase(key);
     }
-    bool close_query(size_t, const std::string &) override { std::lock_guard<std::mutex> guard(mutex); active.clear(); return true; }
+    bool close_query(size_t, const std::string &) override {
+        std::lock_guard<std::mutex> lock(mutex); active.clear(); return true;
+    }
 };
 
 inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std::filesystem::path &root) {
@@ -88,11 +93,10 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         const auto directory = root / std::to_string(static_cast<unsigned>(fault));
         std::filesystem::create_directories(directory);
         StageOutputTracker outputs(plan, "reuse-recovery", std::string(64,'a'), directory);
-        StageExecutionState lifecycle(plan, "reuse-recovery");
-        DAGScheduler dag(plan, outputs, lifecycle);
+        DAGScheduler dag(plan, outputs);
         auto backend = std::make_unique<ExchangeRecoveryWorker>(); auto *worker = backend.get();
         worker->producer = victim.first; worker->producer_task = victim.second; worker->fault = fault;
-        bool cancel_requested = false;
+        std::atomic<bool> cancel_requested{false};
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [&] {
             if (cancel_requested || (fault == Fault::CancelRunningRepair && worker->repair_running)) throw Cancelled();
@@ -102,7 +106,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
             return std::vector<std::string>(result.outputs.size(),std::string(64,'a'));
         };
         callbacks.confirm_result = [&](const auto &, const SchedulingWorker &node, const ResultManifest &result, const auto &hashes) {
-            return PreparedTaskResult{hashes, [&, node, result, hashes] {
+            return PreparedTaskResult{ [&, node, result, hashes] {
                 std::vector<RemoteFile> files;
                 for (const auto &file : result.outputs) files.push_back({node.endpoint,
                     remote_task_key(result.identity)+output_suffix(file.port,file.partition),
@@ -141,20 +145,28 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         };
         bool was_cancelled = false;
         std::vector<TaskSetEvent> delayed_failures;
+        const char *operation = "cancellation";
         try {
             while (!dag.finished()) {
                 if (++turns > 200) throw std::runtime_error("shared recovery did not converge");
                 callbacks.check_cancelled();
+                operation = "submit ready";
                 dag.submit_ready(scheduler,hooks);
+                operation = "poll";
                 const auto events = scheduler.poll();
+                operation = "handle events";
                 dag.handle_events(scheduler,hooks,events,{});
                 // Retain/replay old failures across repair and consumer rounds.
                 // A consumer round has one terminal event, even with fan-out.
                 for (const auto &event : events) if (event.kind==TaskSetEventKind::FetchFailed)
                     delayed_failures.push_back(event);
+                operation = "replay stale failures";
                 dag.handle_events(scheduler,hooks,delayed_failures,{});
             }
         } catch (const Cancelled &) { was_cancelled = true; }
+        catch (const std::exception &error) {
+            throw std::runtime_error(std::string("shared recovery ") + operation + ": " + error.what());
+        }
         if (invalidations != 1 || worker->failures == 0) throw std::runtime_error("shared loss was not exercised");
         if (fault == Fault::Fetch) {
             if (was_cancelled || !dag.finished() || worker->repairs != 1 || !old_consumer)
@@ -172,7 +184,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         } else {
             if (!was_cancelled || dag.finished() || worker->repairs != (fault==Fault::CancelRunningRepair?1u:0u))
                 throw std::runtime_error("cancellation failed to fence shared repair/publication");
-            scheduler.abandon(true); lifecycle.abort(true);
+            scheduler.abandon(true); dag.abort(true);
         }
         scheduler.detach();
         if (!scheduler.close_query(0) || !worker->active.empty()) throw std::runtime_error("shared query cleanup leaked work");
