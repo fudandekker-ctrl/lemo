@@ -10,22 +10,23 @@
 namespace cspark {
 class TaskSchedulerQuery;
 struct PreparedTaskResult;
-struct PreparedAttempt {
-    RemoteTask request;
-};
 // Spark TaskSetManager subset: one Stage Attempt owns partition attempts.
 // FetchFailed makes the manager a zombie; it retires only its own in-flight
 // work and can never publish a late result into a replacement Stage Attempt.
 class TaskSetManager {
 public:
+    struct CandidateOutput {
+        ResultManifest manifest;
+        uint64_t observation_sequence = 0;
+    };
     struct Task {
         uint32_t tries = 0, failures = 0;
         size_t node = 0, history_index = 0;
-        bool active = false, submitted = false, cancel_sent = false, prepared = false;
+        bool active = false, submitted = false, cancel_sent = false;
         std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<ResultManifest> selected;
-        std::future<PreparedAttempt> preparing;
+        std::future<RemoteTask> preparing;
         std::shared_ptr<const RemoteTask> request_snapshot;
         std::future<int> submitting;
         std::future<RemoteStatus> reading;
@@ -34,8 +35,7 @@ public:
         std::optional<std::vector<std::string>> output_hashes;
         bool preparation_counted = false, serial_preparation = false, result_read_counted = false;
         bool submission_counted = false, dispatch_counted = false;
-        std::optional<ResultManifest> candidate;
-        uint64_t candidate_sequence = 0;
+        std::optional<CandidateOutput> candidate;
         std::shared_ptr<PreparedTaskResult> prepared_result;
         std::future<RemoteStatus> retiring;
         bool work_queued = false, counted_active = false, counted_selected = false;
@@ -66,6 +66,7 @@ private:
     // Registry resources separately; unknown termination keeps its reservation.
     void remove_running_attempt(size_t index, TaskSchedulerQuery &scheduler,
         std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers);
+    static void discard_candidate(Task &task);
     void release_preparation(Task &task, TaskSchedulerQuery &scheduler);
     void release_result_read(Task &task, TaskSchedulerQuery &scheduler);
     void release_submission(Task &task, TaskSchedulerQuery &scheduler);

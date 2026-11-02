@@ -108,6 +108,11 @@ void TaskSetManager::remove_running_attempt(size_t index, TaskSchedulerQuery &sc
     --occupied[task.node];
     offers.update(task.node, node.alive && node.schedulable, occupied[task.node]);
 }
+void TaskSetManager::discard_candidate(Task &task) {
+    task.candidate.reset();
+    task.prepared_result.reset();
+    task.output_hashes.reset();
+}
 void TaskSetManager::release_preparation(Task &task, TaskSchedulerQuery &scheduler) {
     if (!task.preparation_counted) return;
     check(scheduler.preparations_ > 0, "preparation accounting underflow");
@@ -251,7 +256,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 // reconciliation. Never reinterpret its reply as new-round work.
                 if (task.preparing.valid()) {
                     if (!reply_ready(task.preparing)) continue;
-                    try { requests_[i] = task.preparing.get().request; } catch (...) {}
+                    try { requests_[i] = task.preparing.get(); } catch (...) {}
                     release_preparation(task, scheduler);
                 }
                 if (task.submitting.valid()) {
@@ -279,7 +284,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if (task.retiring.valid() && !reply_ready(task.retiring)) continue;
                 release_preparation(task, scheduler);
                 release_dispatch(task, scheduler);
-                task.output_hashes.reset();
+                discard_candidate(task);
                 if (std::chrono::steady_clock::now() > task.deadline ||
                     (scheduler.scheduling_.valid && !scheduler.scheduling_.valid(nodes[task.node].descriptor())))
                     throw NetworkError("retired Attempt termination unknown");
@@ -370,7 +375,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             try { state.validating.get(); } catch (...) {}
             scheduler.validation_busy_ = false;
         }
-        state.candidate.reset(); state.candidate_sequence = 0; state.prepared_result.reset(); state.output_hashes.reset();
+        discard_candidate(state);
         nodes_[state.node].alive = false;
         // Unknown completion retains the global reservation until query close
         // or membership expiry. Do not make capacity available speculatively.
@@ -416,12 +421,11 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (state.preparing.valid()) {
             if (!reply_ready(state.preparing)) continue;
             release_preparation(state, scheduler);
-            try { auto prepared = state.preparing.get(); requests[i] = std::move(prepared.request); state.request_snapshot = std::make_shared<const RemoteTask>(requests[i]); }
+            try { requests[i] = state.preparing.get(); state.request_snapshot = std::make_shared<const RemoteTask>(requests[i]); }
             catch (const NetworkError &error) {
                 lose(i,error.what());
                 continue;
             }
-            state.prepared = true;
         }
         if (state.submitting.valid() && !reply_ready(state.submitting)) continue;
         if (state.reading.valid() && !reply_ready(state.reading)) continue;
@@ -469,7 +473,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 break; // A rejected offer does not probe every pending partition.
             }
-            state.node = selected; state.prepared = false; state.cancel_sent=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
+            state.node = selected; state.cancel_sent=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
 
             ++state.tries;
@@ -494,7 +498,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 if (serial_preparation) scheduler.preparation_busy_ = true;
             }
         }
-        if (!state.prepared) {
+        if (!state.request_snapshot) {
             const auto worker = nodes_[state.node].descriptor();
             auto prepare = callbacks_.prepare_attempt;
             auto validate = callbacks_.validate_worker;
@@ -506,7 +510,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if (prepare) prepare(request); }
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
                     request = decode_remote_task(encode_remote_task(request)); }
-                return PreparedAttempt{std::move(request)};
+                return std::move(request);
             }, completion(i, scheduler));
             if (work) state.preparing = std::move(*work);
             continue;
@@ -598,7 +602,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             };
             RemoteStatus status;
             const bool pushed=scheduler.uses_task_status_updates(state.node);
-            if (state.candidate) status = {"succeeded", 0, {}, state.candidate, {}, state.candidate_sequence};
+            if (state.candidate) status = {"succeeded", 0, {}, state.candidate->manifest, {}, state.candidate->observation_sequence};
             else {
                 if (!state.reading.valid()) {
                     if(pushed) {
@@ -617,8 +621,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (status.state == "succeeded") {
                 try {
                     check(status.result.has_value(), "successful status missing manifest");
-                    state.candidate = *status.result;
-                    state.candidate_sequence = status.observation_sequence;
+                    state.candidate = CandidateOutput{*status.result, status.observation_sequence};
                     if (!state.output_hashes) {
                         {
                             if (!state.reading_result.valid()) {
@@ -684,7 +687,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         if (!callbacks_.select_fenced(select)) continue;
                     } else callbacks_.submit_fenced(select);
                     release_completed(scheduling_, nodes_[state.node].descriptor(),request.spec.identity, status.observation_sequence);
-                    state.candidate.reset(); state.candidate_sequence = 0; state.prepared_result.reset(); state.output_hashes.reset();
+                    discard_candidate(state);
                 } catch (const Cancelled &) { throw; }
                 catch (const NetworkError &) { throw; }
                 catch (const std::exception &error) {
