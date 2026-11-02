@@ -411,8 +411,7 @@ struct NativePlanningSession::Impl {
     native_query_detail::EvaluationDemands evaluation;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
-        const auto window_limit=options.optimizer.rules.find(NativeOptimizerRule::WindowGroupLimit);
-        window_group_limit_enabled=window_limit==options.optimizer.rules.end() || window_limit->second;
+        window_group_limit_selector = options.window_group_limit_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         d::DBConfig config;
         config.SetOptionByName(d::Identifier("enable_external_access"), d::Value::BOOLEAN(false));
@@ -2204,7 +2203,7 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context,logical.root);
             });
         }
-        infer_window_limits(*logical.root);
+        select_window_limits(*logical.root);
         closed_grouping_outputs=public_bindings;
         evaluation = native_query_detail::evaluation_demands(*logical.root);
         p::DraftPhysicalPlan result(identity, session);

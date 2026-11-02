@@ -11,6 +11,7 @@ struct PhysicalBuildOptions {
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     NativeOptimizerOptions optimizer;
+    physical::WindowGroupLimitSelector window_group_limit_selector; // Empty: no optional local pruning.
     bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
     bool state_aggregates = false; // Explicit phase construction; no optimizer rule.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;

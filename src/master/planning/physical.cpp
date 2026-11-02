@@ -148,107 +148,10 @@ PhysicalNodePtr rebound(const PhysicalNode &node, NodeDescription description) {
 }
 } // namespace
 
-BroadcastSelection select_broadcast_join(const BroadcastSelectionInput &input,
-                                         const PhysicalOptimizerOptions &options) {
-    require(input.ports[0] != input.ports[1], "broadcast selection requires distinct input ports");
-    BroadcastSelection result; result.input_bytes = input.bytes;
-    auto hash = [&](const char *reason) { result.reason = reason; return result; };
-    if (options.join_policy == JoinSelectionPolicy::Shuffle) return hash("explicit-shuffle");
-    require(options.join_policy == JoinSelectionPolicy::Auto ||
-        options.join_policy == JoinSelectionPolicy::BroadcastRight, "unknown Join selection policy");
-    const bool left_allowed = input.type == JoinType::Inner || input.type == JoinType::Right;
-    const bool right_allowed = input.type == JoinType::Inner || input.type == JoinType::Left ||
-        input.type == JoinType::LeftSemi || input.type == JoinType::LeftAnti;
-    if (options.join_policy == JoinSelectionPolicy::BroadcastRight) {
-        require(input.hash_keys_supported && right_allowed, "explicit right broadcast is not legal for this Join");
-        result.build_port = input.ports[1]; result.reason = "explicit-broadcast-right"; return result;
-    }
-    if (!options.auto_broadcast) return hash("automatic-disabled");
-    if (options.auto_broadcast_threshold_bytes < 0) return hash("threshold-disabled");
-    if (!input.hash_keys_supported) return hash("unsupported-hash-keys");
-    if (!left_allowed && !right_allowed) return hash("unsupported-join-type");
-    const auto threshold = static_cast<uint64_t>(options.auto_broadcast_threshold_bytes);
-    const bool left = left_allowed && input.bytes[0] && *input.bytes[0] <= threshold;
-    const bool right = right_allowed && input.bytes[1] && *input.bytes[1] <= threshold;
-    if (!left && !right) return hash("no-eligible-size");
-    // Spark getSmallerSide prefers the right child for equal sizes.
-    const size_t build = right && (!left || *input.bytes[1] <= *input.bytes[0]) ? 1 : 0;
-    result.build_port = input.ports[build]; result.reason = "automatic-size"; return result;
-}
-
-DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const PhysicalOptimizerOptions &options) {
-    draft.plan().validate();
-    const auto estimates = draft.plan().estimates();
-    std::map<NodeId, BroadcastSelection> selections;
-    std::vector<PhysicalNodePtr> replacements;
-    for (const auto &entry : draft.plan().nodes()) {
-        const auto &node = *entry.second;
-        if (node.kind() != PhysicalNodeKind::HashPartitionedJoin &&
-            node.kind() != PhysicalNodeKind::BroadcastJoin) continue;
-        BroadcastSelectionInput input;
-        const auto &spec = node.kind() == PhysicalNodeKind::HashPartitionedJoin ?
-            dynamic_cast<const HashPartitionedJoinNode &>(node).parameters() :
-            dynamic_cast<const BroadcastJoinNode &>(node).parameters().join;
-        input.type = spec.type; input.hash_keys_supported = spec.keys.size() == 1;
-        for (size_t side = 0; side < 2; ++side) {
-            input.ports[side] = node.inputs()[side].port;
-            const auto estimate = draft.plan().estimates().find(node.inputs()[side].producer);
-            if (estimate != draft.plan().estimates().end()) input.bytes[side] = estimate->second.bytes;
-        }
-        if (node.kind() == PhysicalNodeKind::BroadcastJoin) {
-            const auto &broadcast = dynamic_cast<const BroadcastJoinNode &>(node).parameters();
-            require(options.join_policy != JoinSelectionPolicy::Shuffle,
-                "explicit Shuffle conflicts with selected Broadcast Join");
-            // Existing selected nodes are retained, including their exact roles.
-            BroadcastSelection selection; selection.input_bytes = input.bytes;
-            selection.build_port = broadcast.build_port; selection.reason = "selected-broadcast";
-            selections.emplace(entry.first, std::move(selection));
-        } else {
-            require(options.join_policy != JoinSelectionPolicy::BroadcastRight,
-                "explicit BroadcastRight conflicts with selected Hash Join");
-            auto selection = select_broadcast_join(input, options);
-            // The native Broadcast codec currently rejects private state/value
-            // envelopes. Size eligibility cannot override that execution boundary.
-            auto private_values = [](const Columns &columns) {
-                return std::any_of(columns.begin(), columns.end(), [](const PhysicalColumn &column) {
-                    return column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue;
-                });
-            };
-            if (selection.build_port &&
-                (std::any_of(node.inputs().begin(), node.inputs().end(),
-                    [&](const InputPort &port) { return private_values(port.columns); }) ||
-                 std::any_of(node.outputs().begin(), node.outputs().end(),
-                    [&](const PhysicalOutput &port) { return private_values(port.columns); }))) {
-                selection.build_port.reset();
-                selection.reason = "unsupported-native-codec";
-            }
-            if (selection.build_port) {
-                auto description = node.description();
-                BroadcastJoinSpec broadcast; broadcast.join = spec;
-                broadcast.build_port = *selection.build_port;
-                for (auto &port : description.inputs) {
-                    const bool build = port.port == broadcast.build_port;
-                    port.domain = build ? ConsumptionDomain::ReplicatedBuild : ConsumptionDomain::PerPartition;
-                    if (!build) broadcast.probe_port = port.port;
-                }
-                replacements.push_back(std::make_unique<BroadcastJoinNode>(std::move(description), std::move(broadcast)));
-            }
-            selections.emplace(entry.first, std::move(selection));
-        }
-    }
-    if (!replacements.empty()) {
-        draft.replace_nodes(std::move(replacements));
-        // Only the distribution implementation changed; relation identities,
-        // predicates and output bags are unchanged. Restore their size facts.
-        for (const auto &entry : estimates) draft.set_estimate(entry.first, entry.second);
-    }
-    for (auto &entry : selections) draft.set_broadcast_candidate(entry.first, std::move(entry.second));
-    return draft;
-}
-
 PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const PhysicalPreparationOptions &options) {
     // Optional proofs never disable mandatory requirement enforcement.
     const auto &original = draft.plan(); original.validate();
+    if (options.hash_reuse) validate_hash_partitioning_reuse(original, *options.hash_reuse);
     DraftPhysicalPlan result(original.identity(), original.session());
     for (const auto &source : original.sources()) result.add_source(source.second);
     uint64_t next_node = 1, next_dataset = 1;
@@ -275,7 +178,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         }
         for (auto &output : node->derive_output_properties(children)) {
             // Discard optional knowledge, never a required input contract or an actual Exchange fact.
-            if (!options.reuse_hash_partitioning &&
+            if ((!options.hash_reuse || !options.hash_reuse->retained_outputs.count({node->id(), output.first})) &&
                 (node->kind() == PhysicalNodeKind::PartitionLocal ||
                  node->kind() == PhysicalNodeKind::HashPartitionedJoin)) {
                 if (output.second.partitioning.kind == PartitioningKind::Hash)
@@ -356,7 +259,8 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             auto found = std::find_if(description.inputs.begin(), description.inputs.end(),
                 [&](const InputPort &input) { return input.port == r.port; });
             require(found != description.inputs.end(), "requirement refers to unknown input port");
-            found->producer = satisfy(found->producer, r, node.kind()==PhysicalNodeKind::HashPartitionedJoin);
+            found->producer = satisfy(found->producer, r,
+                options.hash_reuse && options.hash_reuse->consumers.count(node.id()));
         }
         append(rebound(node, std::move(description)), "DeriveSelectedPhysicalContract");
         done.insert(item.first);

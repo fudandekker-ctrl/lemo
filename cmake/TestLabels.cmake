@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(ut
+  physical_optimizer
   worker_input_budget
   catalog catalog_gc console_diagnostics dataset executor
   immutable_file native_physical_contract native_plan native_query_contract
@@ -115,6 +116,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  physical_optimizer
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types

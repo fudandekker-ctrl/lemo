@@ -1,3 +1,4 @@
+#include "cspark/optimizer/physical.hpp"
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"

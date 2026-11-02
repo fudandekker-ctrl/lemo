@@ -1,36 +1,21 @@
 #pragma once
 
 #include "cspark/plan/physical_nodes.hpp"
+#include "cspark/plan/physical_optimization.hpp"
 #include <array>
 
 namespace cspark::physical {
 
 // Optional property reuse; mandatory requirement enforcement is always active.
 struct PhysicalPreparationOptions {
-    bool reuse_hash_partitioning = true;
+    std::optional<HashPartitioningReusePlan> hash_reuse; // Absent: conservative preparation.
 };
 
-enum class JoinSelectionPolicy { Auto, Shuffle, BroadcastRight };
-struct PhysicalOptimizerOptions {
-    bool auto_broadcast = true;
-    int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
-    JoinSelectionPolicy join_policy = JoinSelectionPolicy::Auto;
-};
-struct BroadcastSelectionInput {
-    JoinType type = JoinType::Inner;
-    bool hash_keys_supported = false;
-    std::array<uint32_t, 2> ports{{0, 1}};
-    std::array<std::optional<uint64_t>, 2> bytes;
-};
 struct BroadcastSelection {
     std::optional<uint32_t> build_port; // Absent means keep Hash.
     std::array<std::optional<uint64_t>, 2> input_bytes;
     std::string reason;
 };
-// Spark v4.0.1 JoinSelectionHelper: selection only, never a graph rewrite.
-BroadcastSelection select_broadcast_join(const BroadcastSelectionInput &,
-                                         const PhysicalOptimizerOptions & = {});
-
 class DraftPhysicalPlan;
 class PreparedPhysicalPlan;
 class PhysicalPlan {
@@ -101,9 +86,6 @@ private:
     std::map<OutputRef, OutputProperties> properties_;
     std::vector<PropertyEvidence> evidence_;
 };
-// Applies legal broadcast selections while preserving the relational computation.
-// Mandatory property preparation remains separate and cannot be disabled here.
-DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan, const PhysicalOptimizerOptions & = {});
 // Implemented by master planning. Prepared proves the selected physical
 // contracts, not that W04/W05 lowering or Worker execution is connected.
 PreparedPhysicalPlan prepare_physical_plan(

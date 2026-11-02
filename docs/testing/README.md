@@ -262,6 +262,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 `pg_resident` 拥有公共绑定与代表查询检查，窗口、关系组合、值/参数及 live AQE 分别归 `pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。各入口各自启动与清理 fixture，运行其中一项不代表其他项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
 
+`physical_optimizer` 是独立链接的 PP 优化契约入口，广播选择断言从 `native_physical_contract` 迁入，保留阈值/显式策略/未知和关闭反例，并验证 Hash 选择记录及 Window 最小上界规则；后者继续拥有必要准备和物理合同，追加无证明不产生属性、过期/非法 Hash 选择记录拒绝。真实自动广播和 Exchange 复用仍由对应原生物理专项验证，不因独立 UT 通过而省略交接证据。
+
 ### 已拆分场景的断言所有权
 
 | 入口 | 层次与唯一责任 | 夹具与原入口关系 |

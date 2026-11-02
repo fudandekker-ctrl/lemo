@@ -664,7 +664,7 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 ## 5. 构建、校验与 lowering 顺序
 
-首期采用确定性规则，由明确的固定规则选择目标实现，不做多候选全局成本搜索；不要求保留旧配置和全部策略。必须能够在不增加任何复杂优化规则的情况下产生完整 PhysicalPlan。
+基础构造采用确定性规则，独立优化模块可选择已支持的实现；没有多候选全局成本搜索时仍须产生完整 PhysicalPlan。优化选择不改变后续必要准备和校验关口。
 
 | 顺序 | 处理及产物 | 边界 |
 |---|---|---|
@@ -682,7 +682,44 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 必须保留输入域、共同分区兼容、字段/类型、状态阶段和全局顺序的校验；这些属于正确性。可以先多做合法 Shuffle，不能因为“不优化”而少读输入。属性用于说明/验证已选执行方案，通用属性推理、自动消除 Exchange/Sort、自动复用和成本搜索不作为首期完成条件。
 
-现有优化不要求同步迁移；不能接入目标结构的旧优化/AQE 路径可删除或暂时不接入，并登记到后续恢复清单。第一阶段不新增广播启发式、复用能力或 AQE 范围。未来可在 LogicalPlan→PhysicalPlan 或完整 PhysicalPlan 上增加可选优化 pass，但输出仍须经过同一校验和 lowering。
+可选物理决策沿下述独立优化器边界扩展；已有规则的具体阶段和准入由[当前参考](../reference/optimizer-framework.md)维护。成本搜索是扩展目标，任何规则或搜索输出仍须经过同一校验和 lowering；不借模块独立改变 AQE、输入域或恢复权威。
+
+### 独立的分布式 PP 优化器
+
+优化器是 master 内可替换的编译期模块，通过 owned 物理计划及窄的证明接口接入正常规划链。它负责分布式实现选择，不拥有调度、Worker、Attempt、有效输出或恢复状态；不接管 DuckDB 的关系优化和任务内算法。独立指构建与依赖边界，不要求动态加载或复制一套类型/关系系统。
+
+按三个阶段接入：原生构造期间同步选择已证明的窗口候选；基础 DraftPhysicalPlan 上选择物理实现及 Hash 利用记录；必要准备和实际分区具体化后，选择已有 Exchange 的代表引用。后置入口消费已确定的布局，不能提前到分区具体化之前。每阶段只交付选定方案或记录，Stage/Task 不再选择策略。
+
+| 输入/输出 | 合同 |
+|---|---|
+| 基础物理计划 | 固定来源、PlanIdentity/SessionId、字段/端口/类型、原生 RegionRef 和结果合同；保留原生会话生命周期，不把连接或算子放入计划 |
+| 统计与物理事实 | 估计关联 OutputRef；未知不等于零。分布/顺序保证有独立证明，估计不能替代布局或内存预留 |
+| 配置与执行能力 | 独立开关、显式策略、阈值及原生可编码性约束；CLI 在组合层转换，不进入优化库 |
+| 原生证明服务 | 查询内同步借用的等价/资格证明，桥接层解释原生语义；不存入返回计划或 Task |
+| 物理选择输出 | 保持身份及计算合同的 DraftPhysicalPlan，附现有选择诊断；它不是 PreparedPhysicalPlan，仍须必要准备和校验 |
+| 复用选择输出 | 只读 PhysicalExchangeReusePlan；保留完整冻结图及引用方字段，代表引用不产生新的运行输出权威 |
+
+内部按职责分离：驱动负责顺序和配置；实现规则负责适用性与候选；属性服务复用 plan 的要求/保证/兼容判断；统计提供独立已知与未知信息；选择模块产生选定实现及原因。成本模型、候选管理和有预算搜索是扩展目标，未实现前不建立占位框架，也不宣称已比较全局代价。未来成本应包含必要 Exchange/Sort；最终必要准备和独立校验仍不依赖成本结果。
+
+规则不适用、估计未知或证明预算不足保留合法保守方案；取消传播，损坏图、字段丢失及合同违反报错，不能统一吞错回退。关闭可选规则不关闭输入要求、排序补齐、冻结核验或实际分区域检查。显式选择不因自动规则关闭而撤销。
+
+| 已有能力 | 决策与落实边界 |
+|---|---|
+| 初始广播 | 独立优化库选择及替换 Hash/Broadcast 节点；保留大小阈值、合法侧、显式优先、未知回退及私有 codec 拒绝 |
+| 已有 Hash 分区利用 | 优化库按开关生成查询内节点/输出选择记录；plan 核对身份与准入，必要准备独立推导真实属性并满足要求；无选择记录采用保守准备 |
+| Exchange 复用 | 桥接分析计算等价；优化库选择代表；plan 强制验证来源/布局/字段/无环合同，Stage 展开重新验证 |
+| WindowGroupLimit | 桥接证明安全候选并提供查询内窗口编号、函数序号和上界；优化库按独立开关选择每窗口最小上界，桥接核对选择来自当次候选后构造区域，保留完整最终 Window/Filter |
+| 连续物理区域编译 | Stage 编译器按已选物理边界生成执行区域，不在 PP 搜索中猜测可融合性；不恢复已删除的事后 Stage 合并开关 |
+| AQE coalesce | 保留运行时修订入口；未来可复用选择组件，安装和输出权威仍归既有运行时 |
+| Range/聚合阶段 | 保留当前显式实现选择及状态合同；不把实现能力描述成自动成本搜索 |
+
+Hash 复用选择记录只准入已有 PartitionLocal / Inner HashJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId；它不携带可直接信任的分区保证。必要准备验证记录范围后，从真实节点及子输入重新推导属性；未知、不兼容和未选消费者仍补 Exchange，SharedBoundary/SharedRead 保留原有传播围栏。已有 Exchange 的真实布局不因缺失选择记录而消失。选中记录不能扩展复合键、Outer/Broadcast 输出传播或 AQE 桶域适配。
+
+Window 候选服务和选择器通过 plan 值合同交接；候选编号只在本次同步调用有效，不是持久身份。桥接保留表达式安全、Window 规格、直接键、投影绑定及 codec 证明，优化器不解释原生表达式。选择器只能返回已提供候选，每窗口至多一项；虚构窗口/函数/上界或重复选择报合同错误，无选择器不插入局部候选。生产组合层显式连接选择器并保留现有默认开启和最小上界首次命中语义，不新增 row_number 优先、统计收益门槛或 TopK 回退。选中局部候选仍需 Task/Worker 按真实树验证，线协议和完整域不变。
+
+正常路径为 build（窗口证明→选择回调→原生构造）→ 可选物理选择及 Hash 利用记录 → 必要 prepare → partition → 可选代表选择 → 强制校验及 stage。组合层显式调用优化库；基础 plan、必要准备、RDD/Stage、桥接和运行时不反向依赖优化库，因此可以省略或替换选择入口。独立优化测试仅链接优化库和计划基础；执行行为沿生产组合链验证。实际构建接口与范围见[优化器参考](../reference/optimizer-framework.md#独立-pp-优化模块)。
+
+开源对照固定 Spark v4.0.1：实际读取 `JoinSelectionHelper.getBroadcastBuildSide/canBroadcastBySize/getSmallerSide` 和 `JoinSelectionHelperSuite`，`ReuseExchangeAndSubquery.apply` 和 `ReuseExchangeAndSubquerySuite`，`EnsureRequirements.ensureDistributionAndOrdering`；Hash/Window 拆分另读其满足/共同分区分支、`PlannerSuite` 分区反例，以及 `InferWindowGroupLimit.apply/extractLimits` 和 `InferWindowGroupLimitSuite` 的开关、AND 上界、同规格多排名及不支持函数反例。采用选择与要求补齐分离、独立开关、原输出映射及已有边界复用；沿用本项目 DuckDB 类型、文件 Broadcast、查询内原生证明和独立合同校验，不导入 JVM 运行时、完整 Catalyst 规范化或新的恢复机制。未运行上游测试；完整成本搜索、AQE 和调度恢复不属于这次源码检查范围。
 
 ### 5.2 接口与调用顺序
 
@@ -705,7 +742,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build→prepare→partition→stage，回调借用当前 session 且不保存到运行层。当前 main 已删除 raw SQL 编译入口，只有 NativeQuery 进入物理链。原 `compile_native_query` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
+`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。当前 main 已删除 raw SQL 编译入口，只有 NativeQuery 进入物理链。原 `compile_native_query` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 
@@ -740,7 +777,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 
 ### 5.5 确定性构建与设计样例
 
-`PhysicalBuildOptions` 首期只要求显式桶数 N（1～4096）和必要资源/来源配置，不提供 Auto/CBO 入口。优化后的 DuckDB 子节点顺序沿用内核结果，cspark 不重新搜索 Join 顺序。满足求值合同后优先匹配已支持具体算子；只有下述显式 Limit/CTE 需求域因不能安全切分而采用 ClosedEvaluation，不以整个查询封装 SingleRegion 作为通用后备。
+`PhysicalBuildOptions` 要求显式桶数 N（1～4096）和必要资源/来源配置；Auto 通过独立初始广播选择落实，不提供 CBO 搜索入口。优化后的 DuckDB 子节点顺序沿用内核结果，cspark 不重新搜索 Join 顺序。满足求值合同后优先匹配已支持具体算子；只有下述显式 Limit/CTE 需求域因不能安全切分而采用 ClosedEvaluation，不以整个查询封装 SingleRegion 作为通用后备。
 
 | 逻辑输入 | 确定性构建 | 不满足条件时 |
 |---|---|---|
@@ -766,7 +803,7 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 
 ## 6. 模块职责
 
-owned 计划、节点和结构校验归 plan；物理决策、合同准备和 RDD/Stage 展开归 master 规划；DuckDB 树、原生会话、区域工厂和 codec 归 native_planning；Worker 负责固定输入执行和候选发布。入口以 owned 值和回调组合各层，不拥有第二份物理决策。原生会话必须覆盖构造、重绑定和编码生命周期，公共协议与调度不持有 DuckDB 内部对象。源码和依赖统一见[模块参考](../reference/modules.md)。
+owned 计划、节点、属性及复用合同校验归 plan；分布式可选决策归独立 optimizer 模块；必要合同准备和 RDD/Stage 展开归 master 规划；DuckDB 树、原生会话、区域工厂和 codec 归 native_planning；Worker 负责固定输入执行和候选发布。入口以 owned 值和回调组合各层，不拥有第二份物理决策。原生会话必须覆盖构造、重绑定和编码生命周期，公共协议与调度不持有 DuckDB 内部对象。源码和依赖统一见[模块参考](../reference/modules.md)。
 
 ## 7. 运行时物理读取修订
 
