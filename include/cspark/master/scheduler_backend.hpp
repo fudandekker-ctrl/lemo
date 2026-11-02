@@ -23,6 +23,8 @@ struct SchedulingNode {
 // TaskSet policy. Called by the owning scheduler's event pump and cleanup.
 class SchedulerBackend {
 public:
+    using AsyncSubmitter = std::function<std::future<int>(const RemoteTask &,
+        std::function<std::shared_ptr<void>()>, std::function<void()>)>;
     virtual ~SchedulerBackend() = default;
     virtual void initialize() = 0;
     virtual void refresh() = 0;
@@ -49,6 +51,12 @@ public:
     virtual bool asynchronous() const { return false; }
     virtual std::future<int> submit_async(size_t, const RemoteTask &,
         std::function<std::shared_ptr<void>()>, std::function<void()>) { throw std::logic_error("async backend unavailable"); }
+    virtual AsyncSubmitter submission(size_t worker) {
+        // Custom backends are pinned until start/reply futures have drained.
+        return [this,worker](const RemoteTask &task, auto acquire, auto completed) {
+            return submit_async(worker,task,std::move(acquire),std::move(completed));
+        };
+    }
     virtual std::future<RemoteStatus> status_async(size_t, const TaskIdentity &,
         std::function<void()>) { throw std::logic_error("async backend unavailable"); }
     virtual std::future<RemoteStatus> retire_async(size_t, const TaskIdentity &, bool,
@@ -81,6 +89,7 @@ public:
     bool asynchronous() const override { return true; }
     std::future<int> submit_async(size_t worker, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) override;
+    AsyncSubmitter submission(size_t worker) override;
     std::future<RemoteStatus> status_async(size_t worker, const TaskIdentity &identity,
         std::function<void()> completed) override;
     std::future<RemoteStatus> retire_async(size_t worker, const TaskIdentity &identity, bool fetch_status,

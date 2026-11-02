@@ -1,7 +1,12 @@
 #pragma once
 // Each control-plane group owns its original calls and independent fixture directories.
 void run_control_group(const fs::path &root, const std::string &group) {
-    if (group == "scheduling") {
+    if (group == "pipeline") {
+        dispatch_budget_contract();
+        dispatch_pipeline_contract(root/"pipeline");
+        cancelled_pipeline_preparation();
+    }
+    else if (group == "scheduling") {
         scheduling_cycle(root / "cycle");
         offer_batch_contract();
         capability_snapshot_query(root / "capability-snapshot");

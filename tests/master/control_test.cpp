@@ -1107,7 +1107,8 @@ void coordinator_dispatch(const fs::path &root) {
     hooks.finish_query = [&](const auto &, const auto &, bool closed) {
         if (closed) { std::lock_guard<std::mutex> lock(ledger); held.clear(); }
     };
-    auto owner = std::make_shared<TaskSchedulerImpl>();
+    DispatchPipelineLimits limits;limits.worker_sends=2;
+    auto owner = std::make_shared<TaskSchedulerImpl>(limits);
     NetworkOptions options; options.rpc_timeout_ms = 5000;
     NetworkCoordinator coordinator(root / "query", options, hooks, owner);
     std::vector<fs::path> inputs;
@@ -1128,7 +1129,7 @@ void coordinator_dispatch(const fs::path &root) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
-    wait([&] { return sends == 2 && reservations >= 4; });
+    wait([&] { return sends == 2 && reservations == 2; });
     // An unrelated query on the same owner can use transport workers while
     // both synchronous Coordinator submissions remain blocked.
     std::atomic<bool> selected{false};
@@ -1143,7 +1144,7 @@ void coordinator_dispatch(const fs::path &root) {
     auto peer = owner->create_query("dispatch-peer", {}, {}, callbacks, std::make_unique<AsyncBackend>());
     peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
     wait([&] { return selected.load(); }); peer->detach();
-    check(sends == 2 && maximum <= 4 && releases == 0, "blocked dispatch exceeded local permits or released remote occupancy");
+    check(sends == 2 && maximum <= 2 && releases == 0, "blocked dispatch exceeded local permits or released remote occupancy");
     first_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
     second_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
     check(first_cancel.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout &&
@@ -1151,7 +1152,7 @@ void coordinator_dispatch(const fs::path &root) {
         "Coordinator cancellation returned before admitted RPCs finished");
     gate.open();
     check(first_cancel.get() && second_cancel.get() && execution.get(), "Coordinator lost cancellation outcome");
-    check(sends == 2 && maximum <= 4 && releases == 0, "cancellation launched queued work or released unknown attempts");
+    check(sends == 2 && maximum <= 2 && releases == 0, "cancellation launched queued work or released unknown attempts");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(), "confirmed query close failed to reconcile occupancy"); }
 }
 // Exercise the actual Coordinator callback composition, rather than opting in
@@ -1217,7 +1218,8 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
             if (i->second==worker.endpoint.str()) i=held.erase(i); else ++i;
         }
     };
-    auto owner = std::make_shared<TaskSchedulerImpl>();
+    DispatchPipelineLimits limits;limits.sender_threads=2;limits.query_sends=2;limits.worker_sends=2;
+    auto owner = std::make_shared<TaskSchedulerImpl>(limits);
     NetworkOptions options; options.rpc_timeout_ms=5000;
     NetworkCoordinator coordinator(root/"query",options,hooks,owner);
     std::vector<fs::path> inputs;
@@ -1241,7 +1243,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
     };
     wait([&] { return checks == 2; });
     check(peak == 2 && checking == 2 && sends == 0,"Coordinator preparation did not overlap or submitted unchecked work");
-    { std::lock_guard<std::mutex> lock(ledger); check(held.size()==2,"blocked preparation exceeded reserved task budget"); }
+    { std::lock_guard<std::mutex> lock(ledger); check(held.size()==2,"blocked binding exceeded configured send budget"); }
     if (scenario == 1) {
         check(coordinator.request_cancel(),"preparation cancellation was rejected");
         check(execution.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout,
@@ -1253,7 +1255,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         check(coordinator.request_cancel(),"prepared query cancellation was rejected");
     }
     check(execution.get() == (scenario==2 ? 2 : 1),"parallel preparation lost failure/cancellation outcome");
-    check(checking == 0 && peak == 2 && checks == 2 && rejected_sends == 0 && released == 0,
+    check(checking == 0 && peak == 2 && checks >= 2 && checks <= workers.size()*2 && rejected_sends == 0 && released == 0,
         "parallel capability preparation leaked work, submitted unsupported Task or released unknown occupancy");
     if (scenario==1) check(sends==0,"cancelled preparation submitted a Task");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(),"query close left preparation reservations"); }
@@ -2111,14 +2113,15 @@ void detached_status_progress() {
         "detached I/O blocked status delivery, sibling progress, or callback fencing");
     first->detach();second->detach();
 }
+#include "dispatch_pipeline_contracts.hpp"
 #include "control_scenario_groups.hpp"
 
 int main(int argc,char **argv) {
     std::string group = "scheduling";
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
-    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery\n"; return 1; }
-    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status") {
+    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline\n"; return 1; }
+    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));

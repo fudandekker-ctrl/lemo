@@ -15,6 +15,8 @@ struct PreparedTaskResult;
 // work and can never publish a late result into a replacement Stage Attempt.
 class TaskSetManager {
 public:
+    struct PreparedTask { RemoteTask request; std::shared_ptr<const RemoteTask> snapshot; };
+    struct StartedSubmit { std::shared_ptr<const RemoteTask> snapshot; std::future<int> reply; };
     struct CandidateOutput {
         ResultManifest manifest;
         uint64_t observation_sequence = 0;
@@ -27,6 +29,11 @@ public:
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<ResultManifest> selected;
         std::future<RemoteTask> preparing;
+        std::future<PreparedTask> producing;
+        std::future<StartedSubmit> starting;
+        std::shared_ptr<const RemoteTask> prepared_task;
+        std::shared_ptr<void> prepared_credit, send_credit;
+        uint64_t dispatch_bytes = 0;
         std::shared_ptr<const RemoteTask> request_snapshot;
         std::future<int> submitting;
         std::future<RemoteStatus> reading;
@@ -59,6 +66,10 @@ private:
         bool pending();
     };
     void enable_events(const NetworkOptions &options);
+    void enable_pipeline();
+    void produce(TaskSchedulerQuery &scheduler, size_t &budget);
+    void consume_produced(size_t index);
+    void discard_unreserved();
     void queue_task(size_t index);
     void arm(size_t index, Clock::time_point when);
     void refresh_task(size_t index);
@@ -82,6 +93,20 @@ private:
     std::vector<RemoteTask> requests_;
     std::vector<Task> tasks_;
     std::set<size_t> pending_, active_;
+    std::set<size_t> unprepared_, producing_;
+    bool pipeline_ = false;
+    struct SendAdmission {
+        std::mutex mutex;
+        bool open = true;
+        void close() { std::lock_guard<std::mutex> lock(mutex); open=false; }
+        std::shared_ptr<void> acquire(std::shared_ptr<void> query_credit) {
+            if (!query_credit) return {};
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!open) return {};
+            return std::make_shared<std::shared_ptr<void>>(std::move(query_credit));
+        }
+    };
+    std::shared_ptr<SendAdmission> send_admission_ = std::make_shared<SendAdmission>();
     std::map<size_t, uint32_t> active_by_node_;
     size_t selected_count_ = 0;
     bool retirement_started_ = false;

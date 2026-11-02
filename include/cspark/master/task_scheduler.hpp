@@ -4,6 +4,7 @@
 #include "cspark/master/task_set_manager.hpp"
 #include "cspark/master/async_work.hpp"
 #include "cspark/master/control_timings.hpp"
+#include "cspark/master/dispatch_budget.hpp"
 #include <map>
 #include <memory>
 #include <set>
@@ -25,6 +26,9 @@ struct NetworkSchedulingCallbacks {
     // Async sends retain this lease until their response callback completes.
     std::function<std::shared_ptr<void>()> acquire_dispatch;
     std::function<void(RemoteTask &)> prepare_attempt;
+    // Independent producer stage, before Worker reservation. No target/session
+    // or Attempt-dependent callback may be installed together with this hook.
+    std::function<RemoteTask(RemoteTask)> prepare_task;
     std::function<void(const RemoteAttempt &)> event;
     std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
     // Nonblocking cancellation fence for selection on the control thread.
@@ -87,6 +91,7 @@ private:
     void drain_work();
     std::vector<SchedulingCandidate> resource_candidates(const std::vector<uint32_t> &occupied) const;
     bool has_pending() const;
+    bool can_place() const;
     void reclaim_retired_workers();
     void resource_offers(std::vector<SchedulingCandidate> *shared = nullptr);
     void announce_pending();
@@ -127,6 +132,8 @@ private:
     std::condition_variable_any changed_;
     bool detached_ = false;
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
+    AsyncWorkPool *preparation_pool_ = nullptr, *sender_pool_ = nullptr;
+    DispatchBudget *dispatch_budget_ = nullptr;
     std::function<void()> wake_scheduler_;
     bool preparation_busy_ = false, validation_busy_ = false;
     static constexpr size_t preparation_limit_ = 2, result_read_limit_ = 2;
@@ -147,7 +154,7 @@ private:
 // Query-local locks let slow DAG preparation yield this query, never the master.
 class TaskSchedulerImpl {
 public:
-    TaskSchedulerImpl();
+    explicit TaskSchedulerImpl(DispatchPipelineLimits limits = {});
     ~TaskSchedulerImpl();
     std::shared_ptr<TaskSchedulerQuery> create_query(std::string query,
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
@@ -171,6 +178,8 @@ private:
     void run();
     // Shared by queued closures: notification remains safe during pool drain.
     std::shared_ptr<WakeSignal> signal_ = std::make_shared<WakeSignal>();
+    DispatchBudget dispatch_budget_;
+    AsyncWorkPool preparations_, senders_;
     AsyncWorkPool transport_{8}, results_{4};
     std::mutex mutex_;
     bool stopping_ = false;
