@@ -24,23 +24,12 @@ int main() {
         descriptor.schema[0].type={TypeKind::Time};descriptor.schema.push_back({3,"real",{TypeKind::Float},true});
         check(protobuf::from_wire(protobuf::to_wire(descriptor)).schema==descriptor.schema);
         auto invalid=protobuf::to_wire(descriptor);invalid.set_token("../invalid");rejects([&]{protobuf::from_wire(invalid);});
-        wire::ResultFetchResponse pending;pending.set_sequence(UINT64_MAX);pending.set_pending(true);
-        wire::ResultFetchResponse pending_copy;check(pending_copy.ParseFromString(pending.SerializeAsString()) && pending_copy.has_pending() &&
+        wire::FetchBatchResponse pending;pending.set_sequence(UINT64_MAX);pending.set_pending(true);
+        wire::FetchBatchResponse pending_copy;check(pending_copy.ParseFromString(pending.SerializeAsString()) && pending_copy.has_pending() &&
             pending_copy.sequence()==UINT64_MAX && !pending_copy.has_batch());
         rejects([&]{protobuf::from_wire(pending_copy.batch(),limits);});
-        const ResultFetchError capacity("54000",std::string(4096,'"'));
-        const auto error_wire=encode_result_error(capacity);
-        check(error_wire.size()>limits.bytes && decode_result_error(error_wire).sqlstate=="54000");
-        rejects([&]{encode_result_error(ResultFetchError("00000","invalid success state"));});
-        rejects([&]{encode_result_error(ResultFetchError("abcde","lowercase state"));});
-        rejects([&]{encode_result_error(ResultFetchError("54000",std::string(4097,'x')));});
-        rejects([&]{decode_result_error(error_wire+"tail");});
-        rejects([&]{decode_result_error("CSPARK_RESULT_ERROR 2 54000 \"bad version\"");});
-        rejects([&]{decode_result_error("CSPARK_RESULT_ERROR 1 54000 not-quoted");});
-        rejects([&]{decode_result_error(error_wire+std::string(1,'\0'));});
-        rejects([&]{decode_result_error(std::string(16385,'x'));});
         descriptor.schema[0].name=std::string(16385,'x');rejects([&]{protobuf::to_wire(descriptor);});
         rejects([&]{limits={0,256};limits.validate();});
-        std::cout<<"PASS typed result messages, exact bytes, NULL/empty/binary Unicode values and bounded errors\n";
+        std::cout<<"PASS typed result messages, exact bytes, NULL/empty/binary Unicode values\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

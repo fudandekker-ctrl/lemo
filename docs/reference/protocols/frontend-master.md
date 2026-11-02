@@ -333,7 +333,7 @@ end
 例如 HUGEINT 保留 opaque 内核类型且无 public_type，不能统一当作 SUM 或偷偷映射 BIGINT。
 Describe 结果不授权执行、隐式 CAST 或能力回退。
 
-错误沿既有 `CSPARK_RESULT_ERROR` 保持显式 SQLSTATE；已知 invalid_argument 为 0A000、
+错误沿 protobuf `NativeDescribeResponse.error` 保持显式 SQLSTATE；已知 invalid_argument 为 0A000、
 分配失败为 53200、其他已捕获标准异常为 XX000。异步 C ABI 的
 `cspark_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
 普通 plan field reader 不暴露分析模板字段。
@@ -400,9 +400,9 @@ CSPARK_PLAN 1
 PG 的 C ABI 接受现有 SELECT/INSERT Statement 值，完成现有 Statement 校验后，仅将内含 NativeQuery 交给同一个 ExplainPlan RPC。INSERT 标注 `Planning Scope: INSERT source query`；该解释不包含目标写入、发布或提交，也不调用 SubmitWritePlan。源权限照常由 master resolver 核对，目标权限及绑定仍由 PG 的 INSERT 准备路径处理。
 CLI `explain --native-query` 同样按原生载荷标记选择编译器，不重新解析 SQL。
 
-失败沿现有 `CSPARK_RESULT_ERROR` 信封返回：显式 `ClusterQueryError` 保持 SQLSTATE，
+失败沿 protobuf `PlanExplanationResponse.error` 返回：显式 `ClusterQueryError` 保持 SQLSTATE，
 `std::invalid_argument` 为 0A000，分配失败为 53200，其他已捕获标准异常为 XX000；
-诊断最多 4096 字节。frontend Explain 专用 RPC handle 解码该错误，不将规划拒绝改报为网络失败。
+诊断最多 4096 字节。ClusterClient 抛出带 SQLSTATE 的 `ResultFetchError`，frontend RPC handle 接收该异常，不将规划拒绝改报为网络失败。
 传输故障仍按原 RPC 语义处理。此接口不提供自动回退或重新执行许可。
 
 原生规划的已知拒绝由 `NativeQueryPlanningError` 携带 phase/code/reason；phase 为

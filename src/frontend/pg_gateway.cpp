@@ -111,7 +111,6 @@ struct RpcHandle {
             if(guard(&failure,[&]()->void *{
                 response=future.get();
                 if(explanation || analysis) {
-                    if(response.rfind("CSPARK_RESULT_ERROR ",0)==0)throw decode_result_error(response);
                     require(response.size()<=512*1024 && response.find('\0')==std::string::npos &&
                         (analysis || response.rfind("planning_path ",0)==0),"invalid metadata response");
                     if(analysis)(void)decode_native_analysis_result(response);

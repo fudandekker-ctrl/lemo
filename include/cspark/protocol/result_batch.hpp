@@ -11,10 +11,6 @@ public:
     ResultFetchError(std::string state, const std::string &message)
         : std::runtime_error(message), sqlstate(std::move(state)) {}
 };
-// Error responses are separately bounded (4096 message bytes/16 KiB wire),
-// independent of negotiated data-batch bytes. Never represents rows or EOF.
-std::string encode_result_error(const ResultFetchError &error);
-ResultFetchError decode_result_error(const std::string &wire);
 struct ResultDescriptor {
     std::string token;
     Schema schema;

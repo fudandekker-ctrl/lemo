@@ -74,10 +74,6 @@ NativeAnalysisResult describe_response(const std::string &response,const std::st
     // refusal is reported as its SQLSTATE/reason, not an analysis magic error.
     std::ofstream evidence(root / (phase + ".response"),std::ios::binary);
     evidence.write(response.data(),static_cast<std::streamsize>(response.size()));evidence.close();
-    if(response.rfind("CSPARK_RESULT_ERROR ",0)==0){
-        const auto error=decode_result_error(response);
-        throw std::runtime_error("native Describe ["+phase+"] server "+error.sqlstate+": "+error.what());
-    }
     try {return decode_native_analysis_result(response);}
     catch(const std::exception &error){throw std::runtime_error("native Describe ["+phase+"] response decoding: "+error.what());}
 }
