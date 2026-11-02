@@ -2803,7 +2803,9 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
     }
 }
 
-int main() {
+#include "window_limit_contracts.hpp"
+
+int main(int argc,char **argv) {
     if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
         try { test::audit_native_optimizer_inputs(audit); return 0; }
         catch (const std::exception &error) { std::cerr<<error.what()<<std::endl; return 1; }
@@ -2812,6 +2814,14 @@ int main() {
     try {
         check(fs::create_directory(root), "fixture directory already exists");
         DuckDBExecutor db((root / "oracle").string());
+        if(argc==2 && std::string(argv[1])=="--window-group-limit") {
+            {
+                WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
+                WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
+                first.start();second.start();verify_window_group_limit(db,root,first,second);
+            }
+            fs::remove_all(root);return 0;
+        }
         Schema schema{{1, "k", {}, true}, {2, "v", {}, true}};
         const auto a = root / "left a.parquet", b = root / "left b.parquet", r = root / "right.parquet";
         const auto write = [&](const fs::path &file, const std::string &values) {

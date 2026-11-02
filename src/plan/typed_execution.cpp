@@ -154,7 +154,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24), "native Stage requires format 2 through 24");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25), "native Stage requires format 2 through 25");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -417,7 +417,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                         }), "Union local requires independent source reads");
                     continue;
                 }
-                if (contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
+                if (contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = complete_partition_reads(stage,task);
                 if (complete) continue;
                 require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate ||
@@ -546,7 +546,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = complete_partition_reads(stage,task);
-                const bool row_narrow = (contract.scope == NativePartitionScope::RowLocal ||
+                const bool row_narrow = (contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;

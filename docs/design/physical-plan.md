@@ -4,7 +4,7 @@
 
 ## 1. 状态、目标与范围
 
-状态：**W01～W07 架构切换阶段已完成；29 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有物理优化入口已接初始自动广播选择及合法侧转换，选择合同见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)；窄链组合的当前范围和验证见[执行区域](#窄依赖与-mapreduce-执行区域)，不新增 AQE 策略。
+状态：**W01～W07 架构切换阶段已完成；原 29 类物理节点均已接通所选实现的构造、属性准备、RDD、Stage 与原生编码；代表性运行范围和参数限制见下表**。节点类接通不表示所有 SQL、类型或参数组合均恢复。生产入口保持 `NativeQuery → DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task → Worker`，没有旧 BoundPlan、raw SQL 或直接 Stage 后备。自有物理优化入口已接初始自动广播选择及合法侧转换，选择合同见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)；窄链组合的当前范围和验证见[执行区域](#窄依赖与-mapreduce-执行区域)，不新增 AQE 策略。
 
 核对环境为 macOS ARM64 / Debug、本机两个注册 Worker；架构首批实现基线为 `2098137`；后续源码审计基线为 `85b3d542`（`codex/physical-plan`）；该实现系列已在 `96c03bee` 合入本地 main，未推送；后续工作区改动的运行范围须以对应 runner 报告为准。实际证据由统一 runner 的 `native_physical_pipeline`、`native_physical_contract` 和 `pg_resident --case physical-operators-first-batch` 提供。组合验证由 `pg_resident --case physical-combinations` 补充。协议描述测试使用不执行的片段工厂，不能替代查询结果；原 PG 首批入口另由 `physical-pipeline` 覆盖。没有物理多机、故障恢复、完整 SQL 或全部旧测试通过的结论。
 
@@ -86,7 +86,7 @@ Q14/Q17/Q29 另共同暴露 `finalize(state) → HUGEINT → CAST/除法` 的中
 
 ### 当前实现与验证边界
 
-公共模型、typed Spec、visitor、克隆和结构校验由 `cspark_plan` 拥有；[节点目录](../../include/cspark/plan/physical_node_list.inc)现为 29 类。普通编译组合归 [sql_execution.cpp](../../src/cli/sql_execution.cpp)，原生会话、值槽和模板归 [physical.cpp](../../src/native_planning/physical.cpp)。模板不含运行状态，Stage 展开只消费已选方案，Worker 继续执行固定原生片段。
+公共模型、typed Spec、visitor、克隆和结构校验由 `cspark_plan` 拥有；[节点目录](../../include/cspark/plan/physical_node_list.inc)现为 30 类。普通编译组合归 [sql_execution.cpp](../../src/cli/sql_execution.cpp)，原生会话、值槽和模板归 [physical.cpp](../../src/native_planning/physical.cpp)。模板不含运行状态，Stage 展开只消费已选方案，Worker 继续执行固定原生片段。
 
 | 节点 | 已接通实现与选定合同 | 代表验证与保留限制 |
 |---|---|---|
@@ -1309,3 +1309,11 @@ Q14 的后续修复基线为 `d144b55f` 加工作区改动：owner 作用域合�
 ### 已有 Exchange 的代表引用
 
 已有 Hash/Broadcast Exchange 的等价候选由固定原生桥接证明，master 在必要准备之后选择只读代表引用，展开任务前重新核验。保留冻结物理/RDD合同图及引用方字段身份，实际展开沿代表前进并裁剪重复独占祖先；逻辑等价不是任意字段或生产者替换权限，不引入新的物化边界、Task协议或运行输出权威。当前准入、开关、正常执行证据及未完成的故障专项见[复用合同](../reference/optimizer-framework.md#exchange-复用候选证明)。
+
+
+### 排名上界的 WindowGroupLimit
+
+LP→PP 的可选候选证明为安全排名上界选择显式 O30 Partial，分组、排序和界值由 typed Spec 及冻结区域
+共同核验。Partial 只保留每个输入分区内的候选，最终由现有完整域 Window 和原过滤重新计算；
+不宣称局部排名是最终排名，不把普通 LIMIT 当作并列排名裁剪。
+准入、开关、固定 Spark/DuckDB 源码依据及保留差异统一见[窗口合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。

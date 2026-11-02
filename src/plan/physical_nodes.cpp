@@ -372,6 +372,14 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &b=dynamic_cast<const LimitNode &>(selected).parameters();
         return a.limit == b.limit && a.offset == b.offset && a.role == b.role && same_order(a.required_order,b.required_order);
     }
+    if (frozen.kind() == PhysicalNodeKind::WindowGroupLimit) {
+        const auto &a=dynamic_cast<const WindowGroupLimitNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const WindowGroupLimitNode &>(selected).parameters();
+        if(!(a.computation==b.computation) || a.limit!=b.limit || a.function_ordinal!=b.function_ordinal ||
+            a.function!=b.function || a.partition_keys.size()!=b.partition_keys.size() || !same_order(a.order,b.order))return false;
+        for(size_t i=0;i<a.partition_keys.size();++i)if(!same_key(a.partition_keys[i],b.partition_keys[i]))return false;
+        return true;
+    }
     if (frozen.kind() == PhysicalNodeKind::Window) {
         const auto &a=dynamic_cast<const WindowNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const WindowNode &>(selected).parameters();
@@ -592,6 +600,16 @@ void validate_parameters(const WindowSpec &spec, const NodeDescription &node, Ph
     }
     require(spec.start.kind != FrameBoundary::UnboundedFollowing &&
         spec.end.kind != FrameBoundary::UnboundedPreceding, "invalid frame endpoints");
+}
+void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    check_region(spec.computation,node);
+    require(spec.limit>0 && spec.limit<=1000,"invalid WindowGroupLimit bound");
+    check_keys(spec.partition_keys,node);check_order(spec.order,node);
+    require(!spec.order.empty() && (spec.function=="rank" || spec.function=="dense_rank" || spec.function=="rank_dense" || spec.function=="row_number"),"invalid WindowGroupLimit ranking");
+    require(node.outputs.front().columns.size()==node.inputs.front().columns.size(),"WindowGroupLimit changed input width");
+    for(size_t i=0;i<node.inputs.front().columns.size();++i)
+        require(same_column(node.outputs.front().columns[i],node.inputs.front().columns[i]),
+                "WindowGroupLimit changed retained value/type/comparison");
 }
 void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");

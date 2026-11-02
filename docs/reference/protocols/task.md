@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。`TaskOperation::LocalPlan`及 protobuf 对
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
 
-旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v33：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
+旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v35：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -12,11 +12,11 @@ Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v34 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v35 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 34 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 35 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -478,3 +478,13 @@ ExecutionPlan 首批只允许一个共享 read_group：全部端口为 Shuffle�
 Task 输出和 Stage Exchange 的 `key_fields` 是有序字段 ID 列表，仅用于至少两列的 Hash；此时 `key_field` 必须为 0。单列 Hash 与 Range 沿用 `key_field`，Single 禁止两种键表示。每列须属于输出 Schema；Protobuf `TaskOutputPort.key_fields` 使用字段 6。Task34 保持 main 的原生片段专用信封，不恢复已退休的 LocalPlan 或 `native_task` 分支；输出 port 后追加键数与有序键 ID。格式23/Task32 和格式24/Task33 的原有非复合编码不变。复合输出或多键 HashAggregate 输入要求 Task34，旧 Worker 不得接收。
 
 ExecutionPlan17 同步保存 Exchange 与输出端口的键列表，保留 main 对退休计划字段的拒绝。分桶沿固定 DuckDB 有序 Hash/CombineHash 和原始桶数的 unsigned modulo；AQE 只能修改桶读集合，不能缩短 Hash 元组。输入校验继续比较完整有序键列表、类型、块覆盖、唯一消费者及计算片段证明。来源与机制边界见[物理 Hash 合同](../../design/physical-plan.md)。
+
+
+## 格式25：局部排名候选与 Task35
+
+scope16 `PartialWindow` 对应格式25 / Task35，仅用于单来源、无私有 codec 的局部排名候选图；
+保留格式17后的能力段，window 为真，其他专用能力（除实际帧标记）为假。分区键列表为空，
+不声明完整窗口域或 HashWindow；允许逐输入分区读取。Worker 还须从恢复树重证纯投影、排名上界、
+同规格 rank/dense_rank/row_number 及全部原始输入槽保留。旧 Worker34 不得接收。
+Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任务没有复合输出也写键数 0。
+新格式和旧 scope 互相伪装、能力混用、旧 Task 信封和不合法实际计算图均拒绝；正常失败/重试及输出选择合同不变。

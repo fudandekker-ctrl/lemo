@@ -167,6 +167,8 @@ struct StageContext : VisitContext {
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
         }
+        if(request.kind==PhysicalNodeKind::WindowGroupLimit)
+            require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
         if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
             require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
                 encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
@@ -805,7 +807,7 @@ public:
     COMPUTE(PartitionedNestedLoopJoin)
     COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
     COMPUTE(RangeBounds) COMPUTE(RangeRoute)
-    COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window)
+    COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window) COMPUTE(WindowGroupLimit)
 #undef COMPUTE
     void visit(const ValuesNode &node, VisitContext &c) override {
         get(c).computation(node);

@@ -19,7 +19,7 @@ cspark_label_tests(core
   pg_adapter consumption result_cursor plan_service typed_execution  executor
   native_plan native_fragment_codec native_analysis native_adaptive  native_source_layout task_protocol )
 cspark_label_tests(integration
-  native_physical_pipeline
+  native_physical_pipeline native_window_group_limit
   pg_native_query pg_native_values pg_native_relations pg_native_subqueries pg_native_generators
   native_fragment_network  native_analysis_network
   partitioned_output
@@ -75,7 +75,7 @@ cspark_label_tests(storage
   iceberg_scan    )
 cspark_label_tests(plan
   native_physical_contract
-  native_physical_pipeline
+  native_physical_pipeline native_window_group_limit
   native_query_contract
   native_insert_contract
   pg_native_insert

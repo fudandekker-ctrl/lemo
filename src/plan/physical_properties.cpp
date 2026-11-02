@@ -152,6 +152,11 @@ public:
         // This implementation executes one complete window domain. It does
         // not claim Hash placement or globally ordered Window output.
     }
+    void visit(const WindowGroupLimitNode &node, VisitContext &ctx) override {
+        auto &c=context(ctx); c.requirements={any(node.inputs().front().port)};
+        // Local candidates do not establish a complete ranking or an order.
+        if(c.children && single(child(node,c))) establish_single(c);
+    }
     void visit(const SingleRegionNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
         if (spec.reason == SingleRegionReason::ClosedEvaluation &&

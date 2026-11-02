@@ -21,12 +21,14 @@ const Rule &rule_for(NativeOptimizerRule value) {
 }
 }
 void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string &name,bool enabled) {
+    if(name=="window-group-limit"){options.rules[NativeOptimizerRule::WindowGroupLimit]=enabled;return;}
     for(const auto &rule:rules)if(name==rule.name){options.rules[rule.rule]=enabled;return;}
     throw std::invalid_argument("unknown native optimizer rule: "+name);
 }
 void apply_native_optimizer_options(duckdb::DBConfig &config,const NativeOptimizerOptions &options,bool preserve_right_build) {
     duckdb::set<duckdb::OptimizerType> disabled;
     for(const auto &[rule,enabled]:options.rules) {
+        if(rule==NativeOptimizerRule::WindowGroupLimit)continue; // Distributed LP→PP rule, not a kernel optimizer.
         const auto kernel=rule_for(rule).kernel;
         if(!enabled)disabled.insert(kernel);
     }
@@ -42,6 +44,7 @@ void apply_native_optimizer_options(duckdb::DBConfig &config,const NativeOptimiz
 std::string describe_native_optimizer_options(const NativeOptimizerOptions &options,bool preserve_right_build) {
     std::ostringstream out;out<<"native optimizer: fixed DuckDB defaults";
     for(const auto &[value,enabled]:options.rules) {
+        if(value==NativeOptimizerRule::WindowGroupLimit){out<<"; window-group-limit="<<(enabled?"on":"off");continue;}
         const auto &rule=rule_for(value);
         const bool forced=preserve_right_build && (value==NativeOptimizerRule::JoinOrder || value==NativeOptimizerRule::BuildSideProbeSide);
         out<<"; "<<rule.name<<'='<<(!enabled || forced?"off":"on");

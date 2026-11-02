@@ -6,6 +6,8 @@
 #include "row_domains.hpp"
 #include "cte_scopes.hpp"
 #include "evaluation_demand.hpp"
+#include "window_limit.hpp"
+#include <duckdb/planner/operator/logical_filter.hpp>
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -203,6 +205,7 @@ struct NativePlanningSession::Impl {
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false;
         bool nested_loop = false;
+        bool window_group_limit = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeTopNRole> topn;
@@ -366,6 +369,7 @@ struct NativePlanningSession::Impl {
         body.types = body.root->types;
         NativeFragment fragment;
         if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
+        else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
         else if (program->broadcast) fragment = program->nested_loop ?
@@ -381,6 +385,7 @@ struct NativePlanningSession::Impl {
             "Task program payload has conflicting output contracts");
         return result;
     }
+    #include "physical_window_limit.inc"
     p::PlanIdentity identity{p::PlanId(compilation_identity()), 0};
     p::SessionId session{compilation_identity()};
     // Destruction order: regions/logical plan, connection, then database.
@@ -410,6 +415,8 @@ struct NativePlanningSession::Impl {
     native_query_detail::EvaluationDemands evaluation;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
+        const auto window_limit=options.optimizer.rules.find(NativeOptimizerRule::WindowGroupLimit);
+        window_group_limit_enabled=window_limit==options.optimizer.rules.end() || window_limit->second;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         d::DBConfig config;
         config.SetOptionByName(d::Identifier("enable_external_access"), d::Value::BOOLEAN(false));
@@ -556,7 +563,7 @@ struct NativePlanningSession::Impl {
             return;
         }
         if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit &&
-            node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
+            node.kind() != p::PhysicalNodeKind::WindowGroupLimit && node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
             node.kind() != p::PhysicalNodeKind::OrderedDistinct && node.kind() != p::PhysicalNodeKind::SetOperation &&
             node.kind() != p::PhysicalNodeKind::PartitionLocal && node.kind() != p::PhysicalNodeKind::HashPartitionedJoin &&
             node.kind() != p::PhysicalNodeKind::BroadcastJoin && node.kind() != p::PhysicalNodeKind::PartitionedNestedLoopJoin && node.kind() != p::PhysicalNodeKind::SingleJoin &&
@@ -1485,6 +1492,10 @@ struct NativePlanningSession::Impl {
             auto child_path = path; child_path.push_back(static_cast<uint32_t>(i));
             parents.push_back(build(*op.children[i], draft, std::move(child_path)));
         }
+        if(op.type==d::LogicalOperatorType::LOGICAL_WINDOW) {
+            const auto candidate=window_limits.find(&op);
+            if(candidate!=window_limits.end())parents[0]=window_candidates(op,parents[0],draft,path,candidate->second);
+        }
         if (extended_op) return extended(op, parents, draft, path);
         if (local_op) return local(op, parents.front(), draft, path);
         return relational(op, parents, draft, path);
@@ -1724,6 +1735,7 @@ struct NativePlanningSession::Impl {
                 }
                 break;
             }
+            case p::PhysicalNodeKind::WindowGroupLimit: supported = actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::PartitionLocal: supported = actual == d::LogicalOperatorType::LOGICAL_FILTER ||
                 actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::PartitionedNestedLoopJoin:
@@ -2077,6 +2089,7 @@ struct NativePlanningSession::Impl {
         program->sources = std::move(result.fragment.sources);
         program->output_schema = request.output_schema;
         program->hash_lineage = request.hash_lineage;
+        program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
         program->single_domain = request.kind == p::PhysicalNodeKind::Distinct ||
             request.kind == p::PhysicalNodeKind::OrderedDistinct || request.kind == p::PhysicalNodeKind::Window;
@@ -2169,6 +2182,7 @@ struct NativePlanningSession::Impl {
                 d::Planner::VerifyPlan(*connection->context,logical.root);
             });
         }
+        infer_window_limits(*logical.root);
         closed_grouping_outputs=public_bindings;
         evaluation = native_query_detail::evaluation_demands(*logical.root);
         p::DraftPhysicalPlan result(identity, session);
@@ -2225,6 +2239,8 @@ physical::PlanIdentity NativePlanningSession::identity() const { return state().
 physical::SessionId NativePlanningSession::id() const { return state().session; }
 std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSession &session,
     const NativeTaskFragment &producer, const NativeTaskFragment &consumer, uint32_t consumed) {
+    if(producer.partitioning.scope==NativePartitionScope::PartialWindow ||
+        consumer.partitioning.scope==NativePartitionScope::PartialWindow)return {};
     const bool local = consumer.partitioning.scope == NativePartitionScope::RowLocal && consumer.sources.size() == 1;
     const bool partial = consumer.partitioning.scope == NativePartitionScope::PartialAggregate &&
         consumer.partitioning.keys.empty() && consumer.sources.size() == 1;

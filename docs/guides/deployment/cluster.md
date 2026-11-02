@@ -86,7 +86,7 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--exchange-reuse on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--reuse-hash-partitioning on|off`：默认 `on`，沿 Filter、直接列 Project、Inner Join 利用已有单键 Hash 分区，省略已满足要求的 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
 - `--auto-broadcast on|off`：初始自动广播候选选择，默认 `on`；`--auto-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，无合格统计则保留 Hash。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
-- `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则；未知名称或非法值拒绝。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
+- `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - `--aqe on|off` 控制运行时 AQE，默认开启。`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 可分别关闭子策略；三者默认开启。
 - 普通 SQL 主链路当前接通受限单输入 coalesce：原生分组聚合/逐行消费及其唯一窄链；`--aqe off` 或 `--aqe-rule coalesce=off` 均跳过物理读取描述生成并保持原编码和初始任务域。运行时广播、skew 的旧规则开关仍保留，但未接入新的物理规划链，开启不代表它们生效。具体边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。

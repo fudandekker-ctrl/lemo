@@ -329,6 +329,16 @@ struct WindowSpec {
     FrameBound start, end;
     FrameExclusion exclusion = FrameExclusion::NoOthers;
 };
+// Candidate-only local ranking. The original Window and rank predicate remain
+// responsible for final results over their complete input domain.
+struct WindowGroupLimitSpec {
+    RegionRef computation;
+    uint64_t limit = 0;
+    uint32_t function_ordinal = 0;
+    PhysicalKey partition_keys;
+    SortKeys order;
+    std::string function;
+};
 enum class BoundsAlgorithm { ExistingNativeRangeV1 };
 struct BoundsSpec {
     BoundsId bounds;

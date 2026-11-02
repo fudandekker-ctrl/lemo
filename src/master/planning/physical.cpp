@@ -87,6 +87,11 @@ public:
         c.rebind(spec.order);
         c.result = std::make_unique<WindowNode>(c.description, std::move(spec));
     }
+    void visit(const WindowGroupLimitNode &node, VisitContext &base) override {
+        auto &c=get(base);auto spec=node.parameters();
+        for(auto &key:spec.partition_keys)c.rebind(key);c.rebind(spec.order);
+        c.result=std::make_unique<WindowGroupLimitNode>(c.description,std::move(spec));
+    }
     void visit(const PartialAggregateNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters();
         for (auto &key : spec.groups) c.rebind(key);

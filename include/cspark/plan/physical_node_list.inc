@@ -1,5 +1,5 @@
 // One catalogue for kinds, concrete classes, constructors and typed visitors.
-// O01..O29 match docs/design/physical-plan.md. No execution is registered here.
+// O01..O30 match docs/design/physical-plan.md. No execution is registered here.
 CSPARK_PHYSICAL_NODE(1, Source, SourceSpec, LeafPhysicalNode, 0, 0)
 CSPARK_PHYSICAL_NODE(2, Empty, EmptySpec, LeafPhysicalNode, 0, 0)
 CSPARK_PHYSICAL_NODE(3, Values, ValuesSpec, VariableInputPhysicalNode, 0, 1)
@@ -29,3 +29,4 @@ CSPARK_PHYSICAL_NODE(26, SharedBoundary, SharedSpec, UnaryPhysicalNode, 1, 1)
 CSPARK_PHYSICAL_NODE(27, SharedRead, SharedReadSpec, UnaryPhysicalNode, 1, 1)
 CSPARK_PHYSICAL_NODE(28, SingleRegion, SingleRegionSpec, VariableInputPhysicalNode, 0, SIZE_MAX)
 CSPARK_PHYSICAL_NODE(29, PartitionedNestedLoopJoin, PartitionedNestedLoopJoinSpec, BinaryPhysicalNode, 2, 2)
+CSPARK_PHYSICAL_NODE(30, WindowGroupLimit, WindowGroupLimitSpec, UnaryPhysicalNode, 1, 1)

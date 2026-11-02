@@ -5,6 +5,7 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include "cspark/native_planning/fragment.hpp"
+#include "window_limit.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/state.hpp"
 #include "cspark/native_planning/range.hpp"
@@ -796,6 +797,7 @@ struct GroupedUnionProof {
         return true;
     }
 };
+#include "fragment_window_limit.inc"
 NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
@@ -1184,6 +1186,15 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
 }
 
 NativeFragment serialize_native_fragment(d::Connection &connection,NativeLogicalPlan &plan) {return serialize_fragment(connection,plan,{});}
+NativeFragment serialize_native_window_group_limit_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    require(window_candidate_graph(*plan.root),"invalid local window candidate graph");
+    auto result=serialize_native_fragment(connection,plan);
+    require(result.window && !result.state_codec && !result.composition && !result.topn && !result.range &&
+        !result.values && !result.subqueries && !result.generators && !result.window_values && !result.window_ranges,
+        "local window candidate mixed capability");
+    result.partitioning=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
+    return result;
+}
 NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     if(result.partitioning && result.partitioning->scope==NativePartitionScope::PartialAggregate) {
@@ -1296,6 +1307,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
         require(!fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
+             (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition && !fragment.state_codec))),"native window domain contract");
         require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
@@ -1334,6 +1346,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.state_codec && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range);}
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
+        if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {
+            require(window_candidate_graph(*root),"local window candidate proof mismatch");
+            actual_partition=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
+        }
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow);
         require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group ||

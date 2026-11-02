@@ -42,7 +42,7 @@ PartitionsAreEquivalent 分组，使用 fresh table index 链接成多个 Logica
 窗口可组合 Join、聚合、派生查询、CTE、窗口输出过滤及全局排序/切片。
 窗口上层再做全局聚合时，现有切分可保留窗口与部分聚合的完整 Single 区域；
 并非每个带 PARTITION BY 的嵌套窗口都保证 HashWindow，完整 Gather 是允许的更强计算域。
-窗口前不增加任意局部 LIMIT 或 TopN 候选裁剪。窗口表达式的聚合 transition 可能报错，
+窗口前不增加任意局部 LIMIT 或 TopN 候选裁剪；仅下述 WindowGroupLimit 证明允许排名候选裁剪。窗口表达式的聚合 transition 可能报错，
 不能只从子标量 CanThrow 推断总性；共享 CTE 生产者包含 LogicalWindow 时当前保守保留
 原完整 CTE 区域，不强制提取为提前完整计算的共享 Stage。
 
@@ -149,3 +149,38 @@ bound_plan、cluster_registry、task_protocol、module_boundaries、documentatio
 最终网络 `runs/test-runner/20261029T172440Z-52dd42f7/report.json` 通过（45.23秒）。
 九项所选证据齐备，复用上述未变组件/协议证据；未重复已覆盖的独立quick。
 这不是全仓回归或物理多机/内存压力spill证明。
+
+
+## WindowGroupLimit 的候选裁剪合同
+
+LP→PP 编译先检查窗口输出上的合取排名上界，按字段绑定穿过纯列投影定位原生 Window。
+对固定内核的 rank / dense_rank（含 rank_dense 别名）/ row_number，要求非空排序、相同分组/顺序、
+UNBOUNDED PRECEDING 到 CURRENT ROW 的帧且无 EXCLUDE；DuckDB 的 CURRENT ROW RANGE 对这些
+不依赖帧的排名函数同样允许。当前同一 Window 中仅接纳这些排名函数；含 percent_rank/cume_dist、
+聚合、导航或其他依赖完整/未来输入的函数时不裁剪。额外过滤须确定、无副作用且不报错。
+识别正整数常量的 `<=`、`<`、`=` 及反向等价比较；严格上界减一，候选阈值为 1..1000。
+非正界、超阈值、OR、下界、动态参数或无法证明的投影/窗口维持既有路径。
+
+编译结果显式新增 O30 `WindowGroupLimitNode`，保存分组键、排序/NULL 方向、排名函数、上界与
+冻结计算区域。Partial 保留输入列/ValueId/重复 occurrence，不输出局部排名、不声称完整排名或排序保证。
+每个既有输入分区由 DuckDB 计算局部排名、按上界保留全部合法并列候选，再丢掉临时排名列。
+最终仍使用现有完整域 Window 重新排名及原 Filter；不把局部排名当最终结果。
+该实现减少原 Gather/排序的输入，Final 暂不扩展为通用 HashWindow 或新增 JVM 迭代器；
+原生 Window 的完整域合同保持不变。Partial 不参与窄链组合或 AQE coalesce，避免缩减/改写其声明域。
+
+`--native-optimizer-rule window-group-limit=off` 只关闭候选选择，仍形成合法的保守计划；
+独立于窄链、Exchange 复用与其他优化开关。私有状态/宽整数输入当前不参与该选择，不据 BLOB 猜测排序域。
+
+固定源码实际检查：Spark **v4.0.1** 的 `InferWindowGroupLimit.scala`（上界抽取、保留原过滤、函数/
+帧准入）、`WindowGroupLimitExec.scala`（Partial/Final 分布要求、RankLimitIterator 与并列边界）
+及 `InferWindowGroupLimitSuite.scala` 的常量比较、多个排名、关闭开关、非法函数和 SPARK-46941
+分区大小依赖反例。采用其安全候选与最终重算机制；本轮更保守地拒绝所有非排名混合函数、保留
+现有 Single Final，不迁移成本/已知 maxRows 启发式及 row_number 特殊 TopN 选择。
+DuckDB **v2.0.0** 的上述固定归档提供原生 Window 输出绑定、排名语义与逻辑树重绑；
+不增加手写排名执行器或替代 DuckDB 的排序/spill。
+
+原生格式25、Task35 用 scope16 `PartialWindow` 显式区分候选域。编码前、Worker 恢复后均从实际树
+重证：单固定来源、纯投影、单个有效排名上界、同规格纯排名窗口、完整保留原输入槽；不只信任 scope。
+旧 Worker 能力门禁拒绝新任务。输出仍走已有 Manifest/Attempt 选择、取消、失败及重试路径，
+不新增恢复状态或结果权威。上游测试仅作源码依据，项目验证入口为 `native_window_group_limit`，
+相关协议/物理合同与既有原生管线另按影响选择；运行证据由统一 runner 报告维护。
