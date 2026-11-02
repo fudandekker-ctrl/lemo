@@ -127,3 +127,15 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 单独设置`CSPARK_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用和TaskSet placement墙钟时间；逐Task前序证明已移除，不再输出前序身份计数。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
 
 此fixture使用兼容Worker的状态读取路径，不包含主动状态通知批处理、PG规划、DAG多Stage、结果文件验收或物理万节点。它能帮助识别任务积压、多Query的TaskSet资源供给、同步RPC及有界工作池的控制面成本；不能外推为业务SQL吞吐或集群容量。共享机器上的资源上限也不提供CPU独占，必须随结果记录背景负载。
+
+## 已有分区下的初始 Join 选择对照
+
+`native_join_choice_audit` 是受控诊断入口，通过统一 runner 先 `--list`、再 `--prepare-only` 和执行同名 `--tests`。它使用现有常驻 master 服务和真实 WorkerRegistration 默认注册循环（默认 60 秒成员租约），不是短租约故障夹具；单机双 Worker、三桶和固定生成的实际 Parquet 来源；既有布局来自前置真实 Hash Join，不假设文件天然分桶。固定 LP 连接顺序及 build/probe 顺序，启用 Hash 分区利用，关闭 AQE 和 Exchange 复用；两组只切换 Auto 与强制 Shuffle，保留默认广播阈值。
+
+四表链为 `(大表 l JOIN 大表 r) JOIN 小表 s JOIN 大表 t`，保留最终输入字段，避免列裁剪把大来源意外变成小候选。实际页脚大小必须满足大小侧前提，否则诊断失败；不通过伪造来源统计、修改超时或缩小原有测试获得通过。结果逐轮与独立 DuckDB oracle 比较，耗时不设胜负断言。
+
+来源准备、编译和执行分别计量；两组预先编译，常驻服务仅交付同一已选计划，执行计时从提交到结果下载，包含同样的服务/调度/消费开销。先各执行一次预热，再按 Auto/Shuffle、Shuffle/Auto、Auto/Shuffle 记录三组样本，不清 page cache，不称为冷盘。每轮读取 Worker 计数前先等待本夹具的任务退出，另保留 Coordinator Attempt 历史及 FetchFailed/失败数量，发现补算仍保留整轮，不把它当作无故障的纯策略时延。Worker 报告资源配置、逻辑来源/Exchange 读取量和完成 Attempt 数；逻辑字节包含缓存命中，不能作为网络带宽结果。没有进程 RSS 采样或多机环境时，不推导内存安全、物理网络代价或普遍性能结论。
+
+另以同一真实压缩来源只切换 `data_bytes_known`，做完整页脚统计与仅行数统计的规划对照，不执行这组反事实统计查询。估计口径归[统计参考](../reference/optimizer-statistics.md#广播判断的字节口径)。
+
+成功后在当前 checkout 的 `runs/join-choice-audit/` 保留小型 `report.json`、来源行数/大小/摘要、逐节点估计/选择、两组编码计划、oracle SQL、owned Query、原始样本、逐轮事件日志和 Coordinator 计时；生成数据及 Worker 临时目录按夹具退出清理。证据目录以进程及单调时钟区分，不覆盖已有记录；失败时保留现场，不将半份报告当作通过。runner 的通过只证明条件/结果断言成立，性能结论需读取原始样本并考虑回环、缓存和背景负载。

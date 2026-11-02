@@ -2170,11 +2170,12 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 #include "pipeline_mapping_execution.hpp"
 #include "pipeline_errors_execution.hpp"
 #include "window_limit_contracts.hpp"
+#include "join_choice_audit.hpp"
 
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
         std::string(argv[1])=="--optimizations-only")) && !(argc==3 && (std::string(argv[1])=="--optimization-group" ||
-            std::string(argv[1])=="--pipeline-group"))) {
+            std::string(argv[1])=="--pipeline-group" || std::string(argv[1])=="--join-choice-audit"))) {
         std::cerr<<"unknown physical pipeline scenario\n";return 1;
     }
     if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
@@ -2192,6 +2193,15 @@ int main(int argc,char **argv) {
     try {
         check(fs::create_directory(root), "fixture directory already exists");
         DuckDBExecutor db((root / "oracle").string());
+        if(argc==3 && std::string(argv[1])=="--join-choice-audit") {
+            {
+                WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
+                WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
+                first.start(); second.start();
+                audit_join_choices(db,root,first,second,fs::path(argv[2]));
+            }
+            fs::remove_all(root); return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--window-group-limit") {
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");

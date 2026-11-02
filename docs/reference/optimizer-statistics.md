@@ -33,6 +33,24 @@ Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnl
 
 源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；未运行上游测试，不表示完整统计估计器或自动广播执行转换已迁移。
 
+## 广播判断的字节口径
+
+当前 `PhysicalEstimate::bytes` 是初始策略的 size-only 估计，不是统一的解码字节、传输字节或 Hash 表内存。沿实际调用链有两条来源，前者优先：
+
+| 阶段 | bytes 的当前公式/来源 | 能说明什么 |
+|---|---|---|
+| 来源有 data_bytes | Parquet `file_size_bytes`，或固定来源已有存储大小；按完整 Schema 与扫描输出的模型行宽比例折算 | 以压缩存储为基底的裁列估计，不能解释为解码内存 |
+| 来源缺 bytes、但 rows 已知 | `max(1, rows × 输出模型行宽)` | 基于类型和平均长度的行模型，含通用 8 字节行开销；不是 DuckDB 实测布局 |
+| Filter/Project | 已有 bytes × 输出模型行宽 / 输入模型行宽；Filter 清除精确 rows，但不乘选择率 | 可能省列，不根据谓词缩减估计行数 |
+| Semi/Anti | 沿保留侧按上述公式折算，保留行数上界 | 不把保留侧上界升级为实际输出规模 |
+| 普通 Join/聚合/Union | 当前没有一般输出估计交接 | 后续消费者可能仅另一侧有可用 bytes，或两侧均未知 |
+
+`stored_bytes` 始终保留完整固定来源袋的存储大小；裁列和 Filter 不把它改成中间输出大小。已有 bytes 优先意味着相同数据只改变统计可用性，就可能改变估计的基底：一百万行、两列 BIGINT 的行模型为 24000000 字节；若该来源实际压缩文件小于默认 10MiB，完整页脚统计和仅行数统计可能分别选择 Broadcast 和 Hash。这是当前策略的可复现口径差异，不自动证明广播更慢或会超内存。
+
+广播选择只消费 Join 输入的 optional bytes，不读取 rows、stored_bytes 或已有分区；复制次数、Hash 表大小、运行内存预留均未进入选择。Worker 的 `logical exchange read bytes` 包含缓存命中，是消费量而非真实网络流量，亦不能反向当作解码大小。来源对象大小、估计值、实际中间文件大小与逻辑读取量必须分别报告。
+
+受控入口、同一查询 Auto/强制 Shuffle 的隔离条件与保留证据见[选择对照方法](../testing/benchmarking.md#已有分区下的初始-join-选择对照)。不为补统计主动扫描来源，不在对照中改变优化算法。
+
 ## 获取边界
 
 默认本地 Parquet 发现会读取页脚列统计，不读数据页、不做去重扫描。列统计最多256列，每个来源最多10000个列块元信息条目；预算不足放弃这次部分列事实、记录 budget-exceeded，保留已有行数/字节及已提供统计。重复路径保留袋重数，但同一文件页脚缓存复用。远程URI/不支持来源标记 unsupported-source，不自动远程采集。
