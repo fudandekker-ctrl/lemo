@@ -90,8 +90,9 @@ std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &s
 }
 
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason) {
-    validate_plan(plan);
+    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason, const ValidatedAdaptivePlan *validated) {
+    if(validated)require(validated->matches(plan,producer.statistics.query_id),"adaptive input differs from validated state");
+    else validate_plan(plan);
     auto skip = [&](const char *value) -> std::optional<AdaptiveResultPlan> { if (reason) *reason = value; return {}; };
     require(target_bytes > 0,"zero adaptive target size");
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
@@ -117,7 +118,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                 "duplicate adaptive block");
         }
         std::vector<ResultManifest> selected; for (const auto &entry : manifests) selected.push_back(entry.second);
-        const auto checked = summarize_stage(plan,source->statistics.query_id,source->statistics.plan_sha256,parent->id,selected);
+        const auto checked = summarize_stage(plan,source->statistics.query_id,source->statistics.plan_sha256,parent->id,selected,validated);
         require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
             "adaptive statistics differ from complete selected blocks");
     }
@@ -223,16 +224,18 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             if (revised) result.revised_stages.push_back(child.id);
         }
     }
-    validate_plan(result.plan);
+    if (validated) result.snapshot = make_plan_snapshot(result.plan,result.query_id);
+    else validate_plan(result.plan);
     if (reason) *reason = "selected-read-groups";
     return result;
 }
 
 std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &producer, uint64_t target_bytes) {
+    const Materialization &producer, uint64_t target_bytes, const ValidatedAdaptivePlan *validated) {
     const auto general = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
-    if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes);
-    validate_plan(plan);
+    if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes,nullptr,validated);
+    if(validated)require(validated->matches(plan,producer.statistics.query_id),"adaptive input differs from validated state");
+    else validate_plan(plan);
     for (const auto &stage : plan.stages) if (stage.table_output) return {};
     // Producers and unrelated branches remain unchanged. Only stages whose
     // task domains are merged must use the proven common fragment.
@@ -270,7 +273,7 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
     }
     std::vector<ResultManifest> selected;
     for (const auto &entry : manifests) selected.push_back(entry.second);
-    const auto checked = summarize_stage(plan, producer.statistics.query_id, producer.statistics.plan_sha256, parent->id, selected);
+    const auto checked = summarize_stage(plan, producer.statistics.query_id, producer.statistics.plan_sha256, parent->id, selected,validated);
     require(checked.selected == producer.statistics.selected &&
         encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
     AdaptiveResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
@@ -326,20 +329,21 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
     flush();
     if (tasks.size() == sink->tasks.size()) return {};
     if (!remap_consumer_chain(plan, result)) return {};
-    validate_plan(result.plan);
+    if (validated) result.snapshot = make_plan_snapshot(result.plan,result.query_id);
+    else validate_plan(result.plan);
     return result;
 }
 std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options,
-    AdaptiveDecisionDiagnostic *diagnostic) {
+    AdaptiveDecisionDiagnostic *diagnostic, const ValidatedAdaptivePlan *validated) {
     AdaptiveDecisionDiagnostic local; auto &trace = diagnostic ? *diagnostic : local;
     trace = {}; trace.stage = stage; trace.paired = right;
     trace.coalesce = options.coalesce ? AdaptiveCandidateResult::NotReached : AdaptiveCandidateResult::Disabled;
     if (!options.coalesce) return {};
     const auto consumer = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage; });
     auto decision = consumer != plan.stages.end() && !consumer->shuffle_reads.empty() ?
-        coalesce_shuffle_reads(plan, stage, left, right, 64ULL*1024*1024, &trace.coalesce_reason) :
-        right ? std::nullopt : coalesce_stage_partitions(plan, stage, left);
+        coalesce_shuffle_reads(plan, stage, left, right, 64ULL*1024*1024, &trace.coalesce_reason,validated) :
+        right ? std::nullopt : coalesce_stage_partitions(plan, stage, left,64ULL*1024*1024,validated);
     trace.coalesce = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
     return decision;
 }

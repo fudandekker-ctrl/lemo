@@ -21,20 +21,26 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
     struct Member { const PlanTask *task; std::set<uint32_t> buckets; };
     struct Group { uint32_t buckets = 0; std::vector<PhysicalShuffleReadInput> inputs; std::vector<Member> members; };
     std::map<std::string,Group> groups;
+    std::map<uint32_t,bool> region_compatibility;
     for (const auto &task : stage.tasks) {
         const auto &fragment = plan_native_fragment(stage,task);
         const auto scope = fragment.partitioning.scope;
         bool region_compatible = false;
         if (is_native_region(fragment)) {
-            const auto region = decode_native_region(fragment);
-            region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [](const auto &node) {
-                const auto &part = node.fragment; const auto scope = part.partitioning.scope;
-                return !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
-                    (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::HashAggregate ||
-                     scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::HashDistinct ||
-                     scope == NativePartitionScope::HashWindow || scope == NativePartitionScope::HashJoin ||
-                     scope == NativePartitionScope::BroadcastJoin || scope == NativePartitionScope::MapPipeline);
-            });
+            auto cached = region_compatibility.find(task.native_variant);
+            if (cached == region_compatibility.end()) {
+                const auto region = decode_native_region(fragment);
+                region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [](const auto &node) {
+                    const auto &part = node.fragment; const auto scope = part.partitioning.scope;
+                    return !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
+                        (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::HashAggregate ||
+                         scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::HashDistinct ||
+                         scope == NativePartitionScope::HashWindow || scope == NativePartitionScope::HashJoin ||
+                         scope == NativePartitionScope::BroadcastJoin || scope == NativePartitionScope::MapPipeline);
+                });
+                cached = region_compatibility.emplace(task.native_variant,region_compatible).first;
+            }
+            region_compatible = cached->second;
         }
         std::string reason;
         if (fragment.partition_pairs) reason = "partition-pair-read";

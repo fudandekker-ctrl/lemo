@@ -74,12 +74,13 @@ void schema(std::ostream &out, const Schema &columns) {
 }
 }
 
-std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) {
-    return encode_plan(plan, query_id, nullptr);
-}
-
-std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated) {
-    validate_plan(plan);
+static std::string encode_plan_impl(const ExecutionPlan &plan, const std::string &query_id,
+    ExecutionPlan *validated, bool snapshot) {
+    if (!snapshot) validate_plan(plan);
+    // Our encoder only dereferences Stage fragments. All graph checks occur
+    // once on the independently decoded snapshot before it can escape.
+    else for (const auto &stage : plan.stages)
+        require(stage.native_fragment.has_value(), "native Stage fragment required");
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
     bool composite = false;
@@ -187,6 +188,19 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     if (validated) *validated = decode_plan(text, query_id);
     else decode_plan(text, query_id);
     return text;
+}
+std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) {
+    return encode_plan_impl(plan,query_id,nullptr,false);
+}
+std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated) {
+    return encode_plan_impl(plan,query_id,validated,false);
+}
+ExecutionPlanSnapshot::ExecutionPlanSnapshot(const ExecutionPlan &plan, std::string query)
+    : query_(std::move(query)) {
+    wire_ = encode_plan_impl(plan,query_,&plan_,true);
+}
+std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(const ExecutionPlan &plan, const std::string &query) {
+    return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(plan,query));
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");

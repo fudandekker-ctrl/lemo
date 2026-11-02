@@ -1,5 +1,6 @@
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/plan_comparison.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -55,8 +56,9 @@ StageStatistics MaterializationState::summarize_selected(uint32_t dataset,
     return summarize_validated_stage(plan_, query_, digest_, dataset, selected);
 }
 StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &query_id,
-    const std::string &plan_sha256, uint32_t stage_id, const std::vector<ResultManifest> &selected) {
-    validate_plan(plan);
+    const std::string &plan_sha256, uint32_t stage_id, const std::vector<ResultManifest> &selected, const ValidatedAdaptivePlan *validated) {
+    if (validated) require(validated->matches(plan,query_id),"statistics plan differs from validated snapshot");
+    else validate_plan(plan);
     return summarize_validated_stage(plan, query_id, plan_sha256, stage_id, selected);
 }
 std::map<uint32_t, StageStatistics> summarize_stages(const ExecutionPlan &plan, const std::string &query_id,

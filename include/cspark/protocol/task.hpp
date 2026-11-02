@@ -104,6 +104,14 @@ ResultManifest decode_result_manifest(const std::string &text);
 
 void write_task_spec(const std::filesystem::path &path, const TaskSpec &spec);
 void validate_task_spec(const TaskSpec &spec);
+// A bounded, call-local validator. Only an exactly matching owned fragment can
+// reuse a prior successful check; every Task binding/layout is always checked.
+class TaskSpecValidator {
+public:
+    void validate(const TaskSpec &spec);
+private:
+    std::optional<NativeTaskFragment> fragment_;
+};
 void write_result_manifest(const std::filesystem::path &path, const ResultManifest &manifest);
 ResultManifest read_result_manifest(const std::filesystem::path &path);
 

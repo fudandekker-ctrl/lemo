@@ -18,6 +18,8 @@ class RemoteTpcds(unittest.TestCase):
         self.assertIn('CSPARK_TPCDS_REMOTE_CONFIG', os.environ,
                       'explicit remote configuration required')
         config = json.loads(Path(os.environ['CSPARK_TPCDS_REMOTE_CONFIG']).read_text())
+        engines = config.get('engines', ['cspark', 'spark'])
+        self.assertTrue(engines and len(engines) == len(set(engines)) and set(engines) <= {'cspark', 'spark'})
         directory = (ROOT / config['output']).resolve()
         self.assertTrue(directory.is_relative_to((ROOT / 'runs').resolve()))
         driver = (directory / config['driver']).resolve()
@@ -30,6 +32,6 @@ class RemoteTpcds(unittest.TestCase):
         self.assertEqual([item['query'] for item in items], config['queries'])
         rounds = set(config['rounds'])
         for item in items:
-            for engine in ('cspark', 'spark'):
+            for engine in engines:
                 self.assertEqual({row['round'] for row in item[engine]}, rounds)
         self.assertTrue((directory / 'report.html').is_file())

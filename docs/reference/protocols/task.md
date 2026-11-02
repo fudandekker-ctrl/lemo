@@ -26,6 +26,8 @@ Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
+计划内批量校验使用 `TaskSpecValidator`：仅持有最近一次成功校验的原生片段值副本，完全相等时复用其合法性检查；片段内容或契约任一字段变化均重新检查，失败不更新快照。每个 Task 的身份、路径、输入覆盖、输出布局和表输出契约始终逐项检查。对象只在一次计划校验内使用，不提供跨查询或 Worker 接纳缓存；独立 `validate_task_spec`、编解码和网络入口仍完整校验。
+
 ## 身份与发布
 
 Worker 接纳后的行为与本地成功条件见[执行功能契约](../../design/worker.md#task-execution-contract)，原生片段到单机 engine 的组件链路及代码问题见[执行架构](../../design/worker.md#task-execution-architecture)。

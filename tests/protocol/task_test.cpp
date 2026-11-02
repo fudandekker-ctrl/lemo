@@ -38,6 +38,24 @@ int main() {
                 "single-computation Union task variant was rejected");
             auto region_task = task;
             region_task.native_fragment = make_native_region(graph,{});
+            TaskSpecValidator validator;
+            validator.validate(region_task);
+            auto changed = region_task;
+            changed.identity.task_id++;
+            validator.validate(changed);
+            // Same object address, different payload: never reuse stale validity.
+            changed.native_fragment->payload += " trailing";
+            rejects([&]{validator.validate(changed);});
+            changed = region_task;
+            changed.native_fragment->composition = true;
+            rejects([&]{validator.validate(changed);});
+            changed = region_task;
+            changed.native_fragment->output_schema.front().name += " changed";
+            rejects([&]{validator.validate(changed);});
+            changed = region_task;
+            changed.output_ports.front().buckets = 2;
+            rejects([&]{validator.validate(changed);});
+            validator.validate(region_task);
             const auto encoded = encode_task_spec(region_task);
             require(encoded.rfind("CSPARK_TASK 36\n",0)==0 && !task_protocol_compatible(region_task,35),
                 "region Task missing minimum capability");
