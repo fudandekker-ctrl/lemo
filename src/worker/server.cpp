@@ -1104,7 +1104,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             artifacts.reserve(result.outputs.size());
             for (size_t i = 0; i < result.outputs.size(); ++i) {
                 auto &file = result.outputs[i];
-                const auto object = key + output_suffix(result.operation, file.port, file.partition);
+                const auto object = key + output_suffix(file.port, file.partition);
                 artifacts.push_back({object, blocks[i].file, blocks[i].offset,
                     blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt});
                 file.path = fs::path("/objects") / object;

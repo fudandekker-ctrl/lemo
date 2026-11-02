@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../worker_inventory_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"
@@ -114,7 +115,7 @@ void worker_status_outbox(const fs::path &root) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"Worker status outbox deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     };
-    RemoteTask task;task.registration="status-generation";task.spec.identity={"status-outbox",0,0,0};task.spec.operation=TaskOperation::LocalPlan;
+    RemoteTask task;task.registration="status-generation";task.spec.identity={"status-outbox",0,0,0};
     const Schema schema{{1,"value",{},false}};
     const auto workload = [&](int64_t rows) {
         TaskSpec spec;spec.identity=task.spec.identity;spec.output_directory="/ignored";
@@ -483,7 +484,7 @@ int main(int argc,char **argv) {
             check(next!=lease,"same process reused expired generation");
             rejects([&] { registry.heartbeat(stable,old_incarnation,lease); });
             worker.set_cluster_registration(next);
-            RemoteTask task; task.spec.identity={"stale",0,0,0}; task.spec.operation=TaskOperation::LocalPlan;
+            RemoteTask task; task.spec.identity={"stale",0,0,0};
             const TableDefinition source({"/fixture/input.parquet"},raw_schema());
             const auto workload=test::delayed_query_fixture(test::scan_query_fixture("stale_input",source),200000000);
             task.spec.native_fragment=test::fixed_task_fragment(workload,{{"stale_input",source}});

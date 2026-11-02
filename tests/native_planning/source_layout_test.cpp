@@ -1,3 +1,4 @@
+#include "cspark/cli/sql_execution.hpp"
 #include "cspark/plan/native_query.hpp"
 #include <unistd.h>
 #include "cspark/native_planning/query.hpp"

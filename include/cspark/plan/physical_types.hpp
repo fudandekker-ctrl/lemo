@@ -109,7 +109,6 @@ struct InputRequirement {
     uint32_t port = 0;
     DistributionRequirement distribution;
     SortKeys ordering;
-    std::optional<uint32_t> co_partition_group;
 };
 using InputRequirements = std::vector<InputRequirement>;
 struct SlotBinding {

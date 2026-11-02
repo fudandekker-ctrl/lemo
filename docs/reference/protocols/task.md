@@ -1,6 +1,6 @@
 # Task、原生片段、远端封装与结果协议
 
-Worker 只执行 NativeTaskFragment。`TaskOperation::LocalPlan`及 protobuf 对应名称保留操作码 9 和稳定的 `operation local_plan` 拼写；不再表示 LocalPlan 图能力。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
+Worker 只执行 NativeTaskFragment。C++ Stage/Task/Result 不再保存单值 TaskOperation 枚举或 operation 副本；protobuf 对应名称仍保留操作码 9，文本仍固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。这些线格式常量不表示 LocalPlan 图能力。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
 

@@ -168,7 +168,7 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
             if(loss && id.stage_id!=shared->id && !removed) {
                 const auto key=remote_task_key({id.query_id,shared->id,0,0});
                 require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/
-                    output_file_name(TaskOperation::LocalPlan,0,0)),"cannot remove shared diamond output");
+                    output_file_name(0,0)),"cannot remove shared diamond output");
                 removed=true;
             }
             return true;
@@ -241,7 +241,7 @@ int main() {
             if (loss) hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
                 if(id.stage_id==2 && !removed) {
                     const auto key=remote_task_key({id.query_id,0,0,0});
-                    const auto name=output_file_name(TaskOperation::LocalPlan,native_plan.stages[0].tasks[0].output_ports[0].port,0);
+                    const auto name=output_file_name(native_plan.stages[0].tasks[0].output_ports[0].port,0);
                     require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/name),"cannot remove typed shuffle output");
                     require(!fs::exists(job/"mirror"),"typed shuffle retained a Master mirror"); removed=true;
                 }

@@ -36,7 +36,7 @@ void validate_remote_envelope(const RemoteTask &task) {
     const auto key = remote_task_key(task.spec.identity);
     for (const auto &port : task.spec.output_ports) {
         const auto partition = partitioned_output(port.layout) ? port.buckets - 1 : port.partition;
-        require(valid_key(key + output_suffix(task.spec.operation, port.port, partition)), "output artifact key too long");
+        require(valid_key(key + output_suffix(port.port, partition)), "output artifact key too long");
     }
     for (const auto &entry : task.input_sha256) {
         require(entry.first < task.files.size() && task.files[entry.first].origin == InputOrigin::ExchangeOutput &&
@@ -46,7 +46,7 @@ void validate_remote_envelope(const RemoteTask &task) {
     }
     for (const auto &entry : task.broadcast_inputs) {
         if (!task.input_sha256.empty()) require(task.input_sha256.count(entry.first) && task.input_sha256.at(entry.first)==entry.second, "cache digest differs from selected input");
-        require(task.spec.operation == TaskOperation::LocalPlan && entry.first < task.files.size(), "invalid broadcast input index");
+        require(entry.first < task.files.size(), "invalid broadcast input index");
         const auto &input = task.spec.inputs[entry.first];
         require(!input.empty && input.uri.empty() && !input.range && task.files[entry.first].origin == InputOrigin::ExchangeOutput,
             "broadcast requires a whole Exchange block");

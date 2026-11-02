@@ -19,29 +19,6 @@ struct NetworkOptions {
     NativeAdaptiveInspector native_adaptive_inspector = {};
 };
 
-
-
-// Reported task errors (SQL, input, protocol, etc.) are terminal. Signals and
-// unexpected process exits are handled separately by the coordinator.
-inline constexpr int worker_task_error_exit_code = 20;
-
-enum class TaskState { Pending, Running, Succeeded, Failed };
-enum class FailureKind { None, TaskError, WorkerLost, LaunchError, InvalidResult, StageAborted };
-
-struct AttemptReport {
-    TaskSpec spec;
-    TaskState state = TaskState::Pending;
-    FailureKind failure = FailureKind::None;
-    std::string detail;
-};
-
-struct TaskReport {
-    TaskSpec initial_spec;
-    TaskState state = TaskState::Pending;
-    std::vector<AttemptReport> attempts;
-    std::optional<ResultManifest> selected;
-};
-
 // Stage execution identity is allocated in memory by StageExecutionState and
 // carried unchanged through TaskSet events. Task Attempt IDs remain monotonic.
 struct StageExecutionIdentity {

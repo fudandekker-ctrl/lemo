@@ -29,8 +29,4 @@ void validate_schema(const Schema &schema);
 const ColumnField &find_column(const Schema &schema, const std::string &name);
 std::string describe_schema(const Schema &schema);
 std::string sql_identifier(const std::string &name);
-Schema raw_schema();
-Schema partial_sum_schema();
-Schema total_schema();
-Schema joined_schema();
 } // namespace cspark

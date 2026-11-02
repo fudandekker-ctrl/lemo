@@ -303,16 +303,15 @@ struct NetworkCoordinator::Impl {
     void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
         check_cancelled();
         const auto &spec = request.spec;
-        check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
+        check(result.identity == spec.identity, "result identity/operation mismatch");
         validate_result_layout(spec, result);
         for (const auto &file : result.outputs) {
             check(file.path.parent_path() == "/objects" && file.path.filename().string() ==
-                  remote_task_key(spec.identity) + output_suffix(spec.operation, file.port, file.partition), "unexpected artifact key");
+                  remote_task_key(spec.identity) + output_suffix(file.port, file.partition), "unexpected artifact key");
         }
     }
     Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         validate_output_candidate(request, result);
-        const auto &spec = request.spec;
         Selected selected{result, {}, worker, {}};
         for (const auto &file : result.outputs) {
             selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
@@ -426,7 +425,7 @@ struct NetworkCoordinator::Impl {
             const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
-            if (sink.operation != TaskOperation::LocalPlan || !sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
+            if (!sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
@@ -564,7 +563,7 @@ struct NetworkCoordinator::Impl {
                     auto &file = selected.local.outputs[i];
                     if (!table_mode && file.port != plan.result_port) continue;
                     file.path = job / "final-input" / remote_task_key(selected.local.identity) /
-                        output_file_name(selected.local.operation, file.port, file.partition);
+                        output_file_name(file.port, file.partition);
                     if (fs::is_regular_file(file.path)) {
                         const auto fingerprint = fingerprint_local_file(file.path, [this] { check_cancelled(); });
                         if (fingerprint.bytes == file.bytes && fingerprint.sha256 == selected.sha256.at(i)) continue;

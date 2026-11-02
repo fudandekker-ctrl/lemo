@@ -70,7 +70,7 @@ struct TableDefinition {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
     bool empty_source = false;
-    Schema schema = raw_schema();
+    Schema schema;
     std::optional<SourceSnapshot> snapshot;
     std::optional<TableStatistics> statistics;
     // Fixed-source adapter metadata, keyed by canonical local path/object URI.
@@ -79,8 +79,7 @@ struct TableDefinition {
     // Ordered footer row groups for files eligible for range planning.
     std::map<std::string, std::vector<ParquetRowGroup>> file_row_groups;
     TableDefinition() = default;
-    TableDefinition(std::initializer_list<std::filesystem::path> inputs) : files(inputs) {}
-    TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns = raw_schema())
+    TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns)
         : files(std::move(inputs)), schema(std::move(columns)) {}
 };
 using TableCatalog = std::map<std::string, TableDefinition>;

@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../plan_task_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include <fstream>

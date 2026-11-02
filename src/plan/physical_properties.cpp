@@ -230,7 +230,6 @@ public:
         auto &c = context(ctx);
         for (size_t side = 0; side < 2; ++side) {
             auto r = any(node.inputs()[side].port);
-            r.co_partition_group = 1;
             r.distribution.kind = DistributionKind::Clustered;
             r.distribution.key_match = KeyMatch::ProvenSingleKeyAlternative;
             r.distribution.keys = {side ? spec.keys.front().right : spec.keys.front().left};

@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/plan/statement.hpp"

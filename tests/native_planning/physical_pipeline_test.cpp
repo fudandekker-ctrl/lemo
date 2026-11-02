@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "fragment_port_contracts.hpp"
@@ -2437,7 +2438,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto &parent = *std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==parent_id;});
     std::vector<ResultManifest> manifests;
     for (const auto &task : parent.tasks) {
-        ResultManifest manifest{{"coalesce-contract",parent_id,task.id,0},TaskOperation::LocalPlan,{}};
+        ResultManifest manifest{{"coalesce-contract",parent_id,task.id,0},{}};
         for (const auto &port : task.output_ports)
             for (uint32_t bucket=0;bucket<port.buckets;++bucket)
                 manifest.outputs.push_back({bucket,"/tmp/coalesce-block-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,port.port});

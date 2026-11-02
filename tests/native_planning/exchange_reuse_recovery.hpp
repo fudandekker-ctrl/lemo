@@ -42,13 +42,13 @@ public:
                 return {"fetch_failed", 1, "test Worker lost shared output", {}, i};
             }
         }
-        ResultManifest result{identity, task.spec.operation, {}};
+        ResultManifest result{identity, {}};
         for (const auto &port : task.spec.output_ports) {
             const auto count = partitioned_output(port.layout) ? port.buckets : 1;
             for (uint32_t i = 0; i < count; ++i) {
                 const auto partition = partitioned_output(port.layout) ? i : port.partition;
                 result.outputs.push_back({partition, std::filesystem::path("/objects") /
-                    (remote_task_key(identity)+output_suffix(task.spec.operation, port.port, partition)), 1, 100, port.port});
+                    (remote_task_key(identity)+output_suffix(port.port, partition)), 1, 100, port.port});
             }
         }
         active.erase(key);
@@ -97,7 +97,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
             return PreparedTaskResult{hashes, [&, node, result, hashes] {
                 std::vector<RemoteFile> files;
                 for (const auto &file : result.outputs) files.push_back({node.endpoint,
-                    remote_task_key(result.identity)+output_suffix(result.operation,file.port,file.partition),
+                    remote_task_key(result.identity)+output_suffix(file.port,file.partition),
                     file.bytes, {}, {}, InputOrigin::ExchangeOutput});
                 outputs.selected({result,files,node,hashes});
             }};

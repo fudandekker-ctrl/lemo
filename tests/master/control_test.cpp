@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
@@ -207,8 +208,7 @@ public:
             return {"fetch_failed", 1, "test input loss", {}, 0};
         }
         active.erase(stage);
-        ResultManifest result{identity, TaskOperation::LocalPlan,
-            {{0, fs::path("/objects") / (remote_task_key(identity) + "-port-0-part-0"), 1, 100}}};
+        ResultManifest result{identity, {{0, fs::path("/objects") / (remote_task_key(identity) + "-port-0-part-0"), 1, 100}}};
         return {"succeeded", 1, {}, result, {}};
     }
     void cancel(size_t, const TaskIdentity &) override {}
@@ -329,8 +329,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     DAGScheduler dag(plan, outputs, journal);
     DAGScheduler::Callbacks hooks;
     if (preselected) {
-        ResultManifest result{{"dag",10,0,0},TaskOperation::LocalPlan,
-            {{0,"/preselected/part-0",1,100}}};
+        ResultManifest result{{"dag",10,0,0},{{0,"/preselected/part-0",1,100}}};
         outputs.register_selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, gate->nodes[0].descriptor(), {std::string(64,'a')}});
     }
     hooks.make_task = [&](const PlanStage &stage, const PlanTask &) {
@@ -416,7 +415,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
 RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t task) {
     RemoteTask result;
     result.spec.identity = {query, stage, task, 0};
-    result.spec.operation = TaskOperation::LocalPlan;
+
     static const auto fragment = [] {
         const TableDefinition source({"/fixture/input.parquet"}, raw_schema());
         return cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("simulated_input", source),
@@ -470,8 +469,7 @@ public:
         if (!id.attempt_id && id.task_id == 0)
             return executor_loss ? RemoteStatus{"lost",1,"test Executor loss",{}, {}} :
                 RemoteStatus{"fetch_failed",1,"test input loss",{},0};
-        ResultManifest result{id, TaskOperation::LocalPlan,
-            {{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}};
+        ResultManifest result{id, {{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}};
         if (malformed) result.identity.task_id = 999;
         return {"succeeded",1,{},result,{}};
     }
@@ -554,8 +552,7 @@ public:
         if (id.task_id == 2 && !lost) return {"running",1,{},{},{}};
         check(node == 1 || !lost, "old session selected a late output");
         ++selected;
-        return {"succeeded",1,{},ResultManifest{id,TaskOperation::LocalPlan,
-            {{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
+        return {"succeeded",1,{},ResultManifest{id,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
     }
 };
 void selected_worker_loss(const fs::path &root) {
@@ -644,7 +641,7 @@ public:
     void submit(size_t, const RemoteTask &) override { if(submit_gate)submit_gate->wait(); }
     RemoteStatus status(size_t, const TaskIdentity &id) override {
         if(status_gate)status_gate->wait();
-        return {"succeeded",1,{},ResultManifest{id,TaskOperation::LocalPlan,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
+        return {"succeeded",1,{},ResultManifest{id,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
     }
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }

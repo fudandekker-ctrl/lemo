@@ -24,7 +24,7 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
     }
     for (uint32_t bucket = 0; bucket < count; ++bucket) {
         const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
-        files_.push_back(temporary / output_file_name(TaskOperation::LocalPlan,port.port,partition));
+        files_.push_back(temporary / output_file_name(port.port,partition));
     }
     writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range,mode,std::move(keys));
 }

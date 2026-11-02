@@ -40,7 +40,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
             throw std::runtime_error("invalid written output fingerprint");
         blocks.push_back({output.path, 0, output.bytes, false, hash});
     }
-    if (mode == MaterializedShuffleMode::Direct || spec.operation != TaskOperation::LocalPlan || is_table_output(manifest)) return blocks;
+    if (mode == MaterializedShuffleMode::Direct || is_table_output(manifest)) return blocks;
     for (const auto &port : spec.output_ports) {
         if (!partitioned_output(port.layout) || port.buckets < 2) continue;
         for (size_t i = 0; i < manifest.outputs.size(); ++i)

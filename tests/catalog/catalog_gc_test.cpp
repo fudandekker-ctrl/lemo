@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "cspark/catalog/catalog.hpp"
 #include <atomic>
 #include <functional>

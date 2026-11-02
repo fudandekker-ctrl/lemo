@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
 #include "../native_resource_fixture.hpp"

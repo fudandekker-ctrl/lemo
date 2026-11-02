@@ -86,7 +86,6 @@ struct PhysicalShuffleReadGroup {
 };
 struct PlanStage {
     uint32_t id = 0;
-    TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<PlanTask> tasks;
     std::vector<PlanExchange> exchanges = {};
     std::optional<TableOutput> table_output = {};

@@ -53,7 +53,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     const Schema schema{{1,"k",{},true},{2,"v",{},false},{3,"s",{TypeKind::Varchar},true}};
     const TableDefinition source({input},schema);
     const auto query=test::scan_query_fixture("shuffle_input",source);
-    TaskSpec spec; spec.identity={"shuffle-comparison",0,0,0}; spec.operation=TaskOperation::LocalPlan;
+    TaskSpec spec; spec.identity={"shuffle-comparison",0,0,0};
     spec.native_fragment=test::fixed_task_fragment(query,{{"shuffle_input",source}});
     spec.inputs={{input,fs::file_size(input)}}; spec.input_ports={{spec.native_fragment->sources.at(0).port,{0}}};
     spec.output_ports={{0,OutputLayout::Hash,buckets,0,1}}; spec.output_directory=root/"output";
@@ -170,7 +170,7 @@ void external_cluster_contract(const fs::path &root) {
         const auto plan=test::native_join_tasks(inputs,right,6);
         bool hash=false;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
-            for(const auto &port:task.output_ports)hash|=stage.operation==TaskOperation::LocalPlan && port.layout==OutputLayout::Hash;
+            for(const auto &port:task.output_ports)hash|=port.layout==OutputLayout::Hash;
         require(hash,"external fixture did not exercise typed Hash Shuffle");
         const auto started=Clock::now();
         cspark::test::RegisteredCoordinator query(root/name,workers,options);
@@ -277,7 +277,7 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     const Schema schema{{1,"k",{},false}};
     const TableDefinition source({input},schema);
     const auto query=test::scan_query_fixture("storage_input",source);
-    RemoteTask task;task.spec.identity={"default-storage",0,0,0};task.spec.operation=TaskOperation::LocalPlan;
+    RemoteTask task;task.spec.identity={"default-storage",0,0,0};
     task.spec.native_fragment=test::fixed_task_fragment(query,{{"storage_input",source}});
     task.spec.output_directory="/remote/output";
     task.spec.inputs={{"/remote/source",fs::file_size(input)}};
@@ -297,14 +297,14 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     const auto folder=root/"default-worker"/("session-"+server.incarnation())/"tasks"/remote_task_key(task.spec.identity);
     require(!fs::exists(folder/"shuffle"),"default Worker consolidated despite startup policy");
     for(const auto &output:status.result->outputs)
-        require(fs::is_regular_file(folder/"output"/output_file_name(TaskOperation::LocalPlan,output.port,output.partition)),
+        require(fs::is_regular_file(folder/"output"/output_file_name(output.port,output.partition)),
             "default Worker removed direct output");
     const auto hashes=client.output_hashes(server.incarnation(),*status.result);
     const auto found=std::find_if(status.result->outputs.begin(),status.result->outputs.end(),[](const auto &f){return f.rows>0;});
     require(found!=status.result->outputs.end(),"policy Worker lost rows");
     const auto position=static_cast<uint32_t>(found-status.result->outputs.begin());
     const auto &file=*found;
-    const auto local=folder/"output"/output_file_name(TaskOperation::LocalPlan,file.port,file.partition);
+    const auto local=folder/"output"/output_file_name(file.port,file.partition);
     const auto row_groups=executor.query("SELECT DISTINCT row_group_id FROM parquet_metadata("+sql_string(local.string())+")").rows;
     require(buffered ? row_groups==4 : row_groups==1,"Worker did not retain startup buffering policy");
     const auto held=client.retain_result(server.incarnation(),*status.result,position,hashes[position],30000);

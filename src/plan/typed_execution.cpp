@@ -117,8 +117,8 @@ const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
 
 TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const PlanTask &task,
     const TaskIdentity &identity, const std::filesystem::path &directory) {
-    TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
-    require(stage.operation == TaskOperation::LocalPlan && stage.native_fragment.has_value(), "native Stage fragment required");
+    TaskSpec spec; spec.identity = identity; spec.output_directory = directory;
+    require(stage.native_fragment.has_value(), "native Stage fragment required");
     spec.output_ports = task.output_ports;
     spec.native_fragment = plan_native_fragment(stage, task);
     spec.table_output = stage.table_output;
@@ -138,7 +138,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
     uint64_t total_blocks = 0, total_inputs = 0;
     for (const auto &stage : plan.stages) {
-        require(stage.operation == TaskOperation::LocalPlan && stage.native_fragment.has_value(), "missing or unsupported Stage computation");
+        require(stage.native_fragment.has_value(), "missing or unsupported Stage computation");
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
                 "table output must be a terminal result port");

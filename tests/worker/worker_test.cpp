@@ -1,3 +1,5 @@
+#include "../schema_fixture.hpp"
+#include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include <limits>

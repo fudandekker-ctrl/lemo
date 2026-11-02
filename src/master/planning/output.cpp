@@ -22,7 +22,7 @@ void plan_table_output(ExecutionPlan &plan, const Schema &target) {
     // Build a complete candidate before replacing the caller's immutable work.
     auto candidate = plan;
     auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),[&](const auto &s){ return s.id == candidate.result_stage; });
-    require(stage != candidate.stages.end() && stage->operation == TaskOperation::LocalPlan && stage->exchanges.empty(),
+    require(stage != candidate.stages.end() && stage->exchanges.empty(),
         "result is not a terminal fragment stage");
     if(stage->native_fragment) {
         // Field identity and NOT NULL belong to the writer acceptance contract.

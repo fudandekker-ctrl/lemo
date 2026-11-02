@@ -46,7 +46,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     require(id.query_id==query_,"foreign query");
     const auto &planned=stage(id.stage_id);
     const auto task=std::find_if(planned.tasks.begin(),planned.tasks.end(),[&](const auto &t){return t.id==id.task_id;});
-    require(task!=planned.tasks.end() && value.local.operation==planned.operation,"unknown task/operation");
+    require(task!=planned.tasks.end(),"unknown task");
     validate_result_layout(plan_task_spec(plan_,planned,*task,id,"/validate"),value.local);
     require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
     require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
@@ -55,7 +55,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     for (size_t i=0;i<value.sources.size();++i) {
         const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
         require(source.owner.str()==value.worker.endpoint.str() && source.key==remote_task_key(id)+
-            output_suffix(planned.operation,file.port,file.partition) && source.bytes==file.bytes &&
+            output_suffix(file.port,file.partition) && source.bytes==file.bytes &&
             source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
         require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
     }

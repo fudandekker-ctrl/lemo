@@ -1,3 +1,4 @@
+#include "../expression_builders.hpp"
 #pragma once
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/physical.hpp"

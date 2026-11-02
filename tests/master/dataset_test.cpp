@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../plan_task_fixture.hpp"
 #include "cspark/native_planning/adaptive.hpp"
@@ -43,7 +44,7 @@ void check_adaptive_revision(const ExecutionPlan &original,const Materialization
 SelectedTaskOutput tracked(const ResultManifest &manifest) {
     SelectedTaskOutput value{manifest,{}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
     for (const auto &file:manifest.outputs) {
-        const auto key=remote_task_key(manifest.identity)+output_suffix(manifest.operation,file.port,file.partition);
+        const auto key=remote_task_key(manifest.identity)+output_suffix(file.port,file.partition);
         value.sources.push_back({value.worker.endpoint,key,file.bytes,{"127.0.0.1",9002},"mirror-"+key,InputOrigin::ExchangeOutput});
         value.sha256.push_back(std::string(64,'b'));
     }
@@ -110,7 +111,7 @@ void tracker_table_handoff() {
     auto plan=cspark::test::native_partitioned_scan({"/tmp/source"},1);
     auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
     OutputTracker tracker(plan,"q",std::string(64,'a'));
-    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::LocalPlan,{{0,"/objects/table",1,30}},true};
+    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},{{0,"/objects/table",1,30}},true};
     auto value=tracked(manifest);
     auto bad=value;bad.sources[0].bytes++;
     rejects([&]{tracker.register_selected(bad);});
@@ -205,7 +206,7 @@ void native_adaptive_contracts() {
     for(uint32_t side=1;side<=2;++side) {
         std::vector<ResultManifest> manifests;
         for(const auto &task:plan.stages[side-1].tasks) {
-            ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
+            ResultManifest manifest{{"native-aqe",side,task.id,0},{}};
             for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-aqe-block-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,10,0});
             manifests.push_back(manifest);
         }MaterializationState state(plan,"native-aqe",digest);views.push_back(state.commit(side,manifests));
@@ -307,7 +308,7 @@ void native_adaptive_contracts() {
     for(uint32_t side=1;side<=2;++side) {
         std::vector<ResultManifest> manifests;
         for(const auto &task:plan.stages[side-1].tasks) {
-            ResultManifest manifest{{"native-aqe",side,task.id,0},TaskOperation::LocalPlan,{}};
+            ResultManifest manifest{{"native-aqe",side,task.id,0},{}};
             for(uint32_t bucket=0;bucket<4;++bucket)manifest.outputs.push_back({bucket,"/tmp/native-skew-"+std::to_string(side)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),5,bucket?10ULL:1000ULL,0});
             manifests.push_back(manifest);
         }
@@ -394,7 +395,7 @@ int main() {
         MaterializationState runtime(coalesced_plan, "q", std::string(64, 'a'));
         std::vector<ResultManifest> selected;
         for (uint32_t task = 0; task < 2; ++task) {
-            ResultManifest manifest{{"q", 7, task, 0}, TaskOperation::LocalPlan, {}};
+            ResultManifest manifest{{"q", 7, task, 0}, {}};
             for (uint32_t bucket = 0; bucket < 4; ++bucket)
                 manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
             selected.push_back(manifest);

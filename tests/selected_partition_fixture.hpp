@@ -14,9 +14,7 @@ inline std::vector<TaskInput> selected_partition(const std::vector<ResultManifes
     const auto stage = selected.front().identity.stage_id;
     std::vector<TaskInput> inputs;
     for (const auto &result : selected) {
-        check_selection(result.identity.query_id == query && result.identity.stage_id == stage &&
-                result.operation == TaskOperation::LocalPlan,
-                "incompatible producer result");
+        check_selection(result.identity.query_id == query && result.identity.stage_id == stage, "incompatible producer result");
         check_selection(producers.insert({result.identity.stage_id, result.identity.task_id}).second,
                 "multiple attempts selected for one producer");
         size_t matches = 0;

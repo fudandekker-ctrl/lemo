@@ -40,9 +40,9 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 `duckdb/types.hpp` 的 `decode_duckdb_type/encode_duckdb_type` 是唯一标量编码边界：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
 
-日历窗口偏移值由 `common/calendar_offset.hpp` 的 `CalendarOffset` 描述，原生查询和保留的 LocalPlan 共同使用；现有线协议名称及编码不变。整数序列的含端点基数准入由 `common/integer_series.hpp` 接收已绑定字面量参数，保留 NULL、零步长和有符号行索引边界；原生查询不再为此构造 LocalPlan 节点。
+日历窗口偏移值由 `common/calendar_offset.hpp` 的 `CalendarOffset` 描述，原生查询使用；现有线协议名称及编码不变。整数序列的含端点基数准入由 `common/integer_series.hpp` 接收已绑定字面量参数，保留 NULL、零步长和有符号行索引边界；原生查询不再为此构造 LocalPlan 节点。
 
-保留的 LocalPlan、NativeQuery、Dataset/RDD 专用消费者和 Catalog 值仍是接入/交接描述，不作为另一套 DuckDB LP。通用表达式构造器的数值共同类型、比较、算术和 SUM 定型实现归 `duckdb/expression.cpp`，调用固定 DuckDB 的类型接口与 FunctionBinder，不在 common/protocol 复制精度、scale 或提升公式。CASE、COALESCE、IN 和 extremum 的候选共同域也复用该接口。PG adapter 导出已绑定的声明和显式 CAST，仍不链接 DuckDB。
+NativeQuery 和 Catalog 值仍是接入/交接描述，不作为另一套 DuckDB LP；LocalPlan 已退役。生产表达式与聚合的定型交给原生规划的固定 DuckDB Binder，common/protocol 不复制精度、scale 或提升公式。仅供 fixture 使用的手工比较、算术及标量描述推导已移到测试专用 expression_builders，不再编入生产类型适配库。PG adapter 导出已绑定的声明和显式 CAST，仍不链接 DuckDB。
 
 表达式绑定优先借用当前事务上下文；没有借用上下文时，备用元数据数据库与连接仅在本次绑定作用域内持有，嵌套绑定复用该上下文。数据库须在线程仍运行时析构，不能依赖线程退出时它与 DuckDB 分配器内部 TLS 的跨库析构顺序。此生命周期约束不改变表达式定型或查询调度策略。
 

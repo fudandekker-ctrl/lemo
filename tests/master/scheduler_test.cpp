@@ -1,3 +1,5 @@
+#include "../schema_fixture.hpp"
+#include "../expression_builders.hpp"
 #include "../selected_partition_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../native_resource_fixture.hpp"
@@ -22,9 +24,8 @@
 #include <unistd.h>
 
 namespace fs = std::filesystem;
-using cspark::TaskOperation;
-using cspark::TaskState;
-using cspark::FailureKind;
+using cspark::test::TaskState;
+using cspark::test::FailureKind;
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
@@ -77,7 +78,7 @@ int worker(const fs::path &file) {
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "test worker: " << error.what() << '\n';
-        return cspark::worker_task_error_exit_code;
+        return cspark::test::worker_task_error_exit_code;
     }
 }
 
@@ -184,7 +185,7 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
     for (uint32_t partition = 0; partition < 2; ++partition) {
         cspark::TaskSpec spec;
         spec.identity = {"kill-once", 1, partition, 0};
-        spec.operation = TaskOperation::LocalPlan;
+
         spec.inputs = cspark::test::selected_partition(maps, partition);
         spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
         spec.native_fragment=aggregate_fragment(true);
