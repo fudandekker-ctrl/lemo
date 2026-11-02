@@ -132,6 +132,10 @@ flowchart TD
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 
+查询/注册退役及结果租约清理先在状态锁内撤销 artifact 读取资格，再非阻塞尝试取得独立清理互斥量；繁忙时保留记录并返回 draining 或交维护线程重试。持有清理资格时释放 Worker 状态锁进行文件删除及广播副本回收，成功后重新加锁删除去重记录、归还额度；删除失败仍保留记录和额度。任务 active、元信息读者和传输读者退出条件不变。扫描结果租约的候选期限须在每次实际清理前复核，避免锁外删除其他文件期间误清理已续租对象。广播缓存也在锁内标记删除、锁外做 I/O；删除中的同键获取回退私有下载，不复用其路径。
+
+机制核对固定 Spark 4.0.1 的 [BlockManagerStorageEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)、[BlockManager.removeBlock](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManager.scala) 及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的移除与重复移除场景：沿用撤销可见性、等待读者、独立执行慢删除的边界。cspark 保留已有维护线程及受信任本地目录，使用串行清理资格，不复制 Spark 线程池/块管理器；删除失败继续保留额度是原有本地合同，未运行上游测试。短状态交接及查询关闭 marker 的持久围栏仍按原职责执行，不声明所有文件系统操作或取消退出均有固定时延。
+
 ### 跨层资源获取与等待关系
 
 下面描述当前物化执行路径的资源顺序，不是一笔跨 master/Worker/DuckDB 的原子预留。每项预算只由其所有者核算；既有数值和配置入口仍由[集群资源协议](../reference/protocols/cluster.md)及[Worker 指南](../guides/deployment/worker.md)维护。

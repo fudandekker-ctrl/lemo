@@ -28,6 +28,7 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
 void TaskSchedulerQuery::initialize() {
     auto lock = lock_state();
     check(!initialized_, "scheduler already initialized");
+    check(!detached_, "scheduler detached");
     check(transport_pool_ && result_pool_ && wake_scheduler_, "scheduler host not attached");
     initialized_ = true;
     backend_->initialize();
@@ -54,6 +55,34 @@ const TaskStatusUpdate *TaskSchedulerQuery::task_status_notice(size_t worker,con
     const auto &node=backend_->workers().at(worker);const auto &sender=found->second.worker;
     return node.endpoint.str()==sender.endpoint.str() && node.incarnation==sender.incarnation && node.registration==sender.registration ?
         &found->second.update : nullptr;
+}
+bool TaskSchedulerQuery::post_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update) {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    if (!accepting_status_) return false;
+    const auto key=worker.endpoint.str()+"|"+worker.incarnation+"|"+worker.registration+"|"+remote_task_key(update.identity);
+    const auto found=status_inbox_.find(key);
+    if (found!=status_inbox_.end()) {
+        if (found->second.update.sequence>=update.sequence || terminal_task_status(found->second.update.state) ||
+            (found->second.update.state=="running" && update.state=="queued")) return false;
+        found->second={worker,update};
+    } else {
+        if (status_inbox_.size()>=4096) throw WorkerBusy("query status inbox full; retry notification");
+        status_inbox_.emplace(key,PushedStatus{worker,update});
+    }
+    return true;
+}
+void TaskSchedulerQuery::consume_task_status() {
+    std::vector<PushedStatus> batch;
+    bool pending=false;
+    {
+        std::lock_guard<std::mutex> lock(status_mutex_);
+        while(!status_inbox_.empty() && batch.size()<256) {
+            auto it=status_inbox_.begin();batch.push_back(std::move(it->second));status_inbox_.erase(it);
+        }
+        pending=!status_inbox_.empty();
+    }
+    for (const auto &entry:batch) receive_task_status(entry.worker,entry.update);
+    if(pending && wake_scheduler_)wake_scheduler_();
 }
 bool TaskSchedulerQuery::receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update) {
     auto lock=lock_state();
@@ -261,6 +290,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     }), background_.end());
     reclaim_retired_workers();
     { auto refresh_timer = control_timings_->measure(ControlTimings::SchedulerRefresh); backend_->refresh(); }
+    consume_task_status();
     const auto &nodes = backend_->workers();
     for (size_t n = 0; n < nodes.size(); ++n) {
         const auto &node = nodes[n];
@@ -361,15 +391,17 @@ void TaskSchedulerQuery::drain_work() {
     }
 }
 void TaskSchedulerQuery::detach() {
-    auto lock = lock_state();
-    detached_ = true;
-    // Stop advertising work immediately, even when this context remains alive
-    // for Coordinator cleanup or has outstanding I/O to drain. Reservations
-    // for dispatched/unknown attempts remain owned by the resource ledger.
-    for (auto &entry : task_sets_) withdraw(*entry.second);
-    changed_.notify_all();
+    std::lock_guard<std::mutex> closing(detach_mutex_);
+    {
+        auto lock = lock_state();
+        detached_ = true;
+        {std::lock_guard<std::mutex> inbox(status_mutex_);accepting_status_=false;status_inbox_.clear();}
+        // Withdraw readiness, retaining dispatched/unknown reservations.
+        for (auto &entry : task_sets_) withdraw(*entry.second);
+        changed_.notify_all();
+    }
     // No pool work can enter Task/Attempt state. The control thread skips a
-    // detached context, so waiting here cannot block unrelated queries.
+    // detached context. Serialize repeated joins without holding query state.
     drain_work();
 }
 TaskSchedulerImpl::TaskSchedulerImpl() : control_([this] { run(); }) {}
@@ -378,8 +410,8 @@ TaskSchedulerImpl::~TaskSchedulerImpl() {
     signal_->notify();
     if (control_.joinable()) control_.join();
     for (auto &weak : queries_) if (auto query = weak.lock()) {
-        auto lock = query->lock_state();
-        query->failure_ = std::make_exception_ptr(std::runtime_error("master scheduler stopped"));
+        {auto lock = query->lock_state();
+        query->failure_ = std::make_exception_ptr(std::runtime_error("master scheduler stopped"));}
         query->detach();
     }
 }
@@ -412,8 +444,10 @@ void TaskSchedulerImpl::status_updates(const SchedulingWorker &worker,const std:
         }
     }
     bool accepted=false;
-    for (const auto &delivery : deliveries)
-        accepted |= delivery.first->receive_task_status(worker, *delivery.second);
+    try {
+        for (const auto &delivery : deliveries)
+            accepted |= delivery.first->post_task_status(worker, *delivery.second);
+    } catch (...) {if(accepted)signal_->notify();throw;}
     if(accepted)signal_->notify();
 }
 void TaskSchedulerImpl::run() {

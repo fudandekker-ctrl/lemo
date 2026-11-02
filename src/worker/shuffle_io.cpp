@@ -126,7 +126,7 @@ struct BroadcastInputCache::Impl {
         std::string query;
         std::filesystem::path path;
         uint64_t bytes = 0;
-        bool loading = true, ready = false;
+        bool loading = true, ready = false, removing = false;
         std::condition_variable changed;
     };
     std::filesystem::path root;
@@ -157,6 +157,7 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
         std::unique_lock<std::mutex> lock(impl_->mutex);
         const auto existing = impl_->entries.find(key);
         if (existing != impl_->entries.end()) {
+            if(existing->second->removing)return {};
             entry = existing->second;
             while (entry->loading) {
                 lock.unlock(); check_cancelled(); lock.lock();
@@ -194,15 +195,21 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
     return BroadcastInputLease{entry->path, entry, true};
 }
 bool BroadcastInputCache::release_query(const std::string &query) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::unique_lock<std::mutex> lock(impl_->mutex);
     bool released = true;
-    for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
-        const auto &entry = it->second;
-        if (entry->query != query) { ++it; continue; }
-        if (entry->loading || entry.use_count() != 1) { released = false; ++it; continue; }
-        std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
-        if (error) { released = false; ++it; continue; }
-        impl_->used -= entry->bytes; it = impl_->entries.erase(it);
+    std::vector<std::string> keys;
+    for(const auto &item:impl_->entries)if(item.second->query==query)keys.push_back(item.first);
+    for(const auto &key:keys) {
+        auto it=impl_->entries.find(key);if(it==impl_->entries.end())continue;
+        if(it->second->loading || it->second->removing || it->second.use_count()!=1) {released=false;continue;}
+        auto entry=it->second;entry->removing=true;
+        lock.unlock();
+        std::error_code error;
+        try {std::filesystem::remove_all(entry->path.parent_path(),error);}
+        catch(...) {lock.lock();entry->removing=false;throw;}
+        lock.lock();
+        if(error) {entry->removing=false;released=false;continue;}
+        impl_->used-=entry->bytes;impl_->entries.erase(key);
     }
     return released;
 }

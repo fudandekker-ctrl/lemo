@@ -1793,6 +1793,11 @@ void pushed_task_status(const fs::path &root) {
     check(remote->reads==0 && selected==0 && released==0,"running/stale notifications polled or released work");
     {auto lock=query->lock_state();
         const std::vector<TaskStatusUpdate> terminal{{3,task(1,0).spec.identity,"succeeded"},{4,task(1,1).spec.identity,"succeeded"}};
+        auto posted=std::async(std::launch::async,[&]{owner.status_updates(worker,terminal);});
+        const bool independent=posted.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+        lock.unlock();posted.get();
+        check(independent,"status mailbox waited for the query state lock");
+        lock.lock();
         owner.status_updates(worker,terminal);owner.status_updates(worker,terminal);
         owner.status_updates(worker,{{5,task(1,0).spec.identity,"running"}});
     }
@@ -1837,7 +1842,55 @@ void pushed_task_status(const fs::path &root) {
     try {wait([&]{query->poll();return false;});}
     catch(const std::exception &error){contradicted=std::string(error.what()).find("terminal status notice/result mismatch")!=std::string::npos;}
     check(contradicted && remote->reads==7 && remote->submits==9 && released==7,"contradictory notice was replayed or freed unknown work");
+    bool backpressured=false;size_t posted=0;
+    {auto lock=query->lock_state();
+        for(;posted<8192;++posted)try {
+            owner.status_updates(replacement,{{1,{"push-status",100,static_cast<uint32_t>(posted),0},"running"}});
+        } catch(const WorkerBusy &) {backpressured=true;break;}
+    }
+    check(backpressured && posted<=4096,"status mailbox grew without bounded retryable backpressure");
     query->detach();owner.status_updates(replacement,{{2,retry,"succeeded"}});
+}
+void detached_status_progress() {
+    TaskSchedulerImpl owner;AsyncGate gate;
+    std::atomic<bool> armed{false},detaching{false};
+    std::atomic<unsigned> selected{0};
+    auto backend=std::make_unique<AsyncBackend>();backend->submit_gate=&gate;
+    backend->nodes[0].task_status_updates=true;
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};callbacks.event=[](const auto &){};
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+    callbacks.confirm_result=[&](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[&]{++selected;}};};
+    SchedulingHooks hooks;
+    hooks.task_set_pending=[&](auto,auto,size_t pending){if(armed && !pending)detaching=true;};
+    auto first=owner.create_query("detached-status",{},hooks,callbacks,std::move(backend));first->initialize();
+    struct Release {AsyncGate &gate;~Release(){gate.open();}} release{gate};
+    first->submit_tasks({1,1},{simulated_task("detached-status",1,0)});
+    const auto wait=[&](const auto &ready){const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(!ready()){check(std::chrono::steady_clock::now()<until,"detach fixture gate deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}};
+    wait([&]{return gate.entered.load();});first->abandon(true);armed=true;
+    auto closing=std::async(std::launch::async,[&]{first->detach();});
+    // Every possible exit below opens the gate before joining blocked futures.
+    bool announced=false;
+    for(unsigned i=0;i<3000 && !(announced=detaching.load());++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    auto other_backend=std::make_unique<PushedStatusBackend>();auto *other=other_backend.get();
+    const auto worker=other->nodes[0].descriptor();
+    auto second=owner.create_query("live-status",{}, {},callbacks,std::move(other_backend));second->initialize();
+    second->submit_tasks({1,1},{simulated_task("live-status",1,0)});
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(!other->submits && std::chrono::steady_clock::now()<until)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    auto notices=std::async(std::launch::async,[&]{owner.status_updates(worker,
+        {{1,{"detached-status",1,0,0},"running"},{1,{"live-status",1,0,0},"succeeded"}});});
+    const bool acknowledged=notices.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+    bool completed=false,unlocked=false;
+    auto state_probe=std::async(std::launch::async,[&]{auto lock=first->lock_state();});
+    unlocked=state_probe.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+    if(acknowledged)for(unsigned i=0;i<100 && !completed;++i)completed=!second->poll().empty();
+    const bool waiting=closing.wait_for(std::chrono::milliseconds(0))==std::future_status::timeout;
+    gate.open();notices.get();state_probe.get();closing.get();
+    check(announced && acknowledged && unlocked && completed && waiting && selected==1,
+        "detached I/O blocked status delivery, sibling progress, or callback fencing");
+    first->detach();second->detach();
 }
 #include "control_scenario_groups.hpp"
 

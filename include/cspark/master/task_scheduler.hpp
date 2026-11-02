@@ -94,10 +94,15 @@ private:
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
     bool receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
+    bool post_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
+    void consume_task_status();
     bool uses_task_status_updates(size_t worker) const;
     const TaskStatusUpdate *task_status_notice(size_t worker,const TaskIdentity &identity) const;
     struct PushedStatus { SchedulingWorker worker;TaskStatusUpdate update; };
     std::map<std::string,PushedStatus> pushed_status_;
+    std::mutex status_mutex_, detach_mutex_;
+    bool accepting_status_ = true;
+    std::map<std::string,PushedStatus> status_inbox_;
     std::string query_;
     bool initialized_ = false, stopped_ = false;
     NetworkOptions options_;
