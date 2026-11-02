@@ -603,14 +603,13 @@ struct NetworkCoordinator::Impl {
                 // revoking uncertain result holds or skip Worker shutdown.
                 log << "remote result cleanup unconfirmed " << std::quoted(error.what()) << '\n';
             }
-            const auto &workers = task_scheduler->workers();
-            for (size_t index = 0; index < workers.size(); ++index) {
-                const auto &node = workers[index];
+            const auto workers = task_scheduler->cleanup_workers();
+            for (const auto &node : workers) {
                 if (node.incarnation.empty()) continue;
                 bool closed = false;
                 try {
                     for (int retry = 0; retry < 3; ++retry) {
-                        closed = task_scheduler->close_query(index);
+                        closed = task_scheduler->close_query(node);
                         if (closed) break;
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
@@ -621,7 +620,7 @@ struct NetworkCoordinator::Impl {
                         << std::quoted(error.what()) << '\n';
                 }
                 try {
-                    if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
+                    if (scheduling.finish_query) scheduling.finish_query(node,query,closed);
                 } catch (const std::exception &error) {
                     // This registration's ledger remains unconfirmed. Continue
                     // closing other Workers and draining local file readers.

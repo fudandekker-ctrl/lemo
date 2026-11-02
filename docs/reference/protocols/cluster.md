@@ -104,7 +104,7 @@ Master 执行 API execute_remote_partitioned：身份投影查询保留选中的
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
-恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在下载时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费约每 10 分钟续租远端保留，失败约 1 分钟重试，下载前再次确认。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
+恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在下载时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费按 owner/incarnation 独立续租，默认每 10 分钟一次，失败约 1 分钟重试，下载前再次确认。内部 QueryConsumptionOptions.result_renew_ms 允许更短的续租周期（1..600000 ms），不改变一小时的 Worker 保留期限。续租池为4线程/64排队作业，过期清理池独立为2线程/64排队作业；池满延后接纳，同 owner 不重复排队，某 owner 的失败不跳过其他 owner。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
 
 正常 PG 取批使用 fetch_batch 2 的 Pending 轮询，分区下载/解码在独立 4 线程、64 排队作业工作池，每查询仅一份在途序号；不会占用通用 RPC 线程等待整个大分区。Pending 轮询续消费租约，停止轮询仍会过期清理，Close 可中断取得回调。队列满继续 Pending，不预留文件额度；旧 fetch_batch 1 同步接口保留。服务关闭先中断游标、再排空工作池，迟到结果不交付。无性能与取消时延测量。
 

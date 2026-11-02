@@ -362,6 +362,33 @@ void run_rpc_reuse(const fs::path &root) {
 
 void run_lifecycle(const fs::path &root) {
     run_rpc_reuse(root);
+    {
+        // A one-task query must close only its participant, even though both
+        // Workers are registered and available throughout execution.
+        const auto directory=root/"participant-cleanup";
+        cspark::DuckDBExecutor db((directory/"spill").string());
+        const auto file=directory/"input.parquet";
+        db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+cspark::sql_string(file.string())+" (FORMAT PARQUET)");
+        cspark::WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory/"first");first.start();
+        cspark::WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory/"second");second.start();
+        const cspark::TableDefinition source({file},cspark::raw_schema());
+        cspark::PlanStage stage;
+        stage.native_fragment=cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("input",source),{{"input",source}});
+        cspark::PlanTask task;task.inputs={{file,{}}};
+        task.input_ports={{stage.native_fragment->sources.at(0).port,{0}}};
+        task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};stage.tasks={task};
+        cspark::ExecutionPlan plan;plan.stages={stage};
+        cspark::test::RegisteredCoordinator query(directory/"query",{first.endpoint(),second.endpoint()});
+        const auto output=query.execute(plan);
+        check(scalar(db,"SELECT amount FROM read_parquet("+cspark::sql_string(output.string())+")")==2,
+            "participant cleanup changed query output");
+        unsigned fenced=0;
+        for(const auto &worker_root:{directory/"first",directory/"second"}) {
+            for(const auto &entry:fs::recursive_directory_iterator(worker_root))
+                if(entry.is_regular_file() && entry.path().parent_path().filename()=="closed-queries")++fenced;
+        }
+        check(fenced==1,"query closed an unused Worker or failed to close its participant");
+    }
     // Exercise both RPC and task waiters, including stop immediately after
     // thread creation and after a completed request. CTest bounds any hang.
     for (int i = 0; i < 40; ++i) {

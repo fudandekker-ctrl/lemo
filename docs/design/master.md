@@ -210,11 +210,21 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 
 QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 admission/planning/execution/publication/result。写入是否正在 publication 由运行状态和该阶段共同确定，不再保存独立的发布布尔副本；取消、租约回收及 publication 未知错误分类读取同一事实。读结果、写确认和执行异常共用结束记账入口，登记结束时间、撤销 FIFO 资格并移除执行器持有；消费租约、结果释放和已接受取消仍保持各自语义。
 
+结果文件摘要和 artifact 登记在 QueryService 全局登记锁外完成；执行器仍持有查询目录，完成后按原终态交接结果。消费已过期时仍保留 artifact 身份供普通清理撤销，不能留下无主下载入口。观测先在锁内复制有界状态快照，再锁外读取诊断文件；与释放并发时文件可以缺失，观测不延长查询或结果寿命。
+
+消费扫描只识别期限、接纳后台工作和消费回执，不等待网络续租或游标退出。远端结果按 owner/incarnation 独立维护续租进度，使用有界续租池；过期取消、游标关闭及释放使用独立有界清理池。每查询至多一项过期清理、每 owner 至多一项续租；池满保留待办和原资源账本，后续扫描重试。服务关闭停止扫描后排空两个池，再销毁结果读取与传输所有者；有限池不构成任意饱和负载下的续租时限或公平保证。
+
+后台清理与关闭排空参照同一固定 Spark commit 的 `ContextCleaner.keepCleaning/stop` 和 `ContextCleanerSuite` 的显式/自动 Shuffle 清理断言：识别可清理对象与执行阻塞清理分开，停止时等待在途使用结束。这里按显式消费租约驱动，不采用 JVM 弱引用或 GC；按 owner 续租和独立有界池是对既有 cspark 结果保留协议的适配，不代表迁移 Spark 全套清理器或获得端到端时限保证。
+
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
 ### 查询结束的 Backend 交接
 
 Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询级入口转交 SchedulerBackend，不能为关闭查询另建一条直接调用 Worker 客户端的执行通信路径。Backend 只发送指定 Worker 启动实例和 Query 的关闭请求，返回已确认关闭或仍在清理；通信/协议异常保留为未知，不转换成关闭成功。
+
+清理集合由 TaskScheduler 在成功预留后、准备与发送前记录完整 endpoint/incarnation/registration，包含成功、失败、取消及派发结果未知的目标，不包含仅被发现的成员。owned 描述保留到查询清理结束，Backend 下标压缩不撤销清理责任；关闭沿原精确身份发送，不能重新发现同地址的替代实例。该集合只定位清理对象，不成为成员或资源账本。
+
+定向工作定位依据 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.addRunningTask/killAllTaskAttempts`、`CoarseGrainedSchedulerBackend.KillTask`，及 `TaskSchedulerImplSuite` 的 “killAllTaskAttempts shall kill all the running tasks”。采用按任务已关联 Executor 定向处理、没有派发则不发送的语义；cspark 保留预留后可能未确认派发的目标，以及 Query 关闭围栏和 Registry 确认释放，不复制 JVM Executor 生命周期，也不声称 Spark 提供逐 Query 的同名关闭机制。
 
 Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
 

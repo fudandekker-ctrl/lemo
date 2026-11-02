@@ -31,6 +31,8 @@ struct QueryConsumptionOptions {
     // Released after the cursor drops/deletes each partition. Metadata, Worker
     // retained payloads, spill and merged result files have separate ownership.
     uint64_t result_staging_bytes = 8ULL * 1024 * 1024 * 1024;
+    // Per-owner renewal cadence, below the fixed one-hour Worker result hold.
+    int result_renew_ms = 600000;
 };
 struct ClusterCatalogSource {
     std::string source, endpoint, table;

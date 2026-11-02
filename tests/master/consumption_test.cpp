@@ -22,6 +22,9 @@
 #include <iomanip>
 #include <iostream>
 #include <fstream>
+#include <future>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <map>
 #include <sstream>
 #include <thread>
@@ -42,7 +45,7 @@ public:
         fixture_=std::make_unique<WorkerFixture>(server_,[this](uint8_t command,const std::string &payload) { return handle(command,payload); });
         server_.start();
     }
-    ~TerminalWorker() { release(); }
+    ~TerminalWorker() { release();release_renewal(); }
     Endpoint endpoint() const { return server_.endpoint(); }
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
@@ -53,6 +56,16 @@ public:
     }
     void release() {
         std::lock_guard<std::mutex> lock(mutex_);released_=true;wake_.notify_all();
+    }
+    void block_renewal() {
+        std::lock_guard<std::mutex> lock(mutex_);renewal_blocked_=true;
+    }
+    void wait_for_renewal() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return renewal_entered_;}),"result renewal did not reach gate");
+    }
+    void release_renewal() {
+        std::lock_guard<std::mutex> lock(mutex_);renewal_blocked_=false;wake_.notify_all();
     }
 private:
     void gate() {
@@ -79,7 +92,13 @@ private:
             server_.publish(key,file_);return {0,"accepted"};
         }
         if(command==result_lease_command && retention_fault_) {
-            std::string verb;in>>verb;std::lock_guard<std::mutex> lock(mutex_);
+            std::string verb;in>>verb;
+            if(verb=="renew_query") {
+                std::unique_lock<std::mutex> lock(mutex_);renewal_entered_=true;wake_.notify_all();
+                check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return !renewal_blocked_;}),"result renewal gate deadline");
+                return {0,"renewed"};
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
             if(verb=="release_query") {
                 std::string query;in>>std::quoted(query);
                 for(auto it=held_.begin();it!=held_.end();) {
@@ -138,6 +157,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     bool entered_=false,released_=false;
+    bool renewal_blocked_=false,renewal_entered_=false;
     std::optional<ResultManifest> result_;
     NetworkServer server_;
     std::unique_ptr<WorkerFixture> fixture_;
@@ -202,6 +222,61 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
     call("submit_plan 1 \"legacy\" 1 \"reader\" "+quote(wire));
     check(await_terminal("legacy").state=="succeeded" && worker.was_submitted(),"legacy delivery rejected a legacy Worker");
     call("release \"legacy\"");
+}
+void maintenance_isolation(const fs::path &root,const fs::path &file,const std::string &wire) {
+    QueryConsumptionOptions consumption{500,10};consumption.result_renew_ms=20;
+    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
+        [&](const NativeQuery &query,uint32_t,const std::string &principal) {
+            if(principal=="fail")throw std::runtime_error("fixture planning failure");
+            return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
+        },consumption);
+    TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true);worker.release();worker.block_renewal();
+    struct Unblock {TerminalWorker &worker;~Unblock(){worker.release_renewal();}} unblock{worker};
+    FixtureClient client(service.endpoint(),1000);
+    const auto call=[&](const std::string &request){return client.service(cluster_request(request));};
+    call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
+    call("submit_cursor_plan 1 \"renewing\" 1 \"reader\" "+quote(wire));
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(test_rpc::query_status(call("query_status \"renewing\"")).state!="succeeded") {
+        check(std::chrono::steady_clock::now()<deadline,"renewal fixture query did not succeed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    worker.wait_for_renewal();
+    fs::path session;
+    for(const auto &entry:fs::directory_iterator(root/"master"))
+        if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
+    check(!session.empty(),"maintenance test session missing");
+    call("submit_plan 1 \"expired\" 1 \"fail\" "+quote(wire));
+    deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(!fs::exists(session/".released-ids"/"expired")) {
+        check(test_rpc::query_status(call("query_status \"renewing\"")).state=="succeeded","blocked renewal changed execution state");
+        check(std::chrono::steady_clock::now()<deadline,"slow renewal blocked another query's expiry cleanup");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    worker.release_renewal();
+    // FIFO open is a deterministic slow diagnostic read. The reader remains
+    // blocked until this scope opens its writer; status must progress first.
+    const auto events=session/"renewing"/"events.log",saved=session/"renewing"/"events.saved";
+    fs::rename(events,saved);check(::mkfifo(events.c_str(),0600)==0,"cannot create diagnostic gate");
+    {
+        struct ReadGate {
+            fs::path fifo,saved;
+            std::future<wire::ObservationsResponse> reader;
+            ~ReadGate() {
+                const int fd=::open(fifo.c_str(),O_RDWR|O_NONBLOCK);
+                if(reader.valid())reader.wait();
+                if(fd>=0)::close(fd);
+                std::error_code error;fs::remove(fifo,error);fs::rename(saved,fifo,error);
+            }
+        } gate{events,saved,std::async(std::launch::async,[endpoint=service.endpoint()] {
+            return ClusterClient(endpoint,3000).observe();
+        })};
+        check(gate.reader.wait_for(std::chrono::milliseconds(100))==std::future_status::timeout,"diagnostic read did not block");
+        check(test_rpc::query_status(call("query_status \"renewing\"")).state=="succeeded",
+            "diagnostic file read blocked query registry RPC");
+    }
+    call("release \"renewing\"");
+    std::cout<<"PASS slow result renewal permits independent expiry cleanup; slow diagnostic read permits query status\n";
 }
 void terminal_races(const fs::path &root,const fs::path &file,const std::string &wire) {
     for(const auto race:{TerminalRace::CancelFirst,TerminalRace::PublishFirst,TerminalRace::FailFirst,
@@ -282,6 +357,7 @@ int main(){
         retention_recovery(root/"retention-recovery",file,wire);
         retention_recovery(root/"retention-permanent",file,wire,true);
         terminal_races(root/"terminal-races",file,wire);
+        maintenance_isolation(root/"maintenance-isolation",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
