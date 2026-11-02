@@ -1,8 +1,75 @@
 # 测试选择与完整覆盖
 
-核对日期：2026-10-29。本文维护开发与集成的验证规则；测试标签以 `cmake/TestLabels.cmake` 为准。改变测试组织不改变产品架构、断言、故障强度或支持范围。
+本文维护测试架构、开发与集成的验证规则；实际注册和标签以 `CMakeLists.txt`、`cmake/TestLabels.cmake` 及统一入口为准。测试架构按 2026-11-02 本地源码（main `18e1004b` 及测试重整改动）核对，具体制品和运行范围以 runner 报告为准，不据分类声明整仓已通过。改变测试组织不改变产品架构、故障强度或支持范围。
 
 环境准备、注册检查与测试执行统一通过[测试入口](runner.md) `python3 scripts/run_tests.py`。下文 CTest 命令解释内部选择语义，不作为调用者绕过统一预检的第二入口；并发和只读复用安装也必须通过脚本参数控制。
+
+## 测试架构
+
+### 产品承诺决定测试内容
+
+测试保护[总体架构](../design/README.md)定义的批处理 OLAP SQL 产品及[实际支持范围](../development/capabilities.md)。先确定用户可观察的行为和内部正确性边界，再选择测试层次；不按源码文件数、历史缺陷数或 SQL 条数设覆盖目标。
+
+| 产品承诺 | 必须观察的结果与边界 | 主要责任 |
+|---|---|---|
+| 查询语义正确 | 完整结果、重复次数、NULL、要求的顺序、公开类型及错误；跨分区计算与单机语义一致 | adapter、规划、Worker；语义基准见第 5 节 |
+| 分布式计划合法并可执行 | 固定来源、完整输入域、分布要求、Exchange 和端口匹配；统计未知及可选优化关闭仍有合法保守计划 | 物理规划、Stage/Task、Worker 绑定 |
+| 故障不破坏计算与输出选择 | 运行中重试、Worker/输出失效、迟到事件与未知回复遵守身份和 Attempt 选择；拒绝不支持的重启接管 | 调度、Registry、Shuffle、查询服务 |
+| 表读取与写入符合各自契约 | 一次执行固定读取上下文；完整选中输出才提交，结果未知按原 operation 核对；回收不删除有效引用 | Catalog、transaction、外部表适配与存储 |
+| 正式接口与生命周期可用 | PG 参数、权限、Describe/Portal、批次消费、取消及错误反馈一致；执行完成、消费完成和资源释放分别验证 | frontend、查询/结果服务、Worker |
+| 服务运行与诊断可信 | 注册续租、容量接纳、关闭与资源释放符合所属预算；Console/诊断能表达真实状态 | Registry、Worker、结果服务、入口组合与 Console |
+
+未实现目标不作为应当成功的测试要求。master 重启后查询接续、跨表一致快照、端到端统一资源预留和进程 RSS 硬隔离等边界以设计及能力文档为准；已有明确拒绝行为应检查错误和无副作用。表提交恢复与活查询恢复分别验证，不能互相替代。
+
+### 按边界分层
+
+| 层次 | 要回答的问题 | 夹具边界 | 断言与变体归属 |
+|---|---|---|---|
+| UT：模块契约 | 单个责任模块是否满足其输入、输出、不变量和状态转换？ | 直接调用生产实现，外部依赖用受控输入或窄替身；不隐式启动完整集群。模块自身依赖 DuckDB 时可用固定真实内核 | 合法/非法值、NULL/空输入、身份冲突、状态转换和局部错误的主要变体 |
+| IT：真实交接 | 模块通过真实接口组合后是否保持契约？ | 使用生产调用方、被调用方及必要真实 transport/存储；只搭该交接所需组件。进程内组合须说明未覆盖跨进程问题 | 编解码后的语义、端口/布局、真实派发、输出选择、消费、提交及交接失败 |
+| E2E：产品行为 | 用户能否经正式入口完成业务并得到正确反馈？ | 正式 PG/服务入口、生产规划与调度、注册 Worker、实际结果或提交读取；不以手工计划绕过被验收的链路 | 有代表性的查询、写入、权限、取消和结果生命周期；验证公开结果及必要的执行路径证据 |
+
+故障、性能/容量、物理多机和外部系统互操作是专项维度，不是第四层。故障状态转换可在 UT 验证，运行中输出补算在 IT 验证，客户端观察失败与后续可用性在 E2E 验证。规模测试说明真实或模拟成员、实际计算负载和资源约束；本机多 Worker 不证明物理多机，模拟对象存储不证明真实服务互操作。
+
+UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、进程数或耗时。测试框架、部署脚本、文档检查归工程保障，按其自身边界验证，不计作 SQL 产品行为覆盖。层次之外分别描述所属行为、故障/容量等专项、依赖环境及资源成本；现有标签不能表达的属性先在场景说明中明确，不假称已有自动选择能力。
+
+### 断言所有权与夹具原则
+
+同一契约的主要变体放在能够充分观察它的最低层，跨层测试保留独有的交接证据。UT 不替代真实交接，IT 不替代正式入口，E2E 也不要求重复底层全部组合。例如聚合的分布证明和非法输入归 UT，跨分区状态传递与最终行袋归 IT，PG 类型/参数到分布式结果的代表场景归 E2E。
+
+每个具名场景应能说明保护哪项承诺、经过哪些生产接口、主要断言及失败边界。语义测试不能只用非空、行数或进程退出码代替完整结果；探活检查可以只验可达性，但不据此声明语义正确。结构断言只保护必要合同，不固定无关 Stage 数量或某个合法优化策略。
+
+夹具只准备场景需要的数据和服务，拥有独立目录、端口、进程及清理责任。故障钩子只能控制被验收的故障边界，不另写执行算法或输出选择权威。兼容场景可共享不可变输入或批量摊薄启动，但需保留状态隔离、具名结果、单场景执行及异常清理；权限、连接、快照和恢复场景不因共享夹具失去前提。当前 resident 专项仍独立启动，批量执行是后续实现事项。
+
+删除测试的依据是产品行为已退役，或有效断言已由相同前提、边界和判错能力的场景承接。相似 SQL、共用 helper、耗时较长或另一层已通过都不是充分依据；不为保留无生产消费者的测试维持第二套实现。性能与资源治理保留真实故障条件和断言，先消除重复准备与计算。
+
+### 现有入口如何承接
+
+现有入口已按实际跨越的生产边界归类；完整名单由 `cmake/TestLabels.cmake` 维护。混合入口按其真实交接归 IT，或按正式产品链路归 E2E，不因其中含值断言而归 UT。混合入口内部按行为逐步拆开；已经拆分的入口与断言归属见下表和夹具职责节。
+
+| 目标责任 | 当前入口示例 | 使用与迁移边界 |
+|---|---|---|
+| 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics`、`worker_input_budget` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
+| 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
+| 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
+| 正式入口产品行为 | `pg_resident`、`pg_resident_protocol`、`pg_native_query`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |
+| 存储/表格式互操作 | `s3_scan`、`s3_write`、`hdfs_bridge`、`iceberg_scan`、`external_catalog`、独立 `iceberg_store` / `metadata_runtime` | 标明真实服务、模拟服务或本机 oracle 及使用的生产链路；原生提交确认与普通文件读写分别验收 |
+| 环境专项 | `membership_remote`、`scheduler_remote`、`tpcds_remote`，以及 `pg_resident --case tpcds-local` | 显式选择并报告拓扑、规模、配置和逐项产品结果；观测完成不等于业务全部通过 |
+
+### 运行集合与证据边界
+
+运行集合是受影响行为的组合，不是必须逐层爬升的套餐：
+
+| 场合 | 选择原则 | 可声明的证据 |
+|---|---|---|
+| 局部开发 | 受影响契约的 UT，加实际改变的 IT/E2E；已有等价证据按第 1 节复用 | 精确入口/场景及其行为范围 |
+| 跨模块或正式入口验收 | 改变的交接、代表产品路径及相关失败边界的并集 | 已观察到的交接和用户行为，不外推无关专项 |
+| 影响无法限定的完整回归 | 无名称过滤的默认 `all`，核对主工程、独立 metadata、辅助项的完整注册 | 默认环境集合；不含必须显式选择的远程检查及手动 case |
+| 多机、容量、性能与外部环境验收 | 显式选择专项并满足其环境、负载与结果门槛 | 所测配置与规模；不替代默认功能回归 |
+
+`--suite ut`、`--suite it`、`--suite e2e` 分别选择对应层次，`--suite tooling` 选择工程保障。`--tests` 在所选层次内精确过滤，任一名称不属于该层次即失败；不指定 suite 时默认 all，可跨层选择。旧 core/integration/system 标签及 system suite 已撤销，不将 system 作为 E2E 别名；原入口名称保留，可用 `--tests` 精确选择。`suite: all` 与具体名称过滤可以同时出现，报告必须检查 `selection`、`case`、实际结果和环境，不能仅凭 suite 字段或 runner 退出成功声称全仓或全部 SQL 通过。命令与报告字段由[统一入口说明](runner.md)维护。
+
+层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
 ## 1. 选择规则
 
@@ -17,8 +84,8 @@
 | 时机 | 默认执行 | 何时追加 | 不自动执行 |
 |---|---|---|---|
 | 开发前预检 | 查看改动/依赖；构建受影响目标；确认所选入口及命令已注册 | CMake/依赖/注册变化时先重新配置；include/归属变化时做模块边界检查 | 引擎全量、整个模块所有标签 |
-| 开发迭代 | 对应缺陷/新行为的具名场景，及本次改变契约所需的组件检查 | 同一行为的错误、NULL/空输入、重复值、跨分区等受影响边界 | 所有 core、所有 SQL 专项、所有恢复测试 |
-| 分支交付 | 核对最终改动与已有有效证据，补齐所选验收集合中的缺口 | 跨模块真实交接、相关 system；无法限定影响时完整回归 | 把开发阶段同制品已完成的验收再跑一次；独立的 quick/delivery 套餐 |
+| 开发迭代 | 对应缺陷/新行为的具名场景，及本次改变契约所需的组件检查 | 同一行为的错误、NULL/空输入、重复值、跨分区等受影响边界 | 所有 UT、所有 SQL 专项、所有恢复测试 |
+| 分支交付 | 核对最终改动与已有有效证据，补齐所选验收集合中的缺口 | 跨模块真实交接、相关 IT/E2E 专项；无法限定影响时完整回归 | 把开发阶段同制品已完成的验收再跑一次；独立的 quick/delivery 套餐 |
 | 合并到 main | 分析最终合并结果相对已验收制品的新变化，复用有效证据 | 未验增量、冲突改变的行为、两侧变化的交互与相关恢复/兼容场景 | 因 merge commit、分支数或包含多个功能而直接全量 |
 | 仅文档收尾 | 内容、本地链接与差异检查 | 命令/选择表修改做静态一致性核对 | 引擎、重新构建、为测试规则文字修改跑完整 CTest |
 
@@ -28,7 +95,7 @@
 
 | 变化 | 所选验收范围 |
 |---|---|
-| 单模块局部行为 | 直接观察该行为的 core/专项，以及受影响的真实交接；不要求该模块所有 core + integration |
+| 单模块局部行为 | 直接观察该行为的 UT/专项，以及受影响的真实交接；不要求该模块所有 UT + IT |
 | 跨模块交接 | 双方改变的契约及对应真实交接，按行为追加错误、取消、兼容和恢复；不要求双方所有测试 |
 | 公共协议/类型、通用执行或依赖变化 | 先列消费者与失效证据，再选相应契约及真实路径；影响无法可靠限定才全量，不能只因改公共头文件直接全量 |
 | 测试文档、标签或注册清单 | 文档/注册/标签/覆盖对应的静态检查；新增或命令变化的入口做必要聚焦运行；纯分类不全量 |
@@ -52,7 +119,7 @@
 ### 去重、停止与记录
 
 - 最终所选集合 = 新增/改变行为的直接检查 + 受影响交接/边界 − 同制品或已证明等价制品上的有效覆盖。每个被排除的相关入口说明复用依据或不受影响原因；不必逐项列举全仓所有无关测试。
-- 已完成的同名入口无需因进入“交付/合并”阶段再跑；不同名测试之间只有存在明确场景/断言覆盖映射时才可去重，不能假定 integration 自动覆盖所有 core，也不能假定 resident 大包包含全部专项。
+- 已完成的同名入口无需因进入“交付/合并”阶段再跑；不同名测试之间只有存在明确场景/断言覆盖映射时才可去重，不能假定 IT 自动覆盖所有 UT，也不能假定 resident 大包包含全部专项。
 - 所选证据齐备后停止；提交、推送、PR 文案或文档收尾不触发重复 quick/acceptance/delivery。追加运行仅因制品/配置/测试实现变化、未解决的相关失败或新的具体风险。
 - 环境/bootstrap 故障先修环境，再补缺失验证；保留首次结果。未通过/未运行不能作为成功证据。失败处理不属于测试选择规则的隐式扩展授权。
 
@@ -84,12 +151,12 @@
 | 改动行为 | 直接检查入口 | 条件追加 |
 |---|---|---|
 | PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
-| NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment_codec`、`native_physical_pipeline`，按契约加 `local_plan` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
-| Worker 原生绑定、表达式、执行与输出 | `local_plan`、`worker_execution`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
+| NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment_codec`、`native_physical_pipeline`，复用、自适应和管线组合分别选 `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations`，按契约加 `native_physical_contract` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
+| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract` / `worker_shuffle_contract`，预算选 `worker_input_budget`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖 `network_concurrent_recovery` 的运行中失效/补算场景；`network_cluster` 覆盖内存状态与提交回复丢失 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
-| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `internal_tables`、`pg_internal`、`metadata_loop`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
-| 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` / `iceberg_encoding` | 相关 scan/write/外部目录 system；Hudi receipt/提交必须含 `hudi_cow`、`hudi_distributed` |
+| Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `pg_internal`、`metadata_runtime`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
+| 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` | 相关 scan/write/外部目录 IT/E2E；外部原生目录与发布交接选择 `external_catalog` |
 | Console/API 展示与服务组合 | `console_diagnostics`，对应 `console_resident` 场景 | 元信息/PG/查询生命周期变化追加其拥有模块的测试 |
 | 公共协议/类型、通用 transport/common、依赖或全局构建 | 相应 codec/组件及真实消费者；先配置和构建预检 | 消费者及兼容/拒绝/恢复边界无法可靠限定时完整 CTest；独立 metadata 按第 4 节另验 |
 
@@ -104,7 +171,7 @@
 | 片段跨实例编解码、绑定/重复值、分批输入、聚合状态、损坏/身份拒绝、分布证明、原生规则开关 | `native_fragment_codec`，保留独立内核合同；Inner 左右广播均合法，非法端口组合仍拒绝 |
 | 旧 `lower_native_query/aggregate/order` 直接 Stage 数量和旧开关断言 | 删除旧路径断言；生产结构、冻结计算及真实执行由 `native_physical_pipeline`、`native_physical_contract` 负责，不把旧 Stage 数量迁成新链要求 |
 | 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 由现行 `native_physical_pipeline`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
-| Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | `worker_execution` 保留有效检查；计时回复改用当前 typed Worker RPC，移除文本协议版本夹具 |
+| Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | 按下方 Worker 场景所有权分配；计时回复使用当前 typed Worker RPC，不保留文本协议夹具 |
 | 原 native 网络文件的 Worker/RPC 合同 | `native_fragment_network` 由 `tests/worker/native_fragment_network_test.cpp` 拥有，保留两个独立进程、跨 chunk/重复/NULL、摘要与传输计量、同 Attempt 幂等/冲突、能力/忙碌拒绝、坏载荷/Schema 拒绝、重试、连接隔离、取消后复用与关闭，以及即时/缓冲 Writer 摘要 |
 | 服务消费/固定来源分区 | `plan_service` 使用现行 compile_native_query，保持 132 行、两分区及消费预算/丢失结果不重算合同；固定来源分区与覆盖校验由现行物理计划合同测试维护，旧独立扫描策略测试已删除 |
 | Buffered Writer 类型专项 | `partitioned_output_types` 名称和命令参数不变，改由 `worker_execution_test` 提供 |
@@ -113,24 +180,27 @@
 
 旧 DatasetGraph/RDDGraph 编译测试已退出：`typed_execution` 直接使用固定 ExecutionPlan，保留多端口/独立桶数、读组缺失拒绝、深 DAG 重复子引用、共享生产者一次重算、表输出和结果行袋、广播读取、两文件读取、Union 空分支及现有 AQE 值变换执行。旧自动 Stage 融合数量/图模型展开断言删除；生产结构与分区映射继续由 `native_physical_contract` / `native_physical_pipeline` 维护。`dataset` 保留物化代际、输出追踪及 AQE 合同，未整项删除。生产执行图校验、Worker LocalPlan 及运行中 AQE 实现继续保留；旧扫描 helper 与其专属断言已删除，页脚统计与范围读取合同保留。
 
-### 层级含义与注册
+### 层级、模块、专项与资源标签
 
-每个注册测试必须有且只有一个层级标签，至少一个模块标签；缺少分类时 CMake 配置失败。可选测试未注册时不会自动变成已验证。
+每个主工程及独立 metadata 注册必须有且只有一个边界层标签、至少一个所属模块标签，以及一个资源分类；缺失或重复由 CMake 拒绝，runner 同时核对所选注册层级与源码名单一致。Python 辅助检查的层级由 runner 维护，可选依赖缺失不能隐去应注册的入口。
 
-| 层级 | 含义 |
-|---|---|
-| `core` | 较小的契约/组件检查；可能使用子进程，不等于纯单元测试或耗时保证 |
-| `integration` | 边界集成、服务和专用真实场景；聚焦开发按行为选择 |
-| `system` | 较重的综合、存储原生互操作或故障矩阵；受影响时仍必须执行 |
+| 标签维度 | 值与含义 | 选择入口 |
+|---|---|---|
+| 边界层 | `ut` 模块契约、`it` 真实交接、`e2e` 正式产品行为、`engineering` 工程保障 | `--suite ut/it/e2e/tooling`；各层互斥 |
+| 所属模块 | `master`、`worker`、`frontend`、`table`、`storage`、`plan`、`protocol`、`console`、`tooling` | 可重叠；按调用链选择精确 `--tests`，runner 暂无模块过滤参数 |
+| 专项 | `recovery` 恢复、`capacity` 规模、`interop` 外部互操作 | 可跨层；按具名入口选择，未标记不表示没有任何相关断言 |
+| 资源 | `resource_1`、`resource_2`、`resource_4` 表示既有资源槽位需求 | 由 `cmake/TestResources.cmake` 独立维护；实际占用按 `--jobs` 上限截断 |
 
-层级不等于严格的单元/集成/端到端隔离，也不表示必须逐层全跑。数量按 CTest 入口计，不等于内部断言或 SQL 条数。历史耗时不作为超时阈值或当前制品承诺；按完整成功制品统计，并将配置/构建、准备、计算/校验和故障等待分开。注册与计时必须以当前源码及所选运行配置为准。
+分类不按快慢决定。含真实 RPC 或跨模块生产交接的入口归 IT；单模块使用 SQLite、DuckDB、本地文件或子进程不自动归 IT。`catalog` / `catalog_gc` 验 CatalogStore 的持久状态和引用规则，`executor` / `native_plan` 验 DuckDB 执行适配，均归 UT；resident PG 正式链路归 E2E；`pg_custom_scan` 只搭 PG 钩子夹具，归 IT。`console_diagnostics` 使用受控 PG/RPC 替身验证 Console 诊断与生命周期契约，归 UT；`console_resident` 使用真实服务验完整产品流程，归 E2E。文档、runner、部署 helper、来源绑定 helper、oracle 会话管理及离线计量 helper 属于工程保障；它们验证开发/测试工具，不冒充 SQL 产品链路。资源槽位、锁和已有 RUN_SERIAL 不随层级迁移改变。
 
-模块标签：`master`、`worker`、`frontend`、`table`、`storage`、`plan`、`protocol`、`console`、`tooling`；`recovery` 是跨模块恢复场景标签。模块标签可重叠，是选择入口，不是完整影响分析器。涉及通用 transport/common 但没有对应专用标签时，根据消费者选择双方测试；影响不清楚则全量。
+数量按入口计，不等于内部断言或 SQL 条数。历史耗时不作为超时阈值或当前制品承诺；将配置/构建、准备、计算/校验和故障等待分开。注册与计时以当前源码及所选运行配置为准；模块标签只是候选定位，不能替代影响分析。
 
 ```sh
-# 先只读预览具名选择，再执行；ut 是现有 core 的入口别名
-python3 scripts/run_tests.py --suite ut --tests master_control cluster_registry --list
-python3 scripts/run_tests.py --suite ut --tests master_control cluster_registry
+# 先只读预览，再运行该层的精确场景
+python3 scripts/run_tests.py --suite ut --tests native_physical_contract task_protocol --list
+python3 scripts/run_tests.py --suite ut --tests native_physical_contract task_protocol
+python3 scripts/run_tests.py --suite it --tests master_control cluster_registry --list
+python3 scripts/run_tests.py --suite e2e --tests pg_native_query --list
 # 按当前已注册的运行状态/重试行为选择，不调用已退役的查询重启命令
 python3 scripts/run_tests.py --tests network_cluster scheduler_retry
 # 无过滤完整集合，包含独立 metadata 与辅助检查；先准备再统一执行
@@ -138,7 +208,7 @@ python3 scripts/run_tests.py --suite all --prepare-only
 python3 scripts/run_tests.py --suite all
 ```
 
-层级不是“quick 通过即可交付”的快捷规则。例：改变共享调度/输出选择，应按行为覆盖 network_cluster、scheduler_retry 与相应契约测试；改变 Hudi receipt/提交必须包含 hudi_cow/hudi_distributed。只有文档或局部独立组件改动才可据实际影响排除它们。
+层级不是“quick 通过即可交付”的快捷规则。例：改变共享调度/输出选择，应按行为覆盖 network_cluster、scheduler_retry 与相应契约测试；改变外部原生目录或发布交接应选择 external_catalog。只有文档或局部独立组件改动才可据实际影响排除它们。
 
 测试提速优先删除重复准备或重复计算，并保留断言、异常检测与故障条件；不要用无依据的缩短等待、降低数据量或跳过相关慢场景换取通过。并发由统一入口的资源槽位和 `--jobs / --build-jobs` 控制，保留原 RUN_SERIAL、故障等待与数据规模；依赖复用必须通过版本/源码摘要预检。层级耗时仅用于选择与诊断，不承诺 1～2 分钟完成。
 
@@ -156,7 +226,7 @@ master 退出后未完成查询失败，不支持通过旧目录、持久任务�
 
 先用统一入口 `--list` 核对源码选择；它不准备环境，也不证明实际 CTest 注册成功。需要构建时使用 `--prepare-only`，对已有准备结果使用 `--check-only` 校验来源、配置及注册快照，不直接调用 CMake、CTest、bootstrap 或 pip 绕过入口。
 
-PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部署隔离](../guides/deployment/frontend.md#升级与部署隔离)准备新依赖目录。主工程与独立元信息服务按实际修改分别选择；完整 all 包含主测试、独立 metadata 和辅助检查，不能利用可选依赖漏注册缩小“全量”。参数、隔离、资源槽位和报告含义由[统一入口说明](runner.md)维护。
+PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部署隔离](../guides/deployment/frontend.md#升级与部署隔离)准备新依赖目录。主工程与独立元信息服务按实际修改分别选择；默认完整 all 包含主测试、独立 metadata 和默认辅助检查；显式远程专项及手动 case 不自动加入。不能利用可选依赖漏注册缩小该默认集合。参数、隔离、资源槽位和报告含义由[统一入口说明](runner.md)维护。
 
 最终制品只补齐所选集合缺少的证据；影响无法可靠限定才完整回归。环境准备失败与真实测试失败分开，修复后按变化和未解决问题重验。纯文档修改只做内容、链接和差异检查：先用 `--suite tooling --tests documentation --list` 预览，再运行同一选择；自动提示由人工审阅，最后检查 Git diff，不追加引擎回归。
 
@@ -174,15 +244,14 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 | 受影响行为 | 直接相关专项 |
 |---|---|
-| 标量基数、条件需求、普通消费者 | `pg_deferred_scalar`、`pg_scalar_consumers`、`pg_count_domains` |
-| 相关绑定、公共域及消费者降低 | `pg_correlated_subquery`、`pg_domain_adoption`、`pg_scalar_boundary`、`bound_subquery`、`domain_lowering`、`domain_demand`、`domain_prefix`、`subquery_consumer_lowering` |
-| EXISTS、ANY/ALL、纯表达式相关键 | `pg_exists_subquery`、`pg_quantified_subquery`、`pg_boolean_exists`、`pg_comparison_exists`、`pg_compound_exists`、`pg_expression_exists`、`mark_lowering` |
-| 聚合/FILTER/HAVING 的错误需求 | `pg_aggregate_demand`、`pg_regr_demand`、`pg_conditional_decimal_avg`、`aggregate_semantics` |
-| VALUES、公共类型与 CAST | `pg_literal_values`、`pg_values_subqueries`、`pg_cast_boundary`、相关 `pg_resident_*` 类型专项 |
-| 排名、偏移/取值函数及有限前缀 | `pg_fractional_ranking`、`pg_lag_lead`、`pg_lazy_offset`、`pg_ntile`、`pg_window_values`、`pg_window_prefix`、`window_semantics` |
-| 帧、数值/时间 RANGE 及初始化 | `pg_window_frames`、`pg_range_offsets`、`pg_floating_range`、`pg_calendar_range`、`pg_time_range`、`pg_instant_range`、`pg_calendar_expression`、`pg_window_initialization` |
-| 整数序列、ProjectSet 与零需求 | `pg_integer_series`、`series_semantics`、`project_set_demand` |
-| 安全 SQL 内联、ACL 与缓存失效 | `pg_sql_udf`、`pg_extension_assessment`；PG/Portal 变化按需追加 `pg_adapter` 与生命周期场景 |
+| 标量基数、相关绑定与消费者 | `pg_native_subqueries`、`pg_domain_adoption`、`pg_native_set_scope` |
+| EXISTS、ANY/ALL 与纯表达式相关键 | `pg_quantified_subquery`、`pg_boolean_exists`、`pg_comparison_exists`、`pg_compound_exists`、`pg_expression_exists` |
+| 聚合/FILTER/HAVING 的错误需求 | `pg_aggregate_demand`、`pg_conditional_decimal_avg` |
+| VALUES、公共类型与 CAST | `pg_native_values`、相关 `pg_resident_*` 类型专项 |
+| 排名、偏移/取值函数及有限前缀 | `pg_fractional_ranking`、`pg_lag_lead`、`pg_lazy_offset`、`pg_window_values`、`pg_window_prefix` |
+| 帧、日历表达式及初始化 | `pg_window_frames`、`pg_calendar_expression`、`pg_window_initialization` |
+| 序列与生成器 | `pg_native_generators` |
+| SQL 内联、ACL 与缓存生命周期 | `pg_sql_udf`、`pg_native_sql_udf`、`pg_extension_assessment`、`pg_native_lifecycle`；PG/Portal 变化按需追加 `pg_adapter` 与交接场景 |
 
 专项覆盖的组合由测试源码与实际断言确定，不把名称相似当成覆盖，也不从历史通过数推导当前能力。未实现的扩展与明确拒绝边界仍需有零交付/无副作用反例。
 
@@ -191,7 +260,24 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 后端、扫描与表测试通过直接 owned 计划覆盖其合同；SQL 前端专项使用真实 resident PG，二者不能互相代替。普通文件、内部表、Hudi/Iceberg 与独立 oracle 的准备分别归对应夹具，不能为了减少进程而删掉隔离、快照或故障检查。
 
-`pg_resident` 完整入口拥有公共检查，各专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
+`pg_resident` 拥有公共 SQL、关系计算与 live AQE 检查；`pg_resident_protocol`（`--case resident-lifecycle`）拥有正式 PG 协议、类型 Describe、ACL、取消、Worker 替换、断连和 master 丢失的生命周期检查。二者各自启动与清理 fixture，运行其中一项不代表另一项通过；其他专项保留自身场景。哪些具名 case 可省略 TPC-DS 数据、哪些必须准备公共夹具，以 `scripts/test_pg_resident.py` 的显式清单及输出 manifest 为准。Hudi oracle 的 session 复用必须保留新会话、缓存清理、deadline 和进程所有权；资源锁与并发由统一入口控制。
+
+### 已拆分场景的断言所有权
+
+| 入口 | 层次与唯一责任 | 夹具与原入口关系 |
+|---|---|---|
+| `worker_input_budget` | UT：输入预算、按 owner 接纳、取消等待、清理失败保留配额和重试释放 | 独立本地夹具，不启动网络；从 reader 大包移出 |
+| `worker_input_binding` | IT：多文件输入、空/重复/NULL 行袋、坏 Schema 与范围输入绑定 | 生产片段绑定和 DuckDB，不启动集群 |
+| `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
+| `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
+| `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
+| `native_physical_pipeline` | IT：物理准备合同、关系场景及结果/错误与 oracle 的真实交接 | 不再附带优化组合整组 |
+| `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations` | IT：分别拥有 Exchange/Hash 复用，coalesce/广播，窄管线/Union/计算键及组合 | 各自独立双 Worker fixture，原优化断言按组迁入，保持 60 秒超时；`native_window_group_limit` 独立 |
+| `pg_resident_protocol` | E2E：正式 PG 协议和故障生命周期 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
+
+PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... stored_bytes=...` 或优化器描述文字；正式入口保留原 SQL 行袋、当前 native 计划及显式开关验证，分布证明、统计和合法广播侧由物理管线的合同与自适应组维护。生命周期组显式准备原来由 SQL 大包提供的 oracle orders 视图，不依赖另一测试先运行。
+
+拆解不新增产品能力。具名入口的旧报告只证明当时范围；今后不能用单独的 `worker_execution`、`native_physical_pipeline` 或 `pg_resident` 通过替代迁出场景。CMake 保留原超时和已有资源约束，新入口沿其来源的资源需求注册；验证选择按实际改变的行为取并集，不为拆文件重跑未改变的全仓测试。
 
 ## 8. resident 专项分段计时
 

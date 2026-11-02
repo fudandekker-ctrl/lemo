@@ -99,7 +99,7 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 | 任务状态上报 | inventory 明确通告，Backend/调度按能力选择通知或保留的状态读取路径 | 这是已定义的控制路径兼容，不改变计算、结果交付和幂等身份，不能推广为任意功能可降级 |
 | 来源/表格式 | 来源适配固定 Schema、快照和合法读取形状；Writer/transaction 单独检查写入能力 | 元信息 describe 成功不等于可 scan/write；不能凭 Worker 能读 Parquet 绕过 delete files、类型或原生事务限制 |
 
-LocalPlan 图已退役；当前 inventory 不提供完整的逐原生算子、类型及函数能力清单。严格托管准入与共享 codec 是现有边界，不是通用能力协商。静态 CLI 的兼容读取路径也不能用来证明托管集群具备相同混部能力。具体取值、能力缺省值及缓存作用域统一由[能力准入参考](../reference/protocols/cluster.md#能力准入的检查层次)维护。
+成员能力声明须按实际粒度解释；当前 inventory 不提供完整的逐原生算子、类型及函数能力清单。严格托管准入与共享 codec 是现有边界，不是通用能力协商。静态 CLI 的兼容读取路径也不能用来证明托管集群具备相同混部能力。具体取值、能力缺省值及缓存作用域统一由[能力准入参考](../reference/protocols/cluster.md#能力准入的检查层次)维护。
 
 ### 能力缺口、策略回退与执行未知
 
@@ -113,22 +113,17 @@ Submit 前在某节点拒绝，仅证明未向该节点提交本次任务，不�
 
 这只规定设计前提，不引入需求汇总字段、自动路由池或协商协议。实现前还需决定能力声明粒度、版本更新/撤销、显式策略优先级与诊断分类；降级候选必须先证明相同输入域、Schema、键语义及输出/提交合同。当前继续明确拒绝，所读测试只证明其具体拒绝路径。
 
-## 当前实现与剩余差距
+## 规划交接的职责
 
-普通 PG/CLI NativeQuery 编译入口源码已按 W06 接入 `DuckDB LogicalPlan → PhysicalPlan → RDD → Stage/Task`。实现与未验证边界由[物理计划设计](physical-plan.md)统一维护；本次没有构建或运行，不能沿用此前旧路径验收作为新路径能力证据。
-
-- `native_planning/physical.cpp` 持有原生会话、来源/区域/值槽和首批节点工厂。
-- `master/planning/physical.cpp` 执行必要合同准备，并在独立开关控制下接入初始自动广播及已有单键 Hash 利用；关闭可选优化不关闭必要准备，见[优化器合同](../reference/optimizer-framework.md)。
-- `physical_rdd.cpp` 具体化源出现次数、分区域和读取映射；`physical_stages.cpp` 展开任务并调用编码回调。
-- 旧 Dataset/RDD 结构仍服务显式历史与专用消费者；`prepare_dataset_physical`、`prepare_exchange_reuse` 和 ExchangeEquivalence 已删除，历史路径不再消除/复用 Exchange。它们不作为普通原生入口后备。
+原生规划负责 DuckDB 会话、来源、区域和值槽；master 物理规划完成可选优化和必要合同准备；RDD 具体化来源出现次数、分区域和读取映射；Stage 展开任务并编码固定片段。关闭可选优化不能关闭必要准备与验证，详见[优化器合同](../reference/optimizer-framework.md)。
 
 ## 完整生产计算的等价描述
 
-本节描述后续恢复 Exchange 复用时必须满足的等价条件；对应旧选择实现已在 W07 删除；当前新链接回已有 Hash/Broadcast Exchange 的保守证明、显式代表引用与正常执行裁剪，实际范围和未验收故障边界见[复用合同](../reference/optimizer-framework.md#exchange-复用候选证明)，不是下列旧机制的全量恢复。
+本节规定复用既有 Exchange 输出所需的计算等价证明；实际规则范围见[复用合同](../reference/optimizer-framework.md#exchange-复用候选证明)。通用中间结果等价复用属于未确定目标，不由本节预定实现。
 
 单个物理输出的 Schema、来源和 DatasetId 不足以证明两份结果相同。关系语义来自已绑定 DuckDB LP 的计算区域及其完整输入祖先；PhysicalPlan 准备与 PhysicalRDD 具体化继续核对固定来源范围、分区域和 Exchange 布局。两份输出的字段相同、估计行数相同，甚至来自同表，都不是生产等价证明。
 
-恢复时可采用保守的结构规范化作为充分条件：固定来源身份及快照上下文、文件/对象/范围和重复次数一致；完整输入计算、端口对应及分区映射一致；算子、谓词、参数值、表达式树、聚合函数/参数/DISTINCT、类型/精度/NULL 和输出位置一致。允许无语义影响的节点/字段编号、显示名重命名及已有纯身份投影消除；没有把任意不同形状的 SQL 做代数等价判定，也不忽略分区内计算的输入布局。
+计算等价可采用保守的结构规范化作为充分条件：固定来源身份及快照上下文、文件/对象/范围和重复次数一致；完整输入计算、端口对应及分区映射一致；算子、谓词、参数值、表达式树、聚合函数/参数/DISTINCT、类型/精度/NULL 和输出位置一致。允许无语义影响的节点/字段编号、显示名重命名及已有纯身份投影消除；没有把任意不同形状的 SQL 做代数等价判定，也不忽略分区内计算的输入布局。
 
 AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直接排除。比较的是完整生产计算，既不合并 AVG 中间状态，也不改变过滤、CASE 或错误检查的求值范围；成功发布的同一 Exchange 输出由所有等价消费者读取。溢出和多行标量错误仍发生在原有计算/验收边界，失败不会发布可复用结果。
 
@@ -145,7 +140,7 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 <a id="unified-distributed-physical-planning"></a>
 ## 分布式物理计划设计入口
 
-LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物理算子描述、属性合同、规则顺序及迁移验收，统一维护于[分布式物理计划](physical-plan.md)。首批模型到普通入口切换的源码已写入，尚未构建或验证；现有 Dataset 路径和历史验收不能作为新链运行证据。
+LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物理节点、属性合同和准备顺序，统一维护于[分布式物理计划](physical-plan.md)。
 
 ## 开源设计对应
 
@@ -157,19 +152,19 @@ LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物�
 
 ### 编译规则与复合 Hash 沿用
 
-固定 DuckDB 的 NativeOptimizerOptions 控制内核规则；PhysicalOptimizerOptions 控制已接通的物理选择，当前自动广播的阈值、合法侧与显式策略优先级见[选择合同](../reference/optimizer-framework.md#初始自动广播的选择合同)。旧图的 PhysicalOptimizationOptions 已删除，其历史开关不构成现行能力。
+固定 DuckDB 的 NativeOptimizerOptions 控制内核规则；PhysicalOptimizerOptions 控制已接通的物理选择，当前自动广播的阈值、合法侧与显式策略优先级见[选择合同](../reference/optimizer-framework.md#初始自动广播的选择合同)。可选策略开关不控制必要语义降低与合同验证。
 
-复合 Hash 满足与 Exchange 复用如需恢复，应以当前物理值身份、比较域、固定来源、桶数及完整输入映射建立证明；旧 Dataset/RDD 字段追踪及满足选择已退出，不能据旧测试认为生产已接通。执行图对实际 Shuffle 块与输入覆盖的检查继续有效，不受编译期优化开关控制。
+复合 Hash 满足与 Exchange 复用必须以物理值身份、比较域、固定来源、桶数及完整输入映射建立证明。证明不足时保留交换；执行图的 Shuffle 块与输入覆盖检查不受编译期优化开关控制。
 
 ### 初始自动 MapJoin
 
-当前 Auto 先构造 Hash Join，再依据可选规模选择并安装合法侧广播；缺少合格统计或关闭自动规则时保持 Hash。显式 Shuffle 保持 Hash，BroadcastRight 构造右广播；旧 `select_native_join_build` 已删除。来源及简单 Filter/Project 的可选物理规模交接已实现，自动广播规则默认开启，转换只改变输入分布实现并接受冻结计算证明校验。统计单位见[统计信息策略](../reference/optimizer-statistics.md#原生物理计划的统计交接)，选择合同及显式策略优先见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)。旧 BoundPlan→Dataset 的自动 MapJoin 实现及测试已删除，其历史阈值与规则名不作为当前合同。
+当前 Auto 先构造 Hash Join，再依据可选规模选择并安装合法侧广播；缺少合格统计或关闭自动规则时保持 Hash。显式 Shuffle 保持 Hash，BroadcastRight 构造右广播。来源及简单 Filter/Project 的可选物理规模交接已实现，自动广播规则默认开启，转换只改变输入分布实现并接受冻结计算证明校验。统计单位见[统计信息策略](../reference/optimizer-statistics.md#原生物理计划的统计交接)，选择合同及显式策略优先见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)。
 
 ## 来源统计与中间关系估计
 
 `TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并NULL和包含范围须完整覆盖；NDV不跨文件相加。各指标可独立未知，清单及回退见[统计信息策略](../reference/optimizer-statistics.md)。固定来源约束与元信息读取边界见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
 
-旧 BoundPlan 关系估计器、RelationalBinding、成本候选和预计/实际反馈测试模型已删除。来源 `TableDefinition` 的统计及 table 层 Parquet footer 采集继续保留；它们不等于中间关系实测，也不新增持久 Catalog 统计权威。当前原生优化器和 master 的 Join 初始策略分别使用其现有信息；不能沿用旧模型的推导能力作当前支持声明。
+来源统计不等于中间关系实测，也不建立第二份持久 Catalog 统计权威。关系估计交给固定 DuckDB 规划内核，分布式策略只消费有来源和单位的统计。
 
 AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle NDV 必须用可合并 sketch 或实际全局去重，不能累加各分区 NDV。统计单位与采集边界见[统计信息参考](../reference/optimizer-statistics.md)。
 
@@ -178,11 +173,11 @@ AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle
 
 ### 关系规则与统计
 
-正常查询的关系规则和成本选择由固定 DuckDB 内核负责，cspark 负责现有分布要求、Stage/Task 与运行时修订。旧自有 RBO、CBO、成本 Join 顺序搜索和反馈模型均已删除；旧规则开关不作为当前原生策略的别名。
+正常查询的关系规则和成本选择由固定 DuckDB 内核负责，cspark 负责现有分布要求、Stage/Task 与运行时修订。分布式层不另建通用关系优化图。
 
 ### 初始成本选择
 
-当前 NativeQuery 的 Join 策略注入与固定来源核验见[原生规划设计](duckdb-distributed-planning.md)，未完成能力按该设计与验收跟踪说明，不继承旧规划测试的结论。
+当前 NativeQuery 的 Join 策略注入与固定来源核验见[原生规划设计](duckdb-distributed-planning.md)，实现范围与未完成能力由能力矩阵维护。
 
 ### 运行时规则选择
 
@@ -195,4 +190,4 @@ AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle
 <a id="estimation-and-join-order"></a>
 ## NULL 安全、范围、外连接与 Join 顺序
 
-旧关系估计和有预算的 Join 顺序搜索实现已删除；此前的估计公式与验收结果不再描述当前执行入口。NULL、范围和外连接的有效业务语义仍由[类型设计](types.md)、[SQL 语义参考](../reference/sql-semantics.md)与当前原生规划实现维护。
+Join 顺序由固定 DuckDB 关系优化器决定；统计估计不能代替 NULL、范围或外连接的语义证明。NULL、范围和外连接的有效业务语义仍由[类型设计](types.md)、[SQL 语义参考](../reference/sql-semantics.md)与当前原生规划实现维护。

@@ -1,0 +1,311 @@
+"""Resident PG protocol, permissions and failure lifecycle through real services.
+
+The caller owns process/session cleanup; this module owns these assertions.
+"""
+from collections import Counter
+from pathlib import Path
+import ctypes
+import getpass
+import json
+import math
+import os
+import shutil
+import signal
+import struct
+import sys
+import time
+from test_pg_custom_scan import Client, packet
+from test_worker_resources import rpc
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
+                  frontend, db, file, typed, client, clients, children,
+                  worker_process, master_process, postmaster, query, failed,
+                  literal, replace_client):
+    # The SQL operator group formerly prepared this oracle view implicitly.
+    db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+    def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
+    def empty_registry(timeout=6):
+        deadline=time.monotonic()+timeout
+        while 'CSPARK_QUERIES 1 0' not in diagnostics():
+            assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
+    def describe_types(data):
+        count=struct.unpack_from('!H',data)[0];offset=2;types=[]
+        for _ in range(count):
+            offset=data.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',data,offset+6)[0]);offset+=18
+        return types
+    def engine_stats():
+        return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
+    assert engine_stats()['backend_pid']==client.key[0]
+    # Statement and Portal descriptions must expose the same converted
+    # OID and decimal typmod, before either path schedules a Task.
+    def description_fields(data):
+        count=struct.unpack_from('!H',data)[0];offset=2;fields=[]
+        for _ in range(count):
+            end=data.index(b'\0',offset);name=data[offset:end].decode();offset=end+1
+            fields.append((name,struct.unpack_from('!I',data,offset+6)[0],struct.unpack_from('!i',data,offset+12)[0]));offset+=18
+        return fields
+    schemas=[
+        ('SELECT COUNT(DISTINCT price) AS n,STDDEV_SAMP(price) AS sd FROM business.money',[20,701]),
+        ('SELECT STDDEV_SAMP(amount) AS sd,COUNT(DISTINCT amount) AS n FROM business.orders',[701,20]),
+        ('SELECT ROUND(price) AS whole,ROUND(price,1) AS tenth FROM business.money',[1700,1700]),
+        ('SELECT ROUND(price/3,1) AS value FROM business.money',[701]),
+        ('SELECT LOWER(label) AS value FROM business.items',[25]),
+        ('SELECT DISTINCT ROUND(price/3,1) AS value FROM business.money',[701]),
+        ('SELECT id AS value FROM business.items UNION SELECT user_id FROM business.orders',[20]),
+        ('SELECT s.mean FROM (SELECT AVG(price) AS mean FROM business.money) s',[701]),
+        ('WITH s AS (SELECT amount/3 AS x FROM business.orders) SELECT SUM(x) AS total FROM s',[701]),
+        ('SELECT s.product FROM (SELECT price*1.5 AS product FROM business.money) s',[1700]),
+        ("SELECT label IN ('你好',NULL) AS member,NOT active AS negated,SUBSTRING(label,1,1) AS part,CONCAT(label,'x') AS joined,label LIKE '你%' AS matched FROM business.items",[16,16,25,25,16]),
+        ('SELECT 1.2*2.4 AS constant FROM business.orders WHERE user_id=1',[1700]),
+        ('SELECT CAST(1.2 AS NUMERIC(10,3)) AS constant FROM business.orders WHERE user_id=1',[1700]),
+        ('SELECT AVG(amount) AS mean,amount/3 AS quotient FROM business.orders GROUP BY amount', [701,701]),
+        ('SELECT price AS original,SUM(price) AS total FROM business.money GROUP BY price', [1700,1700]),
+        ('SELECT CASE WHEN amount IS NULL THEN NULL ELSE amount/2 END AS value FROM business.orders',[701]),
+        ('SELECT CAST(price AS NUMERIC(20,3)) AS widened FROM business.money',[1700]),
+        ('SELECT CASE WHEN COUNT(*)>0 THEN COUNT(*) ELSE 0 END AS n FROM business.orders',[20]),
+        ('SELECT CASE WHEN amount IS NULL THEN CAST(NULL AS DOUBLE PRECISION) ELSE amount END AS n FROM business.orders',[701])]
+    schema_evidence=[]
+    for i,(sql,oids) in enumerate(schemas):
+        statement=('schema'+str(i)).encode();portal=('schema_portal'+str(i)).encode()
+        initial=engine_stats()
+        client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+        _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);statement_fields=description_fields(desc)
+        client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+        _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);portal_fields=description_fields(desc)
+        assert statement_fields==portal_fields and [f[1] for f in portal_fields]==oids,(sql,statement_fields,portal_fields)
+        if sql=='SELECT ROUND(price) AS whole,ROUND(price,1) AS tenth FROM business.money':
+            assert portal_fields==[('whole',1700,(18<<16)+4),('tenth',1700,((18<<16)|1)+4)],portal_fields
+        if sql=='SELECT s.product FROM (SELECT price*1.5 AS product FROM business.money) s':
+            assert portal_fields==[('product',1700,((18<<16)|3)+4)],portal_fields
+        assert engine_stats()['portal_runs']==initial['portal_runs'];empty_registry()
+        schema_evidence.append({'sql':sql,'fields':portal_fields})
+        client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+    (root/'converter-schema.json').write_text(json.dumps(schema_evidence,indent=2)+'\n')
+    # Bind and Describe must prepare the external Portal without scheduling.
+    query('BEGIN READ ONLY');initial=engine_stats();empty_registry()
+    parse=b'never_run\0SELECT user_id FROM business.orders\0'+struct.pack('!H',0)
+    bind=b'never_portal\0never_run\0'+struct.pack('!HHH',0,0,0)
+    client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'D',b'Pnever_portal\0')+packet(b'S'))
+    _,errors,_,_=client.read_until(b'Z');assert not errors,errors
+    bound=engine_stats();assert bound['portal_starts']==initial['portal_starts']+1 and bound['portal_runs']==initial['portal_runs']
+    empty_registry()
+    client.socket.sendall(packet(b'C',b'Pnever_portal\0')+packet(b'S'));client.read_until(b'Z')
+    assert engine_stats()['cleaned']==bound['cleaned']+1
+    query('COMMIT')
+    # A separately loaded test probe verifies copyObject and node text
+    # roundtrips, then deliberately attempts forbidden Executor dispatch.
+    probe_dir=root/'portal-probe';probe_dir.mkdir()
+    shutil.copy2(ROOT/'tests/frontend/pg_portal_probe.c',probe_dir/'cspark_portal_probe.c')
+    (probe_dir/'Makefile').write_text('MODULES = cspark_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
+    run(['make','-C',probe_dir,'PG_CONFIG='+str(install/'bin/pg_config')])
+    query('CREATE FUNCTION pg_catalog.cspark_portal_probe(text,boolean) RETURNS boolean AS '+literal(probe_dir/'cspark_portal_probe')+",'cspark_portal_probe' LANGUAGE C STRICT")
+    assert query("SELECT pg_catalog.cspark_portal_probe('SELECT SUM(amount) AS total FROM business.orders',false)")==[['t']]
+    probe=Client(sockets/'.s.PGSQL.55439');clients.append(probe)
+    _,errors,_,_=probe.query("SELECT pg_catalog.cspark_portal_probe('SELECT COUNT(*) FROM business.orders',true)")
+    assert errors and errors[0]['C']=='0A000' and 'cannot enter PG Executor' in errors[0]['M'],errors
+    rows,errors,_,_=probe.query('SELECT pg_catalog.cspark_execution_stats()')
+    assert not errors and 'executor_entries=1' in rows[0][0]
+    probe.close();clients.remove(probe)
+    query('CREATE FUNCTION pg_catalog.cspark_parameter_probe(integer) RETURNS boolean AS '+literal(probe_dir/'cspark_portal_probe')+",'cspark_parameter_probe' LANGUAGE C STRICT")
+    for mode,state in ((0,'0A000'),(1,'42P02'),(2,'42804')):
+        failed('SELECT pg_catalog.cspark_parameter_probe('+str(mode)+')',state)
+        assert query('SELECT 1')==[['1']]
+    query('DROP FUNCTION pg_catalog.cspark_parameter_probe(integer)')
+    query('DROP FUNCTION pg_catalog.cspark_portal_probe(text,boolean)')
+    assert query('SELECT SUM(amount) AS total FROM business.orders')==[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]]
+    assert query('BEGIN READ ONLY; SELECT COUNT(*) FROM business.orders; SELECT COUNT(*) FROM business.orders; COMMIT')==[['1000'],['1000']]
+    assert len(query('SELECT user_id,amount FROM business.orders'))==1000
+    assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
+    assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
+    assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
+    assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_NATIVE_QUERY ')
+    assert query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders')
+    assert run([install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders']).strip()=='1000'
+    libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
+    pq=ctypes.CDLL(str(libraries[0]));pq.PQconnectdb.argtypes=[ctypes.c_char_p];pq.PQconnectdb.restype=ctypes.c_void_p
+    pq.PQstatus.argtypes=[ctypes.c_void_p];pq.PQstatus.restype=ctypes.c_int
+    pq.PQexec.argtypes=[ctypes.c_void_p,ctypes.c_char_p];pq.PQexec.restype=ctypes.c_void_p
+    pq.PQresultStatus.argtypes=[ctypes.c_void_p];pq.PQresultStatus.restype=ctypes.c_int
+    pq.PQgetvalue.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int];pq.PQgetvalue.restype=ctypes.c_char_p
+    pq.PQclear.argtypes=[ctypes.c_void_p];pq.PQfinish.argtypes=[ctypes.c_void_p]
+    connection=pq.PQconnectdb(('host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser()).encode())
+    assert pq.PQstatus(connection)==0
+    try:
+        result=pq.PQexec(connection,b'SELECT COUNT(*) FROM business.orders')
+        try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
+        finally:pq.PQclear(result)
+        pq.PQexecParams.argtypes=[ctypes.c_void_p,ctypes.c_char_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int]
+        pq.PQexecParams.restype=ctypes.c_void_p
+        result=pq.PQexecParams(connection,b'SELECT user_id,amount FROM business.orders WHERE user_id=3',0,None,None,None,None,1)
+        try:
+            assert pq.PQresultStatus(result)==2
+            pq.PQgetvalue.restype=ctypes.c_void_p
+            assert struct.unpack('!q',ctypes.string_at(pq.PQgetvalue(result,0,0),8))[0]==3
+            assert struct.unpack('!q',ctypes.string_at(pq.PQgetvalue(result,0,1),8))[0]==3
+        finally:
+            pq.PQgetvalue.restype=ctypes.c_char_p;pq.PQclear(result)
+        result=pq.PQexecParams(connection,b'SELECT AVG(amount) AS mean FROM business.orders WHERE user_id<4',0,None,None,None,None,1)
+        try:
+            assert pq.PQresultStatus(result)==2
+            pq.PQftype.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQftype.restype=ctypes.c_uint
+            assert pq.PQftype(result,0)==701
+            pq.PQgetvalue.restype=ctypes.c_void_p
+            assert struct.unpack('!d',ctypes.string_at(pq.PQgetvalue(result,0,0),8))[0]==2.0
+        finally:
+            pq.PQgetvalue.restype=ctypes.c_char_p;pq.PQclear(result)
+    finally:pq.PQfinish(connection)
+    # Native errors and the read-only business transaction boundary.
+    failed('SELECT missing FROM business.orders','42703')
+    assert query('SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 3')==[['999'],['998'],['997']]
+    failed('INSERT INTO business.orders VALUES (1,2)','0A000')
+    # Utility wrappers cannot redirect remote business rows into PG data.
+    failed('CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
+    failed('SELECT user_id INTO public.forbidden FROM business.orders','0A000')
+    failed('EXPLAIN CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
+    failed('EXPLAIN ANALYZE CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
+    failed('CREATE MATERIALIZED VIEW public.forbidden_view AS SELECT user_id FROM business.orders','0A000')
+    failed('CREATE TEMP TABLE local_data(n bigint)','0A000')
+    failed('DO $$ BEGIN PERFORM count(*) FROM business.orders; END $$','0A000')
+    assert query("SELECT to_regclass('public.forbidden') IS NULL")==[['t']]
+    assert query("SELECT to_regclass('public.forbidden_view') IS NULL")==[['t']]
+    query("CREATE FUNCTION public.local_function() RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT 1'")
+    assert query('SELECT public.local_function()')==[['1']]
+    query('DROP FUNCTION public.local_function()')
+    query("CREATE FUNCTION public.local_function() RETURNS integer LANGUAGE SQL IMMUTABLE SECURITY DEFINER AS 'SELECT 1'")
+    failed('SELECT public.local_function()','0A000');query('DROP FUNCTION public.local_function()')
+    query('CREATE VIEW public.local_view AS SELECT 1 AS n')
+    failed('SELECT n FROM (SELECT n FROM public.local_view) nested','0A000');query('DROP VIEW public.local_view')
+    empty_registry()
+    query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
+    query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
+    query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
+    from test_pg_parameters import check_parameters
+    parameter_path=check_parameters(client,query,failed,engine_stats,empty_registry,native=True)
+    (root/'parameter-path.json').write_text(json.dumps(parameter_path,indent=2)+'\n')
+    query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first
+    query('BEGIN');failed('EXECUTE cached','25006');query('ROLLBACK');assert query('EXECUTE cached')==first;query('DEALLOCATE cached')
+    # Simple rows preserve all admitted scalar types through PG conversion.
+    actual=query('SELECT id,amount,label,active,day FROM business.items')
+    def pg_value(v):return None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v)
+    expected=[[pg_value(v) for v in row] for row in db.execute('SELECT * FROM read_parquet('+literal(typed)+')').fetchall()]
+    assert Counter(map(tuple,actual))==Counter(map(tuple,expected))
+    assert query('SELECT MIN(label) AS first,MAX(day) AS last,COUNT(active) AS n FROM business.items')==[['你好','2026-10-23','19']]
+    query("SET DateStyle='SQL, DMY'")
+    assert query("SELECT COUNT(*) AS n FROM business.items WHERE day=DATE '23/10/2026'")==[['23']]
+    query("SET DateStyle='ISO, MDY'")
+    # Parse/Describe must advertise the adopted NUMERIC before first Execute.
+    parse=b'sum_integer\0SELECT SUM(id) AS total FROM business.items\0'+struct.pack('!H',0)
+    client.socket.sendall(packet(b'P',parse)+packet(b'D',b'Ssum_integer\0')+packet(b'H'))
+    _,errors,desc,_=client.read_until(b'T');assert not errors and describe_types(desc)==[1700]
+    bind=b'integer_portal\0sum_integer\0'+struct.pack('!HHH',0,0,0)
+    client.socket.sendall(packet(b'B',bind)+packet(b'E',b'integer_portal\0'+struct.pack('!I',0))+packet(b'H'))
+    rows,errors,_,kind=client.read_until(b's');assert not errors and rows==[['253']] and kind==b'C'
+    client.socket.sendall(packet(b'S'));client.read_until(b'Z')
+    # One Portal pulls bounded source batches once, across Execute suspension.
+    query('SET cspark.batch_rows=4; SET cspark.batch_bytes=2048')
+    parse=b'rows_plan\0SELECT id,amount,label,active,day FROM business.items\0'+struct.pack('!H',0)
+    bind=b'rows_portal\0rows_plan\0'+struct.pack('!HHH',0,0,0)
+    execute=lambda n:packet(b'E',b'rows_portal\0'+struct.pack('!I',n))
+    client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'D',b'Prows_portal\0')+execute(2)+packet(b'H'))
+    first,errors,desc,kind=client.read_until(b's');assert not errors and kind==b's' and len(first)==2 and describe_types(desc)==[23,20,25,16,1082]
+    time.sleep(3);assert 'CSPARK_QUERIES 1 1' in diagnostics(),diagnostics()
+    client.socket.sendall(execute(3)+packet(b'H'));second,errors,_,kind=client.read_until(b's');assert not errors and len(second)==3 and kind==b's'
+    client.socket.sendall(execute(0)+packet(b'H'));rest,errors,_,kind=client.read_until(b's');assert not errors and kind==b'C'
+    assert Counter(map(tuple,first+second+rest))==Counter(map(tuple,expected))
+    client.socket.sendall(packet(b'S'));client.read_until(b'Z');empty_registry()
+    # PG authentication and table privileges stay native. Failed privilege
+    # checks must happen before remote context resolution or submission.
+    query("CREATE ROLE cspark_reader LOGIN PASSWORD 'reader-fixture-password'; GRANT USAGE ON SCHEMA business TO cspark_reader")
+    hba=frontend/'data/pg_hba.conf';hba.write_text('local all cspark_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
+    pq.PQresultErrorField.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQresultErrorField.restype=ctypes.c_char_p
+    pq.PQerrorMessage.argtypes=[ctypes.c_void_p];pq.PQerrorMessage.restype=ctypes.c_char_p
+    role_dsn='host='+str(sockets)+' port=55439 dbname=postgres user=cspark_reader password='
+    reader=pq.PQconnectdb((role_dsn+'wrong').encode());assert pq.PQstatus(reader)!=0;pq.PQfinish(reader)
+    reader=pq.PQconnectdb((role_dsn+'reader-fixture-password').encode());assert pq.PQstatus(reader)==0,pq.PQerrorMessage(reader)
+    try:
+        for sql in [b'SELECT COUNT(*) FROM business.orders',
+                    b'SELECT COUNT(*) FROM (SELECT user_id FROM business.orders) s',
+                    b'WITH s AS (SELECT user_id FROM business.orders) SELECT COUNT(*) FROM s']:
+            result=pq.PQexec(reader,sql)
+            try:assert pq.PQresultStatus(result)==7 and pq.PQresultErrorField(result,ord('C'))==b'42501'
+            finally:pq.PQclear(result)
+        query('GRANT SELECT ON business.orders TO cspark_reader')
+        result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
+        try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
+        finally:pq.PQclear(result)
+    finally:pq.PQfinish(reader)
+    empty_registry()
+    session_root=next((root/'master').glob('session-*'));before_dispatch=(session_root/'scheduling.log').read_bytes();before_ids=set((session_root/'.released-ids').iterdir())
+    explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Cspark Portal' in row[0] for row in explain)
+    empty_registry();assert (session_root/'scheduling.log').read_bytes()==before_dispatch and set((session_root/'.released-ids').iterdir())==before_ids
+    analyzed=query('EXPLAIN ANALYZE SELECT COUNT(*) FROM business.orders')
+    assert any('Cspark Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
+    query('BEGIN READ ONLY; DECLARE forward_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')
+    assert len(query('FETCH FORWARD 2 FROM forward_cursor'))==2
+    assert len(query('FETCH FORWARD ALL FROM forward_cursor'))==21
+    query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM forward_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch')
+    query('CLOSE forward_cursor; COMMIT');empty_registry()
+    path=engine_stats();assert path['portal_starts']>0 and path['portal_runs']>0
+    assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
+    (root/'execution-path.json').write_text(json.dumps(path,indent=2)+'\n')
+    # Real native cancellation and timeout while an owned test Worker is
+    # stopped. No production fault-injection switches are installed.
+    query('PREPARE cancel_bound AS SELECT COUNT(*) FROM business.orders WHERE user_id >= $1')
+    os.kill(worker_process.pid,signal.SIGSTOP)
+    try:
+        client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'))
+        deadline=time.monotonic()+3
+        while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+        client.cancel();time.sleep(.05)
+    finally:os.kill(worker_process.pid,signal.SIGCONT)
+    _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+    assert query('SELECT 1')==[['1']];empty_registry()
+    query("SET statement_timeout='150ms'; BEGIN READ ONLY; SAVEPOINT cancellation")
+    os.kill(worker_process.pid,signal.SIGSTOP)
+    try:
+        client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'));time.sleep(.25)
+    finally:os.kill(worker_process.pid,signal.SIGCONT)
+    _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
+    # Subtransaction abort must close remote state before ROLLBACK TO is sent.
+    empty_registry();query('ROLLBACK TO SAVEPOINT cancellation; COMMIT; SET statement_timeout=0')
+    assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+    cancel_path=engine_stats();assert cancel_path['executor_entries']==0 and cancel_path['custom_scan_plans']==0,cancel_path
+    (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
+    # An actual killed Worker is replaced while the same native PG query waits.
+    os.kill(worker_process.pid,signal.SIGSTOP)
+    client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders\0'))
+    deadline=time.monotonic()+3
+    while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
+    worker_process.kill();worker_process.wait(timeout=3)
+    start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
+    rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM orders').fetchone()[0]
+    assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
+    # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
+    def suspended():
+        c=Client(sockets/'.s.PGSQL.55439');clients.append(c)
+        assert not c.query('SET cspark.batch_rows=4')[1]
+        parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
+        c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
+        rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
+    disconnected=suspended();disconnected.close();empty_registry(timeout=2)
+    killed=suspended();os.kill(killed.key[0],signal.SIGKILL);killed.socket.close();empty_registry(timeout=6)
+    deadline=time.monotonic()+10
+    while True:
+        try:replacement=Client(sockets/'.s.PGSQL.55439');break
+        except (OSError,RuntimeError):assert time.monotonic()<deadline;time.sleep(.05)
+    client=replacement;clients.append(client);replace_client(client);assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+    # Losing master reports a bounded native connection error; local PG
+    # metadata/session queries remain usable after that statement fails.
+    held=suspended()
+    from test_pg_aqe_recovery import check_aqe_crash
+    check_aqe_crash(binary,root,endpoint,master_process,client,db,run)
+    held.socket.sendall(packet(b'E',b'held_portal\0'+struct.pack('!I',0))+packet(b'H'))
+    _,errors,_,kind=held.read_until(b's');assert errors and errors[0]['C']=='08006',errors
+    held.socket.sendall(packet(b'S'));held.read_until(b'Z')
+    assert query('SELECT 1')==[['1']]
+    assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
+    (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_query_restart_unsupported':True,'artifacts':str(root)},indent=2)+'\n')
+    print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
