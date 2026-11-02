@@ -8,7 +8,6 @@
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <iostream>

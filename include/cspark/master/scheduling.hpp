@@ -17,7 +17,7 @@ struct NetworkOptions {
     AdaptiveOptimizationOptions aqe_rules;
 };
 
-// Stage execution identity is allocated in memory by StageExecutionState and
+// Stage execution identity is allocated in memory by DAGScheduler and
 // carried unchanged through TaskSet events. Task Attempt IDs remain monotonic.
 struct StageExecutionIdentity {
     uint32_t stage_id = 0;

@@ -80,8 +80,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         const auto directory = root / std::to_string(static_cast<unsigned>(fault));
         std::filesystem::create_directories(directory);
         StageOutputTracker outputs(plan, "reuse-recovery", std::string(64,'a'), directory);
-        StageExecutionState lifecycle(plan, "reuse-recovery");
-        DAGScheduler dag(plan, outputs, lifecycle);
+        DAGScheduler dag(plan, outputs);
         auto backend = std::make_unique<ExchangeRecoveryWorker>(); auto *worker = backend.get();
         worker->producer = victim.first; worker->producer_task = victim.second; worker->fault = fault;
         bool cancel_requested = false;
@@ -164,7 +163,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         } else {
             if (!was_cancelled || dag.finished() || worker->repairs != (fault==Fault::CancelRunningRepair?1u:0u))
                 throw std::runtime_error("cancellation failed to fence shared repair/publication");
-            scheduler.abandon(true); lifecycle.abort(true);
+            scheduler.abandon(true); dag.abort(true);
         }
         scheduler.detach();
         if (!scheduler.close_query(0) || !worker->active.empty()) throw std::runtime_error("shared query cleanup leaked work");

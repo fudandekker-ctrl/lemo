@@ -4,7 +4,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/dispatch_fence.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
@@ -50,7 +49,6 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<TaskSchedulerQuery> task_scheduler;
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
     std::mutex timing_log_mutex;
-    std::unique_ptr<StageExecutionState> stage_executions;
     std::unique_ptr<StageOutputTracker> outputs;
     fs::path job;
     std::string query = query_token();
@@ -326,7 +324,6 @@ struct NetworkCoordinator::Impl {
         check_cancelled();
         check(!used, "coordinator instances run one query only");
         validate_output_action(plan, table_mode);
-        stage_executions = std::make_unique<StageExecutionState>(plan, query);
         if (remote_result) {
             for (const auto &stage : plan.stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
@@ -396,7 +393,7 @@ struct NetworkCoordinator::Impl {
             }
             return request;
         };
-        DAGScheduler dag(plan, *outputs, *stage_executions);
+        DAGScheduler dag(plan, *outputs);
         DAGScheduler::Callbacks dag_callbacks;
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_writer;
@@ -486,12 +483,12 @@ struct NetworkCoordinator::Impl {
             // This owner used to reject an already-attempted Stage only after
             // output/Shuffle state had changed. Preflight it on the serialized
             // query event path; each owner still checks its own installation.
-            stage_executions->validate_unstarted_tasks(decision->plan, decision->revised_stages);
+            dag.validate_unstarted_tasks(decision->plan, decision->revised_stages);
             AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
             output_scope.complete();
             AdaptiveDiagnostics::Scope stage_scope(&adaptive_diagnostics,AdaptivePhase::StageInstall);
-            stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            dag.replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
             stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
@@ -856,7 +853,6 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
         impl_->save_aqe_telemetry();
         impl_->task_scheduler->abandon(impl_->cancelled.load());
-        if (impl_->stage_executions) impl_->stage_executions->abort(impl_->cancelled.load());
         impl_->cleanup();
         if (impl_->cancelled.load()) throw Cancelled();
         throw;

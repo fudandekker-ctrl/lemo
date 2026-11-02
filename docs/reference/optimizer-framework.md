@@ -23,7 +23,7 @@
 
 原冻结 PhysicalPlan 和 RDD 合同图保留，用来校验全部原始计算和消费者输入；选中的代表引用是 master 的显式物理选择，Stage 展开只落实选择。引用方保留自己的逻辑 RDD/字段/绑定，实际输出坐标来自代表；重复引用为虚拟叶，不新增投影/物化 Stage。文件 Schema 已按位置编码且必须严格相同，所以原生消费者模板和冻结 SlotBinding 无需放宽或交换 ValueId。LoweringResult 记录实际共享引用及被裁剪节点，保存的执行图只包含被访问的真实 Stage/Task 和代表生产者依赖，编码/解码继续核验完整输入域与桶归属。不扩展Task协议、选中 Attempt、输出生命周期、AQE或恢复权威。
 
-共享输出沿现有 Query-owned `DAGScheduler` → `TaskSchedulerQuery` / `StageExecutionState` → `StageOutputTracker` / `OutputTracker` 恢复，不引入复用专属恢复权威。消费者固定读取代表生产者的选中 Attempt；FetchFailed 先匹配原 Task 的真实输入索引，再按远端 key/owner 核对当前选中输出，仅使匹配的生产者任务失效。补算只提交缺失任务，保留健康任务及已经取得输入的运行中消费者；同一生产者运行中的补算不重复启动，后续损失在该轮收集后按缺失集合继续处理。消费者旧 TaskSet/Stage round 事件忽略，旧输出的迟到失效或 FetchFailed 不得撤销替代 Attempt。取消沿既有派发/选择栅栏和 Query 清理执行，补算前取消不得发送新 Attempt，补算中取消不得产生最终完成结果；远端取消确认边界仍由原 Coordinator 负责。开关仅影响初始物理共享，关闭不绕开原恢复及取消检查。
+共享输出沿现有 Query-owned `DAGScheduler` → `TaskSchedulerQuery` → `StageOutputTracker` / `OutputTracker` 恢复，不引入复用专属恢复权威。消费者固定读取代表生产者的选中 Attempt；FetchFailed 先匹配原 Task 的真实输入索引，再按远端 key/owner 核对当前选中输出，仅使匹配的生产者任务失效。补算只提交缺失任务，保留健康任务及已经取得输入的运行中消费者；同一生产者运行中的补算不重复启动，后续损失在该轮收集后按缺失集合继续处理。消费者旧 TaskSet/Stage round 事件忽略，旧输出的迟到失效或 FetchFailed 不得撤销替代 Attempt。取消沿既有派发/选择栅栏和 Query 清理执行，补算前取消不得发送新 Attempt，补算中取消不得产生最终完成结果；远端取消确认边界仍由原 Coordinator 负责。开关仅影响初始物理共享，关闭不绕开原恢复及取消检查。
 
 故障测试分层：`native_physical_pipeline` 的 `exchange_reuse_recovery.hpp` 使用实际编译并保存重读后的 Hash/Broadcast 图，在测试 Worker backend 控制输出丢失、旧失败事件跨补算轮次重放、精确任务补算及补算前/中取消；复用开关均执行，校验替代输出权威、健康生产者任务不重做、清理和冻结图不变。它模拟输出/状态，不是实际网络删文件实验。双 Worker 的真实 DuckDB 执行另验证开关、行袋与保存重读；`master_control` 的两个共享消费者同时/迟到 FetchFailed、补算期间取消及受管/独立事件驱动验证既有调度闭环；`typed_execution` 的真实共享 diamond 文件丢失验证 FetchFailed 后只补缺失任务及结果行袋。后两者是通用共享执行恢复证据，不声称它们经由原生优化器选出候选。
 

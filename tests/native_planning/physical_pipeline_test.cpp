@@ -37,7 +37,6 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <map>
 #include <optional>
@@ -2458,25 +2457,12 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto validated=accepted.validated_plan();
     MaterializationState installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
-    StageExecutionState lifecycle(plan,"coalesce-contract");
-    lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
     ++changed.shuffle_reads.front().id;
     rejected=false;
     try { AdaptivePlanState state(plan,"coalesce-contract"); state.append(plan,view,forged); } catch(const std::exception &) { rejected=true; }
     check(rejected,"adaptive proof accepted a different physical node");
-    for (auto id : validate_plan(plan)) {
-        const auto &stage=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==id;});
-        std::vector<uint32_t> tasks; for(const auto &task:stage.tasks)tasks.push_back(task.id);
-        const auto execution=lifecycle.begin(id,tasks);
-        if(id==sink->id)break;
-        lifecycle.complete(execution);
-    }
-    rejected=false;
-    try { lifecycle.validate_unstarted_tasks(decision->plan,decision->revised_stages); }
-    catch(const std::exception &) { rejected=true; }
-    check(rejected,"physical coalesce accepted an already attempted Stage");
     auto expected=rows(db,"SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k");
     std::sort(expected.begin(),expected.end());
     for (bool empty : {false, true}) {

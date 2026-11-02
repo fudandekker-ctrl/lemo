@@ -190,7 +190,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 - 所有 Exchange 的选中输入证明由公共 Remote v8 携带索引/摘要，广播缓存资格独立表达；master 从 OutputTracker 派生，恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
-- `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 和内存轮次仍是独立边界。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，直接驱动 StageExecutionState 分配轮次及完成/失败/失效转移；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
+- `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 继续拥有固定计划。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，在唯一 Stage 记录中分配轮次并校验完成/失败/失效及 AQE 替换；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
 - `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱；托管模式的 poll 只消费事件，不派发任务。TaskSet 接纳即登记 pending 摘要；控制线程先处理完成/失败，再按查询优先级及 Stage ID 分配共享 offers，ClusterRegistry 原子预留。Query ID 与完整 Attempt 身份分别索引查询、当前任务和历史。测试 fixture 通过同一上下文的 `submit_tasks/poll` 事件接口验证边界，测试专用的 `TaskSchedulerQuery::run` 包装已删除；生产 Coordinator 仍通过 `DAGScheduler::run` 驱动首次执行及输出丢失后的修复。调用方直接使用 `TaskSchedulerQuery`，旧 `NetworkTaskScheduler` 别名已移除。查询从空 Attempt 历史初始化，不接收落盘任务目录，不提供历史注入或重启恢复模式；生产 Backend 仅接受 Registry 成员视图，允许等待注册成员加入；端点探测与无注册启动分支已删除。
 - `master/task_set_manager.hpp` / `scheduling/task_set_manager.cpp`：TaskSetManager 独立持有一个 Stage 轮次内的任务、运行 Attempt、截止时间和已选结果；advance 处理任务状态与基础设施重试，FetchFailed 后成为退役 TaskSet。只取消/核对本任务集在途工作，迟到成功不能进入输出验收；无法确认终止时保留全局预留。
 - `master/scheduler_backend.hpp` / `scheduling/scheduler_backend.cpp`：SchedulerBackend 隔离成员刷新、容量视图、submit/status/cancel；NetworkSchedulerBackend 接现有 Worker RPC。托管且具备能力的 Worker 主动上报状态，TaskScheduler 按 Attempt/注册关系收取，终态后经既有 Backend 取一次元信息；旧能力及静态入口保留状态读取。通知不选择输出，也不拥有资源账本。查询关闭通过 TaskScheduler 的查询级委托调用 Backend::close_query；true/false/异常分别表示已关闭/draining/未知。Coordinator 保留重试和 Registry 核对，不再直接发送 close_query RPC。
@@ -205,7 +205,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 调度状态转移与线协议、检查点及 AQE 物理修订分层。任务集校验允许依赖恢复提交 Stage 新轮次的缺失任务子集，禁止一次提交混合查询、Stage 或同一物理 Task 的多个 Attempt。调度器按提交顺序返回所选清单，协调器按完整 Attempt 身份读取已验收的 Worker 输出或表交接。查询终止后，Worker close 与全局资源核对继续由协调器组织。master 级 `FifoTaskQueue` 只维护 Query 接纳优先级、TaskSet pending 摘要及派发诊断，不保存每个 Task 的候选 Worker，也不单独裁决跨查询顺序。TaskSchedulerImpl 统一按查询优先级、Stage ID 提供资源，TaskSetManager 的 pending 下标集合选择任务。没有就绪工作或无可用资源的 TaskSet 不占用容量，取消/退役清除其摘要；未知执行的资源仍由注册表和 Worker close 核对。
 
-`master/stage_execution.hpp` 是 DAG 决策的内存生命周期守卫：按固定计划验证依赖与任务子集，分配并校验 Stage 执行轮次、ready/submitted/completed/invalidated/failed/cancelled 等状态；轮次只在当前查询内分配，master 退出后查询失败并重新提交；诊断日志不授权输出复用。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
+DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，分配并校验执行轮次及运行状态；原 `master/stage_execution.hpp/.cpp` 已删除。轮次只在当前查询内分配，master 退出后查询失败并重新提交。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
 
 共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；终态查询可显式 `cluster-release`。旧 Join AQE inspector、广播/skew 修订器及其专属测试已移除，现行 Shuffle coalesce 保留。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
 
@@ -294,7 +294,7 @@ Task 的输入由 WorkerServer 准备文件或固定 URI，`TaskInputBinding` �
 
 NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。新选中输出统一保留 Worker 位置及摘要；历史远端表副本仅按原回执执行协调或释放。该切片仅编译/静态检查，未运行测试，见[实现记录](../work-items/worker-output-loss.md)。
 
-当前组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 内存轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，`register_selected` 只登记当前内存选中输出；不提供 checkpoint 恢复入口，也不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要、进程信息及资源管理分别使用类型化 Worker.OutputMetadata、Transport.ProcessInfo 和 Worker.Resources/ConfigureResources，不再分配通用命令号。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
+DAGScheduler 统一持有父依赖、合法任务集合、轮次和运行状态；原 StageExecutionState 及其空事件日志外壳已删除。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，`register_selected` 只登记当前内存选中输出；不提供 checkpoint 恢复入口，也不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要、进程信息及资源管理分别使用类型化 Worker.OutputMetadata、Transport.ProcessInfo 和 Worker.Resources/ConfigureResources，不再分配通用命令号。DAG 的父依赖和合法任务子集检查在分配新轮次时执行；已经验收的下游输出不会因为上游后续失联而被否定。
 
 ## Dataset/RDD 框架收敛
 

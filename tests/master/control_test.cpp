@@ -6,7 +6,6 @@
 #include "cspark/common/cancellation.hpp"
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/planning.hpp"
-#include "cspark/master/stage_execution.hpp"
 #include "cspark/master/dispatch_fence.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/transport/server.hpp"
@@ -124,40 +123,7 @@ void fifo() {
     ledger.release(worker,two); queue.close(second);
     check(queue.describe() == "CSPARK_SCHEDULING 1 FIFO 0" && reservations.empty(), "queue did not converge");
 }
-void stages(const fs::path &root) {
-    const auto plan = cspark::test::native_shuffle_tasks({root / "source.parquet"}, 2);
-    const auto order = validate_plan(plan);
-    check(order.size() >= 2, "expected stage dependency fixture");
-    const auto parent = order.front(), child = order.back();
-    StageExecutionIdentity first;
-    {
-        StageExecutionState state(plan, "query");
-        rejects([&] { state.begin(child, {}); });
-        rejects([&] { state.begin(parent, {999999}); });
-        first = state.begin(parent, {});
-        rejects([&] { state.begin(parent, {}); });
-        state.complete(first);
-        for (size_t i = 1; i < order.size(); ++i) state.complete(state.begin(order[i], {}));
-        state.invalidate(parent);
-        const auto second = state.begin(parent, {});
-        check(second.round > first.round, "stage round reused");
-        rejects([&] { state.complete(first); });
-        state.complete(second);
-        state.invalidate(parent);
-        const auto third = state.begin(parent, {});
-        state.fail(third, true, "cancelled");
-        rejects([&] { state.complete(third); });
-    }
-    {
-        StageExecutionState restored(plan, "query");
-        // Query lifetime owns the counters; a new owner does not restore old state.
-        rejects([&] { restored.begin(child, {}); });
-        const auto next = restored.begin(parent, {});
-        check(next.round == 1 && !fs::exists(root / "stage-rounds"), "stage state was persisted or restored");
-        restored.abort(true);
-        rejects([&] { restored.complete(next); });
-    }
-}
+
 // A deterministic backend: the slow independent branch cannot complete until
 // the fast branch's child has launched. A serial Stage loop or wave barrier
 // fails instead of passing due to favorable timing.
@@ -324,8 +290,10 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return task;
     };
     unsigned repairs = 0, invalidations = 0;
-    StageExecutionState journal(plan, "dag");
-    DAGScheduler dag(plan, outputs, journal);
+    DAGScheduler dag(plan, outputs);
+    std::vector<uint32_t> unstarted;
+    for (const auto &stage : plan.stages) unstarted.push_back(stage.id);
+    dag.validate_unstarted_tasks(plan, unstarted);
     DAGScheduler::Callbacks hooks;
     if (preselected) {
         ResultManifest result{{"dag",10,0,0},{{0,"/preselected/part-0",1,100}}};
@@ -342,6 +310,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return work;
     };
     hooks.completed = [&](uint32_t id) {
+        rejects([&] { dag.validate_unstarted_tasks(plan, {id}); });
         std::lock_guard<std::mutex> lock(gate->mutex);
         check(gate->published.insert(id).second, "Stage completed twice");
     };
@@ -373,7 +342,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         try { drive(); } catch (const Cancelled &) { was_cancelled = true; }
         check(was_cancelled && gate->failure_seen && !gate->producer_recomputed, "cancel during FetchFailed did not fence repair");
         for (const auto &attempt : scheduler.attempts()) check(attempt.identity.attempt_id == 0, "cancelled repair dispatched a new Attempt");
-        scheduler.abandon(true); scheduler.detach(); journal.abort(true); return;
+        scheduler.abandon(true); scheduler.detach(); dag.abort(true); return;
     }
     if (scenario == RecoveryScenario::None || preselected) {
         // Normal progress needs no output-invalidation observer.
@@ -1806,7 +1775,7 @@ int main(int argc,char **argv) {
         delayed_stage_validation(root / "delayed-stage-validation");
         delayed_stage_validation(root / "delayed-stage-read", true);
         membership_loss_classification(); selected_worker_loss(root / "batch-loss");
-        fifo(); stages(root); backend_close(root / "close");
+        fifo(); backend_close(root / "close");
         retired_rounds(root / "retire",false);
         retired_rounds(root / "executor-loss",true);
         fs::remove_all(root);
