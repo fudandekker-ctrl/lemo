@@ -76,14 +76,17 @@ private:
         using namespace worker_rpc;
         std::istringstream in(payload);std::string session;in>>std::quoted(session);
         check(session==incarnation(),"terminal Worker session mismatch");
+        // These fixtures vary result retention, not computation compatibility.
+        const auto computation_protocols=" "+std::to_string(WorkerInventory{}.task_protocol)+" "+
+            std::to_string(WorkerInventory{}.remote_protocol);
         if(command==inventory_command && retention_fault_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
             return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 29 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+                computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
         }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 29 8 \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
+                computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-port-0-part-0";
