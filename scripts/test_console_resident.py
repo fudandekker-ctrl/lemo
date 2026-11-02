@@ -51,7 +51,10 @@ class Fixture:
         a=self.args;self.catalog=self.start([a.metadata,'127.0.0.1:0',self.root/'catalog'],'metadata')
         schema=self.root/'schema';schema.write_text('2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
         self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])
-        data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]}),data)
+        # Catalog seed files must carry the declared immutable field IDs.
+        fields=pa.schema([pa.field('user_id',pa.int64(),metadata={b'PARQUET:field_id':b'1'}),
+                          pa.field('amount',pa.int64(),metadata={b'PARQUET:field_id':b'2'})])
+        data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]},schema=fields),data)
         # Prepare Catalog fixture data directly; query execution starts only at the resident master.
         self.run([Path(a.binary).parent/'metadata_seed_fixture',self.catalog,data,'3000'])
         self.master=self.start([a.binary,'coordinator-serve','127.0.0.1:0',self.root/'master',

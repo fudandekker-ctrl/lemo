@@ -46,7 +46,10 @@ int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+st
     NativePlanningOptions options;options.source_layout=[&](const std::string &name,const TableDefinition &value)->std::optional<NativeSourceLayout>{check(name=="orders" && value.schema==logical,"layout lost logical fixed source contract");return NativeSourceLayout{physical,{2,1}};};
     const auto query=owned(logical);const auto expected=std::vector<std::string>{"a|11","b|12","b|12"};
     const auto compiled=compile_native_query(query,fixed,1,options);
-    check(compiled.stages[0].native_fragment->output_schema==logical,"owned output logical IDs/order changed");
+    // Task wire IDs are positional. The source's logical IDs (107/42)
+    // belong to binding; the public output retains names, types and order.
+    const Schema output{{1,"label",{TypeKind::Varchar},true},{2,"n",{},true}};
+    check(compiled.stages[0].native_fragment->output_schema==output,"owned output wire slots/names/types/order changed");
     check(execute(compiled,{file.string()})==expected,"owned physical-to-logical projection changed bag");
     auto hidden=query;auto reference=*hidden.native_blocks[0].projections[0].expression;reference.column_id=1;reference.name="_hoodie_commit_time";
     hidden.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(reference);

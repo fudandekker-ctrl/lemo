@@ -71,6 +71,25 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
+## 当前完整回归基线（2026-11-02）
+
+停止继续拆分；后续先恢复现有测试的稳定可用性，浮点复合键、补覆盖和提速继续后置。默认 `all` 注册 154 个入口（主工程 144、独立 metadata 2、辅助检查 8；UT 19、IT 63、E2E 63、工程保障 9），不包含显式远程专项和手动 case。
+
+全部依赖和构建准备成功，报告为 `runs/test-runner/20261102T102815Z-8caa72b4/report.json`。提交 `ac02bd3c` 的一次完整回归报告为 `runs/test-runner/20261102T104356Z-f8de0357/report.json`：139 通过、15 失败；metadata 2 项和辅助检查 8 项均通过，没有用漏注册或跳过缩小集合。
+
+本轮只修正两处测试适配：Console 种子 Parquet 写入 Catalog 声明的不可变 field ID；source layout 断言按当前任务 wire 的位置 ID 检查，并保留公开列名、类型、顺序及实际结果断言。失败项复核报告 `runs/test-runner/20261102T110506Z-8e3e41f6/report.json` 中这两项均通过，15 项共 5 通过、10 失败。产品实现未改；不拼接这些结果宣称最终制品全仓通过。
+
+| 仍失败的入口 | 本次观察与处理边界 |
+|---|---|
+| `pg_native_query_counts` | 已记录并后置的浮点 STRUCT 复合键问题，保持原断言 |
+| `pg_native_subqueries`、`pg_aggregate_demand` | 求值需求在物化边界不能闭合，返回能力拒绝而非场景要求的执行错误；需要规划机制定位 |
+| `pg_expression_exists` | GroupingSets 缺少已证明完整的物化输入域；需要规划机制定位 |
+| `master_control`、`consumption`、`scheduler_scale` | 分别为原 3 秒调度周期、查询 capability deadline、容量接纳 deadline；原因未定位 |
+| `transport_rpc`、`hdfs_bridge` | 分别为原 60 秒入口超时、取消 Task 子进程原 10 秒超时；原因未定位 |
+| `s3_scan` | Worker membership/session 丢失后达到 attempt 上限；原因未定位 |
+
+`partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，未修改实现，不能认定超时/恢复问题已修复。运行负载曾较高，但没有证据将上述失败全部归为环境问题。本轮未放宽超时、数据规模、故障强度或错误断言，也未新增跳过。当前结论是全部默认入口可准备和执行，整体尚未全绿。
+
 ## 1. 选择规则
 
 ### 基本原则
