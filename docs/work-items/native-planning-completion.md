@@ -672,22 +672,36 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 
 <a id="pg-native-query-split-open"></a>
-## pg_native_query 拆分后待闭合的验收
+## pg_native_query 断言归属与待闭合验收
 
-2026-11-02，基线 `64071bd7` 的原大包拆为 core、scalars、joins、scopes、windows、aggregates 六个 E2E 入口，归属和入口见[测试说明](../testing/runner.md#resident-专项的夹具与公共检查)。这是测试组织调整，未修改生产规划/执行代码，未补场景、跳过或转为预期失败，原 SQL 和断言均保留。
+六个 E2E 入口和独立会话归属见[测试说明](../testing/runner.md#resident-专项的夹具与公共检查)。本轮移除固定 Stage 数/ID、旧策略文字、片段 scope/protocol 编号和无 Gather/共享 producer 数量等优化布局要求；不改 SQL 语义、结果/错误、Describe、缓存撤权及真实派发后取消的断言。公开原生路径、无 fallback、EXPLAIN 不执行与 ANALYZE 执行仍由公共 helper 核对；分布证明、类型/能力和优化器合同由现有低层测试负责，不用统一单 Task 或强制 Hash 策略修正合法的当前图形。
 
-本机 Debug、双 Worker、五分区请求、4 测试槽位的报告 `runs/test-runner/20261102T080037Z-73da569a/report.json`：scalars 通过（20.18 秒）；core、joins、scopes、windows、aggregates 失败；runner 39 项及 documentation 通过。失败入口在首个失败处终止，不能据此宣称它们后面的语义、权限和清理断言已经通过。
+此前 `f6f43432` 拆分保留原断言时，`runs/test-runner/20261102T080037Z-73da569a/report.json` 记录标量通过、四项旧形状断言失败及 GROUPING 拒绝；使用 `64071bd7` 原脚本的对照 `20261102T080357Z-8c571688` 同样在首个三个 Hash Stage 断言失败。此历史证据只证明当时首个失败，不替代本轮验收。
 
-| 入口 | 已观察的首个阻断 | 处理边界 |
+### GROUPING 隐含完整集合的小修
+
+普通 `GROUPING(user_id) ... GROUP BY user_id` 触发空 grouping_sets 列表进入严格 GroupingSetsSpec，报 `no grouping set occurrences`。固定 DuckDB v2.0.0 的普通 LogicalAggregate 可以保留空列表；PhysicalHashAggregate 构造函数再把它展开为全部分组键的一次集合。cspark 的严格 PP 合同位于该展开之前，因此在普通 LP→PP 与 owned 闭合 grouping 两个构造入口具体化同一隐含集合。显式空集合成员、集合顺序、重复出现和物理节点非空校验保持；不改聚合算法、Worker 执行/恢复或公共协议。
+
+实际读取的固定源码和差异见[GroupingSets 设计](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。两种入口在源码上均有同一表示边界，本轮分别修正，不以修改测试 SQL 为 ROLLUP 掩盖问题。没有声称用断点证明单条 SQL 只经过其中某一个入口；实现与验证证明的是表示转换的兼容性。
+
+聚焦报告 `runs/test-runner/20261102T081132Z-c1ae44dd/report.json`：`native_physical_pipeline` 13.93 秒通过，core 16.19 秒通过；聚合组普通 GROUPING、GROUPING SETS/ROLLUP/CUBE、NULL/重复/空集合、参数、INTEGER Describe 与缓存撤权全部越过原失败并通过，随后在另一项多列 COUNT 场景被拒绝。这个聚合入口整体仍为失败，不能将前段通过写成全部聚合通过。物理流水线证据覆盖既有显式 grouping set 与篡改拒绝；未运行上游测试套件，也未新增覆盖矩阵。
+
+### 另行处理：DISTINCT COUNT 的内部 STRUCT 键
+
+现存 SQL `SELECT count(user_id,amount),count(DISTINCT user_id,amount),count(DISTINCT amount,user_id) FROM business.native_values` 报 `physical_capability_unavailable: ... group hash type: STRUCT(__cspark_count_1 BIGINT, __cspark_count_2 BIGINT)`，不是环境或超时失败。
+
+已检查的项目调用链：`src/native_planning/query.cpp::count_compat_arguments` 为每个参数保留非 NULL 的聚合 FILTER，DISTINCT 的多列参数构成 struct_pack；原生关系优化后的去重聚合以该 STRUCT 为 group key，`physical.cpp` 的 group hash 类型门禁拒绝。当前 `state.cpp::native_value_codec_type` 仅支持 aggregate state、HUGEINT/UHUGEINT，不能从已有无损宽整数传输推断一般 STRUCT 已有合法 Shuffle/等价类合同。本轮不放开类型判断、不改成单节点，也不跳过该 SQL。
+
+下一步方案应从通用复合键边界处理：先核对固定 DuckDB 的复合键 Hash/等价比较、DISTINCT 关系改写和 NULL 语义，再决定沿现有键模型分解受证明的构造键，或扩展受控内部复合值的类型/编码/Hash 合同。前者须保持字段顺序、嵌套结构与 NULL 语义，不能对任意 STRUCT 盲目摊平；后者影响 PP 键身份、Shuffle 表示、Worker 恢复和比较一致性，不能只放开一处白名单。推荐先做该上游与项目边界核对，再明确最小通用改动。本轮尚未读取该复合键机制的完整上游实现，不宣称方案已实现或验证；不纳入 GROUPING 小修。
+
+### 最终范围结果与新暴露的语义问题
+
+最终报告 `runs/test-runner/20261102T081527Z-5bff83b0/report.json`：core 11.29 秒、scalars 12.93 秒、scopes 22.42 秒通过；joins、windows、aggregates 失败。runner 39 项及 documentation 通过。复用同一生产小修的 `native_physical_pipeline` 13.93 秒通过证据（`20261102T081132Z-c1ae44dd`），不重复 IT 或整仓回归。旧形状断言已不再阻断；三项失败均保留原结果/错误断言，后续未到达场景不记通过。
+
+| 入口 | 当前产品问题 | 已知边界与下一步 |
 |---|---|---|
-| core | 固定三个 Stage、`native two-sided Hash Exchange` 文字与当前两 Stage/Broadcast 形态不符 | 按当前 PhysicalPlan 的合法策略与必要合同重定断言所有权，不为保留旧图形强制生产 Hash 策略 |
-| joins | LEFT JOIN 的固定三个 Stage 断言失败 | 源码内还有固定 Stage ID/数量与旧 scope 断言，须逐项对照当前产物；未证明后续场景已通过 |
-| scopes | DISTINCT 的 `bucket-local complete tuple deduplication` / protocol 13 文字断言失败；当前输出为 format 6、protocol 12 | 旧策略描述无当前生产输出者；保留行袋、NULL、ALL 重复次数及公共原生入口证据，底层分布证明由物理合同入口承接 |
-| windows | 固定 `format 8 scope 7` 断言失败；当前实际窗口片段为 format 8、scope 0、protocol 14 | 先核对当前窗口节点/输入域的责任，不把旧局部编码布局当成正式 PG 语义 |
-| aggregates | `SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n FROM business.native_values GROUP BY user_id` 被拒绝：`invalid_physical_plan: no grouping set occurrences` | 这是产品规划错误反馈，不只是 Explain 文本变化，需独立核对转换与上游表示 |
+| aggregates | 上述多列 DISTINCT COUNT 的内部 STRUCT 分组键能力拒绝 | 沿通用复合键语义与表示处理；不盲目放开类型门禁 |
+| joins | `business.orders l RIGHT JOIN business.native_values r ON l.user_id=r.user_id` 按 `COALESCE(l.user_id,r.user_id) NULLS LAST,l.user_id NULLS FIRST,r.user_id NULLS FIRST,r.amount` 排序并 `LIMIT 9 OFFSET 2`，结果与 oracle 不一致 | 首个失败出现在完整行袋检查之后的有序结果比较，实际前一行从 user_id=2 开始，并把 unmatched NULL 放在 -1/99999 前；是实际有序输出错误，不改成无序比较。尚未定位完整根因；优先检查 DuckDB Join 左右交换/NULL 扩展后排序表达式的列绑定、PP ValueId/输入槽、Top-N 与 Worker 片段恢复的对应关系，再决定最小兼容修复。不禁用优化或强制单节点遮盖问题 |
+| windows | DECIMAL RANGE 的 `ORDER BY n ASC NULLS FIRST RANGE BETWEEN 0.125::NUMERIC PRECEDING AND CURRENT ROW EXCLUDE TIES` 在 `fragment.cpp::validate_range_boundary_shape` 报 endpoint order identity mismatch | 已观察 order/endpoint 为 DECIMAL(13,3)，保留 origin 参数含 DECIMAL(12,3) 与 DECIMAL(13,3)，原始 casts 记录为空。校验先按 SQL origin 尝试匹配，随后按真实表达式 identity 匹配，本例均未建立证明；尚不能归因为单一 cast 丢失。应核对固定 DuckDB Binder/Optimizer 的 RANGE 类型提升、WindowRangeCast/SQLRangeBoundary 保留与片段恢复，再修正丢失的来源或匹配证明；不删除 identity 校验，不改为近似数值比较 |
 
-为区分迁移问题与历史失败，临时使用 `64071bd7` 原版 `test_pg_resident.py` 对同一构建运行原 `pg_native_query`，在同一个三个 Hash Stage 断言处失败；对照报告 `runs/test-runner/20261102T080357Z-8c571688/report.json`。运行后已恢复拆分源码。该对照只证明原入口首个失败；原大包此前无法执行到后续四组的首个失败，不把它外推为后续所有问题的运行对照。
-
-GROUPING 的静态候选调用边界：`src/native_planning/physical.cpp` 的 LOGICAL_AGGREGATE_AND_GROUP_BY 分支在 `grouping_functions` 非空时创建 GroupingSetsSpec，逐项复制 `aggregate.grouping_sets`；`src/plan/physical_nodes.cpp` 的 GroupingSetsSpec 校验要求 sets 非空，本例在此拒绝。另一个构造点 `src/native_planning/physical_subquery.inc` 的闭合 grouping 分支直接复制 NativeQuery 的 grouping_sets；尚未对失败查询做断点确认究竟经过哪个构造点。下一步应先检查固定 DuckDB 2.0.0 的 LogicalAggregate/Binder/Optimizer 对普通 GROUP BY 隐含完整集合的表示及相应测试，再判断是否需要在转换处具体化该集合；不放宽物理节点非空集合合同，也不通过把 SQL 改成 ROLLUP 掩盖问题。本轮未读取对应上游实现、未实现该候选方案，尚不能宣称完整根因及修复已验证。
-
-优先处理旧计划断言与这项转换拒绝，之后按实际改动补齐受阻入口的验证；覆盖扩充与性能优化继续后置。其余 PG/Worker 通过证据不替代上述五组，未运行整仓回归。
+建议后续优先处理 RIGHT JOIN 有序结果错误，再处理 RANGE 的合法类型提升拒绝及 STRUCT 复合键合同。除已修正的 GROUPING 隐含集合外，本轮未实现这三项机制修复，尚未完成它们对应的上游机制核对，不据当前静态分析声称完整根因。补覆盖和提速继续后置。

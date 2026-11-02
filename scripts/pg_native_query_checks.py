@@ -5,6 +5,12 @@ import json
 import math
 import shlex
 
+def assert_native_explain(physical):
+    """E2E owns the public native path, not the optimizer's Stage layout."""
+    assert physical.startswith('planning_path native\nfallback disabled'),physical
+    assert 'CSPARK_PLAN 1\n' in physical and ' native_fragment\n' in physical,physical
+    assert ' local_plan' not in physical,physical
+
 def make_checks(*, query, db, file, native_files, root, explain_native, literal):
     sql='SELECT l.user_id AS "Key",r.amount AS "value" FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<100 AND (r.amount IS NOT NULL OR l.amount IS NULL)'
     expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders',"read_parquet("+literal(file)+")")).fetchall()]
@@ -32,13 +38,16 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
             bound.write_text(query('SELECT cspark_compile('+literal(body)+')')[0][0])
             command=['--native-query',bound,'--table','orders='+str(file),'--partitions','5','--join-strategy',join_strategy]
             for name,path in native_files.items():command.extend(['--table',name+'='+str(path)])
-            return explain_native(command)
+            physical=explain_native(command)
+            assert_native_explain(physical)
+            return physical
         before=native_stats()
         document=json.loads(query('EXPLAIN (FORMAT JSON'+(', ANALYZE' if analyze else '')+') '+body)[0][0])
         properties=document[0]
         assert properties['Planning Path']=='native' and properties['Fallback'].startswith('disabled'),document
         physical=properties['Distributed Plan']
-        assert physical.startswith('planning_path native\nfallback disabled') and 'worker_capabilities not_checked' in physical,physical
+        assert_native_explain(physical)
+        assert 'worker_capabilities not_checked' in physical,physical
         after=native_stats()
         assert after['portal_starts']==before['portal_starts']+(1 if analyze else 0),(before,after)
         assert after['executor_entries']==0 and after['custom_scan_plans']==0,after

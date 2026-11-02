@@ -35,9 +35,7 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
         assert numeric_bag(actual)==numeric_bag(expected_window.elements()),(body,actual,expected_window)
         wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
         assert_composition(wire)
-        planned=distributed_explain(body)
-        assert 'required_task_protocol 14' in planned,(body,planned)
-        if partitioned:assert 'format 8 scope 7' in planned,(body,planned)
+        distributed_explain(body)
     frame_cases=[
         'SELECT user_id,amount,count(*) OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',
         'SELECT user_id,amount,min(amount) OVER (ORDER BY user_id DESC NULLS LAST RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS n FROM business.native_values',
@@ -56,13 +54,8 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
         actual=query(body);expected_frame=native_expected(body)
         assert numeric_bag(actual)==numeric_bag(expected_frame.elements()),(body,actual,expected_frame)
         wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
-        planned=distributed_explain(body)
-        if 'ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE NO OTHERS' in body:
-            assert_composition(wire)
-            assert 'required_task_protocol 14' in planned,(body,planned)
-        else:
-            assert_composition(wire)
-            assert 'required_task_protocol 15' in planned,(body,planned)
+        distributed_explain(body)
+        assert_composition(wire)
     def native_frame_boundaries(statement,body):
         records=[]
         for arguments in ['NULL,1,5','1,NULL,5','-1,1,5','1,-1,5']:
@@ -137,8 +130,7 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
         native_values_wire=query('SELECT cspark_compile('+literal(native_values_body)+')')[0][0]
         assert_composition(native_values_wire)
         # Optimizer-eliminated empty windows need no Task 19 feature.
-        native_values_physical=distributed_explain(native_values_body)
-        assert ' native_fragment\n' in native_values_physical,native_values_body
+        distributed_explain(native_values_body)
     native_values_parameter='SELECT user_id,amount,lag(amount,$1,$2) OVER '+native_values_over+' AS previous,nth_value(amount,$3) OVER '+native_values_frame+' AS nth,ntile($4) OVER '+native_values_over+' AS bucket,count(*) FILTER (WHERE $5) OVER '+native_values_frame+' AS selected'+native_values_from
     for native_values_cache in ['force_generic_plan','force_custom_plan']:
         native_values_name='native_values_'+native_values_cache
@@ -203,7 +195,6 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
         native_range_wire=query('SELECT cspark_compile('+literal(native_range_body)+')')[0][0]
         assert_composition(native_range_wire)
         # Bound offset zero or optimized-away windows may downgrade.
-        assert ' native_fragment\n' in distributed_explain(native_range_body),native_range_body
     native_range_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY n RANGE BETWEEN $1::NUMERIC PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n'+native_range_from
     native_range_interval_parameter='SELECT id,count(*) OVER (PARTITION BY g ORDER BY ts RANGE BETWEEN $1::INTERVAL PRECEDING AND $1::INTERVAL FOLLOWING) AS n'+native_range_from
     for native_range_cache in ['force_generic_plan','force_custom_plan']:

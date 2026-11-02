@@ -844,6 +844,12 @@ struct NativePlanningSession::Impl {
                     std::vector<uint32_t> keys; for (auto index : set) keys.push_back(index.GetIndexUnsafe());
                     spec.sets.push_back(std::move(keys));
                 }
+                // DuckDB's PhysicalHashAggregate expands an implicit ordinary
+                // GROUP BY into the full key set before executing GROUPING().
+                if (spec.sets.empty()) {
+                    spec.sets.emplace_back();
+                    for (uint32_t i = 0; i < aggregate.groups.size(); ++i) spec.sets.back().push_back(i);
+                }
                 for (const auto &function : aggregate.grouping_functions) {
                     std::vector<uint32_t> keys; for (auto index : function) keys.push_back(index.GetIndexUnsafe());
                     spec.grouping_functions.push_back(std::move(keys));
