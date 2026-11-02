@@ -552,19 +552,14 @@ struct NetworkCoordinator::Impl {
         try {
             std::ostringstream diagnostic;
             diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
-            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
-            std::map<uint32_t, std::vector<ResultManifest>> selected_statistics;
-            for (const auto &planned : plan.stages) if (!is_table_output(planned)) {
-                auto &manifests = selected_statistics[planned.id];
-                for (const auto &item : outputs->completed(planned.id)) manifests.push_back(item.local);
-            }
-            const auto statistics = summarize_stages(plan, query, digest, selected_statistics);
             for (const auto &planned : plan.stages) {
                 if (is_table_output(planned)) {
                     diagnostic << "stage " << planned.id << " unsupported write_table\n";
                     continue;
                 }
-                diagnostic << encode_stage_statistics(statistics.at(planned.id));
+                const auto *materialized = outputs->materialization(planned.id);
+                check(materialized != nullptr, "missing published Stage materialization");
+                diagnostic << encode_stage_statistics(materialized->statistics);
             }
             const auto temporary = job / "stage-statistics.tmp";
             std::ofstream out(temporary);

@@ -841,7 +841,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 std::chrono::steady_clock::now()-start).count();};
             std::optional<PreparedClusterWrite> writing;
             if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
-            const auto compiled=writing?writing->plan:plan_resolver(q->plan,q->partitions,q->principal);
+            const auto compiled=writing?std::move(writing->plan):plan_resolver(q->plan,q->partitions,q->principal);
             const auto &plan=compiled;
             const auto planning_ns=elapsed_ns(planning_started);
             intervals.record("planning",planning_started);
