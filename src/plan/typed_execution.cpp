@@ -292,7 +292,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 }
                 require(consumers==1,"local Top-N must have one global consumer");
             } else {
-                require(stage.exchanges.empty() && stage.tasks.size()==1 && stage.tasks[0].input_ports.size()==1,
+                // Global describes the input domain, not a terminal Stage.
+                // A complete Top-N may publish into a downstream Join/Exchange.
+                require(stage.tasks.size()==1 && stage.tasks[0].input_ports.size()==1,
                     "global Top-N requires one complete input domain");
                 const auto &read=stage.tasks[0].input_ports[0];
                 require(!read.read_group && (read.kind==PartitionReadKind::Gather || read.kind==PartitionReadKind::Narrow),

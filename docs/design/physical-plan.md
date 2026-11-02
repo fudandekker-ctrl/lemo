@@ -732,11 +732,13 @@ O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每�
 | 编号 / 节点 | 参数与输入输出 | 要求及保证 | lowering 与拒绝边界 |
 |---|---|---|---|
 | O20 Sort | OrderSpec + PartitionLocal/Global 范围；1 输入、1 输出 | Local 为 PerPartition；Global 必须 Single 或相同 Range 边界+桶消费顺序；建立指定局部排序保证 | 每个相应域 DuckDB Sort；Global 消费合同未实现则 Gather；Hash 或 Range 路由本身不声明桶内有序 |
-| O21 TopN | 排序键、N、offset、LocalCandidate/GlobalFinal 角色；1 输入、1 输出 | Local 仅产生候选，不是完整查询结果；Global 完整 Single | 可选图为 local top(N+offset)→Gather→global top/offset；保留候选规模溢出/错误合同，任何阶段未定义时使用显式全局 Sort→Limit 或拒绝 |
+| O21 TopN | 排序键、N、offset、LocalCandidate/GlobalFinal 角色；1 输入、1 输出 | Local 仅产生候选，不是完整查询结果；Global 完整 Single，但可以是有后继 Exchange 的中间节点 | 可选图为 local top(N+offset)→Gather→global top/offset；保留候选规模溢出/错误合同，任何阶段未定义时使用显式全局 Sort→Limit 或拒绝 |
 | O22 Limit | limit/offset 的已绑定值、LocalCandidate/GlobalFinal、必要顺序引用；1 输入、1 输出 | Global 首批 Complete+Single；不自行建立排序，继承需证明 | 无序 LIMIT 也不得各分区 offset 后拼接；有限消费的求值需求沿原模板，WITH TIES 等未定义扩展拒绝 |
 | O23 Window | 同 spec 函数组、分组键、排序、ROWS/RANGE/GROUPS 帧/排除、导航/default 模板、输出映射；1 输入、1 输出 | 同窗口分组完整 Clustered+组内排序，无分组为 Single；输出保持行袋并附加窗口值 | 每个完整窗口域执行原生模板；多 spec 可明确串联节点，不能错误共享排序/帧；保留 peer、空帧、导航越界和求值边界，不推断结果已全局有序 |
 | O24 RangeBounds | 排序/类型合同、桶数、确定的边界算法与空/全相等/NULL 策略；1 数据输入、1 边界输出 | Complete+Single，输出标记为边界元数据，不是业务行袋 | 通过原生/受控边界工厂产生绑定本次 Plan/Revision 的 BoundsId；参数只写“自动采样”而无算法合同不能 Prepared；不要求首期实现采样或均衡算法 |
 | O25 RangeRoute | BoundsId、排序合同、bucket 输出隐藏槽和等值边界归属；数据+边界 2 输入、1 数据输出 | 数据 PerPartition；所有 Task 使用同一完整边界；每行且仅一 bucket | O24→边界广播→O25→Range Exchange→Local Sort；NULL/边界重复需唯一归属，隐藏桶号不能暴露为业务列。缺少相同边界证据拒绝 |
+
+Top-N 的 GlobalFinal 约束作用于它自己的完整输入域：单 Task、单完整 Gather/Single Narrow 输入；不要求它是查询末端，也不禁止其结果继续进入 Join 或其他 Exchange。固定 Spark v4.0.1 的 [limit.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 中 `TakeOrderedAndProjectExec.doExecute/outputPartitioning` 将 Top-N 汇成 SinglePartition，后继分布由 [EnsureRequirements.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 按消费者要求补齐；已读取 [TakeOrderedAndProjectSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/TakeOrderedAndProjectSuite.scala) 的空/单/多分区、非根节点和投影对照，并核对实现中的 offset 处理；未运行上游测试。cspark 继续使用自有 Stage/Task 与 DuckDB 片段，不引入 Spark JVM 或改动局部候选算法。`native_physical_pipeline` 验证两个子查询 Top-N 接 LEFT/INNER JOIN 的真实结果，并保留多 Task 和分区输入的拒绝反例；PG 正式入口由 resident 场景观察。
 
 Range 算法是 O24 参数合同的一部分：只登记 `ExistingNativeRangeV1`，绑定当前固定 `range.cpp::execute_bucket` 工厂身份及 `split.cpp` 的完整域 min/max 图构造，不新设采样算法。参数包括单键完整类型、min/max 元数据、N、descending、nulls_first；N=1 全入桶 0，NULL 按 nulls_first 进入首/尾桶。数值/时间和文本/UUID/BLOB 路由必须沿该固定工厂实际语义，含浮点转换、共同前缀及非有限值分支，不能误称精确整数边界或保证均衡。空业务域无路由行，全相等非 NULL 的基础比例为 0（降序反转为 1）；桶选择有上下界限制。BoundsId 证明使用同次完整域和同一工厂，不仅是 min/max 相同。类型/多键或比较域超出已固定工厂合同就拒绝；新增算法须另行定义参数、同值归属和单调性条件。该条是已有机制的描述归属，不是本次运行证明或新增 Range 实现。
 

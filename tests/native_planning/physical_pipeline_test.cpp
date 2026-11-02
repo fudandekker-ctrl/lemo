@@ -117,6 +117,47 @@ NativeQuery aggregate_query(const TableDefinition &source, bool grouped, bool in
     } else test::query_outputs(query, {{"total", sum}});
     return query;
 }
+NativeQuery nested_topn_join_query(const TableCatalog &tables, NativeJoinKind kind) {
+    auto query=test::join_query_fixture(tables,"l","r",kind);
+    query.native_query_version=21;
+    auto first=test::scan_query_fixture("l",tables.at("l")).native_blocks.front();
+    first.parent=3;first.has_slice=true;first.limit=2;
+    first.order={{bind_column(1,"s",first.inputs[0].schema,"k"),false,false},
+                 {bind_column(1,"s",first.inputs[0].schema,"v"),false,false}};
+    auto second=first;second.inputs[0].source=2;second.limit=1;
+    NativeQueryBlock joined;
+    joined.inputs={{0,1,"a",first.output_schema},{0,2,"b",second.output_schema}};
+    const auto left=bind_column(1,"a",first.output_schema,"k");
+    const auto right=bind_column(2,"b",second.output_schema,"k");
+    joined.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+                 {0,1,2,kind,comparison_expression("=",left,right)}};
+    joined.join_root=3;joined.projections={{"lk",left},{"rk",right}};
+    joined.output_schema={{1,"lk",{},true},{2,"rk",{},true}};
+    joined.order={{left,false,false}};joined.has_slice=true;joined.limit=2;
+    query.native_blocks={first,second,joined};query.native_root=3;
+    return query;
+}
+void verify_intermediate_topn(const NativeQuery &query, const TableCatalog &tables) {
+    const auto plan=compile_native_query(query,tables,3);
+    bool observed=false;
+    for(size_t index=0;index<plan.stages.size();++index) {
+        const auto &stage=plan.stages[index];
+        if(!stage.native_fragment->topn || stage.exchanges.empty())continue;
+        check(stage.native_fragment->topn->role==NativeTopNRole::Global && stage.tasks.size()==1,
+            "intermediate Top-N lost its complete computation domain");
+        observed=true;
+        const auto rejects=[&](ExecutionPlan changed) {
+            bool rejected=false;
+            try {validate_plan(changed);} catch(const std::exception &) {rejected=true;}
+            check(rejected,"intermediate Top-N admitted an incomplete input domain");
+        };
+        auto multiple=plan;multiple.stages[index].tasks.push_back(stage.tasks.front());
+        multiple.stages[index].tasks.back().id=1;rejects(std::move(multiple));
+        auto shuffled=plan;shuffled.stages[index].tasks[0].input_ports[0].kind=PartitionReadKind::Shuffle;
+        rejects(std::move(shuffled));
+    }
+    check(observed,"nested Top-N fixture did not publish an intermediate output");
+}
 struct Scenario {
     std::string name;
     NativeQuery query;
@@ -2353,6 +2394,14 @@ int main(int argc,char **argv) {
         zero.native_blocks[0].has_slice = true;
         zero.native_blocks[0].limit = 0;
         scenarios.push_back({"zero_limit", zero, "SELECT * FROM " + left + " LIMIT 0"});
+        for(const auto kind:{NativeJoinKind::Left,NativeJoinKind::Inner}) {
+            auto nested=nested_topn_join_query(tables,kind);
+            verify_intermediate_topn(nested,tables);
+            const std::string join=kind==NativeJoinKind::Left ? "LEFT JOIN" : "JOIN";
+            scenarios.push_back({"nested_topn_"+join,nested,
+                "SELECT a.k,b.k FROM (SELECT * FROM "+left+" ORDER BY k,v LIMIT 2) a "+join+
+                " (SELECT * FROM "+right+" ORDER BY k,v LIMIT 1) b ON a.k=b.k ORDER BY a.k LIMIT 2",true});
+        }
         test::verify_exchange_reuse_contracts(tables);
         verify_statistics_handoff(tables);
         verify_broadcast_selection(tables);
