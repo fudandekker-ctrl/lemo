@@ -71,6 +71,6 @@ Q78 的三机记录暴露了旧心跳占用：TaskSetManager 已选中结果并�
 
 ## 未闭合的共享输出恢复验收
 
-2026-11-02，main `b6a08d70` 与测试分层/拆解整合后的本机 Debug、4 测试槽位验证中，`native_physical_reuse` 在共享输出恢复夹具报 `map::at: key not found`，`network_concurrent_recovery` 达到既有入口超时。尚未确定共同根因，不能据此直接改动 DAG/TaskSet 状态权威或宣称共享输出丢失恢复已通过；两个成功预期及原故障强度均保留，不转为跳过或预期失败。首次结果保留于该 checkout 的 `runs/test-runner/20261102T071811Z-89548713/report.json`，报告与必要日志按测试保留边界保存；路径不是其他制品的通过证据。
+2026-11-02，main `b6a08d70` 与测试分层/拆解整合后的本机 Debug、4 测试槽位验证中，`native_physical_reuse` 在共享输出恢复夹具报 `map::at: key not found`，`network_concurrent_recovery` 达到既有入口超时。尚未确定共同根因，不能据此直接改动 DAG/TaskSet 状态权威或宣称共享输出丢失恢复已通过；两个成功预期及原故障强度均保留，不转为跳过或预期失败。合入 main `18e1004b` 后，两项仍失败，复验报告为 `runs/test-runner/20261102T072854Z-24b9f661/report.json`。首次结果保留于该 checkout 的 `runs/test-runner/20261102T071811Z-89548713/report.json`，报告与必要日志按测试保留边界保存；路径不是其他制品的通过证据。
 
 同一验证中的 TaskSet 重试、内存网络状态、服务消费、typed 执行、PG 协议生命周期及物理 coalesce 组分别检查，不以它们通过替代上述恢复场景。`master_control` 的 scheduling_cycle 改为验证批量接纳接口和完整预留/选中/释放计数，不再把一次 poll 内多个合法 offer 轮次的内存地址相同当作产品契约；保留 1024 Task、256 Worker、原期限及逐 Task vector placement 拒绝检查。无容量检查保留 2000 个 pending Task，按每次拒绝都仍指向首个 pending Task 且不创建 Attempt 验证停止扫描，不再把自主控制线程的 offer 次数固定为调用者 poll 次数。

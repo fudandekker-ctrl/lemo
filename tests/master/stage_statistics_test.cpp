@@ -20,8 +20,8 @@ int main() {
         const auto plan = cspark::test::native_shuffle_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{
-            {{"q",0,0,2}, {{0,"a0",0,10},{1,"a1",3,20}}},
-            {{"q",0,1,1}, {{0,"b0",0,15},{1,"b1",4,25}}}};
+            {{"q",0,0,2}, {{0,"/objects/a0",0,10},{1,"/objects/a1",3,20}}},
+            {{"q",0,1,1}, {{0,"/objects/b0",0,15},{1,"/objects/b1",4,25}}}};
         auto summarize = [&](const auto &outputs) {
             const auto single = summarize_stage(plan,"q",digest,0,outputs);
             const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
@@ -59,7 +59,7 @@ int main() {
         }
         bad = selected; bad[0].outputs.pop_back(); reject_selection(bad);
         bad = selected; bad[0].outputs[1].partition = 0; reject_selection(bad);
-        bad = selected; bad[0].outputs[1].path = "a0"; reject_selection(bad);
+        bad = selected; bad[0].outputs[1].path = "/objects/a0"; reject_selection(bad);
         bad = selected; bad[0].outputs[0].rows = std::numeric_limits<uint64_t>::max();
         bad[1].outputs[0].rows = 1; reject_selection(bad);
         bad = selected; bad[0].outputs[0].bytes = std::numeric_limits<uint64_t>::max();
