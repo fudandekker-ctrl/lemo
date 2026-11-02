@@ -222,6 +222,21 @@ int main() {
             task.input_ports={{consumer.native_fragment->sources.at(0).port,{0,1},PartitionReadKind::Narrow,0}};
             task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
             ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);
+            const auto encoded = encode_plan(plan,"retired-read");
+            for (unsigned kind = 5; kind <= 8; ++kind) {
+                auto bad = plan;
+                bad.stages.front().tasks.front().input_ports.front().kind = static_cast<PartitionReadKind>(kind);
+                bool rejected = false;
+                try { validate_plan(bad); } catch (const std::exception &) { rejected = true; }
+                require(rejected,"retired subset read accepted in memory");
+                auto text = encoded;
+                const auto port = text.find("input_port ");
+                const auto value = text.find(' ',port + 11) + 1;
+                text.replace(value,1,std::to_string(kind));
+                rejected = false;
+                try { (void)decode_plan(text,"retired-read"); } catch (const std::exception &) { rejected = true; }
+                require(rejected,"retired subset read accepted by decoder");
+            }
             for(unsigned fault=0;fault<3;++fault){auto bad=plan;auto &read=bad.stages.back().tasks[0];
                 if(fault==0)read.input_ports[0].inputs.pop_back();
                 else if(fault==1)read.input_ports[0].inputs.push_back(0);

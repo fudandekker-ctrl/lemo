@@ -89,7 +89,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
 cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
-  src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
+  src/master/planning/physical_adaptive.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
     src/master/query/result_cursor.cpp
@@ -570,6 +570,8 @@ if(BUILD_TESTING)
   add_test(NAME native_physical_aggregate_demand COMMAND native_physical_pipeline_test --pipeline-group aggregate-demand)
   set_tests_properties(native_physical_aggregate_states native_physical_aggregate_finalize native_physical_aggregate_demand PROPERTIES TIMEOUT 60)
   add_test(NAME native_physical_reuse COMMAND native_physical_pipeline_test --optimization-group reuse)
+  add_test(NAME native_physical_skew COMMAND native_physical_pipeline_test --optimization-group adaptive-skew)
+  set_tests_properties(native_physical_skew PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
   add_test(NAME native_physical_adaptive COMMAND native_physical_pipeline_test --optimization-group adaptive)
   set_tests_properties(native_physical_reuse native_physical_adaptive PROPERTIES TIMEOUT 60)
   add_test(NAME native_physical_optimizations COMMAND native_physical_pipeline_test --optimizations-only)

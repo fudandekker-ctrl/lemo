@@ -3,6 +3,7 @@
 #include "cspark/plan/logical.hpp"
 #include "cspark/master/materialization.hpp"
 #include <set>
+#include "cspark/plan/physical_lowering.hpp"
 #include "cspark/master/adaptive_options.hpp"
 
 namespace cspark {
@@ -20,7 +21,7 @@ struct AdaptiveSourceBinding {
     uint64_t generation = 0;
     std::vector<TaskIdentity> selected;
 };
-struct CoalescedResultPlan {
+struct AdaptiveResultPlan {
     ExecutionPlan plan;
     uint32_t producer_stage = 0;
     uint64_t producer_generation = 0;
@@ -32,19 +33,39 @@ struct CoalescedResultPlan {
     uint32_t consumer_stage = 0;
     std::vector<uint32_t> revised_stages = {};
     std::optional<AdaptiveSourceBinding> secondary_source = {};
+    AdaptiveRule rule = AdaptiveRule::Coalesce;
+    std::shared_ptr<const physical::PhysicalNode> selected_node;
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence installation in the live query.
-std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
+std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // General Shuffle read groups. Independent groups are revised from their own
 // selected source; compatible two-input groups use both complete snapshots.
-std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, uint32_t stage,
+std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, uint32_t stage,
     const Materialization &, const Materialization *secondary = nullptr,
     uint64_t target_bytes = 64ULL * 1024 * 1024, std::string *reason = nullptr);
 // Select current Shuffle read coalescing; the caller fences unstarted tasks
 // and installs the validated revision in memory.
-std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
+std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
     AdaptiveDecisionDiagnostic *diagnostic = nullptr);
+// Frozen physical contracts and native regions outlive lowering. There is no
+// selected-output state here; every candidate consumes fresh live materializations.
+struct AdaptivePhysicalRegion {
+    physical::FragmentRequest request;
+    NativeTaskFragment original;
+    std::vector<NativeHashKey> keys;
+    bool ordinary_join = false;
+};
+struct AdaptivePhysicalPlan {
+    std::shared_ptr<const physical::PreparedPhysicalPlan> prepared;
+    std::map<uint32_t, AdaptivePhysicalRegion> regions;
+    physical::NativeFragmentFactory encode;
+    std::function<std::optional<uint32_t>(physical::JoinType,
+        const std::array<uint32_t,2> &,const std::array<std::optional<uint64_t>,2> &,uint64_t)> select_broadcast;
+};
+std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &,
+    const ExecutionPlan &, uint32_t, const Materialization &, const Materialization &,
+    const AdaptiveOptimizationOptions &);
 } // namespace cspark

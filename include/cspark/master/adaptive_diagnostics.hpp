@@ -10,21 +10,19 @@
 #include <iomanip>
 
 namespace cspark {
-enum class AdaptiveRule { None, Skew, Broadcast, Coalesce };
-enum class AdaptiveCandidateResult { Disabled, NoCandidate, SparseRejected, Selected, NotReached, NotApplicable };
+enum class AdaptiveRule { None, Coalesce, Broadcast, Skew };
+enum class AdaptiveCandidateResult { Disabled, NoCandidate, Selected, NotReached };
 struct AdaptiveDecisionDiagnostic {
     uint32_t stage = 0;
     bool paired = false;
     std::string coalesce_reason;
-    // Fixed policy order. A null transform result does not expose which of its
-    // internal shape/resource checks rejected it; do not invent that reason.
-    std::array<AdaptiveCandidateResult,3> candidates{{AdaptiveCandidateResult::NotReached,AdaptiveCandidateResult::NotReached,AdaptiveCandidateResult::NotReached}};
+    AdaptiveCandidateResult coalesce = AdaptiveCandidateResult::NotReached;
 };
 enum class AdaptivePhase { Eligibility, Candidate, Preparation, ProofValidation, Record,
     Activation, OutputInstall, StageInstall, CoordinatorInstall, InputSnapshot, Count };
 enum class AdaptiveOutcome { Started, Completed, Failed, Disabled, TableBypass,
-    AlreadyChecked, UnsupportedShape, MissingMaterialization, NoCandidate, SparseRejected,
-    Selected, NotReached, NotApplicable, BudgetRejected, Stopped, Observed, Count };
+    AlreadyChecked, UnsupportedShape, MissingMaterialization, NoCandidate,
+    Selected, NotReached, BudgetRejected, Stopped, Observed, Count };
 // Query-local observer, serialized by the existing scheduler state lock.
 // Bounded best-effort records; never consulted for selection, fencing or replay.
 class AdaptiveDiagnostics {
@@ -64,9 +62,9 @@ public:
         static const char *names[]={"eligibility","candidate","preparation","proof-validation","record","activation","output-install","stage-install","coordinator-install","input-snapshot"};return names[size_t(p)];
     }
     static const char *outcome_name(AdaptiveOutcome o) noexcept {
-        static const char *names[]={"started","completed","failed","disabled","table-bypass","already-checked","unsupported-shape","missing-materialization","no-candidate","sparse-rejected","selected","not-reached","not-applicable","budget-rejected","stopped","observed"};return names[size_t(o)];
+        static const char *names[]={"started","completed","failed","disabled","table-bypass","already-checked","unsupported-shape","missing-materialization","no-candidate","selected","not-reached","budget-rejected","stopped","observed"};return names[size_t(o)];
     }
-    static const char *rule_name(AdaptiveRule r) noexcept {static const char *names[]={"none","skew","broadcast","coalesce"};return names[size_t(r)];}
+    static const char *rule_name(AdaptiveRule r) noexcept {static const char *names[]={"none","coalesce","broadcast","skew"};return names[size_t(r)];}
     void write(std::ostream &out) const {
         out<<"{\"version\":1,\"advisory\":true,\"omitted\":"<<omitted_<<",\"events\":[";bool first=true;
         for(const auto &e:events_) {

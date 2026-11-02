@@ -123,6 +123,7 @@ void assemble_execution_regions(LoweringResult &result, const PreparedPhysicalPl
         } else ++output;
     }
     for (auto &trace : result.traces) {
+        trace.computation = trace.stage;
         const auto selected = owner(trace.stage);
         if (groups.at(selected).size() > 1) trace.ports.clear();
         trace.stage = selected;

@@ -3,20 +3,27 @@
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+namespace physical { class PhysicalNode; }
 class AqeTelemetry;
-struct CoalescedResultPlan;
+struct AdaptiveResultPlan;
 struct Materialization;
+struct AdaptivePhysicalPlan;
+struct AdaptiveOptimizationOptions;
 // Live query authority: validates adaptive revisions without recovery records.
 class AdaptivePlanState {
 public:
     AdaptivePlanState(const ExecutionPlan &original, std::string query);
-    ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
+    const std::map<uint32_t,std::shared_ptr<const physical::PhysicalNode>> &physical_revisions() const { return physical_revisions_; }
+    ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_, computations_}; }
     bool append(const ExecutionPlan &current, const Materialization &source,
-        const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
-        AqeTelemetry *telemetry = nullptr);
+        const AdaptiveResultPlan &decision, const Materialization *secondary = nullptr,
+        AqeTelemetry *telemetry = nullptr, const AdaptivePhysicalPlan *physical = nullptr,
+        const AdaptiveOptimizationOptions *options = nullptr);
 private:
     std::string query_, original_sha256_;
     ExecutionPlan current_state_;
+    std::vector<uint32_t> computations_;
+    std::map<uint32_t,std::shared_ptr<const physical::PhysicalNode>> physical_revisions_;
     uint64_t bytes_ = 0;
     uint32_t revisions_ = 0;
 };

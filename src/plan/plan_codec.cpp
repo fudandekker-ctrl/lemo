@@ -38,8 +38,9 @@ struct Reader {
         return value;
     }
     uint64_t count() {
-        const auto value = number(max_entries);
-        entries += value; require(entries <= 100000, "too many total entries"); return value;
+        const auto value = number();
+        if(value>max_entries || value>100000-entries)throw PlanCapacityExceeded("saved plan: entry capacity exceeded");
+        entries += value; return value;
     }
     std::string quoted() {
         in >> std::ws; require(in.peek() == '"', "expected quoted string");
@@ -188,7 +189,8 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
     return text;
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
-    require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
+    if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
+    require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
     Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(17); require(version >= 13, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
@@ -293,7 +295,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             r.field("input_ports"); auto count = r.count();
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("input_port"); PlanInputPort port; port.port = r.number();
-                port.kind = static_cast<PartitionReadKind>(r.number(8)); port.exchange = r.number();
+                const auto read_kind = r.number(10); require(read_kind<=4 || read_kind==9 || read_kind==10,"retired partition read kind");
+                port.kind = static_cast<PartitionReadKind>(read_kind); port.exchange = r.number();
                 auto size = r.count();
                 for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
                 const bool grouped=r.number(1);const auto group=r.number();if(grouped)port.read_group=group;else require(!group,"group on ungrouped read");

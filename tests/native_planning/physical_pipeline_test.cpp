@@ -14,6 +14,8 @@
 #include "source_statistics_contracts.hpp"
 #include "state_codec_contracts.hpp"
 #include "../registered_cluster_fixture.hpp"
+#include "../rpc_fixture.hpp"
+#include "cspark/worker/registration.hpp"
 #include "../../src/native_planning/row_domains.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
@@ -2211,7 +2213,7 @@ int main(int argc,char **argv) {
         if((argc==2 && std::string(argv[1])=="--optimizations-only") ||
             (argc==3 && std::string(argv[1])=="--optimization-group")) {
             const std::string group=argc==3 ? argv[2] : "pipelines";
-            if(group!="reuse" && group!="adaptive" && group!="pipelines")
+            if(group!="reuse" && group!="adaptive" && group!="adaptive-skew" && group!="pipelines")
                 throw std::invalid_argument("unknown optimization group");
             auto empty=TableDefinition({},schema);empty.empty_source=true;
             tables.emplace("empty",empty);
@@ -2224,7 +2226,11 @@ int main(int argc,char **argv) {
                 if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
+                } else if(group=="adaptive-skew") {
+                    verify_runtime_skew(root,first,second,db);
                 } else if(group=="adaptive") {
+                    verify_partition_pair_proofs(tables);
+                    verify_runtime_physical_join(tables,root,first,second,db,left);
                     verify_physical_coalesce(tables,root,first,second,db,left);
                     verify_automatic_broadcast_execution(tables,root,first,second,db,left);
                     verify_variable_size_broadcast(root,first,second,db);

@@ -58,7 +58,8 @@ struct NativeFragment {
     bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
-    bool join_keys = false; // Formats17/18 ordinary Join qualification (Broadcast/broad/Skew).
+    bool partition_pairs = false; // Complete Cartesian block-pair domain for ordinary Inner Join.
+    bool join_keys = false; // Format17 ordinary Join qualification (Broadcast/broad).
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;

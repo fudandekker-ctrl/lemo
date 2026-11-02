@@ -636,7 +636,7 @@ Draft 的“可变”指其拥有者可以替换节点表条目，不是开放�
 | `PhysicalEstimate` | 行数、字节、估计来源与未知状态，单独关联输出。可保留现有策略所需估计；首期不新增成本搜索，估计不能构造分区或资源保证 |
 | `PropertyEvidence` | 本次编译/修订标识、输出端口、字段映射、规则及父证据引用；来源布局、Exchange 和选中物化边界分别标记。用于校验和 Explain，不是可跨重启复用的授权 |
 
-第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v34 显式传输复合键，旧 Worker 不准入需要 v34 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 只合并现有桶读，不改变 Hash 元组或模数。Join 的单等式选键、Distinct/Window 的选键策略不在该设计扩展中。
+第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v34 显式传输复合键，旧 Worker 不准入需要 v34 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 对现有桶的合并/子集读取不改变 Hash 元组或模数。Join 的单等式选键、Distinct/Window 的选键策略不在该设计扩展中。
 
 源码对照：Spark v4.0.1 `partitioning.scala` 的 `ClusteredDistribution.createPartitioning`、`areAllClusterKeysMatched` 和 `HashPartitioningLike.satisfies0`，`EnsureRequirements.scala` 及 `EnsureRequirementsSuite.scala` 中复合键/不兼容 Shuffle 场景；采用有序完整键、签名和分布兼容校验，不改用 Spark Murmur3。DuckDB v2.0.0 已读取 `data_chunk.cpp::Hash`、`vector_hash.cpp::Hash/CombineHash` 和 `hash_func.test`，采用其向量化元组 Hash；未运行上游测试。项目验证由 `task_protocol`、`partitioned_output`、`native_physical_contract`、`native_physical_pipeline` 覆盖传输、固定引擎分桶、篡改拒绝及多列/NULL/空输入聚合；远端性能观察仅限 Q67，不代表 TPC-DS 99 条回归。
 
@@ -806,6 +806,18 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../reference/o
 owned 计划、节点、属性及复用合同校验归 plan；分布式可选决策归独立 optimizer 模块；必要合同准备和 RDD/Stage 展开归 master 规划；DuckDB 树、原生会话、区域工厂和 codec 归 native_planning；Worker 负责固定输入执行和候选发布。入口以 owned 值和回调组合各层，不拥有第二份物理决策。原生会话必须覆盖构造、重绑定和编码生命周期，公共协议与调度不持有 DuckDB 内部对象。源码和依赖统一见[模块参考](../reference/modules.md)。
 
 ## 7. 运行时物理读取修订
+
+### 物化输入上的物理 Join 修订
+
+正常查询编译产物保留冻结的物理计划、原生区域模板和物理节点到 Stage 的关联。master 在依赖物化且消费者从未启动时，复用现有逐块/逐桶行数与存储字节、选中 Attempt 和 generation。没有新增数据扫描、列统计采集或独立输出权威。原生区域只使用本次固定绑定；保留物理规格及已安装的物理选择不代表完整 Spark 逻辑重优化。
+
+运行时先尝试动态广播，再尝试热点拆分，最后保留现有 coalesce；三条规则独立开关，总开关关闭仍使用合法初始计划。动态广播从 HashPartitionedJoin 的冻结规格构造 BroadcastJoin，按既有物理输入要求核验完整复制 build 和无 Hash/顺序保证的 probe，再使用同一原生编码接口替换冻结连续执行区域的 Join 叶节点。probe 按生产 map 块读取、build 读取完整当前物化；只在减少消费者数且复制预算成立时选择。显式 Shuffle 策略禁止动态广播，初始自动广播关闭不等于关闭运行时规则。现有候选使用 1MiB 存储大小阈值和 256MiB 复制字节上限；这些是保守选择启发式，不能把 Parquet 存储大小当作解码或 Hash 表内存，Worker 原有资源限制仍有效。
+
+热点拆分只准入可重新编码并证明的普通单等值键 Inner Hash Join；按每侧 `max(64MiB, median×5)` 识别热点，拆分目标不小于 64MiB，按完整生产块形成子集。单个巨块不能进一步切开，无法缩减则跳过；双侧子集形成完整 Cartesian 配对，复制字节和任务数量有界。Native HashJoin 计算资格不变，新增分区配对读取资格须在 Worker 从实际 LP 重证普通 Inner，不能用标志把 Outer 或未知计算放行。NULL、重复键及行重数服从原 Join 语义。
+
+当前物理前沿为一个 Hash Join 及可证明的独占逐行窄链；变体、共享同一生产者的双输入、复合/特殊键、私有状态载体或无法证明的融合计算保守跳过。连续执行区域仅允许根 Join 接独占逐行链；其余区域保守跳过，不为 AQE 改变执行边界。实际安装保持原 Stage 依赖与输出 Exchange；Hash writer 继续按原键/桶数写出，宽消费者重绑完整的新生产 Task 集合，独占 RowLocal 窄链同步改写任务域。聚合或其他跨分区消费者不能冒充逐行链。候选超出计划编解码容量时回退原计划，合同损坏仍报错。广播合法侧通过组合层注入独立优化库的纯选择回调，master 规划不反向依赖优化库。此范围不移除已完成 Shuffle、不新增 Stage、不重选已启动工作，也不声称任意物理区域重规划。
+
+每个候选安装前由同一物理程序根据当前有效物化重新生成，核对当前图、输入身份、generation、计算和完整读取域；选中物理规格只取自重算结果。DAG 先核对所有修改 Stage 从未尝试并准备任务集合，输出管理仍拒绝曾选中输出的 Stage，只有声明的消费者计算可在独立 codec 快照证明下替换。沿既有串行安装和失败清理契约，不增加跨对象回滚或 master 重启接续保证。旧 scope9、图格式18、Task27及读取种类5..8保持退役，不能用作新规则的兼容入口。
 
 ### 单输入 Shuffle coalesce 的物理读取修订
 

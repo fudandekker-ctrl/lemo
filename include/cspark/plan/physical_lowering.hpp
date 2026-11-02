@@ -28,6 +28,7 @@ struct PhysicalBroadcastPorts {
 enum class UnionFragmentPhase { BranchProjection, Concatenate };
 struct FragmentRequest {
     bool hash_lineage = false;
+    bool partition_pairs = false;
     PlanIdentity identity;
     SessionId session;
     PhysicalNodeKind kind;
@@ -106,6 +107,7 @@ struct PhysicalStageTrace {
     std::vector<RegionRef> regions;
     std::vector<FragmentPortBinding> ports;
     std::optional<UnionFragmentPhase> union_phase;
+    uint32_t computation = 0; // Pre-assembly identity inside the native region.
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;

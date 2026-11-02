@@ -4,7 +4,7 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 不属于当前能力；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/physical-plan.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
 ## 独立 PP 优化模块
 
 `cspark_physical_optimizer` 的公开入口为 `optimizer/physical.hpp`，只链接 `cspark_plan`。`src/optimizer/broadcast.cpp` 拥有 `select_broadcast_join` 和 `optimize_physical_plan`；`src/optimizer/exchange_reuse.cpp` 拥有 `select_physical_exchange_reuse`；`hash_partitioning.cpp` 和 `window_group_limit.cpp` 分别拥有 Hash 利用与局部排名选择。保留 `cspark::physical` 名字空间、原选择顺序、大小阈值、开关、诊断及拒绝行为，不增加总开关或动态插件 ABI。
@@ -13,7 +13,7 @@
 
 输入为携带可选规模估计的 DraftPhysicalPlan 和 PhysicalOptimizerOptions；输出仍为待必要准备的 DraftPhysicalPlan。后置复用入口接收 PreparedPhysicalPlan、PartitionedPhysicalPlan、ExchangeReuseAnalysis 及同步证明回调，输出只读 PhysicalExchangeReusePlan。未知规模保留 Hash，损坏合同报错，不吞异常回退。没有新增统计采集、成本模型或多候选搜索。
 
-Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接给必要准备/原生构造；连续物理区域的 Stage 生成仍在执行编译阶段，AQE coalesce 仍在运行时入口。长期边界及扩展目标见[独立优化器设计](../design/physical-plan.md#独立的分布式-pp-优化器)。
+Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接给必要准备/原生构造；连续物理区域的 Stage 生成仍在执行编译阶段，AQE coalesce、广播与热点读取安排仍在运行时入口，广播合法侧由组合层注入纯选择回调。长期边界及扩展目标见[独立优化器设计](../design/physical-plan.md#独立的分布式-pp-优化器)。
 
 `physical_optimizer` 独立测试仅链接优化库，维护广播选择的默认值、合法侧、阈值、未知、显式策略与关闭反例，以及 Hash 选择范围/身份和 Window 上界/并列首次选择；真实编译/执行及复用证明继续由 `native_physical_contract`、`native_physical_adaptive`、`native_physical_reuse` 和相关物理管线维护。运行结果需读取 runner 报告，不以构建目标独立代替执行验证。
 

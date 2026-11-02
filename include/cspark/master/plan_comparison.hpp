@@ -8,9 +8,10 @@ namespace cspark {
 class ValidatedAdaptivePlan {
     friend class AdaptivePlanState;
     friend class MaterializationState;
-    ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query) : plan_(plan), query_(query) {}
+    ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query, const std::vector<uint32_t> &computations) : plan_(plan), query_(query), computations_(computations) {}
     const ExecutionPlan &plan_;
     const std::string &query_;
+    const std::vector<uint32_t> &computations_;
 };
 namespace adaptive_comparison_detail {
 // Exact execution-contract comparison, not semantic SQL equivalence. Expressions are

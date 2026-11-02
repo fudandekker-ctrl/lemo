@@ -19,7 +19,7 @@ cspark_label_tests(resource_2
   pg_native_query_join_keys pg_native_query_join_trees pg_native_query_set_operations
   pg_native_query_ordering pg_native_query_protocol pg_native_query_window_values
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
-  native_physical_reuse native_physical_adaptive
+  native_physical_reuse native_physical_adaptive native_physical_skew
   pg_resident_protocol
   native_physical_optimizations
   cluster_membership_gc cluster_service console_resident hdfs_transport membership_wire

@@ -640,6 +640,13 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     check(rejected,"physical coalesce accepted incomplete selected blocks");
     const auto decision = coalesce_stage_partitions(plan,sink->id,view);
     check(decision && decision->task_groups.size()==1,"native physical coalesce produced no reduction");
+    AdaptiveDecisionDiagnostic choice;
+    AdaptiveOptimizationOptions rules;
+    check(select_adaptive_plan(plan,sink->id,view,nullptr,rules,&choice).has_value() &&
+        choice.coalesce==AdaptiveCandidateResult::Selected,"coalesce selection diagnostic lost");
+    rules.coalesce=false;
+    check(!select_adaptive_plan(plan,sink->id,view,nullptr,rules,&choice) &&
+        choice.coalesce==AdaptiveCandidateResult::Disabled,"disabled coalesce diagnostic lost");
     AdaptivePlanState accepted(plan,"coalesce-contract");
     check(accepted.append(plan,view,*decision),"physical revision failed live proof validation");
     const auto validated=accepted.validated_plan();
@@ -675,6 +682,11 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
             };
             test::RegisteredCoordinator coordinator(job, {first.endpoint(), second.endpoint()}, options, hooks);
             const auto result = coordinator.execute(execution);
+            std::ifstream diagnostics_file(job/"aqe-diagnostics.json");
+            const std::string diagnostics((std::istreambuf_iterator<char>(diagnostics_file)),{});
+            check(diagnostics_file.is_open(),"missing AQE diagnostics");
+            check(diagnostics.find("\"rule\":\"skew\"")==std::string::npos &&
+                diagnostics.find("\"rule\":\"broadcast\"")==std::string::npos,"retired AQE candidate emitted");
             const bool coalesced = mode == 1 && consumer != execution.stages.end() && !consumer->shuffle_reads.empty();
             check(dispatched.size() == (consumer == execution.stages.end() ? 0 : (coalesced ? 1 : consumer->tasks.size())),
                 "physical coalesce dispatched the wrong task domain");
@@ -720,4 +732,218 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
+}
+
+void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    NativePlanningOptions compile;compile.join_strategy=JoinStrategy::Auto;
+    compile.auto_broadcast=false;
+    const bool pipeline=true;
+    const auto query=test::join_query_fixture(tables,"l","r");
+    const auto program=compile_native_query(query,tables,8,compile);
+    check(program.adaptive && !program.adaptive->regions.empty(),"runtime physical Join region was not retained");
+    auto no_coalesce_options=compile;no_coalesce_options.adaptive_coalesce=false;
+    const auto no_coalesce=compile_native_query(query,tables,8,no_coalesce_options);
+    const auto expected_query="SELECT l.k,l.v FROM "+left+" l JOIN read_parquet("+sql_string(tables.at("r").files.front().string())+") r ON l.k=r.k";
+    auto expected=rows(db,expected_query);std::sort(expected.begin(),expected.end());
+    for(unsigned mode=0;mode<5;++mode) {
+        NetworkOptions runtime;runtime.aqe_enabled=mode!=0;
+        runtime.aqe_rules.coalesce=mode>=3;runtime.aqe_rules.skew=mode==4;runtime.aqe_rules.broadcast=mode==2 || mode==4;
+        const auto job=root/("runtime-physical-broadcast-"+std::to_string(mode)+"-"+std::to_string(pipeline));
+        const auto &execution=mode==2?no_coalesce:program;
+        std::set<uint32_t> tasks;
+        const auto stage_id=execution.adaptive->regions.begin()->first;
+        SchedulingHooks hooks;hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &task){if(task.stage_id==stage_id)tasks.insert(task.task_id);return true;};
+        test::RegisteredCoordinator coordinator(job,{first.endpoint(),second.endpoint()},runtime,hooks);
+        const auto result=coordinator.execute(execution);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");std::sort(actual.begin(),actual.end());
+        check(actual==expected,"runtime physical Broadcast changed the result bag");
+        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        const bool selected=diagnostic.find("\"rule\":\"broadcast\"")!=std::string::npos;
+        check(selected==(mode==2 || mode==4),"runtime Broadcast switch or activation lost");
+        check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==(mode>=2),"runtime AQE revision was not installed");
+        check(tasks.size()==(mode==2 || mode==4?2:mode==3?1:8),"runtime Broadcast did not change the dispatched map domain");
+    }
+    std::cout<<"PASS retained physical Join, runtime Broadcast, AQE/rule off"<<std::endl;
+}
+
+void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    // Keep the same 1s lease as RegisteredWorkers, but exercise production
+    // report/status delivery instead of repeated health/inventory polling.
+    ClusterRegistry registry(1000,500);
+    auto scheduler=std::make_shared<TaskSchedulerImpl>();
+    NetworkServer master({"127.0.0.1",0},"127.0.0.1",root/"hot-membership");
+    ClusterFixture membership(master,[&](const std::string &request){std::string reply;check(handle_membership_request(registry,request,reply),"unhandled hot membership request");return reply;},
+        [&](const wire::TaskStatusUpdatesRequest &request){
+            std::vector<TaskStatusUpdate> updates;for(const auto &value:request.updates())updates.push_back(protobuf::from_wire(value));
+            validate_task_status_updates(updates);
+            scheduler->status_updates(registry.task_status_sender(request.worker_id(),request.incarnation(),request.registration()),updates);return std::string("accepted");
+        });
+    master.start();
+    WorkerRegistration registration_a(master.endpoint(),first,100),registration_b(master.endpoint(),second,100);
+    const auto registration_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(registry.members().size()!=2) {
+        check(std::chrono::steady_clock::now()<registration_deadline,"hot Worker registration deadline");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const Schema schema{{1,"k",{},true},{2,"v",{TypeKind::Blob},true}};
+    std::vector<fs::path> files;
+    for(unsigned part=0;part<4;++part) {
+        const auto file=root/("hot-map-"+std::to_string(part)+".parquet");files.push_back(file);
+        std::string hashes;
+        for(unsigned salt=0;salt<8;++salt) {if(salt)hashes+="||";hashes+="md5((i+"+std::to_string(salt*1000000)+")::VARCHAR)";}
+        db.query("COPY (SELECT CASE WHEN i%101=0 THEN NULL ELSE 1 END::BIGINT k,from_hex("+hashes+") v FROM range("+
+            std::to_string(part*200000)+","+std::to_string((part+1)*200000)+") t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    }
+    const auto right=root/"hot-build.parquet";
+    db.query("COPY (SELECT k::BIGINT k,from_hex('01') v FROM (VALUES (1),(1),(NULL),(2)) t(k)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+    TableCatalog tables{{"l",TableDefinition(files,schema)},{"r",TableDefinition({right},schema)}};
+    auto query=test::join_query_fixture(tables,"l","r");
+    NativeQueryBlock summary;summary.inputs={{0,1,"j",schema}};
+    summary.joins={{1,0,0,NativeJoinKind::Inner,{}}};summary.join_root=1;summary.aggregation=true;
+    summary.aggregates={{"max",{TypeKind::Blob},{bind_column(1,"j",schema,"v")}},{"count_star",{}, {}}};
+    summary.projections={{"mx",test::aggregate_reference({TypeKind::Blob},1)},{"n",test::aggregate_reference({},2)}};
+    summary.output_schema={{1,"mx",{TypeKind::Blob},true},{2,"n",{},false}};
+    query.native_blocks.push_back(summary);query.native_root=2;
+    NativePlanningOptions compile;compile.join_strategy=JoinStrategy::Shuffle;
+    const bool pipeline=true;
+    const auto program=compile_native_query(query,tables,8,compile);
+    check(program.adaptive && !program.adaptive->regions.empty(),"skew physical region was not retained");
+    for(bool enabled:{false,true}) {
+        NetworkOptions runtime;runtime.aqe_rules.coalesce=false;runtime.aqe_rules.broadcast=false;runtime.aqe_rules.skew=enabled;
+        const auto job=root/((enabled?"runtime-skew-on-":"runtime-skew-off-")+std::to_string(pipeline));
+        const auto stage_id=program.adaptive->regions.begin()->first;std::set<uint32_t> tasks;
+        SchedulingHooks hooks;hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &task){if(task.stage_id==stage_id)tasks.insert(task.task_id);return true;};
+        auto scheduling=registry.scheduling();const auto reserve=scheduling.reserve;
+        scheduling.reserve=[&](const SchedulingWorker &worker,const TaskIdentity &task){return hooks.reserve(worker,task) && reserve(worker,task);};
+        NetworkCoordinator coordinator(job,runtime,std::move(scheduling),scheduler);
+        const auto result=coordinator.execute(program);
+        std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
+        const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
+        check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(result.string())+")")==expected,"runtime skew changed NULL/Join/aggregate result");
+        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        check((diagnostic.find("\"rule\":\"skew\"")!=std::string::npos)==enabled,"real hot bucket did not select skew or ignored rule off");
+        // Materialization events retain measured producer sizes even when a later
+        // membership loss revokes an output after its consumer has fetched it.
+        std::ifstream statistics(job/"materializations.log");std::string token;uint64_t largest=0;
+        while(statistics>>token)if(token=="stored_bytes"){uint64_t value;statistics>>value;largest=std::max(largest,value);}
+        check(largest>64ULL*1024*1024,"fixture did not materialize a real >64MiB bucket");
+        check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==enabled,"skew was selected but not installed");
+        check(enabled?tasks.size()>8:tasks.size()==8,"skew did not change actual dispatched tasks");
+    }
+    std::cout<<"PASS real >64MiB hot Shuffle, skew/rule-off, downstream Hash/Gather and BLOB max"<<std::endl;
+}
+
+void verify_partition_pair_proofs(TableCatalog tables) {
+    tables.at("l").files=std::vector<fs::path>(4,tables.at("l").files.front());
+    tables.at("r").files=std::vector<fs::path>(4,tables.at("r").files.front());
+    NativePlanningOptions options;options.join_strategy=JoinStrategy::Shuffle;
+    const auto program=compile_native_query(test::join_query_fixture(tables,"l","r"),tables,8,options);
+    check(program.adaptive && !program.adaptive->regions.empty(),"missing partition proof region");
+    const auto id=program.adaptive->regions.begin()->first;
+    const auto &consumer=*std::find_if(program.stages.begin(),program.stages.end(),[&](const auto &s){return s.id==id;});
+    std::vector<uint32_t> parents;
+    for(const auto &port:consumer.tasks.front().input_ports)parents.push_back(consumer.tasks.front().inputs.at(port.inputs.front()).producer->stage_id);
+    const auto digest=fingerprint_bytes(encode_plan(program,"partition-pair-proof")).sha256;
+    for(unsigned hot_sides:{0u,1u,2u,3u}) {
+        Materialization inputs[2];
+        for(size_t side=0;side<2;++side) {
+            const auto &producer=*std::find_if(program.stages.begin(),program.stages.end(),[&](const auto &s){return s.id==parents[side];});
+            std::vector<ResultManifest> selected;
+            for(const auto &task:producer.tasks) {
+                ResultManifest manifest{{"partition-pair-proof",producer.id,task.id,0},{}};
+                for(const auto &port:task.output_ports)for(uint32_t bucket=0;bucket<port.buckets;++bucket) {
+                    const uint64_t bytes=bucket==3 && (hot_sides&(1u<<side))?20ULL*1024*1024:10;
+                    manifest.outputs.push_back({bucket,"/tmp/pair-"+std::to_string(producer.id)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),10,bytes,port.port});
+                }
+                for(const auto &output:manifest.outputs)inputs[side].blocks.push_back({manifest.identity,output});
+                selected.push_back(std::move(manifest));
+            }
+            inputs[side].generation=1;
+            inputs[side].statistics=summarize_stage(program,"partition-pair-proof",digest,producer.id,selected);
+        }
+        AdaptiveOptimizationOptions rules;rules.broadcast=false;rules.coalesce=false;
+        const auto decision=replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],rules);
+        if(!hot_sides){check(!decision,"uniform tiny buckets selected skew");continue;}
+        check(decision && decision->rule==AdaptiveRule::Skew,"single/dual sided partition split missing");
+        auto budget=rules;budget.replication_bytes=0;
+        check(!replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],budget),"replication budget ignored");
+        validate_plan(decision->plan);
+        const auto &split=*std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),[&](const auto &s){return s.id==id;});
+        check(split.tasks.size()==(hot_sides==3?11:9),"partition split pairing count changed");
+        const auto spec=plan_task_spec(decision->plan,split,split.tasks.front(),{"partition-pair-proof",id,0,0},"/tmp/pair-output");
+        check(!task_protocol_compatible(spec,36) && task_protocol_compatible(spec,37),"partition pairs missing old Worker gate");
+        const auto wire=encode_task_spec(spec);
+        check(encode_task_spec(decode_task_spec(wire))==wire,"partition pair Task codec mismatch");
+        auto downgraded=wire;const auto header=downgraded.find("CSPARK_TASK 37");
+        check(header==0,"partition pair Task version missing");downgraded.replace(header,std::string("CSPARK_TASK 37").size(),"CSPARK_TASK 36");
+        bool downgrade_rejected=false;
+        try {(void)decode_task_spec(downgraded);}catch(const std::exception &){downgrade_rejected=true;}
+        check(downgrade_rejected,"region accepted downgraded partition pair capability");
+        check(encode_plan(decode_plan(encode_plan(decision->plan,"partition-pair-proof"),"partition-pair-proof"),"partition-pair-proof")==encode_plan(decision->plan,"partition-pair-proof"),"pair plan codec mismatch");
+        AdaptivePlanState state(program,"partition-pair-proof");
+        check(state.append(program,inputs[0],*decision,&inputs[1],nullptr,program.adaptive.get(),&rules),"physical candidate canonical proof rejected");
+        auto forged=*decision;auto &changed=*std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==id;});
+        changed.native_fragment->payload.push_back('x');bool rejected=false;
+        try {AdaptivePlanState invalid(program,"partition-pair-proof");invalid.append(program,inputs[0],forged,&inputs[1],nullptr,program.adaptive.get(),&rules);}catch(const std::exception &){rejected=true;}
+        check(rejected,"physical proof allowed arbitrary computation changes");
+        auto corrupt=decision->plan;auto &broken=*std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &s){return s.id==id;});
+        auto duplicate=broken.tasks.front();duplicate.id=1000;broken.tasks.push_back(duplicate);rejected=false;
+        try {validate_plan(corrupt);}catch(const std::exception &){rejected=true;}
+        check(rejected,"duplicate block pairs accepted");
+        auto stale=inputs[0];stale.generation=0;rejected=false;
+        try {(void)replan_physical_stage(*program.adaptive,program,id,stale,inputs[1],rules);}catch(const std::exception &){rejected=true;}
+        check(rejected,"unversioned physical input accepted");
+        rules.skew=false;
+        check(!replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],rules),"skew rule off still selected");
+    }
+    // The admitted graph fits the codec. Splitting one hot bucket repeats
+    // the small opposite input enough to exceed the global entry budget.
+    // That is an optional-candidate rejection, not a query failure.
+    {
+        auto many=tables;
+        many.at("l").files=std::vector<fs::path>(300,tables.at("l").files.front());
+        many.at("r").files=std::vector<fs::path>(300,tables.at("r").files.front());
+        const auto bounded=compile_native_query(test::join_query_fixture(many,"l","r"),many,64,options);
+        const auto digest=fingerprint_bytes(encode_plan(bounded,"bounded-pair")).sha256;
+        check(bounded.adaptive && !bounded.adaptive->regions.empty(),"capacity fixture has no physical region");
+        const auto target=bounded.adaptive->regions.begin()->first;
+        const auto &sink=*std::find_if(bounded.stages.begin(),bounded.stages.end(),[&](const auto &s){return s.id==target;});
+        Materialization values[2];
+        for(size_t side=0;side<2;++side) {
+            const auto &input=sink.tasks.front().input_ports.at(side);
+            const auto parent=sink.tasks.front().inputs.at(input.inputs.front()).producer->stage_id;
+            const auto &definition=*std::find_if(bounded.stages.begin(),bounded.stages.end(),[&](const auto &s){return s.id==parent;});
+            std::vector<ResultManifest> selected;
+            for(const auto &task:definition.tasks) {
+                ResultManifest manifest{{"bounded-pair",parent,task.id,0},{}};
+                for(const auto &output:task.output_ports)for(uint32_t bucket=0;bucket<output.buckets;++bucket) {
+                    const uint64_t bytes=!side && bucket==3?20ULL*1024*1024:10;
+                    manifest.outputs.push_back({bucket,"/tmp/bounded-pair-"+std::to_string(parent)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),10,bytes,output.port});
+                }
+                for(const auto &output:manifest.outputs)values[side].blocks.push_back({manifest.identity,output});
+                selected.push_back(std::move(manifest));
+            }
+            values[side].generation=1;values[side].statistics=summarize_stage(bounded,"bounded-pair",digest,parent,selected);
+        }
+        AdaptiveOptimizationOptions rules;rules.broadcast=false;rules.coalesce=false;
+        check(!replan_physical_stage(*bounded.adaptive,bounded,target,values[0],values[1],rules),"oversized physical candidate did not fall back");
+        check(encode_plan(bounded,"bounded-pair").size()>0,"capacity rejection changed the admitted graph");
+    }
+    auto outer=test::join_query_fixture(tables,"l","r",NativeJoinKind::Left);
+    const auto outer_plan=compile_native_query(outer,tables,8,options);
+    unsigned checked=0;
+    for(const auto &stage:outer_plan.stages)if(stage.native_fragment) {
+        std::vector<NativeTaskFragment> fragments;
+        if(is_native_region(*stage.native_fragment))for(const auto &node:decode_native_region(*stage.native_fragment).nodes)fragments.push_back(node.fragment);
+        else fragments.push_back(*stage.native_fragment);
+        for(auto forged:fragments)if(forged.partitioning.scope==NativePartitionScope::HashJoin) {
+            forged.partition_pairs=true;forged.join_keys=false;forged.format_version=27;
+            duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);bool rejected=false;
+            try {(void)restore_native_task_plan(connection,forged);}catch(const std::exception &){rejected=true;}
+            check(rejected,"Worker accepted outer Join as a partition pair computation");++checked;
+        }
+    }
+    check(checked>0,"outer Join qualification test did not reach an actual computation");
+    std::cout<<"PASS single/dual partition pairs, codec, stale/forged/duplicate rejection, Worker qualification"<<std::endl;
 }

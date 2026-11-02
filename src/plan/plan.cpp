@@ -29,7 +29,7 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
             const auto region = decode_native_region(fragment);
             region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [](const auto &node) {
                 const auto &part = node.fragment; const auto scope = part.partitioning.scope;
-                return !part.topn && !part.range && part.output_lineage.empty() &&
+                return !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
                     (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::HashAggregate ||
                      scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::HashDistinct ||
                      scope == NativePartitionScope::HashWindow || scope == NativePartitionScope::HashJoin ||
@@ -37,7 +37,8 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
             });
         }
         std::string reason;
-        if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
+        if (fragment.partition_pairs) reason = "partition-pair-read";
+        else if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
         else if (!region_compatible && scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
             scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::HashDistinct &&
             scope != NativePartitionScope::HashWindow && scope != NativePartitionScope::HashJoin &&

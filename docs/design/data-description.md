@@ -181,11 +181,7 @@ AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle
 
 ### 运行时规则选择
 
-`NetworkOptions.aqe_rules` 仅配置新提交查询，CLI sql / coordinator-serve 接受 `--aqe-rule NAME=on|off`：coalesce、broadcast、skew 默认开启，避免稀疏广播 avoid-sparse-broadcast 默认关闭。AQE 总开关优先于全部子规则。统一选择入口 `select_adaptive_plan` 仍按原顺序先倾斜拆分、再广播、再合并；关闭某项不阻止其他规则取得相同任务数。来源仍必须是完整、当前有效的已选物化输出，关闭规则不关闭证明和校验。
-
-开启 avoid-sparse-broadcast 时，先经过原广播候选验证，再按其实际右输出端口的有效分区行数检查：非空桶比例处于 (0,20%) 时不广播，继续尝试合并；全空不按稀疏处理。使用 rows 而非压缩 bytes，是因为空 Parquet 块也含头字节。此规则借鉴 Spark DynamicJoinSelection，但仅适用于本机已支持的 InnerJoin 运行时广播转换，不扩展 outer/anti 语义。
-
-子规则不增加公共计划或执行上下文 wire 字段；活跃查询使用已接纳配置，已安装修订由查询内存持有，后续配置不撤销其已完成的激活。master 退出后查询失败，不重放旧持久修订；运行期间的依赖修复仍以有效选中输出、generation 和激活围栏为依据。上述配置是静态规则控制，不是动态第三方插件 ABI。实际交付证据见[优化器推进记录](../work-items/optimizer-rbo-cbo-aqe.md)。
+`NetworkOptions.aqe_rules` 仅配置新提交查询，AQE 总开关优先于全部子规则。当前三条规则、选择顺序、预算和物理前沿由[物理读取修订](physical-plan.md#物化输入上的物理-join-修订)维护，配置入口由[开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护。来源必须是完整、当前有效的已选物化输出；关闭规则不关闭证明和校验。旧 avoid-sparse-broadcast 路线不再支持，也不恢复其专用右侧身份假设。
 
 <a id="estimation-and-join-order"></a>
 ## NULL 安全、范围、外连接与 Join 顺序

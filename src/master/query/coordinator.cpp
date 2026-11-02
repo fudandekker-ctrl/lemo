@@ -53,6 +53,7 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
+    std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
     std::ofstream events;
     bool used = false;
     std::atomic<bool> cancelled{false};
@@ -364,8 +365,7 @@ struct NetworkCoordinator::Impl {
                     file = outputs->input(*input.producer, &sha256);
                     const auto index = static_cast<uint32_t>(request.files.size());
                     request.input_sha256.emplace(index, sha256);
-                    for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::SkewBuild ||
-                        port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) &&
+                    for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::PartitionPairs) &&
                         std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
                         request.broadcast_inputs.emplace(index, sha256);
                 }
@@ -402,6 +402,11 @@ struct NetworkCoordinator::Impl {
                 if (!sources.empty() && sources.size() <= 2) source_groups.emplace(*sources.begin(),sources.size()==2 ? *sources.rbegin() : UINT32_MAX);
                 else adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape,AdaptiveRule::Coalesce,{},0,0,"unsupported-compatible-source-count");
             }
+            if(physical_plan && physical_plan->regions.count(id) && source_groups.empty() && !initial.tasks.empty()) {
+                std::set<uint32_t> sources;
+                for(const auto &input:initial.tasks.front().inputs)if(input.producer)sources.insert(input.producer->stage_id);
+                if(sources.size()==2)source_groups.emplace(*sources.begin(),*sources.rbegin());
+            }
             const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
@@ -409,7 +414,9 @@ struct NetworkCoordinator::Impl {
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
-            if (!sink.shuffle_reads.empty()) {
+            if(read_source && read_secondary && physical_plan && physical_plan->regions.count(id)) {
+                materialized=read_source;secondary=read_secondary;
+            } else if (!sink.shuffle_reads.empty()) {
                 if (!adaptive_rules.coalesce) {
                     adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled,AdaptiveRule::Coalesce); return;
                 }
@@ -422,9 +429,13 @@ struct NetworkCoordinator::Impl {
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
             AdaptiveDecisionDiagnostic choice;
-            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
-            const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
-            for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1),{},0,0,i==2?choice.coalesce_reason.c_str():nullptr);
+            std::optional<AdaptiveResultPlan> decision;
+            if(physical_plan && secondary)decision=replan_physical_stage(*physical_plan,plan,id,*materialized,*secondary,adaptive_rules);
+            if(!decision)decision=select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
+            const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached};
+            if(decision && decision->rule!=AdaptiveRule::Coalesce)
+                adaptive_diagnostics.record(AdaptivePhase::Candidate,AdaptiveOutcome::Selected,decision->rule);
+            else adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.coalesce)],AdaptiveRule::Coalesce,{},0,0,choice.coalesce_reason.c_str());
             decision_timer.stop();
             if (!decision) return;
             for (const auto stage_id : decision->revised_stages) {
@@ -450,7 +461,7 @@ struct NetworkCoordinator::Impl {
             {
                 AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
                 AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
-                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry)) {
+                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry, physical_plan.get(), &adaptive_rules)) {
                     adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);
                     return;
                 }
@@ -481,7 +492,7 @@ struct NetworkCoordinator::Impl {
             swap(plan, next_plan);
             coordinator_scope.complete();activation_scope.complete();
             };
-            if (initial.shuffle_reads.empty()) prepare_one(nullptr,nullptr);
+            if (source_groups.empty()) prepare_one(nullptr,nullptr);
             else for (const auto &sources : source_groups) {
                 const auto *left = outputs->materialization(sources.first);
                 const auto *right = sources.second == UINT32_MAX ? nullptr : outputs->materialization(sources.second);
@@ -864,6 +875,17 @@ DeliveredQueryResult NetworkCoordinator::execute_result(const ExecutionPlan &pla
     auto artifact = run(plan);
     if (impl_->remote_result) check(!impl_->remote_result_files.empty(), "remote execution did not publish its files");
     return {std::move(artifact), std::move(impl_->remote_result_files)};
+}
+DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
+    impl_->physical_plan=plan.adaptive;
+    struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
+    return execute_result(static_cast<const ExecutionPlan &>(plan),delivery);
+}
+std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const CompiledQuery &plan) {
+    return execute_result(plan,QueryResultDelivery::RemotePartitions).remote_files;
+}
+fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
+    return execute_result(plan,QueryResultDelivery::LocalFile).artifact;
 }
 fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     return execute_result(plan, QueryResultDelivery::LocalFile).artifact;
