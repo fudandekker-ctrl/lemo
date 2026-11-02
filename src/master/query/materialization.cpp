@@ -21,25 +21,37 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
     }
     validation.stop();
     AqeTelemetry::Scope expected_timer(telemetry, AqeTelemetry::ExpectedBuild);
-    auto expected = plan_;
     std::set<uint32_t> unique;
     for (auto id : stages) {
         if (!unique.insert(id).second || ready_.count(id)) throw std::runtime_error("adaptive stage duplicated or materialized");
         for (const auto &entry : latest_attempts_) if (entry.first.first == id)
             throw std::runtime_error("adaptive stage has selected attempts");
         const auto updated = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
-        const auto previous = std::find_if(expected.stages.begin(), expected.stages.end(), [&](const auto &s) { return s.id == id; });
-        if (updated == plan.stages.end() || previous == expected.stages.end()) throw std::runtime_error("adaptive stage missing");
-        previous->tasks = updated->tasks;
-        previous->physical_read = updated->physical_read;
-        previous->shuffle_reads = updated->shuffle_reads;
-        // A native algorithm change requires the live candidate proof, rather
-        // than treating a task-domain replacement as permission to change it.
-        if (validated) previous->native_fragment = updated->native_fragment;
+        const auto previous = std::find_if(plan_.stages.begin(), plan_.stages.end(), [&](const auto &s) { return s.id == id; });
+        if (updated == plan.stages.end() || previous == plan_.stages.end()) throw std::runtime_error("adaptive stage missing");
     }
     expected_timer.stop();
     AqeTelemetry::Scope contract(telemetry, AqeTelemetry::ContractEncodeCompare);
-    if (!same_adaptive_plan(expected, plan)) throw std::runtime_error("adaptive plan changes undeclared fields");
+    using Comparison = adaptive_comparison_detail::Comparison;
+    bool same = Comparison::same_header(plan_, plan) && plan_.stages.size() == plan.stages.size();
+    for (size_t i = 0; same && i < plan_.stages.size(); ++i) {
+        const auto &previous = plan_.stages[i];
+        const auto &updated = plan.stages[i];
+        if (!unique.count(previous.id)) {
+            same = Comparison::same(previous, updated);
+            continue;
+        }
+        // Keep the same declared-field gate without copying untouched Stages.
+        // Stage order/identity and every other field still use the full comparator.
+        auto expected = previous;
+        expected.tasks = updated.tasks;
+        expected.physical_read = updated.physical_read;
+        expected.shuffle_reads = updated.shuffle_reads;
+        // Native algorithm changes still require the live candidate proof.
+        if (validated) expected.native_fragment = updated.native_fragment;
+        same = Comparison::same(expected, updated);
+    }
+    if (!same) throw std::runtime_error("adaptive plan changes undeclared fields");
     contract.stop();
     AqeTelemetry::Scope install(telemetry, AqeTelemetry::MaterializationInstall);
     plan_ = std::move(owned_plan);

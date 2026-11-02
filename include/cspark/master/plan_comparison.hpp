@@ -67,11 +67,13 @@ struct Comparison {
             sequence(a.native_variants,b.native_variants) && bool(a.native_fragment) == bool(b.native_fragment) &&
             (!a.native_fragment || encode_native_task_fragment(*a.native_fragment) == encode_native_task_fragment(*b.native_fragment));
     }
-    static bool same(const ExecutionPlan &a, const ExecutionPlan &b) {
+    static bool same_header(const ExecutionPlan &a, const ExecutionPlan &b) {
         return a.partition_count == b.partition_count && a.partition_rule == b.partition_rule &&
             a.strategy_reason == b.strategy_reason && a.result_stage == b.result_stage &&
-            a.result_port == b.result_port &&
-            sequence(a.snapshots, b.snapshots) && sequence(a.stages, b.stages);
+            a.result_port == b.result_port && sequence(a.snapshots, b.snapshots);
+    }
+    static bool same(const ExecutionPlan &a, const ExecutionPlan &b) {
+        return same_header(a, b) && sequence(a.stages, b.stages);
     }
 };
 } // namespace adaptive_comparison_detail
