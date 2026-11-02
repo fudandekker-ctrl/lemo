@@ -380,7 +380,6 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
     TableDefinition result;
-    result.schema.clear();
     std::set<fs::path> inspected;
     std::map<fs::path, TableStatistics> statistics;
     result.statistics = TableStatistics{};

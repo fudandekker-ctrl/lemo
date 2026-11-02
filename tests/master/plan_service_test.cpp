@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/query_service.hpp"

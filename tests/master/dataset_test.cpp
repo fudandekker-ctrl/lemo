@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../plan_task_fixture.hpp"
 #include "cspark/native_planning/adaptive.hpp"

@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../selected_partition_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"

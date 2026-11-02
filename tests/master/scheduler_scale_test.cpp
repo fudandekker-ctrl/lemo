@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/task_scheduler.hpp"

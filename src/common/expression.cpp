@@ -38,15 +38,7 @@ Expression decimal_expression(const std::string &value) {
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral, type, false, 0, 0, {}, value, 0, {}});
 }
 
-Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children) {
-    require((kind == ExpressionKind::And || kind == ExpressionKind::Or) && children.size() >= 2, "invalid boolean expression");
-    bool nullable = false;
-    for (const auto &child : children) {
-        require(child && child->type == DataType{TypeKind::Boolean}, "boolean expression requires BOOLEAN children");
-        nullable |= child->nullable;
-    }
-    return std::make_shared<const BoundExpression>(BoundExpression{kind, {TypeKind::Boolean}, nullable, 0, 0, {}, {}, 0, children});
-}
+
 
 } // namespace cspark
 

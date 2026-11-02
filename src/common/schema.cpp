@@ -80,8 +80,4 @@ std::string describe_schema(const Schema &schema) {
     }
     return result;
 }
-Schema raw_schema() { return {{1, "user_id", {}}, {2, "amount", {}}}; }
-Schema partial_sum_schema() { return {{1, "user_id", {}}, {2, "partial_sum", {TypeKind::Decimal, 38, 0}}}; }
-Schema total_schema() { return {{1, "user_id", {}}, {2, "total", {TypeKind::Decimal, 38, 0}}}; }
-Schema joined_schema() { return {{1, "user_id", {}}, {2, "left_amount", {}}, {3, "right_amount", {}}}; }
 } // namespace cspark

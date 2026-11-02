@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/stage_statistics.hpp"

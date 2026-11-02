@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"

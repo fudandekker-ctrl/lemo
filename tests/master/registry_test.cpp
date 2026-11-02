@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../worker_inventory_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../rpc_fixture.hpp"

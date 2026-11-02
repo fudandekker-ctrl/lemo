@@ -18,6 +18,8 @@
 
 RDD 不是已经物化的数据，也不是一次运行中的任务。它描述分区计算和依赖；真正派发到 Worker 的是 Task，某次执行由 Attempt 标识。RDD 可以携带分区事实，但不独立维护第二套关系优化、Join 策略或输出属性推导规则。
 
+来源 Schema 必须由实际来源发现、固定 Catalog/表格式快照或 owned 来源描述提供。TableDefinition 不再预置 user_id/amount 演示列；尚未填充的默认值不构成有效来源，已有准入校验继续拒绝缺失 Schema。测试演示 Schema 仅由 fixture 显式声明，不作为生产默认模型。
+
 ## 跨层交接
 
 ```text

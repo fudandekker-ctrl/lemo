@@ -342,6 +342,8 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 生产查询载体为 NativeQuery，来源元数据为 SourceBinding，Worker 只执行 NativeTaskFragment。LocalPlan 图类型、文本/protobuf codec、Worker Adapter、master 旧表投影及旧图 AQE 分支已删除；专属旧测试和 LocalPlan 测试注册一并删除，不建立测试转译器。当前原生故障 fixture 继续调用生产绑定和编码接口。
 
+生产 Schema 不再包含 user_id/amount、局部/最终 SUM 或 Join 演示工厂；仍在使用的工厂已隔离到 tests/schema_fixture.hpp，无消费者的 joined_schema 直接删除。TableDefinition 默认只表示尚未填充的空来源描述，带文件的构造必须显式提供 Schema，不再自动假定演示表。生产来源由 Parquet 发现、Catalog/表格式快照、read_context 或 PG owned 描述填入真实 Schema；既有来源校验继续拒绝缺失 Schema。fixture 使用同一套显式演示值，不新增测试场景。boolean_expression 也仅由 fixture 使用，已从 common 移入测试表达式构造库；生产列绑定、字面量和 CAST 助手继续保留。
+
 旧图专用的 protobuf Expression/ExpressionKindValue、IndexList 和无消费者的 DeferredErrorCode 已删除；ScalarContract 不再携带旧 LocalPlan 版本门槛；仅剩自调用的 expression_requires_acceptance 及专用 requires_acceptance 标记同步删除。当前 owned Expression、原生函数准入与求值边界继续保留。
 
 无调用方的旧 sum_type、round_even_expression 及其专用 case_expression 构造器已删除，DuckDB 适配不再保留它们的聚合 Binder 和手工舍入模拟代码。当前原生聚合构造和 PG round_even→DuckDB round_even(value, 0) 映射继续沿 native_planning；这是删除死代码，不新增计算语义或上游机制。

@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/query_service.hpp"

@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/table/iceberg_write.hpp"

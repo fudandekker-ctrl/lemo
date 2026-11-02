@@ -1,3 +1,4 @@
+#include "../schema_fixture.hpp"
 #include "cspark/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
 #include "cspark/worker/client.hpp"

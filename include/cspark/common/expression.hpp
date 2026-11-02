@@ -25,5 +25,4 @@ enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPre
 struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; };
 ScalarContract scalar_contract(const std::string &name);
 Expression null_expression(DataType type = {});
-Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children);
 } // namespace cspark

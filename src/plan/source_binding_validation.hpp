@@ -3,7 +3,7 @@
 #include <stdexcept>
 
 namespace cspark::bound_validation_detail {
-// The source descriptor contract shared by legacy bindings and graph sources.
+// The fixed source descriptor contract shared by SourceBinding and NativeQuery.
 // Checking it does not require manufacturing an identity Scan/Project tree.
 inline void validate_source_descriptor(const std::string &name, const Schema &schema,
     const std::optional<SourceSnapshot> &snapshot) {
