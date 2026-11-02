@@ -20,8 +20,8 @@ int main() {
         const auto plan = cspark::test::native_shuffle_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{
-            {{"q",0,0,2}, TaskOperation::LocalPlan, {{0,"a0",0,10},{1,"a1",3,20}}},
-            {{"q",0,1,1}, TaskOperation::LocalPlan, {{0,"b0",0,15},{1,"b1",4,25}}}};
+            {{"q",0,0,2}, {{0,"a0",0,10},{1,"a1",3,20}}},
+            {{"q",0,1,1}, {{0,"b0",0,15},{1,"b1",4,25}}}};
         auto summarize = [&](const auto &outputs) {
             const auto single = summarize_stage(plan,"q",digest,0,outputs);
             const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
@@ -63,12 +63,11 @@ int main() {
         bad[1].outputs[0].rows = 1; reject_selection(bad);
         bad = selected; bad[0].outputs[0].bytes = std::numeric_limits<uint64_t>::max();
         reject_selection(bad);
-        bad = selected; bad[0].operation = static_cast<TaskOperation>(0); reject_selection(bad);
         rejects([&] { summarize_stage(plan,"q","invalid",0,selected); });
         std::map<uint32_t,std::vector<ResultManifest>> all{{0,selected}};
         for (const auto &stage : plan.stages) if (stage.id!=0) {
             for (const auto &task : stage.tasks)
-                all[stage.id].push_back({{"q",stage.id,task.id,0},stage.operation,
+                all[stage.id].push_back({{"q",stage.id,task.id,0},
                     {{task.output_ports[0].partition,"s"+std::to_string(stage.id)+"t"+std::to_string(task.id),0,24}}});
         }
         const auto batch = summarize_stages(plan,"q",digest,all);
@@ -118,7 +117,7 @@ int main() {
             unsetenv("CSPARK_QUERY_INTERVAL_TRACE");
         }
         auto scan = cspark::test::native_partitioned_scan({"a"}, 2);
-        ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
+        ResultManifest scan_output{{"q",0,0,0},{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).port_partitions.at({0,0}).rows == 0);
         scan.stages[0].exchanges.clear();scan.stages[0].tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};
         scan.stages[0].table_output=TableOutput{0,raw_schema()};scan_output.table_output=true;scan_output.outputs.resize(1);

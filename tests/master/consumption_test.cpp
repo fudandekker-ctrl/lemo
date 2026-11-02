@@ -72,7 +72,7 @@ private:
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-port-0-part-0";
-            ResultManifest result{request.spec.identity,request.spec.operation,{{0,fs::path("/objects")/key,20,fs::file_size(file_)}}};
+            ResultManifest result{request.spec.identity,{{0,fs::path("/objects")/key,20,fs::file_size(file_)}}};
             {std::lock_guard<std::mutex> lock(mutex_);result_=result;++submissions_;}
             server_.publish(key,file_);return {0,"accepted"};
         }

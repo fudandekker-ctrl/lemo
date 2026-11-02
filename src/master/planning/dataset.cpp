@@ -29,7 +29,7 @@ bool remap_consumer_chain(const ExecutionPlan &plan, CoalescedResultPlan &result
                 reads |= input.producer && input.producer->stage_id == current;
             if (reads) { if (child) return false; child = &candidate; }
         }
-        if (!child || child->operation != TaskOperation::LocalPlan || !child->exchanges.empty()) return false;
+        if (!child || !child->exchanges.empty()) return false;
         const bool native_row = child->native_fragment &&
             child->native_fragment->partitioning.scope == NativePartitionScope::RowLocal && child->native_fragment->sources.size() == 1;
         if (!native_row) return false;
@@ -111,7 +111,7 @@ std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &p
         for (const auto &block : source->blocks) {
             const auto &identity = block.producer;
             require(identity.stage_id == parent->id,"foreign adaptive block");
-            auto manifest = manifests.emplace(identity.task_id,ResultManifest{identity,parent->operation,{}});
+            auto manifest = manifests.emplace(identity.task_id,ResultManifest{identity,{}});
             require(manifest.first->second.identity == identity,"mixed adaptive producer attempts");
             manifest.first->second.outputs.push_back(block.output);
             require(sizes.emplace(Block{parent->id,identity.task_id,block.output.port,block.output.partition},block.output.bytes).second,
@@ -241,7 +241,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     require(producer.generation > 0, "unversioned materialization");
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown adaptive consumer stage");
-    if (sink->operation != TaskOperation::LocalPlan || sink->tasks.size() < 2 || !sink->exchanges.empty()) return {};
+    if (sink->tasks.size() < 2 || !sink->exchanges.empty()) return {};
     if (!sink->physical_read || sink->physical_read->revision) return {};
     const auto &first = sink->tasks.front();
     if (first.input_ports.size() != 1 || (first.input_ports[0].kind != PartitionReadKind::Shuffle && first.input_ports[0].kind != PartitionReadKind::Narrow) ||
@@ -263,7 +263,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     std::map<Block, uint64_t> sizes;
     for (const auto &block : producer.blocks) {
         const auto &identity = block.producer;
-        auto inserted = manifests.emplace(identity.task_id, ResultManifest{identity, parent->operation, {}});
+        auto inserted = manifests.emplace(identity.task_id, ResultManifest{identity, {}});
         require(inserted.first->second.identity == identity, "mixed adaptive producer attempts");
         inserted.first->second.outputs.push_back(block.output);
         require(sizes.emplace(Block{identity.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
@@ -350,7 +350,7 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
         "Join materializations belong to different query plans");
     const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     require(stage != plan.stages.end(), "unknown adaptive Join stage");
-    if (stage->operation != TaskOperation::LocalPlan || stage->tasks.empty()) return {};
+    if (stage->tasks.empty()) return {};
     if (has_native_partition_domains(*stage)) return {};
     if(stage_id!=plan.result_stage || !stage->exchanges.empty() || !inspector ||
         stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin)return {};
@@ -399,7 +399,7 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
         if(key_type && !(*key_type==type))return {};key_type=type;
         std::map<uint32_t, ResultManifest> manifests;
         for (const auto &block : views[side]->blocks) {
-            auto inserted = manifests.emplace(block.producer.task_id, ResultManifest{block.producer, parent->operation, {}});
+            auto inserted = manifests.emplace(block.producer.task_id, ResultManifest{block.producer, {}});
             require(inserted.first->second.identity == block.producer, "mixed Join producer attempts");
             inserted.first->second.outputs.push_back(block.output);
             require(sizes[side].emplace(JoinReadProof::Block{block.producer.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
@@ -640,7 +640,6 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
                 for (const auto &input : task.inputs) if (input.producer && input.producer->stage_id == stage_id)
                     expands |= replacements.at(input.producer->task_id).size() > 1;
                 if (!expands) continue;
-                if (consumer.operation != TaskOperation::LocalPlan) return {};
                 const auto original = task.inputs;
                 std::vector<std::vector<uint32_t>> indices(original.size());
                 task.inputs.clear();

@@ -51,7 +51,7 @@ public:
                 const auto found = tasks.find(key);
                 require(found == tasks.end() || found->second.first == wire, "conflicting fixture Attempt");
                 if (found == tasks.end()) {
-                    ResultManifest result{task.spec.identity, task.spec.operation,
+                    ResultManifest result{task.spec.identity,
                         {{0, fs::path("/objects") / (key + "-port-0-part-0"), 1, 100}}};
                     tasks.emplace(key, std::make_pair(wire, encode_result_manifest(result)));
                 }

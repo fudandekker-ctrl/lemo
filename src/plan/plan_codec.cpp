@@ -12,7 +12,6 @@ namespace cspark {
 namespace {
 constexpr size_t max_bytes = 8 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
-const std::vector<std::pair<TaskOperation, std::string>> operations{{TaskOperation::LocalPlan, "local_plan"}};
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
@@ -105,7 +104,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
             << s.snapshot_id << ' ' << std::quoted(s.metadata_uri) << '\n';
     out << "stages " << plan.stages.size() << '\n';
     for (const auto &s : plan.stages) {
-        out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(std::string{})
+        out << "stage " << s.id << ' ' << "local_plan" << ' ' << std::quoted(std::string{})
             << ' ' << std::quoted(std::string{}) << '\n';
         if (physical_read) {
             out << "physical_read " << bool(s.physical_read);
@@ -205,7 +204,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     }
     r.field("stages"); const auto stages = r.count();
     for (uint64_t i = 0; i < stages; ++i) {
-        r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
+        r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); r.field("local_plan");
         require(r.quoted().empty() && r.quoted().empty(), "retired SQL/key fields must be empty");
         if (version >= 14) {
             r.field("physical_read");

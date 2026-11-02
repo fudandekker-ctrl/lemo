@@ -84,7 +84,7 @@ struct Worker {
 };
 RemoteTask task(const fs::path &root,std::string query,uint32_t stage,NativeTaskFragment fragment,
     std::vector<TaskInput> inputs,std::vector<RemoteFile> files) {
-    RemoteTask result;result.spec.identity={std::move(query),stage,0,0};result.spec.operation=TaskOperation::LocalPlan;
+    RemoteTask result;result.spec.identity={std::move(query),stage,0,0};
     result.spec.native_fragment=std::move(fragment);result.spec.inputs=std::move(inputs);result.files=std::move(files);
     result.spec.output_directory=root/("requested-"+std::to_string(stage));
     TaskInputPort port;port.port=1;
@@ -111,7 +111,7 @@ ResultManifest success(const Worker &worker,const RemoteTask &request) {
     return *status.result;
 }
 std::string key(const ResultManifest &result) {
-    return remote_task_key(result.identity)+output_suffix(result.operation,result.outputs.at(0).port,result.outputs.at(0).partition);
+    return remote_task_key(result.identity)+output_suffix(result.outputs.at(0).port,result.outputs.at(0).partition);
 }
 int64_t scalar(DuckDBExecutor &executor,const std::string &sql) {
     int64_t result=-1;

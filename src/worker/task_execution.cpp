@@ -19,8 +19,6 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     std::vector<std::string> written_hashes;
     validate_task_spec(spec);
     if (spec.output_ports.size() != 1) throw std::invalid_argument("task execution requires one output port");
-    if (spec.operation != TaskOperation::LocalPlan)
-        throw std::invalid_argument("unsupported task operation");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
         throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
@@ -49,7 +47,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             }
         }
     } incomplete{temporary};
-    ResultManifest manifest{spec.identity, spec.operation, {}, spec.table_output.has_value()};
+    ResultManifest manifest{spec.identity, {}, spec.table_output.has_value()};
     {
         auto owned = provided_executor ? nullptr : std::make_unique<DuckDBExecutor>((temporary / "spill").string());
         auto &executor = provided_executor ? *provided_executor : *owned;
@@ -84,22 +82,20 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 (input.uri.rfind("file://", 0) == 0 ? input.uri.substr(7) :
                 (input.uri.empty() ? input.path.string() : input.uri)));
         }
-        if (spec.operation == TaskOperation::LocalPlan) {
-            std::vector<TaskInputBinding> bindings;
-            for (const auto &port : spec.input_ports) {
-                TaskInputBinding binding; binding.port = port.port;
-                for (auto index : port.inputs) {
-                    if (spec.inputs[index].empty) binding.empty = true;
-                    else {
-                        binding.locations.push_back(locations[index]);
-                        binding.ranges.push_back(spec.inputs[index].range);
-                    }
+        std::vector<TaskInputBinding> bindings;
+        for (const auto &port : spec.input_ports) {
+            TaskInputBinding binding; binding.port = port.port;
+            for (auto index : port.inputs) {
+                if (spec.inputs[index].empty) binding.empty = true;
+                else {
+                    binding.locations.push_back(locations[index]);
+                    binding.ranges.push_back(spec.inputs[index].range);
                 }
-                bindings.push_back(std::move(binding));
             }
-            manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
-                executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
+            bindings.push_back(std::move(binding));
         }
+        manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
+            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
         if (hdfs) {
             const auto stats = hdfs->stats();
             std::cout << task_name(spec.identity) << " hdfs status_requests=" << stats.status_requests

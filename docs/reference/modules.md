@@ -354,7 +354,7 @@ v13描述与作用域引用归plan/frontend，native_planning仅构造固定Func
 
 旧 bound_subquery/exists/mark/parameter/series、regr_pair、range_bucket、partition_hash 及 scalar_value/slice_bounds/deferred_error 的标量注册和类型推导分支已删除。后三者的 PG 构造仍只能生成被 NativeQuery 拒绝的旧私有标量，PG 函数也只会报错；其 adapter 特判、resident 签名、安装注册已一并删除，sort_demand 的无调用签名同步退役。新初始化不创建这四个函数，不自动修改已有数据库中的旧函数定义。原生专用 subquery/outer_ref/series 表达式仍由当前 NativeQuery 合同处理。要求 LocalPlan 输出及直接调用旧 guard 的 25 个手工测试场景已删除，当前 native 注册测试保留。
 
-`worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围的 owned 描述；原生片段直接恢复到 DuckDB，复用现有 Writer、取消及完整发布合同。`TaskOperation::LocalPlan = 9` 仅保留原生 Task 的稳定操作编号和编码拼写，不包含旧图执行能力。
+`worker/task_input.hpp` 的 TaskInputBinding 拥有端口、位置、空输入和范围的 owned 描述；原生片段直接恢复到 DuckDB，复用现有 Writer、取消及完整发布合同。Task 的操作码 9 和 local_plan 拼写仅保留在线协议边界；C++ 不再维护单值操作枚举和 Stage/Task/Result 的冗余 operation 状态。
 
 旧 Task v1～v5、携带 protobuf TaskSpec 字段 5/8 的载荷和非空旧执行图槽明确拒绝。旧 LocalPlan 发布请求因此不再支持核对/释放；失败保留原恢复目录与数据，不自动删除或迁移。其他原生历史请求、Catalog 和表格式恢复不由此改变。详见[Task 协议](protocols/task.md)。
 
@@ -369,6 +369,8 @@ ExecutionPlan 不再携带可变 `result_sql`；结果投影由末端片段完�
 ExecutionPlan codec 仅保留 v13～v16 的原生外壳和当前读取安排；旧版本特征探测、解析及 FileRoundRobin 枚举已删除，历史空槽位置继续固定写出和严格校验。Stage 的原生片段要求不变，重复的非原生校验分叉已收敛。
 
 Task 编解码仅保留原生 v6～v33。已拒绝版本的可选原生载荷、旧 TableOutput 拼写、条件 range 字段分支已删除；plan_task_spec 在任务交接处要求有效原生 Stage，Worker 客户端始终执行原生能力核对。当前版本与片段格式、对象/范围/表输出的门禁和端口完整性校验继续保留。
+
+原生任务类型收敛后，Stage→Task→Result 的操作类别复制、重复比较和 Worker 分派已删除，输出 key 构造只接收端口与分区。Task/Result 的 protobuf 编码仍写入固定操作码 9，解码仍校验；计划/请求/结果文本也仍严格要求原拼写，不改当前 wire、文件 key 或历史载荷拒绝规则。业务 WriteResult 的 operation ID 与此不同，继续保留原事务/幂等职责。
 
 ClusterQueryService 只接收 NativeQuery（含 INSERT 的 SourceBinding 目标），不再提供 ClusterCompiler/SubmitSql 分支。CLI 的 cluster-submit/cluster-sql 均要求 --native-query 和 --principal；业务 SQL 的解析、权限及绑定仍由常驻 PG 完成。Query 始终持有有效原生计划，消费租约和结果 Schema 沿同一 typed 路径处理；状态查询续租，取消、Attempt 选择和发布裁决保持既有机制。
 

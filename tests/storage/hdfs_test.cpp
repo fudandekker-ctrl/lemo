@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
             std::filesystem::create_directories(root);
             cspark::TaskSpec spec;
             spec.identity = {"hdfs", 0, 0, 0};
-            spec.operation = cspark::TaskOperation::LocalPlan;
+
             spec.inputs = {{{}, 0, argv[3]}};
             const cspark::Schema schema{{1,"id",{cspark::TypeKind::BigInt},false},{2,"value",{cspark::TypeKind::BigInt},true}};
             cspark::TableDefinition source({},schema);source.object_uris={argv[3]};

@@ -110,7 +110,7 @@
 | inventory 等测试文本适配、测试专用诊断格式函数 | 后续可逐项改用类型化 fixture；无真实消费者后删除。不与 LocalPlan 核心退役混成一个大改动 |
 | RemoteFile fallback/镜像字段 | Coordinator 外部来源与 Shuffle 已选输出构造均不生成 fallback；但 Remote codec、OutputTracker 内容身份及 ShuffleReader 缺失/摘要失败回退仍消费该字段，worker_execution 覆盖此行为。删除会取消现有输入副本读取合同，须先决定旧请求的拒绝或迁移方式，不作为无调用代码直接删 |
 | 内部表 v1 snapshot bridge、旧 Catalog 与 S3/Iceberg 回执 | 持久数据兼容与回收安全问题。Worker 发布核对/释放由 CLI → NetworkClient → WorkerServer → worker_host 回调继续提供；旧 LocalPlan request.remote 已不可解码，失败先于 rename/remove，原生历史请求仍可核对。新提交已拒绝 publication。Catalog/TM 回执恢复另有权威，未据此全面审计；删除前需明确存量、迁移和回退窗口 |
-| TaskOperation 等旧名字 | 可在所属实际语义明确后另行收敛；更名不替代执行路径退役，不为名称整洁改动稳定 wire/key |
+| 固定操作码与文本占位 | C++ 单值 TaskOperation 和冗余 operation 字段已删除；保留 wire 操作码 9 与原文本拼写，继续在解码边界拒绝旧/非法操作，不为名称整洁改动稳定 wire/key |
 | 当前文档与历史结论重叠 | 随对应实现更新唯一责任文档，历史保留解释价值与证据；不能把未实施的上述方案写成已完成能力 |
 
 本次直接退役不增加上游算子或恢复机制，也不迁移已删除的旧语义。以后补能力时仍需读取对应固定上游源码与测试，并记录采用、差异和验证范围。

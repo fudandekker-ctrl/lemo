@@ -60,7 +60,7 @@ struct Comparison {
         return encode_native_task_fragment(a) == encode_native_task_fragment(b);
     }
     static bool same(const PlanStage &a, const PlanStage &b) {
-        return a.id == b.id && a.operation == b.operation &&
+        return a.id == b.id &&
             sequence(a.tasks, b.tasks) &&
             sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output) &&
             a.physical_read == b.physical_read && a.shuffle_reads == b.shuffle_reads &&

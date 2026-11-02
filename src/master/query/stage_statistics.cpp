@@ -37,7 +37,6 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
         const auto task = std::find_if(stage->tasks.begin(), stage->tasks.end(),
             [&](const auto &t) { return t.id == identity.task_id; });
         require(task != stage->tasks.end(), "unknown task");
-        require(manifest.operation == stage->operation, "wrong operation");
         validate_result_layout(plan_task_spec(plan,*stage,*task,identity,"/validate"),manifest);
         for (const auto &file : manifest.outputs) {
             require(!file.path.empty() && paths.insert(file.path.lexically_normal()).second, "duplicate or empty output path");

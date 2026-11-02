@@ -24,7 +24,6 @@
 #include <unistd.h>
 
 namespace fs = std::filesystem;
-using cspark::TaskOperation;
 using cspark::TaskState;
 using cspark::FailureKind;
 namespace {
@@ -186,7 +185,7 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
     for (uint32_t partition = 0; partition < 2; ++partition) {
         cspark::TaskSpec spec;
         spec.identity = {"kill-once", 1, partition, 0};
-        spec.operation = TaskOperation::LocalPlan;
+
         spec.inputs = cspark::test::selected_partition(maps, partition);
         spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
         spec.native_fragment=aggregate_fragment(true);

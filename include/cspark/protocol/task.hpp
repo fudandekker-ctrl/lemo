@@ -20,7 +20,6 @@ struct TaskIdentity {
 bool operator==(const TaskIdentity &left, const TaskIdentity &right);
 std::string task_name(const TaskIdentity &identity);
 
-enum class TaskOperation { LocalPlan = 9 };
 
 struct ParquetReadRange {
     uint64_t begin = 0, end = 0; // Half-open file row numbers; row-group aligned.
@@ -61,7 +60,6 @@ struct TableOutput {
 };
 struct TaskSpec {
     TaskIdentity identity;
-    TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<TaskInput> inputs;
     std::filesystem::path output_directory;
     std::vector<TaskInputPort> input_ports = {};
@@ -80,7 +78,6 @@ struct OutputFile {
 
 struct ResultManifest {
     TaskIdentity identity;
-    TaskOperation operation = TaskOperation::LocalPlan;
     std::vector<OutputFile> outputs;
     bool table_output = false;
 };
@@ -92,8 +89,8 @@ inline bool is_table_output(const ResultManifest &result) {
 }
 // Layout validation is shared by local acceptance, network mirroring and recovery.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
-std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition);
-std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t partition);
+std::string output_suffix(uint32_t port, uint32_t partition);
+std::string output_file_name(uint32_t port, uint32_t partition);
 
 // Versioned, named-field text protocol. Strings use std::quoted; readers reject
 // unsupported versions, missing fields and trailing data. This is a trusted local protocol.

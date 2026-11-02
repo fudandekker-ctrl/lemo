@@ -72,7 +72,7 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
     const Schema schema{{1,"k",{},true}};
     const TableDefinition source({selected},schema);
     const auto bound=test::scan_query_fixture("digest_input",source);
-    RemoteTask task;task.spec.identity={"normal-shuffle-digest",1,0,0};task.spec.operation=TaskOperation::LocalPlan;
+    RemoteTask task;task.spec.identity={"normal-shuffle-digest",1,0,0};
     task.spec.native_fragment=test::fixed_task_fragment(bound,{{"digest_input",source}});
     task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
     task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};

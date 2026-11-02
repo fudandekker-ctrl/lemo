@@ -16,7 +16,7 @@ void release_completed(const SchedulingHooks &hooks, const SchedulingWorker &wor
 }
 void validate_memory_selection(const RemoteTask &request, const ResultManifest &result,
     const std::vector<std::string> &hashes) {
-    check(result.identity == request.spec.identity && result.operation == request.spec.operation, "selection identity/operation mismatch");
+    check(result.identity == request.spec.identity, "selection identity/operation mismatch");
     validate_result_layout(request.spec, result);
     const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
     check(!request.publication, "retired table publication cannot be selected");
@@ -24,7 +24,7 @@ void validate_memory_selection(const RemoteTask &request, const ResultManifest &
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         const auto &file = result.outputs[i];
         check(file.path == std::filesystem::path("/objects") / (remote_task_key(result.identity) +
-            output_suffix(request.spec.operation, file.port, file.partition)), "unexpected selected artifact");
+            output_suffix(file.port, file.partition)), "unexpected selected artifact");
         check(digest(hashes[i]), "invalid output hash");
     }
 }

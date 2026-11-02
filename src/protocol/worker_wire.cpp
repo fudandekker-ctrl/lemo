@@ -138,7 +138,7 @@ NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
 wire::TaskSpec to_wire(const TaskSpec &value) {
     wire::TaskSpec result;
     *result.mutable_identity() = to_wire(value.identity);
-    result.set_operation(static_cast<wire::TaskOperationValue>(value.operation));
+    result.set_operation(wire::TASKOPERATION_LOCALPLAN);
     for (const auto &item : value.inputs) *result.add_inputs() = to_wire(item);
     result.set_output_directory(value.output_directory.string());
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
@@ -154,7 +154,6 @@ TaskSpec from_wire(const wire::TaskSpec &value) {
     TaskSpec decoded{};
     decoded.identity = from_wire(value.identity());
     if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
-    decoded.operation = static_cast<TaskOperation>(value.operation());
     for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
     decoded.output_directory = value.output_directory();
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
@@ -185,7 +184,7 @@ OutputFile from_wire(const wire::OutputFile &value) {
 wire::ResultManifest to_wire(const ResultManifest &value) {
     wire::ResultManifest result;
     *result.mutable_identity() = to_wire(value.identity);
-    result.set_operation(static_cast<wire::TaskOperationValue>(value.operation));
+    result.set_operation(wire::TASKOPERATION_LOCALPLAN);
     for (const auto &item : value.outputs) *result.add_outputs() = to_wire(item);
     result.set_table_output(value.table_output);
     return result;
@@ -194,7 +193,6 @@ ResultManifest from_wire(const wire::ResultManifest &value) {
     ResultManifest decoded{};
     decoded.identity = from_wire(value.identity());
     if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
-    decoded.operation = static_cast<TaskOperation>(value.operation());
     for (const auto &item : value.outputs()) decoded.outputs.push_back(from_wire(item));
     decoded.table_output = value.table_output();
     return decoded;
