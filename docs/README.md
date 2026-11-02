@@ -19,7 +19,7 @@
 
 ### 理解系统与正确性边界
 
-1. [总体架构](design/README.md)：理解目标、角色和状态权威。
+1. [总体架构](design/README.md)：理解目标、角色和状态权威，再沿[一次查询的端到端阅读路径](design/README.md#一次查询的端到端阅读路径)串起准备、固定读取、规划、调度、执行、结果与释放。
 2. [数据描述与规划分层](design/data-description.md)：理解来源、字段身份、Dataset/RDD 与物理属性。
 3. 按关注点读[前端](design/frontend.md)、[master](design/master.md)、[Worker](design/worker.md)或[元信息](design/metadata.md)；执行依赖和物化读[分布式执行](design/distributed-execution.md)。
 4. 涉及值语义时读[类型设计](design/types.md)和[SQL 语义参考](reference/sql-semantics.md)；涉及业务提交时读[内部事务](design/internal-transactions.md)。
