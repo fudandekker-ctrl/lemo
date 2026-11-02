@@ -99,13 +99,10 @@ const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     throw std::invalid_argument("native Stage fragment required");
 }
 
-TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const PlanTask &task,
-    const TaskIdentity &identity, const std::filesystem::path &directory) {
+namespace {
+TaskSpec task_binding(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.output_directory = directory;
-    require(stage.native_fragment.has_value(), "native Stage fragment required");
     spec.output_ports = task.output_ports;
-    spec.native_fragment = plan_native_fragment(stage, task);
-    spec.table_output = stage.table_output;
     for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
@@ -113,6 +110,28 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
         else spec.inputs.push_back({directory / ("input-" + std::to_string(i)), 0});
         spec.inputs.back().range = input.range;
     }
+    return spec;
+}
+}
+TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const PlanTask &task,
+    const TaskIdentity &identity, const std::filesystem::path &directory) {
+    require(stage.native_fragment.has_value(), "native Stage fragment required");
+    auto spec = task_binding(task, identity, directory);
+    spec.native_fragment = plan_native_fragment(stage, task);
+    spec.table_output = stage.table_output;
+    return spec;
+}
+StageTaskBase::StageTaskBase(const PlanStage &stage, uint32_t native_variant)
+    : stage_id_(stage.id), native_variant_(native_variant), table_output_(stage.table_output) {
+    require(stage.native_fragment.has_value(), "native Stage fragment required");
+    const auto &fragment = native_variant ? stage.native_variants.at(native_variant-1) : *stage.native_fragment;
+    computation_ = make_task_computation_base(fragment);
+}
+TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) const {
+    require(task.native_variant == native_variant_ && identity.stage_id == stage_id_, "Task differs from Stage base");
+    auto spec = task_binding(task, identity, directory);
+    spec.computation_base = computation_;
+    spec.table_output = table_output_;
     return spec;
 }
 // Expand only for contract checking. These computation records never become

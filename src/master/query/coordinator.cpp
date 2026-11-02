@@ -347,10 +347,13 @@ struct NetworkCoordinator::Impl {
             const auto found = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan.stages.end(), "lineage stage missing"); return *found;
         };
+        std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
         auto make_request = [&](const PlanStage &planned, const PlanTask &task) {
             auto task_build_timer = task_scheduler->control_timings()->measure(ControlTimings::TaskBuild);
             RemoteTask request;
-            request.spec = plan_task_spec(plan, planned, task, {query, planned.id, task.id, 0}, "/network/output");
+            auto &base = task_bases[{planned.id, task.native_variant}];
+            if (!base) base = std::make_shared<const StageTaskBase>(planned, task.native_variant);
+            request.spec = base->bind(task, {query, planned.id, task.id, 0}, "/network/output");
             request.spec.inputs.clear();
             for (const auto &input : task.inputs) {
                 if (!input.uri.empty() || input.empty) {
@@ -490,6 +493,7 @@ struct NetworkCoordinator::Impl {
             static_assert(std::is_nothrow_swappable_v<ExecutionPlan>, "adaptive plan installation must not allocate");
             using std::swap;
             swap(plan, next_plan);
+            task_bases.clear(); // In-flight Tasks retain their previous immutable bases.
             coordinator_scope.complete();activation_scope.complete();
             };
             if (source_groups.empty()) prepare_one(nullptr,nullptr);

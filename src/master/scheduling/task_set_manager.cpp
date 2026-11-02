@@ -512,7 +512,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
                     if (prepare) prepare(request); }
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
-                    request = decode_remote_task(encode_remote_task(request)); }
+                    request = make_remote_task_snapshot(std::move(request)); }
                 return std::move(request);
             }, completion(i, scheduler));
             if (work) state.preparing = std::move(*work);

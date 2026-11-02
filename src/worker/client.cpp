@@ -255,7 +255,7 @@ std::future<int> NetworkClient::submit_async(const std::string &incarnation, con
     *call->request.mutable_task() = protobuf::to_wire(task);
     call->reply.completed = std::move(completed);
     auto result = call->reply.promise.get_future();
-    if (task.spec.native_fragment) call->native_spec = task.spec;
+    if (task_native_fragment(task.spec)) call->native_spec = task.spec;
     call->start();
     return result;
 }
