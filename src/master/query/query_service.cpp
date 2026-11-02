@@ -610,7 +610,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         require(command=="status" || command=="query_status" || command=="cancel" || command=="release","unknown command");
         const auto id=call.id; identity(id);
-        std::unique_lock<std::mutex> guard(mutex);
+        std::unique_lock<std::mutex> guard(mutex,std::defer_lock);
+        if(command=="query_status") {
+            // Contention is a retryable transport condition, never a Query
+            // terminal state or a successful consumer renewal.
+            if(!guard.try_lock())throw WorkerBusy("query status registry busy; retry the same query");
+        } else guard.lock();
         const auto found=queries.find(id);
         if(command=="cancel" && found==queries.end()) {
             if(fs::exists(root/".released-ids"/id)){response.state="terminal";return response;}
@@ -713,11 +718,25 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *QueryStatus(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::QueryStatus *response) override {
-        return server->dispatch(context,[this,request,response] {
+        // Like Health, this reaction must never wait for role work. The handler
+        // only try-locks the registry and copies bounded status metadata. In
+        // particular it must not queue behind cancellation or scheduler notices
+        // in the lifecycle pool: those can wait for an execution fence.
+        auto *reactor=context->DefaultReactor();
+        grpc::Status status;
+        if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"status request cancelled"};
+        else try {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();
             const auto value=handle("query_status",call);*response=value.status;
-        },true);
+        } catch(const WorkerBusy &error) {
+            status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};
+        } catch(const std::exception &error) {
+            status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};
+        } catch(...) {
+            status={grpc::StatusCode::INTERNAL,"unknown status handler failure"};
+        }
+        reactor->Finish(status);return reactor;
     }
     grpc::ServerUnaryReactor *QueryArtifact(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::QueryArtifact *response) override {
@@ -858,7 +877,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             std::unique_lock<std::mutex> guard(mutex);
             wake.wait_for(guard,std::chrono::milliseconds(10));
             for (auto it=callers.begin();it!=callers.end();) {
-                if (it->done->load()) { it->thread.join(); it=callers.erase(it); }
+                if (it->done->load()) {
+                    auto finished=std::move(*it);it=callers.erase(it);
+                    guard.unlock();finished.thread.join();guard.lock();
+                }
                 else ++it;
             }
             if(stopping)return;
@@ -891,17 +913,24 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
             const auto compiled=writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal);
             const auto &plan=compiled;
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                if(q->cancel_accepted || stopping){q->state="cancelled";finish_execution(*q);return;}
+            }
             const auto planning_ns=elapsed_ns(planning_started);
             intervals.record("planning",planning_started);
             const auto initialization_started=std::chrono::steady_clock::now();
             auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
             const auto initialization_ns=elapsed_ns(initialization_started);
             intervals.record("initialization",initialization_started);
+            auto description=describe_plan(plan);
+            bool cancel_after_install=false;
             {
                 std::lock_guard<std::mutex> guard(mutex);
-                q->execution=execution;q->phase=QueryPhase::Execution;q->execution_plan=describe_plan(plan);
-                if (q->cancel_accepted || stopping) execution->request_cancel();
+                q->execution=execution;q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);
+                cancel_after_install=q->cancel_accepted || stopping;
             }
+            if(cancel_after_install)execution->request_cancel();
             if(writing) {
                 auto selected=execution->execute_table(plan);
                 {

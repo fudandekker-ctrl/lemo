@@ -458,6 +458,8 @@ master 使用 4 工作线程、最多 64 排队作业的独立取数池。下载
 
 ## 消费租约、终态与写入
 
+PG 的 QueryStatus 在原查询身份上，对短暂通信错误及登记锁 Busy 使用固定 10 秒连续失败预算和可取消退避（50ms 至最多 250ms）；单次 RPC 仍为原配置截止，默认 500ms。成功响应由 master 接受续租，Busy 不续租，已过期/释放消费者不能复活；明确失败、取消或永久错误不重试。预算耗尽报告状态未知的 08006，写入继续保守分类为 08007，不扩大 Submit、写入或取数重放范围。状态读取只做无等待快照；计划描述、执行器取消及已结束线程 join 在查询登记锁外。
+
 类型化提交起即有消费租约，默认 30 秒。重复 Submit、QueryStatus/QueryArtifact、OpenResult、FetchBatch 续租；frontend 在等待和 Portal 挂起时也须定期查询状态。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。释放 tombstone 阻止迟到重执行。
 
 写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。

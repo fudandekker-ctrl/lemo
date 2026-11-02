@@ -6,7 +6,6 @@
 namespace cspark {
 void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
     AqeTelemetry::Scope validation(telemetry, AqeTelemetry::MaterializationValidate);
-    validate_plan(plan);
     ExecutionPlan owned_plan;
     if (validated) {
         if (validated->query_ != query_ || !same_adaptive_plan(plan, validated->plan_))

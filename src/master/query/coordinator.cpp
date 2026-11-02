@@ -411,7 +411,6 @@ struct NetworkCoordinator::Impl {
                 if(sources.size()==2)source_groups.emplace(*sources.begin(),*sources.rbegin());
             }
             const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
-            auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
             if (!sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
@@ -431,47 +430,40 @@ struct NetworkCoordinator::Impl {
             if (!materialized || ((sink.shuffle_reads.empty() && !sink.physical_read) && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
             for(const auto *source:{materialized,secondary})if(source)
                 adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
+            if(!adaptive_writer) {
+                auto init_timer=task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
+                AqeTelemetry::Scope writer_init(&aqe_telemetry,AqeTelemetry::RecordWriterInit);
+                adaptive_writer.emplace(plan,query);
+            }
             AdaptiveDecisionDiagnostic choice;
-            std::optional<AdaptiveResultPlan> decision;
-            if(physical_plan && secondary)decision=replan_physical_stage(*physical_plan,plan,id,*materialized,*secondary,adaptive_rules);
-            if(!decision)decision=select_adaptive_plan(plan, id, *materialized, secondary, adaptive_rules,&choice);
+            aqe_telemetry.context(id,activated_revision+1);
+            check_cancelled();
+            AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
+            auto decision=adaptive_writer->select_and_append(plan,id,*materialized,secondary,adaptive_rules,&choice,
+                physical_plan.get(),[&](AdaptiveResultPlan candidate) {
+                    check_cancelled();
+                    for(const auto stage_id:candidate.revised_stages) {
+                        const auto revised=std::find_if(candidate.plan.stages.begin(),candidate.plan.stages.end(),
+                            [&](const auto &stage){return stage.id==stage_id;});
+                        check(revised!=candidate.plan.stages.end(),"adaptive revised stage missing");
+                        for(const auto &task:revised->tasks) {
+                            const auto spec=plan_task_spec(candidate.plan,*revised,task,
+                                {query,revised->id,task.id,0},"/network/output");
+                            if(!task_scheduler->supports_task_locked(spec))return false;
+                        }
+                    }
+                    return true;
+                },&aqe_telemetry,task_scheduler->control_timings().get());
             const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached};
             if(decision && decision->rule!=AdaptiveRule::Coalesce)
                 adaptive_diagnostics.record(AdaptivePhase::Candidate,AdaptiveOutcome::Selected,decision->rule);
             else adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.coalesce)],AdaptiveRule::Coalesce,{},0,0,choice.coalesce_reason.c_str());
-            decision_timer.stop();
-            if (!decision) return;
-            for (const auto stage_id : decision->revised_stages) {
-                const auto revised = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
-                    [&](const auto &stage) { return stage.id == stage_id; });
-                check(revised != decision->plan.stages.end(), "adaptive revised stage missing");
-                for (const auto &task : revised->tasks) {
-                    const auto spec = plan_task_spec(decision->plan, *revised, task,
-                        {query, revised->id, task.id, 0}, "/network/output");
-                    if (!task_scheduler->supports_task_locked(spec)) return;
-                }
-            }
-            auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
-            aqe_telemetry.context(id, activated_revision + 1);
-            AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
-            check_cancelled();
-            AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
-            if (!adaptive_writer) adaptive_writer.emplace(plan, query);
-            writer_init.stop();
-            // DAGScheduler holds the scheduler state lock across preparation.
-            // Validate the current materialization and candidate through the
-            // live plan owner; OutputTracker owns immutable Attempt selections.
-            {
-                AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
-                AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
-                if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry, physical_plan.get(), &adaptive_rules)) {
+            if(!decision) {
+                if(choice.coalesce_reason=="revision-budget")
                     adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);
-                    return;
-                }
-                proof_scope.complete();
+                return;
             }
-            record_trace.stop();
-            record_timer.stop();
+            proof_scope.complete();
             auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
             aqe_telemetry.context(id, ++activated_revision);
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);

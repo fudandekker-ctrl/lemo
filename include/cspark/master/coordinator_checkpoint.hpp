@@ -1,10 +1,12 @@
 #pragma once
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/master/planning.hpp"
 
 namespace cspark {
 namespace physical { class PhysicalNode; }
 class AqeTelemetry;
+class ControlTimings;
 struct AdaptiveResultPlan;
 struct Materialization;
 struct AdaptivePhysicalPlan;
@@ -15,6 +17,13 @@ public:
     AdaptivePlanState(const ExecutionPlan &original, std::string query);
     const std::map<uint32_t,std::shared_ptr<const physical::PhysicalNode>> &physical_revisions() const { return physical_revisions_; }
     ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_, computations_}; }
+    // Runtime-owned generation and admission share one candidate. The predicate
+    // receives a value copy and cannot change the candidate used as proof.
+    std::optional<AdaptiveResultPlan> select_and_append(const ExecutionPlan &current,
+        uint32_t stage, const Materialization &source, const Materialization *secondary,
+        const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
+        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptiveResultPlan)> &admit,
+        AqeTelemetry *telemetry = nullptr, ControlTimings *control = nullptr);
     bool append(const ExecutionPlan &current, const Materialization &source,
         const AdaptiveResultPlan &decision, const Materialization *secondary = nullptr,
         AqeTelemetry *telemetry = nullptr, const AdaptivePhysicalPlan *physical = nullptr,

@@ -152,12 +152,16 @@ ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan
                 "region variant changes output or computation format");
         std::map<uint32_t, PlanStage> computations;
         std::map<uint32_t, uint32_t> identities;
+        TaskSpecValidator validator;
+        std::map<uint32_t,NativeTaskRegion> regions;
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size(), "unknown region Task variant");
             const auto &fragment = plan_native_fragment(stage, task);
             require(is_native_region(fragment), "region Stage mixes ordinary variants");
-            validate_task_spec(plan_task_spec(plan, stage, task, {"region-proof",stage.id,task.id,0}, "/validate"));
-            const auto region = decode_native_region(fragment);
+            validator.validate(plan_task_spec(plan, stage, task, {"region-proof",stage.id,task.id,0}, "/validate"));
+            auto cached = regions.find(task.native_variant);
+            if (cached == regions.end()) cached = regions.emplace(task.native_variant,decode_native_region(fragment)).first;
+            const auto &region = cached->second;
             for (size_t n = 0; n < region.nodes.size(); ++n) {
                 const auto &node = region.nodes[n]; const bool root = n + 1 == region.nodes.size();
                 auto identity = identities.find(node.identity);
@@ -169,10 +173,9 @@ ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan
                 computation.id = identity->second;
                 uint32_t variant = 0;
                 if (!computation.native_fragment) computation.native_fragment = node.fragment;
-                else if (encode_native_task_fragment(*computation.native_fragment) != encode_native_task_fragment(node.fragment)) {
-                    const auto encoded = encode_native_task_fragment(node.fragment);
+                else if (!same_native_task_fragment(*computation.native_fragment,node.fragment)) {
                     auto found = std::find_if(computation.native_variants.begin(), computation.native_variants.end(),
-                        [&](const auto &value) { return encode_native_task_fragment(value) == encoded; });
+                        [&](const auto &value) { return same_native_task_fragment(value,node.fragment); });
                     if (found == computation.native_variants.end()) {
                         computation.native_variants.push_back(node.fragment); variant = computation.native_variants.size();
                     } else variant = 1 + (found - computation.native_variants.begin());
@@ -296,12 +299,13 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 variant.partitioning.scope != NativePartitionScope::Single,
                 "native variant changes output or complete-domain task scope");
         }
+        TaskSpecValidator validator;
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size() &&
                 (!task.native_variant || stage.native_fragment.has_value()), "unknown native Task variant");
             require(!task.partition_id || stage.native_fragment.has_value(), "logical native partition on legacy Stage");
             require(tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "duplicate task");
-            validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
+            validator.validate(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             total_inputs += task.inputs.size();
             for (const auto &output : task.output_ports) total_blocks += partitioned_output(output.layout) ? output.buckets : 1;
             if(total_blocks>100000 || total_inputs>100000)throw PlanCapacityExceeded("physical graph metadata limit");

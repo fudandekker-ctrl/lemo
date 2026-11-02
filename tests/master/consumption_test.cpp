@@ -34,6 +34,23 @@ using cspark::test::read_remote_result;
 namespace fs=std::filesystem;
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
 std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
+// QueryStatus contention is an observation failure, not an execution failure.
+// Retry only that idempotent observation within the fixture's existing budget.
+class ConsumptionClient : public FixtureClient {
+public:
+    using FixtureClient::FixtureClient;
+    std::string service(const std::string &text) {
+        const bool observation = text.rfind("CSPARK_CLUSTER 1 query_status ",0)==0;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout_ms_);
+        for (;;) {
+            try { return FixtureClient::service(text); }
+            catch (const WorkerBusy &) {
+                if (!observation || std::chrono::steady_clock::now()>=deadline) throw;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+    }
+};
 // Deterministic Worker-side gates: status holds before result selection;
 // close_query holds after Coordinator publication/failure but before service
 // handoff. No test hooks or sleeps are added to the production master.
@@ -171,7 +188,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
-    FixtureClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
+    ConsumptionClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
     call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
     call("submit_cursor_plan 1 \"recover\" 1 \"reader\" "+quote(wire));
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -207,7 +224,7 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
-    FixtureClient client(service.endpoint(),1000);
+    ConsumptionClient client(service.endpoint(),1000);
     const auto call=[&](const std::string &request){return client.service(cluster_request(request));};
     call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
     const auto await_terminal=[&](const std::string &id) {
@@ -235,7 +252,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
         },consumption);
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true);worker.release();worker.block_renewal();
     struct Unblock {TerminalWorker &worker;~Unblock(){worker.release_renewal();}} unblock{worker};
-    FixtureClient client(service.endpoint(),1000);
+    ConsumptionClient client(service.endpoint(),1000);
     const auto call=[&](const std::string &request){return client.service(cluster_request(request));};
     call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
     call("submit_cursor_plan 1 \"renewing\" 1 \"reader\" "+quote(wire));
@@ -291,7 +308,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
                 return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
-        FixtureClient client(service.endpoint(),2000);
+        ConsumptionClient client(service.endpoint(),2000);
         auto call=[&](const std::string &body){return client.service(cluster_request(body));};
         call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
         call("submit_plan 1 \"race\" 1 \"reader\" "+quote(wire));
@@ -368,7 +385,7 @@ int main(){
                 return compile_native_query(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);
             },{500,20});
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
-        WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
+        WorkerRegistration registration(service.endpoint(),worker,50);ConsumptionClient client(service.endpoint(),1000);
         auto call=[&](const std::string &s){return client.service(cluster_request(s));};
         auto submit=[&](const std::string &id,const std::string &principal="reader"){
             return call("submit_plan 1 "+quote(id)+" 2 "+quote(principal)+" "+quote(wire));};

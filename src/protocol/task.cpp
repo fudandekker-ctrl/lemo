@@ -62,14 +62,15 @@ void check_identity(const TaskIdentity &id) {
     require(!id.query_id.empty() && id.query_id.find('\0') == std::string::npos, "invalid query identity");
 }
 
-void check_spec(const TaskSpec &spec) {
+void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = nullptr) {
     const auto *fragment = task_native_fragment(spec);
     check_identity(spec.identity);
     for (const auto &port : spec.output_ports)
         require(port.key_fields.empty() || (port.layout == OutputLayout::Hash && !port.key_field &&
             port.key_fields.size() >= 2 && port.key_fields.size() <= max_entries), "invalid composite Hash representation");
     require(fragment != nullptr, "native task fragment required; LocalPlan is retired");
-    if (!spec.computation_base) validate_native_task_fragment(*fragment);
+    if (!spec.computation_base && (!validated || !same_native_task_fragment(*validated,*fragment)))
+        validate_native_task_fragment(*fragment);
     check_path(spec.output_directory);
     require(spec.inputs.size() <= max_entries && spec.input_ports.size() == fragment->sources.size(),
         "native fragment input count mismatch");
@@ -307,6 +308,12 @@ std::string task_name(const TaskIdentity &id) {
 }
 
 void validate_task_spec(const TaskSpec &spec) { check_spec(spec); }
+void TaskSpecValidator::validate(const TaskSpec &spec) {
+    check_spec(spec,fragment_ ? &*fragment_ : nullptr);
+    if (spec.computation_base) { fragment_.reset(); return; }
+    if (!fragment_ || !same_native_task_fragment(*fragment_,*spec.native_fragment))
+        fragment_ = *spec.native_fragment;
+}
 void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     require((fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 19 || fragment.format_version == 20 || fragment.format_version == 21 || fragment.format_version == 22 || fragment.format_version == 23 || fragment.format_version == 24 || fragment.format_version == 25 || fragment.format_version == 26 || fragment.format_version == 27) && fragment.engine_version == "v2.0.0" &&
         fragment.build_id == native_fragment_build_id, "unsupported native fragment format/engine/build");

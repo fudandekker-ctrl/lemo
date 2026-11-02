@@ -9,6 +9,9 @@ class ValidatedAdaptivePlan {
     friend class AdaptivePlanState;
     friend class MaterializationState;
     ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query, const std::vector<uint32_t> &computations) : plan_(plan), query_(query), computations_(computations) {}
+public:
+    bool matches(const ExecutionPlan &plan, const std::string &query) const;
+private:
     const ExecutionPlan &plan_;
     const std::string &query_;
     const std::vector<uint32_t> &computations_;
@@ -58,15 +61,14 @@ struct Comparison {
         return a.port == b.port && a.schema == b.schema;
     }
     static bool same(const NativeTaskFragment &a, const NativeTaskFragment &b) {
-        return encode_native_task_fragment(a) == encode_native_task_fragment(b);
+        return same_native_task_fragment(a,b);
     }
     static bool same(const PlanStage &a, const PlanStage &b) {
         return a.id == b.id &&
             sequence(a.tasks, b.tasks) &&
             sequence(a.exchanges, b.exchanges) && optional(a.table_output, b.table_output) &&
             a.physical_read == b.physical_read && a.shuffle_reads == b.shuffle_reads &&
-            sequence(a.native_variants,b.native_variants) && bool(a.native_fragment) == bool(b.native_fragment) &&
-            (!a.native_fragment || encode_native_task_fragment(*a.native_fragment) == encode_native_task_fragment(*b.native_fragment));
+            sequence(a.native_variants,b.native_variants) && optional(a.native_fragment,b.native_fragment);
     }
     static bool same_header(const ExecutionPlan &a, const ExecutionPlan &b) {
         return a.partition_count == b.partition_count && a.partition_rule == b.partition_rule &&
@@ -80,5 +82,8 @@ struct Comparison {
 } // namespace adaptive_comparison_detail
 inline bool same_adaptive_plan(const ExecutionPlan &a, const ExecutionPlan &b) {
     return adaptive_comparison_detail::Comparison::same(a, b);
+}
+inline bool ValidatedAdaptivePlan::matches(const ExecutionPlan &plan, const std::string &query) const {
+    return query == query_ && same_adaptive_plan(plan,plan_);
 }
 } // namespace cspark

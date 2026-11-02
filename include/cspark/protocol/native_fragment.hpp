@@ -110,6 +110,23 @@ struct NativeTaskFragment {
     std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
     std::vector<NativeOutputLineage> output_lineage; // Format21: direct retained columns only.
 };
+// Exact owned-value equality; this does not establish protocol validity.
+inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {
+    bool sources_equal = a.sources.size() == b.sources.size();
+    for (size_t i = 0; sources_equal && i < a.sources.size(); ++i)
+        sources_equal = a.sources[i].port == b.sources[i].port &&
+            a.sources[i].identity == b.sources[i].identity && a.sources[i].schema == b.sources[i].schema;
+    // Equality of owned values is not a second validation/serialization pass.
+    return a.format_version == b.format_version && a.engine_version == b.engine_version &&
+        a.build_id == b.build_id && a.payload == b.payload && sources_equal &&
+        a.output_schema == b.output_schema && a.partitioning == b.partitioning &&
+        a.state_codec == b.state_codec && a.topn == b.topn && a.composition == b.composition &&
+        a.window == b.window && a.window_frames == b.window_frames && a.any_join == b.any_join &&
+        a.set_operations == b.set_operations && a.window_values == b.window_values &&
+        a.subqueries == b.subqueries && a.values == b.values && a.window_ranges == b.window_ranges &&
+        a.generators == b.generators && a.partition_pairs == b.partition_pairs &&
+        a.join_keys == b.join_keys && a.range == b.range && a.output_lineage == b.output_lineage;
+}
 // A Stage executes this whole graph as one native plan. Internal edges carry
 // values, not file coordinates; constituent contracts remain independently
 // checkable at the master and Worker. Node references are 1-based/topological.

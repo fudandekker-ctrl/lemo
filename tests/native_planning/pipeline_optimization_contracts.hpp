@@ -647,6 +647,53 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     rules.coalesce=false;
     check(!select_adaptive_plan(plan,sink->id,view,nullptr,rules,&choice) &&
         choice.coalesce==AdaptiveCandidateResult::Disabled,"disabled coalesce diagnostic lost");
+    AdaptivePlanState runtime(plan,"coalesce-contract");
+    const auto snapshot=make_plan_snapshot(plan,"coalesce-contract");
+    check(snapshot->wire()==wire && same_adaptive_plan(snapshot->plan(),plan),
+        "single-validation snapshot changed wire/graph contracts");
+    auto independent=plan;const auto owned_snapshot=make_plan_snapshot(independent,"coalesce-contract");
+    independent.stages.front().native_fragment->payload+=" mutated";
+    check(same_adaptive_plan(owned_snapshot->plan(),plan),"snapshot retained caller-mutable values");
+    for(unsigned fault=0;fault<3;++fault) {
+        auto invalid=plan;
+        if(fault==0)invalid.stages.front().native_fragment.reset();
+        if(fault==1)invalid.partition_count=0;
+        if(fault==2)invalid.stages.front().tasks.push_back(invalid.stages.front().tasks.front());
+        rejected=false;
+        try {(void)make_plan_snapshot(invalid,"coalesce-contract");}
+        catch(const std::exception &){rejected=true;}
+        check(rejected,"single-validation snapshot accepted malformed graph");
+    }
+    rules.coalesce=true;
+    auto declined=runtime.select_and_append(plan,sink->id,view,nullptr,rules,&choice,nullptr,
+        [](AdaptiveResultPlan){return false;});
+    check(!declined && runtime.validated_plan().matches(plan,"coalesce-contract"),"declined candidate advanced adaptive state");
+    auto changed_source=view;
+    rejected=false;
+    try {(void)runtime.select_and_append(plan,sink->id,changed_source,nullptr,rules,&choice,nullptr,
+        [&](AdaptiveResultPlan){++changed_source.generation;return true;});}
+    catch(const std::exception &){rejected=true;}
+    check(rejected && runtime.validated_plan().matches(plan,"coalesce-contract"),"changed materialization advanced adaptive state");
+    auto generated=runtime.select_and_append(plan,sink->id,view,nullptr,rules,&choice,nullptr,
+        [](AdaptiveResultPlan copy){copy.plan.strategy_reason="caller mutation";return true;});
+    check(generated && same_adaptive_plan(generated->plan,decision->plan),"single-pass revision changed canonical candidate");
+    check(generated->snapshot && generated->snapshot->query()=="coalesce-contract" &&
+        same_adaptive_plan(decode_plan(generated->snapshot->wire(),"coalesce-contract"),generated->plan),
+        "runtime candidate lost independently decodable admission snapshot");
+    const auto runtime_proof=runtime.validated_plan();
+    check(runtime_proof.matches(generated->plan,"coalesce-contract") &&
+        !runtime_proof.matches(generated->plan,"another-query"),"adaptive proof lost query/plan identity");
+    OutputTracker runtime_outputs(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+    auto modified=generated->plan;modified.stages.front().native_fragment->build_id+="-changed";
+    rejected=false;
+    try {runtime_outputs.replace_unstarted_tasks(modified,generated->revised_stages,nullptr,&runtime_proof);}
+    catch(const std::exception &){rejected=true;}
+    check(rejected,"validated revision allowed changed native build identity");
+    runtime_outputs.replace_unstarted_tasks(generated->plan,generated->revised_stages,nullptr,&runtime_proof);
+    rejected=false;
+    try {(void)runtime.select_and_append(modified,sink->id,view,nullptr,rules,&choice,nullptr,{});}
+    catch(const std::exception &){rejected=true;}
+    check(rejected,"single-pass revision accepted changed current state");
     AdaptivePlanState accepted(plan,"coalesce-contract");
     check(accepted.append(plan,view,*decision),"physical revision failed live proof validation");
     const auto validated=accepted.validated_plan();
@@ -883,6 +930,11 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         check(encode_plan(decode_plan(encode_plan(decision->plan,"partition-pair-proof"),"partition-pair-proof"),"partition-pair-proof")==encode_plan(decision->plan,"partition-pair-proof"),"pair plan codec mismatch");
         AdaptivePlanState state(program,"partition-pair-proof");
         check(state.append(program,inputs[0],*decision,&inputs[1],nullptr,program.adaptive.get(),&rules),"physical candidate canonical proof rejected");
+        AdaptivePlanState runtime_state(program,"partition-pair-proof");
+        auto generated=runtime_state.select_and_append(program,id,inputs[0],&inputs[1],rules,nullptr,
+            program.adaptive.get(),[](AdaptiveResultPlan){return true;});
+        check(generated && same_adaptive_plan(generated->plan,decision->plan),"runtime physical candidate differs from full proof");
+
         auto forged=*decision;auto &changed=*std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==id;});
         changed.native_fragment->payload.push_back('x');bool rejected=false;
         try {AdaptivePlanState invalid(program,"partition-pair-proof");invalid.append(program,inputs[0],forged,&inputs[1],nullptr,program.adaptive.get(),&rules);}catch(const std::exception &){rejected=true;}

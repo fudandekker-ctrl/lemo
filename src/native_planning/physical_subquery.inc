@@ -106,7 +106,15 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
                   bool preserve_scalar_guards = false, bool retain_evaluation = false) {
     // A private grouping-input region has a public boundary, but owns every
     // intermediate type inside it. No internal aggregate state enters a wire Schema.
-    try {check_materialized_types(root.types);}catch(const std::invalid_argument &){return false;}
+    try {
+        for (auto type : root.types) {
+            // Finite native closures may expose an existing lossless native-value
+            // codec, but may not turn aggregate states into business results.
+            if (private_intermediates && retain_evaluation && native_value_codec_type(type) && !type.IsAggregateState())
+                type = d::LogicalType::BLOB;
+            check_materialized_types({type});
+        }
+    } catch (const std::invalid_argument &) { return false; }
     std::set<uint64_t> local_ctes;
     std::function<void(d::LogicalOperator &)> owners=[&](d::LogicalOperator &node) {
         if(node.type==d::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)
@@ -194,7 +202,10 @@ bool evaluation_closure(d::LogicalOperator &op) {
     };
     inspect(op);
     return limits && (op.type == K::LOGICAL_LIMIT || op.type == K::LOGICAL_MATERIALIZED_CTE) &&
-        !op.HasSideEffects() && !has_order(op) && closed_input(op, true, false, false, true);
+        !op.HasSideEffects() && !has_order(op) &&
+        // Only the closed region boundary is transported. Native window/aggregate
+        // intermediates (for example SUM(BIGINT)'s HUGEINT) stay inside DuckDB.
+        closed_input(op, true, true, false, true);
 }
 
 // Ordering and windows over a self-contained root own one complete local row domain.
@@ -208,6 +219,29 @@ bool independent_ordered(d::LogicalOperator &root) {
     inspect(inspect, root);
     return (window || has_order(root)) && !root.HasSideEffects() && !root.HasVolatileExpressions() &&
         native_fragment_sources(root).empty() && closed_input(root, true, true, true);
+}
+
+// An optimizer-generated aggregate may deduplicate native tuples before its
+// scalar result is available. Such tuples are task-local values, not Shuffle
+// keys. Select a closed domain before lowering any of its private boundaries.
+bool private_aggregate_family(d::LogicalOperator &op) {
+    using K = d::LogicalOperatorType;
+    if (op.type != K::LOGICAL_PROJECTION && op.type != K::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+        op.type != K::LOGICAL_MATERIALIZED_CTE && op.type != K::LOGICAL_CROSS_PRODUCT) return false;
+    if (op.HasSideEffects() || op.HasVolatileExpressions() || has_order(op)) return false;
+    bool aggregate = false, private_value = false, state = false;
+    const auto inspect = [&](const auto &self, d::LogicalOperator &node) -> void {
+        aggregate |= node.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY;
+        for (const auto &type : node.types) {
+            state |= type.IsAggregateState();
+            if (native_value_codec_type(type)) continue;
+            try { check_materialized_types({type}); }
+            catch (const UnsupportedTypeEncoding &) { private_value = true; }
+        }
+        for (auto &child : node.children) self(self, *child);
+    };
+    inspect(inspect, op);
+    return aggregate && private_value && !state && closed_input(op, true, true, true);
 }
 
 // Preserve the upstream compress/aggregate/restore island as one computation.
@@ -484,7 +518,9 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                              bool grouping_private_state = false, bool grouping_private_input = false,
                              bool evaluation_domain = false, bool compression_domain = false,
                              bool aggregate_finalize_domain = false, bool grouped_finalize_domain = false,
-                             bool aggregate_demand_domain = false, bool independent_ordered_domain = false) {
+                             bool aggregate_demand_domain = false, bool independent_ordered_domain = false,
+                             bool private_aggregate_domain = false) {
+    require(!private_aggregate_domain || private_aggregate_family(op), "unproven private aggregate domain");
     require(!independent_ordered_domain || (path.empty() && independent_ordered(op)),
         "unproven independent ordered region domain");
     require(!aggregate_demand_domain || (!grouping && !grouping_private_state && !grouping_private_input &&
@@ -937,15 +973,17 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.semantic_families = {aggregate_demand_domain ? "aggregate_demand" : "evaluation_demand"};
         auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
         freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
-    } else if(private_grouping || compression_domain || aggregate_finalize_domain) {
+    } else if(private_grouping || compression_domain || aggregate_finalize_domain || private_aggregate_domain) {
         p::SingleRegionSpec spec;
         spec.reason=p::SingleRegionReason::ClosedNativeRegion;
         spec.computation=ref;
-        spec.closure_reason=aggregate_finalize_domain ? "native global aggregate and final projection" :
+        spec.closure_reason=private_aggregate_domain ? "native aggregate with private intermediate values" :
+            aggregate_finalize_domain ? "native global aggregate and final projection" :
             compression_domain ? "native string compression aggregate and restore" :
             grouping_private_state ? "private native GroupingSets state cascade" :
             "complete native GroupingSets input domain";
-        spec.semantic_families={aggregate_finalize_domain ? "global_aggregate_finalize" :
+        spec.semantic_families={private_aggregate_domain ? "private_aggregate" :
+            aggregate_finalize_domain ? "global_aggregate_finalize" :
             compression_domain ? "compressed_aggregate" :
             grouping_private_state ? "grouping_sets_state" : "grouping_sets_input"};
         auto closed_node=std::make_unique<p::SingleRegionNode>(description,std::move(spec));

@@ -1439,6 +1439,8 @@ struct NativePlanningSession::Impl {
             return result;
         }
         // Optimizer-generated state cascades use ordinary typed PP boundaries.
+        if (private_aggregate_family(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, false, false, true);
         const auto demand = evaluation.outputs.find(&op);
         if (!state_aggregates && demand != evaluation.outputs.end() &&
             demand->second.kind == native_query_detail::DemandKind::Complete &&
@@ -1753,6 +1755,8 @@ struct NativePlanningSession::Impl {
                         supported = compressed_aggregate_family(*body.root);
                     else if (spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"})
                         supported = global_aggregate_finalize_family(*body.root);
+                    else if (spec.semantic_families == std::vector<std::string>{"private_aggregate"})
+                        supported = private_aggregate_family(*body.root);
                 }
                 break;
             }
