@@ -100,6 +100,8 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 `pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
 
+C++ `native_physical_pipeline_test` 的无参数入口仅执行关系/分布式计算组；独立边界合同通过 `--tests native_physical_boundaries`，聚合状态/内部值 codec 通过 `--tests native_state_codec`。这三个入口合起来承接原默认入口，均保留 60 秒超时与原资源计费；两个迁出组复用固定文件/Schema 夹具但不启动 Worker。与执行场景共享查询对象的证明保留在原组，独立的 32 个检查及原公共 HUGEINT 能力拒绝迁至边界组，三个 codec 检查迁至 codec 组；不新增场景或改变计算策略。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出的合同。本批执行、边界、codec 及现有四个优化/窗口入口均通过，制品和时间记录归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)；不据此声明全仓通过。
+
 Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具职责](README.md#已拆分场景的断言所有权)。`worker_execution_test` 默认只执行计算组，输入、输出和 Shuffle 通过已注册入口选择；旧 `--buffered-writer-only` 与 `--multi-file-input-only` 仍保留原专项语义。
 
 ## 本地 TPC-DS 功能观测

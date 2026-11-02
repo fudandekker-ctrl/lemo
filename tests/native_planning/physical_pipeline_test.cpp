@@ -2156,16 +2156,22 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
     }
 }
 
+#include "pipeline_boundary_checks.hpp"
 #include "window_limit_contracts.hpp"
 
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
-        std::string(argv[1])=="--optimizations-only")) && !(argc==3 && std::string(argv[1])=="--optimization-group")) {
+        std::string(argv[1])=="--optimizations-only")) && !(argc==3 && (std::string(argv[1])=="--optimization-group" ||
+            std::string(argv[1])=="--pipeline-group"))) {
         std::cerr<<"unknown physical pipeline scenario\n";return 1;
     }
     if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
         try { test::audit_native_optimizer_inputs(audit); return 0; }
         catch (const std::exception &error) { std::cerr<<error.what()<<std::endl; return 1; }
+    }
+    const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
+    if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "codec") {
+        std::cerr << "unknown physical pipeline group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
     try {
@@ -2189,7 +2195,6 @@ int main(int argc,char **argv) {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
-        verify_default_execution_regions(tables);
         if((argc==2 && std::string(argv[1])=="--optimizations-only") ||
             (argc==3 && std::string(argv[1])=="--optimization-group")) {
             const std::string group=argc==3 ? argv[2] : "pipelines";
@@ -2219,9 +2224,6 @@ int main(int argc,char **argv) {
             }
             fs::remove_all(root);return 0;
         }
-        window_nonnull_output_contracts(tables);
-        null_safe_boolean_proof_contracts(tables);
-        scalar_null_skipping_proof_contracts(tables);
         const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
         write(allnull,"(1,NULL),(2,NULL)");
         write(wide_a,"(1,9223372036854775807),(2,NULL)");
@@ -2236,17 +2238,17 @@ int main(int argc,char **argv) {
         auto nonnull_schema = schema;
         for (auto &field : nonnull_schema) field.nullable = false;
         tables.emplace("nn", TableDefinition({nonnull_file}, nonnull_schema));
-        closed_window_proof_contracts(tables);
-        integer_series_nonnull_contracts(tables);
-        empty_output_nonnull_contracts();
-        union_local_contracts(tables);
-        grouped_union_proof_contract(tables);
         const auto left = "read_parquet([" + sql_string(a.string()) + "," + sql_string(b.string()) + "])";
         const auto right = "read_parquet(" + sql_string(r.string()) + ")";
-        test::verify_native_source_statistics(tables);
-        test::state_codec_contracts::aggregate_state_contracts();
-        test::state_codec_contracts::wide_integer_contracts();
-        test::state_codec_contracts::struct_value_contracts();
+        if (pipeline_group != "execution") {
+            if (pipeline_group == "boundaries") verify_pipeline_boundaries(tables);
+            else {
+                test::state_codec_contracts::aggregate_state_contracts();
+                test::state_codec_contracts::wide_integer_contracts();
+                test::state_codec_contracts::struct_value_contracts();
+            }
+            fs::remove_all(root); return 0;
+        }
         std::vector<Scenario> scenarios;
         // One finest group spans both source files. Exporting its state must
         // not emit one independently finalized row per source partition.
@@ -2474,16 +2476,6 @@ int main(int argc,char **argv) {
                 "SELECT a.k,b.k FROM (SELECT * FROM "+left+" ORDER BY k,v LIMIT 2) a "+join+
                 " (SELECT * FROM "+right+" ORDER BY k,v LIMIT 1) b ON a.k=b.k ORDER BY a.k LIMIT 2",true});
         }
-        test::verify_exchange_reuse_contracts(tables);
-        verify_statistics_handoff(tables);
-        verify_broadcast_selection(tables);
-        verify_shared_read_identities(tables);
-        test::verify_fragment_port_contracts();
-        verify_fragment_local_ports(tables);
-        test::verify_cte_scope_contracts();
-        test::verify_evaluation_demand_contracts();
-        test::verify_grouping_input_contracts(tables);
-        verify_nested_grouping_states(tables);
         auto global=global_finalize_query(tables,"l");
         verify_global_aggregate_finalize(global,tables);
         auto limited_global=limited_global_finalize_query(tables,"l");
@@ -2617,29 +2609,6 @@ int main(int argc,char **argv) {
             " UNION ALL SELECT CASE WHEN k>1 THEN 'catalog_ch02' ELSE NULL END,v::DOUBLE FROM "+left+") u GROUP BY channel"});
         scenarios.push_back({"compressed_aggregate_empty",compressed_aggregate_query(tables,"empty"),
             "SELECT NULL::VARCHAR channel,NULL::DOUBLE total WHERE false"});
-        verify_closed_input_contracts(tables);
-        verify_zero_column_row_domains();
-        verify_seed_contracts(tables);
-        verify_expression_key_contracts(tables);
-        verify_input_read_contracts(join,tables);
-        verify_frozen_computation_contracts(tables);
-        verify_local_computation_contracts(tables);
-        verify_remaining_computation_contracts(tables);
-        verify_range_computation_contracts(tables);
-        reject_public_result_tampering(tables);
-        reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
-        reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
-        // Keep the unconnected wide-integer intermediate visible as a gap;
-        // do not silently normalize it into a narrower public decimal.
-        bool hugeint_rejected = false;
-        try {
-            compile_native_query(aggregate_query(tables.at("l"),true,true), tables, 3);
-        } catch (const std::invalid_argument &error) {
-            if (std::string(error.what()).find("unsupported encoded DuckDB type: HUGEINT") != 0) throw;
-            hugeint_rejected = true;
-        }
-        check(hugeint_rejected, "SUM(BIGINT) intermediate capability changed; review this explicit gap");
-        std::cout << "GAP SUM(BIGINT): unsupported encoded DuckDB type: HUGEINT" << std::endl;
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

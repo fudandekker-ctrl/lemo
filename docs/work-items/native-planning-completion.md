@@ -738,6 +738,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 本批最终报告 `runs/test-runner/20261102T093637Z-0ad9aa2a/report.json`：core 21.02 秒、ordering 12.07 秒、protocol 7.01 秒、windows 34.10 秒、window_values 14.47 秒全部通过；runner 39 项、documentation 6 项通过。独立入口实际观察原关系/函数撤权、排序参数错误、Portal 分批/回滚、真实派发后取消及会话恢复、窗口边界和 NTILE 类型/函数 ACL。产品实现未变，仅补本次拆分入口的验证；未重跑其他原生组或全仓，不覆盖 counts 已知浮点失败，也不把耗时比较作提速结论。
 
+### C++ 物理流水线的独立边界与 codec 拆分
+
+`native_physical_pipeline` 保留原关系场景、双 Worker 执行、行袋/错误及与场景查询对象耦合的物理证明。32 个独立检查（默认执行区域、类型/非空/行域、统计/广播选择、端口/CTE/需求/grouping、输入/冻结计算/篡改拒绝）及原公共 HUGEINT 能力拒绝迁至 `native_physical_boundaries`；聚合状态、宽整数与 STRUCT 三个 codec 检查迁至 `native_state_codec`。调用体不改，input-read 检查重建原 Join 输出槽前提；独立检查的唯一所有权移出原默认/优化别名，避免继续由无关组隐式承接。新增 `--pipeline-group boundaries|codec|execution` 选择，默认仍执行 execution；原 optimization/window-limit 分支保留各自场景，默认注册包含全部迁出组。三组保留 60 秒和来源 resource_2，不调整 SQL、数据、错误/预期/故障或性能配置。边界与 codec 是使用真实固定内核/序列化/PP 的 IT，不因未启 Worker 就标成 UT，也不据此声称真实网络/分布式执行通过。职责归[测试架构](../testing/README.md#已拆分场景的断言所有权)。
+
+本批最终报告 `runs/test-runner/20261102T094322Z-f0677d3f/report.json`：pipeline 44.40 秒、boundaries 14.58 秒、state_codec 0.67 秒、reuse 47.70 秒、adaptive 15.20 秒、optimizations 20.14 秒、window_group_limit 9.11 秒全部通过；runner 39 项、documentation 6 项通过。选择覆盖同一 C++ 制品的全部现行入口及新分派/标签合同；编译与注册预检先完成，原数据/超时/resource_2 未调整。边界/codec 迁出后，关系场景组仍包括算子组合、状态收尾和错误需求等混合内容，后续可按查询对象依赖继续拆分；本轮不扩成产品修复、覆盖补齐或提速。未重跑 PG/全仓，复用此前未变产品制品的 PG 证据，counts 浮点缺口和 ROLLUP 未定位记录仍保留。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
