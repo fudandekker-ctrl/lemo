@@ -293,7 +293,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     DAGScheduler dag(plan, outputs);
     std::vector<uint32_t> unstarted;
     for (const auto &stage : plan.stages) unstarted.push_back(stage.id);
-    dag.validate_unstarted_tasks(plan, unstarted);
+    dag.replace_unstarted_tasks(plan, unstarted, [] {});
     DAGScheduler::Callbacks hooks;
     if (preselected) {
         ResultManifest result{{"dag",10,0,0},{{0,"/preselected/part-0",1,100}}};
@@ -310,7 +310,9 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return work;
     };
     hooks.completed = [&](uint32_t id) {
-        rejects([&] { dag.validate_unstarted_tasks(plan, {id}); });
+        bool installed = false;
+        rejects([&] { dag.replace_unstarted_tasks(plan, {id}, [&] { installed = true; }); });
+        check(!installed, "attempted Stage reached adaptive output installation");
         std::lock_guard<std::mutex> lock(gate->mutex);
         check(gate->published.insert(id).second, "Stage completed twice");
     };

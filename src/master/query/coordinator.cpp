@@ -13,6 +13,7 @@
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/uri.hpp"
 #include <charconv>
+#include <type_traits>
 #include <cstdlib>
 #include <sys/resource.h>
 #include <limits>
@@ -480,19 +481,23 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
             AdaptiveDiagnostics::Scope activation_scope(&adaptive_diagnostics,AdaptivePhase::Activation);
             const auto validated = adaptive_writer->validated_plan();
-            // This owner used to reject an already-attempted Stage only after
-            // output/Shuffle state had changed. Preflight it on the serialized
-            // query event path; each owner still checks its own installation.
-            dag.validate_unstarted_tasks(decision->plan, decision->revised_stages);
-            AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
-            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
-            output_scope.complete();
+            // Prepare the Coordinator snapshot before any output owner changes.
+            // DAG prepares its domains once, then invokes this installation on
+            // the same serialized turn before committing those prepared sets.
+            auto next_plan = decision->plan;
             AdaptiveDiagnostics::Scope stage_scope(&adaptive_diagnostics,AdaptivePhase::StageInstall);
-            dag.replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            dag.replace_unstarted_tasks(next_plan, decision->revised_stages, [&] {
+                AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
+                outputs->replace_unstarted_tasks(next_plan, decision->revised_stages, &aqe_telemetry, &validated);
+                output_scope.complete();
+            }, &aqe_telemetry);
             stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
-            plan = decision->plan;coordinator_scope.complete();activation_scope.complete();
+            static_assert(std::is_nothrow_swappable_v<ExecutionPlan>, "adaptive plan installation must not allocate");
+            using std::swap;
+            swap(plan, next_plan);
+            coordinator_scope.complete();activation_scope.complete();
             };
             if (initial.shuffle_reads.empty()) prepare_one(nullptr,nullptr);
             else for (const auto &sources : source_groups) {
