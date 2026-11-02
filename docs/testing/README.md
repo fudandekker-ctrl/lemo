@@ -271,9 +271,11 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
-| `native_physical_pipeline` | IT：关系场景、与具体查询对象耦合的物理证明、双 Worker 结果/错误与 oracle 的交接 | 独立边界和 codec 检查迁出；保留原执行场景、checked CAST/需求错误和异构 Union/Broadcast 读取 |
+| `native_physical_pipeline` | IT：关系场景、与具体查询对象耦合的物理证明、双 Worker 结果/错误与 oracle 的交接 | 独立边界、codec、映射读取及运行错误组迁出；保留关系结果矩阵及与查询对象耦合的物理证明 |
 | `native_physical_boundaries` | IT：owned Query→固定内核→PP/片段的独立类型/非空/行域、端口/作用域/需求、统计/广播选择和篡改拒绝 | `--pipeline-group boundaries`，不启动 Worker；重建原 input-read Join 前提，原能力拒绝仍保留 |
 | `native_state_codec` | IT：聚合状态与内部 HUGEINT/UHUGEINT/受控 STRUCT 的 pack/unpack、跨实例值及拒绝边界 | `--pipeline-group codec`，真实 DuckDB 实例；不声称网络或分布式聚合执行 |
+| `native_physical_mapping` | IT：异构 Union、结果/输入列置换/子集、Top-N 映射、必需列遗漏拒绝、Hash/Gather/Broadcast probe 读取 | `--pipeline-group mapping`，独立双 Worker；原物理修改、oracle 行袋/顺序与拒绝断言保留 |
+| `native_physical_errors` | IT：聚合最终 CAST/正需求错误、Join 谓词 CAST 错误、Worker 拒绝伪造非等值载荷 | `--pipeline-group errors`，独立双 Worker；同时核对原 oracle 错误及产品反馈，不以规划拒绝替代执行错误 |
 | `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations` | IT：分别拥有 Exchange/Hash 复用，coalesce/广播，窄管线/Union/计算键及组合 | 各自独立双 Worker fixture，原优化断言按组迁入，保持 60 秒超时；`native_window_group_limit` 独立 |
 | `pg_resident_windows` / `pg_resident_relations` / `pg_resident_values` / `pg_resident_aqe` | E2E：分别拥有窗口、关系组合、值/参数及 live AQE | 从默认大包迁出，独立模块显式接收夹具；原断言、SQL、双 Worker/三分区和超时保留，逐项边界见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_native_query` / `pg_native_query_*` | E2E：基础查询/Explain、标量参数、Join、作用域/集合、窗口、聚合各自拥有原生交接断言 | 六个独立 fixture 会话，原双 Worker/五分区与 180 秒超时保留；缓存撤权随 Prepared Statement 归属迁移，公共 oracle/Explain helper 不执行其他场景；见[入口说明](runner.md#resident-专项的夹具与公共检查) |

@@ -744,6 +744,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 本批最终报告 `runs/test-runner/20261102T094322Z-f0677d3f/report.json`：pipeline 44.40 秒、boundaries 14.58 秒、state_codec 0.67 秒、reuse 47.70 秒、adaptive 15.20 秒、optimizations 20.14 秒、window_group_limit 9.11 秒全部通过；runner 39 项、documentation 6 项通过。选择覆盖同一 C++ 制品的全部现行入口及新分派/标签合同；编译与注册预检先完成，原数据/超时/resource_2 未调整。边界/codec 迁出后，关系场景组仍包括算子组合、状态收尾和错误需求等混合内容，后续可按查询对象依赖继续拆分；本轮不扩成产品修复、覆盖补齐或提速。未重跑 PG/全仓，复用此前未变产品制品的 PG 证据，counts 浮点缺口和 ROLLUP 未定位记录仍保留。
 
+### C++ 执行组的映射读取与运行错误拆分
+
+从原执行组完整迁出字段/端口映射与 Exchange 读取块到 `native_physical_mapping`：异构 Union 输入及冻结槽篡改、五种结果/输入/Top-N/子集映射、缺列拒绝、Hash/Gather/Broadcast probe 读取；checked final CAST 的普通/混合聚合、正 Limit/Join 需求错误、非等值谓词 CAST 和 Worker 载荷伪造拒绝迁至 `native_physical_errors`。两个执行块仅改变缩进，token 对照一致；独立组重建原 Join 槽序、全局聚合最终 CAST、非等值/可失败谓词及 BroadcastRight 前提，原 oracle/错误文本/行袋/顺序和拒绝断言不改。默认入口保留关系场景矩阵及其查询对象耦合证明，新组各自通过原注册 Coordinator、双 Worker、三分区编译执行，使用同一固定文件/Schema 夹具；保留 60 秒、resource_2 和默认集合成员，不增加覆盖、调小数据或改故障/超时。职责归[夹具表](../testing/README.md#已拆分场景的断言所有权)，产品实现与浮点键能力不变。
+
+本批最终报告 `runs/test-runner/20261102T094936Z-ba33a2fe/report.json`：pipeline 14.36 秒、mapping 1.31 秒、errors 0.78 秒、boundaries 4.40 秒、state_codec 0.32 秒、reuse 17.50 秒、adaptive 5.27 秒、optimizations 6.14 秒、window_group_limit 3.65 秒全部通过；runner 39 项、documentation 6 项通过。所选九个 C++ 入口覆盖同一制品的新分派与既有别名，原关系结果矩阵、映射 oracle/拒绝及实际错误反馈全部保留。产品实现未变，未重跑 PG/全仓；不以此次耗时和旧报告比较作提速结论。关系场景的聚合、Join、排序等结果矩阵仍在默认 execution，后续按查询对象依赖继续拆分；浮点键、额外覆盖和提速后置。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。

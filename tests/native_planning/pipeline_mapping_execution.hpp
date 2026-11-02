@@ -1,0 +1,177 @@
+#pragma once
+// Included after the native query builders; each group owns a registered two-Worker fixture.
+void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
+    WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
+    const std::string &left, const std::string &right) {
+    auto join = test::join_query_fixture(tables,"l","r");
+    test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
+        {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});
+    const auto r = root / "right.parquet";
+    namespace p = cspark::physical;
+    {
+        auto query = test::join_query_fixture(tables,"l","r");
+        query.native_blocks[0].joins.back().condition = comparison_expression("=",integer_expression(1),integer_expression(1));
+        test::query_outputs(query,{{"lk",test::query_column(query,1,"k")},{"lv",test::query_column(query,1,"v")},
+            {"rk",test::query_column(query,2,"k")},{"rv",test::query_column(query,2,"v")}});
+        auto build = build_native_physical_query(query,tables);
+        auto contract = build.plan.plan().result(); const auto producer = contract.root;
+        const auto wide = build.plan.plan().output(producer).columns;
+        check(wide.size()==4,"heterogeneous Union wide source was pruned");
+        p::OutputRef narrow;
+        for (const auto &entry : build.plan.plan().nodes()) {
+            if (entry.second->kind()!=p::PhysicalNodeKind::Source) continue;
+            const auto &source = build.plan.plan().sources().at(dynamic_cast<const p::SourceNode &>(*entry.second).parameters().source);
+            if (source.ranges.size()==1 && source.ranges[0].location==r.string()) narrow={entry.first,0};
+        }
+        check(bool(narrow.node),"heterogeneous Union lost its narrow source");
+        const auto small = build.plan.plan().output(narrow).columns;
+        check(small.size()==2,"heterogeneous Union narrow source was pruned");
+        p::InputPort a; a.port=0; a.producer=producer; a.columns={wide[3],wide[0]};
+        a.bindings={{3,0,wide[3].value},{0,1,wide[0].value}};
+        p::InputPort b; b.port=1; b.producer=narrow; b.columns={small[1],small[0]};
+        b.bindings={{1,0,small[1].value},{0,1,small[0].value}};
+        auto c=a; c.port=2; c.columns={wide[0],wide[3]}; c.bindings={{0,0,wide[0].value},{3,1,wide[3].value}};
+        auto x=wide[0],y=wide[0]; x.value=p::ValueId(10000); y.value=p::ValueId(10001);
+        x.name="first_value"; y.name="second_value";
+        p::NodeDescription union_node{p::NodeId(101),{a,b,c},{{0,p::DatasetId(101),{x,y}}},{},{}};
+        build.plan.add_node(std::make_unique<p::UnionAllNode>(union_node,p::UnionAllSpec{}));
+        contract.root={p::NodeId(101),0}; contract.columns={x,y};
+        contract.bindings={{0,0,x.value},{1,1,y.value}}; build.plan.set_result(contract);
+        auto prepared = p::prepare_physical_plan(std::move(build.plan));
+        auto partitioned = p::lower_physical_partitions(prepared);
+        auto lowered = p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if (request.kind==p::PhysicalNodeKind::UnionAll) {
+                auto forged=request; forged.union_phase.reset(); bool rejected=false;
+                try { encode_native_region(*build.session,forged); } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"Union phase could be omitted from an adapted input");
+                forged=request;
+                if (*request.union_phase==p::UnionFragmentPhase::Concatenate)
+                    std::swap(forged.inputs[0].source_columns[0],forged.inputs[0].source_columns[1]);
+                else std::swap(forged.inputs[0].bindings[0].source_ordinal,forged.inputs[0].bindings[1].source_ordinal);
+                rejected=false;
+                try { encode_native_region(*build.session,forged); } catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"Union phase accepted a changed slot mapping");
+            }
+            return encode_native_region(*build.session,request);
+        });
+        test::RegisteredCoordinator coordinator(root/"heterogeneous-union",{first.endpoint(),second.endpoint()});
+        const auto result = coordinator.execute(lowered.execution);
+        auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+        const auto reference = "SELECT r.v,l.k FROM "+left+" l CROSS JOIN "+right+" r UNION ALL SELECT v,k FROM "+right+
+            " UNION ALL SELECT l.k,r.v FROM "+left+" l CROSS JOIN "+right+" r";
+        auto expected=rows(db,reference); std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
+        check(actual==expected,"heterogeneous Union physical slot execution differs from oracle");
+        std::cout<<"PASS heterogeneous Union input slots"<<std::endl;
+    }
+    for (int mode=0; mode<5; ++mode) {
+        auto query = test::scan_query_fixture("l",tables.at("l"));
+        if (mode==2) test::query_outputs(query,{{"value",cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})},
+            {"key",test::query_column(query,1,"k")}});
+        if (mode==4) {
+            query.native_blocks[0].order={{test::query_column(query,1,"v"),true,true},
+                {test::query_column(query,1,"k"),false,false}};
+            query.native_blocks[0].has_slice=true;query.native_blocks[0].limit=3;
+        }
+        auto build = build_native_physical_query(query,tables,{});
+        auto contract = build.plan.plan().result();
+        std::string expected_sql;
+        if (mode<2) {
+            const auto original = contract.columns;
+            check(original.size()==2,"mapping fixture width");
+            contract.columns = mode==0 ? p::Columns{original[1],original[0]} : p::Columns{original[1]};
+            contract.bindings.clear();
+            for (size_t i=0;i<contract.columns.size();++i) {
+                contract.columns[i].name="mapped_"+std::to_string(i);
+                contract.bindings.push_back({static_cast<uint32_t>(i==0?1:0),static_cast<uint32_t>(i),contract.columns[i].value});
+            }
+            build.plan.set_result(contract);
+            expected_sql=mode==0?"SELECT v,k FROM "+left:"SELECT v FROM "+left;
+        } else if (mode==2) {
+            const auto &node=dynamic_cast<const p::PartitionLocalNode &>(build.plan.plan().node(contract.root.node));
+            auto description=node.description();auto &input=description.inputs.front();
+            check(input.columns.size()==2,"permuted projection fixture width");
+            auto missing = build.plan.clone();
+            auto bad_description = description;
+            bad_description.inputs[0].columns={input.columns[1]};
+            bad_description.inputs[0].bindings={{1,0,input.columns[1].value}};
+            std::vector<p::PhysicalNodePtr> bad_nodes;
+            bad_nodes.push_back(std::make_unique<p::PartitionLocalNode>(bad_description,node.parameters()));
+            missing.replace_nodes(std::move(bad_nodes));
+            auto bad_prepared=p::prepare_physical_plan(std::move(missing));
+            auto bad_partitioned=p::lower_physical_partitions(bad_prepared);
+            bool rejected=false;
+            try {
+                p::lower_physical_stages(bad_prepared,bad_partitioned,[&](const p::FragmentRequest &request) {
+                    return encode_native_region(*build.session,request);
+                });
+            } catch (const p::InvalidPhysicalPlan &error) {
+                if (std::string(error.what()) != "invalid_physical_plan: fragment input mapping omits a required column") throw;
+                rejected=true;
+            }
+            check(rejected,"mapped input silently omitted a referenced value");
+            std::swap(input.columns[0],input.columns[1]);
+            input.bindings={{0,1,input.columns[1].value},{1,0,input.columns[0].value}};
+            std::vector<p::PhysicalNodePtr> changed;
+            changed.push_back(std::make_unique<p::PartitionLocalNode>(description,node.parameters()));
+            build.plan.replace_nodes(std::move(changed));
+            expected_sql="SELECT CAST(v AS DOUBLE),k FROM "+left;
+        } else if (mode==4) {
+            const auto &node=dynamic_cast<const p::TopNNode &>(build.plan.plan().node(contract.root.node));
+            auto description=node.description();auto &input=description.inputs.front();
+            check(input.columns.size()==2,"TopN mapping fixture width");
+            std::swap(input.columns[0],input.columns[1]);
+            input.bindings={{0,1,input.columns[1].value},{1,0,input.columns[0].value}};
+            std::vector<p::PhysicalNodePtr> changed;
+            changed.push_back(std::make_unique<p::TopNNode>(description,node.parameters()));
+            build.plan.replace_nodes(std::move(changed));
+            contract.columns={contract.columns[0]};contract.bindings={{0,0,contract.columns[0].value}};
+            build.plan.set_result(contract);
+            expected_sql="SELECT k FROM "+left+" ORDER BY v DESC NULLS FIRST,k NULLS LAST LIMIT 3";
+        } else {
+            const auto producer=contract.root;
+            const auto original=build.plan.plan().output(producer).columns;
+            check(original.size()==2,"subset exchange fixture width");
+            p::InputPort input;input.port=0;input.producer=producer;input.columns={original[1]};
+            input.bindings={{1,0,original[1].value}};
+            p::NodeDescription exchange{p::NodeId(100),{input},{{0,p::DatasetId(100),{original[1]}}},{},{}};
+            p::ExchangeSpec exchange_spec;exchange_spec.mode=p::ExchangeMode::Gather;
+            build.plan.add_node(std::make_unique<p::ExchangeNode>(exchange,exchange_spec));
+            p::InputPort branch;branch.port=0;branch.producer={p::NodeId(100),0};branch.columns={original[1]};
+            branch.bindings={{0,0,original[1].value}};
+            auto repeated=branch;repeated.port=1;
+            auto output=original[1];output.value=p::ValueId(10000);output.name="mapped_value";
+            p::NodeDescription union_node{p::NodeId(101),{branch,repeated},{{0,p::DatasetId(101),{output}}},{},{}};
+            build.plan.add_node(std::make_unique<p::UnionAllNode>(union_node,p::UnionAllSpec{}));
+            contract.root={p::NodeId(101),0};contract.columns={output};contract.bindings={{0,0,output.value}};
+            build.plan.set_result(contract);
+            expected_sql="SELECT v FROM "+left+" UNION ALL SELECT v FROM "+left;
+        }
+        auto prepared=p::prepare_physical_plan(std::move(build.plan));
+        auto partitioned=p::lower_physical_partitions(prepared);
+        auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            return encode_native_region(*build.session,request);
+        });
+        test::RegisteredCoordinator coordinator(root/("mapping-"+std::to_string(mode)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(lowered.execution);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+        auto expected=rows(db,expected_sql);
+        if (mode!=4) {std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());}
+        if (actual!=expected) {
+            for (const auto &row : actual) {std::cerr<<"actual "<<mode;for(const auto &cell:row)std::cerr<<" "<<(cell?*cell:"NULL");std::cerr<<'\n';}
+            for (const auto &row : expected) {std::cerr<<"expected "<<mode;for(const auto &cell:row)std::cerr<<" "<<(cell?*cell:"NULL");std::cerr<<'\n';}
+        }
+        check(actual==expected,"mapped physical execution differs from oracle");
+        std::cout<<"PASS physical mapping "<<mode<<std::endl;
+    }
+    for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
+        const auto lowered=broadcast_input_plan(join,tables,mode);
+        test::RegisteredCoordinator coordinator(root/("probe-read-"+std::to_string(static_cast<int>(mode))),
+            {first.endpoint(),second.endpoint()});
+        const auto output=coordinator.execute(lowered.execution);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+        auto expected=rows(db,"SELECT l.k,l.v AS lv,r.v AS rv FROM "+left+" l JOIN "+right+" r ON l.k=r.k");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"exchanged Broadcast probe differs from oracle");
+        std::cout<<"PASS Broadcast probe read "<<static_cast<int>(mode)<<std::endl;
+    }
+}
