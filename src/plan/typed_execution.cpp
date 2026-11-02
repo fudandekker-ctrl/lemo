@@ -1,6 +1,5 @@
 #include "cspark/plan/plan.hpp"
 #include <algorithm>
-#include <array>
 #include <functional>
 #include <map>
 #include <set>
@@ -24,78 +23,63 @@ std::set<Block> blocks(const PlanStage &stage, uint32_t port) {
     }
     return result;
 }
-void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
-    const bool paired = std::any_of(stage.tasks.front().input_ports.begin(), stage.tasks.front().input_ports.end(), [](const auto &p) {
-        return p.kind == PartitionReadKind::SkewPairLeft || p.kind == PartitionReadKind::SkewPairRight;
-    });
-    std::array<uint32_t, 2> ports{}, key_fields{};
-    std::array<DataType, 2> key_types{};
 
-    const auto &fragment = *stage.native_fragment;
-    require(fragment.partitioning.scope == NativePartitionScope::SkewJoin &&
-            fragment.partitioning.keys.size() == 2 && stage.id == plan.result_stage && stage.exchanges.empty(),
-            "invalid native skew Join scope");
-    for (uint32_t side = 0; side < 2; ++side) {
-        const auto &key = fragment.partitioning.keys[side];
-        ports[side] = key.port; key_fields[side] = key.field;
-        const auto source = std::find_if(fragment.sources.begin(), fragment.sources.end(),
-            [&](const auto &value) { return value.port == key.port; });
-        require(source != fragment.sources.end(), "native skew source missing");
-        const auto field = std::find_if(source->schema.begin(), source->schema.end(),
-            [&](const auto &value) { return value.id == key.field; });
-        require(field != source->schema.end(), "native skew key missing");
-        key_types[side] = field->type;
-    }
-    require(ports[0] != ports[1], "native skew source roles overlap");
 
-    uint32_t bucket_count = 0;
-    std::map<uint32_t, std::set<Block>> build_buckets;
-    for (uint32_t side = 0; side < 2; ++side) {
-        const auto &first = stage.tasks.front();
-        const auto read = std::find_if(first.input_ports.begin(), first.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
-        require(read != first.input_ports.end() && !read->inputs.empty(), "missing skew Join read");
-        const auto &ref = *first.inputs[read->inputs[0]].producer;
-        const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == ref.stage_id; });
-        const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(), [&](const auto &e) { return e.id == read->exchange; });
-        require(exchange != parent->exchanges.end() && exchange->kind == ExchangeKind::Hash &&
-                (!side || exchange->buckets == bucket_count), "skew Join bucket domain mismatch");
-        bucket_count = exchange->buckets;
-        require(exchange->key_fields.empty() && key_fields[side] == exchange->key_field && key_types[0] == key_types[1],
-                "skew Join key differs from exchange");
-        if (side) for (const auto &block : blocks(*parent, ref.port)) build_buckets[std::get<2>(block)].insert(block);
-    }
-    std::map<std::set<Block>, std::set<Block>> pair_groups;
-    std::map<Block, const std::set<Block> *> left_owners;
-    for (const auto &task : stage.tasks) {
-        require(task.input_ports.size() == 2 && task.output_ports.size() == 1 && task.output_ports[0].layout == OutputLayout::Single &&
-                task.output_ports[0].partition == 0, "invalid skew Join task shape");
-        std::optional<uint32_t> bucket;
-        std::array<std::set<Block>, 2> parts;
-        for (uint32_t side = 0; side < 2; ++side) {
-            const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
-            require(read != task.input_ports.end() && read->kind == (paired ? (side ? PartitionReadKind::SkewPairRight : PartitionReadKind::SkewPairLeft) :
-                    (side ? PartitionReadKind::SkewBuild : PartitionReadKind::SkewProbe)) &&
-                    !read->inputs.empty(), "skew Join read role mismatch");
-            auto &selected = parts[side];
-            for (auto index : read->inputs) {
-                const auto &ref = *task.inputs[index].producer;
-                require(!bucket || *bucket == ref.partition, "skew task mixes buckets"); bucket = ref.partition;
-                selected.emplace(ref.task_id, ref.port, ref.partition);
-            }
-            if (side && !paired) require(selected == build_buckets.at(*bucket), "skew build does not replicate its complete bucket");
-        }
-        if (paired) {
-            auto group = pair_groups.emplace(parts[0], std::set<Block>{}).first;
-            for (const auto &block : parts[0]) {
-                const auto owner = left_owners.emplace(block, &group->first);
-                require(owner.second || owner.first->second == &group->first, "overlapping distinct skew left groups");
-            }
-            for (const auto &block : parts[1])
-                require(group->second.insert(block).second, "repeated skew block pair");
+// Each left block group has a disjoint ownership domain. Its paired right
+// groups cover the complete matching bucket exactly once, proving the full
+// Cartesian block-pair domain without enumerating individual row pairs.
+void validate_partition_pairs(const ExecutionPlan &plan, const PlanStage &stage) {
+    const auto &fragment=*stage.native_fragment;
+    require(fragment.partition_pairs && fragment.partitioning.keys.size()==2 && stage.native_variants.empty(),"unqualified partition pairs");
+    using Ref=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+    std::map<std::set<Ref>,std::set<Ref>> pairs;
+    std::map<Ref,std::set<Ref>> owners;
+    std::map<uint32_t,std::set<Ref>> complete_right;
+    std::set<Ref> complete_left,seen_left;
+    std::optional<uint32_t> buckets;
+    std::optional<DataType> key_type;
+    for(size_t side=0;side<2;++side) {
+        const auto key=fragment.partitioning.keys.at(side);
+        const auto &first=stage.tasks.front();
+        const auto port=std::find_if(first.input_ports.begin(),first.input_ports.end(),[&](const auto &p){return p.port==key.port;});
+        require(port!=first.input_ports.end() && !port->inputs.empty(),"missing partition pair port");
+        const auto ref=*first.inputs.at(port->inputs.front()).producer;
+        const auto parent=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &p){return p.id==ref.stage_id;});
+        require(parent!=plan.stages.end(),"missing partition pair producer");
+        const auto ex=std::find_if(parent->exchanges.begin(),parent->exchanges.end(),[&](const auto &e){return e.id==port->exchange && e.port==ref.port;});
+        require(ex!=parent->exchanges.end() && ex->kind==ExchangeKind::Hash && ex->key_fields.empty() && ex->key_field==key.field &&
+            (!buckets || *buckets==ex->buckets),"partition pair Hash domain mismatch");buckets=ex->buckets;
+        const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &p){return p.port==key.port;});
+        require(source!=fragment.sources.end(),"missing partition pair Schema");
+        const auto field=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &f){return f.id==key.field;});
+        require(field!=source->schema.end() && (!key_type || *key_type==field->type),"partition pair key type mismatch");key_type=field->type;
+        for(const auto &b:blocks(*parent,ref.port)) {
+            Ref value{parent->id,std::get<0>(b),std::get<1>(b),std::get<2>(b)};
+            if(side)complete_right[std::get<2>(b)].insert(value);else complete_left.insert(value);
         }
     }
-    for (const auto &group : pair_groups)
-        require(group.second == build_buckets.at(std::get<2>(*group.first.begin())), "incomplete skew block-pair coverage");
+    for(const auto &task:stage.tasks) {
+        require(task.input_ports.size()==2,"partition pair arity");
+        std::set<Ref> selected[2];std::optional<uint32_t> bucket;
+        for(size_t side=0;side<2;++side) {
+            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==fragment.partitioning.keys[side].port;});
+            require(port!=task.input_ports.end() && port->kind==PartitionReadKind::PartitionPairs && !port->inputs.empty(),"partition pair read kind");
+            for(auto i:port->inputs) {
+                require(task.inputs.at(i).producer.has_value(),"partition pair needs selected output");
+                const auto &r=*task.inputs.at(i).producer;
+                require(!bucket || *bucket==r.partition,"partition pair crosses Hash buckets");bucket=r.partition;
+                selected[side].emplace(r.stage_id,r.task_id,r.port,r.partition);
+            }
+        }
+        for(const auto &r:selected[0]) {
+            auto owner=owners.emplace(r,selected[0]);
+            require(owner.second || owner.first->second==selected[0],"overlapping partition pair left domains");seen_left.insert(r);
+        }
+        auto &right=pairs[selected[0]];
+        for(const auto &r:selected[1])require(right.insert(r).second,"duplicate partition pair");
+    }
+    require(seen_left==complete_left,"incomplete partition pair left domain");
+    for(const auto &pair:pairs)require(pair.second==complete_right.at(std::get<3>(*pair.first.begin())),"incomplete partition pair right domain");
 }
 
 }
@@ -154,7 +138,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 18 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25), "native Stage requires format 2 through 25");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26), "native Stage requires supported format 2 through 25 (18 retired)");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -354,20 +338,14 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     "unsupported native exchange kind");
             for (const auto &task : stage.tasks) {
                 const auto &contract = plan_native_fragment(stage, task).partitioning;
+                if(plan_native_fragment(stage, task).partition_pairs)continue;
                 if(plan_native_fragment(stage, task).range)continue; // Dedicated Range lineage/domain proof below.
-                if (contract.scope == NativePartitionScope::SkewJoin) {
-                    require(task.input_ports.size() == 2 && std::all_of(task.input_ports.begin(), task.input_ports.end(), [](const auto &port) {
-                        return port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild ||
-                            port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight;
-                    }), "native skew requires explicit subset reads");
-                    continue; // The complete subset/pair proof runs after common producer validation.
-                }
                 if((contract.scope==NativePartitionScope::MapPipeline || contract.scope==NativePartitionScope::BroadcastJoin || contract.scope==NativePartitionScope::PartitionedNestedLoopJoin)) {
                     require(contract.scope == NativePartitionScope::MapPipeline ? task.input_ports.size() == contract.build_ports.size() + 1 : contract.broadcast && task.input_ports.size()==2,"native Broadcast consumer input shape");
                     for(const auto &port:task.input_ports) {
                         const bool build=native_build_port(contract,port.port),probe=native_probe_port(contract,port.port);
                         require((build && port.kind==PartitionReadKind::Broadcast) || (probe && ((contract.scope==NativePartitionScope::MapPipeline && port.kind==PartitionReadKind::Source) || port.kind==PartitionReadKind::Narrow ||
-                            port.kind==PartitionReadKind::Shuffle || port.kind==PartitionReadKind::Gather ||
+                            port.kind==PartitionReadKind::Shuffle || port.kind==PartitionReadKind::MapRange || port.kind==PartitionReadKind::Gather ||
                             (port.kind==PartitionReadKind::Broadcast && stage.tasks.size()==1))),
                             "native Broadcast build/probe read contract");
                         require(!port.inputs.empty() && (!port.read_group || has_native_partition_domains(stage)),"native Broadcast grouped/empty input");
@@ -531,9 +509,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(!port.read_group || port.kind!=PartitionReadKind::Source,"source cannot alias dependency reads");
             const auto logical_port=std::make_pair(bool(port.read_group),port.read_group.value_or(port.port));
             require(port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Shuffle ||
-                port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather ||
-                port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild ||
-                port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight, "unknown read kind");
+                port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather || port.kind == PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange, "unknown read kind");
             auto read_kind = read_kinds.emplace(logical_port,port.kind);
             require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
             const Schema *input_schema = nullptr;
@@ -552,16 +528,13 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
-                const bool skew=contract.scope==NativePartitionScope::SkewJoin &&
-                    (port.kind==PartitionReadKind::SkewProbe || port.kind==PartitionReadKind::SkewBuild ||
-                     port.kind==PartitionReadKind::SkewPairLeft || port.kind==PartitionReadKind::SkewPairRight);
                 // Concatenated branch tasks share one row-local identity
                 // fragment. Each read group remains a separate parent dataset
                 // and must pass the exact block-coverage checks below.
                 const bool row_group = (contract.scope == NativePartitionScope::RowLocal || contract.scope == NativePartitionScope::GroupedUnionLocal) &&
                     (port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::Gather);
                 require((!port.read_group || row_narrow || row_group || has_native_partition_domains(stage)) && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
-                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || skew), "unsupported native read kind");
+                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (probe && port.kind==PartitionReadKind::MapRange) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
 
             std::set<Block> task_blocks;
             for (auto index : port.inputs) {
@@ -604,7 +577,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     auto exchange = exchanges.find(port.exchange);
                     require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second->port == ref.port, "read exchange identity mismatch");
                     const auto kind = exchange->second.second->kind;
-                    require(((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild || port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) && partitioned_exchange(kind)) ||
+                    require(((port.kind == PartitionReadKind::Shuffle || port.kind==PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange) && partitioned_exchange(kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {
@@ -626,17 +599,14 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             }
             for (const auto &block : task_blocks) {
                 bool inserted = read_blocks[logical_port].insert(block).second;
-                require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind != PartitionReadKind::SkewProbe), "repeated narrow/shuffle block");
+                require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind!=PartitionReadKind::MapRange), "repeated narrow/shuffle block");
             }
         }
-        for (const auto &kind : read_kinds) if ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) || kind.second == PartitionReadKind::Shuffle || kind.second == PartitionReadKind::SkewProbe || kind.second == PartitionReadKind::SkewBuild || kind.second == PartitionReadKind::SkewPairLeft || kind.second == PartitionReadKind::SkewPairRight) {
+        if(stage.native_fragment && stage.native_fragment->partition_pairs)validate_partition_pairs(plan,stage);
+        for (const auto &kind : read_kinds) if ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) || kind.second == PartitionReadKind::Shuffle || kind.second==PartitionReadKind::MapRange) {
             const auto parent = parent_ports.at(kind.first);
             require(read_blocks[kind.first] == emitted(parent.first,parent.second), kind.second == PartitionReadKind::Narrow ? "incomplete native narrow coverage" : "incomplete shuffle coverage");
         }
-        if (std::any_of(read_kinds.begin(), read_kinds.end(), [](const auto &p) {
-            return p.second == PartitionReadKind::SkewProbe || p.second == PartitionReadKind::SkewBuild ||
-                p.second == PartitionReadKind::SkewPairLeft || p.second == PartitionReadKind::SkewPairRight;
-        })) validate_skew_reads(plan, stage);
     }
     std::map<uint32_t,unsigned> colors; std::vector<uint32_t> order;
     std::function<void(uint32_t,unsigned)> visit = [&](uint32_t id,unsigned depth) {

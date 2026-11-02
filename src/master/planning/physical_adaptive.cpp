@@ -1,0 +1,232 @@
+#include "cspark/master/planning.hpp"
+#include <algorithm>
+#include <stdexcept>
+#include <tuple>
+
+namespace cspark {
+namespace {
+void require(bool ok,const char *message) { if(!ok)throw std::invalid_argument(message); }
+using Block=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+Block identity(const ProducerPartition &r) { return {r.stage_id,r.task_id,r.port,r.partition}; }
+const PlanStage &stage(const ExecutionPlan &p,uint32_t id) {
+    const auto i=std::find_if(p.stages.begin(),p.stages.end(),[&](const auto &s){return s.id==id;});
+    require(i!=p.stages.end(),"adaptive physical stage missing");return *i;
+}
+PlanStage &stage(ExecutionPlan &p,uint32_t id) { return const_cast<PlanStage &>(stage(static_cast<const ExecutionPlan &>(p),id)); }
+uint64_t add(uint64_t a,uint64_t b) { require(b<=UINT64_MAX-a,"adaptive byte overflow");return a+b; }
+std::map<Block,uint64_t> checked_blocks(const ExecutionPlan &p,const Materialization &m) {
+    require(m.generation>0,"adaptive materialization is unversioned");
+    std::map<uint32_t,ResultManifest> manifests;std::map<Block,uint64_t> result;
+    for(const auto &b:m.blocks) {
+        auto i=manifests.emplace(b.producer.task_id,ResultManifest{b.producer,{}}).first;
+        require(i->second.identity==b.producer,"mixed adaptive Attempts");i->second.outputs.push_back(b.output);
+        require(result.emplace(Block{b.producer.stage_id,b.producer.task_id,b.output.port,b.output.partition},b.output.bytes).second,"duplicate adaptive block");
+    }
+    std::vector<ResultManifest> selected;for(const auto &m:manifests)selected.push_back(m.second);
+    const auto stats=summarize_stage(p,m.statistics.query_id,m.statistics.plan_sha256,m.statistics.stage_id,selected);
+    require(encode_stage_statistics(stats)==encode_stage_statistics(m.statistics),"adaptive blocks/statistics disagree");return result;
+}
+// All output layouts remain unchanged. Wide consumers get the new map domain;
+// no narrow consumer is silently allowed to inherit an obsolete partition proof.
+bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
+                     const std::map<uint32_t,std::vector<uint32_t>> &mapping) {
+    std::map<uint32_t,std::map<uint32_t,std::vector<uint32_t>>> pending{{r.consumer_stage,mapping}};
+    while(!pending.empty()) {
+        auto entry=std::move(*pending.begin());pending.erase(pending.begin());
+        const auto id=entry.first;const auto &producer=stage(original,id);
+        for(auto &child:r.plan.stages) {
+            if(child.id==id)continue;
+            bool reads=false,narrow=false;
+            for(const auto &task:child.tasks)for(const auto &port:task.input_ports)for(auto index:port.inputs) {
+                const auto &input=task.inputs.at(index);
+                if(input.producer && input.producer->stage_id==id){reads=true;narrow|=port.kind==PartitionReadKind::Narrow;}
+            }
+            if(!reads)continue;
+            if(narrow) {
+                if(!producer.exchanges.empty() || !child.native_fragment || child.native_fragment->partitioning.scope!=NativePartitionScope::RowLocal ||
+                   child.native_fragment->sources.size()!=1 || !child.native_variants.empty() || child.tasks.empty())return false;
+                std::set<uint32_t> seen;
+                for(const auto &task:child.tasks) {
+                    if(task.inputs.size()!=1 || !task.inputs[0].producer || task.inputs[0].producer->stage_id!=id || task.inputs[0].producer->partition ||
+                       task.input_ports.size()!=1 || task.input_ports[0].kind!=PartitionReadKind::Narrow || task.output_ports.size()!=1 ||
+                       !seen.insert(task.inputs[0].producer->task_id).second)return false;
+                }
+                if(seen.size()!=producer.tasks.size())return false;
+                const auto old=child.tasks;const auto prototype=old.front();child.tasks.clear();
+                const auto &revised=stage(r.plan,id);std::map<uint32_t,std::vector<uint32_t>> next;
+                for(const auto &parent:revised.tasks) {
+                    if(parent.output_ports.size()!=1 || parent.output_ports.front().layout!=OutputLayout::Single)return false;
+                    auto task=prototype;task.id=parent.id;task.partition_id.reset();
+                    task.inputs[0].producer=ProducerPartition{id,parent.id,0,parent.output_ports.front().port};
+                    child.tasks.push_back(std::move(task));
+                    for(const auto &previous:old)next[previous.id].push_back(parent.id);
+                }
+                child.shuffle_reads.clear();child.physical_read.reset();pending.emplace(child.id,std::move(next));
+            } else for(auto &task:child.tasks) {
+                auto old=task.inputs;std::vector<PlanInput> inputs;
+                for(auto &port:task.input_ports) {
+                    auto indices=port.inputs;port.inputs.clear();std::set<Block> seen;
+                    for(auto index:indices) {
+                        auto input=old.at(index);
+                        if(input.producer && input.producer->stage_id==id) {
+                            if(port.kind==PartitionReadKind::Source)return false;
+                            const auto ex=std::find_if(producer.exchanges.begin(),producer.exchanges.end(),[&](const auto &e){return e.id==port.exchange && e.port==input.producer->port;});
+                            if(ex==producer.exchanges.end())return false;
+                            for(auto target:entry.second.at(input.producer->task_id)) {
+                                auto replacement=input;replacement.producer->task_id=target;
+                                if(seen.insert(identity(*replacement.producer)).second) {port.inputs.push_back(inputs.size());inputs.push_back(std::move(replacement));}
+                            }
+                        } else if(!input.producer || seen.insert(identity(*input.producer)).second) {port.inputs.push_back(inputs.size());inputs.push_back(std::move(input));}
+                    }
+                }task.inputs=std::move(inputs);
+            }
+            if(!narrow){child.shuffle_reads.clear();child.physical_read.reset();child.shuffle_reads=analyze_physical_shuffle_reads(r.plan,child).groups;}
+            if(std::find(r.revised_stages.begin(),r.revised_stages.end(),child.id)==r.revised_stages.end())r.revised_stages.push_back(child.id);
+        }
+    }return true;
+}
+void append_input(PlanTask &task,PlanInputPort &port,const ProducerPartition &ref) {
+    port.inputs.push_back(task.inputs.size());task.inputs.push_back({{},ref});
+}
+}
+std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
+    const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
+    const AdaptiveOptimizationOptions &options) {
+    require(options.target_bytes>0 && options.skew_factor>0 && options.broadcast_bytes<=uint64_t(INT64_MAX),"invalid adaptive physical policy");
+    const auto region=context.regions.find(id);
+    if(region==context.regions.end() || (!options.broadcast && !options.skew))return {};
+    const auto &sink=stage(plan,id);
+    if(sink.table_output || sink.tasks.empty() || !sink.native_variants.empty() || !sink.native_fragment ||
+       encode_native_task_fragment(*sink.native_fragment)!=encode_native_task_fragment(region->second.original))return {};
+    const auto &request=region->second.request;
+    const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
+    if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
+    if(context.policy.join_policy==physical::JoinSelectionPolicy::BroadcastRight)return {};
+    if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
+    const auto l=checked_blocks(plan,left),rr=checked_blocks(plan,right);
+    std::map<Block,uint64_t> sizes=l;for(const auto &b:rr)require(sizes.emplace(b).second,"adaptive sources overlap");
+    const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},exchanges[2]{};
+    const auto &keys=sink.native_fragment->partitioning.keys;if(keys.size()!=2)return {};
+    for(size_t side=0;side<2;++side) {
+        ports[side]=keys[side].port;
+        const auto port=std::find_if(sink.tasks.front().input_ports.begin(),sink.tasks.front().input_ports.end(),[&](const auto &p){return p.port==ports[side];});
+        if(port==sink.tasks.front().input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
+        const auto &input=sink.tasks.front().inputs.at(port->inputs.front());if(!input.producer)return {};
+        parents[side]=input.producer->stage_id;exchanges[side]=port->exchange;
+        sources[side]=parents[side]==left.statistics.stage_id?&left:parents[side]==right.statistics.stage_id?&right:nullptr;
+        if(!sources[side])return {};
+    }
+    if(parents[0]==parents[1])return {}; // Shared occurrences need separate domain proofs.
+    AdaptiveResultPlan result{plan,left.statistics.stage_id,left.generation,left.statistics.query_id,
+        left.statistics.plan_sha256,left.statistics.selected,{},options.target_bytes,id,{id},
+        AdaptiveSourceBinding{right.statistics.stage_id,right.generation,right.statistics.selected}};
+    auto &updated=stage(result.plan,id);updated.shuffle_reads.clear();updated.physical_read.reset();
+    std::map<uint32_t,std::vector<uint32_t>> mapping;
+    uint64_t bytes[2]{};for(size_t side=0;side<2;++side)for(const auto &b:sources[side]->blocks)bytes[side]=add(bytes[side],b.output.bytes);
+    const auto public_columns=[](const physical::Columns &columns) {
+        return std::none_of(columns.begin(),columns.end(),[](const auto &column){return column.role==physical::ValueRole::AggregateState || column.role==physical::ValueRole::NativeValue;});
+    };
+    bool broadcast_codec=true;
+    for(const auto &port:join->inputs())broadcast_codec &= public_columns(port.columns);
+    for(const auto &port:join->outputs())broadcast_codec &= public_columns(port.columns);
+    if(options.broadcast && broadcast_codec && context.policy.join_policy!=physical::JoinSelectionPolicy::Shuffle) {
+        physical::BroadcastSelectionInput input;input.type=join->parameters().type;input.hash_keys_supported=true;
+        input.ports={join->inputs()[0].port,join->inputs()[1].port};input.bytes={bytes[0],bytes[1]};
+        auto policy=context.policy;policy.auto_broadcast=true;policy.auto_broadcast_threshold_bytes=options.broadcast_bytes;
+        const auto selected=physical::select_broadcast_join(input,policy);
+        if(selected.build_port) {
+            const size_t build=*selected.build_port==input.ports[0]?0:1,probe=1-build;
+            std::map<uint32_t,std::vector<ProducerPartition>> maps;
+            for(const auto &b:sources[probe]->blocks)maps[b.producer.task_id].push_back({b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
+            // Avoid replacing a partitioned Hash Join with strictly more
+            // replicated input and no reduction in consumer work units.
+            if(!maps.empty() && maps.size()<sink.tasks.size() && bytes[build]<=options.replication_bytes/maps.size()) {
+                auto replacement=request;replacement.kind=physical::PhysicalNodeKind::BroadcastJoin;
+                auto description=join->description();physical::BroadcastJoinSpec spec{join->parameters(),input.ports[build],input.ports[probe]};
+                for(auto &port:description.inputs)port.domain=port.port==spec.build_port?physical::ConsumptionDomain::ReplicatedBuild:physical::ConsumptionDomain::PerPartition;
+                replacement.selected_node=std::make_shared<physical::BroadcastJoinNode>(description,spec);replacement.node=description;
+                replacement.broadcast=physical::PhysicalBroadcastPorts{spec.build_port,spec.probe_port};
+                const auto encoded=context.encode(replacement);
+                if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
+                updated.native_fragment=encoded.fragment;updated.tasks.clear();uint32_t next=0;
+                for(const auto &map:maps) {
+                    PlanTask task;task.id=next++;task.output_ports=sink.tasks.front().output_ports;
+                    for(size_t side=0;side<2;++side) {
+                        PlanInputPort port{ports[side],{},side==build?PartitionReadKind::Broadcast:PartitionReadKind::MapRange,exchanges[side]};
+                        if(side==probe)for(const auto &ref:map.second)append_input(task,port,ref);
+                        else for(const auto &b:sources[build]->blocks)append_input(task,port,{b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
+                        task.input_ports.push_back(std::move(port));
+                    }
+                    if(task.inputs.size()>10000)return {};
+                    updated.tasks.push_back(std::move(task));
+                }
+                for(const auto &old:sink.tasks)for(const auto &task:updated.tasks)mapping[old.id].push_back(task.id);
+                physical::ChildProperties children;
+                for(const auto &port:replacement.selected_node->inputs()) {
+                    auto property=context.prepared->properties().at(port.producer);
+                    property.ordering.keys.clear();property.proven_alternatives.clear();
+                    property.partitioning={};
+                    if(port.port==spec.build_port){property.partitioning.kind=physical::PartitioningKind::Replicated;property.partitioning.partitions=1;}
+                    children.emplace(port.port,std::move(property));
+                }
+                for(const auto &required:replacement.selected_node->required_inputs())require(
+                    physical::distribution_satisfies(children.at(required.port),required.distribution) &&
+                    physical::ordering_satisfies(children.at(required.port).ordering,required.ordering),"runtime Broadcast input requirement changed");
+                (void)replacement.selected_node->derive_output_properties(children);
+                result.selected_node=replacement.selected_node;
+                result.rule=AdaptiveRule::Broadcast;
+                if(!rebind_consumers(plan,result,mapping))return {};validate_plan(result.plan);return result;
+            }
+        }
+    }
+    if(!options.skew || join->parameters().type!=physical::JoinType::Inner || sink.native_fragment->join_keys)return {};
+    // Spark uses max(median*factor, threshold), with complete map-block ranges.
+    std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
+    for(size_t side=0;side<2;++side) {
+        for(const auto &b:sources[side]->blocks)bucket_sizes[side][b.output.partition]=add(bucket_sizes[side][b.output.partition],b.output.bytes);
+        std::vector<uint64_t> all;for(const auto &v:bucket_sizes[side])all.push_back(v.second);
+        if(all.empty())return {};std::sort(all.begin(),all.end());
+        const auto middle=all.size()/2;const auto median=all.size()%2?all[middle]:all[middle-1]+(all[middle]-all[middle-1])/2;
+        const auto scaled=options.skew_factor && median>UINT64_MAX/options.skew_factor?UINT64_MAX:median*options.skew_factor;
+        thresholds[side]=std::max(options.target_bytes,scaled);
+    }
+    updated.tasks.clear();uint32_t next=0;bool split=false;uint64_t replication=0;
+    for(const auto &old:sink.tasks) {
+        std::vector<std::vector<PlanInput>> groups[2];std::optional<uint32_t> bucket;
+        for(size_t side=0;side<2;++side) {
+            const auto port=std::find_if(old.input_ports.begin(),old.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
+            if(port==old.input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
+            uint64_t current=0;std::vector<PlanInput> group;
+            for(auto index:port->inputs) {
+                const auto &in=old.inputs.at(index);if(!in.producer)return {};
+                if(bucket && *bucket!=in.producer->partition)return {};bucket=in.producer->partition;
+                const auto size=sizes.at(identity(*in.producer));
+                const bool hot=bucket_sizes[side].at(*bucket)>thresholds[side];
+                if(hot && !group.empty() && size>options.target_bytes-std::min(current,options.target_bytes)) {groups[side].push_back(std::move(group));group.clear();current=0;}
+                group.push_back(in);current=add(current,size);
+            }
+            if(!group.empty())groups[side].push_back(std::move(group));
+        }
+        split|=groups[0].size()>1 || groups[1].size()>1;
+        const auto left_bytes=bucket_sizes[0].at(*bucket),right_bytes=bucket_sizes[1].at(*bucket);
+        if(groups[1].size()-1>options.replication_bytes/std::max<uint64_t>(1,left_bytes) ||
+           groups[0].size()-1>options.replication_bytes/std::max<uint64_t>(1,right_bytes))return {};
+        replication=add(replication,add(left_bytes*(groups[1].size()-1),right_bytes*(groups[0].size()-1)));
+        if(replication>options.replication_bytes)return {};
+        for(const auto &a:groups[0])for(const auto &b:groups[1]) {
+            PlanTask task;task.id=next++;task.output_ports=old.output_ports;
+            for(size_t side=0;side<2;++side) {
+                PlanInputPort port{ports[side],{},PartitionReadKind::PartitionPairs,exchanges[side]};
+                for(const auto &in:side?b:a)append_input(task,port,*in.producer);task.input_ports.push_back(std::move(port));
+            }
+            mapping[old.id].push_back(task.id);updated.tasks.push_back(std::move(task));
+            if(updated.tasks.size()>4096)return {};
+        }
+    }
+    if(!split)return {};
+    auto replacement=request;replacement.partition_pairs=true;const auto encoded=context.encode(replacement);
+    if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
+    updated.native_fragment=encoded.fragment;result.selected_node=request.selected_node;result.rule=AdaptiveRule::Skew;
+    if(!rebind_consumers(plan,result,mapping))return {};validate_plan(result.plan);return result;
+}
+} // namespace cspark

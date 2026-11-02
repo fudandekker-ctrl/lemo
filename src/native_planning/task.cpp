@@ -123,7 +123,7 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==18 || fragment.format_version==22) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22) && fragment.state_codec);
     result.topn=fragment.topn;result.range=fragment.range;
     result.composition=fragment.composition;
     result.window=fragment.window;
@@ -133,7 +133,7 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
     result.values=fragment.values;
     result.subqueries=fragment.subqueries;
     result.generators=fragment.generators;
-    result.join_keys=fragment.join_keys;
+    result.join_keys=fragment.join_keys;result.partition_pairs=fragment.partition_pairs;
     result.any_join=fragment.any_join;
     result.set_operations=fragment.set_operations;
     return result;
@@ -181,7 +181,6 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.subqueries){result.format_version=15;result.subqueries=true;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.generators){result.format_version=16;result.generators=true;result.subqueries=fragment.subqueries;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.join_keys){result.format_version=17;result.join_keys=true;result.generators=fragment.generators;result.subqueries=fragment.subqueries;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
-    if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::SkewJoin)result.format_version=18;
     if(fragment.range){result.format_version=19;result.range=fragment.range;}
     if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)result.format_version=20;
     if(!fragment.output_lineage.empty()) {
@@ -198,6 +197,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::UnionLocal) result.format_version = 23;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::GroupedUnionLocal) result.format_version = 24;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartialWindow) result.format_version = 25;
+    if(fragment.partition_pairs){result.partition_pairs=true;result.format_version=26;}
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||

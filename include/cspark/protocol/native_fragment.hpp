@@ -7,7 +7,8 @@
 #include <algorithm>
 
 namespace cspark {
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin, SkewJoin, RangeRoute, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow };
+// Scope 9 is retired and must never be reused.
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -104,7 +105,8 @@ struct NativeTaskFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
-    bool join_keys = false; // Formats17/18: ordinary Join qualification; 18 adds strict Inner Skew domain.
+    bool partition_pairs = false; // Complete Cartesian block-pair domain for ordinary Inner Join.
+    bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
     std::vector<NativeOutputLineage> output_lineage; // Format21: direct retained columns only.
 };

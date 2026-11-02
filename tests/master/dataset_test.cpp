@@ -112,6 +112,11 @@ void tracker_table_handoff() {
 
 }
 void adaptive_diagnostic_contract() {
+    AdaptiveDiagnostics candidate;
+    candidate.record(AdaptivePhase::Candidate,AdaptiveOutcome::Selected,AdaptiveRule::Coalesce);
+    std::ostringstream candidate_json;candidate.write(candidate_json);
+    check(candidate_json.str().find("\"rule\":\"coalesce\"")!=std::string::npos);
+    check(candidate_json.str().find("skew")==std::string::npos && candidate_json.str().find("broadcast")==std::string::npos);
     AdaptiveDiagnostics off(false,1);off.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);
     check(off.events().empty() && !off.count(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled));
     AdaptiveDiagnostics zero(true,0);zero.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);

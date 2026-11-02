@@ -13,7 +13,7 @@ namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
 }
-bool remap_consumer_chain(const ExecutionPlan &plan, CoalescedResultPlan &result) {
+bool remap_consumer_chain(const ExecutionPlan &plan, AdaptiveResultPlan &result) {
     // Preserve the operator acceptance boundary. Downstream one-to-one
     // row-wise consumers get matching task groups and read each merged output
     // once, instead of duplicating the merged parent's entire result.
@@ -89,10 +89,10 @@ std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &s
     return boundaries;
 }
 
-std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
+std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason) {
     validate_plan(plan);
-    auto skip = [&](const char *value) -> std::optional<CoalescedResultPlan> { if (reason) *reason = value; return {}; };
+    auto skip = [&](const char *value) -> std::optional<AdaptiveResultPlan> { if (reason) *reason = value; return {}; };
     require(target_bytes > 0,"zero adaptive target size");
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
     require(sink != plan.stages.end(),"unknown adaptive consumer");
@@ -121,7 +121,7 @@ std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &p
         require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
             "adaptive statistics differ from complete selected blocks");
     }
-    CoalescedResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
+    AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
         producer.statistics.plan_sha256,producer.statistics.selected,{}};
     result.target_bytes = target_bytes; result.consumer_stage = stage_id; result.revised_stages = {stage_id};
     if (secondary) result.secondary_source = AdaptiveSourceBinding{secondary->statistics.stage_id,secondary->generation,secondary->statistics.selected};
@@ -228,7 +228,7 @@ std::optional<CoalescedResultPlan> coalesce_shuffle_reads(const ExecutionPlan &p
     return result;
 }
 
-std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
+std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &producer, uint64_t target_bytes) {
     const auto general = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
     if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes);
@@ -273,7 +273,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     const auto checked = summarize_stage(plan, producer.statistics.query_id, producer.statistics.plan_sha256, parent->id, selected);
     require(checked.selected == producer.statistics.selected &&
         encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
-    CoalescedResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
+    AdaptiveResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
     result.target_bytes = target_bytes;
     result.consumer_stage = stage_id;
     result.revised_stages.push_back(stage_id);
@@ -329,19 +329,18 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     validate_plan(result.plan);
     return result;
 }
-std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
+std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options,
     AdaptiveDecisionDiagnostic *diagnostic) {
     AdaptiveDecisionDiagnostic local; auto &trace = diagnostic ? *diagnostic : local;
     trace = {}; trace.stage = stage; trace.paired = right;
-    trace.candidates = {{AdaptiveCandidateResult::NotApplicable, AdaptiveCandidateResult::NotApplicable,
-        options.coalesce ? AdaptiveCandidateResult::NotReached : AdaptiveCandidateResult::Disabled}};
+    trace.coalesce = options.coalesce ? AdaptiveCandidateResult::NotReached : AdaptiveCandidateResult::Disabled;
     if (!options.coalesce) return {};
     const auto consumer = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage; });
     auto decision = consumer != plan.stages.end() && !consumer->shuffle_reads.empty() ?
         coalesce_shuffle_reads(plan, stage, left, right, 64ULL*1024*1024, &trace.coalesce_reason) :
         right ? std::nullopt : coalesce_stage_partitions(plan, stage, left);
-    trace.candidates[2] = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
+    trace.coalesce = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
     return decision;
 }
 } // namespace cspark

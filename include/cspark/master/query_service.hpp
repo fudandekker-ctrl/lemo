@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/compiled_query.hpp"
 #include "cspark/plan/plan.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
@@ -9,7 +10,7 @@
 
 namespace cspark {
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
-using ClusterPlanResolver = std::function<ExecutionPlan(const NativeQuery &, uint32_t, const std::string &)>;
+using ClusterPlanResolver = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &)>;
 using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &)>;
 struct ClusterQueryError : std::runtime_error {

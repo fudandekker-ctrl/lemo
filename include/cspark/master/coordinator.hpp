@@ -2,6 +2,7 @@
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/plan/plan.hpp"
+#include "cspark/master/compiled_query.hpp"
 #include <atomic>
 #include <memory>
 
@@ -28,10 +29,13 @@ public:
         std::shared_ptr<TaskSchedulerImpl> scheduler);
     ~NetworkCoordinator();
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
+    DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
+    std::filesystem::path execute(const CompiledQuery &plan);
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Publishes only a selected-file manifest; Worker leases retain payloads.
     // Consumer must renew/release those leases. No final payload is downloaded.
     std::vector<RemoteResultFile> execute_remote_partitioned(const ExecutionPlan &plan);
+    std::vector<RemoteResultFile> execute_remote_partitioned(const CompiledQuery &plan);
     // Requires a table-output result stage. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.

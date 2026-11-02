@@ -27,6 +27,31 @@ int main() {
         const auto wire=encode_task_spec(task);
         require(encode_task_spec(decode_task_spec(wire))==wire,"native task canonical roundtrip");
         require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==wire,"native task protobuf roundtrip");
+        // Wire identities after the retired scope must never shift.
+        static_assert(static_cast<int>(NativePartitionScope::BroadcastJoin) == 8);
+        static_assert(static_cast<int>(NativePartitionScope::RangeRoute) == 10);
+        static_assert(static_cast<int>(NativePartitionScope::PartialWindow) == 16);
+        static_assert(cspark::wire::NATIVE_PARTITION_RANGE_ROUTE == 10);
+        require(!cspark::wire::NativePartitionScopeValue_IsValid(9),"retired protobuf scope is still declared");
+        auto retired_fragment = *task.native_fragment;
+        retired_fragment.format_version = 18;
+        rejects([&]{validate_native_task_fragment(retired_fragment);});
+        const auto fragment_wire = encode_native_task_fragment(*task.native_fragment);
+        auto retired_text = fragment_wire;
+        const auto format_end = retired_text.find(' ', std::string("native_fragment ").size());
+        retired_text.replace(std::string("native_fragment ").size(),
+            format_end - std::string("native_fragment ").size(), "18");
+        rejects([&]{decode_native_task_fragment(retired_text);});
+        auto retired_scope = protobuf::to_wire(task);
+        retired_scope.mutable_native_fragment()->set_format_version(18);
+        rejects([&]{protobuf::from_wire(retired_scope);});
+        retired_scope = protobuf::to_wire(task);
+        retired_scope.mutable_native_fragment()->mutable_partitioning()->set_scope(
+            static_cast<cspark::wire::NativePartitionScopeValue>(9));
+        rejects([&]{protobuf::from_wire(retired_scope);});
+        retired_fragment = *task.native_fragment;
+        retired_fragment.partitioning.scope = static_cast<NativePartitionScope>(9);
+        rejects([&]{validate_native_task_fragment(retired_fragment);});
         auto composite = task;
         const auto key = task.native_fragment->output_schema.front().id;
         composite.output_ports = {{0,OutputLayout::Hash,3,0,0,{key,key}}};
@@ -50,6 +75,7 @@ int main() {
         auto missing=task;missing.native_fragment.reset();rejects([&]{validate_task_spec(missing);});
         for(unsigned version=1;version<=5;++version)
             rejects([&]{decode_task_spec("CSPARK_TASK "+std::to_string(version)+"\n");});
+        rejects([&]{decode_task_spec("CSPARK_TASK 27\n");});
         RemoteTask remote;remote.spec=task;const auto canonical=encode_remote_task(remote);
         require(encode_remote_task(decode_remote_task(canonical))==canonical,"native remote canonical roundtrip");
         execute_task(task);

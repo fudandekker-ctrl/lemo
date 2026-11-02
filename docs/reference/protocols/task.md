@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。C++ Stage/Task/Result 不再保存单值 T
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
 
-旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v35：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
+旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v36（v27 已退役）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -12,11 +12,11 @@ Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v35 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v36 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 35 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 36 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -431,17 +431,12 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 实现及已完成的本批所选验收见[原生 Join 策略](../../work-items/native-join-strategies.md)。
 
 
-### Task v27 原生倾斜 Join 资格
+<a id="retired-skew"></a>
+### Task v27 / 图格式18（已退役）
 
-图格式18新增scope9 `SkewJoin`，复用有序的两个实际键，`join_keys=true`，无Broadcast角色；其它scope不使用格式18。
-接收端严格恢复后只接受Project/Filter包裹的普通Inner等值Join及两独立row-local来源；不能把可含外连接的HashJoin资格直接用于拆分。
-计算payload、来源、输出和固定内核身份不变；新增的是接收端必须验证的分区资格，旧Worker26派发前拒绝。
-实际Task能力仍取图/行范围/表写入/对象输入的最大值，旧图不机械升级。
+旧倾斜 Join 的 Task v27、图格式18和 scope9 已退役，接收端拒绝 Task v27、图格式18及 scope9，不提供旧 skew 计划执行兼容。scope9 的 protobuf 编号及名称保留为 reserved；后续 RangeRoute(10)、RangeSort(11)、PartitionedNestedLoopJoin(12) 等编号不重排。执行计划读取种类 5..8 同样废弃且不得复用。
 
-首批仅终端、无外发Exchange、Single输出、每Task同一桶。
-单侧probe子集在Stage中恰好覆盖全部块，build复制完整同桶块；双侧对子集组做完整Cartesian配对覆盖，缺对或重复对均拒绝。
-只复用已选完整物化，保留generation和未启动任务激活门禁，不能通过改写Manifest冒充倾斜统计。
-实现与验证范围见[原生AQE工作项](../../work-items/native-adaptive-planning.md)。
+普通 BroadcastJoin(8)、Task v26 / 图格式17及现行广播读取、缓存不受影响。当前 AQE 的物理候选使用新合同，见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
 
 ### Task v29 分区非等值 Inner Join
 
@@ -488,3 +483,9 @@ scope16 `PartialWindow` 对应格式25 / Task35，仅用于单来源、无私有
 同规格 rank/dense_rank/row_number 及全部原始输入槽保留。旧 Worker34 不得接收。
 Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任务没有复合输出也写键数 0。
 新格式和旧 scope 互相伪装、能力混用、旧 Task 信封和不合法实际计算图均拒绝；正常失败/重试及输出选择合同不变。
+
+### Task v36 分区配对读取资格
+
+图格式26在原 HashJoin scope2 上增加 `partition_pairs=true`，文本信封在分区键后追加 `native_partition_pairs 1`，protobuf NativeTaskFragment 使用新字段23。旧图格式18、scope9与Task27继续拒绝；不重排已有编号。Task最低能力为36，旧Worker35派发前不得接收该片段。
+
+仅接受两个来源、两个实际等值键、无宽 Join/聚合状态/窗口/Range/Union 等混合能力的普通 Inner 图。Worker 恢复实际 LP 后再次核验 Inner、Hash 分区资格和固定键；标志不授权 Outer 拆分。配对完整性由执行计划的 PartitionPairs(9) 读取集合证明；Task仍携带不可变的实际文件集合，不新增 Worker 调度权威。MapRange(10) 是 master 的广播 probe 读取安排，使用已有广播/MapPipeline Task能力。

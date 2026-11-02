@@ -2247,7 +2247,6 @@ std::optional<p::FusedPhysicalFragment> compose_native_regions(NativePlanningSes
     const bool broadcast = consumer.partitioning.scope == NativePartitionScope::BroadcastJoin &&
         consumer.partitioning.broadcast && consumer.partitioning.broadcast->probe_port == consumed;
     if ((!local && !broadcast && !partial) || (broadcast && producer.state_codec) || producer.topn || producer.range || consumer.topn || consumer.range ||
-        producer.partitioning.scope == NativePartitionScope::SkewJoin ||
         producer.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin) return {};
     // Optional composition must preserve a legal bounded, unfused fallback.
     if (producer.sources.size() + consumer.sources.size() > 129 ||
@@ -2368,7 +2367,9 @@ NativePhysicalBuild::NativePhysicalBuild(std::unique_ptr<NativePlanningSession> 
 p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, const p::FragmentRequest &request) {
     auto &state = owner.state();
     std::lock_guard<std::mutex> guard(state.copy_mutex);
-    return state.encode(request);
+    auto result=state.encode(request);
+    if(request.partition_pairs){result.fragment.partition_pairs=true;result.fragment.format_version=26;}
+    validate_native_task_fragment(result.fragment);return result;
 }
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {

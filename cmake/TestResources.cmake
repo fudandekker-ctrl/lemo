@@ -13,7 +13,7 @@ cspark_label_tests(resource_1
 )
 cspark_label_tests(resource_2
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
-  native_physical_reuse native_physical_adaptive
+  native_physical_reuse native_physical_adaptive native_physical_skew
   pg_resident_protocol
   native_physical_optimizations
   cluster_membership_gc cluster_service console_resident hdfs_transport membership_wire

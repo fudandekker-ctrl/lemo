@@ -25,7 +25,8 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
         const auto &fragment = plan_native_fragment(stage,task);
         const auto scope = fragment.partitioning.scope;
         std::string reason;
-        if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
+        if (fragment.partition_pairs) reason = "partition-pair-read";
+        else if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
         else if (scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
             scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::HashDistinct &&
             scope != NativePartitionScope::HashWindow && scope != NativePartitionScope::HashJoin &&

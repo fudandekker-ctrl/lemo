@@ -293,7 +293,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             r.field("input_ports"); auto count = r.count();
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("input_port"); PlanInputPort port; port.port = r.number();
-                port.kind = static_cast<PartitionReadKind>(r.number(8)); port.exchange = r.number();
+                const auto read_kind = r.number(10); require(read_kind<=4 || read_kind==9 || read_kind==10,"retired partition read kind");
+                port.kind = static_cast<PartitionReadKind>(read_kind); port.exchange = r.number();
                 auto size = r.count();
                 for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
                 const bool grouped=r.number(1);const auto group=r.number();if(grouped)port.read_group=group;else require(!group,"group on ungrouped read");

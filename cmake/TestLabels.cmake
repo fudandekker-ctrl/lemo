@@ -15,7 +15,7 @@ cspark_label_tests(ut
   task_protocol
 )
 cspark_label_tests(it
-  native_physical_reuse native_physical_adaptive
+  native_physical_reuse native_physical_adaptive native_physical_skew
   native_physical_optimizations
   worker_input_binding worker_output_contract worker_shuffle_contract
   catalog_service cluster_membership_gc cluster_membership_scale cluster_registry cluster_service
@@ -96,7 +96,7 @@ cspark_label_tests(storage
 )
 cspark_label_tests(plan
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
-  native_physical_reuse native_physical_adaptive
+  native_physical_reuse native_physical_adaptive native_physical_skew
   native_physical_optimizations
   dataset native_analysis native_analysis_network native_fragment_codec
   native_fragment_network native_insert_contract native_physical_contract native_physical_pipeline native_plan

@@ -80,7 +80,8 @@ enum NativePartitionScopeValue {
   NATIVE_PARTITION_HASH_DISTINCT = 6;
   NATIVE_PARTITION_HASH_WINDOW = 7;
   NATIVE_PARTITION_BROADCAST_JOIN = 8;
-  NATIVE_PARTITION_SKEW_JOIN = 9;
+  reserved 9;
+  reserved "NATIVE_PARTITION_SKEW_JOIN";
   NATIVE_PARTITION_RANGE_ROUTE = 10;
   NATIVE_PARTITION_RANGE_SORT = 11;
   NATIVE_PARTITION_NESTED_LOOP_JOIN = 12;
@@ -140,6 +141,7 @@ message NativeTaskFragment {
   bool join_keys = 20;
   NativeRangeContract range = 21;
   repeated NativeOutputLineage output_lineage = 22;
+  bool partition_pairs = 23;
 }
 message TaskSpec {
   TaskIdentity identity = 1;

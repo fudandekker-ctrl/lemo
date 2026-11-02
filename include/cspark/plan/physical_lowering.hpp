@@ -28,6 +28,7 @@ struct PhysicalBroadcastPorts {
 enum class UnionFragmentPhase { BranchProjection, Concatenate };
 struct FragmentRequest {
     bool hash_lineage = false;
+    bool partition_pairs = false;
     PlanIdentity identity;
     SessionId session;
     PhysicalNodeKind kind;
