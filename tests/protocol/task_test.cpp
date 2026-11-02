@@ -1,3 +1,4 @@
+#include "../saved_artifact_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../../src/protocol/worker_wire.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -6,6 +7,7 @@
 #include <unistd.h>
 
 using namespace cspark;
+using cspark::test::read_task_spec;
 namespace fs = std::filesystem;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }

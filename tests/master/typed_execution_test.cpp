@@ -1,3 +1,4 @@
+#include "../saved_artifact_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "cspark/native_planning/adaptive.hpp"
@@ -21,6 +22,7 @@
 
 namespace {
 using namespace cspark;
+using cspark::test::load_plan;
 namespace fs = std::filesystem;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 struct LivePlanDiagnostics { ExecutionPlan plan; };

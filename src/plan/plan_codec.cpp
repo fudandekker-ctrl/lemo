@@ -327,16 +327,4 @@ void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, con
     publish_local_file(temporary, path);
     std::filesystem::remove(temporary);
 }
-ExecutionPlan load_plan(const std::filesystem::path &path, const std::string &expected_query_id) {
-    require(std::filesystem::file_size(path) <= max_bytes, "checkpoint too large");
-    const auto before = fingerprint_local_file(path);
-    require(before.bytes <= max_bytes, "checkpoint too large");
-    std::ifstream in(path, std::ios::binary);
-    std::string text(static_cast<size_t>(before.bytes), '\0');
-    in.read(text.data(), static_cast<std::streamsize>(text.size()));
-    require(bool(in) && in.peek() == std::char_traits<char>::eof(), "checkpoint size changed");
-    const auto after = fingerprint_local_file(path);
-    require(before.bytes == after.bytes && before.sha256 == after.sha256, "checkpoint changed while reading");
-    return decode_plan(text, expected_query_id);
-}
 } // namespace cspark

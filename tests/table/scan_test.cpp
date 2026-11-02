@@ -1,3 +1,4 @@
+#include "../saved_artifact_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
@@ -24,6 +25,7 @@
 #include <unistd.h>
 extern char **environ;
 using namespace cspark;
+using cspark::test::read_task_spec;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void rejects(const std::function<void()> &action, const std::string &detail) {

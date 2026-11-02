@@ -104,7 +104,6 @@ ResultManifest decode_result_manifest(const std::string &text);
 
 void write_task_spec(const std::filesystem::path &path, const TaskSpec &spec);
 void validate_task_spec(const TaskSpec &spec);
-TaskSpec read_task_spec(const std::filesystem::path &path);
 void write_result_manifest(const std::filesystem::path &path, const ResultManifest &manifest);
 ResultManifest read_result_manifest(const std::filesystem::path &path);
 

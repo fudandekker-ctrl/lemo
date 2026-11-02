@@ -144,5 +144,4 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, 
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id);
 // Trusted, exclusively owned directories; immutable publication, no replacement.
 void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id);
-ExecutionPlan load_plan(const std::filesystem::path &path, const std::string &expected_query_id);
 } // namespace cspark

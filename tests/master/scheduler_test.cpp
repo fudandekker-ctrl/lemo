@@ -1,3 +1,4 @@
+#include "../saved_artifact_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../selected_partition_fixture.hpp"
@@ -59,7 +60,7 @@ int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
 // production: all successful/failed task execution still uses the real DuckDB path.
 int worker(const fs::path &file) {
     try {
-        auto spec = cspark::read_task_spec(file);
+        auto spec = cspark::test::read_task_spec(file);
         const auto &query = spec.identity.query_id;
         if (query == "exit-once" && spec.identity.attempt_id == 0) return 1;
         const bool kill_attempt = spec.identity.task_id == 0 && spec.identity.stage_id == 0 &&

@@ -662,7 +662,6 @@ void write_task_spec(const fs::path &path, const TaskSpec &spec) {
     write_new(path, [&](std::ostream &out) { out << text; });
 }
 
-TaskSpec read_task_spec(const fs::path &path) { return decode_task_spec(read_text(path)); }
 
 void write_result_manifest(const fs::path &path, const ResultManifest &manifest) {
     auto text = encode_result_manifest(manifest);
