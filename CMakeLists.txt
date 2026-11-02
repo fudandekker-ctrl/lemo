@@ -478,6 +478,8 @@ if(BUILD_TESTING)
   add_executable(pg_gateway_test tests/frontend/pg_gateway_test.cpp)
   target_link_libraries(pg_gateway_test PRIVATE cspark_frontend_runtime cspark_master cspark_worker)
   add_test(NAME pg_gateway COMMAND pg_gateway_test)
+  add_test(NAME pg_gateway_status_retry COMMAND pg_gateway_test --status-retry)
+  set_tests_properties(pg_gateway_status_retry PROPERTIES TIMEOUT 30)
   set_tests_properties(pg_gateway PROPERTIES TIMEOUT 30)
 
   add_executable(native_physical_contract_test tests/plan/physical_contract_test.cpp)
