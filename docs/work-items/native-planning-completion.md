@@ -720,6 +720,12 @@ Hudi 旧工具的 write-distributed/hudi-dispatch 二次派发也已删除；未
 
 拆分后最终报告 `runs/test-runner/20261102T091324Z-ecd59e45/report.json`：聚合函数语义 25.31 秒、GROUPING SETS 35.11 秒、聚合执行 14.24 秒通过；计数兼容 22.68 秒失败，仍为原 REGR_COUNT DISTINCT 的 DOUBLE STRUCT 能力拒绝，失败后的计数场景未执行。runner 合同 39 项和 documentation 6 项通过。此前集成 ROLLUP 超时在这次独立 grouping 入口中未复现，未修改产品实现或超时，不记为根因已修复。物理流水线、core/joins/windows、片段 codec 和模块边界复用同一产品制品的集成报告；本次只改变测试组织，不重跑无关 SQL/模块，不宣称全仓通过。计数兼容的浮点问题、额外覆盖和提速保持后置。
 
+### 窗口与标量测试按行为拆分
+
+`pg_native_query_windows` 保留排名/帧/窗口值/统计和消费者，数值/日历 RANGE、offset 参数、负值与空需求、Describe/ACL 迁至 `pg_native_query_range`。`pg_native_query_scalars` 保留标量表达式/NULL/溢出与计算参数变体，混合表达式的参数/协议绑定迁至 `pg_native_query_parameters`，公开类型字面值及文本/二进制参数和时区重绑定迁至 `pg_native_query_types`。各入口职责归[入口说明](../testing/runner.md#resident-专项的夹具与公共检查)。默认集合包含所有迁出场景；保留原数据、SQL、断言、双 Worker/五分区请求和 180 秒期限，逐语句 AST 对照一致。RANGE 独立创建原 `native_window_reader` 权限角色，标量三组仅显式传递各自 helper，不依赖前组会话。只拆测试责任与运行入口，不增加类型能力/覆盖或提速，不处理浮点复合键。
+
+本批最终报告 `runs/test-runner/20261102T091829Z-6021a212/report.json`：windows 25.92 秒、range 14.60 秒、scalars 8.88 秒、parameters 7.87 秒、types 5.75 秒全部通过；runner 39 项、documentation 6 项通过。只运行本次改变入口/组织的五组和 runner/文档合同，产品实现未变，复用上一批物理/聚合制品证据；未重跑整仓，也不以本批通过覆盖 counts 的已知浮点失败。源文件/依赖/注册预检与逐语句对照均已完成，没有调整超时、数据规模或计算配置来取得通过。
+
 ### 与远端 Stage 执行区域集成
 
 本轮修复合并远端 `c79b3876`（Stage 执行区域）后，保留远端 `task.cpp` 的独立 Join 输出域及片段组合路径，保留本轮 GROUPING 隐含集合、RANGE 可逆物化及 STRUCT codec。集成报告 `runs/test-runner/20261102T090856Z-781a699a/report.json`：core、joins、windows、物理流水线、片段 codec、模块边界和文档检查通过；聚合入口在原有 ROLLUP + DISTINCT/FILTER/stddev + HAVING/ORDER/LIMIT 查询上报 `Deadline Exceeded`，未到浮点键场景。本次未定位超时根因，不将其归因于已知浮点缺口，也不据合并时间推断远端改造存在确定缺陷。后续按行为拆开聚合入口，独立复核 grouping 与执行组；保留原超时、数据与 SQL。
