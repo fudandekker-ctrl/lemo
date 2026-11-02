@@ -15,6 +15,7 @@ class ShuffleManager {
 public:
     enum class State { Active, Retiring, Released };
     explicit ShuffleManager(const ExecutionPlan &plan);
+    explicit ShuffleManager(std::shared_ptr<const ExecutionPlanSnapshot> plan);
     const RegisteredExchange &exchange(uint32_t id) const;
     const RegisteredExchange *layout(uint32_t stage, uint32_t port) const;
     void require_active() const;
@@ -24,6 +25,7 @@ public:
     void release();
     State state() const { return state_; }
 private:
+    void register_layouts(const ExecutionPlan &plan);
     std::map<uint32_t, RegisteredExchange> exchanges_;
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> ports_;
     State state_ = State::Active;

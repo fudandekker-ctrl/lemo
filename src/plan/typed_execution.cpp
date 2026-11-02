@@ -1,4 +1,5 @@
 #include "cspark/plan/plan.hpp"
+#include "cspark/plan/comparison.hpp"
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -7,6 +8,19 @@
 #include <stdexcept>
 
 namespace cspark {
+// Successful proofs retain owned immutable values; revisions share these
+// records, with no mutable cache and no reference chain to earlier versions.
+class ExecutionPlanValidation {
+public:
+    struct Stage {
+        PlanStage original;
+        std::vector<PlanStage> expanded;
+        std::map<uint32_t, std::shared_ptr<const NativeTaskRegion>> regions;
+        TaskSpecValidator validator;
+    };
+    ExecutionPlan header;
+    std::map<uint32_t, std::shared_ptr<const Stage>> stages;
+};
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("typed execution plan: ") + message);
@@ -118,31 +132,68 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
 // Expand only for contract checking. These computation records never become
 // schedulable Stages or selected outputs. Runtime identity remains the outer
 // Stage/Task/Attempt; an internal failure retries that entire Task.
-ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {
+static ExecutionPlan expand_regions(const ExecutionPlan &plan,
+    const ExecutionPlanValidation *base, ExecutionPlanValidation *result) {
     ExecutionPlan expanded = plan; expanded.stages.clear();
     uint32_t next = 1;
-    for (const auto &stage : plan.stages) {
+    const bool has_regions = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+        return stage.native_fragment && is_native_region(*stage.native_fragment);
+    });
+    if (has_regions) for (const auto &stage : plan.stages) {
         require(stage.id < UINT32_MAX, "Stage identity exhausted");
         next = std::max(next, stage.id + 1);
     }
+    if (base && has_regions) for (const auto &entry : base->stages) for (const auto &part : entry.second->expanded) {
+        require(part.id < UINT32_MAX, "cached Stage identity exhausted");
+        next = std::max(next, part.id + 1);
+    }
     for (const auto &stage : plan.stages) {
-        if (!is_native_region(*stage.native_fragment)) { expanded.stages.push_back(stage); continue; }
+        require(stage.native_fragment.has_value(), "missing Stage computation");
+        const ExecutionPlanValidation::Stage *previous = nullptr;
+        if (base) {
+            const auto found = base->stages.find(stage.id);
+            if (found != base->stages.end()) previous = found->second.get();
+        }
+        if (previous && plan_comparison_detail::Comparison::same(stage,previous->original)) {
+            const auto proof = base->stages.at(stage.id);
+            expanded.stages.insert(expanded.stages.end(),proof->expanded.begin(),proof->expanded.end());
+            if (result) result->stages.emplace(stage.id,proof);
+            continue;
+        }
+        auto proof = std::make_shared<ExecutionPlanValidation::Stage>();
+        proof->original = stage;
+        const auto begin = expanded.stages.size();
+        if (!is_native_region(*stage.native_fragment)) {
+            proof->expanded.push_back(stage); expanded.stages.push_back(stage);
+            if (result) require(result->stages.emplace(stage.id,proof).second,"duplicate Stage");
+            continue;
+        }
         require(stage.native_variants.size() <= 128 && !stage.physical_read, "invalid region variants/read revision");
         for (const auto &variant : stage.native_variants)
             require(is_native_region(variant) && variant.output_schema == stage.native_fragment->output_schema,
                 "region variant changes output or computation format");
         std::map<uint32_t, PlanStage> computations;
         std::map<uint32_t, uint32_t> identities;
-        TaskSpecValidator validator;
-        std::map<uint32_t,NativeTaskRegion> regions;
+        if (previous) proof->validator = previous->validator;
+        auto &validator = proof->validator;
+        auto &regions = proof->regions;
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size(), "unknown region Task variant");
             const auto &fragment = plan_native_fragment(stage, task);
             require(is_native_region(fragment), "region Stage mixes ordinary variants");
             validator.validate(plan_task_spec(plan, stage, task, {"region-proof",stage.id,task.id,0}, "/validate"));
             auto cached = regions.find(task.native_variant);
-            if (cached == regions.end()) cached = regions.emplace(task.native_variant,decode_native_region(fragment)).first;
-            const auto &region = cached->second;
+            if (cached == regions.end()) {
+                std::shared_ptr<const NativeTaskRegion> decoded;
+                if (previous && task.native_variant <= previous->original.native_variants.size()) {
+                    const auto found = previous->regions.find(task.native_variant);
+                    if (found != previous->regions.end() && same_native_task_fragment(fragment,
+                            plan_native_fragment(previous->original,task))) decoded = found->second;
+                }
+                if (!decoded) decoded = std::make_shared<const NativeTaskRegion>(decode_native_region(fragment));
+                cached = regions.emplace(task.native_variant,std::move(decoded)).first;
+            }
+            const auto &region = *cached->second;
             for (size_t n = 0; n < region.nodes.size(); ++n) {
                 const auto &node = region.nodes[n]; const bool root = n + 1 == region.nodes.size();
                 auto identity = identities.find(node.identity);
@@ -187,23 +238,28 @@ ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan
             }
         }
         for (auto &entry : computations) expanded.stages.push_back(std::move(entry.second));
+        proof->expanded.assign(expanded.stages.begin()+begin,expanded.stages.end());
+        if (result) require(result->stages.emplace(stage.id,std::move(proof)).second,"duplicate region Stage");
     }
     return expanded;
 }
-std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
+ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {
+    return expand_regions(plan,nullptr,nullptr);
+}
+static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, const std::set<uint32_t> &reused) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
     if (std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
             return stage.native_fragment && is_native_region(*stage.native_fragment);
         })) {
         std::set<uint32_t> originals;
         for (const auto &stage : plan.stages) require(originals.insert(stage.id).second, "duplicate region Stage");
-        for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty()) {
+        for (const auto &stage : plan.stages) if (!reused.count(stage.id) && !stage.shuffle_reads.empty()) {
             require(!stage.physical_read, "ambiguous region Shuffle reads");
             require(analyze_physical_shuffle_reads(plan,stage).groups == stage.shuffle_reads,
                 "region Shuffle read groups differ from computation/input domains");
         }
         const auto expanded = expand_native_execution_regions_for_validation(plan);
-        const auto proof_order = validate_typed_execution_plan(expanded);
+        const auto proof_order = validate_typed_impl(expanded,{});
         std::vector<uint32_t> order;
         for (auto id : proof_order) if (originals.count(id)) order.push_back(id);
         require(order.size() == plan.stages.size(), "region proof lost a Stage");
@@ -214,7 +270,21 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
     uint64_t total_blocks = 0, total_inputs = 0;
+    // Rebuild global identity registries and capacity totals even for reused
+    // proofs: new Stages may collide with unchanged IDs or exceed graph limits.
     for (const auto &stage : plan.stages) {
+        require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
+        for (const auto &exchange : stage.exchanges)
+            require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
+        for (const auto &task : stage.tasks) {
+            require(tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "duplicate task");
+            total_inputs += task.inputs.size();
+            for (const auto &output : task.output_ports) total_blocks += partitioned_output(output.layout) ? output.buckets : 1;
+            if (total_blocks>100000 || total_inputs>100000) throw PlanCapacityExceeded("physical graph metadata limit");
+        }
+    }
+    for (const auto &stage : plan.stages) {
+        if (reused.count(stage.id)) continue;
         require(stage.native_fragment.has_value(), "missing or unsupported Stage computation");
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
@@ -262,9 +332,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(buckets.size() == read.boundaries[i + 1] - read.boundaries[i], "incomplete physical bucket interval");
             }
         }
-        require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
         for (const auto &exchange : stage.exchanges) {
-            require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
             stage_output_schema(stage, exchange.port);
             require(partitioned_exchange(exchange.kind) || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
             require(exchange.key_fields.empty() || (exchange.kind == ExchangeKind::Hash && !exchange.key_field && exchange.key_fields.size() >= 2 && exchange.key_fields.size() <= 10000), "invalid composite exchange keys");
@@ -285,11 +353,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(task.native_variant <= stage.native_variants.size() &&
                 (!task.native_variant || stage.native_fragment.has_value()), "unknown native Task variant");
             require(!task.partition_id || stage.native_fragment.has_value(), "logical native partition on legacy Stage");
-            require(tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "duplicate task");
             validator.validate(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
-            total_inputs += task.inputs.size();
-            for (const auto &output : task.output_ports) total_blocks += partitioned_output(output.layout) ? output.buckets : 1;
-            if(total_blocks>100000 || total_inputs>100000)throw PlanCapacityExceeded("physical graph metadata limit");
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");
@@ -425,6 +489,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         };
 
         for (const auto &stage : plan.stages) {
+            if (reused.count(stage.id)) continue;
             std::optional<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>> grouped_domain;
             std::set<uint32_t> grouped_buckets;
             for (const auto &exchange : stage.exchanges)
@@ -591,6 +656,11 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     }
     std::map<uint32_t, std::set<uint32_t>> dependencies;
     for (const auto &stage : plan.stages) {
+        if (reused.count(stage.id)) {
+            for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+                if (input.producer) dependencies[stage.id].insert(input.producer->stage_id);
+            continue;
+        }
         // Per logical input port: shuffled buckets belong to exactly one task;
         // each assigned bucket includes all producers. Broadcast repeats all.
         using ReadKey=std::pair<bool,uint32_t>;
@@ -711,11 +781,73 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         colors[id] = 2; order.push_back(id);
     };
     visit(plan.result_stage,0); require(order.size() == stages.size(), "unreachable stage");
-    for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty()) {
+    for (const auto &stage : plan.stages) if (!reused.count(stage.id) && !stage.shuffle_reads.empty()) {
         require(!stage.physical_read && stage.native_fragment.has_value(),"ambiguous physical Shuffle reads");
         const auto actual = analyze_physical_shuffle_reads(plan,stage);
         require(actual.groups == stage.shuffle_reads,"Shuffle read groups differ from frozen computation/input domains");
     }
+    return order;
+}
+std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
+    return validate_typed_impl(plan,{});
+}
+std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
+    const std::shared_ptr<const ExecutionPlanValidation> &base,
+    std::shared_ptr<const ExecutionPlanValidation> &result, PlanValidationReuse &reuse) {
+    validate_plan_header(plan);
+    require(!plan.stages.empty() && plan.stages.size() <= 10000,"invalid Stage count");
+    // Changed graph headers or collisions with old synthetic IDs require fresh
+    // expansion. Internal IDs never become schedulable runtime identities.
+    const auto *previous = base.get();
+    if (previous && !plan_comparison_detail::Comparison::same_header(plan,previous->header)) previous = nullptr;
+    std::set<uint32_t> originals;
+    for (const auto &stage : plan.stages) require(originals.insert(stage.id).second,"duplicate Stage");
+    bool identity_collision = false;
+    if (previous) for (const auto &entry : previous->stages) for (const auto &part : entry.second->expanded)
+        identity_collision |= (part.id != entry.first && originals.count(part.id)) ||
+            part.id > UINT32_MAX - 10000; // Leave room for any legal expanded graph.
+    if (identity_collision) previous = nullptr;
+    auto checked = std::make_shared<ExecutionPlanValidation>();
+    checked->header = plan; checked->header.stages.clear();
+    const auto expanded = expand_regions(plan,previous,checked.get());
+    std::map<uint32_t,const PlanStage *> old_parts;
+    if (previous) for (const auto &entry : previous->stages) for (const auto &part : entry.second->expanded)
+        old_parts.emplace(part.id,&part);
+    std::set<uint32_t> reused;
+    for (const auto &part : expanded.stages) {
+        const auto old = old_parts.find(part.id);
+        if (old != old_parts.end() && plan_comparison_detail::Comparison::same(part,*old->second)) reused.insert(part.id);
+    }
+    // A Stage-local proof includes its complete upstream lineage. Invalidate
+    // transitively, including unchanged consumers of changed producer domains.
+    bool changed;
+    do {
+        changed = false;
+        for (const auto &part : expanded.stages) if (reused.count(part.id)) {
+            bool valid = true;
+            for (const auto &task : part.tasks) for (const auto &input : task.inputs)
+                if (input.producer && !reused.count(input.producer->stage_id)) valid = false;
+            if (!valid) { reused.erase(part.id); changed = true; }
+        }
+    } while (changed);
+    // Outer read declarations are absent from the expanded graph; check their
+    // exact relationship to the current computation and input domains here.
+    for (const auto &stage : plan.stages) if (!stage.shuffle_reads.empty()) {
+        bool can_reuse = previous && previous->stages.count(stage.id) &&
+            checked->stages.at(stage.id) == previous->stages.at(stage.id);
+        for (const auto &part : checked->stages.at(stage.id)->expanded) can_reuse &= reused.count(part.id) != 0;
+        if (!can_reuse) {
+            require(!stage.physical_read,"ambiguous Shuffle reads");
+            require(analyze_physical_shuffle_reads(plan,stage).groups == stage.shuffle_reads,
+                "Shuffle read groups differ from computation/input domains");
+        }
+    }
+    const auto proof_order = validate_typed_impl(expanded,reused);
+    std::vector<uint32_t> order;
+    for (auto id : proof_order) if (originals.count(id)) order.push_back(id);
+    require(order.size() == plan.stages.size(),"region proof lost a Stage");
+    reuse = {reused.size(),expanded.stages.size()-reused.size()};
+    result = std::move(checked);
     return order;
 }
 } // namespace cspark

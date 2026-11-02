@@ -9,6 +9,13 @@ void require(bool value, const char *message) {
 }
 ShuffleManager::ShuffleManager(const ExecutionPlan &plan) {
     validate_plan(plan);
+    register_layouts(plan);
+}
+ShuffleManager::ShuffleManager(std::shared_ptr<const ExecutionPlanSnapshot> plan) {
+    require(bool(plan), "missing validated plan snapshot");
+    register_layouts(plan->plan());
+}
+void ShuffleManager::register_layouts(const ExecutionPlan &plan) {
     for (const auto &stage : plan.stages) for (const auto &layout : stage.exchanges) {
         RegisteredExchange value{layout.id, stage.id, layout.port, layout.kind, layout.buckets, {}};
         for (const auto &task : stage.tasks) value.producers.insert(task.id);

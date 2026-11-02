@@ -87,7 +87,7 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
     }return true;
 }
 bool candidate_fits(AdaptiveResultPlan &candidate, const ValidatedAdaptivePlan *validated) {
-    try { candidate.snapshot=validated ? make_plan_snapshot(std::move(candidate.plan),candidate.query_id) :
+    try { candidate.snapshot=validated ? make_plan_snapshot(std::move(candidate.plan),candidate.query_id,validated->snapshot()) :
         make_plan_snapshot(candidate.plan,candidate.query_id);return true; }
     catch(const PlanCapacityExceeded &) { return false; }
 }

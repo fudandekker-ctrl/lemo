@@ -112,12 +112,16 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
     return result;
 }
 
-std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
+void validate_plan_header(const ExecutionPlan &plan) {
     require(plan.partition_count > 0 && plan.partition_count <= 10000 &&
             plan.partition_rule == PartitionRule::DuckDBHash, "unsupported partition specification");
     for (const auto &snapshot : plan.snapshots)
         require(!snapshot.table_id.empty() && snapshot.catalog_revision > 0 && snapshot.snapshot_id >= 0 &&
                 !snapshot.metadata_uri.empty(), "invalid source snapshot reference");
+}
+
+std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
+    validate_plan_header(plan);
     return validate_typed_execution_plan(plan);
 }
 
