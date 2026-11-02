@@ -201,7 +201,7 @@ inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
         return encode_native_region(*build.session,request);
     },{},&selected,{});},"selected reference bypassed final proof validation");
     for(bool hash_reuse:{false,true})for(bool exchange_reuse:{false,true}) {
-        NativePlanningOptions entry;entry.auto_broadcast=false;entry.narrow_pipeline=false;entry.optimizer=options.optimizer;
+        NativePlanningOptions entry;entry.auto_broadcast=false;entry.optimizer=options.optimizer;
         entry.reuse_hash_partitioning=hash_reuse;entry.exchange_reuse=exchange_reuse;
         const auto execution=compile_native_query(query,tables,3,entry);
         check(execution.stages.size()==(exchange_reuse?shared.execution.stages.size():before.execution.stages.size()),

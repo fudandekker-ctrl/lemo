@@ -1180,6 +1180,7 @@ void scheduling_cycle(const fs::path &root) {
     }
     std::set<std::string> reservations;
     size_t selected = 0, admitted = 0;
+    const SchedulingCandidate *offer_data = nullptr;
     SchedulingHooks ledger;
     ledger.discover = [&] { return workers; };
     ledger.reserve = [&](const auto &worker, const auto &id) {
@@ -1192,9 +1193,19 @@ void scheduling_cycle(const fs::path &root) {
     ledger.accept = [](const auto &, const auto &publish) { publish(); return true; };
     ledger.finish_query = [](const auto &, const auto &, bool) {};
     ledger.can_reserve = [&](const auto &worker, const auto &) { return !reservations.count(worker.endpoint.str()); };
+    // poll() observes an independently advancing host; a poll interval can
+    // span multiple scheduling rounds. Reset at the actual snapshot boundary,
+    // on the control thread, rather than racing a pointer reset in poll().
+    ledger.offers = [&] {
+        offer_data = nullptr;
+        std::vector<SchedulingCandidate> snapshot;
+        for (const auto &worker : workers)
+            snapshot.push_back({worker,!reservations.count(worker.endpoint.str()),
+                static_cast<uint32_t>(reservations.count(worker.endpoint.str()))});
+        return snapshot;
+    };
     FifoTaskQueue fifo;
     auto hooks = fifo.scheduling(fifo.admit("cycle"), ledger);
-    const SchedulingCandidate *offer_data = nullptr;
     const auto place_offers = hooks.place_offers;
     hooks.place_offers = [&](auto &offers, size_t start, const auto &id) {
         if (!offer_data) offer_data = offers.candidates().data();
@@ -1220,7 +1231,6 @@ void scheduling_cycle(const fs::path &root) {
     query.submit_tasks({1, 1}, std::move(tasks));
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
-        offer_data = nullptr;
         events = query.poll();
         check(std::chrono::steady_clock::now() - begin < std::chrono::seconds(3), "cycle did not finish");
     }
@@ -1353,23 +1363,36 @@ void taskset_offers(const fs::path &root) {
 void pending_offer_bound(const fs::path &root) {
     // A failed resource offer is one TaskSet decision, not one decision for
     // every pending partition on every control turn.
-    size_t decisions = 0;
+    std::atomic<size_t> decisions{0}, rounds{0};
+    size_t round_decisions = 0;
+    auto backend = std::make_unique<AsyncBackend>(); auto *fixture = backend.get();
     SchedulingHooks hooks;
-    hooks.place = [&](const auto &, size_t, const auto &) -> std::optional<size_t> { ++decisions; return {}; };
+    hooks.offers = [&] {
+        ++rounds; round_decisions = 0;
+        std::vector<SchedulingCandidate> snapshot;
+        for (const auto &node : fixture->nodes) snapshot.push_back({node.descriptor(),true,0});
+        return snapshot;
+    };
+    hooks.place = [&](const auto &, size_t, const auto &) -> std::optional<size_t> {
+        ++decisions;
+        check(++round_decisions == 1,"capacity rejection scanned pending Tasks in one offer round");
+        return {};
+    };
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{}; };
     callbacks.confirm_result = [](const auto &, const auto &, const auto &, const auto &hashes) { return PreparedTaskResult{hashes, {}}; };
     callbacks.event = [](const auto &) {};
-    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("pending",{},hooks,callbacks,std::make_unique<AsyncBackend>()); auto &query = *query_context;
+    TaskSchedulerImpl query_owner; auto query_context = query_owner.create_query("pending",{},hooks,callbacks,std::move(backend)); auto &query = *query_context;
     query.initialize();
     std::vector<RemoteTask> tasks;
     for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
     query.submit_tasks({4,1},std::move(tasks));
     for (size_t i=0;i<3;++i) check(query.poll().empty(),"unadmitted TaskSet emitted completion");
-    check(decisions==3 && query.attempts().empty(),"capacity rejection scanned every pending Task or created Attempts");
     query.detach();
+    check(rounds>0 && decisions>0 && decisions<=rounds && query.attempts().empty(),
+        "capacity rejection did not exercise bounded rounds or created Attempts");
 }
 void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     TaskSchedulerImpl scheduler;

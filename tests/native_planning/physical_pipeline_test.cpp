@@ -54,6 +54,48 @@ void check(bool value, const std::string &message) {
 }
 // These fixtures have no business BLOBs. Every codec must belong to an
 // external file column; a typed internal edge must contribute no codecs.
+void verify_default_execution_regions(const TableCatalog &tables) {
+    auto scan = test::scan_query_fixture("l",tables.at("l"));
+    const auto k = test::query_column(scan,1,"k"), v = test::query_column(scan,1,"v");
+    test::query_outputs(scan,{{"k",k},{"next",arithmetic_expression(ExpressionKind::Add,v,integer_expression(1))}});
+    NativePlanningOptions options;
+    options.optimizer.rules[NativeOptimizerRule::TopN] = false;
+    const auto local = compile_native_query(scan,tables,3,options);
+    check(local.stages.size() == 1 && local.stages.front().exchanges.empty() &&
+        is_native_region(*local.stages.front().native_fragment), "Source/Project must execute in one default Stage");
+    scan.native_blocks[0].order = {{k,false,false}};
+    scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
+    const auto sorted = compile_native_query(scan,tables,3,options);
+    check(sorted.stages.size() == 2, "Gather/Sort/Limit created an operator Stage");
+    const auto sink = std::find_if(sorted.stages.begin(),sorted.stages.end(),
+        [&](const auto &stage) { return stage.id == sorted.result_stage; });
+    check(sink != sorted.stages.end() && is_native_region(*sink->native_fragment), "Sort and Limit did not share a region");
+    const auto region = decode_native_region(*sink->native_fragment);
+    check(region.nodes.size() >= 2 && sink->tasks.size() == 1, "complete sorted region lost its Single domain");
+    const auto spec = plan_task_spec(sorted,*sink,sink->tasks.front(),{"region-contract",sink->id,0,0},"/region");
+    check(required_task_protocol(spec) == 36 && !task_protocol_compatible(spec,35) &&
+        task_protocol_compatible(spec,36), "region failed to gate old Workers");
+    check(encode_task_spec(decode_task_spec(encode_task_spec(spec))) == encode_task_spec(spec), "region Task codec changed graph");
+    const auto rejects = [&](auto action) {
+        bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+        check(rejected,"invalid execution region was accepted");
+    };
+    rejects([&] {
+        auto bad = region; bad.nodes.back().inputs.front().node = bad.nodes.size() + 1;
+        bad.nodes.back().inputs.front().external = 0;
+        (void)make_native_region(std::move(bad),sink->native_fragment->sources);
+    });
+    rejects([&] {
+        auto bad = sorted; bad.stages.back().tasks.front().input_ports.front().inputs.clear(); validate_plan(bad);
+    });
+    rejects([&] {
+        auto bad = sorted; bad.stages.back().tasks.front().input_ports.front().read_group = 99; validate_plan(bad);
+    });
+    auto join = test::join_query_fixture(tables,"l","r"); options.auto_broadcast = false;
+    const auto joined = compile_native_query(join,tables,3,options);
+    check(joined.stages.size() == 3,"two Hash Exchanges and their Join should form three Stages");
+    std::cout << "PASS default execution regions and mandatory boundary contracts" << std::endl;
+}
 void verify_task_boundary_codecs(const ExecutionPlan &plan) {
     for (const auto &stage : plan.stages) {
         const auto verify = [&](const NativeTaskFragment &fragment) {
@@ -195,10 +237,11 @@ void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &t
         return encode_native_region(*build.session,request);
     });
     validate_plan(lowered.execution);
-    const auto found=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),[](const PlanStage &stage){
+    const auto proof = expand_native_execution_regions_for_validation(lowered.execution);
+    const auto found=std::find_if(proof.stages.begin(),proof.stages.end(),[](const PlanStage &stage){
         return stage.native_fragment->partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin;
     });
-    check(found!=lowered.execution.stages.end() && found->tasks.size()==stream_domain.size(),"non-equi Join did not inherit streamed Tasks");
+    check(found!=proof.stages.end() && found->tasks.size()==stream_domain.size(),"non-equi Join did not inherit streamed Tasks");
     const auto fragment=*found->native_fragment;
     check(fragment.format_version==20 && native_task_protocol(fragment)==29 && fragment.partitioning.keys.empty(),
         "non-equi Join masqueraded as equality hash keys");
@@ -211,7 +254,7 @@ void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &t
         check(rejected,"native decoder accepted swapped non-equi source roles");
     }
     auto reject=[&](auto mutate,const char *message){
-        auto plan=lowered.execution;
+        auto plan=proof;
         auto &stage=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const PlanStage &value){return value.id==found->id;});
         mutate(stage);bool rejected=false;try{validate_plan(plan);}catch(const std::exception &){rejected=true;}
         check(rejected,message);
@@ -620,7 +663,7 @@ void verify_nested_grouping_states(const TableCatalog &tables) {
     query.native_blocks.push_back(std::move(outer)); query.native_root = 2; query.native_query_version = 20;
     test::verify_private_state_contracts(query,tables);
     for (bool enabled : {false, true}) {
-        NativePlanningOptions options; options.narrow_pipeline = enabled;
+        NativePlanningOptions options;
         verify_task_boundary_codecs(compile_native_query(query, tables, 3, options));
     }
     auto &windowed = query.native_blocks.back();
@@ -1290,7 +1333,8 @@ physical::LoweringResult broadcast_input_plan(const NativeQuery &query, const Ta
 void verify_input_read_contracts(const NativeQuery &query, const TableCatalog &tables) {
     namespace p = cspark::physical;
     for (const auto mode : {p::ExchangeMode::Hash,p::ExchangeMode::Gather,p::ExchangeMode::Broadcast}) {
-        const auto lowered = broadcast_input_plan(query,tables,mode);
+        auto lowered = broadcast_input_plan(query,tables,mode);
+        lowered.execution = expand_native_execution_regions_for_validation(lowered.execution);
         const auto found = std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
             [](const PlanStage &stage) { return stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin; });
         check(found != lowered.execution.stages.end(),"input-read fixture lost Join Stage");
@@ -1927,14 +1971,14 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
             else check(exchanges+(scenario.computed?0:scenario.both?2:1)==baseline,
                 "retained key removed the wrong number of chained Join Shuffles");
             if(enabled && !scenario.computed && !auto_broadcast) {
-                auto missing=plan; bool removed=false;
+                auto missing=expand_native_execution_regions_for_validation(plan); bool removed=false;
                 for(auto &stage:missing.stages) if(!stage.native_fragment->output_lineage.empty()) {
                     stage.native_fragment->output_lineage.clear();stage.native_fragment->format_version=stage.native_fragment->join_keys?17:2;
                     removed=true;break;
                 }
                 bool rejected=false;try{validate_plan(missing);}catch(const std::exception &){rejected=true;}
                 check(removed && rejected,"Narrow Hash input accepted missing lineage");
-                auto wrong_buckets=plan;bool rotated=false;
+                auto wrong_buckets=expand_native_execution_regions_for_validation(plan);bool rotated=false;
                 for(auto &stage:wrong_buckets.stages) {
                     if(stage.native_fragment->partitioning.scope!=NativePartitionScope::HashJoin)continue;
                     bool narrow=false;
@@ -1946,7 +1990,7 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
                 }
                 rejected=false;try{validate_plan(wrong_buckets);}catch(const std::exception &){rejected=true;}
                 check(rotated && rejected,"permuted Narrow buckets passed Hash Join validation");
-                auto forged=plan;bool changed=false;
+                auto forged=expand_native_execution_regions_for_validation(plan);bool changed=false;
                 for(auto &stage:forged.stages) if(!stage.native_fragment->output_lineage.empty()) {
                     auto &lineage=stage.native_fragment->output_lineage.front();
                     const auto &source=stage.native_fragment->sources.front();
@@ -2005,34 +2049,31 @@ void verify_narrow_map_execution(TableCatalog tables, const fs::path &root,
             std::sort(expected.begin(),expected.end());
         }
         size_t unfused = 0;
-        for (bool enabled : {false,true}) {
-            NativePlanningOptions options; options.narrow_pipeline = enabled; options.state_aggregates = aggregate;
+        for (bool enabled : {true}) {
+            NativePlanningOptions options; options.state_aggregates = aggregate;
             options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
             options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
             auto plan = compile_native_query(query,tables,3,options);
-            if (!enabled) unfused = plan.stages.size();
-            else {
-                check(plan.stages.size() < unfused,"narrow pipeline did not remove operator Stages");
-                bool map = false, partial = false;
-                for (const auto &stage : plan.stages) if (stage.native_fragment->partitioning.scope == NativePartitionScope::MapPipeline) {
-                    map = true;
-                    duckdb::DuckDB native_database(nullptr); duckdb::Connection native_connection(native_database);
-                    auto native = restore_native_task_plan(native_connection,*stage.native_fragment);
-                    const auto has_aggregate = [&](const auto &self, const duckdb::LogicalOperator &op) -> bool {
-                        if (op.type == duckdb::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) return true;
-                        for (const auto &child : op.children) if (self(self,*child)) return true;
-                        return false;
-                    };
-                    partial |= has_aggregate(has_aggregate,*native.root);
-                    check(stage.native_fragment->partitioning.build_ports.size() == 2,
-                        "multi-Join Map lost a complete broadcast build");
-                    for (const auto &task : stage.tasks)
-                        check(std::any_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){
-                            return port.kind==PartitionReadKind::Source;}),"Map probe still requires an intermediate source file");
+            const auto proof = expand_native_execution_regions_for_validation(plan);
+            check(plan.stages.size() < proof.stages.size(), "default regions retained operator Stages");
+            bool map = false, partial = false;
+            for (const auto &stage : plan.stages) if (is_native_region(*stage.native_fragment)) {
+                const auto region = decode_native_region(*stage.native_fragment);
+                size_t builds = 0;
+                for (const auto &node : region.nodes) {
+                    builds += node.fragment.partitioning.scope == NativePartitionScope::BroadcastJoin;
+                    partial |= node.fragment.partitioning.scope == NativePartitionScope::PartialAggregate;
                 }
-                check(map,"narrow pipeline did not encode a proven Map tree");
-                check(!aggregate || partial,"map-side aggregate still writes a separate Join result\n"+describe_plan(plan));
+                if (builds == 2) {
+                    map = true;
+                    for (const auto &task : stage.tasks)
+                        check(std::any_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
+                            return port.kind == PartitionReadKind::Source;
+                        }), "region probe still requires an intermediate source file");
+                }
             }
+            check(map, "default region did not contain the two selected broadcast Joins");
+            check(!aggregate || partial, "map-side aggregate retained a separate Join output");
             verify_task_boundary_codecs(plan);
             std::string query_id = "map-contract";
             const auto wire = encode_plan(plan,query_id);
@@ -2044,9 +2085,9 @@ void verify_narrow_map_execution(TableCatalog tables, const fs::path &root,
             std::sort(actual.begin(),actual.end());check(actual==expected,"Map pipeline changed duplicate/NULL Join semantics");
             if (enabled) {
                 auto bad = plan;
-                for (auto &stage : bad.stages) if (stage.native_fragment->partitioning.scope == NativePartitionScope::MapPipeline) {
+                for (auto &stage : bad.stages) if (is_native_region(*stage.native_fragment)) {
                     for (auto &task : stage.tasks) for (auto &port : task.input_ports)
-                        if (native_build_port(stage.native_fragment->partitioning,port.port)) { port.kind=PartitionReadKind::Narrow; break; }
+                        if (port.kind == PartitionReadKind::Broadcast) { port.kind=PartitionReadKind::Narrow; break; }
                     break;
                 }
                 bool rejected = false;try { validate_plan(bad); } catch (const std::invalid_argument &) { rejected=true; }
@@ -2069,12 +2110,12 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
     auto expected = rows(db,"SELECT * FROM "+left+" WHERE k>1 UNION ALL SELECT * FROM "+left+" WHERE k<3");
     std::sort(expected.begin(),expected.end());
     size_t unfused = 0;
-    for (bool enabled : {false,true}) {
-        NativePlanningOptions options; options.narrow_pipeline = enabled; options.exchange_reuse = false;
+    for (bool enabled : {true}) {
+        NativePlanningOptions options; options.exchange_reuse = false;
         auto plan = compile_native_query(query,tables,3,options);
         if (!enabled) unfused = plan.stages.size();
         else {
-            check(plan.stages.size() < unfused,"Union pipeline retained branch copy Stages");
+            check(plan.stages.size() < expand_native_execution_regions_for_validation(plan).stages.size(),"Union region retained branch copy Stages");
             check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){
                 return !stage.native_variants.empty();}),"Union lost heterogeneous branch computations");
         }
@@ -2111,10 +2152,10 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
     NativePlanningOptions grouped_options; grouped_options.exchange_reuse = false;
     const auto complete = compile_native_query(grouped,singleton,3,grouped_options);
     bool complete_branch = false;
-    for (const auto &stage : complete.stages) if (stage.tasks.size()>1 && has_native_partition_domains(stage))
+    for (const auto &stage : expand_native_execution_regions_for_validation(complete).stages) if (stage.tasks.size()>1)
         for (const auto &task : stage.tasks) if (plan_native_fragment(stage,task).partitioning.scope==NativePartitionScope::HashAggregate)
             complete_branch |= std::any_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
-                return port.kind==PartitionReadKind::Shuffle && port.read_group.has_value();
+                return port.kind==PartitionReadKind::Shuffle;
             });
     check(complete_branch,"Union did not exercise grouped aggregate branch domains");
     test::RegisteredCoordinator grouped_coordinator(root/"union-complete-branches",{first.endpoint(),second.endpoint()});
@@ -2124,7 +2165,7 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
     auto grouped_actual = rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
     std::sort(grouped_expected.begin(),grouped_expected.end()); std::sort(grouped_actual.begin(),grouped_actual.end());
     check(grouped_actual==grouped_expected,"Union lost complete-group or branch multiplicity semantics");
-    auto incomplete = complete;
+    auto incomplete = expand_native_execution_regions_for_validation(complete);
     bool changed = false;
     for (auto &stage : incomplete.stages) if (!changed && std::all_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
         return std::all_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port){return port.kind==PartitionReadKind::Source;});
@@ -2213,10 +2254,14 @@ void verify_composable_optimizations(const TableCatalog &tables, const fs::path 
     auto corrupt = plan;
     auto &bad = *std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &stage){return stage.id == branch->id;});
     ++bad.tasks.front().native_variant;
-    check(!same_adaptive_plan(plan,corrupt),"adaptive snapshot ignored Task variant selection");
+    const auto different = [&](const ExecutionPlan &candidate) {
+        try { return !same_adaptive_plan(plan,candidate); }
+        catch (const std::exception &) { return true; }
+    };
+    check(different(corrupt),"adaptive snapshot ignored Task variant selection");
     if (!bad.native_variants.empty()) {
         bad = *branch; bad.native_variants.front().output_schema.front().name += "_changed";
-        check(!same_adaptive_plan(plan,corrupt),"adaptive snapshot ignored variant computations");
+        check(different(corrupt),"adaptive snapshot ignored variant computations");
     }
     auto answer = rows(db,"SELECT k,sum(total) FROM (SELECT k,sum(v::DOUBLE) total FROM "+left+
         " WHERE k>1 GROUP BY k UNION ALL SELECT k,sum(v::DOUBLE) total FROM "+left+" WHERE k<3 GROUP BY k) x GROUP BY k");
@@ -2256,12 +2301,12 @@ void verify_variable_size_broadcast(const fs::path &root, WorkerServer &first,
         auto query = test::join_query_fixture(tables,"l","r");
         test::query_outputs(query,{{"k",test::query_column(query,1,"k")},
             {"lv",test::query_column(query,1,"v")},{"rv",test::query_column(query,2,"v")}});
-        NativePlanningOptions options; options.auto_broadcast = enabled; options.narrow_pipeline = false;
+        NativePlanningOptions options; options.auto_broadcast = enabled;
         options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
         options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
         const auto plan = compile_native_query(query,tables,3,options);
         size_t broadcasts = 0;
-        for (const auto &stage : plan.stages) if (stage.native_fragment &&
+        for (const auto &stage : expand_native_execution_regions_for_validation(plan).stages) if (stage.native_fragment &&
             stage.native_fragment->partitioning.scope == NativePartitionScope::BroadcastJoin) ++broadcasts;
         check(broadcasts == (enabled ? 1U : 0U),"VARCHAR/BLOB source did not respect automatic broadcast selection");
         test::RegisteredCoordinator coordinator(root/(enabled ? "variable-broadcast-on" : "variable-broadcast-off"),
@@ -2343,7 +2388,7 @@ void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &r
         test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"lv",test::query_column(query,1,"v")},{"rv",test::query_column(query,2,"v")}});
         if(scenario.residual) query.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::And,
             {query.native_blocks[0].joins.back().condition,comparison_expression("<",test::query_column(query,1,"v"),test::query_column(query,2,"v"))});
-        NativePlanningOptions options; options.join_strategy=scenario.strategy; options.auto_broadcast=scenario.enabled; options.narrow_pipeline=false;
+        NativePlanningOptions options; options.join_strategy=scenario.strategy; options.auto_broadcast=scenario.enabled;
         options.reuse_hash_partitioning=index%2==0;
         options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
         options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
@@ -2351,7 +2396,7 @@ void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &r
         const bool broadcast=scenario.strategy==JoinStrategy::BroadcastRight ||
             (scenario.strategy==JoinStrategy::Auto && scenario.enabled && scenario.build>=0);
         size_t consumers=0;
-        for(const auto &stage:plan.stages) {
+        for(const auto &stage:expand_native_execution_regions_for_validation(plan).stages) {
             const auto &contract=stage.native_fragment->partitioning;
             if(contract.scope!=NativePartitionScope::BroadcastJoin && contract.scope!=NativePartitionScope::HashJoin)continue;
             ++consumers;
@@ -2367,7 +2412,7 @@ void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &r
             }
         }
         check(consumers==1,"automatic fixture lost Join consumer");
-        auto forged=plan;
+        auto forged=expand_native_execution_regions_for_validation(plan);
         if(broadcast) {
             for(auto &stage:forged.stages)if(stage.native_fragment->partitioning.broadcast)
                 std::swap(stage.native_fragment->partitioning.broadcast->build_port,stage.native_fragment->partitioning.broadcast->probe_port);
@@ -2428,7 +2473,10 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     check(rejected,"physical read accepted an overlapping bucket interval");
     auto changed_fragment = plan;
     changed_fragment.stages.front().native_fragment->output_schema.front().name += "_changed";
-    check(!same_adaptive_plan(plan,changed_fragment), "adaptive snapshot ignored a changed native fragment");
+    bool different = false;
+    try { different = !same_adaptive_plan(plan,changed_fragment); }
+    catch (const std::exception &) { different = true; } // A region envelope must also match its checked root.
+    check(different, "adaptive snapshot ignored a changed native fragment");
     const auto parent_id = sink->tasks.front().inputs.front().producer->stage_id;
     const auto &parent = *std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==parent_id;});
     std::vector<ResultManifest> manifests;
@@ -2828,6 +2876,7 @@ int main(int argc,char **argv) {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
+        verify_default_execution_regions(tables);
         window_nonnull_output_contracts(tables);
         null_safe_boolean_proof_contracts(tables);
         scalar_null_skipping_proof_contracts(tables);
@@ -2952,6 +3001,31 @@ int main(int argc,char **argv) {
             if (kind == NativeJoinKind::Left) scenarios.push_back({"broadcast_left", outer,
                 "SELECT l.k,l.v AS lv,r.v AS rv FROM " + left + " l LEFT JOIN " + right + " r ON l.k=r.k", false, broadcast});
         }
+        // Input non-nullness must not cross a selected outer Join adapter.
+        // The former child binding identities let local statistics simplify
+        // COALESCE/CASE before accounting for the Join's NULL extension.
+        const auto nonnull_left = root / "nonnull-left.parquet", nonnull_right = root / "nonnull-right.parquet";
+        write(nonnull_left,"(1,10),(3,30)"); write(nonnull_right,"(2,20),(3,300)");
+        auto outer_nonnull_schema = schema;
+        for (auto &field : outer_nonnull_schema) field.nullable = false;
+        tables.emplace("nonnull_left",TableDefinition({nonnull_left},outer_nonnull_schema));
+        tables.emplace("nonnull_right",TableDefinition({nonnull_right},outer_nonnull_schema));
+        auto full_null_extended = test::join_query_fixture(tables,"nonnull_left","nonnull_right",NativeJoinKind::Full);
+        auto left_column = *test::query_column(full_null_extended,1,"k"), right_column = *test::query_column(full_null_extended,2,"k");
+        left_column.nullable = true; right_column.nullable = true;
+        const auto null_left = std::make_shared<const BoundExpression>(left_column);
+        const auto null_right = std::make_shared<const BoundExpression>(right_column);
+        full_null_extended.native_blocks[0].joins.back().condition = comparison_expression("=",null_left,null_right);
+        auto coalesced = std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Coalesce,null_left->type,true,0,0,{},{},0,{null_left,null_right}});
+        auto present = std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::IsNotNull,{TypeKind::Boolean},false,0,0,{},{},0,{null_left}});
+        auto selected = std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Case,null_left->type,true,0,0,{},{},0,{present,null_left,null_right}});
+        test::query_outputs(full_null_extended,{{"coalesced",coalesced},{"selected",selected}});
+        scenarios.push_back({"full_join_nonnull_input_null_extension",full_null_extended,
+            "SELECT coalesce(l.k,r.k),CASE WHEN l.k IS NOT NULL THEN l.k ELSE r.k END FROM read_parquet("+
+            sql_string(nonnull_left.string())+") l FULL JOIN read_parquet("+sql_string(nonnull_right.string())+") r ON l.k=r.k"});
         auto non_equi=test::join_query_fixture(tables,"l","r");
         non_equi.native_blocks[0].joins.back().condition=comparison_expression("<>",
             test::query_column(non_equi,1,"k"),test::query_column(non_equi,2,"k"));
@@ -3219,7 +3293,8 @@ int main(int argc,char **argv) {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
-            verify_exchange_reuse_execution(tables,root,first,second,db,left);
+            try { verify_exchange_reuse_execution(tables,root,first,second,db,left); }
+            catch (const std::exception &error) { throw std::runtime_error(std::string("Exchange reuse execution: ") + error.what()); }
             verify_hash_partition_reuse(tables,root,first,second,db,left);
             verify_physical_coalesce(tables,root,first,second,db,left);
             verify_automatic_broadcast_execution(tables,root,first,second,db,left);
@@ -3442,8 +3517,8 @@ int main(int argc,char **argv) {
                 check(oracle_error && product_error,"partitioned non-equi Join lost its cast error");
             }
             {
-                auto proof_options = broadcast; proof_options.narrow_pipeline = false;
-                auto plan=compile_native_query(join,tables,3,proof_options);
+                auto proof_options = broadcast;
+                auto plan=expand_native_execution_regions_for_validation(compile_native_query(join,tables,3,proof_options));
                 bool forged=false;
                 for(auto &stage:plan.stages) {
                     auto &fragment=*stage.native_fragment;

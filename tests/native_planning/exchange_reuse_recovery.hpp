@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
+#include <mutex>
+#include <atomic>
 
 namespace cspark::test {
 // Test Worker at the SchedulerBackend boundary: use the production compiled
@@ -9,17 +11,19 @@ class ExchangeRecoveryWorker final : public SchedulerBackend {
 public:
     enum class Fault { Fetch, CancelBeforeRepair, CancelRunningRepair };
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "reuse-test-worker", true, 64,
-        "reuse-test-registration", true, false, false, 31}};
+        "reuse-test-registration", true, false, false, 36}};
     std::map<std::string, RemoteTask> requests;
     std::set<std::string> active, cancelled;
     uint32_t producer = 0, producer_task = 0;
     Fault fault = Fault::Fetch;
-    bool repair_running = false;
-    unsigned failures = 0, repairs = 0;
+    std::atomic<bool> repair_running{false};
+    std::atomic<unsigned> failures{0}, repairs{0};
+    std::mutex mutex;
     void initialize() override {}
     void refresh() override {}
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &task) override {
+        std::lock_guard<std::mutex> guard(mutex);
         const auto key = remote_task_key(task.spec.identity);
         if (!requests.emplace(key, task).second) throw std::runtime_error("duplicate shared Attempt send");
         active.insert(key);
@@ -31,7 +35,10 @@ public:
         }
     }
     RemoteStatus status(size_t, const TaskIdentity &identity) override {
+        std::lock_guard<std::mutex> guard(mutex);
         const auto key = remote_task_key(identity);
+        if (cancelled.count(key)) return {"cancelled",1,{},{},{}};
+        if (!requests.count(key)) throw NetworkError("unknown test task attempt: " + key);
         const auto &task = requests.at(key);
         if (identity.stage_id == producer && identity.attempt_id > 0 && fault == Fault::CancelRunningRepair)
             return {"running", 1, {}, {}, {}};
@@ -55,9 +62,10 @@ public:
         return {"succeeded", 1, {}, result, {}};
     }
     void cancel(size_t, const TaskIdentity &id) override {
+        std::lock_guard<std::mutex> guard(mutex);
         const auto key = remote_task_key(id); cancelled.insert(key); active.erase(key);
     }
-    bool close_query(size_t, const std::string &) override { active.clear(); return true; }
+    bool close_query(size_t, const std::string &) override { std::lock_guard<std::mutex> guard(mutex); active.clear(); return true; }
 };
 
 inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std::filesystem::path &root) {
