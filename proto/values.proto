@@ -246,6 +246,10 @@ message WorkerInventory {
   uint32 result_lease_protocol = 13;
   uint32 task_status_protocol = 14;
   uint64 snapshot_sequence = 15;
+  uint32 registration_protocol = 16;
+  string installed_registration = 17;
+  bool registration_ready = 18;
+  uint32 retiring_attempts = 19;
 }
 message TaskStatusUpdate {
   uint64 sequence = 1;

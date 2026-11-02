@@ -35,7 +35,7 @@ struct WorkerRegistration::Impl {
             auto next_heartbeat=std::chrono::steady_clock::now()+jitter(0,std::min(interval,2000)),retry_status=next_heartbeat;
             std::future<wire::WorkerRegistrationResponse> registering;
             std::future<wire::Ack> reporting, sending_status;
-            uint64_t report_revision = 0;
+            uint64_t report_revision = 0, registering_sequence = 0;
             std::string report_update, status_registration;
             std::vector<TaskStatusUpdate> status_batch;
             const auto ready=[](auto &future) {
@@ -45,12 +45,13 @@ struct WorkerRegistration::Impl {
             while (true) {
                 { std::lock_guard<std::mutex> lock(signal->mutex); if (signal->stopping) break;signal->notified=false; }
                 if (ready(registering) || ready(reporting)) try {
-                    if (registering.valid()) {
+                    const bool installed=registering.valid();
+                    if (installed) {
                         const auto response=registering.get();
                         auto next=response.registration();const auto lease=response.lease_ms();
                         require(!next.empty() && lease>=500 && lease<=3600000,"invalid registration reply");
                         heartbeat_interval=std::min(interval,std::max(50,static_cast<int>(lease/4)));
-                        registration=std::move(next);worker.set_cluster_registration(registration);
+                        registration=std::move(next);worker.set_cluster_registration(registration,registering_sequence);
                     } else {
                         const auto response=reporting.get().state();
                         if (response=="reregister") {
@@ -61,7 +62,7 @@ struct WorkerRegistration::Impl {
                         worker.confirm_resource_revision(report_revision,registration,report_update);
                     }
                     failures=0;
-                    next_heartbeat=std::chrono::steady_clock::now()+jitter(std::max(1,heartbeat_interval*4/5),std::max(1,heartbeat_interval*6/5));
+                    next_heartbeat=std::chrono::steady_clock::now()+(installed ? std::chrono::milliseconds(0) : jitter(std::max(1,heartbeat_interval*4/5),std::max(1,heartbeat_interval*6/5)));
                 } catch (const std::exception &) {
                     // Missing ACK retains membership and pending status identities.
                     failures=std::min(failures+1,8u);
@@ -81,6 +82,7 @@ struct WorkerRegistration::Impl {
                 if (!registering.valid() && !reporting.valid() && std::chrono::steady_clock::now()>=next_heartbeat) try {
                     ClusterClient client(coordinator,1000);
                     if (registration.empty()) {
+                        registering_sequence=worker.begin_cluster_registration();
                         wire::WorkerRegistrationRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);
                         request.mutable_endpoint()->set_host(endpoint.host);request.mutable_endpoint()->set_port(endpoint.port);
                         registering=client.call_lifecycle_async<wire::WorkerRegistrationResponse>(std::move(request),

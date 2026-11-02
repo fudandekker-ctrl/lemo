@@ -8,10 +8,15 @@ using namespace cluster_protocol;
 namespace {
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
+    require(inventory.registration_protocol<=1 && (!inventory.registration_protocol || inventory.snapshot_sequence),
+        "invalid Worker registration readiness protocol/order");
+    require(!inventory.registration_ready || (!inventory.installed_registration.empty() && !inventory.retiring_attempts),
+        "invalid Worker registration readiness");
     require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=35 && inventory.remote_protocol==8 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
+    require(old.registration_protocol==next.registration_protocol,"Worker registration capability changed within incarnation");
     require(old.task_protocol==next.task_protocol && old.remote_protocol==next.remote_protocol,
         "Worker computation capability changed within incarnation");
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
@@ -21,6 +26,12 @@ void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
     require(next.resource_revision>=old.resource_revision &&
         (same || (next.resource_revision>old.resource_revision && next.resource_revision>0)),
         "Worker resources changed without a newer configuration revision");
+}
+std::string member_state(bool draining, const WorkerInventory &inventory, const std::string &registration) {
+    if (draining) return "draining";
+    if (inventory.registration_protocol &&
+        (inventory.installed_registration!=registration || !inventory.registration_ready || inventory.retiring_attempts)) return "reconciling";
+    return inventory.resource_ready ? "alive" : "updating";
 }
 bool same(const SchedulingWorker &a, const SchedulingWorker &b) {
     return a.endpoint.str()==b.endpoint.str() && a.incarnation==b.incarnation && a.registration==b.registration;
@@ -219,7 +230,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
     record.member.worker.task_protocol=inventory.task_protocol;
     record.member.worker_id=id; update_inventory(record, inventory);
-    record.member.state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
+    record.member.state=member_state(record.draining,inventory,record.member.worker.registration);
     endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; ++membership_revision_;
     renew_locked(record);
     return record.member.worker.registration;
@@ -252,7 +263,7 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     require(record && record->member.state!="lost","membership changed during heartbeat");
     resource_update(record->member.inventory,inventory);
     if (stale_inventory(record->member.inventory, inventory)) { renew_locked(*record); return; }
-    const std::string state=record->draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
+    const std::string state=member_state(record->draining,inventory,record->member.worker.registration);
     if (record->member.worker.slots!=inventory.slots || record->member.state!=state) ++membership_revision_;
     record->member.worker.slots=inventory.slots;record->member.state=state;
     for (const auto &query : closed) erase_query_reservations(*record, query);
@@ -269,7 +280,7 @@ bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &
     auto &record=found->second;
     resource_update(record.member.inventory,inventory);
     if (stale_inventory(record.member.inventory, inventory)) { renew_locked(record); return true; }
-    const std::string state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
+    const std::string state=member_state(record.draining,inventory,record.member.worker.registration);
     if (record.member.worker.slots!=inventory.slots || record.member.state!=state) ++membership_revision_;
     record.member.worker.slots=inventory.slots;record.member.state=state;
     update_inventory(record, std::move(inventory)); record.reports=true;
@@ -286,7 +297,7 @@ void ClusterRegistry::drain(const std::string &id,bool enabled) {
         deadlines_.emplace(it->second.seen+std::chrono::milliseconds(std::max(lease_ms_*2,60000)),id);
         maintenance_wake_.notify_all();
     }
-    if (it->second.member.state!="lost") it->second.member.state=enabled ? "draining" : (it->second.member.inventory.resource_ready ? "alive" : "updating");
+    if (it->second.member.state!="lost") it->second.member.state=member_state(enabled,it->second.member.inventory,it->second.member.worker.registration);
 }
 std::vector<ClusterMember> ClusterRegistry::members() {
     std::lock_guard<std::mutex> lock(mutex_); expire_locked(); std::vector<ClusterMember> result;

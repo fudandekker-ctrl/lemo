@@ -562,7 +562,7 @@ void membership_loss_classification() {
     bool valid = true;
     SchedulingHooks hooks;
     hooks.discover = [&] { return discovered; };
-    hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" || valid; };
+    hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" ? (!discovered.empty() && worker.registration==discovered[0].registration) : valid; };
     NetworkSchedulerBackend backend(500,hooks);
     backend.initialize();
     check(backend.workers().at(0).task_protocol == 25 && backend.workers().at(0).descriptor().task_protocol == 25,
@@ -575,6 +575,83 @@ void membership_loss_classification() {
         !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable &&
         backend.workers()[0].task_protocol == 25 && backend.workers()[1].task_protocol == 26,
         "membership replacement lost session fencing/capability");
+    check(backend.reclaim_retired({0}).empty(),"pinned old node reclaimed");
+    rejects([&]{backend.reclaim_retired({},[](const auto &){throw std::runtime_error("remap preparation failed");});});
+    check(backend.workers().size()==2 && backend.workers()[0].registration=="r1","failed remap changed backend");
+    const auto remap=backend.reclaim_retired({});
+    check(remap.size()==2 && remap[0]==static_cast<size_t>(-1) && remap[1]==0 &&
+        backend.workers().size()==1 && backend.workers()[0].registration=="r2","retired compaction lost replacement");
+    for (unsigned generation=3;generation<103;++generation) {
+        discovered[0].registration="r"+std::to_string(generation);
+        backend.refresh();
+        backend.reclaim_retired({});
+        check(backend.workers().size()==1 && backend.workers()[0].registration==discovered[0].registration,
+            "reentry accumulated retired backend history");
+    }
+}
+void membership_reclamation() {
+    SchedulingWorker current{{"127.0.0.1",1},"same-process","r0",2};
+    current.task_protocol=WorkerInventory{}.task_protocol;
+    bool present=true;
+    std::atomic<bool> preparing{false};
+    std::promise<void> release;
+    auto released=release.get_future().share();
+    SchedulingHooks resources;
+    resources.discover=[&]{return present ? std::vector<SchedulingWorker>{current} : std::vector<SchedulingWorker>{};};
+    resources.valid=[&](const auto &worker){return present && worker.registration==current.registration;};
+    resources.reserve=[](const auto &,const auto &){return true;};
+    resources.release=[](const auto &,const auto &){};
+    resources.accept=[](const auto &,const auto &action){action();return true;};
+    resources.finish_query=[](const auto &,const auto &,bool){};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};
+    callbacks.event=[](const auto &){};
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
+    callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &hashes){return PreparedTaskResult{hashes,[]{}};};
+    callbacks.validate_worker=[&](const auto &,const auto &worker) {
+        preparing=true;
+        check(released.wait_for(std::chrono::seconds(10))==std::future_status::ready,"retired preparation gate deadline");
+        check(worker.registration=="r100","in-flight preparation changed Worker generation");
+    };
+    TaskSchedulerImpl owner;
+    auto query=owner.create_query("reclaim-generations",{},resources,callbacks);
+    query->initialize();
+    for (unsigned i=1;i<=100;++i) {
+        const auto old="r"+std::to_string(i-1);
+        {auto lock=query->lock_state();current.registration="r"+std::to_string(i);}
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        bool lost=false;
+        while(true) {
+            query->poll();
+            for(const auto &worker:query->take_worker_losses()) {
+                check(!lost && worker.registration==old,"loss handoff duplicated or changed identity");lost=true;
+            }
+            {auto lock=query->lock_state();
+                if(lost && query->workers().size()==1 && query->workers()[0].registration==current.registration)break;
+            }
+            check(std::chrono::steady_clock::now()<deadline,"retired query node was not reclaimed");
+        }
+    }
+    query->submit_tasks({1,1},{simulated_task("reclaim-generations",1,0)});
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!preparing) {
+        query->poll();check(std::chrono::steady_clock::now()<deadline,"preparation did not start");
+    }
+    {auto lock=query->lock_state();present=false;}
+    bool lost=false;
+    while(!lost) {
+        query->poll();lost=!query->take_worker_losses().empty();
+        check(std::chrono::steady_clock::now()<deadline,"preparing Worker loss not delivered");
+    }
+    {auto lock=query->lock_state();check(query->workers().size()==1 && query->workers()[0].outputs_lost,
+        "in-flight preparation did not pin retired node");}
+    release.set_value();
+    while(true) {
+        query->poll();query->take_worker_losses();
+        {auto lock=query->lock_state();if(query->workers().empty())break;}
+        check(std::chrono::steady_clock::now()<deadline,"completed old preparation retained node");
+    }
+    query->abandon(true);query->detach();
 }
 // Blocking gates live only in the test backend/callbacks. A third query must
 // complete while both gates remain closed; no elapsed-time performance claim.
@@ -1170,6 +1247,13 @@ void scheduling_cycle(const fs::path &root) {
         check(offer_data == offers.candidates().data(), "cycle rebuilt offers for each task");
         return place_offers(offers, start, id);
     };
+    // The control thread may run several rounds between caller polls. Reset at
+    // its summary boundary, never race the host from the polling thread.
+    const auto summary=hooks.task_set_pending;
+    hooks.task_set_pending=[&](uint32_t stage,uint64_t round,size_t count) {
+        offer_data=nullptr;
+        if(summary)summary(stage,round,count);
+    };
     hooks.place = [](const auto &, size_t, const auto &) -> std::optional<size_t> {
         throw std::runtime_error("cycle used per-task vector placement");
     };
@@ -1189,7 +1273,6 @@ void scheduling_cycle(const fs::path &root) {
     query.submit_tasks({1, 1}, std::move(tasks));
     std::vector<TaskSetEvent> events;
     while (events.empty()) {
-        offer_data = nullptr;
         events = query.poll();
         check(std::chrono::steady_clock::now() - begin < std::chrono::seconds(3), "cycle did not finish");
     }
@@ -1322,9 +1405,12 @@ void taskset_offers(const fs::path &root) {
 void pending_offer_bound(const fs::path &root) {
     // A failed resource offer is one TaskSet decision, not one decision for
     // every pending partition on every control turn.
-    size_t decisions = 0;
+    size_t decisions = 0, decisions_in_round = 0;
     SchedulingHooks hooks;
-    hooks.place = [&](const auto &, size_t, const auto &) -> std::optional<size_t> { ++decisions; return {}; };
+    hooks.place = [&](const auto &, size_t, const auto &) -> std::optional<size_t> {
+        ++decisions;check(++decisions_in_round==1,"capacity rejection scanned pending Tasks in one round");return {};
+    };
+    hooks.task_set_pending=[&](uint32_t,uint64_t,size_t){decisions_in_round=0;};
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [] {};
     callbacks.submit_fenced = [](const auto &action) { action(); };
@@ -1337,7 +1423,7 @@ void pending_offer_bound(const fs::path &root) {
     for (uint32_t i=0;i<2000;++i) tasks.push_back(simulated_task("pending",4,i));
     query.submit_tasks({4,1},std::move(tasks));
     for (size_t i=0;i<3;++i) check(query.poll().empty(),"unadmitted TaskSet emitted completion");
-    check(decisions==3 && query.attempts().empty(),"capacity rejection scanned every pending Task or created Attempts");
+    {auto lock=query.lock_state();check(decisions>0 && query.attempts().empty(),"capacity rejection created Attempts or did not run");}
     query.detach();
 }
 void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
@@ -1774,7 +1860,7 @@ int main(int argc,char **argv) {
             dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario);
         delayed_stage_validation(root / "delayed-stage-validation");
         delayed_stage_validation(root / "delayed-stage-read", true);
-        membership_loss_classification(); selected_worker_loss(root / "batch-loss");
+        membership_loss_classification(); membership_reclamation(); selected_worker_loss(root / "batch-loss");
         fifo(); backend_close(root / "close");
         retired_rounds(root / "retire",false);
         retired_rounds(root / "executor-loss",true);

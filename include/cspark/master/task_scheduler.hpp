@@ -83,6 +83,7 @@ private:
     void drain_work();
     std::vector<SchedulingCandidate> resource_candidates(const std::vector<uint32_t> &occupied) const;
     bool has_pending() const;
+    void reclaim_retired_workers();
     void resource_offers(std::vector<SchedulingCandidate> *shared = nullptr);
     void announce_pending();
     void withdraw(TaskSetManager &manager);

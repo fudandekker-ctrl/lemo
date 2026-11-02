@@ -24,6 +24,14 @@
 
 测试源码检查包括[HeartbeatReceiverSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/HeartbeatReceiverSuite.scala)的normal heartbeat、未知/已移除executor重新注册、expire dead hosts及替换行为，及[MasterSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/deploy/master/MasterSuite.scala)的Worker注册/未知executor处理片段。没有运行Spark测试，未全面检查其HA、认证、完整网络测试或万机性能，不宣称迁移了这些机制。
 
+## 重入清理与运行时成员回收的对照
+
+固定 Spark v4.0.1 实际复核 Master.scala 的 WorkerLatestState（未知 Executor/Driver 发 Kill）、Worker.scala 的注册成功后存量上报、CoarseGrainedSchedulerBackend.scala 的 removeExecutor（删除活跃身份/地址索引，再 executorLost），以及 MasterSuite 的 SPARK-13604、HeartbeatReceiverSuite 的未知/已移除成员重注册和 SPARK-8119/27348 过期失效场景。没有运行上游测试，未检查完整 HA、认证或全部 DAGScheduler 恢复。
+
+采用其存量核对、失效交接及活跃成员与历史分离语义。cspark 的适配为 Worker 本地按旧 registration 排空 Task，当前注册准备完成后开放准入；Backend 在控制线程安全点按 Task/future 持有和失效邮箱交接压缩内部节点下标，生产异步闭包保持精确身份值。保留独立结果租约，不使用 Query 关闭围栏，不复制 Spark 的独立 Executor 进程终止或恢复接管。现行合同仅维护于[master](../design/master.md#large-cluster-architecture)、[Worker](../design/worker.md#registration-reentry)及[协议](../reference/protocols/cluster.md#注册准备能力)。
+
+聚焦测试源码：registry_test 的 registration_cleanup 覆盖失败删除保留准备门禁、运行中任务退出、终态文件回收、连续重入、迟到本地回复、同 Query 新 Attempt 与独立结果续租；control_test 的 membership_loss_classification/membership_reclamation 覆盖在途准备作业持有与返回、重映射异常安全及连续代次失效交接和回收。这是覆盖说明，实际执行结果以对应 runner 报告为准，不表示当前 gRPC 万级真实节点已经验收。
+
 ## 本项目的故障边界
 
 - 乱序注册：反向核验开始前记录当前注册代次，结束后重新核对；迟到的旧实例核验不得回写覆盖新代次。同实例丢注册ACK的重试保持幂等，不借此延长租约。

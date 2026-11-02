@@ -101,6 +101,20 @@ flowchart LR
 
 实现入口为 [Registry](../../src/master/cluster/registry.cpp)、[WorkerRegistration](../../src/worker/registration.cpp)、[SchedulerBackend](../../src/master/scheduling/scheduler_backend.cpp)、[TaskScheduler](../../src/master/scheduling/task_scheduler.cpp) 和 [gRPC channel 缓存](../../src/transport/rpc_pool.cpp)。首次核验、主动心跳、版本快照和原子预留分别承担不同职责，不能合并为每个查询各自管理节点的平行成员表。
 
+#### 重入准备与旧代次回收
+
+匹配构建的托管 Worker 声明 registration_protocol=1。注册反向核验建立成员关系后，Registry 将尚未安装当前 token 或尚未排空旧工作的成员标为 reconciling；它保持租约及成员身份，不提供 offers。drain 策略、资源配置 ready 和注册 ready 独立，只有三者共同允许且容量足够时才派发。有效但不可派发不是输出丢失。准备完成报告必须绑定当前 incarnation/registration，并遵守 inventory 观察序号；旧 token 的 ready 或旧快照不能打开新成员的准入。
+
+Worker 安装新注册时先围栏旧 Submit，按 registration 撤销旧 queued/running/terminal 普通任务，再由 Worker 后台排空和清理；不将旧任务接管到新注册，不使用 Query 关闭围栏清理 registration。同 Query 可在新注册使用新的 Attempt，独立结果租约、表提交及恢复证据不受这项清理授权影响。完整退出与失败重试见[Worker 重入合同](worker.md#registration-reentry)。
+
+Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由 TaskScheduler/DAG 沿原路径撤销旧执行及输出资格。失效描述是 owned 值，不依赖 Backend 元素地址。生产异步 Submit/Status/Cancel 等操作在发送前捕获精确 endpoint/incarnation/registration，不持有可变节点下标；回执邮箱携带 TaskSet 内任务下标及 Attempt，不以成员下标定位新关系。
+
+当前采用控制线程安全点压缩，而非改变公共执行身份：失效事件已从调度邮箱交出，且旧节点没有 active/selected Task、准备/派发/读取/验收/退休 future 后，才从 Backend 删除。一次控制线程临界区内同步重映射仍保留 Task 的 node、counted_node 和 active_by_node；不可重入调度状态转换。无引用旧下标设为无效值，后续 Attempt 放置重新赋值。测试 Backend 默认不启用压缩，不能把生产闭包的身份捕获保证推断给任意扩展 Backend。
+
+回收同时删除该节点的失效去重项；诊断及交出的失效事件保存身份值，不持有运行时成员。远端清理由 Worker 的注册清理集合承担，master 本地对象回收不证明远端已经退出，也不等待远端文件删除。活跃查询保留真实在途引用时仍可能暂存旧节点，不能用 TTL 强制回收；验证应检查引用结束后的下降和持续重入时的节点数量。
+
+采用 Spark v4.0.1 Master.WorkerLatestState 的实际存量核对/终止未知工作，以及 CoarseGrainedSchedulerBackend.removeExecutor 的退出活跃索引、通知调度器语义。cspark 按 registration 清理 Task，保留单 master、精确成员围栏、资源退出确认及独立结果租约；不复制 Executor 进程终止、HA 或查询接管。源码及测试对照见[固定证据](../work-items/large-cluster-membership.md#固定源码证据)。
+
 #### 已知问题与待验证项
 
 以下是对当前源码的静态核对，未据此认定发生过性能故障；不改变现行状态权威或授权新的实现方案。
@@ -110,7 +124,7 @@ flowchart LR
 | 单点锁和剩余全表工作 | Registry 使用共享 mutex；offers 遍历成员，inventory 核对单节点的活动及预留，大量到期在锁内批量处理。版本快照只消除无变化时的重复成员重建 | 当前 gRPC 下混合心跳、资源变化、调度与批量过期时的锁等待、CPU 和控制 RPC 尾延迟 |
 | 万级端点下的 channel 复用 | channel 缓存默认 128 项；超过容量后淘汰可能导致重复建连。扩大容量后，当前淘汰用 min_element 在线性扫描期间持有全局缓存锁 | 实际访问端点数、命中/重建频率，以及不同容量下的内存、FD 和锁开销；容量值不能直接当成 socket 数 |
 | 生命周期突发处理余量 | master 放大普通控制池，但心跳/状态通知等生命周期池仍使用默认独立预算；注册核验另有限额。普通控制池容量不代表续租吞吐 | 同时恢复和状态通知突发下的限流次数、重试分布与成员误失联情况；核对 CPU、线程和队列是否足够 |
-| Backend 历史代次保留 | refresh 为保持节点下标稳定追加新注册关系，失效旧项仍保留在 nodes_，成员变化时遍历这些项 | 长查询期间反复节点重入造成的历史项数量、内存及刷新耗时；Registry 历史 GC 不等于 Backend 历史已回收 |
+| 退休成员的真实持有 | 控制线程安全点只回收失效交接完成且无 Task/future 持有的节点；尚未完成的操作仍保留旧项 | 当前 gRPC 下长查询、多在途操作和反复重入的持有数量、排空时间及内存；聚焦测试不等于万机长期容量证明 |
 | 当前传输的规模证明缺口 | 历史两机 12000 模拟成员结果使用旧传输；逻辑成员测试不建立同等数量的连接，membership_wire 仅为小规模 gRPC 协议交互 | 匹配当前制品的 gRPC 分级加入、稳态、过期重入与重连风暴证据；再按实际目标补业务负载和长期观察 |
 
 验证分别报告逻辑成员、真实协议模拟 Worker、真实 Worker 进程和物理多机业务查询；既有依据与验证边界见[证据索引](#master-evidence)，不能拼接为当前 gRPC 万机生产容量结论。

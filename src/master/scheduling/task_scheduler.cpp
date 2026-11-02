@@ -200,6 +200,44 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
     announce_pending();
     if (wake_scheduler_ && !turn_budget_) wake_scheduler_();
 }
+void TaskSchedulerQuery::reclaim_retired_workers() {
+    // Loss descriptors are owned values. Keep the old slots until the loss
+    // mailbox has crossed the DAG handoff, independently of remote cleanup.
+    if (!worker_losses_.empty() || !returned_losses_.empty()) return;
+    auto &nodes=backend_->workers();
+    if (std::none_of(nodes.begin(),nodes.end(),[](const auto &node){return node.outputs_lost;})) return;
+    std::set<size_t> pinned;
+    for (const auto &entry:task_sets_) for (const auto &task:entry.second->tasks_) {
+        if (task.active || task.selected || task.preparing.valid() || task.submitting.valid() ||
+            task.reading.valid() || task.reading_result.valid() || task.validating.valid() || task.retiring.valid())
+            pinned.insert(task.node);
+    }
+    std::vector<std::tuple<std::string,std::string,std::string>> retired;
+    for (size_t i=0;i<nodes.size();++i) if (nodes[i].outputs_lost && !pinned.count(i))
+        retired.emplace_back(nodes[i].endpoint.str(),nodes[i].incarnation,nodes[i].registration);
+    if (retired.empty()) return;
+    const auto remap=backend_->reclaim_retired(pinned,[&](const auto &mapping) {
+        // Allocate all replacement counters before mutating either side.
+        std::vector<std::map<size_t,uint32_t>> counters;
+        counters.reserve(task_sets_.size());
+        for (const auto &entry:task_sets_) {
+            std::map<size_t,uint32_t> active;
+            for (const auto &item:entry.second->active_by_node_) active.emplace(mapping.at(item.first),item.second);
+            counters.push_back(std::move(active));
+        }
+        size_t index=0;
+        for (auto &entry:task_sets_) {
+            auto &manager=*entry.second;
+            for (auto &task:manager.tasks_) {
+                if (task.node<mapping.size()) task.node=mapping[task.node];
+                if (task.counted_active) task.counted_node=mapping[task.counted_node];
+            }
+            manager.active_by_node_=std::move(counters[index++]);
+        }
+    });
+    if (remap.empty()) return;
+    for (const auto &key:retired) reported_worker_losses_.erase(key);
+}
 std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     auto timer = control_timings_->measure(ControlTimings::SchedulerTurn);
     callbacks_.check_cancelled();
@@ -213,6 +251,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
         try { work.get(); } catch (...) {} // Optional diagnostics cannot change execution.
         return true;
     }), background_.end());
+    reclaim_retired_workers();
     { auto refresh_timer = control_timings_->measure(ControlTimings::SchedulerRefresh); backend_->refresh(); }
     const auto &nodes = backend_->workers();
     for (size_t n = 0; n < nodes.size(); ++n) {

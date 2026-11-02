@@ -40,6 +40,19 @@ Worker 管理 DuckDB 外部的分布式资源：Task/Attempt、输入下载、�
 
 Worker 只校验容量并执行 master 分配的工作，不做全局任务放置。它发布候选输出，master 验收并选择有效输出；表文件由 TM 决定提交，Shuffle 输出按下游及查询生命周期释放。
 
+<a id="registration-reentry"></a>
+### 注册重入与旧工作退出
+
+普通任务归属于 worker_id/incarnation/registration；endpoint 仅为位置。WorkerRegistration 在同一 incarnation 内从 Worker 分配单调的本地注册请求序号，唯一在途注册 future 关联该序号；安装回复时核对当前请求，迟到或冲突回复拒绝，同序号同 token 幂等。该序号不替代 master 的 registration 权威，不提供 master 重启后的接管。
+
+安装新 token 与 Submit 接纳共用 Worker 锁：先改变当前 token，再登记所有其他 registration 的普通任务及查询缓存清理责任。旧 queued 任务撤队，running 任务请求停止，terminal 任务也需回收；清理期间本地拒绝新接纳，正常 inventory/心跳继续。不能用 CloseQuery 实现注册清理，因为它会永久拒绝同 incarnation 内同 Query 的合法新 Attempt。
+
+既有 Worker 后台维护线程周期重试 registration 清理：active 任务保留至线程退出，metadata_readers 和文件发送未排空时保留任务目录；先撤销普通 artifact 的新读取，再确认删除并释放暂存持有，最后删除 Attempt 条目和旧状态通知。旧任务全部退出后释放相应查询输入缓存；此时新任务尚未接纳，没有新旧缓存所有者交错。删除失败保留条目和清理集合，不声明 ready；重复重入合并既有责任，不重置遗漏它们。退休标记随 Attempt 保留；本地注册循环重启后即使重新取得相同活跃 token，也不能复活已撤销条目。
+
+计算线程退出可以释放计算槽，文件/缓存清理额度继续由各自持有者保留。registration_ready 仅在安装非空 token、旧 Attempt 及缓存清理集合均为空时成立；后续报告携带 installed_registration、retiring_attempts 和共享观察序号。独立结果硬链接及其租约不计入这项普通清理，不阻止 ready；其释放/到期沿原规则执行。表提交和旧 session 恢复材料不由注册清理删除。进程重启使用新 incarnation；本合同不新增旧 session GC。
+
+与 Spark v4.0.1 WorkerLatestState/未知 Executor 终止机制的对应在[master 合同](master.md#large-cluster-architecture)。这里取消并排空 Task，不终止整个共享 DuckDB/Worker 进程；master 撤销旧输出资格与 Worker 物理清理是独立交接。
+
 <a id="task-execution-contract"></a>
 ### Task 到达后的功能契约
 

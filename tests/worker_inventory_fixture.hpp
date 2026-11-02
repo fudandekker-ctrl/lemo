@@ -49,6 +49,16 @@ inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) 
         result.snapshot_sequence = integer(protocol, UINT64_MAX);
         require(result.snapshot_sequence > 0, "invalid inventory snapshot sequence");
     }
+    in >> std::ws;
+    if (in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag, protocol, ready, retiring;
+        require(bool(in>>tag>>protocol) && tag=="registration_v1","invalid fixture registration extension");
+        result.registration_protocol=static_cast<uint32_t>(integer(protocol,1));
+        result.installed_registration=quoted(in);
+        require(bool(in>>ready>>retiring),"missing fixture registration readiness");
+        result.registration_ready=integer(ready,1);
+        result.retiring_attempts=static_cast<uint32_t>(integer(retiring,4096));
+    }
     finish(in); return result;
 }
 
