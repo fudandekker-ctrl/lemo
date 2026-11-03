@@ -29,11 +29,4 @@ private:
     uint64_t bytes_ = 0;
     uint32_t revisions_ = 0;
 };
-enum class QueryFence { None, Cancelled, Failed, Publishing };
-// Immutable terminal intent, serialized by the coordinator's terminal mutex.
-void write_query_fence(const std::filesystem::path &directory, const std::string &query, QueryFence fence);
-QueryFence read_query_fence(const std::filesystem::path &directory, const std::string &query);
-// Records expected bytes before final publication. Only fixed query artifacts are allowed.
-void save_query_publication(const std::filesystem::path &directory, const std::string &query,
-                            const std::string &artifact, const std::filesystem::path &staged);
 } // namespace cspark

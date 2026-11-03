@@ -60,7 +60,6 @@ struct NetworkCoordinator::Impl {
     std::mutex terminal_mutex;
     DispatchFence dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
-    bool preserve_publication_staging = false;
     bool table_mode = false;
     bool remote_result = false;
     std::vector<RemoteResultFile> remote_result_files;
@@ -163,7 +162,6 @@ struct NetworkCoordinator::Impl {
             if (accepted) dispatch_fence.close_and_wait(lock);
             return accepted;
         }
-        if (table_mode) write_query_fence(job, query, QueryFence::Cancelled);
         cancelled.store(true);
         if (final_executor) final_executor->request_stop();
         dispatch_fence.close_and_wait(lock);
@@ -534,7 +532,7 @@ struct NetworkCoordinator::Impl {
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan().result_stage);
         const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
-        const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
+        const auto output = table_mode ? finish_table(results) :
                 (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         finish_ns = elapsed(phase_start);
         intervals.record("finish", phase_start);
@@ -582,7 +580,7 @@ struct NetworkCoordinator::Impl {
             // A prepared publication may already be durable; never revoke its
             // references on uncertain publication. Unpublished holds are garbage.
             try {
-                if(remote_result && !preserve_publication_staging && !fs::exists(job/"result-remote.txt")) {
+                if(remote_result && !fs::exists(job/"result-remote.txt")) {
                     std::set<std::pair<std::string,std::string>> released;
                     for(const auto &file:remote_result_files) {
                         if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
@@ -627,9 +625,6 @@ struct NetworkCoordinator::Impl {
             }
             if (outputs) outputs->release();
             for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
-                if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-remote.tmp")) {
-                    log << "local " << name << " retained for publication recovery\n"; continue;
-                }
                 std::error_code error;
                 fs::remove_all(job / name, error);
                 log << "local " << name << ' ' << (error ? "unconfirmed" : "removed")
@@ -643,51 +638,29 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    fs::path finish_table(const std::vector<Selected> &selected, const Schema &schema) {
+    fs::path finish_table(const std::vector<Selected> &selected) {
         const auto directory = job / "table-output";
         check(fs::create_directory(directory), "table output directory exists");
-        std::ostringstream index;
-        index << "CSPARK_TABLE_OUTPUTS 2\nquery " << std::quoted(query) << "\nschema " << std::quoted(describe_schema(schema))
-            << "\ntasks " << selected.size() << '\n';
-        std::vector<ResultManifest> outputs;
+        std::vector<ResultManifest> selected_outputs;
         for (const auto &task : selected) {
             check_cancelled();
             auto manifest = task.local;
             check(is_table_output(manifest) && manifest.outputs.size() == 1, "invalid selected table output");
             auto &file = manifest.outputs.front();
-            const auto name = task_name(manifest.identity);
-            const auto destination = directory / (name + ".parquet");
+            const auto destination = directory / (task_name(manifest.identity) + ".parquet");
             const auto receipt = publish_local_file(file.path, destination);
             check(receipt.bytes == file.bytes, "table output size changed");
             file.path = destination;
-            const auto fingerprint = fingerprint_local_file(destination);
-            const auto staging = job / (name + ".manifest.tmp");
-            write_result_manifest(staging, manifest);
-            const auto manifest_path = directory / (name + ".manifest");
-            publish_local_file(staging, manifest_path);
-            const auto manifest_fingerprint = fingerprint_local_file(manifest_path);
-            index << "task " << std::quoted(manifest_path.filename().string()) << ' ' << fingerprint.bytes << ' '
-                << std::quoted(fingerprint.sha256) << ' ' << manifest_fingerprint.bytes << ' '
-                << std::quoted(manifest_fingerprint.sha256) << '\n';
-            outputs.push_back(std::move(manifest));
+            selected_outputs.push_back(std::move(manifest));
         }
-        const auto staged_index = job / "table-selected.tmp";
-        {
-            std::ofstream out(staged_index, std::ios::binary);
-            out << index.str(); out.close(); check(bool(out), "cannot stage table selection");
-        }
-        // A cancellation accepted before this point leaves no selection marker.
-        // This marker publishes a handoff, not the destination table's snapshot.
+        // Selection is a process-local handoff. Transaction/Catalog owns durable
+        // operation identity, file registration and commit confirmation.
         std::lock_guard<std::mutex> lock(terminal_mutex);
         check_cancelled();
-        const auto marker = directory / "selected.txt";
-        write_query_fence(job, query, QueryFence::Publishing);
-        save_query_publication(job, query, "table-output/selected.txt", staged_index);
-        publish_local_file(staged_index, marker);
-        table_outputs = std::move(outputs);
+        table_outputs = std::move(selected_outputs);
         table_handoff_published = true;
         terminal = true;
-        return marker;
+        return directory;
     }
 
     void discard_remote_results() {
@@ -844,20 +817,9 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
         {
             std::lock_guard<std::mutex> lock(impl_->terminal_mutex);
             impl_->terminal = true;
-            impl_->preserve_publication_staging = true;
-            try {
-                if (!impl_->table_mode) impl_->preserve_publication_staging = false;
-                else {
-                if (read_query_fence(impl_->job, impl_->query) == QueryFence::None)
-                    write_query_fence(impl_->job, impl_->query, QueryFence::Failed);
-                impl_->preserve_publication_staging = read_query_fence(impl_->job, impl_->query) == QueryFence::Publishing;
-                }
-            } catch (const std::exception &error) {
-                std::cerr << "query terminal intent unresolved: " << error.what() << '\n';
-            }
         }
         std::error_code ignored;
-        if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
+        fs::remove(impl_->job / "result.tmp.parquet", ignored);
         impl_->save_aqe_telemetry();
         impl_->task_scheduler->abandon(impl_->cancelled.load());
         impl_->cleanup();

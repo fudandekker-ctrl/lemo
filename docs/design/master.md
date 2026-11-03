@@ -387,3 +387,11 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 调度 Backend 仅提供异步派发、状态读取和退休 future；测试阻塞门闩由测试适配器转成相同异步合同，不在生产 TaskSetManager 保留同步分支。派发持有 `acquire_dispatch` 返回的围栏租约直到响应退出，未知派发继续占用原预留。核对 Spark 4.0.1 的 [SchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/SchedulerBackend.scala)、[CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala) 的 StatusUpdate/KillTask 与 [Backend 测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/CoarseGrainedSchedulerBackendSuite.scala) 的忙闲容量场景；采用消息交接与状态回传，cspark 保留 C++ future、gRPC 回调及原有身份/预留核对，不移植 JVM RPC，也未运行上游测试。
 
 放置接口收敛核对固定 Spark 4.0.1 的 [TaskSchedulerImpl.resourceOffers](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 中共享 offers/availableCpus 和有序 TaskSet，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 zombie TaskSet、失效原因未定时不重派场景。沿用批量资源视图与状态围栏；cspark 保留既有下标环绕、能力过滤和 Registry 原子预留，不引入 Spark 的 locality/exclusion 策略，也未运行上游测试。
+
+### 查询控制状态与诊断导出
+
+执行中的计划和 AQE 版本由不可变内存快照持有，身份摘要由快照在内存计算和缓存。Coordinator 不写入 `execution.plan` 或 `plan.txt`；诊断由 QueryService 内存观测及 EXPLAIN 返回，仅由明确要求导出的客户端保存。计划合同见[执行计划协议](../reference/protocols/execution-plan.md)。产品事件日志、运行统计及数据输出保持各自用途。
+
+取消先于提交的标记与已释放查询身份由服务内存集合维护，受查询注册表互斥锁保护；取消抑制迟到提交、释放重试幂等及旧身份不可重用保持。集合仅属于当前服务实例，不提供跨重启恢复；不再为它们创建 `.cancelled-ids` 或 `.released-ids`。身份集合仍随服务实例保留，尚未提供有界身份回收策略。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。Worker 身份/资源持久化、Shuffle/结果和表数据保持。
+
+本项对照 Spark 4.0.1 的 `DAGScheduler.scala`（`jobIdToActiveJob`、`stageIdToStage`、`cancelledJobGroups`）与 `DAGSchedulerSuite.scala` 的共享 Stage 取消和 `assertDataStructuresEmpty` 检查，采用活跃控制状态由进程内对象持有的原则。本项目的取消/释放身份围栏仍保留到服务实例退出；没有照搬 Spark 有界取消组集合，因为提前遗忘查询身份会改变现有重试合同。未迁移上游调度机制，未执行 Spark 测试。
