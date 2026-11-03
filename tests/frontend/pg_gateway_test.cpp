@@ -2,6 +2,7 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/frontend/pg_bridge.h"
+#include "cspark/common/async_log.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/query.hpp"
@@ -85,10 +86,12 @@ int main(int argc,char **argv){
             ClusterClient inspect(master.endpoint(),1000);
             check(inspect.diagnostics().find("CSPARK_QUERIES 1 0")!=std::string::npos,
                 "explanation admitted a Query");
-            for(const auto &entry:fs::directory_iterator(root/"master")) {
-                if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)
-                    check(fs::file_size(root/"master"/"logs"/"scheduling.log")==0,"explanation admitted scheduling work");
-            }
+            // Async logs create their file on the first record. Fence pending
+            // writes before checking that EXPLAIN produced no scheduling work.
+            drain_logging();
+            const auto scheduling_log=root/"master"/"logs"/"scheduling.log";
+            check(!fs::exists(scheduling_log) || fs::file_size(scheduling_log)==0,
+                  "explanation admitted scheduling work");
             std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> malformed(
                 cspark_pg_explain_start(address.c_str(),"malformed","reader",2,&failure),cspark_pg_rpc_free);
             check(!malformed && !strcmp(failure.sqlstate,"0A000") && resolved==2,"malformed explanation reached compiler");

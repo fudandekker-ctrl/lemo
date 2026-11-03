@@ -184,6 +184,19 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 cspark_plan 经 cspark_duckdb_types 复用类型值；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
+`PUBLIC` 只传播公共头实际需要的编译依赖，角色实现或编码适配所需依赖使用 `PRIVATE`。主要接口边界如下；静态库的私有依赖仍通过 CMake 的 link-only 机制参与最终链接，不表示删除运行依赖。
+
+| 构建库 | 公开编译依赖 | 私有实现依赖 |
+|---|---|---|
+| `cspark_query_protocol` | common | transport |
+| `cspark_query_plan` | query_protocol | transport、生成的 gRPC/Protobuf 编码 |
+| `cspark_frontend_runtime` | 公共 C ABI 不要求角色库 | cluster_client |
+| `cspark_entry` | master_planning、duckdb_planning | master、worker、transaction、metadata_client、physical_optimizer |
+| `cspark_master` | master_planning | result、worker_client、executor |
+| `cspark_worker` | worker_client、executor | result、storage、duckdb_planning、cluster_client |
+
+公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。共享 `include/` 根目录仅提供 `cspark/...` 路径，不充当子模块访问权限；源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
+
 生产 PG 模块与 cspark_frontend_runtime 负责前端接入。native_entry_options 传递物理构建选项，入口调用统一物理链的 compile_native_query；transaction/append.hpp 维护表提交接口。
 
 ## iceberg-cpp 独立构建
