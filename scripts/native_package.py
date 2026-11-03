@@ -128,6 +128,21 @@ def export_archive(directory, archive):
     archive.with_suffix(archive.suffix + '.sha256').write_text(build_cache.sha(archive) + '\n')
 
 
+def preflight(pg_build=False):
+    """Check the complete selected packaging path before downloads or builds."""
+    system = platform.system()
+    tools = {'Linux': ['patchelf'],
+             'Darwin': ['otool', 'install_name_tool', 'codesign']}.get(system)
+    if tools is None:
+        raise PackageError('Unsupported dependency packaging platform: ' + system)
+    if pg_build:
+        tools = [*tools, 'make', 'patch', 'bison', 'flex']
+    missing = [name for name in tools if not shutil.which(name)]
+    if missing:
+        raise PackageError('Dependency packaging prerequisites missing: ' + ', '.join(missing)
+                           + '; install them in the build environment before retrying')
+
+
 def make_kit(environment, destination, expected):
     from test_environment import verify_duckdb, verify_pg
     root, args = environment.root, environment.args
@@ -136,6 +151,9 @@ def make_kit(environment, destination, expected):
                           lambda path: verify_duckdb(root, path))
     pg = find_install(roots, ['.deps/test-runner/pg-*', '.deps/pg-portal'],
                       lambda path: verify_pg(root, path))
+    preflight(pg_build=pg is None)
+    # Required cache mode must fail before any dependency compilation too.
+    cache_launcher = build_cache.launcher(args.compiler_cache)
     if duckdb is None:
         environment.bootstrap('bootstrap_duckdb.py', ['--cpp', '--destination', environment.duckdb])
         duckdb = environment.duckdb
@@ -148,7 +166,7 @@ def make_kit(environment, destination, expected):
     if grpc is None:
         environment.bootstrap('bootstrap_grpc.py', ['--destination', environment.grpc, '--jobs', str(args.build_jobs)])
         grpc = build_cache.grpc_package(root, environment.grpc, args.build_type, args.build_jobs,
-                                       build_cache.launcher(args.compiler_cache), environment.command, True)
+                                       cache_launcher, environment.command, True)
     shutil.copytree(grpc, destination / 'grpc')
     # CMake imported targets are prefix-relative. Make pkg-config metadata
     # prefix-relative too instead of retaining the producer's absolute path.
