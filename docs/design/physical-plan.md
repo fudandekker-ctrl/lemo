@@ -59,6 +59,26 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 实现范围与固定制品证据统一见[能力矩阵](../development/capabilities.md#物理计划的既有验证证据)，测试选择见[测试规则](../testing/README.md)。本设计的节点目录和合同不构成运行通过声明。
 
+### Join 计算等值键
+
+必需键物化也处理普通 comparison Join：从现有原生条件中选择一个普通等值或 `IS NOT DISTINCT FROM` 等值键，要求两侧类型（含 collation）相同、具有现有 Hash 合同，且各表达式只引用对应输入、非易变并由固定内核证明 `CanThrow()==false`。计算表达式进入对应子输入的投影，Join 与 Exchange 消费同一类型化中间列；原完整条件、残余比较和 Join 类型保留，输出投影隐藏内部键。此步骤独立于可选优化开关，不新增 Task 格式、不放宽片段字段或分区校验。
+
+不能证明安全的表达式（包括内核判为可能抛错的窄化 CAST 和部分字符串函数）保留已有保守路径，避免 Shuffle 前求值在另一侧为空时引入额外错误。没有可提取等值键的 OR 条件不由此获得 Hash 能力。自动策略仍可选择广播或复用已有 Exchange；测试应验证合法分布及结果，不能固定要求两个 Hash Exchange。
+
+源码依据为固定 DuckDB v2.0.0 `plan_comparison_join.cpp`、`physical_hash_join.cpp` 的左右表达式执行器，以及 `Expression::CanThrow`、`BoundFunctionExpression::CanThrow`、`BoundCastExpression::CastCanThrow`；核对 `test_complex_join_expr.test` 和 `iejoin/predicate_expressions.test` 的计算条件、残余条件及 Outer Join。分布式部分对照固定 Spark v4.0.1 [ExtractEquiJoinKeys](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/planning/patterns.scala)、[ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 和 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala) 的计算键与残余条件。采用单侧等值键提取和按表达式值分区，保留 DuckDB 原生 NULL 安全比较，不迁入 Spark 的 NULL 键改写或 JVM 执行；额外保守限制可失败表达式，未运行上游测试。项目验证入口为 `pg_resident --case computed-join` 与 `native_physical_boundaries` 的键物化/编码合同。
+
+### 分区窗口的完整组分布
+
+普通窗口在固定内核分布分析可证明首个物化 PARTITION BY 键具有现有标量 Hash 合同时，选择 `WindowSpec.hash/buckets`。输入域为 CoPartitioned，必要准备建立选定键的 Hash Exchange；按完整复合键相等的行一定同桶，桶内仍比较全部分区表达式，不能把路由首键冒充完整窗口分组。无分区键或无可证明 Hash 键的窗口保留已有 Single 合同，不以 Single 假称已分布式执行。
+
+有分区键时，任务内排序属于固定 DuckDB `PhysicalWindow`：其 `WindowGlobalSinkState` 以完整 partition/order 调用 `SortStrategy::Factory`，帧、peers、NULL 顺序和 exclusion 保持冻结 LP。master 不再为这一路径额外物化全局/独立排序阶段，也不宣称窗口输出有顺序或可复用的 Hash lineage。无分区窗口保留现有完整输入与排序准备。不同窗口规格继续沿既有拆链和输出槽恢复逐个执行；不同分组需要新的分布证明，不能按前一窗口的任意输出布局省略交换。
+
+Stage 请求明确携带首键，编码同时核验不可变 Window 规格及请求键，重新从实际原生树得到既有 `HashWindow` scope 和来源槽；字段/类型/帧/桶数修改不能通过只改元数据放行。普通边界沿用既有 HashWindow 能力；含内部值 codec 的窗口使用[格式29/Task39](../reference/protocols/task.md#格式29分区窗口与内部值-codectask39)和独立兼容门禁，Worker 恢复流程不变。全图继续验证每个 Shuffle 桶唯一消费、该桶全部生产者块覆盖及 Hash 字段一致；错误、取消和 Attempt 发布仍沿现有 Task 生命周期。本次未迁移新的调度/恢复算法。
+
+源码对照：Spark **v4.0.1** `WindowExecBase.requiredChildDistribution/requiredChildOrdering` 区分无分区 AllTuples 和有分区 ClusteredDistribution，`DataFrameWindowFunctionsSuite` 覆盖排名与窗口聚合；Doris **branch-3.0 commit 4090f6c40d2238b7aff73185bcada48f96fbd6be** 的 `LogicalWindowToPhysicalWindow.createPhysicalWindow`、`PhysicalWindow` 和 `LogicalWindowToPhysicalWindowTest.testPartitionKeyCompatible` 同样区分 Gather/Hash，保留复合/重复分区表达式及 frame。固定 DuckDB **v2.0.0**（归档摘要同上）的 `plan_window.cpp::CreatePlan`、`physical_window.cpp::WindowGlobalSinkState`、`test_duplicate_partition.test`、`test_window_rows.test` 负责本地分组、排序、拆链与帧语义。采用 Spark/Doris 的完整组分布要求，适配为项目已有单键路由；与其外部 Sort 不同，桶内排序直接由 DuckDB 原生窗口拥有。未执行这些上游套件，未审计 Doris BE 或上游故障恢复实现。
+
+项目验证入口：`pg_partitioned_window` 使用正式 PG、双注册 Worker、三分区，比较完整结果及无 Gather 的分区窗口路径；`native_physical_boundaries` 覆盖冻结合同和缺失桶/键的拒绝。无性能/物理多机结论。
+
 ### RANGE 键物化的类型提升
 
 窗口 ORDER 键被物化为列时，RANGE endpoint 也必须消费同一个值。Binder 可把 ORDER 提升为更宽类型，但 endpoint 的原生算术仍保留提升前的操作数签名；仅替换整棵 ORDER cast 会漏掉该原始操作数。键物化沿普通 cast 链逐层调用固定 DuckDB `BoundCastExpression::CastIsInvertible`，只有每层都可逆且不是 try-cast 才从物化键恢复原操作数类型，再替换 endpoint 引用。原算术函数签名、结果类型和 NULL 行为保持，未知/不可逆链不借此放行；原身份、边界方向和 offset 检查继续执行。此规则同样覆盖合法 DECIMAL 宽化与 DATE→TIMESTAMP 提升，不按 SQL 或 offset 字面量特判。
@@ -131,7 +151,7 @@ Join 或物化 CTE 的消费者不能保证完整消费分组收尾时，不能�
 
 有序 Project/Filter 通过 `LocalRegionSpec.input_order` 要求完整 Single 输入和全部排序键，输出必须保留这些值及原有证明；公共结果的裁剪使用 ResultContract 显式映射。顺序字段沿行保持链传递，并在关系域边界停止；完整构造与来源依据见[字段需求与顺序传递](#内部字段需求与顺序传递)。
 
-多窗口构造沿固定 DuckDB v2.0.0 `src/execution/physical_plan/plan_window.cpp::CreatePlan` 的分组、窗口链和最终输出投影恢复机制；在已有逻辑模板层完成必要拆分，然后逐个构造现有 WindowNode，每个节点继续要求完整 Single 输入与其 partition/order。cspark 按完整 partition/order/frame、实际 StartExpr/EndExpr 与 exclusion 保守分组，不采用上游共享排序前缀或跨 frame 合并优化。`LogicalWindow::GetColumnBindings` 的“输入列＋窗口列”完整输出逐槽恢复；`ColumnBindingRewrite::ApplyToChild` 只改当前父子边界，并向祖先传递完整绑定映射，避免改写新窗口链内部引用。核对的上游测试包括 `test_duplicate_partition.test`、`test_rownumber_orderby.test`、`test_window_rows.test`，未运行上游测试。无新增窗口函数、类型或自有优化规则。
+多窗口构造沿固定 DuckDB v2.0.0 `src/execution/physical_plan/plan_window.cpp::CreatePlan` 的分组、窗口链和最终输出投影恢复机制；在已有逻辑模板层完成必要拆分，然后逐个构造现有 WindowNode，每个节点按上述完整组分布合同选择 Hash 或必要 Single，保留其 partition/order/frame。cspark 按完整 partition/order/frame、实际 StartExpr/EndExpr 与 exclusion 保守分组，不采用上游共享排序前缀或跨 frame 合并优化。`LogicalWindow::GetColumnBindings` 的“输入列＋窗口列”完整输出逐槽恢复；`ColumnBindingRewrite::ApplyToChild` 只改当前父子边界，并向祖先传递完整绑定映射，避免改写新窗口链内部引用。核对的上游测试包括 `test_duplicate_partition.test`、`test_rownumber_orderby.test`、`test_window_rows.test`，未运行上游测试。无新增窗口函数、类型或自有优化规则。
 
 RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支和复制输入；验证器按物理 kind/角色核对，不由分区数量猜测。Union 仅允许 nullable false→true，且字段身份、名称、类型和逐组覆盖必须匹配；普通 Narrow 仍精确保留分区和 Schema。Range 的 Gather/Broadcast/Range Exchange 落实到已选生产输出布局，以保存 Bounds/Route 对同一数据袋的证明，不合并计算区域。
 

@@ -162,6 +162,9 @@ def source_fingerprint(root):
 
 def require_tools(metadata=False):
     tools = {}
+    missing = [name for name in ('cmake', 'ctest', 'ninja') if not shutil.which(name)]
+    if missing:
+        raise EnvironmentError('Required tools missing: ' + ', '.join(missing))
     for name in ('cmake', 'ctest', 'ninja'):
         executable = shutil.which(name)
         if executable is None:
@@ -385,6 +388,11 @@ class Runner:
                            '-DCMAKE_CXX_COMPILER_LAUNCHER=' + cache_launcher,
                            '-DCSPARK_GRPC_PREFIX=' + dependency_prefix, *compiler_arguments]
         self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
+        cache_status = ('enabled' if cache_launcher else
+                        'disabled by request' if self.args.compiler_cache == 'off' else
+                        'unavailable: ccache not found in PATH; compiling directly')
+        self.report['build_cache']['compiler_cache_status'] = cache_status
+        print('Compiler cache: ' + cache_status + (' (' + cache_launcher + ')' if cache_launcher else ''), flush=True)
         if prepare:
             if (self.build / 'CMakeCache.txt').exists() and not (self.build / 'test-runner.json').exists():
                 raise EnvironmentError('Preserving unmanaged build directory; choose another --build-dir')

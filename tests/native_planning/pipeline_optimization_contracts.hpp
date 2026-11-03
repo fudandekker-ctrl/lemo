@@ -1,22 +1,4 @@
 // Included inside the physical pipeline fixture namespace.
-// Diagnostics assertions opt in explicitly and read their own fixture directory.
-class AdaptiveTraceFixture {
-public:
-    explicit AdaptiveTraceFixture(const fs::path &root) {
-        if(const auto *value=std::getenv("CSPARK_QUERY_TRACE"))enabled_=value;
-        if(const auto *value=std::getenv("CSPARK_QUERY_TRACE_DIR"))directory_=value;
-        setenv("CSPARK_QUERY_TRACE","1",1);
-        setenv("CSPARK_QUERY_TRACE_DIR",root.c_str(),1);
-    }
-    ~AdaptiveTraceFixture() {
-        if(enabled_)setenv("CSPARK_QUERY_TRACE",enabled_->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
-        if(directory_)setenv("CSPARK_QUERY_TRACE_DIR",directory_->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");
-    }
-    AdaptiveTraceFixture(const AdaptiveTraceFixture &)=delete;
-    AdaptiveTraceFixture &operator=(const AdaptiveTraceFixture &)=delete;
-private:
-    std::optional<std::string> enabled_,directory_;
-};
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset();tables.at("r").statistics.reset();
@@ -1038,17 +1020,21 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
             {"n",test::query_column(query,1,"n")},{"original_right",test::query_column(query,2,"k")},
             {"x",test::query_column(query,2,"x")}});
         const auto plan=compile_native_query(query,tables,3,options);
-        // Current PP only distributes direct column keys. Computed keys
-        // retain their complete Single domain in both requested strategies.
+        // Safe computed equality keys are materialized before distribution.
+        // Auto may later select Broadcast; both strategies keep the complete
+        // validated input domain and hide the internal key from public results.
         auto build=build_native_physical_query(query,tables);
-        bool single_join=false;
-        for(const auto &node:build.plan.plan().nodes())
-            single_join|=node.second->kind()==physical::PhysicalNodeKind::SingleJoin;
-        check(single_join,"computed key lost its complete Join domain");
-        for(const auto &stage:plan.stages)if(stage.native_fragment)
-            check(stage.native_fragment->partitioning.scope!=NativePartitionScope::BroadcastJoin &&
-                stage.native_fragment->partitioning.scope!=NativePartitionScope::HashJoin,
-                "computed key unexpectedly entered a direct-key distributed Join");
+        bool distributed_join=false;
+        for(const auto &node:build.plan.plan().nodes()) {
+            if(node.second->kind()!=physical::PhysicalNodeKind::HashPartitionedJoin)continue;
+            const auto &join=dynamic_cast<const physical::HashPartitionedJoinNode &>(*node.second);
+            check(join.parameters().keys.size()==1,"computed Join lost its equality key");
+            const auto &key=join.parameters().keys.front();
+            check(key.left.ordinal>0 && key.right.ordinal>0,"computed Join keys were not materialized");
+            distributed_join=true;
+        }
+        check(distributed_join,"safe computed Join lost its distributed implementation");
+        validate_plan(plan);
         test::RegisteredCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(automatic)),{first.endpoint(),second.endpoint()});
         const auto output=coordinator.execute(plan);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
@@ -1057,6 +1043,20 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
         check(actual==expected,"computed key Join changed NULL/duplicate bag or public output");
     }
 }
+
+// AQE scenarios assert optional observer output and own an isolated sink.
+struct AdaptiveTraceConfiguration {
+        std::optional<std::string> enabled, directory;
+        explicit AdaptiveTraceConfiguration(const fs::path &root) {
+            if(const auto *value=std::getenv("CSPARK_QUERY_TRACE")) enabled=value;
+            if(const auto *value=std::getenv("CSPARK_QUERY_TRACE_DIR")) directory=value;
+            setenv("CSPARK_QUERY_TRACE","1",1);setenv("CSPARK_QUERY_TRACE_DIR",root.c_str(),1);
+        }
+        ~AdaptiveTraceConfiguration() {
+            if(enabled)setenv("CSPARK_QUERY_TRACE",enabled->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
+            if(directory)setenv("CSPARK_QUERY_TRACE_DIR",directory->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");
+        }
+};
 
 void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {

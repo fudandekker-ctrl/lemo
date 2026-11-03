@@ -227,6 +227,55 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            {
+                // Wire capability fixture; actual payload/type proofs are exercised
+                // by native_fragment_codec and the production Worker restore.
+                auto codec=identity;codec.format_version=28;codec.state_codec=true;
+                codec.partitioning={NativePartitionScope::RowLocal,{}};
+                codec.output_lineage={{codec.output_schema.front().id,
+                    {codec.sources.front().port,codec.sources.front().schema.front().id}}};
+                auto encoded=encode_native_task_fragment(codec);
+                require(encode_native_task_fragment(decode_native_task_fragment(encoded))==encoded,
+                    "codec lineage text roundtrip lost flags or fields");
+                auto region=make_native_region({{{1,codec,{{codec.sources.front().port,0,1,{}}}}}},codec.sources);
+                require(native_task_protocol(region)==38 && native_task_protocol(decode_native_region(region).nodes.front().fragment)==38,
+                    "region hid codec lineage capability");
+                auto codec_task=task;codec_task.native_fragment=region;
+                codec_task.input_ports={{1,{0}}};
+                TaskInput empty;empty.empty=true;codec_task.inputs={empty};
+                // No data is executed here: empty input is still a complete binding.
+                require(!task_protocol_compatible(codec_task,37) && task_protocol_compatible(codec_task,38),
+                    "codec lineage accepted an old Worker");
+                const auto task_wire=encode_task_spec(codec_task);
+                require(encode_task_spec(decode_task_spec(task_wire))==task_wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(codec_task)))==task_wire,
+                    "Task38 text/protobuf roundtrip changed codec lineage");
+                auto old=task_wire;old.replace(0,std::string("CSPARK_TASK 38").size(),"CSPARK_TASK 37");
+                rejects([&]{(void)decode_task_spec(old);});
+            }
+
+            {
+                auto window=identity;window.format_version=29;window.window=true;window.state_codec=true;
+                window.output_lineage.clear();
+                window.partitioning={NativePartitionScope::HashWindow,{{window.sources.front().port,window.sources.front().schema.front().id}}};
+                check_fragment_size(window);
+                auto window_task=task;window_task.native_fragment=make_native_region({{{1,window,{{window.sources.front().port,0,1,{}}}}}},window.sources);
+                window_task.input_ports={{1,{0}}};TaskInput empty;empty.empty=true;window_task.inputs={empty};
+                require(native_task_protocol(*window_task.native_fragment)==39 &&
+                    !task_protocol_compatible(window_task,38) && task_protocol_compatible(window_task,39),
+                    "codec Window capability did not reach the region/Worker gate");
+                const auto wire=encode_task_spec(window_task);
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(window_task)))==wire,
+                    "codec Window Task39 roundtrip changed fields");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 39").size(),"CSPARK_TASK 38");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto legacy=window;legacy.format_version=8;rejects([&]{validate_native_task_fragment(legacy);});
+                auto missing=window;missing.state_codec=false;rejects([&]{validate_native_task_fragment(missing);});
+                missing=window;missing.window=false;rejects([&]{validate_native_task_fragment(missing);});
+                missing=window;missing.partitioning={};rejects([&]{validate_native_task_fragment(missing);});
+            }
+
             NativeTaskRegion graph;
             graph.nodes.push_back({1,seed,{}});
             graph.nodes.push_back({2,identity,{{identity.sources.front().port,1,0,{}}}});

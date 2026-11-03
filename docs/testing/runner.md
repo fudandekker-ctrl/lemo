@@ -65,6 +65,9 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 ## resident 专项的夹具与公共检查
 
+`pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
+
+
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
 
 | 入口 | 拥有的场景 | 源码 |
@@ -211,6 +214,8 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 ## 编译缓存与固定依赖复用
 
 默认 `--compiler-cache auto` 使用 PATH 中已有的 ccache 作为 C/C++ launcher；未安装时正常直编，`--compiler-cache ccache` 要求安装，`--compiler-cache off` 显式关闭。保留 ccache 默认的编译器、头文件、参数与工作目录校验，不设置 sloppiness、不忽略编译参数、不改用户全局缓存大小或清理规则。ccache 使用其原有缓存位置与容量配置；本入口不安装软件。
+
+runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，并将原因记录到 `build_cache.compiler_cache_status`；依赖包命中不代表编译缓存命中。首次制包在依赖下载/编译前统一检查平台重定位工具（Linux 的 patchelf；macOS 的 otool、install_name_tool、codesign）；需要构建 PG 时同时检查 make、patch、bison、flex，一次列出缺项。已有包命中和归档导入不要求制包工具。版本和编译器兼容性仍由既有工具链身份及上游 configure 校验，前置工具清单不证明网络、磁盘或整套构建一定成功。
 
 默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、准备脚本/构建配方、编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
 
