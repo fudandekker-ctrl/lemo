@@ -1,7 +1,7 @@
 syntax = "proto3";
 package cspark.wire;
 // Typed network values. Saved plans and checkpoints have independent codecs.
-enum TypeKindValue { TYPEKIND_BIGINT = 0; TYPEKIND_DECIMAL = 1; TYPEKIND_BOOLEAN = 2; TYPEKIND_VARCHAR = 3; TYPEKIND_DATE = 4; TYPEKIND_INTEGER = 5; TYPEKIND_DOUBLE = 6; TYPEKIND_SMALLINT = 7; TYPEKIND_FLOAT = 8; TYPEKIND_UUID = 9; TYPEKIND_BLOB = 10; TYPEKIND_TIMESTAMP = 11; TYPEKIND_TIME = 12; TYPEKIND_TIMESTAMPTZ = 13; TYPEKIND_TINYINT = 14; TYPEKIND_UTINYINT = 15; TYPEKIND_USMALLINT = 16; TYPEKIND_UINTEGER = 17; TYPEKIND_UBIGINT = 18; }
+enum TypeKindValue { TYPEKIND_BIGINT = 0; TYPEKIND_DECIMAL = 1; TYPEKIND_BOOLEAN = 2; TYPEKIND_VARCHAR = 3; TYPEKIND_DATE = 4; TYPEKIND_INTEGER = 5; TYPEKIND_DOUBLE = 6; TYPEKIND_SMALLINT = 7; TYPEKIND_FLOAT = 8; TYPEKIND_UUID = 9; TYPEKIND_BLOB = 10; TYPEKIND_TIMESTAMP = 11; TYPEKIND_TIME = 12; TYPEKIND_TIMESTAMPTZ = 13; TYPEKIND_TINYINT = 14; TYPEKIND_UTINYINT = 15; TYPEKIND_USMALLINT = 16; TYPEKIND_UINTEGER = 17; TYPEKIND_UBIGINT = 18; TYPEKIND_INTERNAL_STRUCT = 19; }
 
 enum TaskOperationValue {
   TASKOPERATION_UNSPECIFIED = 0;
@@ -17,6 +17,9 @@ message DataType {
   TypeKindValue kind = 1;
   uint32 precision = 2;
   uint32 scale = 3;
+  // Restricted internal Task storage; public schema validators reject this type.
+  repeated string child_names = 4;
+  repeated DataType children = 5;
 }
 message ColumnField {
   uint32 id = 1;
@@ -89,6 +92,7 @@ enum NativePartitionScopeValue {
   NATIVE_PARTITION_UNION_LOCAL = 14;
   NATIVE_PARTITION_GROUPED_UNION_LOCAL = 15;
   NATIVE_PARTITION_PARTIAL_WINDOW = 16;
+  NATIVE_PARTITION_HASH_SET = 17;
 }
 message NativeHashKey { uint32 port = 1; uint32 field = 2; }
 message NativeBroadcastJoin { uint32 build_port = 1; uint32 probe_port = 2; }
@@ -191,6 +195,20 @@ message AttemptLogContext {
   uint64 stage_round = 2;
   string master_session = 3;
 }
+message BroadcastBlock {
+  uint32 input = 1;
+  TaskIdentity producer = 2;
+  string incarnation = 3;
+  uint32 port = 4;
+  uint32 partition = 5;
+}
+message BroadcastObject {
+  string id = 1;
+  string version = 2;
+  repeated ColumnField schema = 3;
+  repeated BroadcastBlock blocks = 4;
+  uint32 port = 5;
+}
 message RemoteTask {
   TaskSpec spec = 1;
   repeated RemoteFile files = 2;
@@ -203,6 +221,7 @@ message RemoteTask {
   repeated InputDigest input_sha256 = 7;
   // Advisory only; absent on older senders. Not part of canonical replay.
   AttemptLogContext log_context = 8;
+  repeated BroadcastObject broadcasts = 9;
 }
 message RemoteStatus {
   string state = 1;

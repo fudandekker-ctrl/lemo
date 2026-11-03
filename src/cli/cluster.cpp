@@ -67,7 +67,7 @@ bool run_cluster_cli(int argc,char **argv) {
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
-        cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=false;
+        cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;

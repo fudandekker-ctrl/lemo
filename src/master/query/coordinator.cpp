@@ -293,7 +293,7 @@ struct NetworkCoordinator::Impl {
                 tasks.emplace(task.id, &task);
             }
             return [snapshot = active_plan, inputs = outputs->inputs(planned.id), bases = std::move(bases),
-                    tasks = std::move(tasks)](const TaskIdentity &identity) {
+                    tasks = std::move(tasks), master_session = scheduling.master_session](const TaskIdentity &identity) {
                 check(snapshot && identity.query_id == snapshot->query(), "task factory query mismatch");
 
                 const auto &task = *tasks.at(identity.task_id);
@@ -328,6 +328,31 @@ struct NetworkCoordinator::Impl {
                         ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});
                     request.spec.inputs.back().range = input.range;
                     request.files.push_back(std::move(file));
+                }
+                for(const auto &port:task.input_ports) {
+                    if(port.kind!=PartitionReadKind::Broadcast && port.kind!=PartitionReadKind::PartitionPairs)continue;
+                    BroadcastObject object;object.port=port.port;
+                    std::ostringstream identity_key;
+                    identity_key << std::quoted(master_session) << ' ' << std::quoted(snapshot->query()) << ' '
+                        << snapshot->sha256() << ' ' << port.exchange << ' ' << static_cast<unsigned>(port.kind);
+                    const auto *fragment=task_native_fragment(request.spec);
+                    check(fragment,"broadcast requires native input schema");
+                    const auto source=std::find_if(fragment->sources.begin(),fragment->sources.end(),
+                        [&](const auto &value){return value.port==port.port;});
+                    check(source!=fragment->sources.end(),"broadcast input schema missing");object.schema=source->schema;
+                    // Producer output coordinates distinguish exchanges whose numeric
+                    // IDs are local to different stages; no endpoint participates.
+                    for(auto index:port.inputs) {
+                        const auto &input=task.inputs.at(index);if(input.empty)continue;
+                        check(input.producer.has_value(),"broadcast requires selected output");
+                        const auto &ref=*input.producer;
+                        const auto &selected=*inputs.at({ref.stage_id,ref.task_id});
+                        object.blocks.push_back({index,selected.local.identity,selected.worker.incarnation,ref.port,ref.partition});
+                        identity_key << ' ' << ref.stage_id << ' ' << ref.port;
+                    }
+                    object.id=fingerprint_bytes(identity_key.str()).sha256;
+                    object.version=broadcast_version(request,object);
+                    request.broadcasts.push_back(std::move(object));
                 }
                 return request;
             };

@@ -67,6 +67,8 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
 
+`pg_distributed_set_ops` 对应 `--case distributed-set-ops`：双 Worker、三分区比较普通 DISTINCT、EXCEPT/INTERSECT ALL/DISTINCT 的完整行袋，覆盖 NULL、浮点等价、首键碰撞、空域、嵌套集合、窗口与内部宽值，以及独立优化开关。协议和缺失双侧输入证明由 `task_protocol`、`native_fragment_codec`、`native_physical_boundaries` 承接。
+
 
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
 
@@ -141,6 +143,8 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 入口通过仅表示所选观测完成，查询拒绝、执行错误和结果差异须读取 `observation/report.json`，不能据 runner 的通过状态声称 SQL 全部通过。小规模空结果、未指定排序并列顺序和首个错误遮蔽后续缺口均须单独分析；这不是性能验收。
 
 `native_physical_pipeline` 可在 `CSPARK_NATIVE_OPTIMIZER_AUDIT=/absolute/manifest.txt` 下运行仅规划的输入统计诊断，替代该次默认 Worker 场景，不能把此模式的通过计为普通管线回归。manifest 使用 `dataset "绝对路径"`、`source "表名" 行数`、`query "标签" "owned-plan绝对路径"`；输出同目录未知统计/仅行数两组计划、Join 与 Filter 摘录及回调命中数，拒绝覆盖已有输出。当前诊断通过 TableDefinition 的行数可用性，对照真实来源注册路径；保留原 Query、Schema 和优化规则，不执行代理来源、不修改默认生产配置。原先仅替换测试回调的隔离实验另以其历史报告为准。
+
+原生规划优化专项夹具显式启用 `CSPARK_QUERY_TRACE`，将诊断根配置为本次夹具目录，结束后恢复原环境；读取 AQE 诊断前检查文件存在，不把缺少诊断当作规则未触发。计算键专项检查安全表达式物化为隐藏 Join 键及公开输出不扩列，并保留 NULL、重复行和完整结果袋对照，不再要求已退役的完整 Single Join 形状。
 
 ## 并发与资源
 

@@ -1,4 +1,4 @@
-#include "shuffle_inputs.hpp"
+#include "shuffle_input_filesystem.hpp"
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -20,8 +20,18 @@ std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::allocate(uint64_t bytes) {
         budget_->used+=bytes;reservation->admitted=true;
     }
     try {
-        auto block=std::make_shared<ShuffleInputBlock>();block->bytes=bytes;block->memory_lease=reservation;
-        block->memory=std::make_unique<char[]>(static_cast<size_t>(bytes));return block;
+        auto block=std::make_shared<ShuffleInputBlock>();block->bytes=bytes;
+        // A Task route can share the byte array independently of its cache
+        // entry. Keep the quota until the last array owner frees the actual
+        // allocation, rather than just until the original block is destroyed.
+        block->memory=std::shared_ptr<char[]>(new char[static_cast<size_t>(bytes)],
+            [reservation](char *data) mutable {
+                delete[] data;
+                // A weak array reference may keep the shared_ptr control block
+                // alive. It must not retain quota after the bytes are freed.
+                reservation.reset();
+            });
+        return block;
     } catch(const std::bad_alloc &) {return {};}
 }
 uint64_t ShuffleInputStore::used() const {std::lock_guard<std::mutex> lock(budget_->mutex);return budget_->used;}

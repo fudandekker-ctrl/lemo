@@ -19,6 +19,7 @@
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_context_state.hpp>
+#include <duckdb/execution/execution_context.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -76,7 +77,7 @@ bool same_types(const std::vector<d::LogicalType> &left, const std::vector<d::Lo
 }
 void check_source(const NativeFragmentSource &actual, const NativeFragmentSource &expected) {
     require(actual.port == expected.port && actual.identity == expected.identity,
-        "native fragment source identity mismatch");
+        ("native fragment source identity mismatch: "+std::to_string(actual.port)+":"+actual.identity+" versus "+std::to_string(expected.port)+":"+expected.identity).c_str());
     require(actual.names == expected.names && same_types(actual.types, expected.types),
         "native fragment source schema mismatch");
 }
@@ -87,6 +88,7 @@ struct SourceInfo : d::TableFunctionInfo {
 struct SourceState : d::ClientContextState {
     std::map<uint32_t, NativeFragmentSource> sources;
     std::map<uint32_t, uint64_t> estimated_rows;
+    std::map<uint32_t,NativeInputFactory> readers;
 };
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
     auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
@@ -110,8 +112,36 @@ d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFu
     for (const auto &name : source.names) names.emplace_back(name);
     return d::make_uniq<SourceData>(source);
 }
-void execute_source(d::ClientContext &, d::TableFunctionInput &, d::DataChunk &) {
-    throw d::InvalidInputException("native fragment source must be replaced before execution");
+struct InputGlobal : d::GlobalTableFunctionState {
+    NativeInputBatch next;
+    d::idx_t threads=1;
+    d::idx_t MaxThreads() const override {return threads;}
+};
+struct InputLocal : d::LocalTableFunctionState {
+    d::vector<d::column_t> columns;
+    d::unique_ptr<d::DataChunk> batch;
+};
+d::unique_ptr<d::GlobalTableFunctionState> init_input(d::ClientContext &context,d::TableFunctionInitInput &input) {
+    auto state=context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    const auto port=input.bind_data->Cast<SourceData>().source.port;
+    require(state && state->readers.count(port),"native fragment source must be replaced before execution");
+    auto result=d::make_uniq<InputGlobal>();result->next=state->readers.at(port)(context,std::vector<uint64_t>(input.column_ids.begin(),input.column_ids.end()));
+    result->threads=context.db->NumberOfThreads();return result;
+}
+d::unique_ptr<d::LocalTableFunctionState> init_input_local(d::ExecutionContext &,d::TableFunctionInitInput &input,d::GlobalTableFunctionState *) {
+    auto result=d::make_uniq<InputLocal>();result->columns=input.column_ids;return result;
+}
+void execute_source(d::ClientContext &context, d::TableFunctionInput &input, d::DataChunk &output) {
+    context.InterruptCheck();
+    auto &local=input.local_state->Cast<InputLocal>();
+    local.batch=input.global_state->Cast<InputGlobal>().next();
+    context.InterruptCheck();
+    if(!local.batch || !local.batch->size())return;
+    for(size_t i=0;i<local.columns.size();++i) {
+        require(i<local.batch->ColumnCount(),"native input projection outside layout");
+        output.data[i].Reference(local.batch->data[i]);
+    }
+    output.SetChildCardinality(local.batch->size());
 }
 d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, const d::FunctionData *data) {
     auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
@@ -490,7 +520,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
     std::lock_guard<std::mutex> guard(registration_mutex);
     connection.context->RunFunctionInTransaction([&] {
         d::TableFunction function(d::Identifier(native_source_function(source.port)),
-            d::vector<d::LogicalType>{}, execute_source, bind_source);
+            d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
         function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
         function.projection_pushdown = true;
         function.cardinality = source_cardinality;
@@ -513,8 +543,69 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
     });
 }
 
+void inherit_native_fragment_inputs(d::Connection &from,d::Connection &to) {
+    auto prior=from.context->registered_state->Get<SourceState>("cspark_native_sources_v1");
+    if(!prior)return;
+    for(const auto &entry:prior->sources)if(entry.first>=1024)register_native_fragment_source(to,entry.second);
+    auto state=to.context->registered_state->GetOrCreate<SourceState>("cspark_native_sources_v1");
+    for(const auto &entry:prior->readers)state->readers.emplace(entry.first,entry.second);
+}
+void register_native_fragment_input(d::Connection &connection,const NativeFragmentSource &source,
+        NativeInputFactory factory) {
+    register_native_fragment_source(connection,source);
+    auto state=connection.context->registered_state->Get<SourceState>("cspark_native_sources_v1");
+    require(state->readers.emplace(source.port,std::move(factory)).second,"duplicate native input reader");
+}
+namespace {
+struct PayloadSource {
+    NativeFragmentSource value;
+    void Serialize(d::Serializer &s) const {
+        s.WriteProperty(100,"port",value.port);s.WriteProperty(101,"identity",value.identity);
+        s.WriteProperty(102,"names",d::vector<d::string>(value.names.begin(),value.names.end()));
+        s.WriteProperty(103,"types",d::vector<d::LogicalType>(value.types.begin(),value.types.end()));
+    }
+    static PayloadSource Deserialize(d::Deserializer &s) {
+        PayloadSource result;auto &v=result.value;v.port=s.ReadProperty<uint32_t>(100,"port");
+        v.identity=s.ReadProperty<d::string>(101,"identity");
+        auto names=s.ReadProperty<d::vector<d::string>>(102,"names");v.names.assign(names.begin(),names.end());
+        auto types=s.ReadProperty<d::vector<d::LogicalType>>(103,"types");v.types.assign(types.begin(),types.end());
+        validate_source(v);return result;
+    }
+};
+struct Payload {
+    d::vector<PayloadSource> sources;
+    d::vector<d::LogicalType> outputs;
+    std::string plan;
+    void Serialize(d::Serializer &s) const {
+        s.WriteProperty(100,"version",uint32_t(1));s.WriteProperty(101,"sources",sources);
+        s.WriteProperty(102,"outputs",outputs);s.WriteProperty(103,"plan",plan);
+    }
+    static Payload Deserialize(d::Deserializer &s) {
+        require(s.ReadProperty<uint32_t>(100,"version")==1,"native I/O layout version mismatch");
+        Payload result;result.sources=s.ReadProperty<d::vector<PayloadSource>>(101,"sources");
+        result.outputs=s.ReadProperty<d::vector<d::LogicalType>>(102,"outputs");
+        result.plan=s.ReadProperty<d::string>(103,"plan");return result;
+    }
+};
+}
+NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std::string &bytes) {
+    require(!bytes.empty() && bytes.size()<=max_payload,"native I/O payload size limit");
+    d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(bytes.data())),bytes.size());
+    d::BinaryDeserializer decoder(stream);decoder.Begin();auto payload=Payload::Deserialize(decoder);decoder.End();
+    require(stream.GetPosition()==bytes.size(),"trailing native fragment payload");
+    require(payload.sources.size()<=128 && !payload.outputs.empty() && payload.outputs.size()<=10000 && !payload.plan.empty(),"invalid native I/O layout");
+    NativeFragmentLayout result;result.outputs.assign(payload.outputs.begin(),payload.outputs.end());result.plan=std::move(payload.plan);
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    for(auto &source:payload.sources) {
+        for(auto &type:source.value.types)binder->BindLogicalType(type);
+        result.sources.push_back(std::move(source.value));
+    }
+    for(auto &type:result.outputs)binder->BindLogicalType(type);
+    return result;
+}
+
 NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement) {
-    check_version();register_native_state_functions(connection);
+    check_version();
 
     require(statement && statement->type == d::StatementType::SELECT_STATEMENT,
         "native planning first slice accepts SELECT only");
@@ -561,17 +652,6 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
     }
     if (op.type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
         const d::Expression *expr = op.expressions.at(index).get();
-        // Exact wide-integer envelopes are canonical for a fixed type/build.
-        // Equal decoded keys therefore share one wire Hash bucket. This is an
-        // equality proof, not an order or native-hash identity proof.
-        if(expr->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
-            const auto &call=expr->Cast<d::BoundFunctionExpression>();
-            if(call.Function().GetName().GetIdentifierName()!=native_value_unpack ||
-                call.GetChildren().size()!=2 || !native_value_codec_type(call.GetReturnType()) ||
-                call.GetReturnType().IsAggregateState() || call.GetChildren()[0]->GetReturnType()!=d::LogicalType::BLOB)
-                return {};
-            expr=call.GetChildren()[0].get();
-        }
         if (expr->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return {};
         const auto &ref = expr->Cast<d::BoundColumnRefExpression>();
         if (ref.Depth()) return {};
@@ -811,6 +891,19 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     auto *op = &root;bool filtered=false;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
         op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
+    if ((op->type==d::LogicalOperatorType::LOGICAL_INTERSECT || op->type==d::LogicalOperatorType::LOGICAL_EXCEPT) && op->children.size()==2) {
+        const auto requirements=native_distribution_requirements(*op,1).front().children;
+        std::vector<NativeHashKey> keys;
+        for(size_t side=0;side<2;++side) {
+            ports.clear();
+            if(requirements[side].kind!=NativeDistributionKind::Hash || !requirements[side].key_field ||
+                !row_local(*op->children[side],ports) || ports.size()!=1)return {};
+            const auto key=source_key(*op->children[side],op->children[side]->GetColumnBindings().at(*requirements[side].key_field));
+            if(!key)return {};keys.push_back(*key);
+        }
+        if(keys[0].port==keys[1].port)return {};
+        return {NativePartitionScope::HashSet,std::move(keys)};
+    }
     if(op->type==d::LogicalOperatorType::LOGICAL_WINDOW && op->children.size()==1) {
         ports.clear();
         if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
@@ -1163,8 +1256,8 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         result.generators = generators_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
         result.set_operations = set_operations_graph(*plan.root);
-        if(result.generators || result.values || result.subqueries || result.any_join || result.set_operations)result.partitioning=NativePartitionContract{};
-        if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct && result.partitioning->scope!=NativePartitionScope::UnionLocal && result.partitioning->scope!=NativePartitionScope::GroupedUnionLocal)result.partitioning=NativePartitionContract{};
+        if(result.generators || result.values || result.subqueries || result.any_join || (result.set_operations && result.partitioning->scope!=NativePartitionScope::HashSet))result.partitioning=NativePartitionContract{};
+        if(result.composition && result.partitioning->scope!=NativePartitionScope::HashDistinct && result.partitioning->scope!=NativePartitionScope::HashSet && result.partitioning->scope!=NativePartitionScope::UnionLocal && result.partitioning->scope!=NativePartitionScope::GroupedUnionLocal)result.partitioning=NativePartitionContract{};
         const auto old_contract=partition_contract(*plan.root);
         if(result.partitioning->scope!=NativePartitionScope::HashJoin && !(old_contract==*result.partitioning))result.partitioning=old_contract;
         result.join_keys=result.partitioning->scope==NativePartitionScope::HashJoin && !(old_contract==*result.partitioning);
@@ -1174,7 +1267,13 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
-        result.payload.assign(reinterpret_cast<const char *>(stream.GetData()), stream.GetPosition());
+        Payload payload;
+        for(auto &source:native_fragment_sources(*plan.root))payload.sources.push_back({std::move(source)});
+        payload.outputs.assign(plan.root->types.begin(),plan.root->types.end());
+        payload.plan.assign(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition());
+        d::MemoryStream envelope;d::BinarySerializer::Serialize(payload,envelope);
+        require(envelope.GetPosition()<=max_payload,"native I/O payload limit");
+        result.payload.assign(reinterpret_cast<const char *>(envelope.GetData()),envelope.GetPosition());
     });
     return result;
 }
@@ -1272,7 +1371,7 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
 
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
     const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
-    check_version();register_native_state_functions(connection);
+    check_version();
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
     require(!fragment.payload.empty() && fragment.payload.size() <= max_payload, "invalid native fragment payload size");
@@ -1286,12 +1385,16 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
-        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(fragment.payload.data())),
-            fragment.payload.size());
+        auto layout=native_fragment_layout(connection,fragment.payload);
+        require(same_types(layout.outputs,fragment.types),"native fragment I/O result type mismatch");
+        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(layout.plan.data()),layout.plan.size());
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
-        require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
+        require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root);
+        const auto actual_sources=native_fragment_sources(*root);
+        require(actual_sources.size()==layout.sources.size(),"native I/O source count mismatch");
+        for(size_t i=0;i<actual_sources.size();++i)check_source(actual_sources[i],layout.sources[i]);
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
@@ -1305,8 +1408,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
         require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");
-        require(!fragment.set_operations || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
-            fragment.partitioning->keys.empty() && !fragment.topn),"native set operations require complete Single domain");
+        require(!fragment.set_operations || (fragment.partitioning && !fragment.topn &&
+            ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
+             (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2))),
+            "native set operations require complete Single or proven HashSet domain");
         require(!fragment.any_join || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
         require(!fragment.window || (fragment.partitioning && !fragment.topn &&
@@ -1315,6 +1420,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition))),"native window domain contract");
         require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
+            (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2) ||
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
@@ -1325,7 +1431,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(bool(complete),"complete state export has no proven grouping domain");
             actual_partition=*complete;
         }
-        if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || fragment.set_operations || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
+        if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
             require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
             actual_partition = map_contract(*root, fragment.partitioning->probe_port, fragment.partitioning->build_ports);
@@ -1357,11 +1463,15 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
         }
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
-            fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow);
-        require(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group ||
+            fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow || actual_partition.scope==NativePartitionScope::HashSet);
+        if (!(!fragment.partitioning || *fragment.partitioning == actual_partition || conservative_group ||
             (fragment.partitioning->scope == NativePartitionScope::HashAggregate && actual_partition.scope == NativePartitionScope::HashAggregate &&
-             fragment.partitioning->keys.size() == 1 && std::find(actual_partition.keys.begin(), actual_partition.keys.end(), fragment.partitioning->keys.front()) != actual_partition.keys.end()),
-            "native fragment partition contract mismatch");
+             fragment.partitioning->keys.size() == 1 && std::find(actual_partition.keys.begin(), actual_partition.keys.end(), fragment.partitioning->keys.front()) != actual_partition.keys.end()))) {
+            std::string detail="native fragment partition contract mismatch (expected="+
+                std::to_string(fragment.partitioning?static_cast<unsigned>(fragment.partitioning->scope):0)+
+                ", actual="+std::to_string(static_cast<unsigned>(actual_partition.scope))+", root="+root->GetName()+")";
+            throw std::invalid_argument(detail);
+        }
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
         if(!fragment.output_lineage.empty()) {

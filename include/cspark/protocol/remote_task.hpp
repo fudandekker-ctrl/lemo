@@ -11,7 +11,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 39, remote_protocol = 8;
+    uint32_t task_protocol = 41, remote_protocol = 9;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -40,6 +40,21 @@ struct RemoteFile {
     InputOrigin origin = InputOrigin::Unknown;
 };
 
+// A complete immutable consumption domain, derived from selected outputs.
+// Input indices route bytes only; they are excluded from the version identity.
+struct BroadcastBlock {
+    uint32_t input = 0;
+    TaskIdentity producer;
+    std::string incarnation;
+    uint32_t port = 0, partition = 0;
+};
+struct BroadcastObject {
+    std::string id, version;
+    uint32_t port = 0; // Consumer routing only, excluded from identity.
+    Schema schema;
+    std::vector<BroadcastBlock> blocks;
+};
+
 struct RemoteTask {
     TaskSpec spec;
     std::vector<RemoteFile> files;
@@ -49,7 +64,12 @@ struct RemoteTask {
     // Every selected Exchange block, independent of its read/cache strategy.
     std::map<uint32_t, std::string> input_sha256 = {};
     AttemptLogContext log_context = {}; // Excluded from canonical Remote text and replay checks.
+    std::vector<BroadcastObject> broadcasts = {};
 };
+
+// Location-independent selected-content fingerprint. Keeps order/occurrences,
+// producer Attempts/incarnations, layout coordinates, schema, size and digest.
+std::string broadcast_version(const RemoteTask &task, const BroadcastObject &object);
 
 std::string remote_task_key(const TaskIdentity &id);
 std::string encode_remote_task(const RemoteTask &task);

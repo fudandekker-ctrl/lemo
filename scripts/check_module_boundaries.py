@@ -25,7 +25,20 @@ ALLOWED = {
     "transaction": {"transaction", "table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "cli": set(),  # The entry layer composes roles explicitly.
 }
-INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
+SOURCE_SUFFIXES = {".cpp", ".hpp", ".c", ".h", ".inc"}
+
+
+def includes(text):
+    # Quoted includes are project-local. Angle includes are checked when they
+    # name our public namespace; external SDK/system headers remain external.
+    for quoted, angled in INCLUDE.findall(text):
+        if quoted or angled.startswith("cspark/"):
+            yield quoted or angled
+
+
+def include_target(source, name):
+    return ((ROOT / "include" / name) if name.startswith("cspark/") else source.parent / name).resolve()
 
 
 def owner(path):
@@ -40,16 +53,15 @@ def main():
     count = 0
     for base in (ROOT / "src", ROOT / "include" / "cspark"):
         for source in sorted(base.rglob("*")):
-            if source.suffix not in {".cpp", ".hpp", ".c", ".h"}:
+            if source.suffix not in SOURCE_SUFFIXES:
                 continue
             count += 1
             source_owner = owner(source)
             if source_owner not in ALLOWED:
                 errors.append(f"{source.relative_to(ROOT)}: unknown module {source_owner}")
                 continue
-            for name in INCLUDE.findall(source.read_text()):
-                target = (ROOT / "include" / name) if name.startswith("cspark/") else source.parent / name
-                target = target.resolve()
+            for name in includes(source.read_text()):
+                target = include_target(source, name)
                 if not target.is_file():
                     errors.append(f"{source.relative_to(ROOT)}: missing include {name}")
                     continue
@@ -68,7 +80,7 @@ def main():
     pending = [ROOT / "include/cspark/plan/native_query.hpp",
                ROOT / "include/cspark/plan/source_binding.hpp",
                *[p for base in (ROOT / "src/frontend", ROOT / "include/cspark/frontend")
-                 for p in base.rglob("*") if p.suffix in {".cpp", ".hpp", ".c", ".h"}]]
+                 for p in base.rglob("*") if p.suffix in SOURCE_SUFFIXES]]
     seen = set()
     forbidden = {"cspark/plan/plan.hpp", "cspark/plan/rdd.hpp", "cspark/protocol/task.hpp",
                  "cspark/protocol/remote_task.hpp"}
@@ -80,11 +92,12 @@ def main():
         text = source.read_text()
         if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/duckdb/)', text):
             errors.append(f"frontend query contract reaches DuckDB types: {source.relative_to(ROOT)}")
-        for name in INCLUDE.findall(text):
+        for name in includes(text):
             if name in forbidden:
                 errors.append(f"frontend query contract reaches execution-only header: {name}")
-            if name.startswith("cspark/") and (ROOT / "include" / name).is_file():
-                pending.append(ROOT / "include" / name)
+            target = include_target(source, name)
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     for source in (ROOT / "src/frontend/pg").glob("*.c"):
         if "CSPARK_CLUSTER" in source.read_text():
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
@@ -101,9 +114,10 @@ def main():
         text = source.read_text()
         if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/executor)', text):
             errors.append(f"Shuffle core reaches engine dependency: {source.relative_to(ROOT)}")
-        for name in INCLUDE.findall(text):
-            if name.startswith("cspark/") and (ROOT / "include" / name).is_file():
-                pending.append(ROOT / "include" / name)
+        for name in includes(text):
+            target = include_target(source, name)
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
     for name in ("src/master/planning/physical_stages.cpp", "src/master/planning/output.cpp", "src/worker/fragment_execution.cpp"):
@@ -121,6 +135,11 @@ def main():
     retired = re.findall(r"\b(?:cspark_pg_convert_query|convert_scope|normalize_numeric|GraphBuild|graph_plan|cspark_pg_adapt_graph)\b", pg_text)
     if retired or re.search(r"CSPARK_NATIVE_QUERY_[23]\b", pg_text):
         errors.append("src/frontend/pg/plan_adapter.c: retired PG business-plan generator/cache shell returned")
+    # The CLI composes the compiler; it must not inspect or reconstruct native
+    # programs. Eligibility and port/envelope adaptation belong to the bridge.
+    entry = ROOT / "src/cli/sql_execution.cpp"
+    if re.search(r"\b(?:decode_native_region|make_native_region|NativeTaskRegion)\b", entry.read_text()):
+        errors.append("src/cli/sql_execution.cpp: native program inspection belongs to native_planning")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
     references = []

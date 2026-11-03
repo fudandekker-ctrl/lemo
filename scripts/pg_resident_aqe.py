@@ -40,11 +40,13 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         original_hash=first_stage[first_stage.index('plan_sha256')+1]
         evidence=root/label;shutil.copytree(job,evidence)
         (evidence/'observed-plan.txt').write_text(original_text)
-        original_tasks={};stage=None
+        original_tasks={};output_buckets={};stage=None
         # Parse only top-level plan records; quoted LocalPlans contain SQL.
         for line in original_text.splitlines():
             if line.startswith('stage '):stage=int(line.split()[1]);original_tasks[stage]=0
             elif line.startswith('task '):original_tasks[stage]+=1
+            elif line.startswith('output_port '):
+                fields=shlex.split(line);output_buckets[stage]=int(fields[fields.index('buckets')+1])
         effective_tasks={};effective_selected={};stage=None
         for line in (evidence/'stage-statistics.txt').read_text().splitlines():
             if line.startswith('stage '):

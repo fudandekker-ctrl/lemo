@@ -11,6 +11,15 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前�
 
 以固定 Spark 源码作为所选分布式规划、执行和调度机制的设计依据，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。不承诺 Spark API、流处理、完整 PG 兼容或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
 
+<a id="single-engine-execution-boundary"></a>
+### 单机 engine 执行边界与性能原则
+
+cspark 不介入 DuckDB 单机内部计算：只提供固定输入和业务所需的原生算子 pipeline，消费其输出并交给下一段。聚合状态合并、finalize、局部内存管理和 spill 由 DuckDB 原生机制承担，不在内核中另造缓冲区、拦截执行或接管资源治理。
+
+不得为了分布式传输方便，向计算 pipeline 注入自定义 pack/unpack、逐行序列化/反序列化、重复解析或不必要的物化。实际 Task I/O 边界优先引用原生 Vector/批次，保持类型、NULL、选择向量和生命周期；完整身份尽量按文件/流校验。把 serde 从标量函数搬到 I/O 适配器不代表成本已经消除，也不能据 Shuffle 字节减少断言总体性能必然改善。
+
+必要的 SQL 语义兼容、分布式路由或无损类型适配仍须保持正确性。采用前说明原生能力为何不足、最小适配边界和替代方案，并提供对应的正确性与性能证据；不因已有自定义标量函数而默认允许新增同类实现。既有遗留路径须明确记录成本与整改方向，不把“必要的边界适配”扩张成单机计算的第二套实现。当前原生 I/O、剩余逐值回退与路由适配的源码核对见[聚合状态与性能适配参考](../reference/aggregation.md#native-io-performance-audit)。
+
 生产计算主体保持 C++ master/worker。既有 Java 表格式适配和显式 JVM oracle 各有独立边界，不引入 JVM Spark/Catalyst/JNI 生产执行链路。
 
 <a id="architecture-change-policy"></a>

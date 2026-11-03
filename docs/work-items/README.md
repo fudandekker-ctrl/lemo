@@ -4,6 +4,7 @@
 
 当前架构见[设计](../design/README.md)，支持范围见[能力矩阵](../development/capabilities.md)，后续依赖见[路线图](../development/roadmap.md)。剩余记录中的提交、试验与环境描述只属于其固定基线，不是当前制品或生产可用性的证明。`runs/` 是开发运行材料，不是本目录或产品文档必须长期维护的附件库。
 
+- [原生状态 I/O 按类型替换](native-state-io-columnar.md)
 - [原生末端 RangeSort 迁移方案](native-range-sort.md)
 - [内部通信统一迁移到 gRPC](grpc-transport.md)
 - [Q23 标量 Cross Join 广播与裁列](q23-scalar-cross-broadcast.md)

@@ -301,11 +301,12 @@ struct GroupingSetsSpec {
     std::vector<std::vector<uint32_t>> grouping_functions;
     std::vector<ValueId> synthetic_null_outputs;
 };
-struct DistinctSpec { PhysicalKey keys; RegionRef comparison; };
+struct DistinctSpec { PhysicalKey keys; RegionRef comparison; std::optional<HashContract> hash; uint32_t buckets=1; };
 struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; };
 struct UnionAllSpec {};
 enum class SetMode { Intersect, Except };
-struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison; };
+struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison;
+    PhysicalKey keys; std::optional<HashContract> hash; uint32_t buckets=1; };
 enum class OrderScope { PartitionLocal, Global };
 struct OrderSpec { SortKeys keys; OrderScope scope = OrderScope::PartitionLocal; };
 enum class SliceRole { LocalCandidate, GlobalFinal };

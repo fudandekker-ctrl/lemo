@@ -171,6 +171,12 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             if(supported && index)requirements.children[0]={NativeDistributionKind::Hash,buckets,index};
         }
     }
+    if ((op.type==O::LOGICAL_INTERSECT || op.type==O::LOGICAL_EXCEPT) && op.children.size()==2 &&
+        !op.types.empty() && op.children[0]->types==op.types && op.children[1]->types==op.types &&
+        native_join_hash_type(op.types.front(),true)) {
+        requirements.children[0]={NativeDistributionKind::Hash,buckets,0};
+        requirements.children[1]={NativeDistributionKind::Hash,buckets,0};
+    }
     if(op.type==O::LOGICAL_DISTINCT && op.children.size()==1) {
         const auto &distinct=op.Cast<duckdb::LogicalDistinct>();
         std::set<uint32_t> fields;

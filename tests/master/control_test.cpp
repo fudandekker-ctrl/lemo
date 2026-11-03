@@ -1251,7 +1251,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
                 WorkerResourceConfig config; config.slots=8; config.threads=8; config.memory_bytes=64000000;
                 std::ostringstream out;
                 out << "CSPARK_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
-                    << WorkerInventory{}.task_protocol << " 8 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
+                    << WorkerInventory{}.task_protocol << " 9 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
                     << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 2);
                 return {0,out.str()};
             }

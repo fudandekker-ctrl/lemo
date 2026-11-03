@@ -91,6 +91,14 @@ struct ComputationContext : VisitContext {
             r.aggregate_states = spec.states;
             for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
         }
+        if(node.kind()==PhysicalNodeKind::Distinct) {
+            const auto &spec=dynamic_cast<const DistinctNode &>(node).parameters();
+            if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};
+        }
+        if(node.kind()==PhysicalNodeKind::SetOperation) {
+            const auto &spec=dynamic_cast<const SetOperationNode &>(node).parameters();
+            if(spec.hash)for(size_t side=0;side<2;++side)r.partition_keys.push_back({node.inputs()[side].port,spec.keys[side].ordinal});
+        }
         if (node.kind()==PhysicalNodeKind::Window) {
             const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();
             if (spec.hash) r.partition_keys={{node.inputs().front().port,spec.partition_keys.front().ordinal}};
@@ -174,7 +182,9 @@ struct ComputationContext : VisitContext {
             }
             const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
                 request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
-                request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow : NativePartitionScope::HashAggregate;
+                request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow :
+                request.kind == PhysicalNodeKind::Distinct ? NativePartitionScope::HashDistinct :
+                request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
         }
@@ -256,7 +266,7 @@ struct ComputationContext : VisitContext {
         requested.public_result = true;
         requested.result_bindings = contract.bindings;
         // Public metadata is a result view. Internal ValueIds and proofs remain unchanged.
-        validate_schema(requested.output_schema);
+        validate_storage_schema(requested.output_schema);
     }
     // This is a compile-time computation/partition contract record. Region
     // planning below determines schedulable Stage boundaries before returning.

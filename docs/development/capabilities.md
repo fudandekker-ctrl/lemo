@@ -21,9 +21,9 @@
 | Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、`optimizer/broadcast.cpp::select_broadcast_join/optimize_physical_plan` |
 | 非等值 / Cross / Any Join | 普通纯 comparison 非等值 Inner 使用左流分区、右完整复制；无合格分区规格的形态使用显式完整域 SingleJoin。该节点不提供 Outer 非等值分区算法或通用失败后备 | `physical.cpp::relational/extended` |
 | 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
-| 显式 Partial / Merge / Final | `state_aggregates` 默认为 false；开启后只接受具备状态回调、布局和原生 codec 的已准入聚合，资格不符明确拒绝。默认不由自有规则自动拆分，DuckDB 自身关系改写另按真实 LP 承接 | `physical_aggregate.inc`、`NativePlanningOptions` |
+| 默认 Partial / Merge / Final | `state_aggregates` 默认为 true；支持的普通聚合选择状态拆分，不支持的聚合保留原完整执行路径；显式关闭仍生成合法保守计划。DuckDB 自身关系改写另按真实 LP 承接；低压缩率退避与 CBO 未实现 | `physical_aggregate.inc`、`NativePlanningOptions` |
 | GroupingSets / ROLLUP / CUBE | PG 保存展开集合与 GROUPING；优化后仍有多集合内核时走专用完整输入区域，已展开的 CTE/状态/Union 走普通节点。输入闭合、重复集合、合成 NULL 和私有状态须通过证明，非任意来源通用接入 | `plan_adapter.c`、`physical.cpp`、`physical_subquery.inc` |
-| DISTINCT / DISTINCT ON / 集合 | DISTINCT 与 DISTINCT ON 使用完整域，后者保留选行排序；INTERSECT/EXCEPT ALL/DISTINCT 使用完整域。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
+| DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 保留完整域和选行排序；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
 | Sort / TopN / Limit / Offset | 普通全局排序与 TopN 使用完整 Single；PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
 | Range Sort | `range_sort` 编译 API 显式启用既有单键 min/max、路由和末端桶内排序；默认 false，要求支持的可见键及末端形态，不是自动 Range 或采样均衡策略 | `physical_range.inc`、`NativePlanningOptions` |
@@ -31,7 +31,7 @@
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window_limit.inc` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_subquery.inc`、`physical_shared.inc` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_subquery.inc` |
-| 内部状态和宽整数 | AggregateState、HUGEINT/UHUGEINT 经固定构建/完整类型签名的 BLOB 信封跨 PP/Exchange/SharedRead 传输；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_private_states.inc`、`physical.cpp` |
+| 内部状态和宽整数 | AggregateState 的可无损固定标量布局直接按列传输，完整构建/状态类型在 Parquet footer 逐文件校验；顶层 HUGEINT 用 UUID 固定 16 字节载体，UHUGEINT 与复杂状态保留 BLOB 信封（native-5 的 HUGEINT 路径仅静态核对，未编译/测试）；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_private_states.inc`、`physical.cpp` |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
 
 上述 `physical*.cpp/inc` 未写目录者属于 [native_planning](../../src/native_planning/physical.cpp)；RDD/Stage 展开属于 [master/planning](../../src/master/planning/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。

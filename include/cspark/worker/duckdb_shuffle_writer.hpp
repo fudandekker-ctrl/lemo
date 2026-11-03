@@ -12,6 +12,7 @@ public:
     DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
         const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false,
         PartitionWriteMode mode = PartitionWriteMode::Immediate);
+    void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
     std::vector<OutputFile> finish(std::vector<std::string> *hashes = nullptr);
     void request_stop();

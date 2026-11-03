@@ -39,6 +39,8 @@ std::vector<Scenario> make_pipeline_aggregates_scenarios(const TableCatalog &tab
             options.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = independent;
             if (independent) {
                 PhysicalBuildOptions build_options; build_options.optimizer = options.optimizer;
+                // Isolate the GroupingSets rewrite proof from optional ordinary phases.
+                build_options.state_aggregates=false;
                 const auto built = build_native_physical_query(query, tables, build_options);
                 for (const auto &entry : built.plan.plan().nodes())
                     for (const auto &output : entry.second->outputs())
@@ -69,6 +71,8 @@ std::vector<Scenario> make_pipeline_aggregates_scenarios(const TableCatalog &tab
         options.optimizer.rules[NativeOptimizerRule::InClause] = in_join;
         if (!in_join) {
             PhysicalBuildOptions build_options; build_options.optimizer = options.optimizer;
+                // Isolate the GroupingSets rewrite proof from optional ordinary phases.
+                build_options.state_aggregates=false;
             const auto built = build_native_physical_query(query, tables, build_options);
             for (const auto &entry : built.plan.plan().nodes())
                 check(entry.second->kind() != physical::PhysicalNodeKind::ClosedSubquery,

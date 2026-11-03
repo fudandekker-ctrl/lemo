@@ -119,12 +119,12 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
         const auto verify = [&](const NativeTaskFragment &fragment) {
             duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
             auto body = restore_native_task_plan(connection, fragment);
-            size_t packs = 0, unpacks = 0, input_blobs = 0, output_blobs = 0;
+            size_t packs = 0, unpacks = 0;
             const auto expression = [&](const auto &self, const duckdb::Expression &value) -> void {
                 if (value.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION) {
                     const auto name = value.Cast<duckdb::BoundFunctionExpression>().Function().GetName().GetIdentifierName();
-                    packs += name == native_state_pack || name == native_value_pack;
-                    unpacks += name == native_state_unpack || name == native_value_unpack;
+                    packs += name == "cspark_native_state_pack_v1" || name == "cspark_native_value_pack_v1";
+                    unpacks += name == "cspark_native_state_unpack_v1" || name == "cspark_native_value_unpack_v1";
                 }
                 duckdb::ExpressionIterator::EnumerateChildren(value,
                     [&](const duckdb::Expression &child) { self(self, child); });
@@ -135,11 +135,8 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
                 for (const auto &child : op.children) self(self, *child);
             };
             visit(visit, *body.root);
-            for (const auto &source : fragment.sources) for (const auto &field : source.schema)
-                input_blobs += field.type.kind == TypeKind::Blob;
-            for (const auto &field : fragment.output_schema) output_blobs += field.type.kind == TypeKind::Blob;
-            check(packs <= output_blobs && unpacks <= input_blobs,
-                "Task contains transport codecs on an internal typed edge: stage=" + std::to_string(stage.id) +
+            check(packs == 0 && unpacks == 0,
+                "Task computation contains custom transport functions: stage=" + std::to_string(stage.id) +
                 " pack=" + std::to_string(packs) + " unpack=" + std::to_string(unpacks));
         };
         if (stage.native_fragment) verify(*stage.native_fragment);
@@ -409,7 +406,8 @@ NativeQuery limited_global_finalize_query(const TableCatalog &tables, const std:
 }
 void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables, bool require_limit=false) {
     namespace p=physical;
-    auto build=build_native_physical_query(query,tables);
+    PhysicalBuildOptions complete; complete.state_aggregates=false;
+    auto build=build_native_physical_query(query,tables,complete);
     size_t closures=0;
     for (const auto &entry:build.plan.plan().nodes()) {
         if (entry.second->kind()!=p::PhysicalNodeKind::SingleRegion) continue;
@@ -474,7 +472,7 @@ NativeQuery grouped_finalize_query(const TableCatalog &tables, const std::string
 }
 void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables) {
     namespace p=physical;
-    PhysicalBuildOptions options; options.buckets=3;
+    PhysicalBuildOptions options; options.buckets=3; options.state_aggregates=false;
     auto build=build_native_physical_query(query,tables,options);
     size_t fused=0;
     for (const auto &entry:build.plan.plan().nodes()) {
@@ -570,19 +568,6 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
             for(const auto &column:entry.second->inputs().front().columns)
                 typed_control |= column.role==p::ValueRole::NativeValue;
         check(typed_control,"finite grouped finalization has neither a demand guard nor an exact wide-value control edge");
-    }
-    // Check the actual selected phases, rather than requiring the old wide
-    // transport limitation to reject every otherwise supported query.
-    PhysicalBuildOptions states; states.state_aggregates = true;
-    try {
-        auto selected = build_native_physical_query(query, tables, states);
-        std::set<p::PhysicalNodeKind> phases;
-        for (const auto &entry : selected.plan.plan().nodes()) phases.insert(entry.second->kind());
-        check(phases.count(p::PhysicalNodeKind::PartialAggregate) && phases.count(p::PhysicalNodeKind::MergeAggregate) &&
-            phases.count(p::PhysicalNodeKind::FinalAggregate),
-            "grouped finalization overrode an explicit state-aggregate selection");
-    } catch (const p::PhysicalCapabilityUnavailable &error) {
-        if (std::string(error.what()).find("aggregate has no selected native state codec") == std::string::npos) throw;
     }
 
 }
@@ -698,8 +683,15 @@ void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &t
     auto partitions=p::lower_physical_partitions(prepared);
     bool checked=false;
     p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
-        if(request.kind==p::PhysicalNodeKind::CompleteAggregate) {
-            check(request.partition_keys.size()==1,"wide grouping key lost its Hash requirement");
+        if(request.kind==p::PhysicalNodeKind::CompleteAggregate || request.kind==p::PhysicalNodeKind::FinalAggregate) {
+            if(request.kind==p::PhysicalNodeKind::CompleteAggregate)
+                check(request.partition_keys.size()==1,"wide grouping key lost its Hash requirement");
+            else {
+                const auto &merge=dynamic_cast<const p::FinalAggregateNode &>(*request.selected_node);
+                check(merge.parameters().groups.size()==1 && merge.parameters().hash &&
+                    merge.parameters().hash->key_types.size()==1,
+                    "wide grouping Final lost its complete Hash group contract");
+            }
             auto forged=request;forged.selected_node.reset();bool rejected=false;
             try{(void)encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
             check(rejected,"compressed aggregate accepted a missing computation snapshot");checked=true;
@@ -774,7 +766,7 @@ void reject_public_result_tampering(const TableCatalog &tables) {
 void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &tables) {
     namespace p = cspark::physical;
     for (const auto kind : {p::PhysicalNodeKind::PartialAggregate,
-                           p::PhysicalNodeKind::MergeAggregate, p::PhysicalNodeKind::FinalAggregate}) {
+                           p::PhysicalNodeKind::FinalAggregate}) {
         PhysicalBuildOptions options; options.state_aggregates = true;
         auto build = build_native_physical_query(query,tables,options);
         const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
@@ -790,8 +782,6 @@ void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &
         };
         if (kind == p::PhysicalNodeKind::PartialAggregate)
             replacement = mutate(dynamic_cast<const p::PartialAggregateNode &>(*found->second));
-        else if (kind == p::PhysicalNodeKind::MergeAggregate)
-            replacement = mutate(dynamic_cast<const p::MergeAggregateNode &>(*found->second));
         else replacement = mutate(dynamic_cast<const p::FinalAggregateNode &>(*found->second));
         std::vector<p::PhysicalNodePtr> replacements; replacements.push_back(std::move(replacement));
         build.plan.replace_nodes(std::move(replacements));
@@ -810,25 +800,23 @@ void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &
     }
     PhysicalBuildOptions options; options.state_aggregates = true;
     auto build = build_native_physical_query(query,tables,options);
-    const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
-        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::MergeAggregate; });
-    check(found != build.plan.plan().nodes().end(), "state fixture has no Merge phase");
-    const auto &merge = dynamic_cast<const p::MergeAggregateNode &>(*found->second);
-    std::vector<p::PhysicalNodePtr> replacements;
-    replacements.push_back(std::make_unique<p::PartialAggregateNode>(merge.description(),merge.parameters()));
-    build.plan.replace_nodes(std::move(replacements));
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitioned = p::lower_physical_partitions(prepared);
     bool rejected = false;
     try {
         p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if (request.kind == p::PhysicalNodeKind::FinalAggregate) {
+                auto forged = request;
+                forged.kind = p::PhysicalNodeKind::MergeAggregate;
+                return encode_native_region(*build.session,forged);
+            }
             return encode_native_region(*build.session,request);
         });
     } catch (const p::InvalidPhysicalPlan &error) {
         if (std::string(error.what()) != "invalid_physical_plan: aggregate phase differs from native region") throw;
         rejected = true;
     }
-    check(rejected, "Merge template accepted a forged Partial phase");
+    check(rejected, "Final template accepted a forged Merge phase");
 }
 void verify_shared_read_identities(const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -1202,6 +1190,7 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::SingleJoinNode>(single,tables,p::PhysicalNodeKind::SingleJoin,
         [](auto &spec) { spec.type = p::JoinType::Right; },"Single Join type");
     auto aggregate = aggregate_query(tables.at("l"),true);
+    PhysicalBuildOptions complete; complete.state_aggregates=false;
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
         [](auto &spec) {
             spec.groups.push_back(spec.groups[0]);
@@ -1209,14 +1198,12 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
             // reaches the frozen-computation boundary, not the width check.
             spec.hash->key_types.push_back(spec.hash->key_types.front());
             spec.hash->comparisons.push_back(spec.hash->comparisons.front());
-        },"CompleteAggregate group list");
+        },"CompleteAggregate group list",false,complete);
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
-        [](auto &spec) { ++spec.computation.region.value; },"CompleteAggregate computation",true);
+        [](auto &spec) { ++spec.computation.region.value; },"CompleteAggregate computation",true,complete);
     PhysicalBuildOptions states; states.state_aggregates = true;
     reject_changed_computation<p::PartialAggregateNode>(aggregate,tables,p::PhysicalNodeKind::PartialAggregate,
         [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"PartialAggregate group list",false,states);
-    reject_changed_computation<p::MergeAggregateNode>(aggregate,tables,p::PhysicalNodeKind::MergeAggregate,
-        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"MergeAggregate group list",false,states);
     reject_changed_computation<p::FinalAggregateNode>(aggregate,tables,p::PhysicalNodeKind::FinalAggregate,
         [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"FinalAggregate group list",false,states);
     auto seed = test::scan_query_fixture("l",tables.at("l")); seed.relational->relations.clear();
@@ -1690,7 +1677,7 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
     auto distinct=scan;distinct.native_blocks[0].distinct_on={computed};
     distinct.native_blocks[0].order={{computed,false,true},{test::query_column(scan,1,"v"),true,false}};
     for (auto entry:std::vector<std::pair<NativeQuery,p::PhysicalNodeKind>>{
-            {grouped,p::PhysicalNodeKind::CompleteAggregate},{sorted,p::PhysicalNodeKind::Sort},
+            {grouped,p::PhysicalNodeKind::PartialAggregate},{sorted,p::PhysicalNodeKind::Sort},
             {distinct,p::PhysicalNodeKind::OrderedDistinct},{ranged,p::PhysicalNodeKind::Window},
             {duplicate_partitions,p::PhysicalNodeKind::Window}}) {
         auto native=build_native_physical_query(entry.first,tables);
@@ -1810,6 +1797,46 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
         [](auto &spec) { spec.mode = p::SetMode::Except; },"SetOperation mode");
     reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
         [](auto &spec) { spec.all = !spec.all; },"SetOperation ALL");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { ++spec.buckets; },"SetOperation buckets");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { spec.keys.pop_back(); },"SetOperation missing side",true,{},"partitioned Set requires both routing keys");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { spec.hash.reset(); },"SetOperation hash",true,{},"Single Set has distributed keys");
+    {
+        PhysicalBuildOptions options;options.buckets=3;
+        auto native=build_native_physical_query(set,tables,options);
+        auto prepared=p::prepare_physical_plan(std::move(native.plan));
+        auto partitioned=p::lower_physical_partitions(prepared);
+        bool checked=false;
+        const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if(request.kind==p::PhysicalNodeKind::SetOperation) {
+                check(request.partition_keys.size()==2,"Set lost a physical routing key");
+                auto missing=request;missing.partition_keys.pop_back();
+                bool rejected=false;try { encode_native_region(*native.session,missing); }
+                catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"Set encoder accepted a missing input key");checked=true;
+            }
+            return encode_native_region(*native.session,request);
+        });
+        check(checked,"distributed Set boundary was not exercised");
+        bool distributed=false;
+        for(const auto &stage:lowered.execution.stages) {
+            if(!stage.native_fragment)continue;
+            bool has_set=stage.native_fragment->partitioning.scope==NativePartitionScope::HashSet;
+            if(is_native_region(*stage.native_fragment))for(const auto &node:decode_native_region(*stage.native_fragment).nodes)
+                has_set=has_set || node.fragment.partitioning.scope==NativePartitionScope::HashSet;
+            if(!has_set)continue;
+            check(stage.tasks.size()==3,"Set did not retain all bucket tasks");
+            auto missing=lowered.execution;
+            auto target=std::find_if(missing.stages.begin(),missing.stages.end(),[&](const auto &node){return node.id==stage.id;});
+            target->tasks.front().input_ports.back().inputs.pop_back();
+            bool rejected=false;try { validate_plan(missing); }catch(const std::exception &) { rejected=true; }
+            check(rejected,"Set accepted incomplete right-side producer coverage");distributed=true;
+        }
+        check(distributed,"Set did not retain its actual native domain proof");
+    }
+
 
     for (const auto &query : {sort,limit,window,distinct,ordered_distinct,set}) {
         auto build = build_native_physical_query(query,tables);
@@ -2371,6 +2398,7 @@ int main(int argc,char **argv) {
             if (pipeline_group == "boundaries") verify_pipeline_boundaries(tables);
             else {
                 test::state_codec_contracts::aggregate_state_contracts();
+                test::state_codec_contracts::file_read_error_contracts(root);
                 test::state_codec_contracts::wide_integer_contracts();
                 test::state_codec_contracts::struct_value_contracts();
             }

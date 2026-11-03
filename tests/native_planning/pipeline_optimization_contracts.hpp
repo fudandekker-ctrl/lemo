@@ -1015,17 +1015,23 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
             {"n",test::query_column(query,1,"n")},{"original_right",test::query_column(query,2,"k")},
             {"x",test::query_column(query,2,"x")}});
         const auto plan=compile_native_query(query,tables,3,options);
-        // Current PP only distributes direct column keys. Computed keys
-        // retain their complete Single domain in both requested strategies.
+        // Safe expression keys are materialized as hidden input columns by
+        // the current compiler, while public outputs keep original values.
         auto build=build_native_physical_query(query,tables);
-        bool single_join=false;
-        for(const auto &node:build.plan.plan().nodes())
-            single_join|=node.second->kind()==physical::PhysicalNodeKind::SingleJoin;
-        check(single_join,"computed key lost its complete Join domain");
-        for(const auto &stage:plan.stages)if(stage.native_fragment)
-            check(stage.native_fragment->partitioning.scope!=NativePartitionScope::BroadcastJoin &&
-                stage.native_fragment->partitioning.scope!=NativePartitionScope::HashJoin,
-                "computed key unexpectedly entered a direct-key distributed Join");
+        bool materialized_join=false;
+        for(const auto &node:build.plan.plan().nodes()) {
+            if(node.second->kind()!=physical::PhysicalNodeKind::HashPartitionedJoin)continue;
+            const auto &join=dynamic_cast<const physical::HashPartitionedJoinNode &>(*node.second);
+            check(join.parameters().keys.size()==1,"computed Join lost its equality key");
+            const auto &key=join.parameters().keys.front();
+            check(key.left.ordinal>=tables.at("l").schema.size() &&
+                  key.right.ordinal>=tables.at("r").schema.size(),
+                  "computed Join did not use hidden materialized keys");
+            materialized_join=true;
+        }
+        check(materialized_join,"safe computed Join lost its distributed key contract");
+        check(build.plan.plan().result().columns.size()==query.native_blocks.front().output_schema.size(),
+              "hidden Join keys escaped public output");
         test::RegisteredCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(automatic)),{first.endpoint(),second.endpoint()});
         const auto output=coordinator.execute(plan);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");

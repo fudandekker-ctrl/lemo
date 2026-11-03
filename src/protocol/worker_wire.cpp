@@ -229,6 +229,14 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
         result.mutable_log_context()->set_master_session(value.log_context.master_session);
     }
     result.set_registration(value.registration);
+    for(const auto &object:value.broadcasts) {
+        auto *out=result.add_broadcasts();out->set_id(object.id);out->set_version(object.version);out->set_port(object.port);
+        for(const auto &f:object.schema)*out->add_schema()=to_wire(f);
+        for(const auto &b:object.blocks) {
+            auto *block=out->add_blocks();block->set_input(b.input);*block->mutable_producer()=to_wire(b.producer);
+            block->set_incarnation(b.incarnation);block->set_port(b.port);block->set_partition(b.partition);
+        }
+    }
     for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
     return result;
@@ -244,6 +252,14 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
         decoded.log_context.stage_round = value.log_context().stage_round();
         if(wire_text::valid_key(value.log_context().master_session()))
             decoded.log_context.master_session=value.log_context().master_session();
+    }
+    if(value.broadcasts_size()>128)throw std::invalid_argument("too many broadcast objects");
+    for(const auto &object:value.broadcasts()) {
+        if(object.schema_size()>10000 || object.blocks_size()>10000)throw std::invalid_argument("broadcast object budget exceeded");
+        BroadcastObject out;out.id=object.id();out.version=object.version();out.port=object.port();
+        for(const auto &f:object.schema())out.schema.push_back(from_wire(f));
+        for(const auto &b:object.blocks())out.blocks.push_back({b.input(),from_wire(b.producer()),b.incarnation(),b.port(),b.partition()});
+        decoded.broadcasts.push_back(std::move(out));
     }
     decoded.registration = value.registration();
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);

@@ -1,3 +1,4 @@
+#include "state_codec_contracts.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/query.hpp"
@@ -252,67 +253,7 @@ void intermediate_batches_contract() {
         expected.push_back({std::to_string(i), std::to_string(i*3+1), "ROW-"+std::to_string(i)});
     require(actual == expected, "intermediate batches lost NULLs, values or variable-length ownership");
 }
-struct PackedState {
-    std::string bytes;
-    d::LogicalType type;
-};
-PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
-    const auto tail=" FROM cspark_fragment_input_1()"+filter;
-    auto exported=cspark::plan_native_query(connection,parse(connection,"SELECT "+call+" EXPORT_STATE"+tail));
-    auto packed=cspark::plan_native_query(connection,parse(connection,
-        "SELECT cspark_native_state_pack_v1("+call+" EXPORT_STATE)"+tail));
-    const auto fragment=cspark::serialize_native_fragment(connection,packed);
-    require(fragment.state_codec,"packed aggregate did not record state codec");
-    bool any_input=false;
-    for(const auto &entry:cspark::native_distribution_requirements(*packed.root,5))
-        for(const auto &child:entry.children)any_input=any_input || child.kind==cspark::NativeDistributionKind::Any;
-    require(any_input,"partial aggregate unexpectedly requires complete group input");
-    auto root=cspark::restore_native_fragment(connection,fragment,bind_inputs(connection));
-    auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
-    require(!result->HasError(),result->HasError()?result->GetError():"state producer failed");
-    auto chunk=result->Fetch();require(chunk && chunk->size()==1,"state producer cardinality");
-    const auto value=chunk->GetValue(0,0);require(!value.IsNull(),"state envelope was NULL");
-    return {d::StringValue::Get(value),exported.types[0]};
-}
-NativeFragment decode_state(d::Connection &connection,const PackedState &state) {
-    auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
-    d::vector<d::unique_ptr<d::ParsedExpression>> args;
-    args.push_back(d::ConstantExpression::FromValue(d::Value::BLOB_RAW(state.bytes)));
-    args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(state.type)));
-    auto unpack=d::make_uniq<d::FunctionExpression>(d::Identifier(cspark::native_state_unpack),std::move(args));
-    d::vector<d::unique_ptr<d::ParsedExpression>> finalize;finalize.push_back(std::move(unpack));
-    node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(finalize)));
-    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
-    auto plan=cspark::plan_native_query(connection,std::move(statement));
-    return cspark::serialize_native_fragment(connection,plan);
-}
-void aggregate_state_contracts() {
-    std::vector<NativeFragment> values,invalid;
-    {
-        d::DuckDB database(nullptr);d::Connection owner(database);setup(owner);
-        cspark::register_native_fragment_source(owner,source_a());
-        execute(owner,"PRAGMA disable_optimizer");
-        const auto average=pack_state(owner,"avg(v)");
-        const auto count=pack_state(owner,"count(v)");
-        values.push_back(decode_state(owner,average));values.push_back(decode_state(owner,count));
-        values.push_back(decode_state(owner,pack_state(owner,"avg(v)"," WHERE false")));
-        values.push_back(decode_state(owner,pack_state(owner,"count(v)"," WHERE false")));
-        auto wrong=average;wrong.type=count.type;invalid.push_back(decode_state(owner,wrong));
-        wrong=average;wrong.bytes[0]='X';invalid.push_back(decode_state(owner,wrong));
-        wrong=average;wrong.bytes.resize(wrong.bytes.size()/2);invalid.push_back(decode_state(owner,wrong));
-        wrong=average;wrong.bytes+="trailing";invalid.push_back(decode_state(owner,wrong));
-    } // All producer connections, chunks, bind data and instances are gone.
-    d::DuckDB database(nullptr);d::Connection receiver(database);
-    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}}};
-    for(size_t i=0;i<values.size();++i)require(run(receiver,values[i],{})==expected[i],"cross-instance aggregate state changed value/empty semantics");
-    fails([&]{run(receiver,invalid[0],{});},"function/type mismatch");
-    fails([&]{run(receiver,invalid[1],{});},"envelope version/build/size mismatch");
-    fails([&]{run(receiver,invalid[2],{});},"");
-    fails([&]{run(receiver,invalid[3],{});},"trailing native aggregate state bytes");
-    auto downgraded=values[0];downgraded.state_codec=false;
-    fails([&]{run(receiver,downgraded,{});},"state format mismatch");
-    require(run(receiver,values[0],{})==expected[0],"state rejection poisoned receiver");
-}
+void aggregate_state_contracts() { cspark::test::state_codec_contracts::aggregate_state_contracts(); }
 void rejection_contracts() {
     auto fragment = compile("SELECT v+1 AS value FROM cspark_fragment_input_1() WHERE k=1");
     d::DuckDB database(nullptr); d::Connection receiver(database); setup(receiver);
@@ -478,17 +419,63 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void set_partition_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);
+    const Schema fields{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}};
+    NativeTaskSource left{1,"set-left",fields},right{2,"set-right",fields};
+    register_native_fragment_source(owner,native_source_definition(left));
+    register_native_fragment_source(owner,native_source_definition(right));
+    for(const auto &operation:{"EXCEPT","EXCEPT ALL","INTERSECT","INTERSECT ALL"}) for(bool codec:{false,true}) {
+        d::Parser parser(*owner.context);
+        const std::string projection=codec?"k,CAST(v AS HUGEINT) AS v":"k,v";
+        parser.ParseQuery("SELECT "+projection+" FROM "+native_source_function(1)+"() "+operation+" SELECT "+projection+" FROM "+native_source_function(2)+"()");
+        auto plan=plan_native_query(owner,std::move(parser.statements[0]));
+        // Binding DISTINCT set operations introduces an outer deduplication.
+        // This fixture isolates the Set node just as the PP region boundary does.
+        while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
+            require(plan.root->children.size()==1,"Set fixture has no unary path to its operation");
+            auto child=std::move(plan.root->children.front());plan.root=std::move(child);
+        }
+        plan.types=plan.root->types;
+        const auto fragment=serialize_native_fragment(owner,plan);
+        auto wire_types=plan.types;
+        for(auto &type:wire_types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(wire_types);schema[0].name="k";schema[1].name="v";
+        auto task=native_task_fragment(fragment,{left,right},schema);
+        require(task.format_version==30 && task.partitioning.scope==NativePartitionScope::HashSet,
+            "Set operation lost its two-sided distribution proof");
+        (void)restore_native_task_plan(receiver,task);
+        auto wrong=task;for(auto &key:wrong.partitioning.keys)key.field=9;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+        auto old=task;old.format_version=11;
+        fails([&]{validate_native_task_fragment(old);},"HashSet requires format30");
+    }
+    d::Parser parser(*owner.context);
+    parser.ParseQuery("SELECT DISTINCT k,CAST(v AS HUGEINT) AS v FROM "+native_source_function(1)+"()");
+    auto distinct=plan_native_query(owner,std::move(parser.statements[0]));
+    const auto fragment=serialize_native_fragment(owner,distinct);
+    auto wire_types=distinct.types;
+    for(auto &type:wire_types)type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(wire_types);schema[0].name="k";schema[1].name="v";
+    const auto task=native_task_fragment(fragment,{left},schema);
+    require(task.format_version==30 && task.state_codec && task.partitioning.scope==NativePartitionScope::HashDistinct,
+        "codec Distinct lost its complete tuple proof");
+    (void)restore_native_task_plan(receiver,task);
+    auto missing=task;missing.state_codec=false;
+    fails([&]{validate_native_task_fragment(missing);},"format30 requires");
+}
 void codec_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
-    d::Connection owner(database), receiver(remote);register_native_state_functions(owner);
+    d::Connection owner(database), receiver(remote);
     NativeTaskSource source{1,"codec-window",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     d::Parser parser(*owner.context);
-    parser.ParseQuery("SELECT cspark_native_value_pack_v1(SUM(v) OVER (PARTITION BY k ORDER BY v)) AS total FROM "+native_source_function(1)+"()");
+    parser.ParseQuery("SELECT SUM(v) OVER (PARTITION BY k ORDER BY v) AS total FROM "+native_source_function(1)+"()");
     auto plan=plan_native_query(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,plan);
-    auto schema=native_intermediate_schema(plan.types);schema.front().name="total";
+    Schema schema{{1,"total",{TypeKind::Uuid},true}};
     auto task=native_task_fragment(fragment,{source},schema);
     require(task.format_version==29 && task.state_codec && task.window &&
         task.partitioning.scope==NativePartitionScope::HashWindow,"wide Window lost its typed partition capability");
@@ -504,18 +491,17 @@ void codec_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
-    register_native_state_functions(owner);
     NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
-        {9,"raw",{TypeKind::Blob},true}}};
+        {9,"raw",{TypeKind::Uuid},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     auto plan=plan_native_query(owner,parse(owner,
-        "SELECT k,cspark_native_value_pack_v1(k::HUGEINT) AS payload FROM cspark_fragment_input_1()"));
+        "SELECT k,k::HUGEINT AS payload FROM cspark_fragment_input_1()"));
     const auto fragment=serialize_native_hash_lineage_fragment(owner,plan);
     require(fragment.state_codec && fragment.output_lineage.size()==1 &&
         fragment.output_lineage.front().output==0 && fragment.output_lineage.front().source.field==0,
         "codec payload borrowed a direct field identity");
     auto task=native_task_fragment(fragment,{source},{{11,"k",{TypeKind::BigInt},true},
-        {13,"payload",{TypeKind::Blob},true}});
+        {13,"payload",{TypeKind::Uuid},true}});
     require(task.format_version==28 && task.state_codec && native_task_protocol(task)==38 &&
         task.output_lineage.front().source.field==7 && task.output_lineage.front().output==11,
         "codec lineage lost type/field/version identity");
@@ -527,7 +513,7 @@ void codec_lineage_contracts() {
     auto right=source;right.port=2;right.identity="codec-lineage-right";
     register_native_fragment_source(owner,native_source_definition(right));
     auto joined=plan_native_query(owner,parse(owner,
-        "SELECT a.k,cspark_native_value_pack_v1(a.k::HUGEINT) AS payload "
+        "SELECT a.k,a.k::HUGEINT AS payload "
         "FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k"));
     for (bool broadcast : {false,true}) {
         const auto encoded=broadcast?serialize_native_broadcast_fragment(owner,joined,{2,1},true):
@@ -546,8 +532,8 @@ void codec_lineage_contracts() {
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"codec lineage requires format28");
     auto forged=task;forged.output_lineage.push_back({13,{1,9}});
-    // Structurally matching BLOB fields do not prove that pack(k::HUGEINT)
-    // is the raw BLOB input. The receiver must inspect the actual expression.
+    // Matching UUID wire fields do not make k::HUGEINT identical to a
+    // business UUID input. Inspect the native expression and type identity.
     fails([&]{(void)restore_native_task_plan(receiver,forged);},"output lineage differs");
     auto wrong=task;wrong.output_lineage.front().source.field=9;
     fails([&]{validate_native_task_fragment(wrong);},"field/type mismatch");
@@ -555,7 +541,7 @@ void codec_lineage_contracts() {
     register_native_fragment_source(receiver,native_source_definition(source));
     fails([&]{
         std::vector<NativeFragmentInput> inputs;
-        inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT k, NULL::BLOB raw")});
+        inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT k, NULL::UUID raw")});
         (void)restore_native_fragment(receiver,lied,std::move(inputs));
     },"state format mismatch");
 }
@@ -672,6 +658,7 @@ int main() {
         join_key_capability_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
+        set_partition_contracts();
         optimizer_contract();
         map_join_execution_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";

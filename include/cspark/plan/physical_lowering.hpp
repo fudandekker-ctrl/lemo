@@ -5,11 +5,12 @@
 namespace cspark::physical {
 // Stable wire slots are positional; ValueId stays in the owning physical plan.
 inline Schema physical_wire_schema(const Columns &columns) {
-    DuckDBSchema result;
+    Schema result;
     for (size_t i = 0; i < columns.size(); ++i)
         result.push_back({static_cast<uint32_t>(i + 1), "__physical_slot_" + std::to_string(i + 1),
-            columns[i].type, columns[i].nullable});
-    return encode_duckdb_schema(result);
+            encode_duckdb_storage_type(columns[i].type), columns[i].nullable});
+    validate_storage_schema(result);
+    return result;
 }
 struct FragmentInput {
     uint32_t port = 0;
@@ -57,6 +58,16 @@ struct EncodedPhysicalFragment {
     std::vector<FragmentPortBinding> ports;
 };
 using NativeFragmentFactory = std::function<EncodedPhysicalFragment(const FragmentRequest &)>;
+// Compiler-only capability supplied by the native bridge. No engine objects,
+// runtime state or Stage selection crosses this interface. The encoder owns its
+// query-local session and preserves the original region's external bindings.
+struct AdaptiveFragmentTemplate {
+    std::optional<uint32_t> computation;
+    std::vector<NativeHashKey> keys;
+    bool ordinary_join = false;
+    NativeFragmentFactory encode;
+};
+using AdaptiveFragmentInspector = std::function<std::optional<AdaptiveFragmentTemplate>(const NativeTaskFragment &)>;
 struct ExchangeReuseField {
     PhysicalValueRef representative, requested;
 };

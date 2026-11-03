@@ -62,7 +62,10 @@ WorkerResourceStatus NetworkClient::configure_resources(const std::string &incar
 void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
     RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
-    if(!task_protocol_compatible(task.spec,inventory(incarnation).task_protocol))
+    const auto capabilities=inventory(incarnation);
+    if(!task.broadcasts.empty() && capabilities.remote_protocol<9)
+        throw WorkerCapabilityError("Worker does not support Broadcast objects");
+    if(!task_protocol_compatible(task.spec,capabilities.task_protocol))
         throw WorkerCapabilityError("Worker does not support native fragments");
     auto request=session_request<wire::SubmitTaskRequest>(incarnation); *request.mutable_task()=protobuf::to_wire(task);
     require(call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::SubmitTask).state()=="accepted","invalid submit acknowledgement");
@@ -84,6 +87,14 @@ bool NetworkClient::close_query(const std::string &incarnation, const std::strin
     require(result=="closed" || result=="draining","invalid close acknowledgement"); return result=="closed";
 }
 
+bool NetworkClient::broadcast_lifecycle(const std::string &incarnation, const std::string &query,
+    const std::string &id, const std::string &version, bool destroy) {
+    auto request=session_request<wire::BroadcastLifecycleRequest>(incarnation);
+    request.set_query_id(query);request.set_id(id);request.set_version(version);request.set_destroy(destroy);
+    const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::BroadcastLifecycle);
+    require(result.state()=="closed" || result.state()=="draining","invalid broadcast lifecycle response");
+    return result.state()=="closed";
+}
 std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &manifest) {
     auto request=session_request<wire::OutputMetadataRequest>(incarnation); *request.mutable_result()=protobuf::to_wire(manifest);
     auto result=call_worker<wire::OutputMetadataResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::OutputMetadata);
@@ -197,6 +208,8 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                         require(inventory.slots && inventory.slots <= 10000 && inventory.threads &&
                             inventory.memory_bytes && inventory.active_attempts.size() <= 4096, "invalid inventory");
                         validate_worker_resources(inventory.resource_config);
+                        if(self->request.task().broadcasts_size() && inventory.remote_protocol<9)
+                            throw WorkerCapabilityError("Worker does not support Broadcast objects");
                         if (!task_protocol_compatible(spec, inventory.task_protocol))
                             throw WorkerCapabilityError("Worker does not support native fragments");
                     } catch (...) { self->reply.finish(0, std::current_exception()); return; }

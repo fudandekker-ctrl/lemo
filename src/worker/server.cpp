@@ -74,7 +74,7 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, Resources, ResultLease };
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, Resources, ResultLease, BroadcastLifecycle };
     struct Request {
         std::string incarnation, lease_action, key, query, digest;
         TaskIdentity identity;
@@ -100,7 +100,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=39; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=41; value.remote_protocol=9; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:running_attempts) value.active_attempts.push_back(item.first);
@@ -713,6 +713,29 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             response.capacity={execution_slots,running,static_cast<uint32_t>(queue.size())};
             return response;
         }
+        if(command==Operation::BroadcastLifecycle) {
+            remote_task_key({call.query,0,0,0});
+            require(call.key.size()==64 && call.digest.size()==64 &&
+                call.key.find_first_not_of("0123456789abcdef")==std::string::npos &&
+                call.digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid broadcast identity");
+            require(call.lease_action=="unpersist" || call.lease_action=="destroy","invalid broadcast lifecycle action");
+            std::unique_lock<std::mutex> lock(mutex);
+            if(closed_queries.contains(call.query)) {
+                reply(0,closing_queries.count(call.query)?"draining":"closed");return response;
+            }
+            // Serialize with query/registration cleanup without waiting or doing
+            // file IO under Worker state. In particular, a completed query must
+            // not gain a new retirement tombstone after its final cache release.
+            worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+            if(!cleanup) {reply(0,"draining");return response;}
+            // The caller owns the no-new-binding decision. This operation
+            // affects only this Worker's copy of the exact immutable version.
+            const bool done=cleanup.run([&] {
+                return call.lease_action=="destroy" ? broadcast_cache->destroy(call.query,call.key,call.digest) :
+                    broadcast_cache->unpersist(call.query,call.key,call.digest);
+            });
+            reply(0,done?"closed":"draining");return response;
+        }
         if (command == Operation::CloseQuery) {
             const auto query = call.query;
             remote_task_key({query, 0, 0, 0});
@@ -741,6 +764,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(call.task.has_value(), "missing task");
             auto request = *call.task;
             validate_task_spec(request.spec);
+            require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
+                "current Worker requires complete Broadcast object descriptors");
             require(request.spec.output_ports.size() == 1, "task execution requires one output port");
             auto canonical = encode_remote_task(request);
             const auto key = remote_task_key(request.spec.identity);
@@ -971,6 +996,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             response->set_state(value.state);
         }, true);
     }
+    grpc::ServerUnaryReactor *BroadcastLifecycle(grpc::CallbackServerContext *context,
+        const wire::BroadcastLifecycleRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;call.incarnation=request->incarnation();call.query=request->query_id();
+            call.key=request->id();call.digest=request->version();call.lease_action=request->destroy()?"destroy":"unpersist";
+            const auto value=handle(Operation::BroadcastLifecycle,call);response->set_state(value.state);
+        }, true);
+    }
     grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
         const wire::QueryRequest *request, wire::Ack *response) override {
         return transport.dispatch(context, [this,request,response] {
@@ -1107,7 +1140,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             check_cancel();
             const auto index=static_cast<uint32_t>(i);const auto &input=spec.inputs[i];
             const auto &source=entry->execution->request.files[i];
-            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput)continue;
+            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput ||
+                entry->execution->request.broadcast_inputs.count(index))continue;
             const auto digest=entry->execution->request.input_sha256.find(index);
             require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
             if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
@@ -1143,16 +1177,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
 
         {
-            for (const auto &binding : entry->execution->request.broadcast_inputs) {
-                if(cached_inputs.count(binding.first))continue;
-                const auto &source = entry->execution->request.files[binding.first];
-                auto lease = broadcast_cache->acquire(spec.identity.query_id,
-                    {binding.first, source, {}, binding.second}, read_budget, check_cancel, *entry->log_context);
-                if (!lease) continue;
-                spec.inputs[binding.first].path = lease->path;
-                cached_inputs.insert(binding.first);
-                broadcast_leases.push_back(std::move(*lease));
+            for(const auto &object:entry->execution->request.broadcasts) {
+                auto lease=broadcast_cache->acquire(entry->execution->request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context);
+                if(!lease)continue;
+                for(size_t i=0;i<object.blocks.size();++i) {
+                    const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
+                    if(block.memory) {
+                        // Per-task routing/cancellation must never mutate the
+                        // shared payload's callbacks or buffer ownership.
+                        auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                        input->bytes=block.memory->bytes;input->memory=block.memory->memory;
+                        input->memory_lease=block.hold;input->check_cancelled=check_input;
+                        input->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        runtime_inputs->add(index,std::move(input));
+                    } else spec.inputs[index].path=block.path;
+                    cached_inputs.insert(index);broadcast_leases.push_back(std::move(block));
+                }
             }
+
         }
         uint64_t staging_bytes = 0;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {

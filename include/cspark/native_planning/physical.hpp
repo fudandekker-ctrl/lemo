@@ -14,7 +14,7 @@ struct PhysicalBuildOptions {
     NativeOptimizerOptions optimizer;
     physical::WindowGroupLimitSelector window_group_limit_selector; // Empty: no optional local pruning.
     bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
-    bool state_aggregates = false; // Explicit phase construction; no optimizer rule.
+    bool state_aggregates = true; // Select supported Partial/Merge/Final; otherwise keep complete aggregation.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 enum class NativeBindingDirection { Input, Output };
@@ -89,6 +89,10 @@ struct NativePhysicalBuild {
 };
 physical::EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const physical::FragmentRequest &);
+// Inspect native eligibility and retain the native envelope/session for later
+// encoding. Matching this capability to a Stage belongs to master planning.
+std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragment(
+    std::shared_ptr<NativePlanningSession>, const NativeTaskFragment &);
 // Query-local proof only. No graph rewrite, persisted cache, or output authority.
 struct ExchangeReuseOptions {
     bool enabled = true;

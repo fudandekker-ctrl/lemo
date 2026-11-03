@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,10 +18,100 @@ from bootstrap_provenance import verify_receipt, write_receipt
 import run_tests as runner
 import test_environment as environment
 import bootstrap_grpc as grpc_bootstrap
+import check_module_boundaries as boundaries
 from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_private_dependencies_preserve_linking_without_exporting_compile_requirements(self):
+        cmake = (runner.ROOT / 'CMakeLists.txt').read_text()
+        guards = '\n'.join(re.search(
+            r'function\(' + name + r' target\).*?endfunction\(\)', cmake, re.S).group(0)
+            for name in ('cspark_forbid_dependencies', 'cspark_forbid_public_dependencies'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / 'implementation').mkdir()
+            (root / 'api').mkdir()
+            (root / 'implementation/implementation.hpp').write_text('int implementation_answer();\n')
+            (root / 'implementation/implementation.cpp').write_text('int implementation_answer() { return 42; }\n')
+            (root / 'api/facade.hpp').write_text('int answer();\n')
+            (root / 'facade.cpp').write_text(
+                '#include "facade.hpp"\n#include "implementation.hpp"\n'
+                '#ifndef IMPLEMENTATION_FLAG\n#error missing private usage requirements\n#endif\n'
+                'int answer() { return implementation_answer(); }\n')
+            (root / 'consumer.cpp').write_text(
+                '#include "facade.hpp"\n'
+                '#ifdef IMPLEMENTATION_FLAG\n#error leaked private compile definition\n#endif\n'
+                '#if __has_include("implementation.hpp")\n#error leaked private include directory\n#endif\n'
+                'int main() { return answer() == 42 ? 0 : 1; }\n')
+            source = ('cmake_minimum_required(VERSION 3.20)\nproject(interface_fixture LANGUAGES CXX)\n'
+                      'set(CMAKE_CXX_STANDARD 17)\n' + guards + '\n'
+                      'add_library(implementation STATIC implementation/implementation.cpp)\n'
+                      'target_include_directories(implementation INTERFACE implementation)\n'
+                      'target_compile_definitions(implementation INTERFACE IMPLEMENTATION_FLAG)\n'
+                      'add_library(facade STATIC facade.cpp)\n'
+                      'target_include_directories(facade PUBLIC api)\n'
+                      'target_link_libraries(facade PRIVATE implementation)\n'
+                      'add_executable(consumer consumer.cpp)\ntarget_link_libraries(consumer PRIVATE facade)\n'
+                      'cspark_forbid_public_dependencies(facade implementation)\n')
+            cmake_file = root / 'CMakeLists.txt'
+            cmake_file.write_text(source)
+            configured = subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build')], capture_output=True, text=True)
+            self.assertEqual(configured.returncode, 0, configured.stdout + configured.stderr)
+            built = subprocess.run(['cmake', '--build', str(root / 'build'), '--parallel', '1'], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            self.assertEqual(subprocess.run([str(root / 'build/consumer')]).returncode, 0)
+            cases = [
+                (source + 'cspark_forbid_dependencies(facade implementation)\n', 'must not depend on implementation'),
+                (source.replace('PRIVATE implementation', 'PUBLIC implementation'), 'must not publicly expose implementation'),
+                (source.replace('target_link_libraries(facade PRIVATE implementation)',
+                                'add_library(bridge INTERFACE)\ntarget_link_libraries(bridge INTERFACE implementation)\n'
+                                'target_link_libraries(facade PUBLIC bridge)'), 'must not publicly expose implementation'),
+            ]
+            for index, (changed, error) in enumerate(cases):
+                with self.subTest(case=index):
+                    cmake_file.write_text(changed)
+                    denied = subprocess.run(['cmake', '-S', str(root), '-B', str(root / ('denied-' + str(index)))],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(denied.returncode, 0)
+                    self.assertIn(error, denied.stdout + denied.stderr)
+
+    def test_module_boundaries_check_inc_and_both_project_include_styles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # Preserve the real ownership graph and inject violations into an
+            # isolated copy, never into another checkout or production source.
+            for name in ('src', 'include', 'cmake'):
+                shutil.copytree(runner.ROOT / name, root / name)
+            shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
+            for cmake in (runner.ROOT / 'services').rglob('CMakeLists.txt'):
+                target = root / cmake.relative_to(runner.ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cmake, target)
+            for suffix, include in [('.inc', '"cspark/worker/server.hpp"'),
+                                    ('.hpp', '<cspark/worker/server.hpp>'),
+                                    ('.inc', '<cspark/worker/server.hpp>')]:
+                source = root / ('src/common/forbidden' + suffix)
+                source.write_text('#include ' + include + '\n')
+                errors = io.StringIO()
+                with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                    self.assertEqual(boundaries.main(), 1)
+                self.assertIn('common must not include cspark/worker/server.hpp', errors.getvalue())
+                source.unlink()
+            source = root / 'src/common/allowed.inc'
+            source.write_text('#include <vector>\n#include <cspark/common/schema.hpp>\n')
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(boundaries.main(), 0)
+            # Engine-free frontend closure must follow private relative .inc
+            # edges too, not only public cspark/... header names.
+            query = root / 'include/cspark/plan/native_query.hpp'
+            query.write_text(query.read_text() + '\n#include "closure.inc"\n')
+            query.with_name('closure.inc').write_text('#include <duckdb.hpp>\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('frontend query contract reaches DuckDB types', errors.getvalue())
+
     def test_root_configuration_requires_managed_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

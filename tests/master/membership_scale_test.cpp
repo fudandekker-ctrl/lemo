@@ -19,7 +19,7 @@ namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 std::string inventory(const std::string &id) {
-    return "CSPARK_WORKER_INVENTORY 1 \""+id+"\" \"v2.0.0\" 5 8 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    return "CSPARK_WORKER_INVENTORY 1 \""+id+"\" \"v2.0.0\" 5 9 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
 }
 void registration_storms() {
     std::mutex mutex;std::condition_variable wake;bool released=false;

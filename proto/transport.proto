@@ -28,7 +28,15 @@ message RetainResultRequest { string incarnation = 1; ResultManifest result = 2;
 message ResultLeaseRequest { string incarnation = 1; string key = 2; string query_id = 3; uint32 lease_ms = 4; }
 message ReadResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; uint64 sequence = 4; ResultDescriptor descriptor = 5; }
 message CloseWorkerResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; }
+message BroadcastLifecycleRequest {
+  string incarnation = 1;
+  string query_id = 2;
+  string id = 3;
+  string version = 4;
+  bool destroy = 5;
+}
 service Worker {
+  rpc BroadcastLifecycle(.cspark.wire.BroadcastLifecycleRequest) returns (.cspark.wire.Ack);
   rpc ReadResult(.cspark.wire.ReadResultRequest) returns (.cspark.wire.FetchBatchResponse);
   rpc CloseResult(.cspark.wire.CloseWorkerResultRequest) returns (.cspark.wire.Ack);
   rpc SubmitTask(.cspark.wire.SubmitTaskRequest) returns (.cspark.wire.Ack);
