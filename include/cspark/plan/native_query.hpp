@@ -87,7 +87,7 @@ struct NativeQueryBlock {
     std::optional<NativeQueryProjectSet> project_set;
     bool with_ties = false; // Query23: FETCH boundary peers after complete ORDER domain.
 };
-// Owned query semantics handed to the fixed Binder; no legacy graph or source binding.
+// Owned query semantics handed to the fixed Binder.
 struct NativeQuery {
     std::optional<LogicalPlan> relational;
     // Query blocks are the sole executable query representation.

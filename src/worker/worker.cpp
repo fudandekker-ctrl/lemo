@@ -32,17 +32,11 @@ WorkerResourceConfig WorkerNode::environment_configuration() {
     c.process_partial = budget("CSPARK_WORKER_PROCESS_PARTIAL", 0, 1, 0);
     validate_worker_resources(c); return c;
 }
-WorkerNode::WorkerNode(const std::filesystem::path &root) : WorkerNode(root, environment_configuration()) {}
 WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResources &r)
     : WorkerNode(root, WorkerResourceConfig{"shared", 2, r.threads, r.memory_bytes, r.max_temp_bytes, r.process_partial}) {}
 WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c) : configuration_(c) {
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
-}
-ExecutorResources WorkerNode::resources() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    ExecutorResources r{configuration_.threads, configuration_.memory_bytes, configuration_.max_temp_bytes};
-    r.process_partial = configuration_.process_partial; return r;
 }
 WorkerResourceConfig WorkerNode::configuration() const { std::lock_guard<std::mutex> lock(mutex_); return configuration_; }
 std::shared_ptr<DuckDBExecutor> WorkerNode::open_task() {

@@ -1336,8 +1336,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);CsparkPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
     CsparkPgError error;void *result=cspark_pg_adapt_native_query(&out,&error);if(!result)cspark_pg_abi_error(&error);return result;
 }
-/* Native preparation assembles PG metadata from the public Binder response.
- * It never executes a business expression or calls the legacy graph inferencer. */
+/* Native preparation assembles PG metadata from the public Binder response. */
 typedef struct NativeApplyContext {ParseState *pstate;QueryScope *scope;List *observations;} NativeApplyContext;
 static int32 native_field_typmod(const CsparkPgField *field){return field->type==1?((field->precision<<16)|field->scale)+VARHDRSZ:-1;}
 static Node *native_declared_boundary(ParseState *pstate,Node *value,const CsparkPgField *field){

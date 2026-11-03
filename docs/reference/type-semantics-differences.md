@@ -84,17 +84,16 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 
 ## 文本与舍入的前端边界
 
-新业务默认采用固定 DuckDB 2.0.0 的计算语义。旧保存计划的 ASCII 转换、PG substring 区间和文本分配守卫
-下表历史保存计划列记录已删除的 LocalPlan 执行行为，不再有执行入口；不能用来解释原生查询结果。旧 LocalPlan 载荷明确拒绝，退役边界见[路线图](../development/roadmap.md)。
+计算采用固定 DuckDB 2.0.0 的语义，前端适配如下。
 
-| 范围 | 默认原生路径 | 历史保存计划（已退役） |
-|---|---|---|
-| LOWER/UPPER | DuckDB Unicode 大小写转换 | PG C locale ASCII 转换 |
-| SUBSTRING | DuckDB 起点/长度行为，包括负起点语义 | PG 区间与负长度错误适配 |
-| LIKE | 显式 escape/not_escape，保留 PG 默认反斜线转义和已准入 collation 边界 | 保留原载荷合同 |
-| CONCAT | 忽略 NULL，全 NULL 返回空串；仅开放已登记文本签名 | 保留原载荷合同 |
-| ROUND | PG FLOAT8 单参以 round_even 显式映射；其他计算/类型由 Binder 及 DuckDB round 决定 | 保留既有固定精度和错误守卫 |
-| REPEAT/LPAD/RPAD | 直接采用已准入的 DuckDB 内置函数 | 保留原 PG 边界与分配守卫 |
+| 范围 | 原生路径 |
+|---|---|
+| LOWER/UPPER | DuckDB Unicode 大小写转换 |
+| SUBSTRING | DuckDB 起点/长度行为，包括负起点语义 |
+| LIKE | 显式 escape/not_escape，保留 PG 默认反斜线转义和已准入 collation 边界 |
+| CONCAT | 忽略 NULL，全 NULL 返回空串；仅开放已登记文本签名 |
+| ROUND | PG FLOAT8 单参以 round_even 显式映射；其他计算/类型由 Binder 及 DuckDB round 决定 |
+| REPEAT/LPAD/RPAD | 直接采用已准入的 DuckDB 内置函数 |
 
 原始 SQL 仍须先通过 PG 解析和函数选择。原生 Binder 定型后不再以新的结果类型二次调用 PG 重选函数；
 例如普通除法宽化后可由 DuckDB 执行 round(DOUBLE, INTEGER)，不能据 PG 没有该重载拒绝原先合法的表达式。
@@ -106,7 +105,7 @@ DECIMAL AVG 使用 DuckDB 原生 Average，保留 DECIMAL 参数；非 DECIMAL �
 
 STDDEV 等统计采用固定 DuckDB 2.0.0 的 DOUBLE 状态与错误规则；STDDEV_SAMP 的 NaN/Infinity 混合有限值输入返回 NaN（1.4.3 的相同场景曾报 out-of-range）。统计值保持完整组计算，尚无一般中心矩跨 Task 合并协议；浮点累加次序不承诺任意数据逐位一致。
 
-CORR 的单对/零方差按 PG 规范化为 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 cspark 错误。原始反例与修正后的 oracle 证据见[历史差异记录](../history/type-semantics-snapshot-2026-10-27.md#regr_count的输入类型与关联空值)。
+CORR 的单对/零方差按 PG 规范化为 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 cspark 错误。该反例来自 DuckDB 1.4.3 的相关标量场景，不据此断言 2.0.0 仍有相同问题；独立计数只核对两参数均非 NULL 的行，不能放宽结果比较。
 
 REGR_AVGX/AVGY DISTINCT 按 PG 原双参数对去重；Spark ReplaceExpressions 后的单 guarded Average 可能具有不同域。例如 (y,x)=(1,1),(2,1),(3,3)，整对域 AVGX=5/3，AVG(DISTINCT x)=2。保留这一区别，不能宣称全部 Spark DISTINCT 等价。
 
@@ -118,7 +117,7 @@ Parquet 往返可能使 INTERVAL、纳秒或其他原生类型丢失精度/类�
 
 ## 实施与验证边界
 
-关系、窗口、CTE 和分布的当前共同语义见[语义参考](sql-semantics.md)，不在本页重复版本接入清单。原反例、数值样本、PG 权限差异和各版本验证引用完整保存在[历史快照](../history/type-semantics-snapshot-2026-10-27.md)与对应工作项。任何兼容行为迁移需明确影响、版本和正反例，不能从本页候选动作推断运行时已经改变。
+关系、窗口、CTE 和分布的当前共同语义见[语义参考](sql-semantics.md)，不在本页重复版本接入清单。任何兼容行为迁移需明确影响、版本和正反例，不能从本页候选动作推断运行时已经改变。
 
 
 ### 原生前端的文本整数 CAST 与有界 NUMERIC

@@ -25,7 +25,7 @@ struct MaterializedShuffleBlock {
 };
 // Called after local Task acceptance, before any remote artifact is published.
 // Direct preserves final bucket files without copying. Consolidated optionally
-// packs multi-bucket LocalPlan Hash/Range ports without decoding payloads.
+// packs multi-bucket Task Hash/Range ports without decoding payloads.
 // The returned index follows manifest order. Single/table/legacy files stay whole.
 // A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,

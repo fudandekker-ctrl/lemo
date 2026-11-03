@@ -30,7 +30,7 @@ void validate_task_status_updates(const std::vector<TaskStatusUpdate> &updates) 
 
 namespace {
 // TaskSpec is checked by its encoder/decoder. Validate only RemoteTask's own
-// envelope here; decoding must not serialize the checked LocalPlan again.
+// envelope here; decoding must not serialize the checked computation again.
 void validate_remote_envelope(const RemoteTask &task) {
     require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
     const auto key = remote_task_key(task.spec.identity);

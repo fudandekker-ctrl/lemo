@@ -52,7 +52,7 @@ cmake --build build
 ./build/cspark metadata-create HOST:PORT local.default.orders create-orders /absolute/schema.txt
 ```
 
-旧 metadata-sql 及其独立 append/overwrite 计算入口已移除。Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常驻 master，不能由旧 CLI 写模式推断当前 PG 已支持相同表写入能力。TM 不执行 SQL。
+Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常驻 master。TM 不执行 SQL。
 
 正常编译使用 `CSPARK_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
 

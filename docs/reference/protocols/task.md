@@ -1,10 +1,10 @@
 # Task、原生片段、远端封装与结果协议
 
-Worker 只执行 NativeTaskFragment。C++ Stage/Task/Result 不再保存单值 TaskOperation 枚举或 operation 副本；protobuf 对应名称仍保留操作码 9，文本仍固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。这些线格式常量不表示 LocalPlan 图能力。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
+Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
 
-Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
+Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v36（v27 已退役）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
+旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v36（v27 已退役）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -172,10 +172,6 @@ Result 前缀和相同执行身份后是 operation、可选 table_output 标志�
 Remote v8 的 input_sha256 保存所有 Exchange 输入索引和选中完整块 SHA-256；broadcast_inputs 仅决定缓存资格，且必须与对应输入摘要一致。广播标记要求完整 Exchange 文件，不与 URI、empty 或 range 混用。Worker 下载后核对字节与摘要，失败按对应索引报告 FetchFailed。恢复对全部输入摘要核对选中回执，对广播资格另外核对原消费端口。网络使用 `Worker.SubmitTaskRequest` 的结构化 RemoteTask/TaskSpec/NativeTaskFragment；本节文本编码仅用于本地保存与检查点。
 
 有证明且具有缓存资格的完整 payload 才可按既有容量和生命周期规则复用；普通 Exchange 即使不缓存，也必须下载后核对选中摘要。旧保存格式的解码不构成匹配新网络服务的执行保证。
-
-## 旧格式明细与证据
-
-历史 v1 文本示例、逐版本节点布局和验收入口保留在[协议历史快照](../../history/task-protocol-snapshot-2026-10-27.md)。其中旧 Task 4 准入、Gather 限制和“未验证”描述属于对应基线；当前门禁以上表和源码为准。验证选择见[测试规则](../../testing/README.md)。
 
 ### Task v11 局部 Top-N 候选配对
 

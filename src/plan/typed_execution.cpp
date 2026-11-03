@@ -358,7 +358,6 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
             require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
             require(partitioned_exchange(exchange.kind) || (!exchange.single_key() && exchange.key_fields.empty() && exchange.buckets == 1), "non-hash exchange layout");
         }
-        require(stage.native_fragment || stage.native_variants.empty(), "native variants require a native Stage");
         require(stage.native_variants.size() <= 128 && (stage.native_variants.empty() || !stage.physical_read),
             "variant Stage cannot use a single AQE read revision");
         for (const auto &variant : stage.native_variants) {
@@ -369,9 +368,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         TaskSpecValidator validator;
         for (const auto &task : stage.tasks) {
-            require(task.native_variant <= stage.native_variants.size() &&
-                (!task.native_variant || stage.native_fragment.has_value()), "unknown native Task variant");
-            require(!task.partition_id || stage.native_fragment.has_value(), "logical native partition on legacy Stage");
+            require(task.native_variant <= stage.native_variants.size(), "unknown native Task variant");
             validator.validate(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {

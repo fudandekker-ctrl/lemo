@@ -9,12 +9,10 @@ namespace cspark {
 class WorkerNode {
 public:
     static constexpr uint32_t execution_slots = 2;
-    explicit WorkerNode(const std::filesystem::path &root);
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
     WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
     std::shared_ptr<DuckDBExecutor> open_task();
     void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr);
-    ExecutorResources resources() const;
     WorkerResourceConfig configuration() const;
     void configure(const WorkerResourceConfig &resources);
     static WorkerResourceConfig environment_configuration();

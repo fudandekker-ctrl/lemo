@@ -41,7 +41,7 @@ PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG �
 
 每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
 
-旧 C++ `bind_sql` libpq 编译包装及 master 的 SQL 兼容接口已删除。SQL 客户端直接连接常驻 PG；需要显式计划时，可由 `pg_catalog.cspark_compile(text)` 获取 NativeQuery，再通过 master 的计划提交接口交接。没有 Python、私有 PG 或 master 重新解析 SQL 的回退。
+SQL 客户端直接连接常驻 PG；需要显式计划时，可由 `pg_catalog.cspark_compile(text)` 获取 NativeQuery，再通过 master 的计划提交接口交接。没有 Python、私有 PG 或 master 重新解析 SQL 的回退。
 
 
 ## 会话、事务与能力边界

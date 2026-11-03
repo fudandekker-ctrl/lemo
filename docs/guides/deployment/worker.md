@@ -79,11 +79,11 @@ httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET 
 
 ## 错误与执行 API
 
-`DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；正常原生 LocalPlan 分支当前只记录 prepare/pending/fetch 阶段及诊断，未填写可选类型。Worker 状态进一步保存 failed/detail，不承诺结构化类型端到端保留，也不按文本推断重试。主动取消抛 `Cancelled`。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
+`DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；原生片段执行分支当前只记录 prepare/pending/fetch 阶段及诊断，未填写可选类型。Worker 状态进一步保存 failed/detail，不承诺结构化类型端到端保留，也不按文本推断重试。主动取消抛 `Cancelled`。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
 
-正常 LocalPlan 直接构造原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。只执行一个指定输出根，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表；materialize helper 的 computed 表不代表正常执行主路径。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不执行多输出任务。
+NativeTaskFragment 恢复原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。只执行一个指定输出根，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不执行多输出任务。
 
-SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为；原生 LocalPlan 和 Parquet 结果流使用 `Submit` + `QueryResultStream`。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
+SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为；原生片段和 Parquet 结果流使用 `Submit` + `QueryResultStream`。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
 
 ## 已验证与边界
 

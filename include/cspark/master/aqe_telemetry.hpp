@@ -17,13 +17,13 @@ public:
         ExpectedBuild, ContractEncodeCompare, MaterializationInstall,
         ShuffleInstall, LifecycleUpdate, CoordinatorInstall,
         Record, RecordProofs, RecordWriterInit, RecordCandidate,
-        RecordPlanEncode, RecordCandidateCheck, RecordBaseDigest, RecordPayloadEncode, Count };
+        RecordPayloadEncode, Count };
     static const char *name(Phase p) noexcept {
         static const char *names[] = {"activation", "shuffle_build", "pending_check", "tracker_update",
             "materialization_validate", "expected_build", "contract_compare", "materialization_install",
             "shuffle_install", "lifecycle_update", "coordinator_install",
             "record", "record_proofs", "record_writer_init", "record_candidate",
-            "record_plan_encode", "record_candidate_check", "record_base_digest", "record_payload_encode"};
+            "record_payload_encode"};
         return names[p];
     }
     struct Metric { uint64_t calls = 0, errors = 0, ns = 0; std::array<uint64_t, 7> buckets{}; };

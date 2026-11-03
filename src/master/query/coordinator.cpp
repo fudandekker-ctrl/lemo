@@ -879,17 +879,11 @@ DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &pla
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     return execute_result(static_cast<const ExecutionPlan &>(plan),delivery);
 }
-std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const CompiledQuery &plan) {
-    return execute_result(plan,QueryResultDelivery::RemotePartitions).remote_files;
-}
 fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
     return execute_result(plan,QueryResultDelivery::LocalFile).artifact;
 }
 fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     return execute_result(plan, QueryResultDelivery::LocalFile).artifact;
-}
-std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const ExecutionPlan &plan) {
-    return execute_result(plan, QueryResultDelivery::RemotePartitions).remote_files;
 }
 std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan) {
     impl_->table_mode = true;

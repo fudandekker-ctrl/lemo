@@ -2,7 +2,7 @@
 
 ## 当前格式与交接
 
-生产输入已拆为两种值，旧 BoundPlan 不再是正常或显式历史执行合同。本文沿用原链接位置，避免文档索引出现第二个协议所有者。
+查询和来源分别使用 NativeQuery 与 SourceBinding。
 
 | 值 | 内容 | 不包含 |
 |---|---|---|
@@ -14,11 +14,11 @@
 
 ## 查询编码
 
-NativeQuery 使用 `CSPARK_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v23。旧 v1–v8 平面查询值、构造器及编译分支已经删除，解码明确拒绝；当前查询块统一交原生 Binder，不进入旧关系优化/lowering。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `CSPARK_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v23。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
-版本准入使用实际载荷的 `native_query_version` 和内层 composition 版本；旧查询载体的固定 `format_version` / `semantic_version` 与 `native_query` 路线标记已经删除，不作为第二套版本或入口选择。原生片段、LocalPlan 及分析请求/结果的独立版本校验继续保留。分析模板由唯一的 `native_analysis_only` 标志隔离，不能进入执行编码、Statement 或编译入口。
+版本准入使用载荷的 `native_query_version` 和内层 composition 版本。原生片段及分析请求/结果分别校验其版本。分析模板由 `native_analysis_only` 隔离，不能进入执行编码、Statement 或编译入口。
 
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `CSPARK_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
