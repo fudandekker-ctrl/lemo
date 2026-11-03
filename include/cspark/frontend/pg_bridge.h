@@ -163,6 +163,8 @@ int cspark_pg_session_poll(void *session, CsparkPgError *error); /* 0 wait, 1 ba
 uint32_t cspark_pg_session_rows(const void *session);
 uint64_t cspark_pg_session_affected(const void *session);
 const char *cspark_pg_session_operation(const void *session);
+/* Synchronized read; once assigned, borrowed ID is immutable until free. */
+const char *cspark_pg_session_query_id(void *session);
 int cspark_pg_session_end(const void *session);
 int cspark_pg_session_cell(const void *session, uint32_t row, uint32_t column,
                           const char **value, uint32_t *bytes); /* -1 invalid, 0 NULL, 1 value */

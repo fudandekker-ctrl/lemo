@@ -1,3 +1,4 @@
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "../transport/grpc_detail.hpp"
@@ -59,6 +60,7 @@ WorkerResourceStatus NetworkClient::configure_resources(const std::string &incar
     return protobuf::from_wire(call_worker<wire::WorkerResourceStatus>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ConfigureResources));
 }
 void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
+    RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
     const auto capabilities=inventory(incarnation);
     if(!task.broadcasts.empty() && capabilities.remote_protocol<9)
@@ -123,24 +125,6 @@ void NetworkClient::close_result(const std::string &incarnation,const std::strin
         "invalid result cursor close reply");
 }
 
-WorkerAttemptTimings NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
-    const auto t=call_worker<wire::AttemptTimingsResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::AttemptTimings);
-    return {t.ready(), t.started_ms(), t.finished_ms(), t.total_ns(),
-        t.input_fetch_ns(), t.task_execute_ns(), t.publication_ns()};
-}
-WorkerTimings NetworkClient::timings() {
-    auto result=protobuf::from_wire(call_worker<wire::WorkerTimings>(endpoint_,timeout_ms_,wire::Empty{},&wire::Worker::Stub::Timings));
-    // v5 also permits downloads hidden behind execution. Outer phases remain
-    // disjoint; classified counters are elapsed sums from at most four readers.
-    const auto fetch_wall = result.input_fetch_ns +
-        std::min(result.task_execute_ns, UINT64_MAX - result.input_fetch_ns);
-    const auto fetch_limit = (fetch_wall > UINT64_MAX/4 ? UINT64_MAX : fetch_wall*4);
-    require(result.source_fetch_ns <= fetch_limit && result.exchange_fetch_ns <= fetch_limit - result.source_fetch_ns &&
-        result.unknown_fetch_ns <= fetch_limit - result.source_fetch_ns - result.exchange_fetch_ns, "invalid classified fetch timings");
-    require(result.input_fetch_ns <= result.total_ns && result.task_execute_ns <= result.total_ns - result.input_fetch_ns &&
-        result.publication_ns <= result.total_ns - result.input_fetch_ns - result.task_execute_ns, "overlapping timing totals");
-    return result;
-}
 std::string NetworkClient::retain_result(const std::string &incarnation, const ResultManifest &manifest,
     uint32_t output, const std::string &sha256, uint32_t lease_ms) {
     auto request=session_request<wire::RetainResultRequest>(incarnation);
@@ -194,6 +178,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     unsigned attempts = 0;
     bool submission_unknown = false;
     std::optional<TaskSpec> native_spec;
+    std::string trace_parent;
     void fail(std::exception_ptr error, bool sent = false) {
         try { std::rethrow_exception(worker_error(error)); }
         catch (const WorkerBusy &) { reply.finish(submission_unknown ? 2 : 1); }
@@ -204,6 +189,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         } catch (...) { reply.finish(0, std::current_exception()); }
     }
     void start() {
+        RpcTraceContext trace_context(trace_parent);
         ++attempts;
         if (native_spec) check_native_capability(request.incarnation(), *native_spec);
         else send();
@@ -234,6 +220,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         } catch (...) { fail(std::current_exception()); }
     }
     void send() {
+        RpcTraceContext trace_context(trace_parent);
         std::shared_ptr<void> lease;
         try {
             lease = acquire();
@@ -287,8 +274,10 @@ std::future<int> NetworkClient::submit_registered_async(const std::string &incar
 }
 std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,
     std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe) {
+    RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
     auto call = std::make_shared<SubmitCall>();
+    call->trace_parent=current_rpc_trace_parent();
     call->endpoint = endpoint_; call->timeout = timeout_ms_; call->acquire = std::move(acquire);
     call->request = session_request<wire::SubmitTaskRequest>(incarnation);
     *call->request.mutable_task() = protobuf::to_wire(task);

@@ -88,7 +88,7 @@ Worker 累计时间也不能从 Stage 墙钟直接相减。
 - `environment.json`、`artifact-sha256.txt`、两轮 stdout / 服务日志：环境、制品和运行证据。
 
 运行入口：`scripts/tpcds_baseline.py` 新增 `--aqe on|off --telemetry`；两轮输出目录分别命名为
-`aqe-on` 和 `aqe-off` 后，执行 `python3 scripts/summarize_tpcds_aqe.py runs/trace-tpcds99` 重建汇总。
+`aqe-on` 和 `aqe-off` 后，执行 历史汇总工具（内部阶段计时移除后已退役） 重建汇总。
 
 已验证：两个目标构建成功、Python 语法、模块边界、diff 检查；两轮完整 99 SQL。
 所有 trace 父子区间包含关系、metrics count/sum/error 与 trace 一致；control 覆盖和等于 window；

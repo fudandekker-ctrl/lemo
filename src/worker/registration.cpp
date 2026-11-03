@@ -1,3 +1,4 @@
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/client/cluster.hpp"
 #include "../protocol/worker_wire.hpp"
 #include "cspark/transport/client.hpp"
@@ -131,6 +132,11 @@ struct WorkerRegistration::Impl {
                     if (!updates.empty()) {
                         if (std::chrono::steady_clock::now()>=retry_status) {
                             status_registration=registration;status_batch=std::move(updates);
+                            RpcTraceContext trace_context(status_batch.front().trace_parent);
+                            std::vector<RpcTaskTraceLink> links;
+                            if (cspark_query_trace_enabled()) for (const auto &update:status_batch)
+                                links.push_back({update.trace_parent,update.identity.query_id,update.identity.stage_id,update.identity.task_id,update.identity.attempt_id,update.state});
+                            RpcTaskTraceLinks trace_links(std::move(links));
                             wire::TaskStatusUpdatesRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
                             for(const auto &update:status_batch)*request.add_updates()=protobuf::to_wire(update);
                             sending_status=ClusterClient(coordinator,1000).call_lifecycle_async<wire::Ack>(std::move(request),

@@ -103,6 +103,20 @@ INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet �
 
 受控 SQL scalar UDF 只有在 PG 安全内联并保留原 ACL/缓存依赖后才能进入普通表达式门禁；不能把任意 FuncExpr 当作可执行函数。一般原生 UDF loader、Python UDF、UDAF 注册/分发与外部副作用尚未开放。前置条件见[函数扩展设计](../design/types.md#函数扩展的前置契约目标尚未实现)。
 
+## 通用 Broadcast 的实现与三机验证边界
+
+通用 Broadcast 已接入对象身份/版本、Worker 内存与磁盘统一共享及对象级生命周期；职责、OutputTracker 选中输出权威和既有 DAG 恢复交接由[通用 Broadcast 合同](../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)维护。以下是固定制品的功能证据，不代表后续 main 的重新验收。
+
+2026-11-03，在 `172.18.128.192–194` 三台 Linux 物理机上，对提交 `e0f1b482fb7bd87d2b64de96784681f5d3c51e5d` 加临时验证夹具进行真实 Worker RPC 验证：192 提供主来源，193 提供固定备用来源及磁盘缓存 Worker，194 运行内存缓存 Worker 和探针。单对象 Parquet 为 **32768 行、1190053 字节**，每个 Worker 最多两个并发消费者；三机验证程序及动态库摘要一致，程序 SHA256 为 `37474dd57044d8447a97668550947c2776dbbea0370eff22534afa8e7346d783`。
+
+内存与磁盘路径各 8 个场景，合计 **16/16 通过**：两个消费者并发读取；主来源撤回后缓存仍可读；`unpersist` 后固定来源不可用返回原输入编号的 `fetch_failed`；指定固定备用地址后重新获取成功；备用来源撤回后缓存仍可读；`destroy` 后原版本明确拒绝；更换生产 Attempt 后的新版本不复用旧缓存，来源缺失时返回 `fetch_failed`。成功读取均核对输出摘要、行数、键列求和及字符串长度；对象释放、销毁和查询关闭 RPC 完成核对。相同源码构建的 Linux `worker_shuffle_contract` 另行通过；没有运行 Spark 上游测试。
+
+构建在 194 的独立容器中限 1 核/2 GiB，既有依赖只读；来源容器各限 0.1 核/256 MiB，Worker 各限 0.25 核/512 MiB，探针限 0.5 核/768 MiB，使用独立目录和临时端口。旧构建容器、本次容器及远端私有目录均已清理，原有运行容器 ID 集合前后一致（192/193/194 分别为 118/103/74 个）；未操作既有服务。此隔离与清理记录不等于业务性能零影响的测量证明。
+
+验证仅覆盖小 payload、低并发的跨机获取与缓存/生命周期功能，**未验证 100 节点容量、大对象、高并发、预算耗尽、并发取消/在途销毁排空或长期稳定性**；直接 Worker RPC 不覆盖 master SQL、OutputTracker 选择、DAG 补算和重启恢复的端到端执行。固定备用地址由夹具显式提供，不证明生产路径已具备多节点副本登记或再次分发；DuckDB 解码/Join 执行对象共享仍未实现。网络中断和程序传输超时属于验证环境问题，恢复后最终功能验证通过。
+
+轻量证据保留在被测 worktree 的 `runs/broadcast-remote-smoke-final-20261103/`：`smoke-result.json`、`linux-worker-contract-report.json`、三机 `*-release-sha256.txt` 和 `final-cleanup.json`；统一入口结果为 `runs/broadcast-remote-smoke-runner-final-20261103/report.json`。临时夹具与注册补丁保存在同目录 `harness/`，已从源码工作区撤除；这些本地产物不随文档提交发布。
+
 ## 物理计划的既有验证证据
 
 以下从设计正文归位，属于固定历史制品证据；本次文档整理未重新运行引擎，未核验原报告目录仍可访问。

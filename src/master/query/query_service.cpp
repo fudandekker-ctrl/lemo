@@ -1,11 +1,10 @@
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/log_record.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include "cspark/transport/server.hpp"
 #include "../../protocol/worker_wire.hpp"
 #include "../../plan/query_wire.hpp"
 #include "../../protocol/result_wire.hpp"
 #include "../../transport/grpc_detail.hpp"
-#include "cspark/common/wall_intervals.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/result/cursor.hpp"
@@ -91,6 +90,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     };
     struct Query {
         std::string id, state="queued", detail, key, sha256;
+        std::string trace_parent=current_rpc_trace_parent();
         NativeQuery plan;
         std::optional<SourceBinding> insert_target;
         std::optional<cspark::WriteResult> write_result;
@@ -110,8 +110,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
-        std::array<char,65> trace_execution_id{};
-        std::chrono::steady_clock::time_point trace_created = cspark_query_trace_enabled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         std::shared_ptr<const PlanDescription> execution_plan;
         std::string execution_id, logged_state, last_fetch_error, last_cleanup_error;
         bool cursor_close_reported=false;
@@ -257,7 +255,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         scheduling_queue.close(q.ticket);
         if (q.state=="queued") {
             queue.erase(std::remove(queue.begin(),queue.end(),queries.at(q.id)),queue.end());
-            q.state="cancelled";trace_unstarted(q);query_state(q);
+            q.state="cancelled";query_state(q);
         }
         return true;
     }
@@ -290,9 +288,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     void read_observation(wire::QueryObservation &out,
         const std::shared_ptr<const NetworkCoordinator::Diagnostics> &logs={}) {
         out.set_events(logs?logs->events.tail(32768):diagnostic(root/out.id()/"events.log",32768));
-        out.set_coordinator_timings(diagnostic(root/out.id()/"coordinator-timings.json",8192));
         out.set_stage_statistics(diagnostic(root/out.id()/"stage-statistics.txt",8192));
-        out.set_task_timings(logs?logs->task_timings.tail(32768):diagnostic(root/out.id()/"task-timings.log",32768));
     }
     wire::QueryObservation observation(const Query &q) {
         auto out=observation_snapshot(q);read_observation(out,q.diagnostics);return out;
@@ -344,20 +340,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 std::ofstream out(temporary/name,std::ios::binary);out<<text;out.close();
                 require(bool(out),"cannot retain failure diagnostics");
             };
-            std::string aqe_status="missing";
-            auto aqe=root/q.id/"aqe-diagnostics.json";
-            if(const auto *sink=cspark_query_trace_directory())if(*sink)aqe=fs::path(sink)/q.id/"aqe-diagnostics.json";
-            std::error_code error;
-            if(fs::exists(aqe,error)) {
-                const auto bytes=fs::file_size(aqe,error);
-                if(error)aqe_status="unavailable";
-                else if(bytes>256*1024)aqe_status="oversized";
-                else {
-                    const auto text=diagnostic(aqe,256*1024);
-                    if(text.empty() || text.size()!=bytes)aqe_status="unavailable";
-                    else {write("aqe-diagnostics.json",text);aqe_status="retained";}
-                }
-            } else if(error)aqe_status="unavailable";
             const auto events=q.diagnostics?q.diagnostics->events.tail(32768):diagnostic(root/q.id/"events.log",32768);
             if(!events.empty())write("events-tail.log",events);
             std::ostringstream record;
@@ -367,7 +349,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 <<"\nstate "<<std::quoted(q.state)<<"\nsqlstate "<<std::quoted(q.sqlstate)
                 <<"\nphase "<<std::quoted(q.phase_name())<<"\ncreated_ms "<<q.created_ms<<"\nstarted_ms "<<q.started_ms
                 <<"\nfinished_ms "<<q.finished_ms<<"\nerror "<<std::quoted(q.detail.substr(0,4096))
-                <<"\naqe_snapshot "<<aqe_status<<"\nevents_tail_bytes "<<events.size()<<'\n';
+                <<"\nevents_tail_bytes "<<events.size()<<'\n';
             write("failure.txt",record.str());
             std::vector<std::pair<fs::file_time_type,fs::path>> records;
             for(const auto &entry:fs::directory_iterator(archive))if(entry.is_directory() && entry.path().filename().string().front()!='.')
@@ -407,23 +389,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             retain_failure_diagnostics(snapshot);
             // Retain existing per-attempt evidence before ordinary release.
             // This sink is diagnostic only and never participates in recovery.
-            if (const auto sink=cspark_query_trace_directory(); cspark_query_trace_enabled() && sink && *sink) {
-                try {
-                    const auto target=fs::path(sink)/snapshot.id;
-                    fs::create_directories(target);
-                    {
-                        std::ofstream life(target/".query-lifecycle.json.tmp");
-                        life<<"{\"version\":1,\"execution_id\":\""<<snapshot.trace_execution_id.data()<<"\",\"outcome\":\""<<snapshot.state
-                            <<"\",\"created_ms\":"<<snapshot.created_ms<<",\"started_ms\":"<<snapshot.started_ms
-                            <<",\"finished_ms\":"<<snapshot.finished_ms<<"}\n";
-                        life.close();if(life)fs::rename(target/".query-lifecycle.json.tmp",target/"query-lifecycle.json");
-                    }
-                    for (const auto *name : {"stage-statistics.txt"}) {
-                        if (fs::exists(root/snapshot.id/name))
-                            fs::copy_file(root/snapshot.id/name,target/name,fs::copy_options::overwrite_existing);
-                    }
-                } catch (...) {} // A diagnostic failure cannot stop release.
-            }
+
             // Local cleanup does not claim remote disk reclamation. Unconfirmed
             // releases keep Worker quota until its independent lease expires.
             for(const auto &owner:result_owners(snapshot)) {
@@ -437,11 +403,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             fs::remove_all(root/snapshot.id);
             if(snapshot.diagnostics && !snapshot.diagnostics->owned_directory.empty()) {
-                fs::path archive;
-                if(const auto *sink=(cspark_query_trace_enabled()?cspark_query_trace_directory():nullptr);sink && *sink)archive=fs::path(sink)/snapshot.id;
-                retire_log_files({snapshot.diagnostics->events,snapshot.diagnostics->task_timings,
-                    snapshot.diagnostics->trace_events,snapshot.diagnostics->trace_timings},
-                    snapshot.diagnostics->owned_directory,std::move(archive));
+                retire_log_files({snapshot.diagnostics->events},
+                    snapshot.diagnostics->owned_directory);
             }
         } catch(const std::exception &e) {
             guard.lock();q.releasing=false;
@@ -959,6 +922,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");require(request->updates_size()<=64,"too many status updates");std::vector<TaskStatusUpdate> updates;
             for(const auto &update:request->updates())updates.push_back(protobuf::from_wire(update));
             validate_task_status_updates(updates);
+            for (const auto &update:updates) rpc_task_trace_link(update.trace_parent,update.identity.query_id,update.identity.stage_id,update.identity.task_id,update.identity.attempt_id,update.state);
             const auto worker=registry.task_status_sender(request->worker_id(),request->incarnation(),request->registration());
             task_scheduler->status_updates(worker,updates);response->set_state("accepted");
         },true);
@@ -975,17 +939,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         },false);
     }
     // Observation only: callers cancelled before dispatch never enter execute_query.
-    void trace_unstarted(const Query &q) noexcept {
-        if(!cspark_query_trace_enabled())return;
-        try {
-            const auto target=fs::path(cspark_query_trace_directory())/q.id;fs::create_directories(target);
-            WallIntervals intervals;intervals.record("admission_queue",q.trace_created);
-            std::ofstream out(target/".query-service-timings.json.tmp");
-            out<<"{\"version\":2,\"execution_id\":\"\",\"outcome\":\""<<q.state<<"\",\"execution_entered\":false,\"timeline\":";
-            intervals.write_json(out);out<<"}\n";out.close();
-            if(out)fs::rename(target/".query-service-timings.json.tmp",target/"query-service-timings.json");
-        }catch(...) {}
-    }
+
     // Caller holds the query registry mutex after deciding the execution outcome.
     void finish_execution(Query &q) {
         query_state(q);
@@ -1018,49 +972,21 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     done->store(true); wake.notify_all();
                 }),done});
             } catch(const std::exception &e) {
-                q->state="failed";q->detail=e.what();finish_execution(*q);trace_unstarted(*q);
+                q->state="failed";q->detail=e.what();finish_execution(*q);
             }
         }
     }
     void execute_query(const std::shared_ptr<Query> &q) {
-        WallIntervals intervals;
-        const auto service_started=intervals.enabled()?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
-        const char *active_phase=nullptr;
-        auto phase_started=service_started;
-        int64_t planning_ns=0,initialization_ns=0;
-        auto trace_guard=trace_finally([&]() noexcept {
-            if(!intervals.enabled())return;
-            if(active_phase){
-                intervals.record(active_phase,phase_started);
-                if(std::strcmp(active_phase,"planning")==0)planning_ns=intervals.duration_ns("planning");
-                if(std::strcmp(active_phase,"initialization")==0)initialization_ns=intervals.duration_ns("initialization");
-            }
-            intervals.record("service",service_started);
-            try {
-                const auto sink=cspark_query_trace_directory();if(!sink || !*sink)return;
-                std::string outcome,execution_id;{std::lock_guard<std::mutex> guard(mutex);outcome=q->state;execution_id=q->trace_execution_id.data();}
-                const auto target=fs::path(sink)/q->id;fs::create_directories(target);
-                std::ofstream out(target/".query-service-timings.json.tmp");
-                out<<"{\"version\":2,\"execution_id\":\""<<execution_id<<"\",\"outcome\":\""<<outcome<<"\",\"planning_ns\":"<<planning_ns
-                   <<",\"initialization_ns\":"<<initialization_ns<<",\"timeline\":";
-                intervals.write_json(out);out<<"}\n";out.close();
-                if(out)fs::rename(target/".query-service-timings.json.tmp",target/"query-service-timings.json");
-            } catch(...) {}
-        });
-        if(intervals.enabled()) intervals.record("admission_queue",q->trace_created);
+        RpcTraceContext trace_context(q->trace_parent);
         {
             std::lock_guard<std::mutex> guard(mutex);
             if(q->cancel_accepted)return;
             q->state="running";q->phase=QueryPhase::Planning;q->started_ms=now_ms();query_state(*q);
         }
         try {
-            const auto planning_started=std::chrono::steady_clock::now();
-            active_phase="planning";phase_started=planning_started;
-            const auto elapsed_ns=[](auto start) {return std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now()-start).count();};
+
             std::optional<PreparedClusterWrite> writing;
             auto compiled=[&] {
-                PlanningTraceContext trace_context(intervals);
                 if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation);require(bool(writing->publish),"missing write publication callback");}
                 return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal);
             }();
@@ -1068,34 +994,27 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 std::lock_guard<std::mutex> guard(mutex);
                 if(q->cancel_accepted || stopping){q->state="cancelled";finish_execution(*q);return;}
             }
-            planning_ns=elapsed_ns(planning_started);
-            intervals.record("planning",planning_started);active_phase=nullptr;
-            const auto initialization_started=std::chrono::steady_clock::now();
-            active_phase="initialization";phase_started=initialization_started;
-            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler,root/".query-logs");
-            initialization_ns=elapsed_ns(initialization_started);
-            intervals.record("initialization",initialization_started);active_phase=nullptr;
-            const auto snapshot_started=std::chrono::steady_clock::now();
-            active_phase="plan_snapshot";phase_started=snapshot_started;
+
+            auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling());
+            hooks.trace_parent=q->trace_parent;
+            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,std::move(hooks),task_scheduler,root/".query-logs");
+
             auto definition=make_plan_snapshot(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id());
             const auto &plan=definition->plan();
-            intervals.record("plan_snapshot",snapshot_started);active_phase=nullptr;
-            const auto description_started=std::chrono::steady_clock::now();
-            active_phase="plan_description";phase_started=description_started;
+
             auto description=std::make_shared<const PlanDescription>(*definition);
-            intervals.record("plan_description",description_started);active_phase=nullptr;
+
             bool cancel_after_install=false;
             {
                 std::lock_guard<std::mutex> guard(mutex);
-                q->execution=execution;q->diagnostics=execution->diagnostics();q->execution_id=execution->query_id();if(intervals.enabled())std::strncpy(q->trace_execution_id.data(),execution->query_id().c_str(),q->trace_execution_id.size()-1);q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);query_state(*q);
+                q->execution=execution;q->diagnostics=execution->diagnostics();q->execution_id=execution->query_id();q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);query_state(*q);
                 cancel_after_install=q->cancel_accepted || stopping;
             }
             if(cancel_after_install)execution->request_cancel();
             if(writing) {
-                active_phase="execution";phase_started=std::chrono::steady_clock::now();
+
                 auto selected=execution->execute_table(definition);
-                intervals.record("execution",phase_started);
-                active_phase="result_publication";phase_started=std::chrono::steady_clock::now();
+
                 {
                     std::unique_lock<std::mutex> guard(mutex);
                     wake.wait(guard,[&] { return q->cancellation_checks==0; });
@@ -1119,12 +1038,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(stage!=plan.stages.end(),"missing result stage");
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
             }
-            const auto execution_started=std::chrono::steady_clock::now();
-            active_phase="execution";phase_started=execution_started;
+
             auto delivered = execution->execute_result(definition, compiled.adaptive, q->partitioned_result ?
                 QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
-            intervals.record("execution",execution_started);active_phase=nullptr;
-            active_phase="result_publication";phase_started=std::chrono::steady_clock::now();
+
             auto remote_files = std::move(delivered.remote_files);
             auto result = std::move(delivered.artifact);
             {std::lock_guard<std::mutex> guard(mutex);q->phase=QueryPhase::Result;}

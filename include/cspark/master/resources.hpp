@@ -52,6 +52,7 @@ struct SchedulingHooks {
     // Does not select output or renew membership. Optional for static backends.
     std::function<void(const SchedulingWorker &, const TaskIdentity &, uint64_t)> completed = {};
     std::string request_id = {}, master_session = {}; // Advisory correlation only.
+    std::string trace_parent = {}; // Observation only, retained across query dispatch.
 };
 
 } // namespace cspark

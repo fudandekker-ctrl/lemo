@@ -1,5 +1,4 @@
 #include "cspark/native_planning/physical.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include <algorithm>
 
 namespace cspark {
@@ -36,9 +35,7 @@ std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragme
         !join.values && !join.subqueries && !join.generators && join.output_lineage.empty();
     result.encode = [session = std::move(session), region, program = std::move(program),
                      sources = original.sources](const physical::FragmentRequest &request) {
-        auto encoded = trace_planning_call("planning.aqe_encode", [&] {
-            return encode_native_region(*session, request);
-        });
+        auto encoded = encode_native_region(*session, request);
         if (region) {
             auto revised = program;
             const auto &previous = revised.nodes.front().fragment;

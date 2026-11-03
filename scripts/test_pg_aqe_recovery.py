@@ -1,7 +1,7 @@
 """Owned Worker gate, advisory AQE observation, and unsupported master restart.
 
-No production hooks. A completed companion query provides same-scope AQE phase
-observations; active queries do not export those diagnostics before termination.
+No production hooks. A completed companion query verifies selected Task-domain
+reduction against its initial plan; internal execution phases are not traced.
 A second real query is killed with its coalesced Exchange task withheld and still
 unknown to the Worker. No diagnostic file is read as execution authority.
 """
@@ -116,9 +116,9 @@ def _assert_no_authority(job):
 def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
     """Observe AQE normally, then SIGKILL a second query; restart must reject.
 
-    Complete phase diagnostics belong to the companion query only. The killed
-    query is observed through its real gated TaskSpec and original diagnostic
-    plan; its in-memory AQE phase log is deliberately not claimed as exported.
+    The companion verifies selected Task-domain reduction. The killed query
+    is observed through its real gated TaskSpec and original plan; no internal
+    AQE phase trace is required.
     """
     for line in run([binary, 'cluster-members', endpoint]).splitlines()[1:]:
         member = shlex.split(line)
@@ -169,27 +169,22 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert len(jobs) == 1, jobs
             companion_job = jobs[0]
             assert not (companion_job/'execution.plan').exists() and not (companion_job/'plan.txt').exists()
-            diagnostics = json.loads((companion_job/'aqe-diagnostics.json').read_text())
-            assert diagnostics['advisory'] and diagnostics['version'] == 1 and diagnostics['omitted'] == 0
-            events = diagnostics['events']
-            activations = [i for i, event in enumerate(events) if event['phase'] == 'activation' and event['outcome'] == 'completed']
-            assert len(activations) == 1, diagnostics
-            activation = activations[0]; scope = events[activation]
-            same_scope = lambda event: event['stage'] == scope['stage'] and event['revision'] == scope['revision']
-            assert any(same_scope(event) and event['phase'] == 'candidate' and event['rule'] == 'coalesce' and event['outcome'] == 'selected' for event in events[:activation]), diagnostics
-            inputs = [event for event in events[:activation] if same_scope(event) and event['phase'] == 'input-snapshot' and event['outcome'] == 'observed']
-            assert len(inputs)==2 and len({e['source_stage'] for e in inputs})==2 and all(e['source_stage'] is not None and e['generation']>0 and e['blocks']==3 for e in inputs),diagnostics
-            previous = -1
-            for phase in ('proof-validation', 'output-install', 'stage-install', 'coordinator-install'):
-                completed = [i for i, event in enumerate(events[:activation]) if same_scope(event) and event['phase'] == phase and event['outcome'] == 'completed']
-                assert len(completed) == 1 and previous < completed[0], (phase, diagnostics)
-                previous = completed[0]
-            assert not any(event['phase'] in ('publication', 'writer-install') for event in events), diagnostics
-            producers,consumer=[e['source_stage'] for e in inputs],scope['stage']
-            original_tasks = _task_counts(companion_plan); assert original_tasks[consumer] == 3
+            original_tasks = _task_counts(companion_plan)
+            effective={};stage=None
+            for line in (companion_job/'stage-statistics.txt').read_text().splitlines():
+                if line.startswith('stage '):stage=int(line.split()[1]);effective[stage]=0
+                elif line.startswith('selected '):effective[stage]+=1
+            reduced=[stage for stage,count in effective.items() if count<original_tasks[stage]]
+            assert len(reduced)==1,(original_tasks,effective)
+            consumer=reduced[0];assert original_tasks[consumer]==3
+            producers=set();stage=None
+            for line in companion_plan.splitlines():
+                if line.startswith('stage '):stage=int(line.split()[1])
+                elif line.startswith('producer ') and stage==consumer:producers.add(int(line.split()[1]))
+            assert len(producers)==2 and all(effective[p]==original_tasks[p] for p in producers),(producers,effective)
             evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
             (evidence/'observed-plan.txt').write_text(companion_plan)
-            for name in ('aqe-diagnostics.json',):
+            for name in ('stage-statistics.txt',):
                 assert (companion_job/name).is_file(), name
                 (evidence/name).write_bytes((companion_job/name).read_bytes())
             companion_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.iterdir()}
@@ -226,7 +221,6 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
                 _unknown_consumer(actual, incarnation, identity)
                 submitted.append({'identity': list(identity), 'exchange_blocks': files})
             original_digest = hashlib.sha256(plans[0].read_bytes()).hexdigest()
-            crash_phase_exported_before_kill = (job/'aqe-diagnostics.json').exists()
             # No submission was forwarded. SIGKILL tests the current explicit
             # unsupported boundary, not replay from diagnostic observations.
             master_process.kill(); master_process.wait(timeout=5)
@@ -249,13 +243,12 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert not list((directory / ('session-' + incarnation) / 'tasks').glob('q' + query.encode().hex() + '-*'))
             (root/'main-path-aqe-crash.json').write_text(json.dumps({
                 'sql': sql, 'query': query, 'companion_query': companion_query, 'job': str(job),
-                'consumer': consumer, 'producers': producers, 'blocked_attempt': [task, attempt],
+                'consumer': consumer, 'producers': sorted(producers), 'blocked_attempt': [task, attempt],
                 'original_tasks': original_tasks, 'gated_single_consumer_blocks': submitted,
                 'worker_confirmed_unsubmitted_before_and_after_kill': True,
-                'companion_aqe_scope': {'stage': scope['stage'], 'revision': scope['revision']},
+                'companion_aqe_stage': consumer,
                 'companion_advisory_hashes': companion_hashes, 'companion_result_rows': len(first+rest),
                 'crash_original_sha256': original_digest,
-                'crash_phase_exported_before_kill': crash_phase_exported_before_kill,
                 'crash_same_query_phase_diagnostics_verified': False,
                 'master_signal': 'SIGKILL', 'fixed_worker': gate.endpoint,
                 'query_restart_supported': False, 'resume_exit_code': rejected.returncode,

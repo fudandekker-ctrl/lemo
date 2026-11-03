@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <grpcpp/channel.h>
 #include <grpcpp/client_context.h>
@@ -33,6 +34,7 @@ void invoke_rpc_async(const Endpoint &endpoint, int timeout_ms, Request request,
         Response response;
         Stub stub;
         std::shared_ptr<void> admission;
+        std::string trace_parent=current_rpc_trace_parent();
         Call(std::shared_ptr<grpc::Channel> channel, Request value, std::shared_ptr<void> permit)
             : request(std::move(value)), stub(channel), admission(std::move(permit)) {}
     };
@@ -44,6 +46,7 @@ void invoke_rpc_async(const Endpoint &endpoint, int timeout_ms, Request request,
     call->context.set_deadline(expires);
     start(call->stub, &call->context, &call->request, &call->response,
         [call, done = std::move(done)](grpc::Status status) mutable {
+            RpcTraceContext trace_context(call->trace_parent);
             std::exception_ptr error;
             try { transport_detail::check_rpc_status(status); } catch (...) { error = std::current_exception(); }
             call->admission.reset();

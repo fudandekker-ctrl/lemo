@@ -1,3 +1,4 @@
+#include "cspark/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
 #include <cstring>
 #include "cspark/protocol/log_context.hpp"
@@ -481,29 +482,27 @@ void fetch_memory(const ShuffleReadRequest &request,ShuffleReadBudget &budget,co
 }
 }
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
-    const std::function<void()> &check_cancelled, const std::function<void(uint32_t, uint64_t, bool)> &finished) const {
+    const std::function<void()> &check_cancelled, const std::function<void(uint32_t, bool)> &finished) const {
     std::atomic<size_t> next{0};
     std::atomic<bool> stopped{false};
     std::mutex failure_mutex;
     std::exception_ptr failure;
     const auto check = [&] { check_cancelled(); if (stopped.load()) throw Cancelled(); };
+    const auto trace_parent=current_rpc_trace_parent();
     const auto run = [&] {
+        RpcTraceContext trace_context(trace_parent);
         try {
             while (true) {
                 check();
                 const auto index = next.fetch_add(1);
                 if (index >= requests.size()) return;
                 const auto &request = requests[index];
-                const auto start = std::chrono::steady_clock::now();
-                const auto elapsed = [&] {
-                    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
-                };
                 try {
                     if(request.memory)fetch_memory(request,budget,check);
                     else {auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);}
                 }
-                catch (...) { finished(request.input, elapsed(), false); throw; }
-                finished(request.input, elapsed(), true);
+                catch (...) { if(finished)finished(request.input, false); throw; }
+                if(finished)finished(request.input, true);
             }
         } catch (...) {
             std::lock_guard<std::mutex> lock(failure_mutex);

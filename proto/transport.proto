@@ -24,7 +24,6 @@ message Ack { string state = 1; }
 message ConfigureResourcesRequest { string incarnation = 1; uint64 expected_revision = 2; string request_id = 3; WorkerResourceConfig config = 4; }
 message OutputMetadataRequest { string incarnation = 1; ResultManifest result = 2; }
 message OutputMetadataResponse { repeated string sha256 = 1; }
-message AttemptTimingsResponse { bool ready = 1; uint64 started_ms = 2; uint64 finished_ms = 3; uint64 total_ns = 4; uint64 input_fetch_ns = 5; uint64 task_execute_ns = 6; uint64 publication_ns = 7; }
 message RetainResultRequest { string incarnation = 1; ResultManifest result = 2; uint32 output = 3; string sha256 = 4; uint32 lease_ms = 5; }
 message ResultLeaseRequest { string incarnation = 1; string key = 2; string query_id = 3; uint32 lease_ms = 4; }
 message ReadResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; uint64 sequence = 4; ResultDescriptor descriptor = 5; }
@@ -48,8 +47,6 @@ service Worker {
   rpc Inventory(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerInventory);
   rpc Resources(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerResourceStatus);
   rpc ConfigureResources(.cspark.wire.ConfigureResourcesRequest) returns (.cspark.wire.WorkerResourceStatus);
-  rpc Timings(.cspark.wire.Empty) returns (.cspark.wire.WorkerTimings);
-  rpc AttemptTimings(.cspark.wire.TaskRequest) returns (.cspark.wire.AttemptTimingsResponse);
   rpc OutputMetadata(.cspark.wire.OutputMetadataRequest) returns (.cspark.wire.OutputMetadataResponse);
   rpc RetainResult(.cspark.wire.RetainResultRequest) returns (.cspark.wire.Ack);
   rpc RenewResult(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
@@ -85,7 +82,7 @@ message CloseResultRequest { string request_id = 1; string cursor_id = 2; }
 message DiagnosticResponse { string text = 1; }
 message SourceMapping { string source = 1; string endpoint = 2; string table = 3; }
 message SourcesResponse { repeated SourceMapping sources = 1; }
-message QueryObservation { string id = 1; string state = 2; string phase = 3; uint64 created_ms = 4; uint64 started_ms = 5; uint64 finished_ms = 6; string detail = 7; string execution_plan = 8; string events = 9; string coordinator_timings = 10; string stage_statistics = 11; string task_timings = 12; }
+message QueryObservation { string id = 1; string state = 2; string phase = 3; uint64 created_ms = 4; uint64 started_ms = 5; uint64 finished_ms = 6; string detail = 7; string execution_plan = 8; string events = 9; reserved 10; reserved "coordinator_timings"; string stage_statistics = 11; reserved 12; reserved "task_timings"; }
 message ObservationsResponse { uint64 observed_at_ms = 1; repeated QueryObservation queries = 2; }
 message WorkerRegistrationRequest { string worker_id = 1; string incarnation = 2; Endpoint endpoint = 3; }
 message WorkerRegistrationResponse { string registration = 1; uint32 lease_ms = 2; }

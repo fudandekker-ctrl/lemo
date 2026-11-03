@@ -198,7 +198,7 @@ bool TaskSchedulerQuery::can_place() const {
 }
 void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *shared) {
     if (stopped_ || detached_ || failure_ || !can_place()) return;
-    auto timer = control_timings_->measure(ControlTimings::SchedulerReady);
+
     std::vector<uint32_t> occupied(backend_->workers().size(), 0);
     for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
         occupied.at(active.first) += active.second;
@@ -287,7 +287,7 @@ void TaskSchedulerQuery::reclaim_retired_workers() {
     for (const auto &key:retired) reported_worker_losses_.erase(key);
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
-    auto timer = control_timings_->measure(ControlTimings::SchedulerTurn);
+
     callbacks_.check_cancelled();
     background_rpc_.erase(std::remove_if(background_rpc_.begin(), background_rpc_.end(), [](auto &work) {
         if (!reply_ready(work)) return false;
@@ -300,7 +300,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
         return true;
     }), background_.end());
     reclaim_retired_workers();
-    { auto refresh_timer = control_timings_->measure(ControlTimings::SchedulerRefresh); backend_->refresh(); }
+    {  backend_->refresh(); }
     consume_task_status();
     const auto &nodes = backend_->workers();
     for (size_t n = 0; n < nodes.size(); ++n) {
@@ -372,7 +372,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     return events;
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
-    auto timer = control_timings_->measure(ControlTimings::DagPoll);
+
     auto lock = lock_state();
     callbacks_.check_cancelled();
     if (failure_) std::rethrow_exception(failure_);

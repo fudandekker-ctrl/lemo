@@ -4,18 +4,12 @@
 #include <tcop/dest.h>
 #include <time.h>
 
-static uint64 portal_prepare_clock(void) {
-    const char *sink=cspark_query_trace_directory();struct timespec stamp;
-    if(!cspark_query_trace_enabled() || !sink || !*sink || clock_gettime(CLOCK_MONOTONIC,&stamp)!=0)return 0;
-    return (uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
-}
-
 typedef struct ResidentState {
     Portal portal;
     void *session;
     const char *wire;
     TupleTableSlot *slot;
-    bool done,ready,writing,cleaned;
+    bool done,ready,writing,cleaned,query_linked;
     uint64 affected;
     uint32_t row;
     MemoryContext row_context;
@@ -36,7 +30,7 @@ Datum cspark_execution_stats(PG_FUNCTION_ARGS) {
 }
 static void close_state(void *arg) {
     ResidentState *state=arg;
-    if(state->session){cspark_pg_trace_link(state->session,state->portal->name);void *session=state->session;state->session=NULL;cspark_pg_session_free(session);}
+    if(state->session){void *session=state->session;state->session=NULL;cspark_pg_session_free(session);}
     if(state->slot){ExecDropSingleTupleTableSlot(state->slot);state->slot=NULL;if(!state->cleaned){++closed;state->cleaned=true;}}
     if(state->writing && !state->cleaned){++closed;state->cleaned=true;}
     state->done=true;
@@ -47,14 +41,13 @@ static void portal_cleanup(Portal portal) {
     if(state)close_state(state);
 }
 static void start(Portal portal,ParamListInfo params,int flags) {
-    uint64 prepare_started=portal_prepare_clock();
     ResidentState *state=palloc0(sizeof(*state));void *volatile owned=NULL;
     PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);uint32_t i,count;List *labels=NIL;ListCell *cell;
     (void)flags;
     if(portal->cursorOptions&(CURSOR_OPT_SCROLL|CURSOR_OPT_HOLD))cspark_pg_unsupported("SCROLL/WITH HOLD are unsupported by the Portal engine");
     if(contains_custom(plan->planTree)){++custom_plans;cspark_pg_unsupported("CustomScan cannot enter the business Portal engine");}
     portal->engineState=state;state->portal=portal;
-    cspark_pg_trace_portal(portal->name);
+
     state->cleanup.func=close_state;state->cleanup.arg=state;
     MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
     state->writing=plan->commandType==CMD_INSERT;
@@ -80,16 +73,20 @@ static void start(Portal portal,ParamListInfo params,int flags) {
         state->row_context=AllocSetContextCreate(portal->portalContext,"cspark Portal row",ALLOCSET_SMALL_SIZES);
     }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
     ++started;
-    if(prepare_started){uint64 ended=portal_prepare_clock();if(ended>=prepare_started)
-        fprintf(stderr,"CSPARK_PORTAL_PREPARE ns=" UINT64_FORMAT "\n",ended-prepare_started);}
-    if(cspark_query_trace_enabled())cspark_pg_phase_record("portal_prepare",prepare_started);
+
+}
+static void observe_query(ResidentState *state) {
+    const char *identity;
+    if(state->query_linked || !state->session)return;
+    identity=cspark_pg_session_query_id(state->session);
+    if(identity){SetConfigOption("cspark.last_query_id",identity,PGC_INTERNAL,PGC_S_OVERRIDE);state->query_linked=true;}
 }
 static bool next(ResidentState *state) {
     TupleTableSlot *slot=state->slot;CsparkPgError error;int i;
     ExecClearTuple(slot);MemoryContextReset(state->row_context);CHECK_FOR_INTERRUPTS();
     if(state->done)return false;
     for(;;){
-        if(!state->ready){int n;while(!(n=cspark_pg_session_poll(state->session,&error)))cspark_pg_wait_interrupt();if(n<0)cspark_pg_abi_error(&error);state->ready=true;state->row=0;}
+        if(!state->ready){int n;while(!(n=cspark_pg_session_poll(state->session,&error))){observe_query(state);cspark_pg_wait_interrupt();}observe_query(state);if(n<0)cspark_pg_abi_error(&error);state->ready=true;state->row=0;}
         if(state->row<cspark_pg_session_rows(state->session))break;
         if(cspark_pg_session_end(state->session)){state->done=true;++finished;return false;}
         state->ready=false;cspark_pg_session_next(state->session);
@@ -109,7 +106,6 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
     PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);
     if(!forward || count<0 || !state)cspark_pg_unsupported("Portal engine supports nonnegative forward fetch only");
     ++runs;
-    if(state->session)cspark_pg_trace_link(state->session,portal->name);
     if(state->writing){
         if(!state->done && count>0){
             if(XactIsoLevel!=XACT_READ_COMMITTED || IsTransactionBlock() || XactReadOnly)
@@ -118,14 +114,14 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
             if(!state->session){
                 state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);
                 if(!state->session)cspark_pg_abi_error(&error);
-                cspark_pg_trace_link(state->session,portal->name);
+
                 SetConfigOption("cspark.last_write_operation",cspark_pg_session_operation(state->session),PGC_INTERNAL,PGC_S_OVERRIDE);
             }
             {
                 MemoryContext previous=CurrentMemoryContext;
                 const char *operation=pstrdup(cspark_pg_session_operation(state->session));
                 PG_TRY();{
-                    int ready;while(!(ready=cspark_pg_session_poll(state->session,&error)))cspark_pg_wait_interrupt();
+                    int ready;while(!(ready=cspark_pg_session_poll(state->session,&error))){observe_query(state);cspark_pg_wait_interrupt();}observe_query(state);
                     if(ready<0)cspark_pg_abi_error(&error);
                 }PG_CATCH();{
                     ErrorData *failure;MemoryContextSwitchTo(previous);failure=CopyErrorData();FlushErrorState();
@@ -147,7 +143,7 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
         if(IsTransactionBlock() && !XactReadOnly)
             ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY")));
         ExecCheckPermissions(plan->rtable,plan->permInfos,true);
-        if(!state->session){state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);if(!state->session)cspark_pg_abi_error(&error);cspark_pg_trace_link(state->session,portal->name);}
+        if(!state->session){state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);if(!state->session)cspark_pg_abi_error(&error);}
         while((count==FETCH_ALL || processed<(uint64)count) && next(state)){
             ++processed;
             if(!dest->receiveSlot(state->slot,dest))break;

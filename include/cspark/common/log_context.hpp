@@ -10,6 +10,7 @@ struct AttemptLogContext {
     std::string request_id;
     uint64_t stage_round = 0;
     std::string master_session = {};
+    std::string trace_parent = {}; // Local submission context; carried by gRPC metadata.
 };
 // Values belong to the event/Attempt, not to a reusable thread. Missing identity
 // is omitted; stage/task/attempt zero is a valid, present identity.

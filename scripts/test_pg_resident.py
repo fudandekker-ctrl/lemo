@@ -72,7 +72,7 @@ def main():
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
-    if args.case in (None, 'resident-aqe'):
+    if args.case in (None, 'resident-aqe', 'trace-contract'):
         os.environ['CSPARK_QUERY_TRACE']='1'
     if args.case == 'tpcds-cardinality-audit':
         dataset = Path(os.environ['CSPARK_TPCDS_DATASET']).resolve()
@@ -468,7 +468,7 @@ def main():
                         '--partitions',str(partitions)])
             identity=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
             execution=next(directory.glob('session-*/'+identity))
-            for name in ('aqe-diagnostics.json','stage-statistics.txt'):
+            for name in ('stage-statistics.txt',):
                 if (execution/name).is_file():shutil.copy2(execution/name,job/name)
             return output
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
@@ -2019,23 +2019,6 @@ print(json.dumps(result))
                 (root/('aqe-'+mode+'.txt')).write_text(output)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
-                diagnostic=json.loads((job/'aqe-diagnostics.json').read_text());assert diagnostic['advisory'] and diagnostic['version']==1,diagnostic
-                events=diagnostic['events']
-                activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
-                retired=[e for e in events if e['phase'] in ('publication','writer-install')]
-                assert not retired,diagnostic
-                if mode=='coalesce':
-                    assert activated,diagnostic
-                    assert any(e['phase']=='candidate' and e['rule']==mode and e['outcome']=='selected' for e in events),diagnostic
-                    for index in activated:
-                        revision_id=events[index]['revision'];stage_id=events[index]['stage']
-                        previous=-1
-                        for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
-                            completed=[i for i,e in enumerate(events[:index]) if e['phase']==phase and e['outcome']=='completed' and e['revision']==revision_id and e['stage']==stage_id]
-                            assert len(completed)==1 and previous<completed[0],(phase,diagnostic)
-                            previous=completed[0]
-                else:
-                    assert not activated,diagnostic
                 revision=job/'result-coalescing.plan'
                 assert not revision.exists(),(mode,output)
             observer_off=root/'aqe-observer-off';observer_arguments=list(arguments)
@@ -6358,31 +6341,27 @@ print(json.dumps(result))
                 try:client.close()
                 except Exception:pass
             if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
-            if body_ok and args.case=='trace-contract' and os.environ.get('CSPARK_QUERY_TRACE')=='1':
-                # Wait for advisory export after cancellation, without extending product timeouts.
-                from server_trace import load_server_trace
-                trace_root=Path(os.environ.get('CSPARK_QUERY_TRACE_DIR','cspark-traces')).resolve()
-                deadline=time.monotonic()+10
-                while True:
-                    ids=load_server_trace(trace_root)['query_requests']
-                    def exported(name):
-                        gateway=trace_root/name/'gateway-timings.json'
-                        if not gateway.exists():return False
-                        try:never_submitted=json.loads(gateway.read_text()).get('submission_attempted') is False
-                        except ValueError:return False
-                        return never_submitted or (trace_root/name/'query-service-timings.json').exists()
-                    if all(exported(name) for name in ids):break
-                    assert time.monotonic()<deadline,'trace exporters did not finish'
-                    time.sleep(.02)
             for p in reversed(children):
                 if p.poll() is None:p.terminate()
                 try:p.wait(timeout=5)
                 except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
             for log in logs:log.close()
-            if body_ok and args.case=='trace-contract' and os.environ.get('CSPARK_QUERY_TRACE')=='1':
-                from verify_query_trace import verify_trace_contract
-                proof=verify_trace_contract(trace_root,root)
-                print('PASS trace completeness '+json.dumps(proof),flush=True)
+            if body_ok and args.case=='trace-contract':
+                records=[]
+                for path in root.rglob('*.log'):
+                    for line in path.read_text(errors='replace').splitlines():
+                        try:record=json.loads(line)
+                        except ValueError:continue
+                        if isinstance(record,dict) and record.get('event') in ('rpc_span','rpc_task_link'):records.append(record)
+                spans=[r for r in records if r['event']=='rpc_span']
+                clients={r['span_id']:r for r in spans if r['side']=='CLIENT'}
+                paired=[r for r in spans if r['side']=='SERVER' and r['parent_span_id'] in clients]
+                assert paired and all(r['trace_id']==clients[r['parent_span_id']]['trace_id'] for r in paired),'RPC client/server trace mismatch'
+                links=[r for r in records if r['event']=='rpc_task_link' and r['state']=='succeeded']
+                assert links,'completed Worker notifications have no submission links'
+                assert any(r['method'].endswith('/TaskStatusUpdates') for r in spans),'status notification RPC missing'
+                assert not any(root.rglob('*.intervals')) and not any(root.rglob('gateway-timings.json')),'retired trace files generated'
+                print('PASS RPC trace boundaries paired=%s task_links=%s' % (len(paired),len(links)),flush=True)
             cleanup_frontend(root, frontend, succeeded=body_ok)
             cleanup_ok=True
         finally:

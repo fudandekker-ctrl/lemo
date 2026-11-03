@@ -1,4 +1,3 @@
-#include "cspark/common/planning_trace.hpp"
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
@@ -108,7 +107,6 @@ struct SourceData : d::FunctionData {
 };
 d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFunctionBindInput &input,
     d::vector<d::LogicalType> &types, d::vector<d::Identifier> &names) {
-    PlanningTraceScope source_trace("planning.source_proxy_bind");
     const auto &source = registered_source(context, input.info->Cast<SourceInfo>().port);
     types.assign(source.types.begin(), source.types.end());
     for (const auto &name : source.names) names.emplace_back(name);
@@ -607,21 +605,17 @@ NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std:
 }
 
 NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement) {
-    PlanningTraceScope registration_trace("planning.register_functions");
     check_version();
-    registration_trace.stop();
 
     require(statement && statement->type == d::StatementType::SELECT_STATEMENT,
         "native planning first slice accepts SELECT only");
     NativeLogicalPlan result;
     connection.context->RunFunctionInTransaction([&] {
-        PlanningTraceScope bind_trace("planning.logical_bind");
         d::Planner planner(*connection.context);
         planner.CreatePlan(std::move(statement));
-        bind_trace.stop();
+
         require(planner.properties.bound_all_parameters && planner.plan, "native query has unresolved parameters");
-        trace_planning_call("planning.logical_optimize",[&]{planner.Optimize();});
-        PlanningTraceScope verification_trace("planning.logical_verify");
+        planner.Optimize();
         planner.plan->ResolveOperatorTypes();
         validate_fragment(*planner.plan);
         result.names = std::move(planner.names); result.types = std::move(planner.types);

@@ -7,6 +7,8 @@
 #include "../native_query_fixture.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
+#include "cspark/worker/worker.hpp"
+#include "../../src/worker/result_store.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/transport/client.hpp"
@@ -58,13 +60,84 @@ public:
 // handoff. No test hooks or sleeps are added to the production master.
 enum class TerminalRace { CancelFirst, PublishFirst, FailFirst, ExpireAfterPublish, WorkerCancelled };
 class TerminalWorker {
+    // Faults remain local to this host. Lease/file/cursor state uses the same
+    // production owners as WorkerServer instead of an incomplete protocol mock.
+    class Fixture final : public WorkerFixture {
+    public:
+        explicit Fixture(TerminalWorker &owner)
+            : WorkerFixture(owner.server_,[&owner](uint8_t command,const std::string &payload) {
+                return owner.handle(command,payload);
+            }),owner_(owner) {}
+        grpc::ServerUnaryReactor *ReadResult(grpc::CallbackServerContext *context,
+            const wire::ReadResultRequest *request,wire::FetchBatchResponse *response) override {
+            return owner_.server_.dispatch(context,[this,request,response] {
+                check(owner_.results_ && request->incarnation()==owner_.incarnation(),"invalid result reader session");
+                check(request->ByteSizeLong()<=1024*1024 && wire_text::valid_key(request->key()) &&
+                    wire_text::valid_key(request->cursor_id()),"invalid result reader identity");
+                const auto descriptor=protobuf::from_wire(request->descriptor_());
+                check(descriptor.token==request->key(),"result reader token mismatch");
+                std::shared_ptr<ResultCursor> cursor;
+                try {
+                    cursor=owner_.results_->reader(request->key(),request->cursor_id(),descriptor,
+                        request->descriptor_().SerializeAsString(),request->sequence());
+                } catch(const worker_detail::ResultLeaseUnavailable &error) {
+                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,error.what()});
+                }
+                response->set_sequence(request->sequence());
+                if(!cursor) {
+                    response->mutable_error()->set_sqlstate("54000");
+                    response->mutable_error()->set_message("Worker result reader capacity exhausted");return;
+                }
+                try {*response->mutable_batch()=*cursor->fetch_batch_shared(request->sequence());}
+                catch(const ResultFetchError &error) {
+                    response->mutable_error()->set_sqlstate(error.sqlstate);response->mutable_error()->set_message(error.what());
+                } catch(const Cancelled &error) {
+                    response->mutable_error()->set_sqlstate("57014");response->mutable_error()->set_message(error.what());
+                }
+            },false);
+        }
+        grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
+            const wire::CloseWorkerResultRequest *request,wire::Ack *response) override {
+            return owner_.server_.dispatch(context,[this,request,response] {
+                check(owner_.results_ && request->incarnation()==owner_.incarnation() &&
+                    wire_text::valid_key(request->key()) && wire_text::valid_key(request->cursor_id()),"invalid result close identity");
+                owner_.results_->close_reader(request->key(),request->cursor_id());response->set_state("closed");
+            },true);
+        }
+    private:
+        TerminalWorker &owner_;
+    };
+    struct Source final : worker_detail::ResultSource {
+        TerminalWorker &owner;
+        TaskIdentity identity;
+        Source(TerminalWorker &worker,const ResultManifest &manifest) : owner(worker),identity(manifest.identity) {
+            block={worker.file_,0,manifest.outputs.at(0).bytes,false,{}};
+            log_context=std::make_shared<LogContext>();
+        }
+        // The immutable fixture input outlives all requests and is never removed
+        // by task cleanup. ResultStore still creates its independent retained link.
+        void check_cancelled() const override {}
+        bool valid_locked() const override {return owner.result_ && owner.result_->identity==identity;}
+    };
 public:
     TerminalWorker(const fs::path &root, fs::path file, TerminalRace race, bool retention_fault=false, bool permanent_retention=false)
         : file_(std::move(file)), race_(race), retention_fault_(retention_fault), permanent_retention_(permanent_retention), server_({"127.0.0.1",0},"127.0.0.1",root) {
-        fixture_=std::make_unique<WorkerFixture>(server_,[this](uint8_t command,const std::string &payload) { return handle(command,payload); });
+        if(retention_fault_) {
+            WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
+            node_=std::make_unique<WorkerNode>(root/"engine",config);
+            fs::create_directories(root/"results");
+            results_=std::make_unique<worker_detail::ResultStore>(root/"results",mutex_,cleanup_mutex_,stopping_,server_,
+                [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
+                    return node_->open_result(path.string(),descriptor,bytes,digest);
+                },
+                [](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &) {
+                    std::cerr<<key<<' '<<phase<<": "<<detail<<'\n';
+                });
+        }
+        fixture_=std::make_unique<Fixture>(*this);
         server_.start();
     }
-    ~TerminalWorker() { release();release_renewal(); }
+    ~TerminalWorker() { release();release_renewal();fixture_.reset();stopping_.store(true); }
     Endpoint endpoint() const { return server_.endpoint(); }
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
@@ -107,7 +180,7 @@ private:
         if(command==inventory_command && retention_fault_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
             return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+                computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 2"};
         }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
@@ -121,35 +194,42 @@ private:
         }
         if(command==result_lease_command && retention_fault_) {
             std::string verb;in>>verb;
-            if(verb=="renew_query") {
-                std::unique_lock<std::mutex> lock(mutex_);renewal_entered_=true;wake_.notify_all();
-                check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return !renewal_blocked_;}),"result renewal gate deadline");
-                return {0,"renewed"};
-            }
-            std::lock_guard<std::mutex> lock(mutex_);
             if(verb=="release_query") {
                 std::string query;in>>std::quoted(query);
-                for(auto it=held_.begin();it!=held_.end();) {
-                    if(it->second==query) {server_.erase_artifacts(it->first);it=held_.erase(it);}else ++it;
-                }
-                return {0,"released"};
+                return {0,results_->release_query(query)?"released":"draining"};
+            }
+            if(verb=="release") {
+                std::string key;in>>std::quoted(key);
+                return {0,results_->release(key)?"released":"draining"};
             }
             unsigned ttl=0;in>>ttl;check(ttl>0,"missing retention fixture TTL");
+            if(verb=="renew_query") {
+                std::string query;in>>std::quoted(query);
+                {
+                    std::unique_lock<std::mutex> lock(mutex_);renewal_entered_=true;wake_.notify_all();
+                    check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return !renewal_blocked_;}),"result renewal gate deadline");
+                }
+                results_->renew_query(query,ttl);return {0,"renewed"};
+            }
             if(verb=="hold") {
                 unsigned index=0;std::string digest,wire;in>>index>>std::quoted(digest)>>std::quoted(wire);
                 const auto manifest=decode_result_manifest(wire);
-                check(index==0 && result_ && encode_result_manifest(*result_)==wire,"retention fixture manifest mismatch");
-                if(!retention_failed_) {
-                    retention_failed_=true;
-                    return {static_cast<uint8_t>(permanent_retention_?1:2),"injected result retention failure"};
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    check(index==0 && result_ && encode_result_manifest(*result_)==wire,"retention fixture manifest mismatch");
+                    if(!retention_failed_) {
+                        retention_failed_=true;
+                        return {static_cast<uint8_t>(permanent_retention_?1:2),"injected result retention failure"};
+                    }
                 }
-                check(digest==fingerprint_local_file(file_).sha256,"retention fixture digest mismatch");
-                const auto key=remote_task_key(manifest.identity)+"-result-0-held";
-                if(held_.emplace(key,manifest.identity.query_id).second)server_.publish(key,file_);
-                return {0,key};
+                return {0,results_->hold(manifest,index,digest,ttl,[this](const ResultManifest &value,uint32_t output) {
+                    check(output==0 && result_ && encode_result_manifest(*result_)==encode_result_manifest(value),
+                        "retention fixture source changed");
+                    return std::make_unique<Source>(*this,value);
+                })};
             }
             if(verb=="renew") {
-                std::string key;in>>std::quoted(key);return held_.count(key)?RpcResponse{0,"renewed"}:RpcResponse{2,"lease unavailable"};
+                std::string key;in>>std::quoted(key);results_->renew(key,ttl);return {0,"renewed"};
             }
             throw std::runtime_error("unexpected result retention fixture action");
         }
@@ -174,21 +254,23 @@ private:
             return {0,"closed"};
         }
         if(command==cancel_command)return {0,"accepted"};
-        if(command==attempt_timings_command)return {0,"CSPARK_ATTEMPT_TIMINGS 1 0"};
         throw std::runtime_error("unexpected terminal Worker RPC");
     }
     fs::path file_;
     TerminalRace race_;
     bool retention_fault_=false,retention_failed_=false,permanent_retention_=false;
     unsigned submissions_=0;
-    std::map<std::string,std::string> held_;
     std::mutex mutex_;
     std::condition_variable wake_;
     bool entered_=false,released_=false;
     bool renewal_blocked_=false,renewal_entered_=false;
     std::optional<ResultManifest> result_;
+    std::mutex cleanup_mutex_;
+    std::atomic<bool> stopping_{false};
     NetworkServer server_;
-    std::unique_ptr<WorkerFixture> fixture_;
+    std::unique_ptr<WorkerNode> node_;
+    std::unique_ptr<worker_detail::ResultStore> results_;
+    std::unique_ptr<Fixture> fixture_;
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
@@ -220,7 +302,9 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     const auto files=read_remote_result(test::remote_result_directory(client.query_id("recover")),query);
     check(files.size()==1 && files[0].identity.attempt_id==1,"retention recovery published the old attempt");
     call("open_result 1 \"recover\" \"rows\" 20 4096");
-    const auto batch=test_rpc::result_batch(call("fetch_batch 1 \"recover\" \"rows\" 0"),{20,4096});
+    const auto first=call("fetch_batch 1 \"recover\" \"rows\" 0");
+    check(call("fetch_batch 1 \"recover\" \"rows\" 0")==first,"retention recovery changed a replayed batch");
+    const auto batch=test_rpc::result_batch(first,{20,4096});
     check(batch.rows.size()==20,"retention recovery changed row count");
     for(size_t i=0;i<batch.rows.size();++i)check(batch.rows[i][0]==std::to_string(i),"retention recovery duplicated rows");
     call("close_result 1 \"recover\" \"rows\"");call("release \"recover\"");
@@ -252,6 +336,19 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
     call("release \"legacy\"");
 }
 void maintenance_isolation(const fs::path &root,const fs::path &file,const std::string &wire) {
+    // This scenario deliberately blocks a generated timing file. Diagnostics
+    // are opt-in, so establish and restore that prerequisite explicitly.
+    struct TraceEnvironment {
+        std::optional<std::string> enabled,directory;
+        ~TraceEnvironment() {
+            if(enabled)::setenv("CSPARK_QUERY_TRACE",enabled->c_str(),1);else ::unsetenv("CSPARK_QUERY_TRACE");
+            if(directory)::setenv("CSPARK_QUERY_TRACE_DIR",directory->c_str(),1);else ::unsetenv("CSPARK_QUERY_TRACE_DIR");
+        }
+    } trace;
+    if(const auto value=std::getenv("CSPARK_QUERY_TRACE"))trace.enabled=value;
+    if(const auto value=std::getenv("CSPARK_QUERY_TRACE_DIR"))trace.directory=value;
+    check(::setenv("CSPARK_QUERY_TRACE","1",1)==0 &&
+        ::setenv("CSPARK_QUERY_TRACE_DIR",(root/"traces").c_str(),1)==0,"cannot enable fixture diagnostics");
     QueryConsumptionOptions consumption{500,10};consumption.result_renew_ms=20;
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
         [&](const NativeQuery &query,uint32_t,const std::string &principal) {
@@ -284,7 +381,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     worker.release_renewal();
     // FIFO open is a deterministic slow diagnostic read. The reader remains
     // blocked until this scope opens its writer; status must progress first.
-    const auto events=session/client.query_id("renewing")/"coordinator-timings.json",saved=session/client.query_id("renewing")/"timings.saved";
+    const auto events=session/client.query_id("renewing")/"stage-statistics.txt",saved=session/client.query_id("renewing")/"statistics.saved";
     fs::rename(events,saved);check(::mkfifo(events.c_str(),0600)==0,"cannot create diagnostic gate");
     {
         struct ReadGate {

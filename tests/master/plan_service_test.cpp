@@ -39,9 +39,6 @@ int main() {
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        const auto trace=root/"query-trace";
-        check(::setenv("CSPARK_QUERY_TRACE","1",1)==0 &&
-            ::setenv("CSPARK_QUERY_TRACE_DIR",trace.c_str(),1)==0,"cannot enable private query diagnostics");
         test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         // Two physical files retain the former 33-occurrence bag without
@@ -246,22 +243,11 @@ int main() {
         // A blocked logger must not block Query completion/release. Retained
         // spool files are archived only after the accepted Attempt records.
         {
-            const char *previous=std::getenv("CSPARK_QUERY_TRACE_DIR");
-            const std::optional<std::string> saved=previous?std::optional<std::string>(previous):std::nullopt;
-            const auto target=root/"log-archive";
-            setenv("CSPARK_QUERY_TRACE_DIR",target.c_str(),1);
-            struct Restore {std::optional<std::string> value;~Restore(){if(value)setenv("CSPARK_QUERY_TRACE_DIR",value->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");}} restore{saved};
             test::FileLogGate gate(root/"log-gate.log");
             call("submit_plan 1 \"logging-release\" 3 \"reader\" "+quote(wire));
             check(await_terminal("logging-release").state=="succeeded","logger blocked Query execution");
             check(call("release \"logging-release\"")=="released" && !fs::exists(session/client.query_id("logging-release")),"logger blocked payload release");
-            check(!fs::exists(target/client.query_id("logging-release")/"events.log"),"archive ran before accepted records");
             gate.open();drain_logging();
-            std::ifstream input(target/client.query_id("logging-release")/"events.log");
-            const std::string archived((std::istreambuf_iterator<char>(input)),{});
-            check(archived.find("\"state\":\"pending\"")!=std::string::npos &&
-                archived.find("\"state\":\"running\"")!=std::string::npos &&
-                archived.find("\"state\":\"selected\"")!=std::string::npos,"release lost queued Attempt records");
         }
         // Fail a real Worker read, then release the QueryService payload. The
         // separate archive must retain its original error and advisory snapshot.
@@ -277,13 +263,10 @@ int main() {
         check(failure.state=="failed" && failure.sqlstate=="XX000" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
         const auto archive=root/"master"/"logs"/"failures";
         auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
-        const auto original_aqe=read_file(trace/client.query_id("worker-failure")/"aqe-diagnostics.json");
-        check(!original_aqe.empty(),"controlled execution failure lacks AQE snapshot");
         check(call("release \"worker-failure\"")=="released" && !fs::exists(session/client.query_id("worker-failure")),"failed query payload not released");
         const auto record=read_file(archive/client.query_id("worker-failure")/"failure.txt");
         check(record.find("query "+quote(client.query_id("worker-failure")))!=std::string::npos && record.find(quote(failure.message))!=std::string::npos &&
-            record.find("sqlstate "+quote(failure.sqlstate))!=std::string::npos && record.find("aqe_snapshot retained")!=std::string::npos,"failure archive lost original error or snapshot status");
-        check(read_file(archive/client.query_id("worker-failure")/"aqe-diagnostics.json")==original_aqe,"failure archive changed AQE snapshot");
+            record.find("sqlstate "+quote(failure.sqlstate))!=std::string::npos,"failure archive lost original error");
         check(!fs::exists(archive/client.query_id("async-result")),"success archived as failure");
         // A planning failure has no AQE file; this is explicit rather than a
         // successful/empty adaptive execution claim. Old records are bounded.
@@ -293,17 +276,13 @@ int main() {
             check(await_terminal(id).state=="failed","planning fixture did not fail");
             if(i==0) {
                 fs::create_directories(session/client.query_id(id));
-                fs::create_directories(trace/client.query_id(id));
-                std::ofstream oversized(trace/client.query_id(id)/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
                 std::ofstream events(session/client.query_id(id)/"events.log");events<<std::string(40000,'e');events.close();
             }
             check(call("release "+quote(id))=="released","planning failure release");
-            if(i==0)check(read_file(archive/client.query_id(id)/"failure.txt").find("aqe_snapshot oversized")!=std::string::npos &&
-                !fs::exists(archive/client.query_id(id)/"aqe-diagnostics.json") && fs::file_size(archive/client.query_id(id)/"events-tail.log")==32768,"failure archive byte budgets not enforced");
+            if(i==0)check(fs::file_size(archive/client.query_id(id)/"events-tail.log")==32768,"failure archive byte budget not enforced");
         }
         size_t records=0;for(const auto &entry:fs::directory_iterator(archive))if(entry.is_directory())++records;
         check(records==16 && !fs::exists(archive/client.query_id("worker-failure")),"failure archive retention exceeded 16 records");
-        check(read_file(archive/client.query_id("planning-failure-16")/"failure.txt").find("aqe_snapshot missing")!=std::string::npos,"missing AQE snapshot not explicit");
         // Failure in advisory retention cannot stop release or change terminal status.
         const auto saved_archive=session/client.query_id("saved-failure-diagnostics");fs::rename(archive,saved_archive);
         {std::ofstream blocker(archive);blocker<<"blocked diagnostic directory";}

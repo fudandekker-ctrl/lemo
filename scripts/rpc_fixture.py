@@ -131,7 +131,7 @@ def call(connection, command, body='', timeout=5):
                     if verb=='diagnostics':format_response=lambda r:r.text
                     elif verb=='members':format_response=lambda r:'CSPARK_MEMBERS 1 %s\n' % len(r.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (quote(x.worker_id),quote(x.incarnation),quote(x.registration),quote(x.endpoint.host+':'+str(x.endpoint.port)),x.state,x.slots,x.threads,x.memory_bytes,x.reserved,x.occupied) for x in r.members)
                     elif verb=='sources':format_response=lambda r:'CSPARK_SOURCES 1 %s\n' % len(r.sources)+'\n'.join(' '.join(map(quote,[x.source,x.endpoint,x.table])) for x in r.sources)
-                    else:format_response=lambda r:'CSPARK_OBSERVATIONS 2 %s %s\n' % (r.observed_at_ms,len(r.queries))+'\n'.join(' '.join(map(quote,[x.id,x.state,x.phase]))+' %s %s %s ' % (x.created_ms,x.started_ms,x.finished_ms)+' '.join(map(quote,[x.detail,x.execution_plan,x.events,x.coordinator_timings,x.stage_statistics,x.task_timings])) for x in r.queries)
+                    else:format_response=lambda r:'CSPARK_OBSERVATIONS 2 %s %s\n' % (r.observed_at_ms,len(r.queries))+'\n'.join(' '.join(map(quote,[x.id,x.state,x.phase]))+' %s %s %s ' % (x.created_ms,x.started_ms,x.finished_ms)+' '.join(map(quote,[x.detail,x.execution_plan,x.events,'',x.stage_statistics,''])) for x in r.queries)
                 elif verb in ('register','register_with_lease'):
                     worker,incarnation,endpoint=t.text(),t.text(),t.text();host,port=endpoint.rsplit(':',1)
                     method='RegisterWorker';request=m.WorkerRegistrationRequest(worker_id=worker,incarnation=incarnation,endpoint=v.Endpoint(host=host,port=int(port)))
@@ -232,41 +232,36 @@ def call(connection, command, body='', timeout=5):
             t.end()
         elif command!=1:
             service='Worker'
-            if command==14:
-                method='Timings';request=m.Empty()
-                format_response=lambda r:'CSPARK_WORKER_TIMINGS 5 '+' '.join(str(getattr(r,k)) for k in ('completed_attempts','total_ns','input_fetch_ns','task_execute_ns','publication_ns','source_fetch_ns','exchange_fetch_ns','unknown_fetch_ns','source_bytes','exchange_bytes','unknown_bytes','process_user_ns','process_system_ns'))
-            else:
-                t=Tokens(body);incarnation=t.text();args=dict(incarnation=incarnation)
-                if command in (7,16):method='Capacity' if command==7 else 'Inventory';request=m.WorkerSession(**args);format_response=(lambda r:'%s %s %s' % (r.slots,r.running,r.queued)) if command==7 else inventory_text
-                elif command==2:
-                    # Saved task notation stays inside this test adapter.
-                    suffix=body[body.index('CSPARK_REMOTE'):];method='SubmitTask';request=m.SubmitTaskRequest(**args,task=convert('decode-remote',suffix,v.RemoteTask));format_response=lambda r:r.state
-                elif command in (3,8,17):
-                    method={3:'TaskStatus',8:'CancelTask',17:'AttemptTimings'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
-                    if command==3:
-                        format_response=lambda r:'%s %s %s %s%s' % (r.state,r.executions,quote(r.detail),quote(manifest_text(r.result) if r.HasField('result') else ''),' '+str(r.failed_input) if r.HasField('failed_input') else '')
-                    elif command==8:format_response=lambda r:r.state
-                    else:format_response=lambda r:'CSPARK_ATTEMPT_TIMINGS 1 %s %s %s %s %s %s %s' % (int(r.ready),r.started_ms,r.finished_ms,r.total_ns,r.input_fetch_ns,r.task_execute_ns,r.publication_ns)
-                elif command==9:method='CloseQuery';request=m.QueryRequest(**args,query_id=t.text());format_response=lambda r:r.state
-                elif command==19:
-                    action=t.text()
-                    if action=='get':method='Resources';request=m.WorkerSession(**args)
-                    elif action=='set':method='ConfigureResources';request=m.ConfigureResourcesRequest(**args,expected_revision=t.number(),request_id=t.text(),config=convert('decode-resources',t.text(),v.WorkerResourceConfig))
-                    else:raise ValueError('invalid resource fixture operation')
-                    format_response=lambda r:convert('encode-resource-status',r.SerializeToString())
-                elif command==20:method='OutputMetadata';request=m.OutputMetadataRequest(**args,result=convert('decode-manifest',t.text(),v.ResultManifest));format_response=lambda r:'CSPARK_OUTPUT_HASHES 1 %s ' % len(r.sha256)+' '.join(map(quote,r.sha256))
-                elif command==21:
-                    action=t.text();method={'hold':'RetainResult','renew':'RenewResult','renew_query':'RenewResults','release':'ReleaseResult','release_query':'ReleaseResults'}[action]
-                    if action=='hold':
-                        duration,index,digest,manifest=t.number(),t.number(),t.text(),t.text();request=m.RetainResultRequest(**args,lease_ms=duration,output=index,sha256=digest,result=convert('decode-manifest',manifest,v.ResultManifest))
-                    else:
-                        request=m.ResultLeaseRequest(**args)
-                        if action.startswith('renew'):request.lease_ms=t.number()
-                        if action.endswith('query'):request.query_id=t.text()
-                        else:request.key=t.text()
-                    format_response=lambda r:r.state
-                else:raise ValueError('unsupported fixture worker command '+str(command))
-                if command!=2:t.end()
+            t=Tokens(body);incarnation=t.text();args=dict(incarnation=incarnation)
+            if command in (7,16):method='Capacity' if command==7 else 'Inventory';request=m.WorkerSession(**args);format_response=(lambda r:'%s %s %s' % (r.slots,r.running,r.queued)) if command==7 else inventory_text
+            elif command==2:
+                # Saved task notation stays inside this test adapter.
+                suffix=body[body.index('CSPARK_REMOTE'):];method='SubmitTask';request=m.SubmitTaskRequest(**args,task=convert('decode-remote',suffix,v.RemoteTask));format_response=lambda r:r.state
+            elif command in (3,8):
+                method={3:'TaskStatus',8:'CancelTask'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
+                if command==3:
+                    format_response=lambda r:'%s %s %s %s%s' % (r.state,r.executions,quote(r.detail),quote(manifest_text(r.result) if r.HasField('result') else ''),' '+str(r.failed_input) if r.HasField('failed_input') else '')
+                elif command==8:format_response=lambda r:r.state
+            elif command==9:method='CloseQuery';request=m.QueryRequest(**args,query_id=t.text());format_response=lambda r:r.state
+            elif command==19:
+                action=t.text()
+                if action=='get':method='Resources';request=m.WorkerSession(**args)
+                elif action=='set':method='ConfigureResources';request=m.ConfigureResourcesRequest(**args,expected_revision=t.number(),request_id=t.text(),config=convert('decode-resources',t.text(),v.WorkerResourceConfig))
+                else:raise ValueError('invalid resource fixture operation')
+                format_response=lambda r:convert('encode-resource-status',r.SerializeToString())
+            elif command==20:method='OutputMetadata';request=m.OutputMetadataRequest(**args,result=convert('decode-manifest',t.text(),v.ResultManifest));format_response=lambda r:'CSPARK_OUTPUT_HASHES 1 %s ' % len(r.sha256)+' '.join(map(quote,r.sha256))
+            elif command==21:
+                action=t.text();method={'hold':'RetainResult','renew':'RenewResult','renew_query':'RenewResults','release':'ReleaseResult','release_query':'ReleaseResults'}[action]
+                if action=='hold':
+                    duration,index,digest,manifest=t.number(),t.number(),t.text(),t.text();request=m.RetainResultRequest(**args,lease_ms=duration,output=index,sha256=digest,result=convert('decode-manifest',manifest,v.ResultManifest))
+                else:
+                    request=m.ResultLeaseRequest(**args)
+                    if action.startswith('renew'):request.lease_ms=t.number()
+                    if action.endswith('query'):request.query_id=t.text()
+                    else:request.key=t.text()
+                format_response=lambda r:r.state
+            else:raise ValueError('unsupported fixture worker command '+str(command))
+            if command!=2:t.end()
         response=typed_call(connection,service,method,request,timeout)
         result=format_response(response)
         if service=='Cluster':result=label_text(connection,result)

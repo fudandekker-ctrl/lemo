@@ -121,7 +121,6 @@ void assemble_execution_regions(LoweringResult &result, const PreparedPhysicalPl
             }
             auto composition = compositions.find(key);
             if (composition == compositions.end()) {
-                PlanningTraceScope region_trace("planning.region_materialize");
                 NativeTaskRegion region;
                 for (auto &node : nodes) region.nodes.push_back(
                     {node.identity,*node.fragment,std::move(node.inputs)});

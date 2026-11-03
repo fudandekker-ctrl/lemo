@@ -43,9 +43,7 @@ def observations(master):
     for row in value.queries:
         q={'id':row.id,'status':row.state,'phase':row.phase,'observed_at':value.observed_at_ms/1000,
            'created_at':row.created_ms/1000 or None,'started_at':row.started_ms/1000 or None,'finished_at':row.finished_ms/1000 or None,
-           'error':row.detail,'plan':row.execution_plan,'events':row.events,'stage_statistics':row.stage_statistics,'task_timings':row.task_timings}
-        try:q['timings']=json.loads(row.coordinator_timings)
-        except json.JSONDecodeError:q['timings']=None
+           'error':row.detail,'plan':row.execution_plan,'events':row.events,'stage_statistics':row.stage_statistics}
         result.append(q)
     return sorted(result,key=lambda q:q['created_at'],reverse=True)
 

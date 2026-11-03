@@ -90,7 +90,7 @@ Q14 Stage未归属仅余.019340s，Q64 .008750s；Stage外其他边界约.236s/.
 所有观测只作诊断，不参与执行授权或恢复。原先control coverage语义保持，
 新增dag_poll作为嵌套诊断，不改变既有coverage mask。
 
-`python3 scripts/summarize_sql_breakdown.py RUN_DIRECTORY`读取现有report/query-cycles、
+历史文件汇总工具（已随 RPC 边界追踪收敛移除）读取现有report/query-cycles、
 PG日志、Gateway/service timeline、coordinator/control intervals和Worker本地区间，
 输出sql-breakdown.json；拒绝不完整覆盖、dropped spans和Stage标量/区间不一致。
 `--self-test`覆盖并发准备/结果不重复相加、流水分类继承及提交RPC/规划重叠去重。

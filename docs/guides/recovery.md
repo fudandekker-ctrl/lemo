@@ -10,7 +10,7 @@
 
 ## 失败诊断留存
 
-QueryService 在正常释放 failed 查询时（显式 release 或租约清理），默认先在服务的 `logs/failures/<query-id>/` 尽力留存摘要，再继续原结果/目录清理。`failure.txt`（私有文本格式 `CSPARK_QUERY_FAILURE 1`、advisory）含查询ID、SQLSTATE、阶段、时间及原异常最多4096字节；不附加SQL或执行计划正文。可用的原AQE快照完整复制为 `aqe-diagnostics.json`（最多256KiB），记录retained/missing/unavailable/oversized；不截断JSON。存在外部诊断目录配置时从原导出位置读取。原事件日志仅保留最后32KiB为 `events-tail.log`。缺失可来自未进入执行、关闭观察或导出失败，不推断优化没发生。
+QueryService 在正常释放 failed 查询时（显式 release 或租约清理），默认先在服务的 `logs/failures/<query-id>/` 尽力留存摘要，再继续原结果/目录清理。`failure.txt`（私有文本格式 `CSPARK_QUERY_FAILURE 1`、advisory）含查询ID、SQLSTATE、阶段、时间及原异常最多4096字节；不附加SQL或执行计划正文。原事件日志仅保留最后32KiB为 `events-tail.log`。不再归档内部阶段 trace 或 AQE 诊断文件；错误摘要和事件缺失不能推断优化没有发生。
 
 每个服务根目录跨会话正常情况下最多保留16个失败目录，按归档目录时间淘汰；不同于Spark按SQL完成时间的状态库淘汰。先在隐藏临时目录写完整摘要，再重命名公开，失败尽力清理临时目录。专用归档锁仅串行诊断操作，在原服务状态锁外使用；不改变取消、Attempt选择、发布围栏或释放条件。成功/取消查询不新增失败摘要。归档失败只在服务日志提示query ID，不能阻止清理或替换原SQL错误。临时服务会话与日志分别管理；重启回收旧临时会话，日志不随其删除。
 

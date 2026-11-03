@@ -155,7 +155,7 @@ def main():
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
     parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
-    parser.add_argument('--telemetry', action='store_true', help='retain query/task telemetry and per-query Worker counter snapshots')
+    parser.add_argument('--telemetry', action='store_true', help='enable RPC boundary tracing in process logs and retain Worker transport counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
@@ -201,16 +201,14 @@ def main():
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
     sockets = Path(tempfile.mkdtemp(prefix='cspark-tpcds-'))
-    diagnostic_root = output / 'telemetry'
-    if args.telemetry:
-        diagnostic_root.mkdir()
+
 
     def save():
         (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
 
     def run(argv):
         result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
-                                env=dict(os.environ, CSPARK_QUERY_TRACE='1' if args.telemetry else '0', CSPARK_QUERY_TRACE_DIR=str(diagnostic_root) if args.telemetry else '',
+                                env=dict(os.environ, CSPARK_QUERY_TRACE='1' if args.telemetry else '0',
                                          CSPARK_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
@@ -221,8 +219,7 @@ def main():
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
                                    env=dict(os.environ, CSPARK_WORKER_SLOTS='1',
-                                            CSPARK_QUERY_TRACE='1' if args.telemetry else '0',
-                                            CSPARK_QUERY_TRACE_DIR=str(diagnostic_root) if args.telemetry else ''))
+                                            CSPARK_QUERY_TRACE='1' if args.telemetry else '0'))
         children.append(process)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -302,13 +299,8 @@ def main():
                 (output / f'q{number:02}-explain.json').write_text(
                     json.dumps({'rows': explained, 'errors': explain_errors}, ensure_ascii=False, indent=2) + '\n')
             if not errors:
-                known_diagnostics = set(diagnostic_root.iterdir()) if args.telemetry else set()
                 if args.telemetry:
                     row['worker_before'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
-                    prepare_before = len(re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
-                                                   (frontend / 'postgres.log').read_text(errors='replace')))
-                    phases_before = len(re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
-                                                  (frontend / 'postgres.log').read_text(errors='replace')))
                 request_begin = time.monotonic()
                 request_epoch_ns = time.time_ns()
                 actual, errors, description, _ = client.query(sql)
@@ -318,22 +310,6 @@ def main():
                     row['request_end_unix_ns'] = request_epoch_ns + round(row['request_seconds'] * 1e9)
                 if args.telemetry:
                     row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
-                    prepares = re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
-                                          (frontend / 'postgres.log').read_text(errors='replace'))[prepare_before:]
-                    row['portal_prepare_capture_count'] = len(prepares)
-                    if len(prepares) == 1:
-                        row['portal_prepare_ns'] = int(prepares[0])
-                    phases = re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
-                                        (frontend / 'postgres.log').read_text(errors='replace'))[phases_before:]
-                    row['frontend_phases'] = {}
-                    for name, elapsed in phases:
-                        item = row['frontend_phases'].setdefault(name, {'calls': 0, 'ns': 0})
-                        item['calls'] += 1
-                        item['ns'] += int(elapsed)
-                    created = sorted(set(diagnostic_root.iterdir()) - known_diagnostics)
-                    row['diagnostic_queries'] = [str(p.relative_to(output)) for p in created]
-                    row['coordinator_timing_captured'] = bool(created) and all(
-                        (p / 'coordinator-timings.json').exists() for p in created)
                 row['execution'] = 'failed' if errors else 'succeeded'; row['errors'] = errors
                 if not errors:
                     try:

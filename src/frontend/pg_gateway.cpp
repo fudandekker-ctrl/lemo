@@ -1,5 +1,4 @@
 #include "cspark/frontend/pg_bridge.h"
-#include "cspark/common/wall_intervals.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/plan/native_analysis.hpp"
 #include "cspark/protocol/write_result.hpp"
@@ -129,12 +128,7 @@ struct Session {
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     std::thread thread;uint64_t sequence=0,affected=0;
-    WallIntervals intervals;
-    bool submission_attempted=false,submission_accepted=false;
-    uint64_t refresh_ns=0,submit_ns=0,query_wait_ns=0,open_ns=0,fetch_rpc_ns=0,fetch_calls=0,cleanup_ns=0;
-    static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
-    }
+
     Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds)
         :client(Endpoint::parse(endpoint),rpc_timeout()),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
         limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
@@ -202,18 +196,18 @@ struct Session {
         }
     }
     void execute(){
-        {auto phase=intervals.scope("refresh");refresh();}
+        {refresh();}
         if(stopping)throw GatewayError("57014","query cancelled");
         {
-            auto phase=intervals.scope("submit");submission_attempted=true;
+
             // Preserve master-assigned identity and non-replayed submission.
             const auto assigned=statement.insert_target?client.submit_write(operation,partitions,principal,statement):
                 client.submit_plan(partitions,principal,plan,true);
             {std::lock_guard<std::mutex> lock(mutex);id=assigned;}
-            submission_accepted=true;
+
         }
         {
-            auto phase=intervals.scope("query_wait");
+
             for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
         }
         if(statement.insert_target){
@@ -222,7 +216,7 @@ struct Session {
                     result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
         }
-        auto d=[&]{auto phase=intervals.scope("open");return call([&]{return client.open_result(id,cursor,limits);});}();
+        auto d=[&]{return call([&]{return client.open_result(id,cursor,limits);});}();
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
         auto heartbeat=std::chrono::steady_clock::now();
         while(!stopping){
@@ -231,8 +225,8 @@ struct Session {
                 if(stopping)break;fetch=want;want=false;
             }
             if(fetch){
-                ++fetch_calls;
-                const auto response=[&]{auto phase=intervals.scope("fetch_rpc");return call([&]{return client.fetch_batch(id,cursor,sequence);});}();
+
+                const auto response=[&]{return call([&]{return client.fetch_batch(id,cursor,sequence);});}();
                 if(response.has_pending()) {
                     std::unique_lock<std::mutex> lock(mutex);want=true;
                     wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
@@ -254,31 +248,13 @@ struct Session {
         for(int i=0;i<3;++i)try{client.release_query(id);break;}catch(...){}
     }
     void run() noexcept {
-        const auto started=std::chrono::steady_clock::now();
         CsparkPgError result{};
         if(guard(&result,[&]()->void *{
             try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+operation+"; "+e.what());throw;}
             return this;
         })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
-        const auto cleanup_started=std::chrono::steady_clock::now();
-        cleanup();cleanup_ns=elapsed(cleanup_started);intervals.record("cleanup",cleanup_started);
-        intervals.record("session",started);
-        if (const auto sink=cspark_query_trace_directory(); cspark_query_trace_enabled() && sink && *sink) {
-            try {
-                const auto directory=std::filesystem::path(sink)/(id.empty()?operation:id);
-                std::filesystem::create_directories(directory);
-                std::ofstream out(directory/"gateway-timings.json");
-                refresh_ns=intervals.duration_ns("refresh");submit_ns=intervals.duration_ns("submit");
-                query_wait_ns=intervals.duration_ns("query_wait");open_ns=intervals.duration_ns("open");fetch_rpc_ns=intervals.duration_ns("fetch_rpc");
-                out << "{\"version\":2,\"operation_id\":\"" << operation << "\",\"query_id\":\"" << id << "\",\"submission_attempted\":" << (submission_attempted?"true":"false")
-                    << ",\"submission_accepted\":" << (submission_accepted?"true":"false") << ",\"outcome\":\"" << (failed ? (!std::strcmp(failure.sqlstate,"57014")?"cancelled":"failed") : (batch.end?"completed":"closed_early")) << "\",\"session_ns\":" << elapsed(started)
-                    << ",\"refresh_ns\":" << refresh_ns << ",\"submit_ns\":" << submit_ns
-                    << ",\"query_wait_ns\":" << query_wait_ns << ",\"open_ns\":" << open_ns
-                    << ",\"fetch_rpc_ns\":" << fetch_rpc_ns << ",\"fetch_calls\":" << fetch_calls
-                    << ",\"cleanup_ns\":" << cleanup_ns << ",\"timeline\":";
-                intervals.write_json(out);out << "}\n";
-            } catch (...) {}
-        }
+        cleanup();
+
     }
 };
 }
@@ -333,6 +309,7 @@ void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
 void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
 int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}return s.ready?1:0;}
 uint64_t cspark_pg_session_affected(const void *p){return p?static_cast<const cspark::Session *>(p)->affected:0;}
+const char *cspark_pg_session_query_id(void *p){if(!p)return nullptr;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);return s.id.empty()?nullptr:s.id.c_str();}
 const char *cspark_pg_session_operation(const void *p){return p?static_cast<const cspark::Session *>(p)->operation.c_str():nullptr;}
 uint32_t cspark_pg_session_rows(const void *p){return p?static_cast<const cspark::Session *>(p)->batch.rows.size():0;}
 int cspark_pg_session_end(const void *p){return p && static_cast<const cspark::Session *>(p)->batch.end;}
