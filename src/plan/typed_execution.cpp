@@ -337,7 +337,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 31 || stage.native_fragment->format_version == 32), "native Stage requires supported format 2 through 32 (18 retired)");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 31 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33), "native Stage requires supported format 2 through 33 (18 retired)");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -649,7 +649,21 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
     const auto same_key=[](const NativeTopNKey &a,const NativeTopNKey &b){return a.column_index==b.column_index && a.descending==b.descending && a.nulls_first==b.nulls_first;};
     for(const auto &stage:plan.stages)if(stage.native_fragment && stage.native_fragment->range){
         const auto &fragment=*stage.native_fragment;const auto &range=*fragment.range;
-        if(range.role==NativeRangeRole::Bounds){
+        if(range.role==NativeRangeRole::LocalBounds){
+            require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
+                "native Range summary must publish only local extrema");
+            std::optional<std::pair<uint32_t,uint32_t>> evaluated; std::set<Block> actual;
+            for(const auto &task:stage.tasks){
+                require(task.input_ports.size()==1,"native Range summary input arity");
+                const auto &read=range_read(task,range.data_port);
+                require(read.kind==PartitionReadKind::Narrow && !read.exchange && read.inputs.size()==1,"native Range summary must consume one original partition");
+                const auto parent=range_parent(task,read);
+                require(!evaluated || *evaluated==parent,"native Range summary mixes evaluated bags");evaluated=parent;
+                const auto &ref=*task.inputs.at(read.inputs.front()).producer;
+                require(!ref.partition && ref.task_id==task.id && actual.emplace(ref.task_id,ref.port,ref.partition).second,"native Range summary duplicate/remapped partition");
+            }
+            require(evaluated && actual==emitted(evaluated->first,evaluated->second),"native Range summary incomplete original bag");
+        }else if(range.role==NativeRangeRole::Bounds || range.role==NativeRangeRole::MergedBounds){
             require(stage.id!=plan.result_stage && stage.tasks.size()==1 && stage.tasks[0].input_ports.size()==1 && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Broadcast,"native Range Bounds must gather once and broadcast");
             const auto &task=stage.tasks[0];const auto &read=range_read(task,range.data_port);
             require(read.kind==PartitionReadKind::Gather,"native Range Bounds requires complete Gather");
@@ -668,13 +682,33 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 for(auto index:data.inputs){const auto &ref=*task.inputs[index].producer;require(!ref.partition && actual.emplace(ref.task_id,ref.port,ref.partition).second,"native Range Route duplicate/partitioned evaluated block");}
             }
             require(evaluated && bounds_binding && actual==emitted(evaluated->first,evaluated->second),"native Range Route incomplete evaluated bag");
-            const auto &bounds_stage=*stages.at(bounds_binding->first);require(bounds_stage.native_fragment && bounds_stage.native_fragment->range && bounds_stage.native_fragment->range->role==NativeRangeRole::Bounds,"native Range requires proven min/max Bounds");
+            const auto &bounds_stage=*stages.at(bounds_binding->first);
+            require(bounds_stage.native_fragment && bounds_stage.native_fragment->range,"native Range requires proven extrema Bounds");
             const auto &bound_contract=*bounds_stage.native_fragment->range;
-            require(bound_contract.buckets==range.buckets && bound_contract.keys.size()==1 && same_key(bound_contract.keys[0],range.keys[0]),"native Range Bounds key/count mismatch");
-            require(bounds_stage.tasks.size()==1 && range_parent(bounds_stage.tasks[0],range_read(bounds_stage.tasks[0],bound_contract.data_port))==*evaluated,"native Range Bounds uses another evaluated bag");
+            const bool merged=bound_contract.role==NativeRangeRole::MergedBounds;
+            require(bound_contract.role==NativeRangeRole::Bounds || merged,"native Range bounds role");
+            require(bound_contract.key_type_identity==range.key_type_identity && bound_contract.buckets==range.buckets && bounds_stage.tasks.size()==1,"native Range Bounds bucket/domain mismatch");
+            auto bound_parent=range_parent(bounds_stage.tasks[0],range_read(bounds_stage.tasks[0],bound_contract.data_port));
+            const NativeTaskFragment *origin=bounds_stage.native_fragment.operator->();
+            uint32_t origin_port=bound_contract.data_port;
+            if(merged){
+                require(bound_contract.keys.size()==2 && bound_contract.keys[0].column_index==0 && bound_contract.keys[1].column_index==1,
+                    "native Range merged extrema fields differ");
+                const auto &summary=*stages.at(bound_parent.first);
+                require(summary.native_fragment && summary.native_fragment->range && summary.native_fragment->range->role==NativeRangeRole::LocalBounds,
+                    "native Range merged Bounds lack local extrema proof");
+                const auto &local=*summary.native_fragment->range;
+                require(local.key_type_identity==range.key_type_identity && local.buckets==range.buckets && local.keys.size()==1 && same_key(local.keys.front(),range.keys.front()) &&
+                    std::all_of(bound_contract.keys.begin(),bound_contract.keys.end(),[&](const auto &key){return key.descending==range.keys[0].descending && key.nulls_first==range.keys[0].nulls_first;}),
+                    "native Range local/merged key proof differs");
+                require(!summary.tasks.empty(),"native Range summary has no original partitions");
+                bound_parent=range_parent(summary.tasks.front(),range_read(summary.tasks.front(),local.data_port));
+                origin=summary.native_fragment.operator->();origin_port=local.data_port;
+            }else require(bound_contract.keys.size()==1 && same_key(bound_contract.keys[0],range.keys[0]),"native Range Bounds key/count mismatch");
+            require(bound_parent==*evaluated,"native Range Bounds uses another evaluated bag");
             const auto data_source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &source){return source.port==range.data_port;});
-            const auto bound_source=std::find_if(bounds_stage.native_fragment->sources.begin(),bounds_stage.native_fragment->sources.end(),[&](const auto &source){return source.port==bound_contract.data_port;});
-            require(data_source!=fragment.sources.end() && bound_source!=bounds_stage.native_fragment->sources.end() && data_source->schema==bound_source->schema,"native Range Bounds/data schema differs");
+            const auto bound_source=std::find_if(origin->sources.begin(),origin->sources.end(),[&](const auto &source){return source.port==origin_port;});
+            require(data_source!=fragment.sources.end() && bound_source!=origin->sources.end() && data_source->schema==bound_source->schema,"native Range Bounds/data schema differs");
         }else{
             require(range.role==NativeRangeRole::Sort && stage.id==plan.result_stage && stage.exchanges.empty() && stage.tasks.size()==range.buckets,"native Range Sort must own terminal bucket domain");
             std::optional<std::pair<uint32_t,uint32_t>> route_binding;
@@ -687,7 +721,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 require(actual==expected,"native Range Sort incomplete bucket");
             }
             const auto &route_stage=*stages.at(route_binding->first);require(route_stage.native_fragment && route_stage.native_fragment->range && route_stage.native_fragment->range->role==NativeRangeRole::Route,"native Range Sort unproven Route");
-            const auto &route=*route_stage.native_fragment->range;require(route.buckets==range.buckets && route.bucket_column==range.bucket_column && route.keys.size()==range.keys.size() && std::equal(route.keys.begin(),route.keys.end(),range.keys.begin(),same_key),"native Range Sort routing/order mismatch");
+            const auto &route=*route_stage.native_fragment->range;require(route.key_type_identity==range.key_type_identity && route.buckets==range.buckets && route.bucket_column==range.bucket_column && route.keys.size()==1 && !range.keys.empty() && same_key(route.keys.front(),range.keys.front()),"native Range Sort routing/order mismatch");
         }
     }
     std::map<uint32_t, std::set<uint32_t>> dependencies;

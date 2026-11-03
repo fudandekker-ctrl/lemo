@@ -4,6 +4,8 @@ NativeRegionInput range_input(uint32_t port, p::OutputRef parent, const p::Draft
     NativeTaskSource source{next_proxy++, "physical-range-input-" + std::to_string(session.value) + "-" +
         std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
     auto proxy = native_source_definition(source);
+    const auto &columns = draft.plan().output(parent).columns;
+    for (size_t i=0;i<columns.size();++i) proxy.types[i]=computational_type(columns[i]);
     register_native_fragment_source(*connection, proxy);
     return {port,parent,std::move(proxy)};
 }
@@ -52,7 +54,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
                                           const std::vector<uint32_t> &path) {
     if (op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY || buckets <= 1) return {};
     auto &original_order = op.Cast<d::LogicalOrder>();
-    if (original_order.orders.size() != 1 || op.children.size() != 1) return {};
+    if (original_order.orders.empty() || op.children.size() != 1) return {};
     const auto &order = original_order.orders.front();
     if (order.expression->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
         !native_range_type(order.expression->GetReturnType()) ||
@@ -67,20 +69,51 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     const p::SortKey selected{key,descending,nulls_first,comparison(key_type)};
     const auto data_columns = draft.plan().output(data_ref).columns;
     const auto business_columns = inherited_columns(op,{data_ref},draft);
-    auto gather = range_description({data_ref},data_columns,draft,false);
-    const p::OutputRef gather_ref{gather.id,0};
-    p::ExchangeSpec gather_spec; gather_spec.mode = p::ExchangeMode::Gather; gather_spec.buckets = 1;
-    draft.add_node(std::make_unique<p::ExchangeNode>(gather,gather_spec));
     p::Columns bounds_columns;
     for (const auto *name : {"__range_low","__range_high"})
         bounds_columns.push_back({allocate_id<p::ValueId>(next_value),name,data_columns[key.ordinal].type,true,
             p::ValueRole::BoundsMetadata,comparison(key_type)});
-    auto bounds = range_description({gather_ref},bounds_columns,draft,true);
+    auto summary = range_description({data_ref},bounds_columns,draft,true);
+    const p::BoundsId bounds_id(summary.id.value);
+    const p::OutputRef summary_ref{summary.id,0};
+    p::BoundsSpec summary_spec{bounds_id,{selected},buckets,p::BoundsAlgorithm::LocalExtremaV1};
+    auto summary_input = range_input(0,data_ref,draft);
+    auto summary_query = connection->TableFunction(native_source_function(summary_input.proxy.port))->GetQueryNode();
+    NativeLogicalPlan summary_body;
+    connection->context->RunFunctionInTransaction([&] {
+        auto binder = d::Binder::CreateBinder(*connection->context);
+        auto seed = binder->Bind(*summary_query); seed.plan->ResolveOperatorTypes();
+        const auto bindings = seed.plan->GetColumnBindings();
+        d::vector<d::unique_ptr<d::Expression>> aggregates;
+        d::FunctionBinder functions(*binder);
+        for (const auto *name : {"min","max"}) {
+            auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection->context,
+                d::QualifiedName("system","main",d::Identifier(name)));
+            auto function = entry.functions.GetFunctionByArguments(*connection->context,{key_type});
+            d::vector<d::unique_ptr<d::Expression>> arguments;
+            arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[key.ordinal]));
+            aggregates.push_back(functions.BindAggregateFunction(std::move(function),std::move(arguments)));
+        }
+        auto aggregate = d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(),binder->GenerateTableIndex(),std::move(aggregates));
+        aggregate->children.push_back(std::move(seed.plan)); aggregate->ResolveOperatorTypes();
+        summary_body = native_plan(std::move(aggregate),bounds_columns);
+    });
+    const auto summary_bindings = summary_body.root->GetColumnBindings();
+    remember_range(summary,std::move(summary_body),{summary_input},summary_bindings);
+    auto summary_node = std::make_unique<p::RangeSummaryNode>(summary,summary_spec);
+    freeze_computation(*summary_node); draft.add_node(std::move(summary_node));
+    auto gather = range_description({summary_ref},bounds_columns,draft,false);
+    const p::OutputRef gather_ref{gather.id,0};
+    p::ExchangeSpec gather_spec; gather_spec.mode = p::ExchangeMode::Gather; gather_spec.buckets = 1;
+    draft.add_node(std::make_unique<p::ExchangeNode>(gather,gather_spec));
+    auto merged_columns = bounds_columns;
+    for (auto &column : merged_columns) column.value = allocate_id<p::ValueId>(next_value);
+    auto bounds = range_description({gather_ref},merged_columns,draft,true);
     bounds.inputs[0].domain = p::ConsumptionDomain::Complete;
-    const p::BoundsId bounds_id(bounds.id.value);
     const p::OutputRef bounds_ref{bounds.id,0};
-    auto bounds_key = selected; bounds_key.value.output = gather_ref;
-    p::BoundsSpec bounds_spec{bounds_id,{bounds_key},buckets,p::BoundsAlgorithm::ExistingNativeRangeV1};
+    auto low_key = selected; low_key.value = {gather_ref,0,bounds_columns[0].value};
+    auto high_key = selected; high_key.value = {gather_ref,1,bounds_columns[1].value};
+    p::BoundsSpec bounds_spec{bounds_id,{low_key,high_key},buckets,p::BoundsAlgorithm::MergedExtremaV1};
     auto bounds_input = range_input(0,gather_ref,draft);
     auto bounds_query = connection->TableFunction(native_source_function(bounds_input.proxy.port))->GetQueryNode();
     NativeLogicalPlan bounds_body;
@@ -95,7 +128,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
                 d::QualifiedName("system","main",d::Identifier(name)));
             auto function = entry.functions.GetFunctionByArguments(*connection->context,{key_type});
             d::vector<d::unique_ptr<d::Expression>> arguments;
-            arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[key.ordinal]));
+            arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[name == std::string("min") ? 0 : 1]));
             aggregates.push_back(functions.BindAggregateFunction(std::move(function),std::move(arguments)));
         }
         auto aggregate = d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(),binder->GenerateTableIndex(),std::move(aggregates));
@@ -106,7 +139,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     remember_range(bounds,std::move(bounds_body),{bounds_input},bounds_bindings);
     auto bounds_node = std::make_unique<p::RangeBoundsNode>(bounds,bounds_spec);
     freeze_computation(*bounds_node); draft.add_node(std::move(bounds_node));
-    auto broadcast = range_description({bounds_ref},bounds_columns,draft,false);
+    auto broadcast = range_description({bounds_ref},merged_columns,draft,false);
     const p::OutputRef broadcast_ref{broadcast.id,0};
     p::ExchangeSpec broadcast_spec; broadcast_spec.mode = p::ExchangeMode::Broadcast; broadcast_spec.buckets = 1;
     draft.add_node(std::make_unique<p::ExchangeNode>(broadcast,broadcast_spec));
@@ -159,7 +192,13 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     auto sorted = range_description({exchange_ref},business_columns,draft,true);
     const p::OutputRef result{sorted.id,0};
     auto sort_key = selected; sort_key.value.output = exchange_ref;
-    p::OrderSpec sort_spec{{sort_key},p::OrderScope::PartitionLocal};
+    p::SortKeys full_order;
+    for (const auto &item : original_order.orders) {
+        const auto value = value_ref(*item.expression,*op.children.front(),data_ref,draft);
+        full_order.push_back({{exchange_ref,value.ordinal,value.value},item.type==d::OrderType::DESCENDING,
+            item.null_order==d::OrderByNullType::NULLS_FIRST,comparison(item.expression->GetReturnType())});
+    }
+    p::OrderSpec sort_spec{full_order,p::OrderScope::PartitionLocal};
     auto sort_input = range_input(0,exchange_ref,draft);
     auto sorted_query = connection->TableFunction(native_source_function(sort_input.proxy.port))->GetQueryNode();
     const auto original_child_bindings = op.children.front()->GetColumnBindings();
@@ -170,7 +209,10 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         auto seed = binder->Bind(*sorted_query); seed.plan->ResolveOperatorTypes();
         const auto bindings = seed.plan->GetColumnBindings();
         d::vector<d::BoundOrderByNode> orders;
-        orders.emplace_back(order.type,order.null_order,d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[key.ordinal]));
+        for (const auto &item : original_order.orders) {
+            const auto value = value_ref(*item.expression,*op.children.front(),data_ref,draft);
+            orders.emplace_back(item.type,item.null_order,d::make_uniq<d::BoundColumnRefExpression>(item.expression->GetReturnType(),bindings[value.ordinal]));
+        }
         auto local_sort = d::make_uniq<d::LogicalOrder>(std::move(orders));
         local_sort->children.push_back(std::move(seed.plan)); local_sort->ResolveOperatorTypes();
         d::vector<d::unique_ptr<d::Expression>> fields;
@@ -188,6 +230,6 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     auto sorted_node = std::make_unique<p::SortNode>(sorted,sort_spec);
     freeze_computation(*sorted_node);
     draft.add_node(std::move(sorted_node));
-    semantic_order[result] = remap_order({sort_key},result,business_columns);
+    semantic_order[result] = remap_order(full_order,result,business_columns);
     return result;
 }

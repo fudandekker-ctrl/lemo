@@ -265,6 +265,31 @@ int main() {
                 wrong=candidate;wrong.topn->offset=1;rejects([&]{validate_native_task_fragment(wrong);});
             }
             {
+                auto summary=identity;summary.format_version=33;summary.output_lineage.clear();summary.state_codec=false;
+                summary.partitioning={NativePartitionScope::RowLocal,{}};
+                const auto port=summary.sources.front().port;
+                auto low=summary.sources.front().schema.front();low.id=1;low.name="low";low.nullable=true;
+                auto high=low;high.id=2;high.name="high";summary.output_schema={low,high};
+                summary.range=NativeRangeContract{NativeRangeRole::LocalBounds,3,port,0,0,{{0,false,true}},"duckdb-v2.0.0:BIGINT"};
+                auto sample_task=task;sample_task.native_fragment=summary;
+                TaskInput empty;empty.empty=true;sample_task.inputs={empty};sample_task.input_ports={{port,{0}}};
+                const auto wire=encode_task_spec(sample_task);
+                require(native_task_protocol(summary)==43 && !task_protocol_compatible(sample_task,42),"local extrema lost Task43 gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==wire,"local extrema protocol roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 43").size(),"CSPARK_TASK 42");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=summary;wrong.range->role=NativeRangeRole::MergedBounds;
+                rejects([&]{validate_native_task_fragment(wrong);});
+                auto codec=summary;codec.format_version=33;codec.state_codec=true;
+                codec.sources.front().schema.front().type={TypeKind::Blob};
+                for(auto &column:codec.output_schema)column.type={TypeKind::Blob};
+                sample_task.native_fragment=codec;
+                const auto typed=encode_task_spec(sample_task);
+                require(encode_task_spec(decode_task_spec(typed))==typed &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==typed,"typed Range protocol roundtrip");
+                codec.format_version=19;rejects([&]{validate_native_task_fragment(codec);});
+            }
+            {
                 auto groups=identity;groups.format_version=31;groups.state_codec=false;groups.output_lineage.clear();
                 groups.partitioning={NativePartitionScope::PartialGroups,{}};
                 check_fragment_size(groups);

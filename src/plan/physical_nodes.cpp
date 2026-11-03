@@ -23,7 +23,7 @@ void check_columns(const Columns &columns) {
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
         if (column.comparison.decoded_type)
-            require(column.role == ValueRole::NativeValue && column.comparison.decoded_type->IsComplete() &&
+            require((column.role == ValueRole::NativeValue || (column.role == ValueRole::BoundsMetadata && column.type.id()==duckdb::LogicalTypeId::BLOB)) && column.comparison.decoded_type->IsComplete() &&
                 !column.comparison.decoded_type->IsAggregateState(), "decoded comparison type requires a private native value");
         if (column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue)
             require(column.type.id() == duckdb::LogicalTypeId::BLOB, "aggregate state wire type must be BLOB");
@@ -213,6 +213,11 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         return a.mode == b.mode && a.computation == b.computation && same_keys(a.correlation,b.correlation) &&
             a.null_aware == b.null_aware && a.reject_multiple_rows == b.reject_multiple_rows &&
             a.independent_evaluation == b.independent_evaluation;
+    }
+    if (frozen.kind() == PhysicalNodeKind::RangeSummary) {
+        const auto &a = dynamic_cast<const RangeSummaryNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const RangeSummaryNode &>(selected).parameters();
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && same_order(a.order,b.order);
     }
     if (frozen.kind() == PhysicalNodeKind::RangeBounds) {
         const auto &a = dynamic_cast<const RangeBoundsNode &>(frozen).parameters();
@@ -665,10 +670,15 @@ void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription
         require(same_column(node.outputs.front().columns[i],node.inputs.front().columns[i]),
                 "WindowGroupLimit changed retained value/type/comparison");
 }
-void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");
-    require(spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
-    check_buckets(spec.buckets); check_order(spec.order, node); check_complete_domain(node);
+void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
+    const bool local = spec.algorithm == BoundsAlgorithm::LocalExtremaV1;
+    const bool merged = spec.algorithm == BoundsAlgorithm::MergedExtremaV1;
+    require((kind == PhysicalNodeKind::RangeSummary) == local, "Range summary algorithm/kind differs");
+    require(local || merged || spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
+    require(bool(spec.bounds) && spec.order.size() == (merged ? 2 : 1), "Range bounds key count/identity");
+    check_buckets(spec.buckets); check_order(spec.order, node);
+    if (!local) check_complete_domain(node);
+    else require(node.inputs.front().domain == ConsumptionDomain::PerPartition, "Range summary must be partition local");
     require(node.outputs.front().columns.size() == 2, "min/max bounds require two output columns");
     for (const auto &column : node.outputs.front().columns)
         require(column.role == ValueRole::BoundsMetadata, "bounds output is not metadata");

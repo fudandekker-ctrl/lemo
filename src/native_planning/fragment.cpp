@@ -1073,8 +1073,23 @@ bool range_ref(const d::Expression &expression,const d::ColumnBinding &binding,c
     if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return false;
     const auto &ref=expression.Cast<d::BoundColumnRefExpression>();return !ref.Depth() && ref.Binding()==binding && ref.GetReturnType()==type;
 }
+bool range_wire_ref(const d::Expression &expression,const d::ColumnBinding &binding,const d::LogicalType &type) {
+    if(range_ref(expression,binding,type))return true;
+    if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION)return false;
+    const auto &call=expression.Cast<d::BoundFunctionExpression>();const auto &args=call.GetChildren();
+    const auto name=call.Function().GetName().GetIdentifierName();
+    if((name==native_value_pack || name==native_state_pack) && args.size()==1 && native_value_codec_type(type) &&
+        call.GetReturnType()==d::LogicalType::BLOB) return range_ref(*args[0],binding,type);
+    if((name==native_value_unpack || name==native_state_unpack) && args.size()==2 && type==d::LogicalType::BLOB &&
+        native_value_codec_type(call.GetReturnType()) && args[1]->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT) {
+        const auto &value=args[1]->Cast<d::BoundConstantExpression>().GetValue();
+        return !value.IsNull() && value.type().id()==d::LogicalTypeId::TYPE &&
+            d::TypeValue::GetType(value)==call.GetReturnType() && range_ref(*args[0],binding,type);
+    }
+    return false;
+}
 const SourceData &range_source(d::LogicalOperator &node,uint32_t port) {
-    if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION && node.children.size()==1){auto &child=*node.children[0];const auto bindings=child.GetColumnBindings();require(node.expressions.size()==bindings.size(),"native range proxy projection width");for(size_t i=0;i<bindings.size();++i)require(range_ref(*node.expressions[i],bindings[i],child.types[i]),"native range proxy projection order");return range_source(child,port);}
+    if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION && node.children.size()==1){auto &child=*node.children[0];const auto bindings=child.GetColumnBindings();require(node.expressions.size()==bindings.size(),"native range proxy projection width");for(size_t i=0;i<bindings.size();++i)require(range_wire_ref(*node.expressions[i],bindings[i],child.types[i]),"native range proxy projection order");return range_source(child,port);}
     require(node.type==d::LogicalOperatorType::LOGICAL_GET && node.children.empty(),"native range requires direct source proxy");
     const auto &get=node.Cast<d::LogicalGet>();
     require(get.function.bind==bind_source && get.bind_data && !get.dynamic_filters && get.projected_input.empty() && !get.table_filters.HasFilters(),"native range source identity/pushdown");
@@ -1124,32 +1139,49 @@ std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std:
 }
 std::optional<NativeHashKey> range_output_key(d::LogicalOperator &node,d::ColumnBinding binding) {
     if(node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY && node.children.size()==1)return range_output_key(*node.children[0],binding);
-    if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION && node.children.size()==1){const auto bindings=node.GetColumnBindings();const auto found=std::find(bindings.begin(),bindings.end(),binding);if(found==bindings.end())return {};const auto &expression=*node.expressions[found-bindings.begin()];if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};return range_output_key(*node.children[0],expression.Cast<d::BoundColumnRefExpression>().Binding());}
+    if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION && node.children.size()==1){const auto bindings=node.GetColumnBindings();const auto found=std::find(bindings.begin(),bindings.end(),binding);if(found==bindings.end())return {};const auto *expression=node.expressions[found-bindings.begin()].get();if(expression->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION){const auto &call=expression->Cast<d::BoundFunctionExpression>();const auto &args=call.GetChildren();if(args.empty() || args[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};const auto &ref=args[0]->Cast<d::BoundColumnRefExpression>();if(!range_wire_ref(call,ref.Binding(),ref.GetReturnType()))return {};expression=args[0].get();}if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};return range_output_key(*node.children[0],expression->Cast<d::BoundColumnRefExpression>().Binding());}
     return source_key(node,binding);
+}
+std::string range_type_identity(const d::LogicalType &type) {
+    return "duckdb-v2.0.0:" + (native_value_codec_type(type)?native_value_type_identity(type):type.ToString());
+}
+void check_range_type(const NativeRangeContract &contract,const d::LogicalType &type) {
+    // Empty is retained only for the old clean scalar format19 contract.
+    require(contract.key_type_identity.empty() || contract.key_type_identity==range_type_identity(type),
+        "native Range computational type identity differs");
 }
 NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRangeContract &contract) {
     using O=d::LogicalOperatorType;
     require(contract.buckets>1 && contract.buckets<=4096 && !contract.keys.empty(),"native range buckets/keys");
-    if(contract.role==NativeRangeRole::Bounds){
-        require(!contract.bounds_port && !contract.bucket_column && contract.keys.size()==1 && !range_functions(root),"native range bounds role/schema");
+    if(contract.role==NativeRangeRole::Bounds || contract.role==NativeRangeRole::LocalBounds || contract.role==NativeRangeRole::MergedBounds){
+        const bool merged = contract.role==NativeRangeRole::MergedBounds;
+        require(!contract.bounds_port && !contract.bucket_column && contract.keys.size()==(merged?2:1) && !range_functions(root),"native range bounds role/schema");
         auto *aggregate=&root;
-        while(aggregate->type==O::LOGICAL_PROJECTION && aggregate->children.size()==1){const auto bindings=aggregate->children[0]->GetColumnBindings();require(aggregate->expressions.size()==2 && bindings.size()==2,"native range bounds projection width");for(size_t i=0;i<2;++i)require(range_ref(*aggregate->expressions[i],bindings[i],aggregate->children[0]->types[i]),"native range bounds output order");aggregate=aggregate->children[0].get();}
+        while(aggregate->type==O::LOGICAL_PROJECTION && aggregate->children.size()==1){const auto bindings=aggregate->children[0]->GetColumnBindings();require(aggregate->expressions.size()==2 && bindings.size()==2,"native range bounds projection width");for(size_t i=0;i<2;++i)require(range_wire_ref(*aggregate->expressions[i],bindings[i],aggregate->children[0]->types[i]),"native range bounds output order");aggregate=aggregate->children[0].get();}
         require(aggregate->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size()==1 && aggregate->expressions.size()==2,"native range bounds actual aggregate");
         const auto &group=aggregate->Cast<d::LogicalAggregate>();require(group.groups.empty() && group.grouping_functions.empty() && group.grouping_sets.size()<=1,"native range bounds must be one global domain");for(const auto &set:group.grouping_sets)require(set.empty(),"native range bounds grouping set");
-        auto &data=*aggregate->children[0];range_source(data,contract.data_port);const auto bindings=data.GetColumnBindings();const auto key=contract.keys[0].column_index;require(key<data.types.size() && native_range_type(data.types[key]),"native range bounds key position/type");
-        for(size_t i=0;i<2;++i){const auto &expression=*aggregate->expressions[i];require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE,"native range bounds aggregate expression");const auto &call=expression.Cast<d::BoundAggregateExpression>();require(call.Function().GetName()==d::Identifier(i?"max":"min") && !call.IsDistinct() && !call.GetFilter() && call.GetChildren().size()==1 && range_ref(*call.GetChildren()[0],bindings[key],data.types[key]) && call.GetReturnType()==data.types[key],"native range bounds MIN/MAX direct shared key");}
-        require(root.types.size()==2 && root.types[0]==data.types[key] && root.types[1]==data.types[key],"native range bounds output types");return {};
+        auto &data=*aggregate->children[0];range_source(data,contract.data_port);const auto bindings=data.GetColumnBindings();const auto key=contract.keys[0].column_index;require(key<data.types.size() && native_range_type(data.types[key]),"native range bounds key position/type");check_range_type(contract,data.types[key]);
+        for(size_t i=0;i<2;++i){const auto &expression=*aggregate->expressions[i];require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE,"native range bounds aggregate expression");const auto &call=expression.Cast<d::BoundAggregateExpression>();require(call.Function().GetName()==d::Identifier(i?"max":"min") && !call.IsDistinct() && !call.GetFilter() && call.GetChildren().size()==1 && range_ref(*call.GetChildren()[0],bindings[merged?contract.keys[i].column_index:key],data.types[key]) && call.GetReturnType()==data.types[key],"native range bounds MIN/MAX direct shared key");}
+        require(root.types.size()==2 && root.types[0]==(native_value_codec_type(data.types[key])?d::LogicalType::BLOB:data.types[key]) && root.types[1]==root.types[0],"native range bounds output types");
+        if(merged)require(data.types.size()==2 && contract.keys[0].column_index==0 && contract.keys[1].column_index==1 && data.types[0]==data.types[1],"native merged extrema field/type proof");
+        return {contract.role==NativeRangeRole::LocalBounds?NativePartitionScope::RowLocal:NativePartitionScope::Single,{}};
     }
     if(contract.role==NativeRangeRole::Route){
-        require(contract.bounds_port && contract.bounds_port!=contract.data_port && root.type==O::LOGICAL_PROJECTION && root.children.size()==1,"native range route shape");
-        auto &cross=*root.children[0];require(cross.type==O::LOGICAL_CROSS_PRODUCT && cross.children.size()==2,"native range route cross product");
+        auto *route=&root;
+        while(route->type==O::LOGICAL_PROJECTION && route->children.size()==1 && route->expressions.size()==route->children[0]->types.size()) {
+            const auto bindings=route->children[0]->GetColumnBindings();bool carrier=true;
+            for(size_t i=0;i<bindings.size();++i)carrier=carrier && range_wire_ref(*route->expressions[i],bindings[i],route->children[0]->types[i]);
+            if(!carrier)break;route=route->children[0].get();
+        }
+        require(contract.bounds_port && contract.bounds_port!=contract.data_port && route->type==O::LOGICAL_PROJECTION && route->children.size()==1,"native range route shape");
+        auto &cross=*route->children[0];require(cross.type==O::LOGICAL_CROSS_PRODUCT && cross.children.size()==2,"native range route cross product");
         auto &data=*cross.children[0],&bounds=*cross.children[1];range_source(data,contract.data_port);range_source(bounds,contract.bounds_port);
         const auto data_bindings=data.GetColumnBindings(),bound_bindings=bounds.GetColumnBindings();const auto width=data.types.size();
-        require(contract.bucket_column==width && root.expressions.size()==width+1 && bounds.types.size()==2,"native range route schema");
-        for(size_t i=0;i<width;++i)require(range_ref(*root.expressions[i],data_bindings[i],data.types[i]),"native range route changed original data field");
+        require(contract.bucket_column==width && route->expressions.size()==width+1 && bounds.types.size()==2,"native range route schema");
+        for(size_t i=0;i<width;++i)require(range_ref(*route->expressions[i],data_bindings[i],data.types[i]),"native range route changed original data field");
         const auto &key=contract.keys[0];require(key.column_index<width && native_range_type(data.types[key.column_index]),"native range key type/position");
-        const auto &type=data.types[key.column_index];require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
-        const auto &expression=*root.expressions.back();require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"native range bucket expression");
+        const auto &type=data.types[key.column_index];check_range_type(contract,type);require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
+        const auto &expression=*route->expressions.back();require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"native range bucket expression");
         const auto &function=expression.Cast<d::BoundFunctionExpression>();require(native_range_bucket_identity(function),"native range bucket factory identity");const auto &args=function.GetChildren();
         require(range_ref(*args[0],data_bindings[key.column_index],type) && range_ref(*args[1],bound_bindings[0],type) && range_ref(*args[2],bound_bindings[1],type),"native range route data/bounds binding");
         for(size_t i=3;i<6;++i)require(args[i]->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && !args[i]->Cast<d::BoundConstantExpression>().GetValue().IsNull(),"native range fixed parameters");
@@ -1159,11 +1191,20 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
     require(contract.role==NativeRangeRole::Sort && !contract.bounds_port && !range_functions(root),"native range sort role/function");
     auto *node=&root;
     while(node->type==O::LOGICAL_PROJECTION && node->children.size()==1){
-        for(const auto &field:node->expressions)require(field->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF && !field->Cast<d::BoundColumnRefExpression>().Depth(),"native range final projection must preserve direct fields");
+        for(const auto &field:node->expressions){
+            const d::Expression *value=field.get();
+            if(value->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION){
+                const auto &call=value->Cast<d::BoundFunctionExpression>();const auto &args=call.GetChildren();
+                require(args.size()==1 && (call.Function().GetName().GetIdentifierName()==native_value_pack || call.Function().GetName().GetIdentifierName()==native_state_pack) &&
+                    native_value_codec_type(args[0]->GetReturnType()) && call.GetReturnType()==d::LogicalType::BLOB,"native Range output codec identity");value=args[0].get();
+            }
+            require(value->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF && !value->Cast<d::BoundColumnRefExpression>().Depth(),"native range final projection must preserve direct fields");
+        }
         node=node->children[0].get();
     }
     require(node->type==O::LOGICAL_ORDER_BY && node->children.size()==1,"native range sort actual ORDER");
     const auto &order=node->Cast<d::LogicalOrder>();auto &data=*node->children[0];range_source(data,contract.data_port);const auto bindings=data.GetColumnBindings();
+    require(contract.keys.front().column_index<data.types.size(),"native Range sort prefix position");check_range_type(contract,data.types[contract.keys.front().column_index]);
     require(contract.bucket_column+1==data.types.size() && data.types.back()==d::LogicalType::BIGINT && order.orders.size()==contract.keys.size() && order.projection_map.empty(),"native range sort schema/order count");
     for(size_t i=0;i<order.orders.size();++i){const auto &actual=order.orders[i];const auto &key=contract.keys[i];require(key.column_index<contract.bucket_column && range_ref(*actual.expression,bindings[key.column_index],data.types[key.column_index]) && actual.type==(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING) && actual.null_order==(key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST),"native range actual sort key/flags");}
     for(const auto &binding:root.GetColumnBindings()){const auto output=range_output_key(root,binding);require(output && output->port==contract.data_port && output->field<contract.bucket_column,"native range bucket leaked to public output");}
@@ -1210,7 +1251,7 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         if(result.partitioning->scope!=NativePartitionScope::HashJoin && !(old_contract==*result.partitioning))result.partitioning=old_contract;
         result.join_keys=result.partitioning->scope==NativePartitionScope::HashJoin && !(old_contract==*result.partitioning);
         require(bool(range) || !range_functions(*plan.root),"native range factory requires explicit range capability");
-        if(range){require(!result.state_codec && !result.composition && !result.window && !result.any_join && !result.set_operations && !result.values && !result.subqueries && !result.generators,"native range requires clean graph");result.range=range;result.partitioning=range_partition(*plan.root,*range);result.join_keys=false;}
+        if(range){require(!result.composition && !result.window && !result.any_join && !result.set_operations && !result.values && !result.subqueries && !result.generators,"native range requires clean graph");result.range=range;result.partitioning=range_partition(*plan.root,*range);result.join_keys=false;}
 
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -1362,6 +1403,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(by_port.emplace(input.source.port, &input).second, "duplicate native fragment input");
     }
     if(fragment.range){const auto found=by_port.find(fragment.range->data_port);require(found!=by_port.end() && !fragment.range->keys.empty() && fragment.range->keys[0].column_index<found->second->source.types.size(),"native range restore source/key");register_native_range_bucket(connection,found->second->source.types[fragment.range->keys[0].column_index]);}
+    if(fragment.range && fragment.state_codec) {
+        register_native_range_bucket(connection,d::LogicalType::HUGEINT);
+        register_native_range_bucket(connection,d::LogicalType::UHUGEINT);
+    }
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
@@ -1431,7 +1476,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");
-        if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.state_codec && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range);}
+        if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range);}
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {

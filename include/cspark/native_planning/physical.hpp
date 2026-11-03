@@ -13,7 +13,7 @@ struct PhysicalBuildOptions {
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     NativeOptimizerOptions optimizer;
     physical::WindowGroupLimitSelector window_group_limit_selector; // Empty: no optional local pruning.
-    bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
+    bool range_sort = true; // Distributed terminal ORDER BY when the native proof is available.
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };

@@ -100,6 +100,7 @@ public:
     void visit(const GroupingSetsAggregateNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const WindowNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const WindowGroupLimitNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const RangeSummaryNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const RangeBoundsNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const RangeRouteNode &node, VisitContext &context) override {
         auto &c = get(context);

@@ -129,9 +129,9 @@ struct ComputationContext : VisitContext {
             for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
             return keys;
         };
-        if (node.kind() == PhysicalNodeKind::RangeBounds) {
-            const auto &spec = dynamic_cast<const RangeBoundsNode &>(node).parameters();
-            r.range = NativeRangeContract{NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
+        if (node.kind() == PhysicalNodeKind::RangeBounds || node.kind() == PhysicalNodeKind::RangeSummary) {
+            const auto &spec = node.kind() == PhysicalNodeKind::RangeBounds ? dynamic_cast<const RangeBoundsNode &>(node).parameters() : dynamic_cast<const RangeSummaryNode &>(node).parameters();
+            r.range = NativeRangeContract{spec.algorithm == BoundsAlgorithm::LocalExtremaV1 ? NativeRangeRole::LocalBounds : spec.algorithm == BoundsAlgorithm::MergedExtremaV1 ? NativeRangeRole::MergedBounds : NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
                 range_keys(spec.order)};
         } else if (node.kind() == PhysicalNodeKind::RangeRoute) {
             const auto &spec = dynamic_cast<const RangeRouteNode &>(node).parameters();
@@ -153,6 +153,13 @@ struct ComputationContext : VisitContext {
                 r.range = NativeRangeContract{NativeRangeRole::Sort, exchange.buckets, node.inputs().front().port,
                     0, static_cast<uint32_t>(columns.size() - 1), range_keys(spec.keys)};
             }
+        }
+        if (r.range) {
+            const auto &keys = node.kind()==PhysicalNodeKind::RangeRoute ? dynamic_cast<const RangeRouteNode &>(node).parameters().order :
+                node.kind()==PhysicalNodeKind::RangeBounds ? dynamic_cast<const RangeBoundsNode &>(node).parameters().order :
+                node.kind()==PhysicalNodeKind::RangeSummary ? dynamic_cast<const RangeSummaryNode &>(node).parameters().order :
+                dynamic_cast<const SortNode &>(node).parameters().keys;
+            r.range->key_type_identity=keys.front().comparison.domain;
         }
         return r;
     }
@@ -602,7 +609,7 @@ public:
     COMPUTE(BroadcastJoin)
     COMPUTE(PartitionedNestedLoopJoin)
     COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
-    COMPUTE(RangeBounds) COMPUTE(RangeRoute)
+    COMPUTE(RangeBounds) COMPUTE(RangeSummary) COMPUTE(RangeRoute)
     COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window) COMPUTE(WindowGroupLimit)
 #undef COMPUTE
     void visit(const ValuesNode &node, VisitContext &c) override {

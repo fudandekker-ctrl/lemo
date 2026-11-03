@@ -66,17 +66,18 @@ struct NativeTopNContract {
 inline bool operator==(const NativeTopNContract &a,const NativeTopNContract &b) {
     return a.role==b.role && a.limit==b.limit && a.offset==b.offset && a.keys==b.keys;
 }
-enum class NativeRangeRole { Route, Sort, Bounds };
+enum class NativeRangeRole { Route, Sort, Bounds, LocalBounds, MergedBounds };
 struct NativeRangeContract {
     NativeRangeRole role = NativeRangeRole::Route;
     uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
     // Column positions (0-based), not public schema field IDs. Route keys refer
     // to data input; its bucket_column refers to output. Sort uses data input.
     std::vector<NativeTopNKey> keys;
+    std::string key_type_identity; // Proven decoded comparison domain of the routing prefix.
 };
 inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b) {
     return a.role==b.role && a.buckets==b.buckets && a.data_port==b.data_port &&
-        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys;
+        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys && a.key_type_identity==b.key_type_identity;
 }
 inline constexpr const char *native_fragment_build_id =
     "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-2";

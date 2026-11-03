@@ -221,13 +221,13 @@ struct NativePlanningSession::Impl {
     };
 
     d::LogicalType computational_type(const p::PhysicalColumn &column) const {
-        if (column.role != p::ValueRole::AggregateState && column.role != p::ValueRole::NativeValue)
+        if (column.role != p::ValueRole::AggregateState && column.role != p::ValueRole::NativeValue && !column.comparison.decoded_type)
             return column.type;
         const auto cached = computational_types.find(column.value);
         const auto prove = [&](const d::LogicalType &type) {
-            require(column.role != p::ValueRole::NativeValue ||
+            require((column.role != p::ValueRole::NativeValue && !column.comparison.decoded_type) ||
                 (column.comparison.decoded_type && column.comparison.decoded_type->EqualsIncludingCollation(type) &&
-                 column.comparison.domain == comparison(type).domain && column.role == boundary_role(type)),
+                 column.comparison.domain == comparison(type).domain && (column.role == boundary_role(type) || column.role==p::ValueRole::BoundsMetadata)),
                 "private value computational type proof differs for " + column.name + ": " + type.ToString() +
                     " versus " + (column.comparison.decoded_type ? column.comparison.decoded_type->ToString() : "missing"));
             return type;
@@ -593,7 +593,7 @@ struct NativePlanningSession::Impl {
             node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
             node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
             node.kind() != p::PhysicalNodeKind::FinalAggregate && node.kind() != p::PhysicalNodeKind::ClosedSubquery &&
-            node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
+            node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeSummary && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
         require(node.description().regions.size() == 1, "computation snapshot requires one region");
         regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
@@ -1231,6 +1231,38 @@ struct NativePlanningSession::Impl {
         }
         return replacements;
     }
+    // Move only terminal identity projections into the bucket-local Sort.
+    // RetainOrderFields has already retained every hidden key. This preserves
+    // the original result binding domain and avoids an unordered trailing Stage.
+    void normalize_terminal_order(d::unique_ptr<d::LogicalOperator> &op) {
+        if (op->type != d::LogicalOperatorType::LOGICAL_PROJECTION || op->children.size()!=1) return;
+        normalize_terminal_order(op->children[0]);
+        if (op->children[0]->type!=d::LogicalOperatorType::LOGICAL_ORDER_BY) return;
+        for (const auto &expression:op->expressions)
+            if (expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
+                expression->Cast<d::BoundColumnRefExpression>().Depth()) return;
+        auto &order=op->children[0]->Cast<d::LogicalOrder>();
+        const auto bindings=op->GetColumnBindings();
+        d::ColumnBindingReplacer replace;
+        for (const auto &item:order.orders) {
+            if (item.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) return;
+            const auto key=item.expression->Cast<d::BoundColumnRefExpression>().Binding();
+            size_t slot=0;
+            for (;slot<op->expressions.size();++slot)
+                if (op->expressions[slot]->Cast<d::BoundColumnRefExpression>().Binding()==key) break;
+            if(slot==op->expressions.size()) return;
+            replace.replacement_bindings.emplace_back(key,bindings[slot]);
+        }
+        auto projection=std::move(op);
+        auto sorted=std::move(projection->children[0]);
+        projection->children[0]=std::move(sorted->children[0]);
+        projection->ResolveOperatorTypes();
+        replace.VisitOperatorBindings(*sorted);
+        sorted->Cast<d::LogicalOrder>().projection_map.clear();
+        sorted->children[0]=std::move(projection);
+        sorted->ResolveOperatorTypes();op=std::move(sorted);
+        require(op->GetColumnBindings()==bindings,"terminal Order normalization changed result bindings");
+    }
     // Like TakeOrderedAndProjectExec, keep key computation before selection and
     // evaluate independent payload only on selected rows. Preserve the original
     // projection bindings above TopN; no expression CSE or key duplication.
@@ -1700,10 +1732,9 @@ struct NativePlanningSession::Impl {
     }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         if (path.size() > 256) unavailable("native region depth limit");
-        if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+        if (range_sort && path.empty() && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
             auto ranged = build_range_sort(op, draft, path);
-            if (!ranged) unavailable("selected Range sort requires one supported visible key");
-            return *ranged;
+            if (ranged) return *ranged;
         }
         if (closed_grouping && !building_closed_grouping && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT) {
@@ -1861,12 +1892,12 @@ struct NativePlanningSession::Impl {
         }
     }
     static void check_range_request(const p::FragmentRequest &request) {
-        if (request.kind != p::PhysicalNodeKind::RangeBounds && request.kind != p::PhysicalNodeKind::RangeRoute) return;
+        if (request.kind != p::PhysicalNodeKind::RangeBounds && request.kind != p::PhysicalNodeKind::RangeSummary && request.kind != p::PhysicalNodeKind::RangeRoute) return;
         require(request.selected_node && request.range,"Range computation contract is missing");
         const auto &range = *request.range; p::SortKeys keys; uint32_t buckets;
-        if (request.kind == p::PhysicalNodeKind::RangeBounds) {
-            const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
-            require(range.role == NativeRangeRole::Bounds && range.data_port == request.node.inputs[0].port &&
+        if (request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeSummary) {
+            const auto &spec = request.kind == p::PhysicalNodeKind::RangeBounds ? dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters() : dynamic_cast<const p::RangeSummaryNode &>(*request.selected_node).parameters();
+            require(range.role == (spec.algorithm == p::BoundsAlgorithm::LocalExtremaV1 ? NativeRangeRole::LocalBounds : spec.algorithm == p::BoundsAlgorithm::MergedExtremaV1 ? NativeRangeRole::MergedBounds : NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
                 range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         } else {
@@ -1878,7 +1909,7 @@ struct NativePlanningSession::Impl {
                 "Range Route role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         }
-        require(range.buckets == buckets && range.keys.size() == keys.size(),"Range slice differs from selected computation");
+        require(!keys.empty() && range.key_type_identity==keys.front().comparison.domain && range.buckets == buckets && range.keys.size() == keys.size(),"Range slice differs from selected computation");
         for (size_t i = 0; i < keys.size(); ++i)
             require(range.keys[i].column_index == keys[i].value.ordinal && range.keys[i].descending == keys[i].descending &&
                 range.keys[i].nulls_first == keys[i].nulls_first,"Range key differs from selected computation");
@@ -2001,7 +2032,7 @@ struct NativePlanningSession::Impl {
             case p::PhysicalNodeKind::Generator: supported = actual == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(*body.root); break;
             case p::PhysicalNodeKind::Distinct: case p::PhysicalNodeKind::OrderedDistinct: supported = actual == d::LogicalOperatorType::LOGICAL_DISTINCT; break;
             case p::PhysicalNodeKind::Window: supported = actual == d::LogicalOperatorType::LOGICAL_WINDOW; break;
-            case p::PhysicalNodeKind::RangeBounds: case p::PhysicalNodeKind::RangeRoute: supported = request.range.has_value(); break;
+            case p::PhysicalNodeKind::RangeSummary: case p::PhysicalNodeKind::RangeBounds: case p::PhysicalNodeKind::RangeRoute: supported = request.range.has_value(); break;
             case p::PhysicalNodeKind::GroupingSetsAggregate: supported = true; break;
             case p::PhysicalNodeKind::SetOperation: supported = actual == d::LogicalOperatorType::LOGICAL_INTERSECT || actual == d::LogicalOperatorType::LOGICAL_EXCEPT; break;
             case p::PhysicalNodeKind::SingleJoin: supported = actual == d::LogicalOperatorType::LOGICAL_ANY_JOIN || actual == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT || actual == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN; break;
@@ -2136,7 +2167,7 @@ struct NativePlanningSession::Impl {
                         if (frozen != info.bindings.end()) {
                             const auto &type = info.inputs.at(side).proxy.types.at(frozen->ordinal);
                             if (native_value_codec_type(type))
-                                require(value.role == boundary_role(type) && value.type.id() == d::LogicalTypeId::BLOB &&
+                                require((value.role == boundary_role(type) || (request.range && value.role==p::ValueRole::BoundsMetadata && value.comparison.decoded_type && *value.comparison.decoded_type==type)) && value.type.id() == d::LogicalTypeId::BLOB &&
                                     value.comparison.domain == comparison(type).domain, "state input signature differs");
                         }
                     }
@@ -2357,7 +2388,10 @@ struct NativePlanningSession::Impl {
         // The compiler keeps original computational types through composition.
         for (size_t i = 0; i < body.root->types.size(); ++i)
             if (native_value_codec_type(body.root->types[i]))
-                require(!request.public_result && request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]),
+                require(!request.public_result && (request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]) ||
+                    (request.range && request.node.outputs.front().columns.at(i).role==p::ValueRole::BoundsMetadata &&
+                     request.node.outputs.front().columns.at(i).comparison.decoded_type &&
+                     *request.node.outputs.front().columns.at(i).comparison.decoded_type==body.root->types[i])),
                     "private aggregate state cannot be a public result");
         body.types = body.root->types; body.names.clear();
         for (const auto &field : request.output_schema) body.names.emplace_back(field.name);
@@ -2509,6 +2543,7 @@ struct NativePlanningSession::Impl {
                 logical.root = std::move(bound.plan);
                 const auto demand = retain_order_fields(logical.root,*binder);
                 for (auto &binding : public_bindings) binding = demand.replacements.Resolve(binding);
+                if (range_sort) normalize_terminal_order(logical.root);
                 logical.root->ResolveOperatorTypes();
                 d::Planner::VerifyPlan(*connection->context,logical.root);
             });

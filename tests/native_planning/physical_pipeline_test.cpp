@@ -1242,6 +1242,8 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     auto query = test::scan_query_fixture("l",tables.at("l"));
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,true}};
     PhysicalBuildOptions options; options.range_sort = true; options.buckets = 3;
+    reject_changed_computation<p::RangeSummaryNode>(query,tables,p::PhysicalNodeKind::RangeSummary,
+        [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range summary key proof",false,options);
     reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
         [](auto &spec) { ++spec.bounds.value; },"Range Bounds identity",false,options);
     reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
@@ -1251,21 +1253,49 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::RangeRouteNode>(query,tables,p::PhysicalNodeKind::RangeRoute,
         [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range Route NULL order",false,options);
     auto build = build_native_physical_query(query,tables,options);
+    for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::RangeBounds) {
+        const auto &gather=build.plan.plan().node(entry.second->inputs().front().producer.node);
+        check(gather.kind()==p::PhysicalNodeKind::Exchange &&
+            dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
+            build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeSummary,
+            "Range boundary construction gathers original rows instead of local extrema");
+    }
     auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
-    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
-        if (request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeRoute) {
+    auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::RangeSummary || request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeRoute) {
             const auto reject = [&](p::FragmentRequest forged) {
                 bool rejected = false;
                 try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
                 check(rejected,"Range request diverged from its selected Spec");
             };
             auto forged = request; forged.range->buckets++; reject(forged);
+            forged = request; forged.range->key_type_identity += ":forged"; reject(forged);
             forged = request; forged.range->keys[0].column_index = 99; reject(forged);
             forged = request; forged.range->data_port += 17; reject(forged);
             forged = request; forged.selected_node.reset(); reject(forged);
         }
-        return encode_native_region(*build.session,request);
+        auto encoded=encode_native_region(*build.session,request);
+        if(encoded.fragment.range) {
+            duckdb::DuckDB remote(nullptr);duckdb::Connection receiver(remote);
+            (void)restore_native_task_plan(receiver,encoded.fragment);
+            auto forged=encoded.fragment;forged.range->key_type_identity+=":forged";
+            bool rejected=false;try{(void)restore_native_task_plan(receiver,forged);}catch(const std::exception &){rejected=true;}
+            check(rejected,"Worker accepted a forged Range computational type domain");
+        }
+        return encoded;
     });
+    validate_plan(lowered.execution);
+    bool checked_domain=false;
+    for(size_t i=0;i<lowered.execution.stages.size();++i) {
+        const auto &fragment=lowered.execution.stages[i].native_fragment;
+        if(!fragment || !fragment->range || fragment->range->role!=NativeRangeRole::Route)continue;
+        auto forged=lowered.execution;
+        forged.stages[i].native_fragment->range->key_type_identity+=":other-decoded-type";
+        bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Range graph accepted incompatible decoded comparison domains");checked_domain=true;
+    }
+    check(checked_domain,"Range comparison domain graph proof was not exercised");
+
 }
 void verify_remaining_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -1395,7 +1425,8 @@ void verify_local_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::PartitionLocalNode>(query,tables,p::PhysicalNodeKind::PartitionLocal,
         [](auto &spec) { ++spec.steps[0].computation.region.value; },"local computation region",true);
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,false}};
-    auto build = build_native_physical_query(query,tables);
+    PhysicalBuildOptions conservative;conservative.range_sort=false;
+    auto build = build_native_physical_query(query,tables,conservative);
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitions = p::lower_physical_partitions(prepared);
     bool ordered = false, filter = false, project = false;
@@ -1947,7 +1978,8 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
 
 
     for (const auto &query : {sort,limit,window,distinct,ordered_distinct,set}) {
-        auto build = build_native_physical_query(query,tables);
+        PhysicalBuildOptions conservative; conservative.range_sort=false;
+        auto build = build_native_physical_query(query,tables,conservative);
         std::map<p::NodeId,p::OutputRef> original_inputs;
         for (const auto &entry : build.plan.plan().nodes())
             if (entry.second->kind() == p::PhysicalNodeKind::Sort ||

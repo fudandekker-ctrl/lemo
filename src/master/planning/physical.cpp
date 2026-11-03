@@ -128,6 +128,10 @@ public:
         c.rebind(spec.order.keys); c.rebind(spec.slice.required_order);
         c.result = std::make_unique<TopNNode>(c.description, std::move(spec));
     }
+    void visit(const RangeSummaryNode &node, VisitContext &base) override {
+        auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.order);
+        c.result = std::make_unique<RangeSummaryNode>(c.description, std::move(spec));
+    }
     void visit(const RangeBoundsNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters(); c.rebind(spec.order);
         c.result = std::make_unique<RangeBoundsNode>(c.description, std::move(spec));

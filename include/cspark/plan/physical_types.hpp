@@ -343,7 +343,7 @@ struct WindowGroupLimitSpec {
     SortKeys order;
     std::string function;
 };
-enum class BoundsAlgorithm { ExistingNativeRangeV1 };
+enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1 };
 struct BoundsSpec {
     BoundsId bounds;
     SortKeys order;

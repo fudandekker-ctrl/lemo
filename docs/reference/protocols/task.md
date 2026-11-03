@@ -550,3 +550,14 @@ scope18 `PartialGroups` 仅允许单来源、无路由键、无 codec 的局部�
 沿用 `native_topn` 字段编码，但要求 Local 角色、零 offset、非空排序键、state_codec=true 和单来源 RowLocal，无 Hash 键、lineage、Join、窗口及修饰、composition、集合、子查询、生成器或 Range。排序键位置和 limit/offset 从真实 LogicalTopN 复核；外部投影仅可按原位置保留全部直接列，或对该列调用固定类型/构建身份的既有 pack，不接受重排、丢列或任意新计算。内部载荷按原生类型恢复，BLOB 仅为传输表示；私有 HUGEINT/UHUGEINT 作排序键还须通过 PP 完整计算类型和冻结输入证明，恢复后由原生整数排序，不按信封字节比较。
 
 旧格式5保持 Local 必须以 TopN 为根的校验，不能降级携带新投影；Global 格式5原有投影/codec 能力不变。格式32 最低 Task42，区域按最高叶子提升，Worker41 和版本降级拒绝。执行图中的唯一 Gather/Global 配对、相同键/Schema、候选上界及完整生产者覆盖不变。规则和上游依据见[TopN 物理合同](../../design/physical-plan.md#topn-的局部候选与最终选择)。
+
+
+## Task43：分区极值边界与格式33 typed Range
+
+格式33新增 LocalBounds（逐原分区 MIN/MAX，RowLocal）和 MergedBounds（Single，分别 MIN(low)、MAX(high)），并承载 Route/Sort 的完整计算类型比较域 `key_type_identity`。四阶段须具有同一首键比较域；Worker 从恢复后的真实表达式类型独立计算并核对，不能只因 wire Schema 都为 BLOB 就认定类型相同。新增角色、多键排序与内部 codec 均最低要求 Task43。旧格式19仅保留无该签名、无 codec 的 Bounds/Route/Sort 单键标量合同，不能降级携带新能力。
+
+执行图要求 LocalBounds 完整且唯一覆盖 Route 的同一已求值来源；MergedBounds 完整 Gather 这些摘要并广播，不能改接另一份同 Schema 数据。终端 Sort 完整消费每个桶，路由首键须是完整排序键的首项，类型、方向和 NULL 策略一致。
+
+格式33仍只接受固定 Range 图，state_codec 明确描述是否有内部信封。每个来源保持字段位置和完整类型，输入允许固定身份的等位 unpack，输出只允许直接引用或对应字段 pack，禁止任意输出计算、Join、Window、集合、子查询、生成器和其他混合能力。宽整数键恢复后调用原生比较，AggregateState 仅可携带。文本和 Protobuf 往返保留计算类型签名，区域按最高叶子能力提升，旧 Worker 及版本降级拒绝。
+
+实现和源码差异由[Range 物理合同](../../design/physical-plan.md)维护；未运行上游套件。

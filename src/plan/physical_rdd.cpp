@@ -152,10 +152,20 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 metadata = exchange->inputs().front().producer;
             }
             const auto *bounds = dynamic_cast<const RangeBoundsNode *>(&plan.node(metadata.node));
-            require(bounds && bounds->parameters().bounds == route.bounds && bounds->parameters().buckets == route.buckets &&
-                same_range_order(bounds->parameters().order, route.order), "Range Route differs from selected Bounds contract");
-            require(evaluated_input(plan, bounds->inputs().front().producer) == evaluated_input(plan, node.inputs()[0].producer),
-                "Range Bounds and Route read different evaluated bags");
+            require(bounds && bounds->parameters().bounds == route.bounds && bounds->parameters().buckets == route.buckets,
+                "Range Route differs from selected Bounds identity");
+            auto origin = evaluated_input(plan, bounds->inputs().front().producer);
+            const BoundsSpec *origin_spec = &bounds->parameters();
+            if (bounds->parameters().algorithm == BoundsAlgorithm::MergedExtremaV1) {
+                const auto *summary = dynamic_cast<const RangeSummaryNode *>(&plan.node(origin.node));
+                require(summary && summary->parameters().bounds == route.bounds && summary->parameters().buckets == route.buckets &&
+                    bounds->parameters().order.size() == 2 && bounds->parameters().order[0].value.ordinal == 0 &&
+                    bounds->parameters().order[1].value.ordinal == 1, "Range merged extrema has no exact summary producer");
+                origin_spec = &summary->parameters();
+                origin = evaluated_input(plan, summary->inputs().front().producer);
+            }
+            require(same_range_order(origin_spec->order, route.order), "Range summary key differs from route");
+            require(origin == evaluated_input(plan, node.inputs()[0].producer), "Range Bounds and Route read different evaluated bags");
         }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");
         require(!rdd.partitions.empty() && rdd.partitions.size() <= 10000, "partition domain size");

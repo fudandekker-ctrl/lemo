@@ -12,6 +12,13 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(const TableCatalog &table
     auto range_query = scan;
     range_query.native_blocks[0].order = {{test::query_column(range_query,1,"v"),false,true}};
     scenarios.push_back({"range_sort", range_query, "SELECT * FROM " + left + " ORDER BY v NULLS FIRST", true, ranged});
+    auto hidden=sort;
+    test::query_outputs(hidden,{{"k",test::query_column(hidden,1,"k")}});
+    scenarios.push_back({"range_hidden_multikey",hidden,"SELECT k FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true});
+    NativePlanningOptions conservative;conservative.range_sort=false;
+    scenarios.push_back({"complete_sort_switch_off",sort,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true,conservative});
+    NativePlanningOptions no_partial;no_partial.state_aggregates=false;
+    scenarios.push_back({"range_without_aggregate_optimization",sort,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true,no_partial});
     auto range_empty = test::scan_query_fixture("empty", empty);
     range_empty.native_blocks[0].order = {{test::query_column(range_empty,1,"v"),false,true}};
     scenarios.push_back({"range_empty", range_empty, "SELECT * FROM " + left + " WHERE false ORDER BY v NULLS FIRST", true, ranged});
