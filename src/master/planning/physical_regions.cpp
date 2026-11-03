@@ -55,54 +55,66 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
     const auto &original = result;
     std::map<uint32_t, const PhysicalComputation *> records;
     std::map<uint32_t, std::set<uint32_t>> consumers;
-    std::set<uint32_t> materialized;
     for (const auto &stage : original.computations) {
         records.emplace(stage.id, &stage);
         for (const auto &task : stage.partitions) for (const auto &input : task.inputs)
             if (input.producer) consumers[input.producer->stage_id].insert(stage.id);
     }
-    for (const auto &trace : result.traces) {
-        const auto kind = prepared.plan().node(trace.node).kind();
-        if (kind == PhysicalNodeKind::SharedBoundary) materialized.insert(trace.stage);
-    }
-    // An explicit output is a boundary. Multiple uses retain one evaluation;
-    // this pass never duplicates a shared computation to eliminate a boundary.
-    std::map<uint32_t, uint32_t> successor;
-    for (const auto &parent : original.computations) {
-        if (parent.id == original.execution.result_stage || !parent.exchanges.empty() || parent.table_output ||
-            materialized.count(parent.id) || consumers[parent.id].size() != 1) continue;
-        const auto child_id = *consumers[parent.id].begin();
-        const auto &child = *records.at(child_id);
-        std::map<uint32_t, size_t> used;
-        bool narrow = true;
-        for (const auto &task : child.partitions) for (const auto &port : task.input_ports) {
-            for (auto index : port.inputs) {
-                const auto &ref = task.inputs.at(index).producer;
-                if (!ref || ref->stage_id != parent.id) continue;
-                narrow &= port.kind == PartitionReadKind::Narrow && !port.exchange && port.inputs.size() == 1 &&
-                    ref->port == 0 && ref->partition == 0;
-                ++used[ref->task_id];
-            }
+    // Follow narrow dependencies to a common Task owner. A producer is fused
+    // only when every occurrence maps its partition to the SAME final Task.
+    // Real Exchanges and fanout to different Tasks retain one published output.
+    std::map<uint32_t,uint32_t> successor;
+    std::map<uint32_t,std::map<uint32_t,uint32_t>> task_owners;
+    std::set<uint32_t> resolving;
+    const auto resolve = [&](const auto &self, uint32_t id) -> uint32_t {
+        if (task_owners.count(id)) return successor.count(id) ? successor.at(id) : id;
+        require(resolving.insert(id).second, "cyclic execution region");
+        const auto &parent = *records.at(id);
+        uint32_t sink = 0;
+        std::map<uint32_t,uint32_t> assignments;
+        bool narrow = id != original.execution.result_stage && parent.exchanges.empty() && !parent.table_output &&
+            !consumers[id].empty();
+        if (narrow) for (auto child_id : consumers[id]) {
+            const auto child_sink = self(self, child_id);
+            if (sink && sink != child_sink) { narrow = false; break; }
+            sink = child_sink;
+            const auto &child = *records.at(child_id);
+            std::set<uint32_t> covered;
+            for (const auto &task : child.partitions) for (const auto &port : task.input_ports)
+                for (auto index : port.inputs) {
+                    const auto &ref = task.inputs.at(index).producer;
+                    if (!ref || ref->stage_id != id) continue;
+                    narrow &= port.kind == PartitionReadKind::Narrow && !port.exchange && port.inputs.size() == 1 &&
+                        ref->port == 0 && ref->partition == 0;
+                    covered.insert(ref->task_id);
+                    const auto target = task_owners.at(child_id).at(task.id);
+                    const auto found = assignments.emplace(ref->task_id,target);
+                    narrow &= found.second || found.first->second == target;
+                }
+            narrow &= covered.size() == parent.partitions.size();
+            for (const auto &task : parent.partitions) narrow &= covered.count(task.id) != 0;
         }
-        if (!narrow || used.size() != parent.partitions.size()) continue;
-        if (!std::all_of(parent.partitions.begin(), parent.partitions.end(), [&](const auto &task) {
-                return used[task.id] == 1;
-            })) continue;
-        successor.emplace(parent.id, child_id);
-    }
-    const auto owner = [&](uint32_t id) {
-        std::set<uint32_t> visited;
-        while (successor.count(id)) {
-            require(visited.insert(id).second, "cyclic execution region"); id = successor.at(id);
+        std::set<uint32_t> targets;
+        for (const auto &entry : assignments) narrow &= targets.insert(entry.second).second;
+        if (narrow) { successor.emplace(id,sink); task_owners.emplace(id,std::move(assignments)); }
+        else {
+            auto &owners = task_owners[id];
+            for (const auto &task : parent.partitions) owners.emplace(task.id,task.id);
         }
-        return id;
+        resolving.erase(id);
+        return narrow ? sink : id;
     };
+    for (const auto &stage : original.computations) resolve(resolve,stage.id);
+    const auto owner = [&](uint32_t id) { return successor.count(id) ? successor.at(id) : id; };
     std::map<uint32_t, std::set<uint32_t>> groups;
     for (const auto &stage : original.computations) groups[owner(stage.id)].insert(stage.id);
     ExecutionRegionPlan selected(std::move(result));
     for (const auto &entry : records) selected.owners_.emplace(entry.first, owner(entry.first));
     selected.groups_ = std::move(groups);
     return selected;
+}
+namespace {
+#include "physical_multi_output_regions.inc"
 }
 CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, const NativeFragmentFactory &factory) {
     auto computations = std::move(selected.computations_);
@@ -164,11 +176,12 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         // Compiled computation records remain immutable throughout Task expansion. Task bindings never form computation identity.
         struct NodeReference {
             uint32_t identity, variant;
+            bool shared;
             const NativeTaskFragment *fragment;
             std::vector<NativeExecutionRegionInput> inputs;
         };
         using InputKey = std::tuple<uint32_t,uint32_t,uint32_t,bool,uint32_t>;
-        using NodeKey = std::tuple<uint32_t,uint32_t,std::vector<InputKey>>;
+        using NodeKey = std::tuple<uint32_t,uint32_t,bool,std::vector<InputKey>>;
         using CompositionKey = std::vector<NodeKey>;
         std::map<CompositionKey,uint32_t> compositions;
         for (const auto &root_task : root.partitions) {
@@ -177,12 +190,16 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             task.partition_id = root_task.partition_id;
             std::vector<NodeReference> nodes;
             std::vector<const NativeTaskSource *> source_references;
-            std::set<std::pair<uint32_t,uint32_t>> visited;
+            std::map<std::pair<uint32_t,uint32_t>,uint32_t> visited;
             uint32_t logical_partition = root_task.partition_id.value_or(root_task.id);
             const auto collect = [&](const auto &self, uint32_t id, const ComputationPartition &part) -> uint32_t {
-                require(visited.emplace(id,part.id).second, "execution region repeats an evaluation");
+                const auto previous = visited.find({id,part.id});
+                if (previous != visited.end()) {
+                    nodes.at(previous->second-1).shared = true;
+                    return previous->second;
+                }
                 const auto &record = *records.at(id);
-                NodeReference node{id,0,&record.fragment,{}};
+                NodeReference node{id,0,id != root.id && record.request.kind == PhysicalNodeKind::SharedBoundary,&record.fragment,{}};
                 for (const auto &port : part.input_ports) {
                     NativeExecutionRegionInput binding; binding.port = port.port; binding.read_group = port.read_group;
                     const auto &first = part.inputs.at(port.inputs.front()).producer;
@@ -210,7 +227,9 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                     }
                     node.inputs.push_back(binding);
                 }
-                nodes.push_back(std::move(node)); return static_cast<uint32_t>(nodes.size());
+                nodes.push_back(std::move(node));
+                const auto index=static_cast<uint32_t>(nodes.size());
+                visited.emplace(std::make_pair(id,part.id),index); return index;
             };
             collect(collect, root.id, root_task);
             if (logical_partition != root_task.id || root_task.partition_id) task.partition_id = logical_partition;
@@ -220,13 +239,13 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                 std::vector<InputKey> inputs;
                 for (const auto &input : node.inputs) inputs.emplace_back(input.port,input.node,
                     input.external,bool(input.read_group),input.read_group.value_or(0));
-                key.emplace_back(node.identity,node.variant,std::move(inputs));
+                key.emplace_back(node.identity,node.variant,node.shared,std::move(inputs));
             }
             auto composition = compositions.find(key);
             if (composition == compositions.end()) {
                 NativeTaskRegion region;
                 for (auto &node : nodes) region.nodes.push_back(
-                    {node.identity,*node.fragment,std::move(node.inputs)});
+                    {node.identity,*node.fragment,std::move(node.inputs),node.shared});
                 std::vector<NativeTaskSource> sources;
                 for (const auto *source : source_references) {
                     auto external = *source; external.port = static_cast<uint32_t>(sources.size()+1);
@@ -264,6 +283,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
     }
     execution.strategy_reason += " / execution-regions internal=" + std::to_string(internal_count);
     result.execution = std::move(execution);
+    assemble_multi_output_regions(result,regions);
     return CompiledExecutionPlan(std::move(result), std::move(regions));
 }
 

@@ -96,7 +96,8 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
     };
     if (node.kind() == PhysicalNodeKind::RangeBounds) {
         const auto &spec = dynamic_cast<const RangeBoundsNode &>(node).parameters();
-        r.range = NativeRangeContract{NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
+        r.range = NativeRangeContract{spec.phase==BoundsPhase::Partial?NativeRangeRole::PartialBounds:
+            spec.phase==BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
             range_keys(spec.order)};
     } else if (node.kind() == PhysicalNodeKind::RangeRoute) {
         const auto &spec = dynamic_cast<const RangeRouteNode &>(node).parameters();

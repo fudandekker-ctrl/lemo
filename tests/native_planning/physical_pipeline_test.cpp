@@ -162,6 +162,20 @@ void verify_default_execution_regions(const TableCatalog &tables) {
             "identical computation changed per-file Task bindings");
         validate_plan(shared);
     }
+    {
+        auto shared = test::scan_query_fixture("l",tables.at("l"));
+        shared.native_blocks.front().materialized = true;
+        auto consumer = shared.native_blocks.front(); consumer.materialized = false;
+        consumer.inputs = {{0,1,"s",shared.native_blocks.front().output_schema}};
+        shared.native_blocks.push_back(consumer); shared.native_root = 2;
+        const auto plan = compile_native_query(shared,tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "non-Shuffle shared computation retained a file Stage or changed source parallelism");
+        const auto graph = decode_native_region(*plan.stages.front().native_fragment);
+        check(std::count_if(graph.nodes.begin(),graph.nodes.end(),[](const auto &node){return node.shared;})==1,
+            "shared boundary did not retain one native producer");
+        validate_plan(plan);
+    }
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
     const auto sorted = compile_native_query(scan,tables,3,options);
@@ -2365,6 +2379,7 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
     }
 }
 
+#include "shared_region_contracts.hpp"
 #include "pipeline_basic_scenarios.hpp"
 #include "pipeline_joins_scenarios.hpp"
 #include "range_batch_contracts.hpp"
@@ -2513,7 +2528,7 @@ int main(int argc,char **argv) {
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,left,right);
-        else scenarios = make_pipeline_basic_scenarios(tables,left);
+        else { verify_shared_region_execution(root); scenarios = make_pipeline_basic_scenarios(tables,left); }
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

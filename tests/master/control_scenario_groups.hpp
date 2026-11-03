@@ -49,7 +49,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
     else if (group == "recovery") {
         for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
             RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
-            RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand})
+            RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand,RecoveryScenario::SharedOutputLoss})
             dag_scheduling(root / ("managed-dag-"+std::to_string(static_cast<int>(scenario))),scenario);
         delayed_stage_validation(root / "delayed-stage-validation");
         delayed_stage_validation(root / "delayed-stage-read", true);

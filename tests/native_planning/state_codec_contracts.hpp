@@ -261,6 +261,24 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         run(good,false);
         run(bad,true);
         run(good,false);
+        const auto fixed_files=[&](const NativeTaskFragment &body,const NativeFileInput &files) {
+            d::Connection task(database);
+            auto root=cspark::restore_native_task(task,body,{files});
+            auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            return collect(*result);
+        };
+        auto twice=expected;twice.insert(twice.end(),expected.begin(),expected.end());
+        require(fixed_files(fragment,{1,{good.string(),good.string()},false,{}})==twice,
+            "direct native scan changed multi-file bag");
+        require(fixed_files(fragment,{1,{good.string(),good.string()},false,
+            {ParquetReadRange{0,1},ParquetReadRange{1,2}}})==expected,
+            "direct native scan range filter changed fixed file rows");
+        auto count_plan=cspark::plan_native_query(receiver,parse(receiver,
+            "SELECT count(*) n FROM cspark_fragment_input_1()"));
+        const auto projected=cspark::native_task_fragment(cspark::serialize_native_fragment(receiver,count_plan),
+            {{1,source.identity,schema}},{{1,"n",{},false}});
+        require(fixed_files(projected,{1,{good.string(),good.string()},false,{}})==Rows{{"4"}},
+            "direct native scan failed zero-column projection");
     }
 }
 inline void vector_batch_contracts() {

@@ -152,9 +152,18 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 metadata = exchange->inputs().front().producer;
             }
             const auto *bounds = dynamic_cast<const RangeBoundsNode *>(&plan.node(metadata.node));
-            require(bounds && bounds->parameters().bounds == route.bounds && bounds->parameters().buckets == route.buckets &&
-                same_range_order(bounds->parameters().order, route.order), "Range Route differs from selected Bounds contract");
-            require(evaluated_input(plan, bounds->inputs().front().producer) == evaluated_input(plan, node.inputs()[0].producer),
+            require(bounds && bounds->parameters().bounds==route.bounds && bounds->parameters().buckets==route.buckets,
+                "Range Route differs from selected Bounds contract");
+            auto origin=bounds->inputs().front().producer;
+            if(bounds->parameters().phase==BoundsPhase::Final) {
+                origin=evaluated_input(plan,origin);
+                const auto *partial=dynamic_cast<const RangeBoundsNode *>(&plan.node(origin.node));
+                require(partial && partial->parameters().phase==BoundsPhase::Partial &&
+                    partial->parameters().buckets==route.buckets && same_range_order(partial->parameters().order,route.order),
+                    "Range final bounds lost matching partition summaries");
+                origin=partial->inputs().front().producer;
+            } else require(same_range_order(bounds->parameters().order,route.order),"Range bounds key differs");
+            require(evaluated_input(plan,origin)==evaluated_input(plan,node.inputs()[0].producer),
                 "Range Bounds and Route read different evaluated bags");
         }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");

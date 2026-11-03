@@ -95,45 +95,55 @@ public:
         const p::SortKey selected{key,descending,nulls_first,comparison(key_type)};
         const auto data_columns = draft.plan().output(data_ref).columns;
         const auto business_columns = ctx_.inherited_columns(op,{data_ref},draft);
-        auto gather = range_description({data_ref},data_columns,draft,false);
+        const auto columns = [&] {
+            p::Columns value;
+            for(const auto *name : {"__range_low","__range_high"})value.push_back({ctx_.services.value_id(),
+                name,data_columns[key.ordinal].type,true,p::ValueRole::BoundsMetadata,comparison(key_type)});
+            return value;
+        };
+        const auto remember_bounds = [&](const p::NodeDescription &description,p::OutputRef input,bool final) {
+            auto bound_input=ctx_.input(0,input,draft);
+            auto query=ctx_.connection.TableFunction(native_source_function(bound_input.proxy.port))->GetQueryNode();
+            NativeLogicalPlan body;
+            ctx_.connection.context->RunFunctionInTransaction([&] {
+                auto binder=d::Binder::CreateBinder(*ctx_.connection.context);auto seed=binder->Bind(*query);
+                seed.plan->ResolveOperatorTypes();const auto bindings=seed.plan->GetColumnBindings();
+                d::vector<d::unique_ptr<d::Expression>> aggregates;d::FunctionBinder functions(*binder);
+                for(size_t i=0;i<2;++i) {
+                    auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*ctx_.connection.context,
+                        d::QualifiedName("system","main",d::Identifier(i?"max":"min")));
+                    auto function=entry.functions.GetFunctionByArguments(*ctx_.connection.context,{key_type});
+                    d::vector<d::unique_ptr<d::Expression>> arguments;
+                    arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[final?i:key.ordinal]));
+                    aggregates.push_back(functions.BindAggregateFunction(std::move(function),std::move(arguments)));
+                }
+                auto aggregate=d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(),binder->GenerateTableIndex(),std::move(aggregates));
+                aggregate->children.push_back(std::move(seed.plan));aggregate->ResolveOperatorTypes();
+                body=native_plan(std::move(aggregate),description.outputs[0].columns);
+            });
+            const auto bindings=body.root->GetColumnBindings();remember_range(description,std::move(body),{bound_input},bindings);
+        };
+        auto partial_columns=columns();
+        auto partial=range_description({data_ref},partial_columns,draft,true);
+        partial.inputs[0].domain=p::ConsumptionDomain::PerPartition;
+        const p::OutputRef partial_ref{partial.id,0};
+        p::BoundsSpec partial_spec{p::BoundsId(partial.id.value),{selected},ctx_.buckets,p::BoundsAlgorithm::ExistingNativeRangeV1,p::BoundsPhase::Partial};
+        remember_bounds(partial,data_ref,false);
+        auto partial_node=std::make_unique<p::RangeBoundsNode>(partial,partial_spec);
+        ctx_.services.freeze(*partial_node);draft.add_node(std::move(partial_node));
+        auto gather=range_description({partial_ref},partial_columns,draft,false);
         const p::OutputRef gather_ref{gather.id,0};
-        p::ExchangeSpec gather_spec; gather_spec.mode = p::ExchangeMode::Gather; gather_spec.buckets = 1;
+        p::ExchangeSpec gather_spec;gather_spec.mode=p::ExchangeMode::Gather;gather_spec.buckets=1;
         draft.add_node(std::make_unique<p::ExchangeNode>(gather,gather_spec));
-        p::Columns bounds_columns;
-        for (const auto *name : {"__range_low","__range_high"})
-            bounds_columns.push_back({ctx_.services.value_id(),name,data_columns[key.ordinal].type,true,
-                p::ValueRole::BoundsMetadata,comparison(key_type)});
-        auto bounds = range_description({gather_ref},bounds_columns,draft,true);
-        bounds.inputs[0].domain = p::ConsumptionDomain::Complete;
-        const p::BoundsId bounds_id(bounds.id.value);
-        const p::OutputRef bounds_ref{bounds.id,0};
-        auto bounds_key = selected; bounds_key.value.output = gather_ref;
-        p::BoundsSpec bounds_spec{bounds_id,{bounds_key},ctx_.buckets,p::BoundsAlgorithm::ExistingNativeRangeV1};
-        auto bounds_input = ctx_.input(0,gather_ref,draft);
-        auto bounds_query = ctx_.connection.TableFunction(native_source_function(bounds_input.proxy.port))->GetQueryNode();
-        NativeLogicalPlan bounds_body;
-        ctx_.connection.context->RunFunctionInTransaction([&] {
-            auto binder = d::Binder::CreateBinder(*ctx_.connection.context);
-            auto seed = binder->Bind(*bounds_query); seed.plan->ResolveOperatorTypes();
-            const auto bindings = seed.plan->GetColumnBindings();
-            d::vector<d::unique_ptr<d::Expression>> aggregates;
-            d::FunctionBinder functions(*binder);
-            for (const auto *name : {"min","max"}) {
-                auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*ctx_.connection.context,
-                    d::QualifiedName("system","main",d::Identifier(name)));
-                auto function = entry.functions.GetFunctionByArguments(*ctx_.connection.context,{key_type});
-                d::vector<d::unique_ptr<d::Expression>> arguments;
-                arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[key.ordinal]));
-                aggregates.push_back(functions.BindAggregateFunction(std::move(function),std::move(arguments)));
-            }
-            auto aggregate = d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(),binder->GenerateTableIndex(),std::move(aggregates));
-            aggregate->children.push_back(std::move(seed.plan)); aggregate->ResolveOperatorTypes();
-            bounds_body = native_plan(std::move(aggregate),bounds_columns);
-        });
-        const auto bounds_bindings = bounds_body.root->GetColumnBindings();
-        remember_range(bounds,std::move(bounds_body),{bounds_input},bounds_bindings);
-        auto bounds_node = std::make_unique<p::RangeBoundsNode>(bounds,bounds_spec);
-        ctx_.services.freeze(*bounds_node); draft.add_node(std::move(bounds_node));
+        auto bounds_columns=columns();
+        auto bounds=range_description({gather_ref},bounds_columns,draft,true);
+        bounds.inputs[0].domain=p::ConsumptionDomain::Complete;
+        const p::BoundsId bounds_id(bounds.id.value);const p::OutputRef bounds_ref{bounds.id,0};
+        auto bounds_key=selected;bounds_key.value={gather_ref,0,partial_columns[0].value};
+        p::BoundsSpec bounds_spec{bounds_id,{bounds_key},ctx_.buckets,p::BoundsAlgorithm::ExistingNativeRangeV1,p::BoundsPhase::Final};
+        remember_bounds(bounds,gather_ref,true);
+        auto bounds_node=std::make_unique<p::RangeBoundsNode>(bounds,bounds_spec);
+        ctx_.services.freeze(*bounds_node);draft.add_node(std::move(bounds_node));
         auto broadcast = range_description({bounds_ref},bounds_columns,draft,false);
         const p::OutputRef broadcast_ref{broadcast.id,0};
         p::ExchangeSpec broadcast_spec; broadcast_spec.mode = p::ExchangeMode::Broadcast; broadcast_spec.buckets = 1;

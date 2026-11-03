@@ -59,11 +59,27 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     spec.output_ports={{0,OutputLayout::Hash,buckets,0,1}}; spec.output_directory=root/"output";
     NetworkServer depot({"127.0.0.1",0},"127.0.0.1",root/"depot"); depot.start();
     rusage before{},after{}; getrusage(RUSAGE_SELF,&before);
-    const auto write_start=Clock::now(); execute_task(spec,&executor,buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
-    const auto manifest=accept_result(spec); const auto write_seconds=seconds(write_start);
+    std::vector<std::string> written_hashes;std::vector<MaterializedShuffleBlock> written_blocks;
+    const auto write_start=Clock::now();
+    execute_task(spec,&executor,buffered ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate,
+        &written_hashes,{}, {},policy==MaterializedShuffleMode::Consolidated,&written_blocks);
+    const auto manifest=read_result_manifest(spec.output_directory/"manifest.txt");
+    validate_result_layout(spec,manifest);const auto write_seconds=seconds(write_start);
     ShuffleMaterializationMetrics metrics;
     const auto publication_start=Clock::now();
-    const auto blocks=materialize_shuffle_outputs(spec,manifest,[] {},policy,&metrics);
+    const auto blocks=materialize_shuffle_outputs(spec,manifest,[] {},policy,&metrics,written_hashes,{},written_blocks);
+    if(policy==MaterializedShuffleMode::Consolidated) {
+        for(const auto &output:manifest.outputs)require(!fs::exists(output.path),"Consolidated wrote duplicate bucket files");
+        const auto rejects_receipts=[&](std::vector<MaterializedShuffleBlock> invalid) {
+            bool rejected=false;
+            try {(void)materialize_shuffle_outputs(spec,manifest,[] {},policy,nullptr,written_hashes,{},invalid);}
+            catch(const std::exception &) {rejected=true;}
+            require(rejected,"invalid container receipt accepted");
+        };
+        auto gap=written_blocks;gap.back().offset+=1;rejects_receipts(std::move(gap));
+        auto truncated=written_blocks;truncated.pop_back();rejects_receipts(std::move(truncated));
+        auto changed=written_blocks;changed.front().sha256=std::string(64,'0');rejects_receipts(std::move(changed));
+    }
     std::ostringstream identities; uint64_t bytes=0; std::set<fs::path> files;
     std::vector<std::string> hashes;
     for (size_t i=0;i<blocks.size();++i) {
@@ -79,7 +95,7 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     }
     const auto publication_seconds=seconds(publication_start);
     require(files.size()==(policy==MaterializedShuffleMode::Direct ? buckets : 1),"incorrect physical file count");
-    require(metrics.copied_bytes==(policy==MaterializedShuffleMode::Direct ? 0 : bytes),"incorrect consolidation copy accounting");
+    require(metrics.copied_bytes==0,"incorrect consolidation copy accounting");
     fs::create_directory(root/"download");
     const auto fetch_start=Clock::now(); std::string locations="[";
     for (size_t i=0;i<blocks.size();++i) {
@@ -344,7 +360,8 @@ int main(int argc,char **argv) {
         for(size_t i=0;i<scenarios.size();++i) {
             const auto &scenario=scenarios[i];
             for(const auto &buffering : {"immediate", "partitioned"}) {
-                std::string expected;
+                std::map<std::string,std::string> expected;
+                std::string buffered_identity;
                 for(unsigned round=0;round<2;++round) {
                     const std::vector<std::string> modes=round ? std::vector<std::string>{"consolidated","direct"} :
                         std::vector<std::string>{"direct","consolidated"};
@@ -355,8 +372,15 @@ int main(int argc,char **argv) {
                         uint64_t bytes=0; std::string digest; std::ifstream in(directory/"summary.txt");
                         require(bool(in>>bytes>>digest) && bytes>0,"comparison summary missing");
                         const auto identity=std::to_string(bytes)+":"+digest;
-                        if(expected.empty())expected=identity;
-                        require(expected==identity,"storage modes produced different bucket payloads");
+                        const auto previous=expected.emplace(mode,identity);
+                        require(previous.second || previous.first->second==identity,"same writer mode produced unstable bucket payloads");
+                        // Consolidated uses bounded buffering to write each segment
+                        // once. Immediate direct may choose a different row-group
+                        // layout; sample() proves the complete typed bag and buckets.
+                        if(std::string(buffering)=="partitioned") {
+                            if(buffered_identity.empty())buffered_identity=identity;
+                            require(buffered_identity==identity,"buffered storage modes produced different payloads");
+                        }
                     }
                 }
             }
