@@ -92,6 +92,10 @@ struct ComputationContext : VisitContext {
             r.aggregate_states = spec.states;
             for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
         }
+        if (node.kind()==PhysicalNodeKind::Window) {
+            const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();
+            if (spec.hash) r.partition_keys={{node.inputs().front().port,spec.partition_keys.front().ordinal}};
+        }
         if (node.kind() == PhysicalNodeKind::PartialAggregate)
             r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;
         if (node.kind() == PhysicalNodeKind::MergeAggregate)
@@ -170,7 +174,8 @@ struct ComputationContext : VisitContext {
                 require(port != encoded.ports.end(), "key has no encoded port"); expected.push_back({port->native_port, key.field + 1});
             }
             const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
-                request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin : NativePartitionScope::HashAggregate;
+                request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
+                request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow : NativePartitionScope::HashAggregate;
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
         }

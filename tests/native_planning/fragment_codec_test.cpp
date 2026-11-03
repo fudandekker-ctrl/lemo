@@ -478,6 +478,28 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void codec_window_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr), remote(nullptr);
+    d::Connection owner(database), receiver(remote);register_native_state_functions(owner);
+    NativeTaskSource source{1,"codec-window",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    d::Parser parser(*owner.context);
+    parser.ParseQuery("SELECT cspark_native_value_pack_v1(SUM(v) OVER (PARTITION BY k ORDER BY v)) AS total FROM "+native_source_function(1)+"()");
+    auto plan=plan_native_query(owner,std::move(parser.statements[0]));
+    const auto fragment=serialize_native_fragment(owner,plan);
+    auto schema=native_intermediate_schema(plan.types);schema.front().name="total";
+    auto task=native_task_fragment(fragment,{source},schema);
+    require(task.format_version==29 && task.state_codec && task.window &&
+        task.partitioning.scope==NativePartitionScope::HashWindow,"wide Window lost its typed partition capability");
+    (void)restore_native_task_plan(receiver,task);
+    auto wrong=task;wrong.partitioning.keys.front().field=9;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+    auto legacy=task;legacy.format_version=task.window_frames?9:8;
+    fails([&]{validate_native_task_fragment(legacy);},"window graph requires");
+    auto missing=task;missing.state_codec=false;
+    fails([&]{validate_native_task_fragment(missing);},"format29 requires");
+}
 void codec_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
@@ -649,6 +671,7 @@ int main() {
         distribution_contracts();
         join_key_capability_contracts();
         codec_lineage_contracts();
+        codec_window_contracts();
         optimizer_contract();
         map_join_execution_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";

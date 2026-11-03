@@ -12,6 +12,7 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     if (options.join_strategy != JoinStrategy::Auto && options.join_strategy != JoinStrategy::Shuffle && options.join_strategy != JoinStrategy::BroadcastRight)
         throw physical::PhysicalCapabilityUnavailable("unknown fixed Join construction strategy");
     PhysicalBuildOptions result;
+    result.runtime = options.runtime;
     const auto window_limit = options.optimizer.rules.find(NativeOptimizerRule::WindowGroupLimit);
     const bool window_enabled = window_limit == options.optimizer.rules.end() || window_limit->second;
     if (window_enabled) result.window_group_limit_selector = [](const auto &candidates) {

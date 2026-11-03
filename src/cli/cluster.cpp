@@ -12,6 +12,7 @@
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/analysis.hpp"
+#include "cspark/native_planning/runtime.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/catalog/metadata_client.hpp"
@@ -178,10 +179,12 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 return fixed;
             };
+        auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
                 const auto fixed=cspark::trace_planning_call("planning.resolve_sources",[&]{return fixed_sources(plan,principal,SourceAccess::Read);});
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
+                native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.state_aggregates=state_aggregates;
                 native_options.reuse_hash_partitioning=reuse_hash_partitioning;
@@ -228,8 +231,8 @@ bool run_cluster_cli(int argc,char **argv) {
                         } catch(const cspark::CatalogConflict &e){throw cspark::ClusterQueryError("40001",std::string(e.what())+"; operation="+operation);}
                         catch(const std::exception &e){throw cspark::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
                     }};
-            },[fixed_sources](const cspark::NativeAnalysisRequest &request,const std::string &principal) {
-                return cspark::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe));
+            },[planning_runtime,fixed_sources](const cspark::NativeAnalysisRequest &request,const std::string &principal) {
+                return cspark::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe),planning_runtime);
             });
         cspark::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;

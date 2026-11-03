@@ -43,6 +43,8 @@
 
 执行定义的逐字段比较由 `plan/comparison.hpp` 维护，master 的 `plan_comparison.hpp` 仅补充 AQE 版本身份。`plan/typed_execution.cpp` 拥有通用的不可变校验记录和上游依赖失效传播，`plan_codec.cpp` 的快照工厂接纳可选基版本；它们不依赖 AQE 规则或输出选择状态。
 
+master 服务的 DuckDB 规划实例由入口组合层持有并注入 native_planning，分析与规划请求独立创建 Connection；不让 master 控制模块直接依赖 DuckDB。所有权、配置及失败边界见[共享规划实例](../design/physical-plan.md#master-共享规划实例)。
+
 ## 现有角色
 
 | 归属 | 源码及接口 | 当前负责什么 |
