@@ -1,3 +1,4 @@
+#include "cspark/common/query_trace.h"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/worker.hpp"
@@ -57,28 +58,29 @@ uint64_t wall_ms() {
 // nesting, so parallel Worker elapsed time can be unioned rather than summed.
 struct AttemptIntervals {
     struct Span { const char *phase; uint64_t begin, end; };
-    bool enabled = std::getenv("CSPARK_WORKER_INTERVAL_TRACE") != nullptr;
-    bool complete = true;
+    bool enabled = cspark_query_trace_enabled();
+    bool complete = true, include_attempt = true;
     fs::path path;
     TaskIdentity identity;
     std::vector<Span> spans;
-    std::chrono::steady_clock::time_point origin = std::chrono::steady_clock::now();
-    uint64_t epoch = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::time_point origin = enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    uint64_t epoch = !enabled ? 0 : static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count());
     uint64_t clock() const { return epoch + elapsed_ns(origin); }
     void record(const char *phase, uint64_t begin, uint64_t end) noexcept {
         if (!enabled) return;
-        try { spans.push_back({phase,begin,end}); } catch (...) { complete=false; }
+        try { if(spans.size()<100000) spans.push_back({phase,begin,end}); else complete=false; } catch (...) { complete=false; }
     }
     ~AttemptIntervals() {
         if (!enabled) return;
-        record("attempt",epoch,clock());
+        if(include_attempt)record("attempt",epoch,clock());
         try {
             fs::create_directories(path.parent_path());
             std::ofstream out(path);
-            out << "CSPARK_WORKER_INTERVALS 1 " << complete << ' ' << std::quoted(identity.query_id)
+            out << "CSPARK_WORKER_INTERVALS 2 " << complete << ' ' << std::quoted(identity.query_id)
                 << ' ' << task_name(identity) << '\n';
             for (const auto &span : spans) out << span.phase << ' ' << span.begin << ' ' << span.end << '\n';
+            out << "CSPARK_WORKER_END " << spans.size() << '\n';
         } catch (...) { /* Missing/incomplete diagnostics never change task authority. */ }
     }
 };
@@ -187,9 +189,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<MaterializedShuffleBlock> output_blocks;
         std::optional<uint32_t> failed_input;
         WorkerTimings measurement;
-        bool measurement_ready=false;
+        bool measurement_ready=false, trace_queued_exported=false;
+        std::chrono::steady_clock::time_point trace_admitted{};
         uint64_t started_ms=0, finished_ms=0, resource_revision=1;
     };
+    void trace_queued_cancelled(Entry &entry) noexcept {
+        if(!cspark_query_trace_enabled() || entry.trace_queued_exported ||
+           entry.trace_admitted==std::chrono::steady_clock::time_point{})return;
+        entry.trace_queued_exported=true;
+        try {
+            AttemptIntervals trace;trace.include_attempt=false;
+            trace.identity=entry.request.spec.identity;
+            trace.path=session_root/"execution-traces"/(remote_task_key(trace.identity)+".intervals");
+            const auto waited=std::chrono::duration_cast<std::chrono::nanoseconds>(trace.origin-entry.trace_admitted).count();
+            const auto end=trace.clock();
+            trace.record("queue",trace.epoch-waited,end);
+            trace.record("queued_cancelled",end,end);
+        }catch(...) {}
+    }
     fs::path root;
     const MaterializedShuffleMode output_mode = shuffle_storage_mode();
     const PartitionWriteMode write_mode = shuffle_write_mode();
@@ -681,7 +698,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 entry.cancelled = true;
 
                 if (entry.executor) entry.executor->request_stop();
-                if (entry.state == "queued") entry.state = "cancelled";
+                if (entry.state == "queued") {entry.state = "cancelled";trace_queued_cancelled(entry);}
             }
             queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const auto &entry) {
                 return entry->request.spec.identity.query_id == query;
@@ -755,6 +772,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     if (!resources_ready() || running + queue.size() >= execution_slots) { reply(3, "worker execution capacity busy"); return response; }
                     require(entries.size() < 4096, "worker attempt registry full; cleanup required");
                     auto entry = std::make_shared<Entry>();
+                    if (cspark_query_trace_enabled()) entry->trace_admitted=std::chrono::steady_clock::now();
                     entry->resource_revision=resource_status.revision;
                     entry->request = std::move(request);
                     entry->canonical = std::move(canonical);
@@ -780,6 +798,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
                 entry.state = "cancelled";
+                trace_queued_cancelled(entry);
                 status_changed(entry);
                 task_ready.notify_all();
             }
@@ -1030,10 +1049,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     void execute(const std::shared_ptr<Entry> &entry) {
         AttemptIntervals intervals;
-        if (intervals.enabled) {
+        if (intervals.enabled) try {
             intervals.identity = entry->request.spec.identity;
             intervals.path = session_root / "execution-traces" / (remote_task_key(intervals.identity) + ".intervals");
-        }
+            if (entry->trace_admitted != std::chrono::steady_clock::time_point{}) {
+                const auto waited=std::chrono::duration_cast<std::chrono::nanoseconds>(intervals.origin-entry->trace_admitted).count();
+                intervals.record("queue",intervals.epoch-waited,intervals.epoch);
+            }
+        }catch(...) {intervals.enabled=false;}
         AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
         auto check_cancel = [&] {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1125,7 +1148,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         auto result = accept_result(spec);
         std::vector<MaterializedShuffleBlock> blocks;
         {
-            PhaseTimer phase{measurement.value.publication_ns};
+            PhaseTimer phase{measurement.value.publication_ns, std::chrono::steady_clock::now(), &intervals, "publication"};
             blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes);
         }
         {
@@ -1228,6 +1251,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 if (entry.active || entry.state == "queued") {
                     entry.cancelled = true;
                     if (entry.executor) entry.executor->request_stop();
+                    if(entry.state=="queued")trace_queued_cancelled(entry);
                 }
             }
             queue.clear();
@@ -1273,7 +1297,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         impl_->registration_cleanup_queries.insert(entry.request.spec.identity.query_id);
         entry.registration_retired=true;entry.cancelled=true;
         if (entry.executor) entry.executor->request_stop();
-        if (entry.state=="queued") entry.state="cancelled";
+        if (entry.state=="queued") {entry.state="cancelled";impl_->trace_queued_cancelled(entry);}
     }
     impl_->queue.erase(std::remove_if(impl_->queue.begin(),impl_->queue.end(),
         [&](const auto &entry){return entry->request.registration!=registration;}),impl_->queue.end());

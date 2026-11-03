@@ -472,3 +472,176 @@
  				if (IsA(gvar, Var) &&
  					gvar->varno == var->varno &&
  					gvar->varattno == var->varattno &&
+--- /dev/null
++++ b/src/include/tcop/protocol_trace.h
+@@ -0,0 +1,16 @@
++/* Advisory protocol observations. Callbacks must not ereport or change state. */
++#ifndef PG_PROTOCOL_TRACE_H
++#define PG_PROTOCOL_TRACE_H
++#include <errno.h>
++#define PG_PROTOCOL_TRACE_ABI 1
++typedef void (*ProtocolTraceHook)(const char *, int, const char *, const char *);
++extern PGDLLIMPORT ProtocolTraceHook pg_protocol_trace_hook;
++static inline void pg_protocol_trace(const char *event, int message,
++                                    const char *name, const char *parent) {
++    if (pg_protocol_trace_hook) {
++        int saved_errno = errno;
++        pg_protocol_trace_hook(event, message, name, parent);
++        errno = saved_errno;
++    }
++}
++#endif
+--- a/src/backend/tcop/postgres.c
++++ b/src/backend/tcop/postgres.c
+@@ -70,6 +70,7 @@
+ #include "tcop/fastpath.h"
+ #include "tcop/pquery.h"
+ #include "tcop/tcopprot.h"
++#include "tcop/protocol_trace.h"
+ #include "tcop/utility.h"
+ #include "utils/guc_hooks.h"
+ #include "utils/injection_point.h"
+@@ -85,6 +86,7 @@
+  *		global variables
+  * ----------------
+  */
++ProtocolTraceHook pg_protocol_trace_hook = NULL;
+ const char *debug_query_string; /* client-supplied query string */
+ 
+ /* Note: whereToSendOutput is initialized for the bootstrap/standalone case */
+@@ -1028,6 +1030,7 @@
+ 	/*
+ 	 * Report query to various monitoring facilities.
+ 	 */
++	pg_protocol_trace("sql", 0, query_string, NULL);
+ 	debug_query_string = query_string;
+ 
+ 	pgstat_report_activity(STATE_RUNNING, query_string);
+@@ -1410,10 +1413,12 @@
+ 	/*
+ 	 * Report query to various monitoring facilities.
+ 	 */
++	pg_protocol_trace("sql", 0, query_string, NULL);
+ 	debug_query_string = query_string;
+ 
+ 	pgstat_report_activity(STATE_RUNNING, query_string);
+ 
++	pg_protocol_trace("parse", 0, stmt_name, NULL);
+ 	set_ps_display("PARSE");
+ 
+ 	if (save_log_statement_stats)
+@@ -1653,6 +1658,7 @@
+ 	/* Get the fixed part of the message */
+ 	portal_name = pq_getmsgstring(input_message);
+ 	stmt_name = pq_getmsgstring(input_message);
++	pg_protocol_trace("bind", 0, portal_name, stmt_name);
+ 
+ 	ereport(DEBUG2,
+ 			(errmsg_internal("bind %s to %s",
+@@ -2118,6 +2124,8 @@
+ 	const char *cmdtagname;
+ 	size_t		cmdtaglen;
+ 	ListCell   *lc;
++
++	pg_protocol_trace("execute", 0, portal_name, NULL);
+ 
+ 	/* Adjust destination to tell printtup.c what to do */
+ 	dest = whereToSendOutput;
+@@ -4532,6 +4540,8 @@
+ 					(errcode(ERRCODE_PROTOCOL_VIOLATION),
+ 					 errmsg("terminating connection because protocol synchronization was lost")));
+ 
++		pg_protocol_trace("dispatch_end", 0, NULL, NULL);
++
+ 		/* Now we can allow interrupts again */
+ 		RESUME_INTERRUPTS();
+ 	}
+@@ -4697,6 +4707,8 @@
+ 		 * (3) read a command (loop blocks here)
+ 		 */
+ 		firstchar = ReadCommand(&input_message);
++		if (firstchar != EOF)
++			pg_protocol_trace("receive", firstchar, NULL, NULL);
+ 
+ 		/*
+ 		 * (4) turn off the idle-in-transaction and idle-session timeouts if
+@@ -4744,7 +4756,10 @@
+ 		 * Sync.
+ 		 */
+ 		if (ignore_till_sync && firstchar != EOF)
++		{
++			pg_protocol_trace("ignored", firstchar, NULL, NULL);
+ 			continue;
++		}
+ 
+ 		switch (firstchar)
+ 		{
+@@ -5012,6 +5027,7 @@
+ 						 errmsg("invalid frontend message type %d",
+ 								firstchar)));
+ 		}
++		pg_protocol_trace("dispatch_end", firstchar, NULL, NULL);
+ 	}							/* end of input-reading loop */
+ }
+ 
+--- a/src/backend/libpq/pqcomm.c
++++ b/src/backend/libpq/pqcomm.c
+@@ -52,6 +52,7 @@
+  *------------------------
+  */
+ #include "postgres.h"
++#include "tcop/protocol_trace.h"
+ 
+ #ifdef HAVE_POLL_H
+ #include <poll.h>
+@@ -1345,7 +1346,12 @@
+ static inline int
+ internal_flush(void)
+ {
+-	return internal_flush_buffer(PqSendBuffer, &PqSendStart, &PqSendPointer);
++	int result = internal_flush_buffer(PqSendBuffer, &PqSendStart, &PqSendPointer);
++    if (result != 0)
++        pg_protocol_trace("transport_error", 0, NULL, NULL);
++    else if (PqSendStart == PqSendPointer)
++        pg_protocol_trace("drain", 0, NULL, NULL);
++    return result;
+ }
+ 
+ /* --------------------------------
+--- a/src/backend/storage/ipc/ipc.c
++++ b/src/backend/storage/ipc/ipc.c
+@@ -30,6 +30,7 @@
+ #include "storage/dsm.h"
+ #include "storage/ipc.h"
+ #include "tcop/tcopprot.h"
++#include "tcop/protocol_trace.h"
+ 
+ 
+ /*
+@@ -214,6 +215,7 @@
+ 													   on_proc_exit_list[on_proc_exit_index].arg);
+ 
+ 	on_proc_exit_index = 0;
++	pg_protocol_trace("exit", code, NULL, NULL);
+ }
+ 
+ /* ------------------
+--- a/src/backend/utils/error/elog.c
++++ b/src/backend/utils/error/elog.c
+@@ -53,6 +53,7 @@
+  *-------------------------------------------------------------------------
+  */
+ #include "postgres.h"
++#include "tcop/protocol_trace.h"
+ 
+ #include <fcntl.h>
+ #include <time.h>
+@@ -1691,6 +1692,8 @@
+ 
+ 	recursion_depth++;
+ 	CHECK_STACK_DEPTH();
++	if (edata->elevel >= ERROR)
++		pg_protocol_trace("error", edata->sqlerrcode, NULL, NULL);
+ 	oldcontext = MemoryContextSwitchTo(edata->assoc_context);
+ 
+ 	/*

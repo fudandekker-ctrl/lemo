@@ -1,6 +1,10 @@
 #ifndef CSPARK_PG_INTERNAL_H
 #define CSPARK_PG_INTERNAL_H
 #include <postgres.h>
+#include "cspark/common/query_trace.h"
+#include <tcop/protocol_trace.h>
+void cspark_pg_trace_link(const void *session, const char *portal);
+void cspark_pg_trace_portal(const char *portal);
 #include "cspark/frontend/pg_bridge.h"
 #include <access/table.h>
 #include <access/reloptions.h>

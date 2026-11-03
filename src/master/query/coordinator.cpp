@@ -54,7 +54,7 @@ struct NetworkCoordinator::Impl {
     std::string query = query_token();
     NetworkOptions options;
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
-    std::ofstream events;
+    std::ofstream events, trace_events;
     bool used = false;
     std::atomic<bool> cancelled{false};
     std::mutex terminal_mutex;
@@ -98,7 +98,7 @@ struct NetworkCoordinator::Impl {
     void save_aqe_telemetry() noexcept {
         if(adaptive_diagnostics.enabled())try {
             auto directory=job;
-            if(const auto *sink=std::getenv("CSPARK_AQE_DIAGNOSTICS_DIR"))if(*sink){directory=fs::path(sink)/job.filename();fs::create_directories(directory);}
+            if(const auto *sink=cspark_query_trace_directory())if(*sink){directory=fs::path(sink)/job.filename();fs::create_directories(directory);}
             std::ofstream out(directory/"aqe-diagnostics.json");adaptive_diagnostics.write(out);out.close();
             if(!out)throw std::runtime_error("cannot export AQE diagnostics");
         }catch(...){std::cerr<<"AQE diagnostics export unavailable\n";}
@@ -107,7 +107,7 @@ struct NetworkCoordinator::Impl {
                 auto directory = job;
                 // An explicit diagnostic sink survives QueryService result release.
                 // No data/checkpoint ownership is transferred to that directory.
-                const auto sink = std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+                const auto sink = cspark_query_trace_directory();
                 if (sink && *sink) {
                     directory = fs::path(sink) / job.filename();
                     fs::create_directories(directory);
@@ -121,14 +121,23 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    void save_timings(uint64_t cleanup_ns, uint64_t total_ns, ProcessCpu before, ProcessCpu after) noexcept {
+    std::vector<fs::path> trace_targets() const {
+        std::vector<fs::path> targets;
+        if(const auto *sink=cspark_query_trace_directory())if(*sink){
+            const auto target=fs::absolute(fs::path(sink)/job.filename()).lexically_normal();fs::create_directories(target);targets.push_back(target);
+        }
+        if(fs::is_directory(job) && (targets.empty() || targets.front()!=job))targets.push_back(job);
+        return targets;
+    }
+    void save_timings(uint64_t cleanup_ns, uint64_t total_ns, ProcessCpu before, ProcessCpu after, const char *outcome="succeeded") noexcept {
+        if (!cspark_query_trace_enabled()) return;
         save_aqe_telemetry();
         // Diagnostics must never change the outcome of an already published query.
         try {
             const bool available = before.available && after.available &&
                 after.user_ns >= before.user_ns && after.system_ns >= before.system_ns;
-            std::ofstream out(job / "coordinator-timings.json");
-            out << "{\"version\":2,\"aqe_enabled\":" << (options.aqe_enabled ? "true" : "false")
+            std::ostringstream out;
+            out << "{\"version\":2,\"outcome\":\"" << outcome << "\",\"aqe_enabled\":" << (options.aqe_enabled ? "true" : "false")
                 << ",\"setup_ns\":" << setup_ns
                 << ",\"stages_ns\":" << stages_ns << ",\"final_fetch_ns\":" << final_fetch_ns
                 << ",\"finish_ns\":" << finish_ns << ",\"cleanup_ns\":" << cleanup_ns
@@ -139,13 +148,24 @@ struct NetworkCoordinator::Impl {
                 << ",\"process_system_ns\":" << (available ? after.system_ns - before.system_ns : 0) << ",\"control\":";
             task_scheduler->control_timings()->write_json(out, control_begin_ns, control_end_ns);
             out << "}\n";
-            out.close();
-            if (!out) throw std::runtime_error("cannot save Coordinator timings");
-            if (intervals.enabled()) {
-                std::ofstream wall(job / "coordinator-intervals.json");intervals.write_json(wall);
-                std::ofstream control(job / "control-intervals.json");
+            std::ostringstream wall,control;
+            if(intervals.enabled()){
+                intervals.write_json(wall);
                 task_scheduler->control_timings()->write_intervals(control,control_begin_ns,control_end_ns);
             }
+            if(trace_events.is_open())trace_events.flush();
+            for(const auto &target:trace_targets())try {
+                const auto write=[&](const char *name,const std::string &value){
+                    const auto temporary=target/(std::string(".")+name+".tmp");
+                    {std::ofstream file(temporary);file<<value;file.close();if(!file)return;}
+                    fs::rename(temporary,target/name);
+                };
+                write("coordinator-timings.json",out.str());
+                if(intervals.enabled()){
+                    write("coordinator-intervals.json",wall.str());
+                    write("control-intervals.json",control.str());
+                }
+            }catch(...) {} // A released execution directory is not a diagnostic lifetime.
         } catch (const std::exception &error) {
             std::cerr << "Coordinator timings unavailable: " << error.what() << '\n';
         }
@@ -181,6 +201,9 @@ struct NetworkCoordinator::Impl {
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
         events.open(job / "events.log", std::ios::out);
+        if(cspark_query_trace_enabled())try {
+            for(const auto &target:trace_targets())if(target!=job){trace_events.open(target/"events.log");break;}
+        }catch(...) {}
         check(bool(events), "cannot create event log");
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
@@ -235,7 +258,7 @@ struct NetworkCoordinator::Impl {
             return prepared;
         };
         callbacks.event = [this](const RemoteAttempt &attempt) { record(attempt); };
-        callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
+        if (cspark_query_trace_enabled()) callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
             collect_attempt_timing(attempt,worker);
         };
         task_scheduler = scheduler_owner->create_query(query, options, scheduling, std::move(callbacks));
@@ -270,11 +293,15 @@ struct NetworkCoordinator::Impl {
             state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
             clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
         }
-        events << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
+        const auto emit=[&](std::ostream &stream){
+        stream << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
                << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round;
-        if(clock.started)events << " started_ms=" << clock.started_ms;
-        if(clock.finished_ms)events << " finished_ms=" << clock.finished_ms << " duration_ns=" << clock.duration_ns;
-        events << std::endl;
+        if(clock.started)stream << " started_ms=" << clock.started_ms;
+        if(clock.finished_ms)stream << " finished_ms=" << clock.finished_ms << " duration_ns=" << clock.duration_ns;
+        stream << std::endl;
+        };
+        emit(events);
+        if(trace_events.is_open())try {emit(trace_events);}catch(...) {}
         check(bool(events), "cannot write event log");
         std::cout << "network " << task_name(attempt.identity) << " worker=" << attempt.worker.str()
                   << " state=" << state << (detail.empty() ? "" : " detail=" + detail) << std::endl;
@@ -286,12 +313,14 @@ struct NetworkCoordinator::Impl {
                 const auto timing=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
                 if(timing.ready) {
                     std::lock_guard<std::mutex> guard(timing_log_mutex);
-                    std::ofstream out(job/"task-timings.log",std::ios::app);
+                    for(const auto &target:trace_targets())try {
+                    std::ofstream out(target/"task-timings.log",std::ios::app);
                     out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round
                         << " CSPARK_ATTEMPT_TIMINGS 1 " << timing.ready << ' ' << timing.started_ms << ' ' << timing.finished_ms
                         << ' ' << timing.total_ns << ' ' << timing.input_fetch_ns << ' ' << timing.task_execute_ns
                         << ' ' << timing.publication_ns << '\n';
-                    check(bool(out),"cannot save attempt timings");return;
+                    }catch(...) {}
+                    return;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
@@ -322,6 +351,8 @@ struct NetworkCoordinator::Impl {
 
     fs::path execute(const ExecutionPlan &original_plan) {
         auto phase_start = std::chrono::steady_clock::now();
+        auto setup_trace=intervals.scope("setup");
+        auto validation_trace=intervals.scope("setup_validation");
         check_cancelled();
         check(!used, "coordinator instances run one query only");
         auto active_plan = make_plan_snapshot(original_plan, query);
@@ -337,15 +368,17 @@ struct NetworkCoordinator::Impl {
             check(sink != plan().stages.end() && is_table_output(*sink),
                 "table handoff requires table-output result stage");
         }
-        intervals.record("setup_validation",phase_start);
+        validation_trace.stop();
         auto detail_started=std::chrono::steady_clock::now();
+        auto records_trace=intervals.scope("setup_records");
         used = true;
         save_plan(job / "execution.plan", plan(), query);
         { std::ofstream out(job / "plan.txt"); out << describe_plan(plan()); check(bool(out), "cannot save execution plan"); }
-        intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
+        records_trace.stop();detail_started=std::chrono::steady_clock::now();
         setup_ns = elapsed(phase_start);
-        intervals.record("setup", phase_start);
+        setup_trace.stop();
         phase_start = std::chrono::steady_clock::now();
+        auto stages_trace=intervals.scope("stages");
         control_begin_ns = task_scheduler->control_timings()->now();
         outputs = std::make_unique<StageOutputTracker>(active_plan, query,
             fingerprint_local_file(job / "execution.plan").sha256, job);
@@ -516,8 +549,9 @@ struct NetworkCoordinator::Impl {
         dag.run(*task_scheduler, dag_callbacks);
         control_end_ns = task_scheduler->control_timings()->now();
         stages_ns = elapsed(phase_start);
-        intervals.record("stages", phase_start);
+        stages_trace.stop();
         phase_start = std::chrono::steady_clock::now();
+        auto fetch_trace=intervals.scope("final_fetch");
         std::vector<Selected> results;
         std::vector<fs::path> result_files;
         while (true) {
@@ -531,14 +565,15 @@ struct NetworkCoordinator::Impl {
             dag.run(*task_scheduler, dag_callbacks);
         }
         final_fetch_ns = elapsed(phase_start);
-        intervals.record("final_fetch", phase_start);
+        fetch_trace.stop();
         phase_start = std::chrono::steady_clock::now();
+        auto finish_trace=intervals.scope("finish");
         const auto &result_stage = find_stage(plan().result_stage);
         const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
         const auto output = table_mode ? finish_table(results, table_output_schema(result_stage)) :
                 (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         finish_ns = elapsed(phase_start);
-        intervals.record("finish", phase_start);
+        finish_trace.stop();
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
         const auto statistics_started = std::chrono::steady_clock::now();
@@ -828,17 +863,26 @@ NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
     const auto started = std::chrono::steady_clock::now();
     const auto cpu_before = Impl::process_cpu();
+    const char *outcome="failed";
+    auto trace_guard=trace_finally([&]() noexcept {
+        if(!cspark_query_trace_enabled())return;
+        if(impl_->control_begin_ns && !impl_->control_end_ns)impl_->control_end_ns=impl_->task_scheduler->control_timings()->now();
+        impl_->setup_ns=impl_->intervals.duration_ns("setup");
+        impl_->stages_ns=impl_->intervals.duration_ns("stages");
+        impl_->final_fetch_ns=impl_->intervals.duration_ns("final_fetch");
+        impl_->finish_ns=impl_->intervals.duration_ns("finish");
+        impl_->save_timings(impl_->intervals.duration_ns("cleanup"),Impl::elapsed(started),cpu_before,
+            Impl::process_cpu(),std::strcmp(outcome,"failed")==0 && impl_->cancelled.load()?"cancelled":outcome);
+    });
     try {
         const auto result = impl_->execute(plan);
-        const auto cleanup_started = std::chrono::steady_clock::now();
+        auto cleanup_trace=impl_->intervals.scope("cleanup");
         impl_->cleanup();
-        const auto cleanup_ns = Impl::elapsed(cleanup_started);
-        impl_->intervals.record("cleanup",cleanup_started);
-        const auto cpu_after = Impl::process_cpu();
-        impl_->save_timings(cleanup_ns, Impl::elapsed(started), cpu_before, cpu_after);
+        cleanup_trace.stop();outcome="succeeded";
         return result;
     }
     catch (...) {
+        if(impl_->control_begin_ns && !impl_->control_end_ns)impl_->control_end_ns=impl_->task_scheduler->control_timings()->now();
         std::error_code statistics_error;
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
@@ -859,9 +903,11 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
         }
         std::error_code ignored;
         if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
-        impl_->save_aqe_telemetry();
+        auto cleanup_trace=impl_->intervals.scope("cleanup");
         impl_->task_scheduler->abandon(impl_->cancelled.load());
         impl_->cleanup();
+        cleanup_trace.stop();
+
         if (impl_->cancelled.load()) throw Cancelled();
         throw;
     }

@@ -8,7 +8,7 @@
 源码显示 PortalStart 调用 adapter 得到 wire 后，再 cspark_pg_decode_plan，后者完整 decode、
 handle 再 encode、重新求 Schema；Portal 实际只用这次 handle 的字段描述，重编码的 wire 未被使用。
 
-增加成功业务 SELECT 的 PortalStart 单调计时：显式 CSPARK_AQE_TELEMETRY_DIR 非空才读取时钟，
+增加成功业务 SELECT 的 PortalStart 单调计时：显式 CSPARK_QUERY_TRACE_DIR 非空才读取时钟，
 成功准备后向原 PG stderr 日志写一行 CSPARK_PORTAL_PREPARE ns=N，无 SQL、参数或结果内容。
 失败/写入分支不出此记录。runner 在单客户端独占 fixture 的实际 SQL 前后提取新记录，
 要求每条正好一条，保存 portal_prepare_ns 与 capture count。并发 backend 或漏采会显式报告，

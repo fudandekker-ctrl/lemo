@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/query_trace.h"
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -29,7 +30,7 @@ class AdaptiveDiagnostics {
 public:
     struct Event { uint32_t stage; uint64_t revision; AdaptivePhase phase; AdaptiveOutcome outcome; AdaptiveRule rule; std::optional<uint32_t> source_stage; uint64_t generation=0, blocks=0; std::string reason; };
     explicit AdaptiveDiagnostics(bool enabled=true,size_t limit=1024) noexcept:enabled_(enabled),limit_(limit) {}
-    static bool configured() noexcept {const auto *v=std::getenv("CSPARK_AQE_DIAGNOSTICS");return !v || v[0]!='0' || v[1]!='\0';}
+    static bool configured() noexcept {return cspark_query_trace_enabled();}
     bool enabled() const noexcept {return enabled_;}
     void context(uint32_t stage,uint64_t revision) noexcept {stage_=stage;revision_=revision;}
     void record(AdaptivePhase phase,AdaptiveOutcome outcome,AdaptiveRule rule=AdaptiveRule::None, std::optional<uint32_t> source_stage={},uint64_t generation=0,uint64_t blocks=0,const char *reason=nullptr) noexcept {

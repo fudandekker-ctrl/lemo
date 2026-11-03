@@ -85,8 +85,8 @@ Q14 Stage未归属仅余.019340s，Q64 .008750s；Stage外其他边界约.236s/.
 
 ## 复现和验证
 
-`CSPARK_QUERY_INTERVAL_TRACE=1`开启同机PG/Gateway/Master区间；
-`CSPARK_WORKER_INTERVAL_TRACE=1`保留Worker执行、流水取数与Attempt区间。
+`CSPARK_QUERY_TRACE=1`开启同机PG/Gateway/Master区间；
+`CSPARK_QUERY_TRACE=1`保留Worker执行、流水取数与Attempt区间。
 所有观测只作诊断，不参与执行授权或恢复。原先control coverage语义保持，
 新增dag_poll作为嵌套诊断，不改变既有coverage mask。
 

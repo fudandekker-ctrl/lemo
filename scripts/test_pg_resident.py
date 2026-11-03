@@ -71,6 +71,7 @@ def assert_shared_hash_join(physical):
 NATIVE_QUERY_CASES = ('native-query', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values')
 
 FOCUSED_WITHOUT_TPCDS = frozenset({
+    'trace-contract',
     'native-query-ordering', 'native-query-protocol', 'native-query-window-values',
     'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations',
     'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
@@ -93,9 +94,12 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
+    # These scenarios assert advisory records; request them explicitly.
+    if args.case in (None, 'resident-aqe', 'native-aqe'):
+        os.environ['CSPARK_QUERY_TRACE']='1'
     if args.case == 'tpcds-cardinality-audit':
         dataset = Path(os.environ['CSPARK_TPCDS_DATASET']).resolve()
         root = Path(tempfile.mkdtemp(prefix='tpcds-cardinality-', dir=ROOT/'runs'))
@@ -450,7 +454,7 @@ def main():
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
         def policy_master(policy,execute=False):
-            key=tuple(policy)+(os.environ.get('CSPARK_AQE_DIAGNOSTICS',''),)
+            key=tuple(policy)+(os.environ.get('CSPARK_QUERY_TRACE',''),)
             if key not in policy_masters:
                 directory=root/('policy-master-'+str(len(policy_masters)))
                 # Source and authorization configuration is shared; every replay
@@ -1886,7 +1890,13 @@ print(json.dumps(result))
                 job=root/('aqe-'+mode)
                 arguments=['--native-query',replay_plan,'--shared-table','orders='+str(file),'--shared-table','money='+str(money),'--partitions','3','--join-strategy','shuffle','--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
                 if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','coalesce=on'])
-                output=execute_native(job,arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
+                previous_trace=os.environ.get('CSPARK_QUERY_TRACE')
+                os.environ['CSPARK_QUERY_TRACE']='1'
+                try:output=execute_native(job,arguments)
+                finally:
+                    if previous_trace is None:os.environ.pop('CSPARK_QUERY_TRACE',None)
+                    else:os.environ['CSPARK_QUERY_TRACE']=previous_trace
+                (root/('aqe-'+mode+'.txt')).write_text(output)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
                 diagnostic=json.loads((job/'aqe-diagnostics.json').read_text());assert diagnostic['advisory'] and diagnostic['version']==1,diagnostic
@@ -1909,11 +1919,11 @@ print(json.dumps(result))
                 revision=job/'result-coalescing.plan'
                 assert not revision.exists(),(mode,output)
             observer_off=root/'aqe-observer-off';observer_arguments=list(arguments)
-            previous=os.environ.get('CSPARK_AQE_DIAGNOSTICS');os.environ['CSPARK_AQE_DIAGNOSTICS']='0'
+            previous=os.environ.get('CSPARK_QUERY_TRACE');os.environ['CSPARK_QUERY_TRACE']='0'
             try:output=execute_native(observer_off,observer_arguments)
             finally:
-                if previous is None:os.environ.pop('CSPARK_AQE_DIAGNOSTICS',None)
-                else:os.environ['CSPARK_AQE_DIAGNOSTICS']=previous
+                if previous is None:os.environ.pop('CSPARK_QUERY_TRACE',None)
+                else:os.environ['CSPARK_QUERY_TRACE']=previous
             assert not (observer_off/'aqe-diagnostics.json').exists() and not (observer_off/'result-coalescing.plan').exists(),output
             result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
             assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
@@ -5469,7 +5479,7 @@ print(json.dumps(result))
             (root/'multi-count-acceptance.json').write_text(json.dumps({'queries':evidence,'prepared_null':True,'error_zero_delivery':True},indent=2)+'\n')
             print('PASS multi-argument COUNT ordinary/DISTINCT, typed NULL domains, FILTER and prepared parameters',flush=True)
             return
-        if args.case=='duplicate-labels':
+        if args.case in ('duplicate-labels','trace-contract'):
             def label_fields(data):
                 count=struct.unpack_from('!H',data)[0];offset=2;fields=[]
                 for _ in range(count):
@@ -5519,6 +5529,33 @@ print(json.dumps(result))
                 rows,errors,_,_=client.query(sql)
                 assert not rows and errors and errors[0]['C']=='42702',(sql,rows,errors)
             (root/'duplicate-labels-acceptance.json').write_text(json.dumps({'queries':evidence,'statement_portal_describe_equal':True,'cursor':True,'fallible_zero_delivery':True,'storage_names_unique':True},ensure_ascii=False,indent=2)+'\n')
+            if args.case=='trace-contract':
+                client.socket.settimeout(30)
+                rows,errors,_,_=client.query('SELECT FROM')
+                assert not rows and errors and errors[0]['C']=='42601',(rows,errors)
+                slow='SELECT SUM(s.value::double precision) FROM generate_series(1::bigint,1000000000::bigint) AS s(value)'
+                query('EXPLAIN '+slow)
+                trace_workers=[]
+                for address,label in [(worker_endpoint,'worker'),(peer_endpoint,'worker-peer')]:
+                    incarnation=next(t.split('=',1)[1] for t in (root/(label+'.log')).read_text().split() if t.startswith('incarnation='))
+                    trace_workers.append((address,incarnation))
+                client.socket.sendall(packet(b'Q',slow.encode()+b'\0'))
+                deadline=time.monotonic()+10
+                while not any(list(map(int,rpc(address,7,json.dumps(incarnation)).split()))[1]>0 for address,incarnation in trace_workers):
+                    assert time.monotonic()<deadline,'Worker did not start cancellation sample'
+                    time.sleep(.01)
+                client.cancel();rows,errors,_,_=client.read_until(b'Z')
+                assert not rows and errors and errors[0]['C']=='57014',(rows,errors)
+                query("SET statement_timeout='150ms'")
+                rows,errors,_,_=client.query(slow)
+                assert not rows and errors and errors[0]['C']=='57014',(rows,errors)
+                query('SET statement_timeout=0')
+                assert query('SELECT id FROM business.items ORDER BY id LIMIT 1')==[['0']]
+                disconnected=Client(sockets/'.s.PGSQL.55439');clients.append(disconnected)
+                disconnected.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.items\0'))
+                disconnected.socket.close()
+                (root/'trace-contract-acceptance.json').write_text(json.dumps({'sql':True,'prepared':True,'cursor':True,'parse_error':True,'execution_error':True,'active_cancel':True,'statement_timeout':True,'disconnect':True})+'\n')
+                print('PASS trace contract SQL, prepared/Portal, execution/parse errors, cancel, timeout and disconnect',flush=True)
             print('PASS duplicate labels, internal identities, cached/Portal Describe, cursor and error delivery',flush=True)
             return
         if args.case=='count-arity-contract':
@@ -6143,11 +6180,26 @@ print(json.dumps(result))
                 try:client.close()
                 except Exception:pass
             if started:run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop'])
+            if body_ok and args.case=='trace-contract' and os.environ.get('CSPARK_QUERY_TRACE')=='1':
+                # Wait for advisory export after cancellation, without extending product timeouts.
+                from server_trace import load_server_trace
+                trace_root=Path(os.environ.get('CSPARK_QUERY_TRACE_DIR','cspark-traces')).resolve()
+                deadline=time.monotonic()+10
+                while True:
+                    ids=load_server_trace(trace_root)['query_requests']
+                    if all((trace_root/name/'gateway-timings.json').exists() and
+                           (trace_root/name/'query-service-timings.json').exists() for name in ids):break
+                    assert time.monotonic()<deadline,'trace exporters did not finish'
+                    time.sleep(.02)
             for p in reversed(children):
                 if p.poll() is None:p.terminate()
                 try:p.wait(timeout=5)
                 except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
             for log in logs:log.close()
+            if body_ok and args.case=='trace-contract' and os.environ.get('CSPARK_QUERY_TRACE')=='1':
+                from verify_query_trace import verify_trace_contract
+                proof=verify_trace_contract(trace_root,root)
+                print('PASS trace completeness '+json.dumps(proof),flush=True)
             cleanup_frontend(root, frontend, succeeded=body_ok)
             cleanup_ok=True
         finally:

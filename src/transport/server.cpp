@@ -1,3 +1,4 @@
+#include "cspark/common/query_trace.h"
 #include "cspark/transport/server.hpp"
 #include "grpc_detail.hpp"
 #include <iostream>
@@ -163,7 +164,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         }
         FileStream(Impl &server, const wire::ArtifactRequest &request)
             : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
-            const char *setting=std::getenv("CSPARK_TRACE_ARTIFACT_PHASES");trace=setting && !std::strcmp(setting,"1");
+            trace=cspark_query_trace_enabled();
             trace_phase("entry");
             if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});

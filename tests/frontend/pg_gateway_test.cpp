@@ -35,7 +35,8 @@ int main(int argc,char **argv){
     const auto root=fs::temp_directory_path()/("cspark-pg-gateway-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"telemetry").c_str(),1);
+        setenv("CSPARK_QUERY_TRACE","1",1);
+        setenv("CSPARK_QUERY_TRACE_DIR",(root/"telemetry").c_str(),1);
         DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
@@ -148,7 +149,7 @@ int main(int argc,char **argv){
         {
             // Export failure must not replace the original quota error.
             {std::ofstream blocked(root/"blocked-sink");blocked << "file, not directory";}
-            setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"blocked-sink").c_str(),1);
+            setenv("CSPARK_QUERY_TRACE_DIR",(root/"blocked-sink").c_str(),1);
             ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{},5000,
                 [&](const NativeQuery &p,uint32_t partitions,const std::string &){
                     return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
@@ -165,5 +166,5 @@ int main(int argc,char **argv){
         }
         std::cout<<"PASS async frontend C ABI to real master/Worker, bounded batches, idle-Portal heartbeat, source refresh/schema fence and cleanup\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
-    unsetenv("CSPARK_AQE_TELEMETRY_DIR");fs::remove_all(root);return 0;
+    unsetenv("CSPARK_QUERY_TRACE_DIR");unsetenv("CSPARK_QUERY_TRACE");fs::remove_all(root);return 0;
 }

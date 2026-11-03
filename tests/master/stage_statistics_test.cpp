@@ -111,13 +111,20 @@ int main() {
         check(diagnostic.coverage_ns[0]==7 && diagnostic.coverage_ns[2]==3 &&
             diagnostic.elapsed_ns[Timing::SchedulerTurn]==10 && diagnostic.elapsed_ns[Timing::SchedulerReady]==1);
         {
-            setenv("CSPARK_QUERY_INTERVAL_TRACE","1",1);
+            unsetenv("CSPARK_QUERY_TRACE");
+            Timing disabled; disabled.observe(Timing::TaskPrepare, 1);
+            check(!disabled.enabled() && disabled.now()==0 && !WallIntervals().enabled());
+            setenv("CSPARK_QUERY_TRACE", "0", 1);
+            check(!cspark_query_trace_enabled());
+            setenv("CSPARK_QUERY_TRACE", "", 1);
+            check(!cspark_query_trace_enabled());
+            setenv("CSPARK_QUERY_TRACE","1",1);
             WallIntervals wall;const auto start=WallIntervals::Clock::now();wall.record("test",start);
             std::ostringstream out;wall.write_json(out);
             check(wall.enabled() && out.str().find("[\"test\",")!=std::string::npos && out.str().find("\"dropped_spans\":0")!=std::string::npos);
             Timing control;control.observe(Timing::TaskPrepare,1);std::ostringstream trace;
             control.write_intervals(trace,0,control.now());check(trace.str().find("\"epoch_ns\":")!=std::string::npos);
-            unsetenv("CSPARK_QUERY_INTERVAL_TRACE");
+            unsetenv("CSPARK_QUERY_TRACE");
         }
         auto scan = cspark::test::native_partitioned_scan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},{{0,"scan0",0,32},{1,"scan1",0,32}}};

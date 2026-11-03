@@ -9,7 +9,7 @@
 
 ### 全周期证据
 
-沿用 `CSPARK_AQE_TELEMETRY_DIR` 显式本地诊断目录：
+沿用 `CSPARK_QUERY_TRACE_DIR` 显式本地诊断目录：
 
 - QueryService 在正常查询释放前 best-effort 保留 `task-timings.log`、`events.log`、
   `coordinator-timings.json`、`stage-statistics.txt`。不用于恢复，写入失败不能阻止释放。

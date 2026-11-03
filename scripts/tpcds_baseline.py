@@ -210,7 +210,7 @@ def main():
 
     def run(argv):
         result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
-                                env=dict(os.environ, CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root) if args.telemetry else '',
+                                env=dict(os.environ, CSPARK_QUERY_TRACE='1' if args.telemetry else '0', CSPARK_QUERY_TRACE_DIR=str(diagnostic_root) if args.telemetry else '',
                                          CSPARK_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
@@ -221,8 +221,8 @@ def main():
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
                                    env=dict(os.environ, CSPARK_WORKER_SLOTS='1',
-                                            CSPARK_AQE_TELEMETRY='1' if args.telemetry else '0',
-                                            CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root) if args.telemetry else ''))
+                                            CSPARK_QUERY_TRACE='1' if args.telemetry else '0',
+                                            CSPARK_QUERY_TRACE_DIR=str(diagnostic_root) if args.telemetry else ''))
         children.append(process)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:

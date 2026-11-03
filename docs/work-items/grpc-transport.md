@@ -125,7 +125,7 @@ REUSEPORT回归或恢复权威问题。该故障来自已退役的 master 输入
 Channel创建、同步Download reader创建、首次Read完成及首次数据时刻；只输出有界元数据。
 没有调用额外WaitForInitialMetadata、预热连接或改变Channel持有/销毁顺序。
 同步Read隐式处理header，因此该阶段不伪称独立header回调。
-`CSPARK_TRACE_ARTIFACT_PHASES=1`仅供诊断fixture选用，服务端才记录entry/首次dispatch，默认不逐RPC日志。
+`CSPARK_QUERY_TRACE=1`仅供诊断fixture选用，服务端才记录entry/首次dispatch，默认不逐RPC日志。
 
 新增登记 `transport_artifact_churn`（`transport_rpc_test --artifact-churn-only`）：同一client进程读取160个不同短命depot的
 1329字节artifact并校验内容/身份，跨128项缓存门槛；再复用同一port/client验证16个incarnation。

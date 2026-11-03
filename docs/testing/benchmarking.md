@@ -53,11 +53,32 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 <a id="aqe-activation-trace-and-metrics"></a>
 ## AQE 观测与内存修订
 
-master 设置 `CSPARK_AQE_TELEMETRY=1` 时收集有界阶段计时，尽力导出 `aqe-trace.json` 与 `aqe-metrics.prom`。默认关闭；trace 采用查询局部单调时钟，不是跨机器同步 trace。阶段调用数不是成功激活数，error 与缺失记录分别判断，父子 inclusive 时间不能相加。
+统一设置 `CSPARK_QUERY_TRACE=1` 开启可选性能 trace；未设置、空值或 `0` 均关闭。frontend、master、Worker 使用同一个开关名；部署时必须向所有角色传入同一配置。`CSPARK_QUERY_TRACE_DIR` 只指定各进程可写的本地诊断根，不隐式开启采集。旧 AQE、Worker interval、Query interval、artifact 独立开关已移除。默认不收集详细控制区间、不为诊断额外请求 Attempt timings；运行状态、基础累计指标和正确性/恢复记录不由 trace 控制。
 
-`CSPARK_AQE_TELEMETRY_DIR` 可指定独立本地诊断根，按查询目录导出，避免查询 release 后只剩临时目录。输出位置不转移任何执行或数据所有权，也没有自动保留期限服务；导出失败不改变查询结果。`CSPARK_AQE_DIAGNOSTICS` 与 `CSPARK_AQE_DIAGNOSTICS_DIR` 控制独立候选/核验诊断，具体开关语义由当前源码维护。
+采集是有界尽力行为，导出失败不改变查询结果。AQE 的父子 inclusive 时间和并行 Task 时间不可相加；Worker 本地时钟未证明同步，不用于精确计算跨机等待。输出目录没有自动保留期限或恢复权威。
 
 <a id="aqe-decision-record-timing"></a>
+### 本次上游依据与剩余边界
+
+核对 Spark v4.0.1 的 [SQLExecution](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SQLExecution.scala)、[EventLoggingListener](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/EventLoggingListener.scala) 与 [EventLoggingListenerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/EventLoggingListenerSuite.scala)。采用执行身份贯通、生命周期事件和可选记录的原则；保留 cspark 原有 C++/PG 协议、角色与状态权威，不声称迁移 Spark Listener 或完整 tracing 系统。未运行上游测试。
+
+### 服务端追踪边界
+
+追踪范围以服务端为准：起点是 frontend 接收完整协议请求，终点是服务端完成本次响应输出，或进入失败、取消、断连终态。不要求客户端计时，也不把服务端写出完成解释为客户端已收到。
+
+PG 作为整体，只区分其与后端的交接：
+
+| 区间 | 开始与结束 |
+|---|---|
+| 服务端请求 | 完整请求已接收 → 响应输出完成或异常终态 |
+| PG 接入准备 | 完整请求已接收 → 向 master 提交 |
+| 后端查询 | master 接纳 → 计算结果可读；保留规划、调度、Stage/Task/Attempt 细分 |
+| PG 结果交付 | 获取后端结果并编码发送；记录实际批次区间和阻塞等待 |
+
+这些是嵌套/可能重叠的区间，不要求相加等于请求总时间。PG 内部 Parse、绑定、改写不做阶段归因。请求、预备语句、Portal、分布式 Query 仍须保留不同身份及关联，避免预备语句复用和多次取数串账。Portal 暂停与后续 Execute 属于不同协议请求；客户端思考/停顿不算服务端正在处理的耗时。Simple Query 的多语句请求保留请求整体和各业务 Query 的关联；扩展协议的 Sync/ReadyForQuery 不直接等同单条 SQL 执行结束。
+
+PG 17.4 当前 Portal engine ABI 2 的回调晚于协议入口。先复用既有请求与 Portal 生命周期；只有无法获得外层接收、输出完成和异常终态时，才增加窄的只读观测接点，不为细分 PG 内部过程扩展 hook。服务端外层边界目前尚未贯通，不能以 PortalStart 或 Gateway session 冒充完整请求。
+
 ### 当前 record 阶段的含义
 
 正常 Coordinator 使用 `AdaptivePlanState`，候选经图、生产者和物化证明核验后，在内存编码/独立解码并安装。`record_proofs` / `ProofValidation` 计量当前候选的内存校验及编码，不再计量历史 Manifest 复制；父子计时仍不能相加。`record_plan_encode` 等阶段可能仍测量编码和校验，但没有旧持久修订链、落盘后接管或 fsync 的前提。
@@ -72,11 +93,21 @@ on/off 使用相同制品、数据、拓扑和 telemetry 配置；同时比较�
 
 ## 细分查询时间的可选观测
 
-`CSPARK_WORKER_INTERVAL_TRACE=1` 提供 Worker 单机尝试区间，`CSPARK_QUERY_INTERVAL_TRACE=1` 辅助关联 PG、Gateway、master 与请求区间。观测开销、缺失记录和 dropped spans 都须报告；没有可靠时钟映射时不能跨物理主机直接合并纳秒区间。
+`CSPARK_QUERY_TRACE=1` 是统一的细粒度观测开关，默认关闭；PG、Gateway、master、Worker 使用同一开关。`CSPARK_QUERY_TRACE_DIR` 仅指定输出位置，单独设置不会启用观测；未指定时使用各进程工作目录下的 `cspark-traces`。部署时应给同机进程设置同一个明确目录，跨机收集各自目录及 Worker session 下的 `execution-traces`。AQE 策略开关独立于观测开关。
 
-PG 的 Portal/编译阶段、Gateway RPC/取批和 master 控制阶段是嵌套视图，不是可直接相加的 SQL 分解。Worker 执行还含局部规划、I/O、输出和校验；请求时间减去某个阶段不自动等于网络、PG 规划或调度开销。
+观测边界是服务端收到完整协议请求到响应写出、失败或连接退出。PG 作为整体阶段，不拆内部 Parse/Bind 耗时；保留协议请求、Prepared Statement、Portal 与分布式 Query 的关联。首次 Execute 和后续 Portal 消费分别保留请求边界，不把两次请求之间的客户端停顿算成计算时间；`response_pending` 可能包含等待 Flush/Sync，不是 CPU 时间。结束表示服务端传输完成，不表示客户端已收到；强杀、磁盘失败或记录上限可能丢失观测，必须报告 incomplete。
 
-以下命令仅分析已有输出，不启动测试或准备环境；目录须符合各脚本输入合同：
+统一查看入口是 `python3 scripts/summarize_query_trace.py TRACE_ROOT --workers WORKER_ROOT ...`，也可输入单个 Query 目录，生成可加载到 Chrome/Perfetto 的 `query-trace.json`。根目录输出同时包含仅在 PG 内处理的请求（例如解析错误）、各 Query 和去重后的协议区间。汇总检查丢失区间、文件结束标记、Worker Attempt 和身份；异常文件显式报告，不以零耗时补齐。查询目录使用请求 ID，Worker 使用执行 ID，由 QueryService 的稳定执行身份及事件日志关联。
+
+Gateway 在异常展开时保留 refresh、submit、query_wait、open、fetch_rpc 已消耗的时间，并记录是否尝试提交、提交是否得到确认。QueryService 和 Coordinator 从成功、失败、取消出口独立导出，不依赖客户端稍后成功 release；未进入的后续阶段明确标注。Worker 保留 admission queue、执行和 publication，排队取消以独立终态标记结束；文件无完整结束标记时不能宣称完整。Attempt counter RPC 可能在取消时缺失，原始 Worker 生命周期区间仍必须核对，不能把缺失的 Worker 证据视为零开销。
+
+所有区间为含子阶段的墙钟视图，PG、Gateway、master 和 Worker 的嵌套或并发时间不能相加。观测开销、缺失记录和 dropped spans 都须报告；没有可靠时钟映射时不能跨物理主机推导同步关键路径。`complete` 只表示所收集边界与组件记录覆盖，不表示 CPU 归因或跨机时钟已校准。
+
+实现依据为固定 PostgreSQL 17.4 的 `PostgresMain`/`ReadCommand`、`internal_flush`、`EmitErrorReport` 和 `proc_exit_prepare`，以及 `portals.sql`、libpq pipeline 的 prepared/pipeline_abort 协议样例。新增协议观测 ABI 1 与原 Portal engine ABI 2 分离，仅观察已有状态，不改变 PG 的执行、事务恢复或输出语义；回调不使用 PG 分配和错误机制，保留 errno。该依据是源码审查，不声称运行过上游回归。完整性验收使用 `run_tests.py --tests pg_resident --case trace-contract`，在显式开启 trace 时检查成功、解析/执行错误、取消、超时、断连、Prepared/Portal 和最终汇总；默认关闭验证使用独立小查询场景，不以两组不同场景推算性能开销。
+
+2026-11-03 最终小规模验收：远端 `172.18.128.194` 使用专用 2 CPU / 8 GiB 容器、双 Worker、本机回环控制连接及 PG Unix socket，其他依赖只读挂载；未运行 TPC-DS 性能回归。关闭时 duplicate-labels 通过；开启时 trace-contract 的 25 个分布式 Query、162 个协议请求闭合，151 succeeded、4 terminated、4 failed、2 cancelled、1 disconnected，统一汇总无缺失项。`runs/trace-complete-remote-20261103/trace-verification.json` 保存开关、Worker 区间、资源和最终覆盖证据，容器已退出。该验收证明所列小场景，不证明进程强杀后的记录完整性、跨主机时钟同步或观测开销大小。源码快照基于 `6039b837` 加当前未提交改动，归档 SHA-256 见同目录 `source-manifest.json`。本地 Gateway、Worker、开关计时与模块边界通过，汇总 8 项和 runner 39 项通过；上游 PG 回归未运行。
+
+以下旧计量命令仅分析已有输出，不启动测试或准备环境；目录须符合各脚本输入合同：
 
 ```sh
 python3 scripts/summarize_query_cycles.py RUN_DIRECTORY

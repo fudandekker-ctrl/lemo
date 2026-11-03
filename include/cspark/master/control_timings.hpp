@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/query_trace.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -26,7 +27,7 @@ public:
     };
     class Scope {
     public:
-        Scope(ControlTimings &owner, Phase phase) : owner_(&owner), phase_(phase), begin_(owner.now()) {}
+        Scope(ControlTimings &owner, Phase phase) : owner_(owner.enabled_ ? &owner : nullptr), phase_(phase), begin_(owner_ ? owner.now() : 0) {}
         Scope(const Scope &) = delete;
         Scope &operator=(const Scope &) = delete;
         ~Scope() { stop(); }
@@ -39,11 +40,13 @@ public:
         Phase phase_;
         uint64_t begin_;
     };
+    bool enabled() const noexcept { return enabled_; }
     uint64_t now() const noexcept {
+        if (!enabled_) return 0;
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-origin_).count());
     }
-    void observe(Phase phase, uint64_t elapsed) noexcept { const auto end = now(); record(phase, end >= elapsed ? end-elapsed : 0, end); }
+    void observe(Phase phase, uint64_t elapsed) noexcept { if (!enabled_) return; const auto end = now(); record(phase, end >= elapsed ? end-elapsed : 0, end); }
     Scope measure(Phase phase) { return Scope(*this, phase); }
     static Summary summarize(const std::vector<Span> &spans, uint64_t begin, uint64_t end) {
         Summary result;
@@ -103,6 +106,7 @@ public:
         out << "]}";
     }
 private:
+    bool enabled_ = cspark_query_trace_enabled();
     void record(Phase phase, uint64_t begin, uint64_t end) noexcept {
         try {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -110,8 +114,8 @@ private:
             else ++dropped_;
         } catch (...) { ++dropped_; }
     }
-    std::chrono::steady_clock::time_point origin_ = std::chrono::steady_clock::now();
-    uint64_t epoch_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::time_point origin_ = enabled_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    uint64_t epoch_ns_ = !enabled_ ? 0 : std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     mutable std::mutex mutex_;
     std::vector<Span> spans_;

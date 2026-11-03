@@ -176,7 +176,7 @@ class Contracts(unittest.TestCase):
         selected = runner.select_tests(commands, tiers, 'all', [])
         self.assertEqual(set(selected['main']), set(commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote'})
         tpcds_remote = runner.select_tests(commands, tiers, 'all', ['tpcds_remote'])
         self.assertEqual(tpcds_remote['auxiliary'], ['tpcds_remote'])
         self.assertEqual(runner.features_for(tpcds_remote, commands), set())
@@ -222,7 +222,7 @@ class Contracts(unittest.TestCase):
                 runner.select_tests(commands, tiers, suite, names)
         for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
             selected = runner.select_tests(commands, tiers, suite, [])
-            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote'} & set(selected['auxiliary']))
+            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote'} & set(selected['auxiliary']))
 
     def test_registered_layer_must_match_source(self):
         entry = {'name': 'a', 'command': [sys.executable],

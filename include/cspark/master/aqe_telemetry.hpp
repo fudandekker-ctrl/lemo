@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/query_trace.h"
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -31,8 +32,7 @@ public:
     explicit AqeTelemetry(bool enabled = configured(), size_t limit = 10000) noexcept
         : enabled_(enabled), limit_(limit) {}
     static bool configured() noexcept {
-        const auto value = std::getenv("CSPARK_AQE_TELEMETRY");
-        return value && value[0] == '1' && value[1] == '\0';
+        return cspark_query_trace_enabled();
     }
     bool enabled() const noexcept { return enabled_; }
     void context(uint32_t stage, uint64_t revision) noexcept { stage_ = stage; revision_ = revision; }

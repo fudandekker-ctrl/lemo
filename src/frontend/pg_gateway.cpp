@@ -130,6 +130,7 @@ struct Session {
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     std::thread thread;uint64_t sequence=0,affected=0;
     WallIntervals intervals;
+    bool submission_attempted=false,submission_accepted=false;
     uint64_t refresh_ns=0,submit_ns=0,query_wait_ns=0,open_ns=0,fetch_rpc_ns=0,fetch_calls=0,cleanup_ns=0;
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
@@ -201,23 +202,24 @@ struct Session {
         }
     }
     void execute(){
-        auto phase=std::chrono::steady_clock::now();
-        refresh();
-        refresh_ns=elapsed(phase);intervals.record("refresh",phase);phase=std::chrono::steady_clock::now();
-        call([&]{if(statement.insert_target)client.submit_write(id,partitions,principal,statement);
-            else client.submit_plan(id,partitions,principal,plan,true);});
-        submit_ns=elapsed(phase);intervals.record("submit",phase);phase=std::chrono::steady_clock::now();
-        for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
-        query_wait_ns=elapsed(phase);intervals.record("query_wait",phase);
+        {auto phase=intervals.scope("refresh");refresh();}
+        {
+            auto phase=intervals.scope("submit");submission_attempted=true;
+            call([&]{if(statement.insert_target)client.submit_write(id,partitions,principal,statement);
+                else client.submit_plan(id,partitions,principal,plan,true);});
+            submission_accepted=true;
+        }
+        {
+            auto phase=intervals.scope("query_wait");
+            for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
+        }
         if(statement.insert_target){
             auto result=call([&]{return client.write_result(id);});
             require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
                     result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
         }
-        phase=std::chrono::steady_clock::now();
-        auto d=call([&]{return client.open_result(id,cursor,limits);});
-        open_ns=elapsed(phase);intervals.record("open",phase);
+        auto d=[&]{auto phase=intervals.scope("open");return call([&]{return client.open_result(id,cursor,limits);});}();
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
         auto heartbeat=std::chrono::steady_clock::now();
         while(!stopping){
@@ -226,9 +228,8 @@ struct Session {
                 if(stopping)break;fetch=want;want=false;
             }
             if(fetch){
-                phase=std::chrono::steady_clock::now();
-                const auto response=call([&]{return client.fetch_batch(id,cursor,sequence);});
-                fetch_rpc_ns+=elapsed(phase);intervals.record("fetch_rpc",phase);++fetch_calls;
+                ++fetch_calls;
+                const auto response=[&]{auto phase=intervals.scope("fetch_rpc");return call([&]{return client.fetch_batch(id,cursor,sequence);});}();
                 if(response.has_pending()) {
                     std::unique_lock<std::mutex> lock(mutex);want=true;
                     wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
@@ -258,12 +259,15 @@ struct Session {
         const auto cleanup_started=std::chrono::steady_clock::now();
         cleanup();cleanup_ns=elapsed(cleanup_started);intervals.record("cleanup",cleanup_started);
         intervals.record("session",started);
-        if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
+        if (const auto sink=cspark_query_trace_directory(); cspark_query_trace_enabled() && sink && *sink) {
             try {
                 const auto directory=std::filesystem::path(sink)/id;
                 std::filesystem::create_directories(directory);
                 std::ofstream out(directory/"gateway-timings.json");
-                out << "{\"version\":1,\"session_ns\":" << elapsed(started)
+                refresh_ns=intervals.duration_ns("refresh");submit_ns=intervals.duration_ns("submit");
+                query_wait_ns=intervals.duration_ns("query_wait");open_ns=intervals.duration_ns("open");fetch_rpc_ns=intervals.duration_ns("fetch_rpc");
+                out << "{\"version\":2,\"submission_attempted\":" << (submission_attempted?"true":"false")
+                    << ",\"submission_accepted\":" << (submission_accepted?"true":"false") << ",\"outcome\":\"" << (failed ? (!std::strcmp(failure.sqlstate,"57014")?"cancelled":"failed") : (batch.end?"completed":"closed_early")) << "\",\"session_ns\":" << elapsed(started)
                     << ",\"refresh_ns\":" << refresh_ns << ",\"submit_ns\":" << submit_ns
                     << ",\"query_wait_ns\":" << query_wait_ns << ",\"open_ns\":" << open_ns
                     << ",\"fetch_rpc_ns\":" << fetch_rpc_ns << ",\"fetch_calls\":" << fetch_calls
