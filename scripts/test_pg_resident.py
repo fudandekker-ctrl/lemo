@@ -143,6 +143,8 @@ def main():
         return
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
+    if args.case == 'resident-aqe':
+        os.environ['CSPARK_QUERY_TRACE_DIR'] = str(root / 'query-trace')
     timing_enabled=args.timing;timing_case=args.case
     timing_started=time.perf_counter();timing_last=timing_started
     timing_current='data_preparation';timing_phases=[]

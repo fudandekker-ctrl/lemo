@@ -159,7 +159,7 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 
 `plan/rdd.hpp` 定义 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述。`master/planning/physical_rdd.cpp` 把 Prepared 的已选节点具体化为分区及窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。ExecutionPlan/Stage/Task 用于派发和固定任务夹具，合同见[物理计划设计](../design/physical-plan.md)。
 
-W05 的 `plan/physical_lowering.hpp` 保存 owned 编码请求/返回与物理输出到任务坐标映射；`master/planning/physical_stages.cpp` 通过回调展开首批区域和 Exchange map Stage，只使用 DuckDB 类型值及无损边界编码，不创建连接或执行算子。 Union 分支的 BranchProjection/Concatenate 是同一所选物理节点的显式片段展开；阶段标记仅在编译期请求和 trace 中存在，分支完整 Schema 与投影后中间 Schema 分开，不新增 Worker wire 格式或调度状态。`native_planning/physical.cpp::encode_native_region` 在已有桥接中复制/重绑/编码区域并返回拥有 payload 的片段，不调用 master。首版按区域独立物化、未恢复窄链融合；`plan/typed_execution.cpp` 对 Single 单 Task 窄读取仍要求整父输出覆盖。生产入口已切换，细节、源码对照与验证范围归[物理计划设计](../design/physical-plan.md)。
+`plan/physical_lowering.hpp` 保存 owned 编码请求/返回及物理输出到任务坐标映射。master 私有 `physical_compilation.hpp` 定义计算/分区记录与 ExecutionRegionPlan；`physical_stages.cpp` 具体化已选计算及 Exchange 输出布局，`physical_fragment.cpp` 构造原生请求并校验返回合同，`physical_regions.cpp` 先选 Region、再编译模板并展开最终 Stage/Task。编译记录不进入调度或 wire，最终图由 typed_execution 完整校验。Union 的 BranchProjection/Concatenate 保留独立分支 Schema、出现次数和 read-group。`native_planning/physical.cpp::encode_native_region` 仍负责复制/重绑/编码，不调用 master；Range、聚合状态阶段与闭合域构建分别由 `physical_range.cpp`、`physical_aggregate.cpp`、`physical_closed.cpp` 通过私有受限能力接口实现；共享 CTE 的单一生产者/读取 occurrence 归 `physical_shared.cpp` 的不可复制组件，WindowGroupLimit 的只读选择及未冻结 Region 编辑归 `physical_window.cpp`。Session 保留身份与冻结 Region 的唯一所有权；公共类型、角色依赖、Worker 协议与运行权威不变。合同与源码依据归[物理计划设计](../design/physical-plan.md#执行编译的内部边界)。
 
 共享类型与校验不承担服务决策。物化输出的选择、generation 和失效状态属于 master/query；任务执行函数声明归 Worker。
 

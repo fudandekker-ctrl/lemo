@@ -4,7 +4,7 @@
 
 ## 编译期只读共享
 
-Stage组装借用本轮未变的执行定义，按需构造独立结果，不整体复制计划/Stage/Task后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重及组装前后完整图校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
+执行编译先借用 PP/RDD 构造计算定义及分区绑定，在编码前选择执行 Region，再生成最终 Stage/Task；编译期记录不是可调度 Stage。不整体复制计划/Stage/Task 后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重、原生编译请求/返回核验及最终展开图的完整校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
 
 ### 固定来源的直接查询节点
 
@@ -725,10 +725,22 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 | 2 | 自底向上满足输入分布与多输入兼容，插入显式 Exchange，再推导输出 | 未知时使用合法保守交换；键和字段变化使原证据失效 |
 | 3 | 满足语义所需顺序、Limit 和共享发布合同，校验完整 PhysicalPlan | Exchange 后重新处理顺序；完整结果、聚合状态、能力和片段均可实现。未完成计划不能交给 lowering |
 | 4 | RDD 具体化来源 Split、布局与父分区映射 | 只落实计划；若实际域与保证不符，返回物理层修复或报错，不在下层换策略 |
-| 5 | Stage/Task 展开、合法窄依赖融合、片段编码 | Exchange/发布依赖形成边界；记录物理节点与任务映射，不凭 Join/阻塞名称另切 Stage |
+| 5 | 计算及分区绑定 → 执行 Region 选择 → 原生编译 → Stage/Task 展开 | Region 选择先于编码；Exchange/发布依赖形成边界；记录物理节点与任务映射，不凭 Join/阻塞名称另切 Stage |
 | 6 | 最终计划/编码校验，交既有调度和 Worker 执行 | 输出和读取合同保持；Worker/Attempt 的选择归运行层 |
 
 每次输入保证建立后才推导父节点，不能从尚未满足的布局生成假保证。正确性校验始终开启，不随优化选项关闭。布局具体化失败时，物理层仅对受影响位置增加保守 Exchange 或撤销不成立的满足决定，重新校验；相同问题再次出现即报契约错误，不能无限重试。准备应幂等，不重复插入交换或排序。编译期回退不适用于已 Submit 的未知执行结果，也不能回退到历史 SQL 规划路径。
+
+### 执行编译的内部边界
+
+`master/planning/physical_compilation.hpp` 是 master 规划私有合同，不进入 Task wire，也不建立新的关系或运行状态权威。`PhysicalComputationPlan` 持有已选节点的 `FragmentRequest`、物理端口、逐分区读取及输出布局；其 `ComputationPartition` 不携带原生片段或 Attempt。RDD 仍是分区域和父分区映射的来源，编译记录只将其绑定到明确生产者坐标。
+
+`plan_execution_regions` 在调用原生编码器之前选择完整计算组。显式 Exchange、结果、SharedBoundary 和多消费者保持边界；跨边必须是完整的一一消费，父分区编号可以重排，不能重复求值或遗漏分区。`ExecutionRegionPlan` 仅由该函数建立，独占持有通过身份、端口、分区引用和无环检查的计算图及组合选择，只允许移动；后续编译不能另传一份可能错配的图，不持有原生逻辑树、连接或运行回调。原生算法的阻塞/pipeline 由 DuckDB 决定，不以本地 pipeline 数量生成调度 Stage。
+
+`physical_fragment.cpp` 从 Prepared 节点构造请求，统一核对编码结果的 Schema、端口双射、Hash 键、广播角色、TopN 与 Range 合同。规划期端口不假设等于编码器端口；编译完成后显式重映射分区输入。`compile_execution_regions` 为计算模板编码，按完整内部连接及 read-group 复用组合模板，返回只含模板、variant 与分区绑定的 move-only `CompiledExecutionPlan`；独立 `expand_execution_tasks` 仅将其展开为最终 Stage/PlanTask，不调用编码器或选择组合边界。编译期头部使用专用值类型，不借用含 Stage 的 ExecutionPlan。输出图经既有完整校验，AQE 读取组从最终图重新推导；编码/核验失败不交付半成品，不触发调度或改变恢复状态。
+
+原生构建的 Range、聚合状态阶段、闭合域、共享 CTE 和窗口候选分别位于独立 `.cpp`，不再通过类内 `.inc` 访问整个 Session。共享 CTE 组件不可复制，只维护自己查询内的生产者/读取 occurrence 和共享身份；窗口候选只允许通过受控回调编辑指定的未冻结 Region，不能修改已经冻结的计算。Session 统一拥有 Connection、身份、来源和冻结 Region；构建器只通过 `RegionBuildServices` 申请身份、注册/冻结 Region、递归构建子树。Range 的顺序登记、聚合的状态签名、闭合域的共享身份查询/代理注册各通过专用合同交接。闭合域通过互斥的 `ClosedRegionKind` 选择语义，不接受多组布尔模式组合；求值需求与公开分组绑定只读，不向构建器暴露 Session 的任意可变映射，也不复制一套身份或 Region 所有权。新增策略和节点沿现有 typed Spec、Visitor 与显式规则入口接入，不要求动态插件系统。
+
+源码对照及保留差异见[执行编译分层依据](../work-items/execution-object-sharing.md#执行编译分层的源码依据)。
 
 ### 5.1 不做复杂优化器仍需保留的逻辑
 
@@ -800,7 +812,7 @@ Window 候选服务和选择器通过 plan 值合同交接；候选编号只在�
 // native_planning：不调用 master，不生成 ExecutionPlan。
 NativePhysicalBuild build_native_physical_query(
     const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
-NativeTaskFragment encode_native_region(
+EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const FragmentRequest &);
 
 // master/planning：使用 DuckDB 类型值，不持有原生算子/连接。
@@ -813,7 +825,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
+`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回拥有片段及端口映射的 EncodedPhysicalFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 

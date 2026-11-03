@@ -3,6 +3,7 @@ from collections import Counter
 from pathlib import Path
 import hashlib
 import json
+import os
 import shutil
 import struct
 import shlex
@@ -38,7 +39,8 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         statistics=(job/'stage-statistics.txt').read_text()
         first_stage=next(shlex.split(line) for line in statistics.splitlines() if line.startswith('stage '))
         original_hash=first_stage[first_stage.index('plan_sha256')+1]
-        diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
+        diagnostic_path=Path(os.environ.get('CSPARK_QUERY_TRACE_DIR','cspark-traces'))/query_id/'aqe-diagnostics.json'
+        diagnostic=json.loads(diagnostic_path.read_text())
         assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
         events=diagnostic['events'];rule='coalesce'
         # Current coalesce accepts both unary aggregate and binary Join read groups.
@@ -59,6 +61,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
                 previous=completed[0]
             snapshots.extend(inputs)
         evidence=root/label;shutil.copytree(job,evidence)
+        shutil.copy2(diagnostic_path,evidence/'aqe-diagnostics.json')
         (evidence/'observed-plan.txt').write_text(original_text)
         diagnostic=json.loads((evidence/'aqe-diagnostics.json').read_text())
         assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic

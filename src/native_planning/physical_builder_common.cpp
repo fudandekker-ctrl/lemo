@@ -1,0 +1,133 @@
+#include "physical_builder.hpp"
+#include "cspark/native_planning/state.hpp"
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <atomic>
+#include <limits>
+
+namespace cspark::native_physical {
+namespace d = duckdb;
+namespace p = physical;
+void require(bool condition, const std::string &message) {
+    if (!condition) throw p::InvalidPhysicalPlan(message);
+}
+[[noreturn]] void unavailable(const std::string &message) {
+    throw p::PhysicalCapabilityUnavailable("native physical session: " + message);
+}
+bool intrinsic_nonnull(const d::Expression &expression) {
+    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT)
+        return !expression.Cast<d::BoundConstantExpression>().GetValue().IsNull();
+    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION) {
+        const auto &function = expression.Cast<d::BoundFunctionExpression>();
+        const auto name = function.Function().GetName().GetIdentifierName();
+        const auto &children = function.GetChildren();
+        if ((name == "greatest" || name == "least") && expression.GetReturnType().IsNumeric()) {
+            for (const auto &child : children)
+                if (child->GetReturnType() == expression.GetReturnType() && intrinsic_nonnull(*child)) return true;
+        }
+        if (name == "concat_ws" && expression.GetReturnType() == d::LogicalType::VARCHAR && !children.empty())
+            return children.front()->GetReturnType() == d::LogicalType::VARCHAR && intrinsic_nonnull(*children.front());
+    }
+    if (expression.GetReturnType() != d::LogicalType::BOOLEAN) return false;
+    const auto type = expression.GetExpressionType();
+    if (d::BoundComparisonExpression::IsComparison(expression))
+        return type == d::ExpressionType::COMPARE_DISTINCT_FROM || type == d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_OPERATOR && type == d::ExpressionType::OPERATOR_NOT) {
+        const auto &children = expression.Cast<d::BoundOperatorExpression>().GetChildren();
+        return children.size() == 1 && intrinsic_nonnull(*children.front());
+    }
+    return false;
+}
+bool builtin_integer_narrowing(const d::Expression &expression) {
+    if (!d::BoundCastExpression::IsCast(expression)) return false;
+    const auto &cast = expression.Cast<d::BoundFunctionExpression>();
+    if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast) ||
+        d::BoundCastExpression::SourceType(cast) != d::LogicalType::BIGINT ||
+        cast.GetReturnType() != d::LogicalType::INTEGER) return false;
+    static const auto builtin = [] {
+        d::CastFunctionSet casts; d::GetCastFunctionInput input;
+        return casts.GetCastFunction(d::LogicalType::BIGINT, d::LogicalType::INTEGER, input);
+    }();
+    const auto &bound = d::BoundCastExpression::GetBoundCast(cast);
+    return bound.Equals(builtin) && !bound.GetCastData() && !bound.HasInitLocalState();
+}
+bool window_nonnull(const d::BoundWindowExpression &window) {
+    const auto &type = window.GetReturnType();
+    const auto &aggregate = window.AggregateFunction();
+    if (aggregate && type == d::LogicalType::BIGINT) {
+        const auto name = aggregate->GetName().GetIdentifierName();
+        if (name == "count" || name == "count_star") return true;
+    }
+    const auto &ranking = window.WindowFunction();
+    if (!ranking) return false;
+    const auto name = ranking->GetName().GetIdentifierName();
+    return (ranking->window_enum == d::ExpressionType::WINDOW_ROW_NUMBER && name == "row_number" && type == d::LogicalType::BIGINT) ||
+        (type == d::LogicalType::DOUBLE &&
+         ((ranking->window_enum == d::ExpressionType::WINDOW_PERCENT_RANK && name == "percent_rank") ||
+          (ranking->window_enum == d::ExpressionType::WINDOW_CUME_DIST && name == "cume_dist")));
+}
+uint64_t compilation_identity() {
+    static std::atomic<uint64_t> next{1};
+    auto value = next.load();
+    for (;;) {
+        if (value == std::numeric_limits<uint64_t>::max())
+            throw std::overflow_error("physical compilation identity exhausted");
+        if (next.compare_exchange_weak(value, value + 1)) return value;
+    }
+}
+NativePlanningOptions binding_options(const PhysicalBuildOptions &options) {
+    NativePlanningOptions result;
+    result.optimizer = options.optimizer;
+    result.source_layout = options.source_layout;
+    result.join_strategy = JoinStrategy::Shuffle;
+    // No source partitioner, Join selector or Stage policy belongs to W02.
+    return result;
+}
+
+// Region closure decisions must know whether an exposed edge can be
+// materialized. Keep this capability check separate from in-memory typing.
+void check_materialized_types(const d::vector<d::LogicalType> &types) {
+    for (const auto &type : types) (void)encode_duckdb_type(type);
+}
+// Private states retain native identity; task wires use scalar columns or envelopes.
+d::vector<d::LogicalType> boundary_types(d::LogicalOperator &op) {
+    auto types = op.types;
+    for (auto &type : types) type = native_boundary_storage_type(type);
+    return types;
+}
+p::ValueRole boundary_role(const d::LogicalType &type) {
+    return type.IsAggregateState() ? p::ValueRole::AggregateState :
+        native_value_codec_type(type) ? p::ValueRole::NativeValue : p::ValueRole::Business;
+}
+p::ComparisonSemantics comparison(const d::LogicalType &type) {
+    p::ComparisonSemantics result;
+    result.domain = "duckdb-v2.0.0:" + (native_value_codec_type(type) ? native_value_type_identity(type) : type.ToString());
+    if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
+    result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
+    return result;
+}
+const p::PhysicalColumn &bound_column(const d::vector<d::ColumnBinding> &bindings,
+        d::ColumnBinding binding, const p::Columns &columns) {
+    require(bindings.size() == columns.size(), "native/physical binding width mismatch");
+    for (size_t i = 0; i < bindings.size(); ++i) if (bindings[i] == binding) return columns[i];
+    throw p::InvalidPhysicalPlan("native column reference is outside its declared input");
+}
+NativeLogicalPlan native_plan(d::unique_ptr<d::LogicalOperator> root, const p::Columns &columns) {
+    require(bool(root), "missing region logical plan");
+    // Copy deserializes the operator tree; derived output types must be
+    // resolved before checking or saving the region signature.
+    root->ResolveOperatorTypes();
+    require(root->types.size() == columns.size(), "region output width mismatch");
+    NativeLogicalPlan result;
+    result.types = root->types;
+    for (size_t i = 0; i < columns.size(); ++i)
+        result.names.emplace_back(columns[i].name.empty() ? "__physical_" + std::to_string(i) : columns[i].name);
+    result.root = std::move(root);
+    return result;
+}
+}
