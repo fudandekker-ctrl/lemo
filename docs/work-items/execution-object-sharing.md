@@ -1,0 +1,42 @@
+# 执行定义的只读共享与修改边界
+
+## 问题与范围
+
+Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q67分别约1111ms和570ms，逻辑优化约2ms。它们是墙钟观测，不是逐函数CPU剖析；不能把整段视作可消除开销。此次处理编译、验收、描述和执行之间的对象交接，不改变SQL优化、物理分布、Task/Attempt及输出权威、AQE安装或wire协议。
+
+原则：同步只读借用const引用；跨消费者/异步共享不可变所有者；独占临时值移动；需要修改且原值必须保留时才深拷贝。禁止可变别名、全局地址缓存、用相同Stage ID替代内容/依赖校验、跳过最终图验收。
+
+## 实施边界
+
+- 删除计划/Stage/Task先整体复制再清空成员的构造方式，按保留字段建立独立结果；组装过程借用原计划，结果一次移动提交。
+- Region计算模板按原计划内的节点、计算variant及完整内部/外部端口与read-group映射识别；在逐Task绑定之前共享构造结果，只有新计算形状才物化和编码。原有编码内容等价去重保留，动态来源位置、分区仍归各Task。
+- 完整验收保持；同一Stage/variant使用既有不可变TaskComputationBase，逐Task只验证动态绑定。独立外部可变输入仍保留规范化/完整校验。
+- 编译结果移动进入已有ExecutionPlanSnapshot，描述只消费它已验收的拓扑；Coordinator使用同一快照。原始ExecutionPlan入口仍自行验收，不能用bool跳过。快照查询身份须匹配，旧版本由在途持有者保活。
+- 描述需要的协议元信息按计算variant读取一次，逐Task只检查绑定引入的要求；QueryService历史继续仅保留有界文本，不为展示长期保留执行图。
+- DuckDB逻辑树在输入替换、投影/类型/列绑定改写前仍保持独立对象；本批不共享可变DuckDB树，不引入跨查询规划实例缓存。
+
+## 固定上游源码依据
+
+实际阅读Spark **v4.0.1**（项目固定commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的：
+
+- [TreeNode.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/trees/TreeNode.scala)：withNewChildren/mapChildren未变返回原对象，clone另行显式递归；[TreeNodeSuite](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/trees/TreeNodeSuite.scala)的children变换、LazyList及描述长度场景。
+- [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) submitMissingTasks：Stage公共taskBinary序列化/广播一次，各分区Task引用它；序列化失败abortStage，不发布半成品。采用公共计算与分区绑定分离及失败不生效，不迁入JVM、广播服务或调度权威。另读[DAGSchedulerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala)的unserializable task、job cancellation及shuffle FetchFailed重提交流程断言。
+- [QueryStageExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala)：新reuse wrapper保留原exchange和结果引用，不深拷贝计算或重建输出权威。本项目仍按自身快照、OutputTracker及依赖证明边界，不引入Spark stageCache。
+
+实际阅读固定DuckDB **v2.0.0**源码包的`src/planner/logical_operator.cpp::Copy`（BinarySerializer/Deserializer）及`src/planner/planner.cpp::CreatePlan/Optimize`；保留可变树复制隔离，不替换上游内部结构。未执行上游测试，也不声称迁移完整Spark树或AQE机制。
+
+## 验证要求
+
+先完成代码和失败路径审查，再使用统一runner核对注册。聚焦覆盖：共享基座与独立Task绑定、不同variant、Region内部/外部端口与read-group差异、序列化相同、非法图仍拒绝、快照查询身份、外部可变输入隔离、旧AQE版本在途持有、取消/失败和历史描述释放。复用既有观测开关检查；最终按这些受影响边界选一次验收，不跑无关完整99或重复quick。性能验证若进行，仍独立小实例、每条一次、无预热，不以单样本声称稳定加速比。
+
+## 本批结果与仍保留的边界
+
+已实现上述编译共享、快照交接、基座复用和描述路径，原始可变值入口及全部图/动态绑定验收保留。快照保留一个独立规范计算基座，工厂的一次规范化serde仍存在；没有宣称所有内存对象已零复制，也没有改造所有模块或共享可变DuckDB树。验收记录仍拥有独立定义/展开记录以支持内容比较和跨修订隔离；后续若统一这些表示，应沿不可变所有者设计，不能换成悬空借用或取消证明。
+
+本地匹配范围：`20261103T093637Z-7d0476da` 中master_control、module_boundaries、native_physical_contract、native_physical_pipeline、stage_statistics、task_protocol、typed_execution通过，query_trace 9项、documentation 6项通过。plan_service首次失败定位到既有诊断归档夹具未显式开启默认关闭的统一trace；将其启用并定向私有目录、保留原断言后，`20261103T093843Z-17811387` 的plan_service通过。预检还修复了join_choice_audit旧提交接口，使用master返回的查询ID；该夹具已编译，因其含预热及重复性能采样，本次未运行其审计场景，不声称其性能验收通过。普通提交ID及服务生命周期由plan_service实际覆盖。
+
+新增断言包括：四个分区只构造一次相同Region；同计算不同Task共享基座但绑定互不修改；调用方可变对象不影响快照；只变输入复用计算，变计算后旧在途基座保持原值；只读描述文本一致；外来查询身份派发前拒绝；共享快照读执行和表输出均实际完成。原有不同variant、完整输入域、非法Region、失败/取消、物化失效和AQE检查随匹配入口运行。
+
+远端`20261103T093935Z-771b8c66`：独立2CPU/8GiB实例，固定SF10数据、两个Worker、每条Q40/Q15/Q67仅一次，无预热、EXPLAIN或重复。结果各100行并匹配既有固定数据oracle；trace complete、无findings，进程和容器停止，无OOM。对比同一ee7a7bce基线加观测点，master准备总量（规划+初始化+快照+描述+Coordinator setup）本轮分别约262→212ms、208→152ms、1986→1071ms；已计入新plan_snapshot，未把验收挪动位置视作收益。Q67描述约570→34ms，新Region构造次数Q40/Q15/Q67为4/5/12。原始证据及精确聚合在本任务`runs/tpcds-object-sharing-ee7a7bce-20261103/`。单轮且Q67前端与建库阶段有明显机器波动，不能据此宣称稳定加速比、CPU降幅或整条SQL同比收益。
+
+状态：本批实现及上述范围验证完成，阶段性收口；未运行全99或上游测试。

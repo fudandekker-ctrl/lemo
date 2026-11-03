@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/log_context.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <filesystem>
 #include <functional>
@@ -31,6 +32,7 @@ struct ArtifactPublication {
     std::filesystem::path file;
     uint64_t offset = 0;
     std::optional<uint64_t> bytes;
+    std::shared_ptr<const LogContext> log_context = {};
 };
 class NetworkServer {
 public:
@@ -44,11 +46,12 @@ public:
     std::string incarnation() const;
     ConnectionStats connection_stats() const;
     void set_execution_counter(std::function<uint64_t()> executions);
-    void publish(const std::string &key, const std::filesystem::path &file);
+    void publish(const std::string &key, const std::filesystem::path &file,
+                 std::shared_ptr<const LogContext> log_context = {});
     // Expose an immutable file segment as an ordinary complete artifact. Offset
     // and length stay server-local; clients cannot request arbitrary ranges.
     void publish_segment(const std::string &key, const std::filesystem::path &file,
-                         uint64_t offset, uint64_t bytes);
+                         uint64_t offset, uint64_t bytes, std::shared_ptr<const LogContext> log_context = {});
     // Validate and register all files atomically against readers and revocation.
     // Failure preserves existing registrations and exposes none of this batch.
     void publish_segments(const std::vector<ArtifactPublication> &files);

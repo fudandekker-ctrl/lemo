@@ -1131,8 +1131,13 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         check((diagnostic.find("\"rule\":\"skew\"")!=std::string::npos)==enabled,"real hot bucket did not select skew or ignored rule off");
         // Materialization events retain measured producer sizes even when a later
         // membership loss revokes an output after its consumer has fetched it.
-        std::ifstream statistics(job/"materializations.log");std::string token;uint64_t largest=0;
-        while(statistics>>token)if(token=="stored_bytes"){uint64_t value;statistics>>value;largest=std::max(largest,value);}
+        drain_logging();
+        std::ifstream statistics(job/"materializations.log");std::string line;uint64_t largest=0;
+        const std::regex stored_bytes("stored_bytes ([0-9]+)");
+        while(std::getline(statistics,line)) {
+            for(std::sregex_iterator match(line.begin(),line.end(),stored_bytes),end;match!=end;++match)
+                largest=std::max(largest,static_cast<uint64_t>(std::stoull((*match)[1].str())));
+        }
         check(largest>64ULL*1024*1024,"fixture did not materialize a real >64MiB bucket");
         check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==enabled,"skew was selected but not installed");
         check(enabled?tasks.size()>8:tasks.size()==8,"skew did not change actual dispatched tasks");

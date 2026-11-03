@@ -212,9 +212,9 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 调度状态转移与线协议、检查点及 AQE 物理修订分层。任务集校验允许依赖恢复提交 Stage 新轮次的缺失任务子集，禁止一次提交混合查询、Stage 或同一物理 Task 的多个 Attempt。调度器按提交顺序返回所选清单，协调器按完整 Attempt 身份读取已验收的 Worker 输出或表交接。查询终止后，Worker close 与全局资源核对继续由协调器组织。master 级 `FifoTaskQueue` 只维护 Query 接纳优先级、TaskSet pending 摘要及派发诊断，不保存每个 Task 的候选 Worker，也不单独裁决跨查询顺序。TaskSchedulerImpl 统一按查询优先级、Stage ID 提供资源，TaskSetManager 的 pending 下标集合选择任务。没有就绪工作或无可用资源的 TaskSet 不占用容量，取消/退役清除其摘要；未知执行的资源仍由注册表和 Worker close 核对。
 
-DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，分配并校验执行轮次及运行状态。轮次只在当前查询内分配，master 退出后查询失败并重新提交。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
+DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，分配并校验执行轮次及运行状态。轮次只在当前查询内分配，master 退出后查询失败并重新提交。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 执行协议；RemoteTask 的可选 log_context 仅把已有 round 和请求/session 作为诊断旁路交给 Worker，不进入规范文本或运行裁决。
 
-共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；终态查询可显式 `cluster-release`。旧 Join AQE inspector、广播/skew 辅助修订器及其专属测试保持移除；当前物理规则由保留的物理规格及原生编码形成候选，coalesce 沿已有读取组实现。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
+共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `events.log`；运行事件共用 `common/log_record.hpp` 的 JSON Lines 编码及 `common/log_context.hpp` 的纯值身份；`protocol/log_context.hpp` 只从已有 TaskIdentity 构造诊断值，范围及兼容读取见 [运行事件日志格式](../design/master.md#运行事件日志格式)；终态查询可显式 `cluster-release`。旧 Join AQE inspector、广播/skew 辅助修订器及其专属测试保持移除；当前物理规则由保留的物理规格及原生编码形成候选，coalesce 沿已有读取组实现。受限AQE范围见本页规划接口及能力入口；公平池、推测执行、自动扩缩容与master HA未实现。
 
 ## 当前保留的实现形态
 
@@ -357,3 +357,7 @@ SchedulerBackend 提供异步任务传输；阻塞式测试 Worker 适配位于 
 `src/result/`、`include/cspark/result/` 与 `cspark_result` 拥有批次大小、最近序号重放、粘性错误和关闭取消，不拥有查询调度、Worker 注册或结果保留账本。依赖 executor、protocol 和 transport；Master 与 Worker 分别组合远端批次与本地文件读取。`src/common/runtime_sessions.hpp` 只在调用方持有根目录进程独占锁时回收生成临时会话；持久配置、日志及表存储不在其扫描范围。
 
 Worker 的 `src/worker/shuffle_inputs.{hpp,cpp}` 拥有进程内只读输入路由及共享缓冲额度，按 artifact 读者保护同进程数据；transport 仅提供不强制落盘的有界块回调与本地 artifact 借用，不理解 Task 或选择 Attempt。运行时输入绑定只在 Worker 内交接，不扩展 Task wire 或共享给 frontend。
+
+`common/async_log.hpp` 与 `src/common/async_log.cpp` 属于 `cspark_common`，只依赖标准 C++ 和已有 Threads；拥有有界诊断队列、文件句柄及输出线程，不读取调度或 Worker 状态。
+
+QueryService 的 `.query-logs` 仅由诊断队列持有至归档/回收完成，与 Query 数据、结果配额和执行状态分离；硬链接读取入口、回收拒收和故障语义见[日志设计](../design/master.md#运行事件日志格式)。物化的共享只读快照仅延长观察寿命，OutputTracker 的选中/失效权威不变。

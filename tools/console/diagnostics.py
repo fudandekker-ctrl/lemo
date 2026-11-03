@@ -1,4 +1,5 @@
 """Decode bounded diagnostic text emitted by the compute master."""
+import json
 import re
 import shlex
 
@@ -29,12 +30,26 @@ def attempts(text, observed_at=None, task_timings=''):
     latest = {}
     for line in text.splitlines():
         try:
-            parts = shlex.split(line)
-            if len(parts)<5 or not re.fullmatch(r'stage-\d+-task-\d+-attempt-\d+', parts[1]):continue
-            attributes={}
-            for item in parts[5:]:
-                key,sep,value=item.partition('=')
-                if sep and value.isdigit():attributes[key]=int(value)
+            event = None
+            if line.lstrip().startswith('{'):
+                event = json.loads(line)
+                if event.get('log_version') != 1 or event.get('event') != 'attempt_state':continue
+                parts = [event['query_id'], event['task'], event['worker'], event['state'], event['message']]
+                if type(event['stage_round']) is not int or event['stage_round'] < 0:continue
+                attributes = {'round': event['stage_round']}
+                for key in ('started_ms', 'finished_ms', 'duration_ns'):
+                    if key in event:
+                        value = event[key]
+                        if type(value) is not int or value < 0:raise ValueError('invalid event timing')
+                        attributes[key] = value
+            else:
+                parts = shlex.split(line)
+                if len(parts)<5:continue
+                attributes={}
+                for item in parts[5:]:
+                    key,sep,value=item.partition('=')
+                    if sep and value.isdigit():attributes[key]=int(value)
+            if not re.fullmatch(r'stage-\d+-task-\d+-attempt-\d+', parts[1]):continue
             row={'identity':parts[1],'worker':parts[2],'state':parts[3],'detail':parts[4],
                  'stage_round':attributes.get('round',0),'started_at':None,'finished_at':None,'duration_ns':None}
             if attributes.get('started_ms'):row['started_at']=attributes['started_ms']/1000
@@ -44,15 +59,21 @@ def attempts(text, observed_at=None, task_timings=''):
             if row['duration_ns'] is not None:row['elapsed_seconds']=int(row['duration_ns'])/1e9
             elif row['started_at'] and not row['finished_at'] and observed_at is not None:
                 row['elapsed_seconds']=max(0,observed_at-row['started_at'])
-            latest[(parts[1],row['stage_round'])]=row
-        except (ValueError,IndexError):
+            row['query_id']=parts[0]
+            row['request_id']=event.get('request_id') if event else None
+            row['master_session']=event.get('master_session') if event else None
+            for key in ('stage_id','task_id','attempt_id','worker_id','incarnation','registration'):
+                row[key]=event.get(key) if event else None
+            latest[(row['master_session'],parts[0],parts[1],row['stage_round'])]=row
+        except (ValueError,IndexError,KeyError,TypeError,AttributeError):
             pass
     for line in task_timings.splitlines():
         try:
             p=shlex.split(line)
             if len(p)!=11 or p[2:5]!=['CSPARK_ATTEMPT_TIMINGS','1','1']:continue
-            row=latest.get((p[0],int(p[1])))
-            if row is None:continue
+            matches=[row for (session,query,task,stage_round),row in latest.items() if task==p[0] and stage_round==int(p[1])]
+            if len(matches)!=1:continue # Timing text is query-local; never merge ambiguous queries.
+            row=matches[0]
             values=list(map(int,p[5:]))
             if any(v<0 for v in values) or values[2]<sum(values[3:]):continue
             row.update(started_at=values[0]/1000,finished_at=values[1]/1000,duration_ns=p[7],elapsed_seconds=values[2]/1e9,

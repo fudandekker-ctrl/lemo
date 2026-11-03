@@ -13,7 +13,7 @@ cspark_label_tests(ut
   catalog catalog_gc console_diagnostics dataset executor
   immutable_file native_physical_contract native_physical_layout_contract native_physical_distribution_contract native_plan native_query_contract
   partition_rows pg_adapter result_batch result_stream stage_statistics
-  task_protocol
+  task_protocol log_record
 )
 cspark_label_tests(it
   native_join_choice_audit
@@ -139,6 +139,7 @@ cspark_label_tests(plan
   typed_execution
 )
 cspark_label_tests(protocol
+  log_record
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types

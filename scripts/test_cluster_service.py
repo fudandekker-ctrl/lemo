@@ -2,6 +2,7 @@
 """Persistent membership and query service with real worker processes and owned plans."""
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import shlex
 import signal
@@ -40,7 +41,8 @@ def start(args,directory,label):
     directory.mkdir(parents=True,exist_ok=True)
     log=directory/'process.log'
     with log.open('w') as out:
-        proc=subprocess.Popen(list(map(str,args)),stdout=out,stderr=subprocess.STDOUT)
+        proc=subprocess.Popen(list(map(str,args)),stdout=out,stderr=subprocess.STDOUT,
+                              env=dict(os.environ,CSPARK_QUERY_TRACE='1',CSPARK_QUERY_TRACE_DIR=str(root/'traces')))
     children.append(proc)
     def endpoint():
         assert proc.poll() is None,log.read_text()
@@ -105,6 +107,8 @@ try:
     # Existing service paths are never owned by a submitted query or release.
     cli('cluster-release',address,'rpc',ok=False)
     assert next((root/'fixture').glob('session-*/rpc')).is_dir()
+    cli('cluster-release',address,'.query-logs',ok=False)
+    assert next((root/'fixture').glob('session-*/.query-logs')).is_dir()
     # Query may wait for a node to join; clients never send a Worker list.
     cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','fast')
     assert state(address,'before-join')=='running'
@@ -154,22 +158,30 @@ try:
     finish(address,'fifo-first'); finish(address,'fifo-second')
     first_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-first')))
     second_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-second')))
-    grants=[shlex.split(line) for line in (first_job.parent.parent/'logs'/'scheduling.log').read_text().splitlines()]
+    grants=[json.loads(line) for line in (first_job.parent.parent/'logs'/'scheduling.log').read_text().splitlines()]
     # Compare each query's durable admissions, allowing inter-query overlap.
     # The controlled taskset_offers case proves Query priority when both queries
     # can accept offers; this real-service case also has bounded preparation.
     for name,suffixes in (
             ('fifo-first',[f'-stage-{i}-task-0-attempt-0' for i in range(9)]),
             ('fifo-second',[f'-stage-0-task-{i}-attempt-0' for i in range(2)])):
-        admitted=[row for row in grants if row[0]=='dispatch' and row[3]==name]
+        admitted=[row for row in grants if row['event']=='dispatch' and row['request_id']==query_id(address,name)]
         assert len(admitted)==len(suffixes),admitted
-        assert all(row[4].endswith(suffix) for row,suffix in zip(admitted,suffixes)),admitted
-        assert all(row[5]==initial[0]['endpoint'] for row in admitted),admitted
+        assert all(row['task'].endswith(suffix) for row,suffix in zip(admitted,suffixes)),admitted
+        assert all(row['worker']==initial[0]['endpoint'] for row in admitted),admitted
     for job,count in ((first_job,9),(second_job,2)):
-        events=[shlex.split(line) for line in (job/'events.log').read_text().splitlines()]
-        selected=[row for row in events if row[3]=='selected']
-        assert len(selected)==count and len({row[1] for row in selected})==count,selected
-        assert all(any(field.startswith('round=') and int(field.split('=')[1])>0 for field in row) for row in selected),selected
+        events=[json.loads(line) for line in (job/'events.log').read_text().splitlines()]
+        for row in events:
+            assert row['log_version']==1 and row['event']=='attempt_state' and row['role']=='master',row
+            assert row['request_id']==job.name and row['worker_id']==initial[0]['id'],row
+            assert (row['incarnation'],row['registration'])==(initial[0]['inc'],initial[0]['registration']),row
+            assert isinstance(row['timestamp_ms'],int) and isinstance(row['message'],str),row
+            execution_ids={grant['query_id'] for grant in grants if grant['request_id']==job.name}
+            assert execution_ids=={row['query_id']} and all(isinstance(row[key],int) for key in
+                ('stage_id','task_id','attempt_id','stage_round')),row
+        selected=[row for row in events if row['state']=='selected']
+        assert len(selected)==count and len({row['task'] for row in selected})==count,selected
+        assert all(row['stage_round']>0 for row in selected),selected
         assert not (job/'stages.log').exists() and not (job/'stage-rounds').exists()
         control=json.loads((job/'coordinator-timings.json').read_text())['control']
         assert control['phases']['result_status']['calls']==count,control
@@ -201,11 +213,14 @@ try:
     stop(w1)
     finish(address,'parallel-a'); finish(address,'parallel-b')
     jobs=[next((root/'fixture').glob('session-*/'+query_id(address,label))) for label in ('parallel-a','parallel-b')]
-    events=[shlex.split(line) for job in jobs for line in (job/'events.log').read_text().splitlines()]
-    lost=[e for e in events if e[3]=='lost' and e[2]==e1]
+    events=[json.loads(line) for job in jobs for line in (job/'events.log').read_text().splitlines()]
+    lost=[e for e in events if e['state']=='lost' and e['worker']==e1]
     assert lost,events
-    assert all(not any(e[0:3]==old_attempt[0:3] and e[3]=='selected' for e in events) for old_attempt in lost),events
-    assert any(e[3]=='selected' and 'attempt-1' in e[1] for e in events),events
+    assert all(row['incarnation']==old['inc'] and row['registration']==old['registration'] and
+               row['worker_id']==old['id'] for row in lost),lost
+    assert {row['request_id'] for row in events}=={'parallel-a','parallel-b'},events
+    assert all(not any(all(e[k]==old_attempt[k] for k in ('query_id','task','worker')) and e['state']=='selected' for e in events) for old_attempt in lost),events
+    assert any(e['state']=='selected' and e['attempt_id']==1 for e in events),events
     wait(lambda: all(m['reserved']==0 for m in members(address) if m['state']=='alive'))
     w1,e1,_=worker(address,'w1')
     restarted=wait(lambda: next((m for m in members(address) if m['id']==old['id'] and m['inc']!=old['inc'] and m['state']=='alive'),None))
@@ -230,7 +245,20 @@ try:
         cancelled=typed_call(live,'Cluster','CancelQuery',m.QueryId(request_id=submitted.query_id))
         assert cancelled.state=='accepted',cancelled
     finish(address,'cancel-running','cancelled')
+    cli('cluster-cancel',address,'cancel-running')
+    cli('cluster-cancel',address,'cancel-running')
     cli('cluster-resume',address,restarted['id'])
+    # Force one small request onto the replacement generation; preserve the
+    # existing failure scenario, task counts and timeout settings above.
+    survivor=next(member for member in members(address) if member['id']!=old['id'])
+    cli('cluster-drain',address,survivor['id'])
+    cli('cluster-submit',address,'after-restart','--native-query',fixture_query,'--principal','fast')
+    finish(address,'after-restart')
+    replacement_job=next((root/'fixture').glob('session-*/'+query_id(address,'after-restart')))
+    replacement_events=[json.loads(line) for line in (replacement_job/'events.log').read_text().splitlines()]
+    assert replacement_events and all(row['request_id']==query_id(address,'after-restart') and row['worker_id']==old['id'] and
+        row['incarnation']==restarted['inc'] and row['registration']==restarted['registration'] for row in replacement_events),replacement_events
+    cli('cluster-resume',address,survivor['id'])
     cli('cluster-submit',address,'healthy','--native-query',fixture_query,'--principal','fast');finish(address,'healthy')
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
@@ -334,6 +362,16 @@ try:
         assert actual_types==public_types,(actual_types,public_types)
     with concurrent.futures.ThreadPoolExecutor(2) as executor:
         list(executor.map(query,range(len(queries))))
+    # The same client request ID in another master boot is a separate execution.
+    cli('cluster-submit',address,'after-restart','--native-query',plans[0],'--principal','fixture')
+    finish(address,'after-restart')
+    next_master_job=next((root/'pg').glob('session-*/'+query_id(address,'after-restart')))
+    next_master_events=[json.loads(line) for line in (next_master_job/'events.log').read_text().splitlines()]
+    assert next_master_events and all(row['request_id']==query_id(address,'after-restart') for row in next_master_events),next_master_events
+    assert {row['master_session'] for row in next_master_events}.isdisjoint(
+        {row['master_session'] for row in replacement_events}),(next_master_events,replacement_events)
+    assert {row['query_id'] for row in next_master_events}.isdisjoint(
+        {row['query_id'] for row in replacement_events}),(next_master_events,replacement_events)
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
     evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','live task selection and stage rounds','scheduler diagnostics','server query identity and expired handle rejection','global resource reservations','real Worker SIGKILL and retry',
@@ -341,7 +379,7 @@ try:
                         'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,
               'fifo_baseline':{'workers':1,'slots':2,'first_ready_tasks':8,'first_collection_tasks':1,'second_tasks':2,
-                               'ready_to_reserve_ns':[int(row[6].split('=',1)[1]) for row in grants if row[3] in ('fifo-first','fifo-second')],
+                               'ready_to_reserve_ns':[row['wait_ns'] for row in grants if row['request_id'] in (first_job.name,second_job.name)],
                                'scope':'controlled fixture including drain wait; not a production throughput benchmark'}}
     (root/'validation.json').write_text(json.dumps(evidence,indent=2))
     print(json.dumps(evidence,indent=2))

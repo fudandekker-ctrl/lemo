@@ -38,6 +38,8 @@ public:
     const Materialization *complete(uint32_t stage);
     bool ready(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const;
+    // Extends read lifetime only. An old snapshot is not evidence of current validity.
+    std::shared_ptr<const Materialization> materialization_snapshot(uint32_t stage) const;
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<SelectedTaskOutput> stage_outputs(uint32_t stage) const;

@@ -51,6 +51,22 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     require(flag!=std::string::npos,"missing reserved publication slot");
     publication_text.replace(flag,std::string("has_publication 0").size(),"has_publication 1");
     rejects([&]{(void)decode_remote_task(publication_text);});
+    const auto canonical=encode_remote_task(request);
+    request.log_context={"observed-request",9,"master-session"};
+    const auto diagnostic_snapshot=make_remote_task_snapshot(request);
+    require(encode_remote_task(diagnostic_snapshot)==canonical,"diagnostic context changed canonical task replay");
+    const auto wire_context=protobuf::to_wire(diagnostic_snapshot);
+    const auto decoded_context=protobuf::from_wire(wire_context);
+    require(decoded_context.log_context.request_id=="observed-request" && decoded_context.log_context.stage_round==9 && decoded_context.log_context.master_session=="master-session",
+        "typed task context lost at wire boundary");
+    auto old_sender=wire_context;old_sender.clear_log_context();
+    require(protobuf::from_wire(old_sender).log_context.request_id.empty() &&
+        protobuf::from_wire(old_sender).log_context.stage_round==0,"absent context invented identity");
+    auto malformed=wire_context;malformed.mutable_log_context()->set_request_id(std::string(241,'x'));
+    require(protobuf::from_wire(malformed).log_context.request_id.empty() &&
+        encode_remote_task(protobuf::from_wire(malformed))==canonical,"advisory text changed computation acceptance");
+    request.log_context={};
+
     const TableDefinition source({root/"input.parquet"}, seed.native_fragment->output_schema);
     const auto query = test::scan_query_fixture("snapshot_input", source);
     request.spec.native_fragment = test::fixed_task_fragment(query, {{"snapshot_input", source}});

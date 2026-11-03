@@ -2,6 +2,10 @@
 
 后端列、Hash和聚合签名使用 DuckDB `LogicalType`，只在实际交接边界编码为稳定 Schema；类型完整性与物化能力分开校验，详见[类型设计](types.md#2-逻辑类型物理表示与公共schema)。
 
+## 编译期只读共享
+
+Stage组装借用本轮未变的执行定义，按需构造独立结果，不整体复制计划/Stage/Task后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重及组装前后完整图校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
+
 ## 1. 目标与范围
 
 分布式 PhysicalPlan 位于 DuckDB LogicalPlan 与 RDD/Stage/Task 之间，集中拥有物理策略、输入要求、输出保证和 Exchange 决策。RDD 具体化分区和依赖，Stage/Task 展开固定工作，Worker 内 DuckDB 决定局部物理实现。生产采用统一链路，不以第二套关系规划或直接 Stage 构造作为后备。

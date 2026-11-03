@@ -125,6 +125,12 @@ struct ExecutionPlan {
     uint32_t result_port = 0;
 };
 
+// Copy only the definition header when constructing a different Stage graph.
+inline ExecutionPlan copy_plan_header(const ExecutionPlan &plan) {
+    return {plan.snapshots, plan.strategy_reason, plan.partition_count,
+        plan.partition_rule, {}, plan.result_stage, plan.result_port};
+}
+
 // Validate the chosen action before dispatch/recovery. Table files are a
 // computation handoff, never evidence that a table transaction committed.
 void validate_output_action(const ExecutionPlan &plan, bool table_files);
@@ -138,6 +144,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
 class StageTaskBase {
 public:
     StageTaskBase(const PlanStage &stage, uint32_t native_variant);
+    uint32_t required_protocol() const { return computation_->required_protocol(); }
     TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
         const std::filesystem::path &directory) const;
 private:
@@ -170,6 +177,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
 // and count exact wire capacity. Lvalue callers retain independent-copy semantics.
 // Runtime admission never encodes/decodes the graph; wire() is explicit export.
 class ExecutionPlanValidation;
+class ExecutionPlanSnapshot;
+std::string describe_plan(const ExecutionPlanSnapshot &plan);
 struct PlanValidationReuse {
     // Counts expanded computation records, not necessarily schedulable Stages.
     size_t reused_stages = 0;
@@ -190,6 +199,7 @@ public:
     WireSize wire_size() const { return wire_size_; }
     const std::vector<uint32_t> &topological_order() const { return order_; }
     const PlanValidationReuse &validation_reuse() const { return reuse_; }
+    std::shared_ptr<const StageTaskBase> task_base(uint32_t stage, uint32_t variant) const;
 private:
     ExecutionPlanSnapshot(ExecutionPlan, std::string, const ExecutionPlanSnapshot * = nullptr);
     friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);

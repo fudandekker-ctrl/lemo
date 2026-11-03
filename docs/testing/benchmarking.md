@@ -97,6 +97,10 @@ on/off 使用相同制品、数据、拓扑和 telemetry 配置；同时比较�
 
 Gateway 在异常展开时保留 refresh、submit、query_wait、open、fetch_rpc 已消耗的时间，并记录是否尝试提交、提交是否得到确认。QueryService 和 Coordinator 从成功、失败、取消出口独立导出，不依赖客户端稍后成功 release；未进入的后续阶段明确标注。Worker 保留 admission queue、执行和 publication，排队取消以独立终态标记结束；文件无完整结束标记时不能宣称完整。Attempt counter RPC 可能在取消时缺失，原始 Worker 生命周期区间仍必须核对，不能把缺失的 Worker 证据视为零开销。
 
+QueryService 的 `plan_snapshot` 独立记录编译结果移交及内存快照验收；共享入口的 Coordinator `setup_validation` 不再包含重复建快照，分析前后版本时须计入这段迁移，不能把计时位置变化当收益。`planning.region_materialize` 每段表示一次新计算形状的Region构造，Task动态绑定不计为重建。
+
+master 的 `query-service-timings.json` 同时包含 `planning.*` 子区间：来源解析、数据库初始化、查询树、逻辑绑定/优化、物理构造/准备、分区/Stage 展开、片段复制/编码和 AQE 模板复核。沿同步编译调用借用当前 Query 的既有 sink，返回或异常时恢复线程上下文；不传播到 Worker 或运行时 AQE。每个同名区间是一轮调用，次数由区间数得到；父区间包含子区间，不能把编码和物化、Stage 展开和编码直接相加。无当前启用的 trace 时不读阶段时钟、不分配区间；没有第二个开关或独立汇总文件。这些观测不改变 DuckDB 2.0.0 的 `Planner::CreatePlan`/`Optimize`、片段绑定或校验顺序。
+
 所有区间为含子阶段的墙钟视图，PG、Gateway、master 和 Worker 的嵌套或并发时间不能相加。观测开销、缺失记录和 dropped spans 都须报告；没有可靠时钟映射时不能跨物理主机推导同步关键路径。`complete` 只表示所收集边界与组件记录覆盖，不表示 CPU 归因或跨机时钟已校准。
 
 实现依据为固定 PostgreSQL 17.4 的 `PostgresMain`/`ReadCommand`、`internal_flush`、`EmitErrorReport` 和 `proc_exit_prepare`，以及 `portals.sql`、libpq pipeline 的 prepared/pipeline_abort 协议样例。新增协议观测 ABI 1 与原 Portal engine ABI 2 分离，仅观察已有状态，不改变 PG 的执行、事务恢复或输出语义；回调不使用 PG 分配和错误机制，保留 errno。该依据是源码审查，不声称运行过上游回归。完整性验收使用 `run_tests.py --tests pg_resident --case trace-contract`，在显式开启 trace 时检查成功、解析/执行错误、取消、超时、断连、Prepared/Portal 和最终汇总；默认关闭验证使用独立小查询场景，不以两组不同场景推算性能开销。

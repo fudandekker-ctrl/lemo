@@ -193,7 +193,7 @@ class Environment:
         self.command([sys.executable, self.root / 'scripts' / name, *arguments])
 
     def provision(self, option, name, arguments):
-        if getattr(self.args, option):
+        if getattr(self.args, option) or option in getattr(self, 'reused', {}):
             raise EnvironmentError('--' + option.replace('_', '-') + ' is read-only and failed verification; omit it to prepare an isolated dependency')
         self.bootstrap(name, arguments)
 
@@ -253,12 +253,34 @@ class Environment:
             self.base.mkdir(exist_ok=True)
             self.cache_archives(self.args.cache_from)
         if 'native' in features:
+            from dependency_reuse import grpc_install
+            self.reused = {}
+            native_verified = set()
+            self.grpc_prefix = ''
+            explicit_grpc = getattr(self.args, 'grpc_prefix', None)
+            if explicit_grpc and self.args.grpc_build != 'cached':
+                raise EnvironmentError('--grpc-prefix requires --grpc-build cached')
+            package_mode = (getattr(self.args, 'dependency_reuse', 'off') == 'auto'
+                            and self.args.grpc_build == 'cached'
+                            and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc))
+            if package_mode:
+                from native_package import acquire
+                kit = acquire(self, prepare)
+                self.duckdb, self.pg, self.grpc_prefix = kit / 'duckdb', kit / 'pg', str(kit / 'grpc')
+                native_verified = {'duckdb_root', 'pg_deps'}
+                self.reused = {'duckdb_root': str(self.duckdb), 'pg_deps': str(self.pg)}
+            elif self.args.grpc_build == 'cached':
+                prefix = grpc_install(self.root, [self.root], self.args.build_type, explicit_grpc)
+                self.grpc_prefix = str(prefix) if prefix else ''
+                if self.grpc_prefix:
+                    print('Reusing verified read-only gRPC: ' + str(self.grpc_prefix), flush=True)
             grpc_pin = load_module(self.root, 'bootstrap_grpc')
-            require(lambda: grpc_pin.verified(self.grpc), 'gRPC source archive/provenance checksums mismatch',
-                    lambda: self.bootstrap('bootstrap_grpc.py', ['--destination', self.grpc, '--jobs', str(self.args.build_jobs)]))
-            require(lambda: verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
+            if not self.grpc_prefix or 'metadata' in features:
+                require(lambda: grpc_pin.verified(self.grpc), 'gRPC source archive/provenance checksums mismatch',
+                        lambda: self.bootstrap('bootstrap_grpc.py', ['--destination', self.grpc, '--jobs', str(self.args.build_jobs)]))
+            require(lambda: 'duckdb_root' in native_verified or verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
                     lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--destination', self.duckdb]))
-            require(lambda: verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
+            require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
         if 'python' in features:
             def prepare_python():
@@ -321,6 +343,14 @@ class Environment:
             raise EnvironmentError('; '.join(errors) + '; run with --prepare-only first')
         # Verify the actual native library, not just a copied manifest.
         if 'native' in features:
+            if hasattr(self, 'package_info'):
+                self.command([sys.executable, '-c',
+                    'import pathlib,subprocess,sys; p=pathlib.Path(sys.argv[1]).resolve(); '
+                    'subprocess.run([str(p/"bin/psql"),"--version"],check=True); '
+                    'paths=[subprocess.check_output([str(p/"bin/pg_config"),option],text=True).strip() '
+                    'for option in ("--sharedir","--includedir-server","--pkglibdir")]; '
+                    'assert all(pathlib.Path(value).resolve().is_relative_to(p) for value in paths),paths',
+                    self.pg / 'install'])
             library = self.duckdb / ('libduckdb.dylib' if platform.system() == 'Darwin' else 'libduckdb.so')
             self.command([sys.executable, '-c',
                           'import ctypes,sys; d=ctypes.CDLL(sys.argv[1]); d.duckdb_library_version.restype=ctypes.c_char_p; '
@@ -341,6 +371,8 @@ class Environment:
     def identity(self, features):
         paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg), 'grpc': str(self.grpc),
                  'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
+        if 'native' in features:
+            paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
         for feature, value in [('python', self.python), ('extensions', self.extensions),
                                ('hudi', self.hudi), ('oracle', self.oracle), ('metadata', self.metadata)]:
             if feature in features:

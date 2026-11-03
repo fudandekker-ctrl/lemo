@@ -162,7 +162,8 @@ def summarize(root):
         observed_tasks = set()
         for directory in row['diagnostic_queries']:
             target = root / directory
-            identity = shlex.split((target / 'events.log').read_text().splitlines()[0])[0]
+            first = (target / 'events.log').read_text().splitlines()[0]
+            identity = json.loads(first)['query_id'] if first.lstrip().startswith('{') else shlex.split(first)[0]
             spans.extend(workers[identity])
             tasks += worker_counts[identity]
             observed_tasks.update(worker_tasks[identity])

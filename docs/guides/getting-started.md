@@ -6,28 +6,26 @@
 
 ## 1. 准备环境和固定依赖
 
-需要 C/C++17 编译器、CMake 3.20 或以上、Ninja、Python 3、make、patch、bison/flex、SQLite 开发库及 libcurl 开发库（7.75 或以上）；Linux 还需要 OpenSSL 开发库。Python 应支持 `Path.is_relative_to`（3.9 或以上）。首次 bootstrap 需要网络下载依赖。
+需要 C/C++17 编译器、CMake 3.21 或以上、Ninja、Python 3、make、patch、bison/flex、SQLite 开发库及 libcurl 开发库（7.75 或以上）；Linux 还需要 OpenSSL 开发库，首次制包需要 patchelf。Python 应支持 `Path.is_relative_to`（3.9 或以上）。首次 bootstrap 需要网络下载依赖。
 
 Ubuntu 可先安装系统依赖：
 
 ```sh
 sudo apt-get update
 sudo apt-get install build-essential cmake ninja-build python3 \
-  patch bison flex libsqlite3-dev libcurl4-openssl-dev libssl-dev
+  patch bison flex libsqlite3-dev libcurl4-openssl-dev libssl-dev patchelf
 ```
 
 macOS 先准备 Command Line Tools，以及 CMake、Ninja、Python 3 和 bison/flex；配置时以实际找到的工具及库版本为准。系统依赖由部署者管理，bootstrap 只准备仓库固定依赖。平台与环境边界见[项目说明](../../README.md#构建与演示)。
 
 ```sh
-python3 scripts/bootstrap_duckdb.py --cpp
-python3 scripts/bootstrap_pg.py
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build -j 2
+python3 scripts/prepare_dev.py
+PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
 ```
 
-预期得到 `build/cspark`、`build/cspark_pg.so`，以及 `.deps/pg-portal/install/bin/psql`。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。`--cpp` 同时准备 Worker 原生计划绑定所需的匹配头文件。
+预期得到 `build/test-runner/cspark`、`build/test-runner/cspark_pg.so`；`PG_DEPS` 指向独立依赖包中的 PG 安装，后面的终端也需设置同一变量。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
 
-这里使用 Debug 与现有首次构建入口保持一致，不作为性能测量配置。构建失败先检查系统依赖和 `.deps/pg-portal/` 中的构建日志，不进入后续启动步骤。已有 PG 安装的补丁不匹配时，按[升级隔离](deployment/frontend.md#升级与部署隔离)使用新依赖目录，保留原安装。
+这里使用默认 Debug，不作为性能测量配置。构建失败先检查系统依赖和 runner 输出的日志，不进入后续启动步骤。已有 PG 安装的补丁不匹配时，按[升级隔离](deployment/frontend.md#升级与部署隔离)保留原安装；新的包身份不会覆盖旧包。
 
 ## 2. 准备独立目录和认证文件
 
@@ -60,7 +58,7 @@ PY
 ## 3. 生成演示数据
 
 ```sh
-./build/cspark demo-data runs/first-sql/input
+./build/test-runner/cspark demo-data runs/first-sql/input
 ```
 
 预期打印 `demo inputs=...`，生成 `a.parquet` 和 `b.parquet`。两份文件合计 200000 行，均含 BIGINT 字段 `user_id`、`amount`：对整数 `i=0..199999`，分别取 `i % 1000` 和 `i % 97`。后续必须把两份文件都注册到同一来源 `orders`。
@@ -72,7 +70,7 @@ PY
 终端 A：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/first-sql/master \
+./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/first-sql/master \
   --shared-table orders=runs/first-sql/input/a.parquet \
   --shared-table orders=runs/first-sql/input/b.parquet \
   --frontend-role "$(id -un)"
@@ -81,26 +79,26 @@ PY
 终端 B：
 
 ```sh
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/first-sql/worker-a
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/first-sql/worker-a
 ```
 
 终端 C：
 
 ```sh
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/first-sql/worker-b
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/first-sql/worker-b
 ```
 
 终端 D 用于其余管理操作：
 
 ```sh
-./build/cspark cluster-members 127.0.0.1:19090
+./build/test-runner/cspark cluster-members 127.0.0.1:19090
 ```
 
 等待两个 Worker 完成注册，确认出现两个不同 Worker ID、对应 19091/19092 的 endpoint 和有效成员状态。未设置资源环境变量时，预期各 Worker 为 shared 模式、2 个槽位、总线程预算 4、总内存预算 512000000 字节。若父终端设置过 `CSPARK_WORKER_*`，以实际生效配置为准，可进一步读取：
 
 ```sh
-./build/cspark worker-resources 127.0.0.1:19091
-./build/cspark worker-resources 127.0.0.1:19092
+./build/test-runner/cspark worker-resources 127.0.0.1:19091
+./build/test-runner/cspark worker-resources 127.0.0.1:19092
 ```
 
 资源语义与修改方法见[Worker 指南](deployment/worker.md)。本机示例全部使用回环地址；跨机器需要另外配置可达地址和文件服务，见[集群指南](deployment/cluster.md)。
@@ -111,6 +109,7 @@ PY
 
 ```sh
 python3 scripts/pg_frontend.py init runs/first-sql/frontend \
+  --deps "$PG_DEPS" --module "$PWD/build/test-runner/cspark_pg.so" \
   --master 127.0.0.1:19090 --port 55432 \
   --user "$(id -un)" \
   --socket-dir "$PWD/runs/first-sql/pg-socket" \
@@ -133,7 +132,7 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 使用本次固定 PG 安装内的 psql，`-W` 会提示输入第 2 步设置的密码；`-X` 避免个人 psql 配置影响示例，`ON_ERROR_STOP` 遇到 SQL 错误会停止。
 
 ```sh
-.deps/pg-portal/install/bin/psql -X -W -v ON_ERROR_STOP=1 \
+"$PG_DEPS/install/bin/psql" -X -W -v ON_ERROR_STOP=1 \
   -h "$PWD/runs/first-sql/pg-socket" -p 55432 -U "$(id -un)" -d postgres \
   -c 'SELECT COUNT(*) AS n, SUM(amount) AS total FROM business.orders;'
 ```
@@ -143,7 +142,7 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 再核对分组与排序：
 
 ```sh
-.deps/pg-portal/install/bin/psql -X -W -v ON_ERROR_STOP=1 \
+"$PG_DEPS/install/bin/psql" -X -W -v ON_ERROR_STOP=1 \
   -h "$PWD/runs/first-sql/pg-socket" -p 55432 -U "$(id -un)" -d postgres \
   -c 'SELECT user_id, COUNT(*) AS n FROM business.orders GROUP BY user_id ORDER BY user_id LIMIT 5;'
 ```

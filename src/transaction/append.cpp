@@ -1,3 +1,4 @@
+#include "cspark/common/log_record.hpp"
 #include "cspark/transaction/file_publication.hpp"
 #include "cspark/transaction/append.hpp"
 #include "cspark/table/iceberg_write.hpp"
@@ -241,7 +242,8 @@ static CatalogSnapshot recover_table_write(CatalogClient &catalog, const LocalAp
             out.close();
             if (!out) throw std::runtime_error("cannot save commit timings");
         } catch (const std::exception &error) {
-            std::cerr << "commit timings unavailable: " << error.what() << '\n';
+            LogContext context;context.operation_id=request.request_id;
+            log_stderr("transaction", "append", "WARN", "commit_timings_unavailable", error.what(), {}, context);
         }
         return result;
     };

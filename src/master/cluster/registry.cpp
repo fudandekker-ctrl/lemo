@@ -1,3 +1,4 @@
+#include "cspark/common/async_log.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/registry.hpp"
 #include "../../protocol/cluster_detail.hpp"
@@ -6,6 +7,15 @@
 namespace cspark {
 using namespace cluster_protocol;
 namespace {
+void member_event(const ClusterMember &member,const char *event,const char *message="") noexcept {
+    capture_log([&] {
+        LogContext context;context.worker_id=member.worker_id;context.worker=member.worker.endpoint.str();
+        context.incarnation=member.worker.incarnation;context.registration=member.worker.registration;
+        LogRecord record("master","registry",member.state=="lost"?"WARN":"INFO",event);
+        record.context(context).field("state",member.state).field("slots",member.worker.slots).field("message",message);
+        emit_log(std::clog,std::move(record));
+    });
+}
 void compatible(const WorkerInventory &inventory, const std::string &id) {
     identity(id);
     require(inventory.registration_protocol<=1 && (!inventory.registration_protocol || inventory.snapshot_sequence),
@@ -86,6 +96,7 @@ void ClusterRegistry::expire_locked() {
         endpoints_.erase(record.member.worker.endpoint.str());
         cleanup_.erase({record.cleanup_due,id});
         record.member.state="lost"; ++membership_revision_;
+        member_event(record.member,"member_lost","membership lease expired");
         record.reservations.clear(); record.closing_queries.clear();
         record.member.inventory.active_attempts.clear();
         record.active_keys.clear(); record.completed_keys.clear(); record.occupied_count=0;
@@ -211,12 +222,14 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     auto &record=records_[id];
     require(record.member.worker.registration.empty() || record.member.state=="lost" ||
         record.member.worker.endpoint.str()==endpoint.str(),"live Worker ID already registered at another endpoint");
+    bool registration_changed=false;
     // Inventory exposes the persistent ID; a live duplicate root cannot claim this ID.
     if (!record.member.worker.registration.empty() && record.member.state!="lost" &&
         record.member.worker.incarnation==incarnation) {
         require(record.member.worker.endpoint.str()==endpoint.str(),"same incarnation changed endpoint");
         resource_update(record.member.inventory,inventory);
     } else {
+        registration_changed=true;
         // A new registration fences every prior lease, even for the same process.
         deadlines_.erase({record.seen+std::chrono::milliseconds(record.member.state=="lost" ? std::max(lease_ms_*2,60000) : lease_ms_),id});
         cleanup_.erase({record.cleanup_due,id});
@@ -229,10 +242,11 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     record.member.worker.slots=inventory.slots;
     record.member.worker.task_status_updates=inventory.task_status_protocol==1;
     record.member.worker.task_protocol=inventory.task_protocol;
-    record.member.worker_id=id; update_inventory(record, inventory);
+    record.member.worker_id=id;record.member.worker.worker_id=id; update_inventory(record, inventory);
     record.member.state=member_state(record.draining,inventory,record.member.worker.registration);
     endpoints_[endpoint.str()]=id; registrations_[record.member.worker.registration]=id; ++membership_revision_;
     renew_locked(record);
+    if(registration_changed)member_event(record.member,"member_registered");
     return record.member.worker.registration;
 }
 SchedulingWorker ClusterRegistry::task_status_sender(const std::string &id,const std::string &incarnation,const std::string &registration) {
@@ -264,11 +278,13 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     resource_update(record->member.inventory,inventory);
     if (stale_inventory(record->member.inventory, inventory)) { renew_locked(*record); return; }
     const std::string state=member_state(record->draining,inventory,record->member.worker.registration);
-    if (record->member.worker.slots!=inventory.slots || record->member.state!=state) ++membership_revision_;
+    const bool changed=record->member.worker.slots!=inventory.slots || record->member.state!=state;
+    if (changed) ++membership_revision_;
     record->member.worker.slots=inventory.slots;record->member.state=state;
     for (const auto &query : closed) erase_query_reservations(*record, query);
     for (const auto &query:closed) record->closing_queries.erase(query);
     update_inventory(*record, std::move(inventory)); renew_locked(*record);
+    if(changed)member_event(record->member,"member_state");
 }
 bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &incarnation,
     const std::string &registration,WorkerInventory inventory) {
@@ -281,15 +297,19 @@ bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &
     resource_update(record.member.inventory,inventory);
     if (stale_inventory(record.member.inventory, inventory)) { renew_locked(record); return true; }
     const std::string state=member_state(record.draining,inventory,record.member.worker.registration);
-    if (record.member.worker.slots!=inventory.slots || record.member.state!=state) ++membership_revision_;
+    const bool changed=record.member.worker.slots!=inventory.slots || record.member.state!=state;
+    if (changed) ++membership_revision_;
     record.member.worker.slots=inventory.slots;record.member.state=state;
     update_inventory(record, std::move(inventory)); record.reports=true;
-    renew_locked(record); schedule_cleanup_locked(record); return true;
+    renew_locked(record); schedule_cleanup_locked(record);
+    if(changed)member_event(record.member,"member_state");
+    return true;
 }
 void ClusterRegistry::drain(const std::string &id,bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_); expire_locked();
     const auto it=records_.find(id); require(it!=records_.end(),"unknown Worker");
-    if (it->second.draining!=enabled) ++membership_revision_;
+    const bool changed=it->second.draining!=enabled;
+    if (changed) ++membership_revision_;
     it->second.draining=enabled;
     if (!enabled && it->second.member.state=="lost") {
         deadlines_.erase({it->second.seen+std::chrono::milliseconds(std::max(lease_ms_*2,60000)),id});
@@ -298,6 +318,7 @@ void ClusterRegistry::drain(const std::string &id,bool enabled) {
         maintenance_wake_.notify_all();
     }
     if (it->second.member.state!="lost") it->second.member.state=member_state(enabled,it->second.member.inventory,it->second.member.worker.registration);
+    if(changed)member_event(it->second.member,enabled?"member_drained":"member_resumed");
 }
 std::vector<ClusterMember> ClusterRegistry::members() {
     std::lock_guard<std::mutex> lock(mutex_); expire_locked(); std::vector<ClusterMember> result;

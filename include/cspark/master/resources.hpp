@@ -13,6 +13,7 @@ struct SchedulingWorker {
     bool task_status_updates = false;
     // Immutable within an incarnation; zero means capability is unknown.
     uint32_t task_protocol = 0;
+    std::string worker_id = {}; // Diagnostic identity from Registry, not a reservation key.
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {
@@ -34,7 +35,7 @@ struct SchedulingHooks {
     std::function<bool(const SchedulingWorker &, const TaskIdentity &)> can_reserve = {};
     // TaskSet summaries and grant diagnostics contain no per-Task candidate copies.
     std::function<void(uint32_t, uint64_t, size_t)> task_set_pending = {};
-    std::function<void(const TaskIdentity &, const SchedulingWorker &, uint64_t)> dispatched = {};
+    std::function<void(const TaskIdentity &, const SchedulingWorker &, uint64_t, uint64_t)> dispatched = {};
     std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
     // Spark FIFO priority: query admission ticket, then Stage ID.
     uint64_t priority = 0;
@@ -50,6 +51,7 @@ struct SchedulingHooks {
     // The sequence fences inventory captured before termination; zero is legacy.
     // Does not select output or renew membership. Optional for static backends.
     std::function<void(const SchedulingWorker &, const TaskIdentity &, uint64_t)> completed = {};
+    std::string request_id = {}, master_session = {}; // Advisory correlation only.
 };
 
 } // namespace cspark

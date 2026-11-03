@@ -92,7 +92,7 @@ def summarize(root):
         identities = set()
         for directory in query['diagnostic_queries']:
             for line in (root / directory / 'events.log').read_text().splitlines():
-                fields = shlex.split(line)
+                fields = [json.loads(line)['query_id']] if line.lstrip().startswith('{') else shlex.split(line)
                 if fields:
                     identities.add(fields[0])
         spans = [s for identity in identities for s in recorded[identity]]

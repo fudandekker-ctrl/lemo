@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/protocol/task.hpp"
+#include "cspark/common/log_context.hpp"
 #include "cspark/protocol/worker_resources.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <optional>
@@ -48,6 +49,7 @@ struct RemoteTask {
     std::map<uint32_t, std::string> broadcast_inputs = {};
     // Every selected Exchange block, independent of its read/cache strategy.
     std::map<uint32_t, std::string> input_sha256 = {};
+    AttemptLogContext log_context = {}; // Excluded from canonical Remote text and replay checks.
 };
 
 std::string remote_task_key(const TaskIdentity &id);

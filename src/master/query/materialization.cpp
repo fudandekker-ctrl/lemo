@@ -76,21 +76,32 @@ const Materialization &MaterializationState::build(uint32_t dataset, const Mater
     // Validate a complete selection before touching a previously ready generation.
     Materialization value;
     value.statistics = summarize_selected(dataset, selected);
+    value.retained_bytes=sizeof(Materialization)+value.statistics.query_id.capacity()+value.statistics.plan_sha256.capacity()+
+        value.statistics.selected.capacity()*(sizeof(TaskIdentity)+query_.capacity()+64)+value.statistics.port_partitions.size()*128;
+    for(const auto &manifest:selected) {
+        value.retained_bytes+=sizeof(ResultManifest)+manifest->identity.query_id.capacity()+manifest->outputs.capacity()*sizeof(OutputFile);
+        for(const auto &output:manifest->outputs)value.retained_bytes+=output.path.native().capacity()*sizeof(std::filesystem::path::value_type)+32;
+    }
     value.blocks.producers = selected;
+    value.retained_bytes+=value.blocks.producers.capacity()*sizeof(std::shared_ptr<const ResultManifest>);
     std::sort(value.blocks.producers.begin(), value.blocks.producers.end(), [](const auto &a, const auto &b) {
         return a->identity.task_id < b->identity.task_id;
     });
     auto &generation = generations_[dataset];
     if (generation == std::numeric_limits<uint64_t>::max()) throw std::runtime_error("materialization generation overflow");
     value.generation = ++generation;
-    ready_[dataset] = std::move(value);
-    return ready_.at(dataset);
+    ready_[dataset] = std::make_shared<const Materialization>(std::move(value));
+    return *ready_.at(dataset);
 }
 void MaterializationState::discard(uint32_t dataset) {
     ready_.erase(dataset);
 }
 const Materialization *MaterializationState::ready(uint32_t dataset) const {
     const auto found = ready_.find(dataset);
-    return found == ready_.end() ? nullptr : &found->second;
+    return found == ready_.end() ? nullptr : found->second.get();
+}
+std::shared_ptr<const Materialization> MaterializationState::snapshot(uint32_t dataset) const {
+    const auto found=ready_.find(dataset);
+    return found==ready_.end()?nullptr:found->second;
 }
 } // namespace cspark

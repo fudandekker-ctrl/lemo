@@ -32,7 +32,7 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
-计划内批量校验使用 `TaskSpecValidator`：仅持有最近一次成功校验的原生片段值副本，完全相等时复用其合法性检查；片段内容或契约任一字段变化均重新检查，失败不更新快照。每个 Task 的身份、路径、输入覆盖、输出布局和表输出契约始终逐项检查。对象只在一次计划校验内使用，不提供跨查询或 Worker 接纳缓存；独立 `validate_task_spec`、编解码和网络入口仍完整校验。
+计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或Worker接纳缓存；独立片段的公开编解码和网络入口仍完整校验。
 
 ## 身份与发布
 
@@ -41,6 +41,8 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 当前 Task/Attempt 的请求快照、结果选择和 Stage 轮次只保存在 master 内存。正常执行不写恢复回执，也不从目录重建查询；编码与结果验收仍适用。[当前边界](../../design/master.md#45-aqe-的持续迁移与验证边界)。
 
 `query/stage/task/attempt` 标识执行，Worker incarnation 和注册关系区分进程实例。相同 Attempt 和规范描述重发幂等；不同描述不能复用身份。只有关闭完整文件并生成成功清单后才报告成功，调度器验收并选择一个完整 Attempt；失败/迟到输出不参与结果。
+
+`RemoteTask.log_context`（protobuf 字段 8，类型 AttemptLogContext）仅携带可选的 request_id、stage_round、master_session。它不进入 TaskSpec 或 Remote8 规范文本，不增加 Task/Remote 版本，不作为重复接纳内容、Stage 状态、恢复或校验依据；非法诊断文本丢弃，缺失上下文不拒绝合法计算。同 Attempt 首次接纳后诊断值固定，重放只补足原执行确认，不能覆盖已有日志上下文。旧 Remote8 文本工具往返会丢弃这些诊断值，不据此声称新的 Stage 执行协议或混合版本滚动兼容。身份含义及日志传递见[运行日志身份作用域](../../design/master.md#身份作用域与显式传递)。
 
 数据端口、目标 Schema、分区编号、文件大小及摘要按相应格式校验。输出清单不授权表提交；表适配收到选中候选并确认原生提交后，才能报告写入成功。
 

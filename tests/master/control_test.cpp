@@ -1,3 +1,4 @@
+#include "control_fixture.hpp"
 #include "../scheduler_backend_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
@@ -25,11 +26,9 @@
 
 using namespace cspark;
 namespace fs = std::filesystem;
+using cspark::test::control::AsyncGate;
+using cspark::test::control::AsyncBackend;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
-template<class F> void rejects(F action) {
-    try { action(); } catch (const std::exception &) { return; }
-    throw std::runtime_error("invalid transition accepted");
-}
 void async_completion_notification() {
     AsyncWorkPool pool(1);
     for (bool fail : {false, true}) {
@@ -387,6 +386,16 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     const auto old_result = outputs.find(40,0)->local.identity;
     check(dag.output_lost(old_result, scheduler, hooks, "test final output lost"), "final output not invalidated");
     dag.run(scheduler, hooks);
+    drain_logging();
+    const auto materialization_events=[&] {
+        std::ifstream input(root/"materializations.log");
+        return std::string(std::istreambuf_iterator<char>(input),{});
+    };
+    const auto before_repeat=materialization_events();
+    outputs.commit(plan.result_stage);outputs.commit(plan.result_stage);
+    drain_logging();
+    check(materialization_events()==before_repeat,"idempotent Stage commit repeated materialization logs");
+
     check(outputs.find(40,0)->local.identity.attempt_id > old_result.attempt_id, "final repair reused Attempt");
     check(!dag.output_lost(old_result, scheduler, hooks, "late old result loss"), "stale loss invalidated replacement");
     check(outputs.missing(40).empty(), "final repair lost output");
@@ -562,6 +571,7 @@ void selected_worker_loss(const fs::path &root) {
         return PreparedTaskResult{[] {}};
     };
     callbacks.event = [](const auto &) {};
+    callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
     SchedulingHooks placement;
     placement.place_offers = [](auto &offers, size_t, const TaskIdentity &id) -> std::optional<size_t> {
         const auto &candidates=offers.candidates();
@@ -704,36 +714,6 @@ void membership_reclamation() {
 }
 // Blocking gates live only in the test backend/callbacks. A third query must
 // complete while both gates remain closed; no elapsed-time performance claim.
-class AsyncGate {
-public:
-    std::atomic<bool> entered{false};
-    std::promise<void> promise;
-    std::shared_future<void> release = promise.get_future().share();
-    void wait() {
-        entered.store(true);
-        if (release.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
-            throw std::runtime_error("async test gate deadline");
-    }
-    void open() { if (!opened.exchange(true)) promise.set_value(); }
-    ~AsyncGate() { open(); }
-private:
-    std::atomic<bool> opened{false};
-};
-class AsyncBackend : public cspark::test::SchedulerBackendFixture {
-public:
-    std::vector<SchedulingNode> nodes{{{{"127.0.0.1",1},"instance",true,3,"generation"}}};
-    AsyncGate *submit_gate=nullptr, *status_gate=nullptr;
-    void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
-    void refresh() override {}
-    std::vector<SchedulingNode> &workers() override { return nodes; }
-    void submit(size_t, const RemoteTask &) override { if(submit_gate)submit_gate->wait(); }
-    RemoteStatus status(size_t, const TaskIdentity &id) override {
-        if(status_gate)status_gate->wait();
-        return {"succeeded",1,{},ResultManifest{id,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
-    }
-    void cancel(size_t, const TaskIdentity &) override {}
-    bool close_query(size_t, const std::string &) override { return true; }
-};
 class RetirementAdmissionBackend final : public AsyncBackend {
 public:
     AsyncGate *gate = nullptr;
@@ -1272,7 +1252,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
                 std::ostringstream out;
                 out << "CSPARK_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
                     << WorkerInventory{}.task_protocol << " 8 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
-                    << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 1);
+                    << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 2);
                 return {0,out.str()};
             }
             if (command == worker_rpc::submit_command) {
@@ -1322,13 +1302,19 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
     auto execution = std::async(std::launch::async,[&] {
         try { coordinator.execute_result(plan, QueryResultDelivery::RemotePartitions); return 0; }
         catch (const Cancelled &) { return 1; }
-        catch (const WorkerCapabilityError &) { return 2; }
+        catch (const WorkerCapabilityError &error) {
+            std::cerr << "parallel capability scenario=" << scenario << " checks=" << checks << ": " << error.what() << std::endl; return 2; }
     });
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
-    const auto wait = [](const auto &predicate) {
+    const auto wait = [&](const auto &predicate) {
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while (!predicate()) {
-            check(std::chrono::steady_clock::now()<deadline,"Coordinator parallel preparation deadline");
+            if(std::chrono::steady_clock::now()>=deadline) {
+                if(execution.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)
+                    throw std::runtime_error("parallel preparation exited early: outcome="+std::to_string(execution.get()));
+                throw std::runtime_error("Coordinator parallel preparation deadline: checks="+std::to_string(checks.load())+
+                    " active="+std::to_string(checking.load())+" sends="+std::to_string(sends.load()));
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
@@ -1353,7 +1339,9 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
     std::cout << "PASS Coordinator parallel preparation scenario=" << scenario << " peak=2\n";
 }
 void callback_concurrency(const fs::path &root) {
-    TaskSchedulerImpl owner;
+    // Keep the original two held preparation slots and eight Tasks on the new pipeline.
+    DispatchPipelineLimits limits; limits.preparation_threads=2;
+    TaskSchedulerImpl owner(limits);
     AsyncGate prepare_gate, read_gate, confirm_gate;
     std::atomic<unsigned> preparing{0}, reading{0}, confirming{0}, prepare_calls{0}, read_calls{0}, confirm_calls{0}, selected{0};
     std::atomic<unsigned> prepare_peak{0}, read_peak{0}, confirm_peak{0};
@@ -1365,10 +1353,11 @@ void callback_concurrency(const fs::path &root) {
     callbacks.submit_fenced = [](const auto &action) { action(); };
     callbacks.event = [](const auto &) {};
     callbacks.concurrent_preparation = [](const auto &) { return true; };
-    callbacks.validate_worker = [&](const auto &, const auto &) {
+    callbacks.prepare_task = [&](RemoteTask task) {
         const auto active = ++preparing; peak(prepare_peak, active); ++prepare_calls;
         check(active <= 2, "query exceeded concurrent preparation bound");
         prepare_gate.wait(); --preparing;
+        return make_remote_task_snapshot(std::move(task));
     };
     callbacks.read_result = [&](const auto &, const auto &, const auto &) {
         const auto active = ++reading; peak(read_peak, active); ++read_calls;
@@ -2217,7 +2206,6 @@ void detached_status_progress() {
         "detached I/O blocked status delivery, sibling progress, or callback fencing");
     first->detach();second->detach();
 }
-#include "dispatch_pipeline_contracts.hpp"
 #include "control_scenario_groups.hpp"
 
 int main(int argc,char **argv) {

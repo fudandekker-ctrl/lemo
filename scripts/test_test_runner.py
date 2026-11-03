@@ -21,6 +21,18 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_root_configuration_requires_managed_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guard = (runner.ROOT / 'CMakeLists.txt').read_text().split('project(cspark', 1)[0]
+            (root / 'CMakeLists.txt').write_text(guard + 'project(guard_fixture NONE)\n')
+            command = ['cmake', '-S', str(root), '-B', str(root / 'build')]
+            denied = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn('prepare_dev.py', denied.stderr)
+            allowed = subprocess.run(command + ['-DCSPARK_MANAGED_BUILD=ON'], capture_output=True, text=True)
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
     def test_grpc_tree_pin_ignores_packaging_but_rejects_source_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -281,6 +293,36 @@ class Contracts(unittest.TestCase):
             env.provision('duckdb_root', 'bootstrap_duckdb.py', ['--destination', env.duckdb])
         self.assertEqual(calls, [])
 
+    def test_native_reuse_skips_bootstrap_and_protects_foreign_install(self):
+        import native_package
+        args = runner.parser().parse_args([])
+        calls = []
+        env = environment.Environment(runner.ROOT, args, lambda command: calls.append(command))
+        foreign = Path('/verified/foreign')
+        with patch.object(native_package, 'acquire', return_value=foreign), \
+                patch.object(env, 'bootstrap', side_effect=AssertionError('must not bootstrap a cache hit')):
+            env.ensure({'native'}, prepare=False)
+        self.assertEqual(env.duckdb, foreign / 'duckdb')
+        self.assertEqual(env.pg, foreign / 'pg')
+        self.assertEqual(env.grpc_prefix, str(foreign / 'grpc'))
+        self.assertEqual(len(calls), 1)  # Runtime DuckDB library version check.
+        with self.assertRaisesRegex(environment.EnvironmentError, 'read-only'):
+            env.provision('pg_deps', 'bootstrap_pg.py', ['--deps', env.pg])
+
+    def test_disabled_reuse_keeps_missing_dependency_preflight_local_and_read_only(self):
+        import dependency_reuse
+        args = runner.parser().parse_args(['--dependency-reuse', 'off'])
+        env = environment.Environment(runner.ROOT, args, lambda command: self.fail('must not prepare'))
+        with patch.object(dependency_reuse, 'checkouts', side_effect=AssertionError('must not scan siblings')), \
+                patch.object(dependency_reuse, 'grpc_install', return_value=None) as find, \
+                patch.object(environment, 'verify_duckdb', return_value=False), \
+                patch.object(environment, 'verify_pg', return_value=False):
+            with self.assertRaisesRegex(environment.EnvironmentError, 'prepare-only'):
+                env.ensure({'native'}, prepare=False)
+        self.assertEqual(find.call_args.args[1], [runner.ROOT])
+        self.assertTrue(env.duckdb.is_relative_to(runner.ROOT))
+        self.assertTrue(env.pg.is_relative_to(runner.ROOT))
+
     def test_archive_cache_is_read_only_and_preserves_partial_download(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); (root / '.deps').mkdir()
@@ -441,6 +483,25 @@ cspark_label_tests(tooling ok bad)
             instance = runner.Runner(self.root, args)
             result = instance.run()
         return result, instance
+
+    def test_configuration_replays_options_after_cmake_cache_reset(self):
+        original = runner.Runner.command
+        configured = []
+        def reset_once(instance, arguments, **kwargs):
+            result = original(instance, arguments, **kwargs)
+            if arguments[0] == 'cmake' and '-S' in arguments:
+                configured.append(arguments)
+                if len(configured) == 1:
+                    cache = instance.build / 'CMakeCache.txt'
+                    cache.write_text('\n'.join(
+                        line.split('=', 1)[0] + '=reset-marker' if line.startswith('CSPARK_GRPC_PREFIX:') else line
+                        for line in cache.read_text().splitlines()) + '\n')
+            return result
+        with patch.object(runner.Runner, 'command', reset_once):
+            result, instance = self.invoke('--tests', 'ok', '--prepare-only')
+        self.assertEqual(result, 0)
+        self.assertEqual(len(configured), 2)
+        self.assertIn('CSPARK_GRPC_PREFIX:', (instance.build / 'CMakeCache.txt').read_text())
 
     def test_jvm_resource_lock_serializes_only_its_group(self):
         names = ('external_catalog', 'jvm_peer_a', 'jvm_peer_b', 'background')

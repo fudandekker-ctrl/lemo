@@ -48,6 +48,7 @@ struct RemoteAttempt {
     std::string state;
     std::string detail;
     uint64_t stage_round = 0;
+    std::string incarnation = {}, registration = {}, worker_id = {};
 };
 
 // One Query control turn owns a shared offer array and an index of locally
