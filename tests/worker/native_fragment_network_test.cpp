@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -236,6 +237,22 @@ void run(const fs::path &executable,const fs::path &root) {
     right.submit(second.incarnation,bad);auto failed=await(second,bad.spec.identity);
     require(failed.state=="failed" && !failed.result,"bad native payload published a result");
     rejects([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");});
+    const auto failed_key=remote_task_key(bad.spec.identity);
+    const auto session_root=second.root/("session-"+second.incarnation);
+    const auto cleanup_deadline=std::chrono::steady_clock::now()+5s;
+    std::string diagnostics;
+    do {
+        std::ifstream log(session_root/"attempt-errors.log");
+        diagnostics.assign(std::istreambuf_iterator<char>(log),std::istreambuf_iterator<char>());
+        if(!fs::exists(session_root/"tasks"/failed_key) && diagnostics.find(failed_key)!=std::string::npos)break;
+        std::this_thread::sleep_for(10ms);
+    } while(std::chrono::steady_clock::now()<cleanup_deadline);
+    require(!fs::exists(session_root/"tasks"/failed_key) && diagnostics.find(failed_key)!=std::string::npos,
+        "failed Attempt retained private files or lost error diagnostics before query close");
+    right.submit(second.incarnation,bad);
+    const auto replayed=right.status(second.incarnation,bad.spec.identity);
+    require(replayed.state=="failed" && replayed.executions==1 && replayed.detail==failed.detail,
+        "cleanup lost terminal error or restarted a delayed duplicate");
     auto retry=produce;retry.spec.identity.stage_id=2;retry.spec.identity.attempt_id=1;
     right.submit(second.incarnation,retry);success(second,retry);
     auto schema_failure=produce;schema_failure.spec.identity.stage_id=7;

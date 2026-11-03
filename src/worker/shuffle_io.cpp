@@ -1,4 +1,5 @@
 #include "cspark/worker/shuffle_io.hpp"
+#include "staging_cleanup.hpp"
 #include "cspark/transport/client.hpp"
 #include <algorithm>
 #include <atomic>
@@ -53,7 +54,10 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
         throw std::runtime_error("Shuffle container already exists");
     struct Cleanup {
         std::filesystem::path path;
-        ~Cleanup() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+        ~Cleanup() {
+            const auto error=worker_detail::remove_private_files(path);
+            if(error)worker_detail::log_cleanup_error(path,error);
+        }
     } cleanup{staging};
     char buffer[65536];
     for (auto &[port, indices] : ports) {
@@ -126,7 +130,7 @@ struct BroadcastInputCache::Impl {
         std::string query;
         std::filesystem::path path;
         uint64_t bytes = 0;
-        bool loading = true, ready = false, removing = false;
+        bool loading = true, ready = false, removing = false, cleanup_reported = false;
         std::condition_variable changed;
     };
     std::filesystem::path root;
@@ -137,7 +141,11 @@ struct BroadcastInputCache::Impl {
         std::filesystem::create_directories(root.parent_path());
         if (!std::filesystem::create_directory(root)) throw std::invalid_argument("broadcast cache requires a new private directory");
     }
-    ~Impl() { std::error_code ignored; std::filesystem::remove_all(root, ignored); }
+    ~Impl() {
+        const auto error=worker_detail::remove_private_files(root);
+        if(error)worker_detail::log_cleanup_error(root,error);
+    }
+    bool release(const std::optional<std::string> &query);
 };
 BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t bytes)
     : impl_(std::make_unique<Impl>(std::move(root), bytes)) {}
@@ -179,10 +187,11 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
         auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget, request.expected_sha256);
         check_cancelled();
     } catch (...) {
-        std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
+        const auto error=worker_detail::remove_private_files(entry->path.parent_path());
+        if(error)worker_detail::log_cleanup_error(entry->path.parent_path(),error);
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
-            entry->loading = false;
+            entry->loading = false; entry->cleanup_reported=bool(error);
             if (!error) { impl_->used -= entry->bytes; impl_->entries.erase(key); }
         }
         entry->changed.notify_all();
@@ -194,25 +203,33 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
     entry->changed.notify_all();
     return BroadcastInputLease{entry->path, entry, true};
 }
-bool BroadcastInputCache::release_query(const std::string &query) {
-    std::unique_lock<std::mutex> lock(impl_->mutex);
+bool BroadcastInputCache::Impl::release(const std::optional<std::string> &query) {
+    std::unique_lock<std::mutex> lock(mutex);
     bool released = true;
     std::vector<std::string> keys;
-    for(const auto &item:impl_->entries)if(item.second->query==query)keys.push_back(item.first);
+    for(const auto &item:entries)if(query ? item.second->query==*query : (!item.second->loading && !item.second->ready))keys.push_back(item.first);
     for(const auto &key:keys) {
-        auto it=impl_->entries.find(key);if(it==impl_->entries.end())continue;
+        auto it=entries.find(key);if(it==entries.end())continue;
         if(it->second->loading || it->second->removing || it->second.use_count()!=1) {released=false;continue;}
         auto entry=it->second;entry->removing=true;
         lock.unlock();
-        std::error_code error;
-        try {std::filesystem::remove_all(entry->path.parent_path(),error);}
-        catch(...) {lock.lock();entry->removing=false;throw;}
+        const auto error=worker_detail::remove_private_files(entry->path.parent_path());
         lock.lock();
-        if(error) {entry->removing=false;released=false;continue;}
-        impl_->used-=entry->bytes;impl_->entries.erase(key);
+        if(error) {
+            entry->removing=false;released=false;
+            if(!entry->cleanup_reported) {
+                entry->cleanup_reported=true;
+                lock.unlock();worker_detail::log_cleanup_error(entry->path.parent_path(),error);lock.lock();
+            }
+            continue;
+        }
+        used-=entry->bytes;entries.erase(key);
     }
     return released;
 }
+bool BroadcastInputCache::release_query(const std::string &query) { return impl_->release(query); }
+bool BroadcastInputCache::reap_failed() { return impl_->release(std::nullopt); }
+
 ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads, uint32_t reads_per_owner)
     : staging_limit_(staging_bytes), read_limit_(concurrent_reads), owner_limit_(std::min(reads_per_owner,concurrent_reads)) {
     if (!staging_bytes || !concurrent_reads || concurrent_reads > 64 || !reads_per_owner || reads_per_owner > 64)

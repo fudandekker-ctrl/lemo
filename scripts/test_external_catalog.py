@@ -110,7 +110,7 @@ try:
         assert cli('metadata-exists', alias + '.analytics.orders') == '1'
         assert cli('metadata-exists', alias + '.analytics.absent') == '0'
         cli('metadata-namespace', 'create', alias, 'new', 'bad-' + alias, ok=False, contains='read-only')
-        cli('metadata-rpc', 'acquire "' + alias + '" "analytics" "orders" "pin" 0', ok=False, contains='metadata-only')
+        cli('metadata-rpc', 'begin-read "' + alias + '" "analytics" "orders" "transaction" 0', ok=False, contains='metadata-only')
         cli('metadata-rpc', 'create "' + alias + '" "analytics" "bad" "op" 1 1 "x" 0 0 0 0', ok=False, contains='metadata-only')
     catalog('attach', 'bad', 'unknown', ice, 'attach-bad', ok=False, contains='unsupported')
     catalog('attach', 'local', 'iceberg-hadoop-local', ice, 'collision', ok=False, contains='internal')

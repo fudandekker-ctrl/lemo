@@ -222,6 +222,8 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 
 消费扫描只识别期限、接纳后台工作和消费回执，不等待网络续租或游标退出。远端结果按 owner/incarnation 独立维护续租进度，使用有界续租池；过期取消、游标关闭及释放使用独立有界清理池。每查询至多一项过期清理、每 owner 至多一项续租；池满保留待办和原资源账本，后续扫描重试。服务关闭停止扫描后排空两个池，再销毁结果读取与传输所有者；有限池不构成任意饱和负载下的续租时限或公平保证。
 
+显式 release 已被接受但本地清理失败时，查询继续由消费扫描交给原清理池重试，不等待原消费期限。删除确认前保留查询及结果额度；清理错误单独写入进程日志，不能覆盖原执行错误。诊断留存、任务终态和物理回收是独立责任，日志不成为恢复权威。
+
 后台清理与关闭排空参照同一固定 Spark commit 的 `ContextCleaner.keepCleaning/stop` 和 `ContextCleanerSuite` 的显式/自动 Shuffle 清理断言：识别可清理对象与执行阻塞清理分开，停止时等待在途使用结束。这里按显式消费租约驱动，不采用 JVM 弱引用或 GC；按 owner 续租和独立有界池是对既有 cspark 结果保留协议的适配，不代表迁移 Spark 全套清理器或获得端到端时限保证。
 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
@@ -387,3 +389,17 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 调度 Backend 仅提供异步派发、状态读取和退休 future；测试阻塞门闩由测试适配器转成相同异步合同，不在生产 TaskSetManager 保留同步分支。派发持有 `acquire_dispatch` 返回的围栏租约直到响应退出，未知派发继续占用原预留。核对 Spark 4.0.1 的 [SchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/SchedulerBackend.scala)、[CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala) 的 StatusUpdate/KillTask 与 [Backend 测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/CoarseGrainedSchedulerBackendSuite.scala) 的忙闲容量场景；采用消息交接与状态回传，cspark 保留 C++ future、gRPC 回调及原有身份/预留核对，不移植 JVM RPC，也未运行上游测试。
 
 放置接口收敛核对固定 Spark 4.0.1 的 [TaskSchedulerImpl.resourceOffers](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 中共享 offers/availableCpus 和有序 TaskSet，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 zombie TaskSet、失效原因未定时不重派场景。沿用批量资源视图与状态围栏；cspark 保留既有下标环绕、能力过滤和 Registry 原子预留，不引入 Spark 的 locality/exclusion 策略，也未运行上游测试。
+
+### 查询控制状态与诊断导出
+
+执行中的计划和 AQE 版本由不可变内存快照持有，身份摘要由快照在内存计算和缓存。Coordinator 不写入 `execution.plan` 或 `plan.txt`；诊断由 QueryService 内存观测及 EXPLAIN 返回，仅由明确要求导出的客户端保存。计划合同见[执行计划协议](../reference/protocols/execution-plan.md)。产品事件日志、运行统计及数据输出保持各自用途。
+
+取消先于提交的标记与已释放查询身份由服务内存集合维护，受查询注册表互斥锁保护；取消抑制迟到提交、释放重试幂等及旧身份不可重用保持。集合仅属于当前服务实例，不提供跨重启恢复；不再为它们创建 `.cancelled-ids` 或 `.released-ids`。身份集合仍随服务实例保留，尚未提供有界身份回收策略。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。Worker 身份/资源持久化、Shuffle/结果和表数据保持。
+
+本项对照 Spark 4.0.1 的 `DAGScheduler.scala`（`jobIdToActiveJob`、`stageIdToStage`、`cancelledJobGroups`）与 `DAGSchedulerSuite.scala` 的共享 Stage 取消和 `assertDataStructuresEmpty` 检查，采用活跃控制状态由进程内对象持有的原则。本项目的取消/释放身份围栏仍保留到服务实例退出；没有照搬 Spark 有界取消组集合，因为提前遗忘查询身份会改变现有重试合同。未迁移上游调度机制，未执行 Spark 测试。
+
+### Stage 退役时的派发接纳核对
+
+退役先排空原 Attempt 的准备、发送及响应 future。未启动发送、或最终明确未接纳且没有更早未知发送的 Attempt，直接归还预留，不请求 Worker 取消或等待终态；已接纳及发送结果未知的 Attempt 保持取消/终态核对，终止未知继续保留预留。Worker 返回 NOT_FOUND 不能单独证明安全释放。异步提交结果 0/1/2 分别表示接纳、确定未接纳、结果未知；提交响应丢失后的 Busy、准入围栏关闭或本地未取得许可不能把未知改成确定未接纳。此区别按 Attempt/注册代持有，不把旧响应解释为新轮工作。
+
+对照固定 Spark 4.0.1 `TaskSetManager.scala` 的 `resourceOffer`、`removeRunningTask`、`executorLost` 与 `TaskSetManagerSuite.scala` 的 Task 启动/完成及资源 offer 检查，采用待启动与已运行生命周期分离、按完整任务身份归还占用的原则。本项目的 gRPC 接纳未知和预留核对是原有协议适配，不引入 Spark JVM Backend，也不改变未知终止的保守策略。未运行上游测试。

@@ -1,5 +1,6 @@
 #include "cspark/worker/task_execution.hpp"
 #include "task_computation.hpp"
+#include "staging_cleanup.hpp"
 #include <algorithm>
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/storage.hpp"
@@ -41,8 +42,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         bool published = false;
         ~IncompleteOutput() {
             if (!published) {
-                std::error_code ignored;
-                fs::remove_all(path, ignored);
+                const auto error=worker_detail::remove_private_files(path);
+                if (error) worker_detail::log_cleanup_error(path,error);
             }
         }
     } incomplete{temporary};

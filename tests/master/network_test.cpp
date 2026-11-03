@@ -63,7 +63,7 @@ void verify_statistics(const fs::path &job, const cspark::test::RegisteredCoordi
         std::istringstream row(line);std::string kind;row>>kind;
         if(kind=="stage") {
             std::string key,id,hash;row>>stage>>key>>std::quoted(id)>>key>>hash;
-            check(id==query.query_id() && hash==digest,"statistics identity changed");
+            check(id==query.query_id() && hash.size()==64 && hash==digest,"statistics identity changed");
         } else if(kind=="selected") {
             uint32_t task,attempt;check(bool(row>>task>>attempt),"invalid selected statistics");
             check(selected.emplace(stage,task,attempt).second,"duplicate live selected task");

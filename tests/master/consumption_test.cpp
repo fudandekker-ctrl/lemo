@@ -276,7 +276,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     check(!session.empty(),"maintenance test session missing");
     call("submit_plan 1 \"expired\" 1 \"fail\" "+quote(wire));
     deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-    while(!fs::exists(session/".released-ids"/"expired")) {
+    while(call("diagnostics").find("\"expired\"")!=std::string::npos) {
         check(test_rpc::query_status(call("query_status \"renewing\"")).state=="succeeded","blocked renewal changed execution state");
         check(std::chrono::steady_clock::now()<deadline,"slow renewal blocked another query's expiry cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -420,18 +420,34 @@ int main(){
         for(const auto &entry:fs::directory_iterator(root/"master"))
             if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         check(!session.empty(),"missing release retry namespace");
-        const auto marker=session/".released-ids"/"release-retry";
-        check(fs::create_directory(marker),"cannot inject release marker failure");
+        const auto saved_session=session.string()+"-cleanup-fixture";
+        fs::rename(session,saved_session);
+        // Block access through the parent without relying on user permissions.
+        fs::create_symlink(session.filename(),session);
         bool rejected=false;
         try {call("release \"release-retry\"");} catch(const std::exception &){rejected=true;}
-        check(rejected && fs::exists(session/"release-retry"/"result.parquet"),"failed release deleted retained result");
+        check(rejected && fs::exists(fs::path(saved_session)/"release-retry"/"result.parquet"),"failed release deleted retained result");
         rejected=false;
         try {call("open_result 1 \"release-retry\" \"cursor\" 2 512");}
-        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos;}
+        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos ||
+            std::string(e.what()).find("lease expired")!=std::string::npos;}
         check(rejected,"failed release allowed a new consuming cursor");
-        check(fs::remove(marker),"cannot repair release marker path");
-        check(call("release \"release-retry\"")=="released" && !fs::exists(session/"release-retry"),"release cleanup did not retry");
-        check(call("release \"release-retry\"")=="released","release retry lost idempotency");
+        check(fs::remove(session),"cannot repair cleanup fixture path");
+        fs::rename(saved_session,session);
+        const auto release_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(fs::exists(session/"release-retry")) {
+            check(std::chrono::steady_clock::now()<release_deadline,"release cleanup did not retry autonomously");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        for(;;) {
+            try {check(call("release \"release-retry\"")=="released","release retry lost idempotency");break;}
+            catch(const std::exception &e) {
+                check(std::string(e.what()).find("cleanup already in progress")!=std::string::npos &&
+                    std::chrono::steady_clock::now()<release_deadline,"autonomous release did not finish registry cleanup");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+        check(!fs::exists(session/".released-ids") && !fs::exists(session/".cancelled-ids"),"query lifecycle wrote control markers");
         check(call("submit_cursor_plan 1 \"remote-abandon\" 2 \"reader\" "+quote(wire))=="accepted","remote abandon submit");
         terminal("remote-abandon");
         std::ifstream remote_marker(session/"remote-abandon/result-remote.txt");

@@ -97,7 +97,7 @@ int main() {
             service.install_rpc(server);
             server.start();
             MetadataClient c(server.endpoint());
-            rejects(MetadataErrorCode::Validation, [&] { c.acquire({"local","default",""},"invalid",-1); });
+            rejects(MetadataErrorCode::Validation, [&] { c.begin_read_transaction({"local","default",""},"invalid",-1); });
             check(c.list_catalogs().size() == 1, "initial catalog");
             c.create_catalog("analytics", "create-analytics");
             c.create_catalog("analytics", "create-analytics");
@@ -155,9 +155,25 @@ int main() {
             rejects(MetadataErrorCode::Conflict, [&] { c.rename_catalog("analytics", "new", "rename-nonempty"); });
             check(scalar(root, "SELECT count(*) FROM ice_reads") == 0, "describe created read pins");
             check(scalar(root, "SELECT count(*) FROM ice_operations") == 3, "description created operation records");
-            auto read = c.acquire(t, "read-orders");
-            check(read.table_id == table_id && read.schema == schema, "fixed read mismatch");
-            c.release(t, "read-orders");
+            auto read = c.begin_read_transaction(t, "read-orders");
+            check(read.transaction_id == "read-orders" && read.table_id == table_id && read.schema == schema,
+                  "read transaction snapshot mismatch");
+            check(c.begin_read_transaction(t, "read-orders").metadata == read.metadata,
+                  "read transaction replay changed snapshot");
+            check(scalar(root, "SELECT count(*) FROM ice_reads WHERE read_id='read-orders'") == 0,
+                  "caller transaction identity reused as internal pin identity");
+            rejects(MetadataErrorCode::Validation, [&] {
+                c.begin_read_transaction(t, "read-orders", read.revision + 1);
+            });
+            c.commit_read_transaction(t, "read-orders");
+            c.commit_read_transaction(t, "read-orders");
+            rejects(MetadataErrorCode::Validation, [&] { c.begin_read_transaction(t, "read-orders"); });
+            rejects(MetadataErrorCode::Validation, [&] { c.abort_read_transaction(t, "read-orders"); });
+            c.begin_read_transaction(t, "aborted-read");
+            c.abort_read_transaction(t, "aborted-read");
+            c.abort_read_transaction(t, "aborted-read");
+            rejects(MetadataErrorCode::Validation, [&] { c.commit_read_transaction(t, "aborted-read"); });
+            rejects(MetadataErrorCode::NotFound, [&] { c.commit_read_transaction(t, "unknown-read"); });
             c.create_catalog("scratch", "create-scratch");
             auto scratch = c.describe_catalog("scratch");
             c.rename_catalog("scratch", "renamed", "rename-scratch");
@@ -185,7 +201,7 @@ int main() {
             check(described.layout.default_spec_id == 7 && described.layout.specs.size() == 2, "historical specs lost");
             const auto &field = described.layout.specs.back().fields.at(0);
             check(field.source_id == 1 && field.field_id == 1000 && field.name == "x_bucket" && field.transform == "bucket[32]", "bucket semantics lost");
-            rejects(MetadataErrorCode::Validation, [&] { c.acquire(partitioned, "partition-read-rejected"); });
+            rejects(MetadataErrorCode::Validation, [&] { c.begin_read_transaction(partitioned, "partition-read-rejected"); });
             // Future source transforms remain descriptive, never interpreted by the protocol.
             described.layout.specs.back().fields[0].transform = "future-transform[9]";
             std::ostringstream encoded; metadata_table_description(encoded, described);

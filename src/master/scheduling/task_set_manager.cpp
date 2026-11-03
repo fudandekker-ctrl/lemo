@@ -352,7 +352,11 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 }
                 if (task.submitting.valid()) {
                     if (!reply_ready(task.submitting)) continue;
-                    try { task.submitting.get(); } catch (...) {}
+                    try {
+                        const auto outcome = task.submitting.get();
+                        if (outcome == 0) task.submitted = true;
+                        else if (outcome == 1) task.submission_started = false;
+                    } catch (...) {}
                     release_submission(task, scheduler);
                 }
                 if (task.reading.valid()) {
@@ -376,6 +380,15 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 release_preparation(task, scheduler);
                 release_dispatch(task, scheduler);
                 discard_candidate(task);
+                // No send, or an authoritative rejection with no earlier unknown
+                // submission, needs no remote cancellation or terminal notice.
+                if (!task.submitted && !task.submission_started) {
+                    if (scheduler.scheduling_.release)
+                        scheduler.scheduling_.release(nodes[task.node].descriptor(), request.spec.identity);
+                    remove_running_attempt(i, scheduler, occupied, offers);
+                    scheduler.record(task.history_index, "cancelled", "Stage Attempt retired before Worker admission");
+                    continue;
+                }
                 if (std::chrono::steady_clock::now() > task.deadline ||
                     (scheduler.scheduling_.valid && !scheduler.scheduling_.valid(nodes[task.node].descriptor())))
                     throw NetworkError("retired Attempt termination unknown");
@@ -565,7 +578,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 state.send_credit=scheduler.dispatch_budget_->send(scheduler.query_,state.dispatch_bytes,nodes_[selected].descriptor());
                 check(bool(state.send_credit),"dispatch credits changed during single-owner placement");
             }
-            state.node = selected; state.cancel_sent=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
+            state.node = selected; state.cancel_sent=false;state.submission_started=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
             const auto cleanup_worker = nodes_[selected].descriptor();
             scheduler.cleanup_workers_.emplace(std::make_tuple(cleanup_worker.endpoint.str(),
@@ -641,7 +654,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                                 control->observe(ControlTimings::TaskSubmit,control->now()-begin);completed();});
                             return StartedSubmit{std::move(snapshot),std::move(reply)};
                         },completion(i,scheduler));
-                        if(work)state.starting=std::move(*work);
+                        if(work){state.starting=std::move(*work);state.submission_started=true;}
                         continue;
                     }
                     if (scheduler.submissions_ >= TaskSchedulerQuery::submission_limit_) continue;
@@ -651,6 +664,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         [control, begin, completed] {
                             control->observe(ControlTimings::TaskSubmit, control->now() - begin); completed();
                         });
+                    state.submission_started = true;
                     state.submission_counted = true; ++scheduler.submissions_;
                     continue;
                 }
@@ -661,6 +675,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 release_submission(state, scheduler);
                 const auto outcome = state.submitting.get();
                 submitted = outcome == 0; busy = outcome == 1;
+                if (busy) state.submission_started = false;
                 if (busy) state.send_credit=std::move(credit);
             }
 

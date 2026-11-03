@@ -76,6 +76,8 @@ public:
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled);
     bool release_query(const std::string &query);
+    // Retry failed unpublished loads; active readers and valid cache entries stay retained.
+    bool reap_failed();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

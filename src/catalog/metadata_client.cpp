@@ -155,7 +155,7 @@ std::vector<MetadataFile> metadata_files(std::istream &in) {
 }
 void metadata_read(std::ostream &out, const MetadataRead &r) {
     metadata_table(out, r.table);
-    out << std::quoted(r.read_id) << ' ' << std::quoted(r.table_id) << ' ' << std::quoted(r.metadata) << ' '
+    out << std::quoted(r.transaction_id) << ' ' << std::quoted(r.table_id) << ' ' << std::quoted(r.metadata) << ' '
         << r.snapshot << ' ' << r.schema_id << ' ' << r.revision << ' ';
     metadata_schema(out, r.schema);
     out << r.files.size() << ' ';
@@ -165,7 +165,7 @@ void metadata_read(std::ostream &out, const MetadataRead &r) {
 MetadataRead metadata_read(std::istream &in) {
     MetadataRead r;
     r.table = metadata_table(in);
-    r.read_id = text(in);
+    r.transaction_id = text(in);
     r.table_id = text(in);
     r.metadata = text(in);
     require(bool(in >> r.snapshot >> r.schema_id >> r.revision));

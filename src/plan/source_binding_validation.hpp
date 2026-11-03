@@ -14,6 +14,6 @@ inline void validate_source_descriptor(const std::string &name, const Schema &sc
         snapshot->table_id.find('\0')!=std::string::npos || snapshot->metadata_uri.empty() ||
         snapshot->metadata_uri.size()>16384 || snapshot->metadata_uri.find('\0')!=std::string::npos ||
         snapshot->catalog_revision<=0 || snapshot->snapshot_id<0))
-        throw std::invalid_argument("source binding: invalid pinned snapshot");
+        throw std::invalid_argument("source binding: invalid fixed snapshot");
 }
 }

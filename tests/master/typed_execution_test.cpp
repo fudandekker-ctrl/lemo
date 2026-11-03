@@ -1,6 +1,7 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
@@ -304,6 +305,38 @@ int main() {
             try { (void)make_plan_snapshot(changed,"another-query",base); }
             catch (const std::exception &) { wrong_query = true; }
             require(wrong_query,"validation reuse accepted another query's base");
+        }
+
+        {
+            auto writing = native_plan;
+            const auto result = std::find_if(writing.stages.begin(), writing.stages.end(),
+                [&](const auto &stage) { return stage.id == writing.result_stage; });
+            require(result != writing.stages.end(), "table fixture result missing");
+            plan_table_output(writing, stage_output_schema(*result, writing.result_port));
+            const auto job = root / "table-memory-handoff";
+            cspark::test::RegisteredCoordinator coordinator(job, {server.endpoint()});
+            const auto selected = coordinator.execute_table(writing);
+            require(!selected.empty(), "memory table handoff lost outputs");
+            for (const auto &manifest : selected) {
+                require(is_table_output(manifest) && manifest.outputs.size() == 1,
+                    "memory table handoff changed output contract");
+                const auto &file = manifest.outputs.front();
+                require(file.path.parent_path() == job / "table-output" &&
+                    fs::file_size(file.path) == file.bytes, "memory table handoff lost data");
+            }
+            for (const auto *name : {"terminal.intent", "publication.receipt", "table-selected.tmp", "table-output/selected.txt"})
+                require(!fs::exists(job / name), "table handoff persisted control state");
+            for (const auto &entry : fs::directory_iterator(job / "table-output"))
+                require(entry.path().extension() == ".parquet", "table handoff wrote a redundant manifest");
+            require(!coordinator.request_cancel(), "cancel reversed completed table handoff");
+            require(coordinator.request_cancel(true), "precommit cancellation no longer accepted");
+            const auto cancelled_job = root / "table-cancelled-handoff";
+            cspark::test::RegisteredCoordinator cancelled(cancelled_job, {server.endpoint()});
+            require(cancelled.request_cancel(), "table precancel rejected");
+            bool rejected = false;
+            try { (void)cancelled.execute_table(writing); } catch (const Cancelled &) { rejected = true; }
+            require(rejected && !fs::exists(cancelled_job / "terminal.intent") &&
+                !fs::exists(cancelled_job / "table-output"), "cancelled table handoff wrote control state or data");
         }
 
         for (bool loss:{false,true}) {

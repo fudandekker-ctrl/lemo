@@ -1,4 +1,5 @@
 #include "cspark/worker/client.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 
@@ -173,11 +174,13 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     std::function<std::shared_ptr<void>()> acquire;
     WorkerReply<int> reply;
     unsigned attempts = 0;
+    bool submission_unknown = false;
     std::optional<TaskSpec> native_spec;
-    void fail(std::exception_ptr error) {
+    void fail(std::exception_ptr error, bool sent = false) {
         try { std::rethrow_exception(worker_error(error)); }
-        catch (const WorkerBusy &) { reply.finish(1); }
+        catch (const WorkerBusy &) { reply.finish(submission_unknown ? 2 : 1); }
         catch (const NetworkError &) {
+            submission_unknown |= sent;
             if (attempts < 2) start();
             else reply.finish(2);
         } catch (...) { reply.finish(0, std::current_exception()); }
@@ -214,18 +217,20 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         std::shared_ptr<void> lease;
         try {
             lease = acquire();
-            if (!lease) { reply.finish(1); return; }
+            if (!lease) { reply.finish(submission_unknown ? 2 : 1); return; }
             invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, timeout, request,
                 [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                     stub.async()->SubmitTask(context, request, response, std::move(done));
                 }, [self = shared_from_this(), lease](wire::Ack ack, std::exception_ptr error) mutable {
                     lease.reset();
-                    if (error) { self->fail(error); return; }
+                    if (error) { self->fail(error, true); return; }
                     try { require(ack.state() == "accepted", "invalid submit acknowledgement"); }
                     catch (...) { self->reply.finish(0, std::current_exception()); return; }
                     self->reply.finish(0);
                 });
-        } catch (...) { lease.reset(); fail(std::current_exception()); }
+        } catch (const Cancelled &) {
+            lease.reset(); reply.finish(submission_unknown ? 2 : 1);
+        } catch (...) { lease.reset(); fail(std::current_exception(), true); }
     }
 };
 void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest request,

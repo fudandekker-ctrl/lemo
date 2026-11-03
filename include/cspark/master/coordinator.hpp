@@ -35,7 +35,8 @@ public:
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Requires a table-output result stage. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
-    // Success publishes table-output/selected.txt before normal Worker cleanup.
+    // Success returns an owned in-memory selection after normal Worker cleanup;
+    // transaction/Catalog owns durable registration and commit.
     std::vector<ResultManifest> execute_table(const ExecutionPlan &plan);
     // May run concurrently with execute. True means cancellation is accepted
     // (including repeated cancellation); false means publication or failure already

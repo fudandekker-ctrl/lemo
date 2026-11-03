@@ -48,13 +48,17 @@ MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op
     wire::MetadataCreateRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_operation(op);for(const auto &f:schema)*q.add_schema()=protobuf::to_wire(f);
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::CreateTable);return protobuf::from_wire(r);
 }
-MetadataRead MetadataClient::acquire(const MetadataTable &t,const std::string &id,int64_t revision) {
-    wire::MetadataAcquireRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_read_id(id);q.set_revision(revision);
-    auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::AcquireRead);return protobuf::from_wire(r);
+MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const std::string &id,int64_t revision) {
+    wire::MetadataBeginReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);q.set_revision(revision);
+    auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction);return protobuf::from_wire(r);
 }
-void MetadataClient::release(const MetadataTable &t,const std::string &id) {
-    wire::MetadataReleaseRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_read_id(id);
-    auto r=exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::ReleaseRead);
+void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::string &id) {
+    wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
+    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CommitReadTransaction);
+}
+void MetadataClient::abort_read_transaction(const MetadataTable &t,const std::string &id) {
+    wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
+    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::AbortReadTransaction);
 }
 void MetadataClient::seal(const MetadataWrite &w,const std::vector<MetadataFile> &files) {
     wire::MetadataSealRequest q;*q.mutable_write()=protobuf::to_wire(w);for(const auto &f:files)*q.add_files()=protobuf::to_wire(f);

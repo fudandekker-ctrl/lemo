@@ -12,13 +12,14 @@ public:
     std::future<int> submit_async(size_t worker, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> done) override {
         return enqueue([this,worker,task,acquire] {
+            bool unknown=false;
             for(int attempt=0;attempt<2;++attempt) {
                 try {
                     auto lease=acquire();
-                    if(!lease)return 1;
+                    if(!lease)return unknown?2:1;
                     submit(worker,task);return 0;
-                } catch(const WorkerBusy &) {return 1;}
-                catch(const NetworkError &) {}
+                } catch(const WorkerBusy &) {return unknown?2:1;}
+                catch(const NetworkError &) {unknown=true;}
             }
             return 2;
         },std::move(done));

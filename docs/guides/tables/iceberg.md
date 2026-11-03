@@ -96,7 +96,7 @@ Catalog 和 TM 仍在同一个 `cspark-metadata` 进程，使用同一 SQLite �
 
 CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehouse configuration_version managed`；Namespace 为 `catalog name properties`；表描述为 `catalog namespace name table_id format ownership metadata location revision snapshot schema_id schema`。属性采用 `count key value...`；Schema 采用既有版本化字段编码。C++ 应使用 `MetadataCatalog`、`MetadataNamespace`、`MetadataTableInfo`，不解析 CLI 文本。
 
-`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，后续查询仍须调用 TM acquire。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。当前表描述中的 ownership 只覆盖现有自有表，不代表外部表接入已实现。
+`describe_table` 不固定读取、不新增 pin、不规划 manifest 或访问数据文件；返回当前表头对应的 Schema、revision、snapshot 等观察信息，执行仍须通过 TM 只读事务取得固定快照。列举不存在的 Catalog/Namespace、描述不存在的对象返回 NotFound；合法 Catalog 中表不存在（含 Namespace 不存在）时 `table_exists` 返回 false。新管理重名/非空/身份冲突返回 Conflict，格式错误返回 Validation，存储失败返回 IO，管理 COMMIT 或提交后缓存刷新结果不确定返回 Unknown。当前表描述中的 ownership 只覆盖现有自有表，不代表外部表接入已实现。
 
 ## 持久化、原子提交与恢复
 
@@ -122,23 +122,25 @@ append 允许在基准读快照之后追加，由上游处理其提交冲突。�
 
 ## 读取保护与回收
 
-读取事务原子固定 metadata 并建立持久 pin，随后用其 snapshot/Schema 扫描。显式管理接口可释放引用；相同活跃 read_id 返回原固定版本，已释放身份不可复用。
+调用方使用 `begin_read_transaction(table, transaction_id, revision)` 开始单表只读事务，返回的 MetadataRead 只含 transaction ID、固定版本、Schema 和文件。相同活跃事务和相同来源重放返回原版本；指定不同版本、不同表或重用终态身份均拒绝。事务与内部保护在同一 SQLite 事务中登记，pin ID 由 TM 私有生成，不通过客户端或协议暴露。
 
-resident 的绑定、准备和执行前描述刷新只读取元信息，不创建 pin 或扫描数据清单；执行规划的来源适配按固定 revision 取得读取保护，并保守保留。QueryService 和 Worker 不管理 pin，尚无自动租约回收。主动 snapshot expiration、已提交历史文件清理和广泛 orphan 扫描均关闭，因此客户端崩溃会多保留对象，不会授权删除活跃读取的数据。这个边界内读取保护与安全回收闭环成立，但不提供空间自动收敛或完整维护服务。
+`commit_read_transaction` 和 `abort_read_transaction` 结束事务，TM 原子记录终态并解除该事务的内部保护；同终态重放幂等，未知身份、表不匹配和冲突终态拒绝。结束一个事务不会解除其他事务对同一版本的保护。事务调用方必须先结束其读取，网络回复不确定时沿原 transaction ID 重放，不能另建身份认定前次失败。
+
+管理命令使用 `metadata-rpc ENDPOINT 'begin-read "CATALOG" "NAMESPACE" "TABLE" "TRANSACTION_ID" REVISION'`，结束时使用 `commit-read` 或 `abort-read`，参数仍为同一表和 transaction ID，不带 revision。描述接口不开始事务。
+
+resident 执行来源适配暂时保留活跃事务；没有自动结束、超时或租约回收。TM 内部存量保护记录继续保守保留。单表读取不提供多表一致快照，不把 transaction ID 或内部 pin 传给 QueryService/Worker。客户端、生成协议和服务需配套更新。
+
+resident 的绑定、准备和执行前描述刷新只读取元信息，不开始事务或扫描数据清单。主动 snapshot expiration、已提交历史文件清理和广泛 orphan 扫描均关闭，因此客户端崩溃会多保留对象，不会授权删除活跃读取的数据。这个边界内读取保护与安全回收闭环成立，但不提供空间自动收敛或完整维护服务。
 
 显式 reclaim 仅删除 aborted 操作拥有、且大小/SHA-256 匹配的已确认对象；未确认的预留、Unknown、committed 操作和仍有读取引用的对象不能回收。所有权记录保留作为永久身份围栏，重复回收幂等。不能通过注册目录对象获得任意第三方文件的删除权限。Catalog 改名与卸载仅开放给没有 Namespace、表和事务证据的空目录；新管理回执永久保留。非空改名、表删除等生命周期变更明确拒绝。
 
-## 验证
+## 验证入口与范围
+
+统一入口按实际影响选择：
 
 ```sh
-ctest --test-dir .deps/metadata-build --output-on-failure
-ctest --test-dir build --output-on-failure
+python3 scripts/run_tests.py --list --tests iceberg_store metadata_runtime
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime
 ```
 
-`metadata_loop` 使用独立 C++ 服务、真实两个 Worker、master 写终端和 PyIceberg 独立 oracle，覆盖追加、多个 Task 的 MergeAppend、覆盖、空结果、固定旧快照、唯一 Attempt/字段/内容拒绝、已封存数据恢复、服务重启、真实进程在 CAS 前和提交后退出、原身份确认、真实并发 SqlCatalog 属性提交触发的上游刷新重试、覆盖冲突拒绝、放弃围栏和安全回收；同时通过常驻 PG 编译写入 SELECT，并从 PG 协议读取提交后结果。
-
-`iceberg_store` 验证真实 SqlCatalog 建表/加载/属性提交、并发 CAS、回执插入故障原子回滚、读取 pin、旧结果确认和进程退出事务恢复。`metadata_runtime` 验证错误请求不能终止服务。主 `typed_execution` 覆盖 v4 持久化往返及不完整/重复/异 Schema 的终端拒绝。最终命令、结果和制品摘要见交付验证记录。
-
-回环进程与本地存储验证不代表物理多主机、Linux 新路径、HA、S3/HDFS 新 TM、完整 PG DML 或 Spark 兼容；这些不属于此单表本地闭环的已验证能力。
-
-`metadata-sql` 同时接受已绑定计划输入 `--native-query FILE`，与 `--sql` 互斥。读取上下文仍通过 metadata acquire/release 固定，原生 lowering 校验来源 Schema 与 snapshot；写入和恢复协议不变。
+`iceberg_store` 负责 SqlCatalog 提交与本地事务原子性，包括读取事务的重启固定、终态重放、独立保护及失败回滚；`metadata_runtime` 负责客户端/服务的事务协议、描述无事务副作用和畸形请求拒绝。常驻 PG、Worker 和独立元信息来源的真实交接由相关 resident 专项负责；局部入口不替代端到端或物理多机验证。

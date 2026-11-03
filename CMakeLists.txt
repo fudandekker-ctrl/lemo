@@ -95,7 +95,7 @@ cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/que
     src/master/query/result_cursor.cpp
   src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/dag_scheduler.cpp
   src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp
-  src/master/recovery/coordinator_checkpoint.cpp src/master/recovery/execution_context.cpp)
+  src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning cspark_worker_client cspark_executor)
 
 cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp src/catalog/metadata_rpc_client.cpp src/catalog/metadata_wire.cpp)
