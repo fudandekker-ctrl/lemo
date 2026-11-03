@@ -863,18 +863,17 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     try {(void)runtime.select_and_append(modified,sink->id,view,nullptr,rules,&choice,nullptr,{});}
     catch(const std::exception &){rejected=true;}
     check(rejected,"single-pass revision accepted changed current state");
-    const auto validated = [&] {
-        AdaptivePlanState accepted(plan,"coalesce-contract");
-        check(accepted.append(plan,view,*decision),"physical revision failed live proof validation");
-        return accepted.validated_plan();
-    }();
+    const auto validated = runtime.validated_plan();
     OutputTracker installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
     ++changed.shuffle_reads.front().id;
     rejected=false;
-    try { AdaptivePlanState state(plan,"coalesce-contract"); state.append(plan,view,forged); } catch(const std::exception &) { rejected=true; }
+    try {
+        OutputTracker target(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+        target.replace_unstarted_tasks(forged.plan,forged.revised_stages,nullptr,&validated);
+    } catch(const std::exception &) { rejected=true; }
     check(rejected,"adaptive proof accepted a different physical node");
     auto expected=rows(db,"SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k");
     std::sort(expected.begin(),expected.end());
@@ -1099,8 +1098,6 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         try {(void)decode_task_spec(downgraded);}catch(const std::exception &){downgrade_rejected=true;}
         check(downgrade_rejected,"region accepted downgraded partition pair capability");
         check(encode_plan(decode_plan(encode_plan(decision->plan,"partition-pair-proof"),"partition-pair-proof"),"partition-pair-proof")==encode_plan(decision->plan,"partition-pair-proof"),"pair plan codec mismatch");
-        AdaptivePlanState state(program,"partition-pair-proof");
-        check(state.append(program,inputs[0],*decision,&inputs[1],nullptr,program.adaptive.get(),&rules),"physical candidate canonical proof rejected");
         AdaptivePlanState runtime_state(program,"partition-pair-proof");
         auto generated=runtime_state.select_and_append(program,id,inputs[0],&inputs[1],rules,nullptr,
             program.adaptive.get(),[](const AdaptivePlanRevision &){return true;});
@@ -1108,7 +1105,11 @@ void verify_partition_pair_proofs(TableCatalog tables) {
 
         auto forged=*decision;auto &changed=*std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==id;});
         changed.native_fragment->payload.push_back('x');bool rejected=false;
-        try {AdaptivePlanState invalid(program,"partition-pair-proof");invalid.append(program,inputs[0],forged,&inputs[1],nullptr,program.adaptive.get(),&rules);}catch(const std::exception &){rejected=true;}
+        try {
+            OutputTracker target(program,"partition-pair-proof",digest);
+            const auto proof=runtime_state.validated_plan();
+            target.replace_unstarted_tasks(forged.plan,forged.revised_stages,nullptr,&proof);
+        } catch(const std::exception &){rejected=true;}
         check(rejected,"physical proof allowed arbitrary computation changes");
         auto corrupt=decision->plan;auto &broken=*std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &s){return s.id==id;});
         auto duplicate=broken.tasks.front();duplicate.id=1000;broken.tasks.push_back(duplicate);rejected=false;

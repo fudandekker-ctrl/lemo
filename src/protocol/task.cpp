@@ -70,7 +70,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
             (port.layout==OutputLayout::Hash ? !port.key_fields.empty() :
              port.layout==OutputLayout::Range ? port.key_fields.size()==1 : port.key_fields.empty()),
             "invalid output keys");
-    require(fragment != nullptr, "native task fragment required; LocalPlan is retired");
+    require(fragment != nullptr, "native task fragment required");
     if (!spec.computation_base && (!validated || !same_native_task_fragment(*validated,*fragment)))
         validate_native_task_fragment(*fragment);
     check_path(spec.output_directory);

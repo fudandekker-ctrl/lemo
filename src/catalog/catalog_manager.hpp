@@ -25,10 +25,6 @@ struct NamespaceObject {
     std::string name;
     std::map<std::string, std::string> properties;
 };
-struct TableObject {
-    NamespaceObject ns;
-    std::string id, name;
-};
 class CatalogManager {
   public:
     explicit CatalogManager(std::filesystem::path database);

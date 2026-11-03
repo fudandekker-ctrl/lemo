@@ -1,7 +1,6 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/planning.hpp"
 #include <iomanip>
-#include <algorithm>
 #include <sstream>
 #include "cspark/master/control_timings.hpp"
 
@@ -33,50 +32,11 @@ template<class Writer> void revision_header(Writer &out, const AdaptiveResultPla
         for (const auto &id : binding.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
     }
 }
-std::string revision_text(const AdaptiveResultPlan &decision, const std::string &encoded_plan,
-    AqeTelemetry *telemetry) {
-    AqeTelemetry::Scope payload_encode(telemetry, AqeTelemetry::RecordPayloadEncode);
-    std::ostringstream out; revision_header(out, decision);
-    out << std::quoted(encoded_plan) << '\n';
-    const auto text = out.str(); require(text.size() <= adaptive_file_limit, "adaptive record too large");
-    return text;
-}
 uint64_t revision_size(const AdaptiveResultPlan &decision, AqeTelemetry *telemetry) {
     AqeTelemetry::Scope payload_size(telemetry, AqeTelemetry::RecordPayloadEncode);
     WireSizeCounter counter; revision_header(counter, decision);
     counter << decision.snapshot->wire_size().quoted() << '\n';
     return counter.size().bytes;
-}
-std::string adaptive_text(const ExecutionPlan &original,
-    const Materialization &source, const AdaptiveResultPlan &decision, const Materialization *secondary,
-    const std::string &original_sha256, AqeTelemetry *telemetry, ExecutionPlan *validated, const AdaptivePhysicalPlan *physical, const AdaptiveOptimizationOptions *options, std::shared_ptr<const physical::PhysicalNode> *physical_node) {
-    require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
-    AqeTelemetry::Scope candidate_timer(telemetry, AqeTelemetry::RecordCandidate);
-    const auto consumer = std::find_if(original.stages.begin(),original.stages.end(),[&](const auto &s){return s.id == decision.consumer_stage;});
-    require(decision.rule==AdaptiveRule::Coalesce || (physical && options && secondary),"missing physical AQE context");
-    const auto candidate = decision.rule!=AdaptiveRule::Coalesce ? replan_physical_stage(*physical,original,decision.consumer_stage,source,*secondary,*options) : consumer != original.stages.end() && !consumer->shuffle_reads.empty() ?
-        coalesce_shuffle_reads(original,decision.consumer_stage,source,secondary,decision.target_bytes) :
-        coalesce_stage_partitions(original,decision.consumer_stage,source,decision.target_bytes);
-    require(candidate.has_value() && candidate->rule==decision.rule && candidate->producer_generation == decision.producer_generation &&
-        candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
-        candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
-        candidate->selected == decision.selected && candidate->query_id == decision.query_id, "adaptive decision differs from materialization");
-    candidate_timer.stop();
-    AqeTelemetry::Scope encode_timer(telemetry, AqeTelemetry::RecordPlanEncode);
-    auto encoded_plan = encode_plan(decision.plan, decision.query_id, validated);
-    encode_timer.stop();
-    AqeTelemetry::Scope candidate_check(telemetry, AqeTelemetry::RecordCandidateCheck);
-    require(same_adaptive_plan(candidate->plan, decision.plan), "adaptive decision differs from materialization");
-    if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
-        candidate->secondary_source->generation == decision.secondary_source->generation &&
-        candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
-    *physical_node=candidate->selected_node;
-    candidate_check.stop();
-    AqeTelemetry::Scope base_digest(telemetry, AqeTelemetry::RecordBaseDigest);
-    require(original_sha256 == decision.original_plan_sha256,
-        "adaptive original plan digest mismatch");
-    base_digest.stop();
-    return revision_text(*candidate,encoded_plan,telemetry);
 }
 } // namespace
 
@@ -123,27 +83,8 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
     }
     computations_.clear();
     if(decision->rule!=AdaptiveRule::Coalesce)computations_.push_back(decision->consumer_stage);
-    if(decision->selected_node)physical_revisions_.insert_or_assign(decision->consumer_stage,decision->selected_node);
     previous_state_=current_state_;current_state_=decision->snapshot;bytes_+=payload_size;++revisions_;
     return candidate;
-}
-bool AdaptivePlanState::append(const ExecutionPlan &current, const Materialization &source,
-    const AdaptiveResultPlan &decision, const Materialization *secondary,
-    AqeTelemetry *telemetry, const AdaptivePhysicalPlan *physical, const AdaptiveOptimizationOptions *options) {
-    if (revisions_ >= 64) return false;
-    require(decision.query_id == query_ && same_adaptive_plan(current, current_state_->plan()), "adaptive current plan differs from live state");
-    ExecutionPlan next;
-    std::shared_ptr<const physical::PhysicalNode> selected_node;
-    const auto payload = adaptive_text(current, source, decision, secondary, original_sha256_, telemetry, &next, physical, options, &selected_node);
-    if (payload.size() > adaptive_file_limit || payload.size() > adaptive_total_limit - bytes_) return false;
-    computations_.clear();
-    if(decision.rule!=AdaptiveRule::Coalesce)computations_.push_back(decision.consumer_stage);
-    if(selected_node)physical_revisions_.insert_or_assign(decision.consumer_stage,std::move(selected_node));
-    auto next_state = make_plan_snapshot(std::move(next), query_, current_state_);
-    previous_state_ = current_state_;
-    current_state_ = std::move(next_state);
-    bytes_ += payload.size(); ++revisions_;
-    return true;
 }
 
 } // namespace cspark

@@ -34,7 +34,6 @@ struct AdaptiveResultPlan {
     std::vector<uint32_t> revised_stages = {};
     std::optional<AdaptiveSourceBinding> secondary_source = {};
     AdaptiveRule rule = AdaptiveRule::Coalesce;
-    std::shared_ptr<const physical::PhysicalNode> selected_node;
     // With a validated runtime input, generation moves plan into this snapshot.
     // Standalone planning keeps the public value plan for independent checking.
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot;
