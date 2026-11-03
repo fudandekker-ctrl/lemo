@@ -45,6 +45,8 @@ public:
                 nodes[i].registration == worker.registration) return close_query(i, query);
         throw std::runtime_error("query cleanup Worker no longer retained by Backend");
     }
+    // 0: accepted; 1: definitely not admitted (no earlier unknown send);
+    // 2: admission unknown. Later Busy/local fencing cannot erase uncertainty.
     virtual std::future<int> submit_async(size_t, const RemoteTask &,
         std::function<std::shared_ptr<void>()>, std::function<void()>) = 0;
     virtual AsyncSubmitter submission(size_t worker) {

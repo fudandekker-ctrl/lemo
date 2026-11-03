@@ -723,6 +723,10 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto snapshot=make_plan_snapshot(plan,"coalesce-contract");
     check(snapshot->wire()==wire && same_adaptive_plan(snapshot->plan(),plan),
         "owned snapshot changed wire/graph contracts");
+    validate_output_action(*snapshot,false);
+    bool wrong_action=false;
+    try { validate_output_action(*snapshot,true); } catch(const std::exception &) { wrong_action=true; }
+    check(wrong_action,"validated snapshot bypassed output action checks");
     const auto reused_snapshot = make_plan_snapshot(plan,"coalesce-contract",snapshot);
     check(reused_snapshot->validation_reuse().reused_stages > 0 &&
         reused_snapshot->validation_reuse().checked_stages == 0 && reused_snapshot->wire() == wire,

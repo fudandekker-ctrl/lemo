@@ -204,6 +204,8 @@ private:
     mutable std::once_flag digest_once_;
     mutable std::string digest_;
 };
+// Already validated immutable graph; still check the requested output action.
+void validate_output_action(const ExecutionPlanSnapshot &, bool table_files);
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &,
     const std::shared_ptr<const ExecutionPlanSnapshot> &base);

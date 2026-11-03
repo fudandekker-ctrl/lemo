@@ -397,3 +397,9 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 查询 ID 在提交接纳时由 master 分配，包含本次服务启动身份和内部递增编号；分配与查询登记受同一注册表互斥锁保护，计数不回绕，编号不承担执行顺序。每次提交创建新查询，客户端不重放结果未知的提交。状态、取消、结果读取和释放只访问现有登记；释放及租约回收完成后移除查询对象，未知 ID 明确拒绝，无需历史身份集合。客户端未收到提交回复时，已接纳查询继续服从消费租约。写入 operation ID 由客户端预先分配并独立传入 transaction 回调，查询 ID 不替代持久事务身份。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。
 
 机制核对固定 Spark 4.0.1 的 [SQLExecution.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SQLExecution.scala) 中 nextExecutionId、executionIdToQueryExecution 和 finally 移除，以及 [SQLExecutionSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/SQLExecutionSuite.scala) 的并发执行和按 executionId 取得活跃查询场景。采用服务端分配身份、活跃对象拥有执行引用及结束后移除的原则；cspark 增加启动身份以隔离重启，查询对象保留到原消费租约/显式释放结束，写入保持独立 transaction 权威，不引入 Spark JVM/线程上下文。未运行本项目或上游测试。
+
+### Stage 退役时的派发接纳核对
+
+退役先排空原 Attempt 的准备、发送及响应 future。未启动发送、或最终明确未接纳且没有更早未知发送的 Attempt，直接归还预留，不请求 Worker 取消或等待终态；已接纳及发送结果未知的 Attempt 保持取消/终态核对，终止未知继续保留预留。Worker 返回 NOT_FOUND 不能单独证明安全释放。异步提交结果 0/1/2 分别表示接纳、确定未接纳、结果未知；提交响应丢失后的 Busy、准入围栏关闭或本地未取得许可不能把未知改成确定未接纳。此区别按 Attempt/注册代持有，不把旧响应解释为新轮工作。
+
+对照固定 Spark 4.0.1 `TaskSetManager.scala` 的 `resourceOffer`、`removeRunningTask`、`executorLost` 与 `TaskSetManagerSuite.scala` 的 Task 启动/完成及资源 offer 检查，采用待启动与已运行生命周期分离、按完整任务身份归还占用的原则。本项目的 gRPC 接纳未知和预留核对是原有协议适配，不引入 Spark JVM Backend，也不改变未知终止的保守策略。未运行上游测试。

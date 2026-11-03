@@ -49,7 +49,6 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
         " / exchange-reuse disabled";
-    validate_plan(lowered.execution);
     auto context = std::make_shared<AdaptivePhysicalPlan>();
     context->select_broadcast = [optimizer](physical::JoinType type,const std::array<uint32_t,2> &ports,
         const std::array<std::optional<uint64_t>,2> &bytes,uint64_t threshold)->std::optional<uint32_t> {
@@ -58,7 +57,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         return physical::select_broadcast_join({type,true,ports,bytes},policy).build_port;
     };
     auto session = std::shared_ptr<NativePlanningSession>(std::move(build.session));
-    std::map<physical::NodeId,NativeTaskFragment> envelopes;
+    std::map<physical::NodeId,std::pair<NativeTaskRegion,std::vector<NativeTaskSource>>> envelopes;
     for (const auto &stage : lowered.execution.stages) {
         if(!stage.native_fragment || !stage.native_variants.empty())continue;
         const bool region=is_native_region(*stage.native_fragment);
@@ -90,13 +89,13 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             !join_fragment.topn && !join_fragment.range && !join_fragment.any_join && !join_fragment.set_operations &&
             !join_fragment.values && !join_fragment.subqueries && !join_fragment.generators && join_fragment.output_lineage.empty();
         context->regions.emplace(stage.id,AdaptivePhysicalRegion{*request,*stage.native_fragment,keys,ordinary});
-        if(region)envelopes.emplace(request->node.id,*stage.native_fragment);
+        if(region)envelopes.emplace(request->node.id,std::make_pair(std::move(program),stage.native_fragment->sources));
     }
     context->encode = [session,envelopes=std::move(envelopes)](const physical::FragmentRequest &request) {
         auto encoded=encode_native_region(*session,request);
         const auto envelope=envelopes.find(request.node.id);
         if(envelope!=envelopes.end()) {
-            auto program=decode_native_region(envelope->second);
+            auto program=envelope->second.first;
             const auto &previous=program.nodes.front().fragment;
             if(previous.sources.size()!=encoded.fragment.sources.size())throw physical::InvalidPhysicalPlan("adaptive region input arity changed");
             for(size_t i=0;i<previous.sources.size();++i)if(previous.sources[i].port!=encoded.fragment.sources[i].port ||
@@ -108,13 +107,13 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
                 port.native_port=binding->external;
             }
             program.nodes.front().fragment=encoded.fragment;
-            encoded.fragment=make_native_region(std::move(program),envelope->second.sources);
+            encoded.fragment=make_native_region(std::move(program),envelope->second.second);
         }
         validate_native_task_fragment(encoded.fragment);return encoded;
     };
     for(auto it=context->regions.begin();it!=context->regions.end();) {
         const auto encoded=context->encode(it->second.request);
-        if(encode_native_task_fragment(encoded.fragment)!=encode_native_task_fragment(it->second.original))it=context->regions.erase(it);else ++it;
+        if(!same_native_task_fragment(encoded.fragment,it->second.original))it=context->regions.erase(it);else ++it;
     }
     context->prepared=std::make_shared<physical::PreparedPhysicalPlan>(std::move(prepared));
     CompiledQuery result(std::move(lowered.execution));result.adaptive=std::move(context);return result;

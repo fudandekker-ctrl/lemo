@@ -102,6 +102,12 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     auto replacement = make_task_computation_base(changed);
     require(replacement != first.spec.computation_base && first.spec.computation_base->fragment().payload == request.spec.native_fragment->payload,
         "new computation changed an in-flight base");
+    require(required_task_protocol(based.spec)==required_task_protocol(request.spec),
+        "shared computation changed admission capability requirements");
+    auto ranged=based.spec;ranged.inputs.front().range=ParquetReadRange{0,1};
+    auto ranged_value=request.spec;ranged_value.inputs.front().range=ranged.inputs.front().range;
+    require(required_task_protocol(ranged)==required_task_protocol(ranged_value),
+        "shared computation lost Task-local range capability");
     invalid = based; invalid.spec.native_fragment = *request.spec.native_fragment; rejected(invalid);
     invalid = based; invalid.spec.inputs.front().bytes++; rejected(invalid);
     invalid = based; invalid.spec.input_ports.front().inputs = {1}; rejected(invalid);

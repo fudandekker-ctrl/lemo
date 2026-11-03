@@ -101,12 +101,18 @@ const Schema &table_output_schema(const PlanStage &stage) {
     require(is_table_output(stage), "not a table output stage");
     return stage.table_output->schema;
 }
-void validate_output_action(const ExecutionPlan &plan, bool table_files) {
-    validate_plan(plan);
+static void check_output_action(const ExecutionPlan &plan, bool table_files) {
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){ return s.id == plan.result_stage; });
     require(sink != plan.stages.end() && is_table_output(*sink) == table_files, "output action does not match plan");
     for (const auto &stage : plan.stages)
         require(!is_table_output(stage) || (table_files && stage.id == plan.result_stage), "nonterminal table output");
+}
+void validate_output_action(const ExecutionPlan &plan, bool table_files) {
+    validate_plan(plan);
+    check_output_action(plan,table_files);
+}
+void validate_output_action(const ExecutionPlanSnapshot &plan, bool table_files) {
+    check_output_action(plan.plan(),table_files);
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
