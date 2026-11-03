@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bootstrap_provenance import fingerprint, verify_receipt, write_receipt
+from bootstrap_provenance import verify_receipt, write_receipt
 import run_tests as runner
 import test_environment as environment
 import bootstrap_grpc as grpc_bootstrap

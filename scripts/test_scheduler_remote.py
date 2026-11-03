@@ -3,7 +3,6 @@
 No credentials in configuration. SSH sockets are established by the operator.
 Never connect remotely from an unfiltered all/system test selection.
 """
-import concurrent.futures
 import hashlib
 import json
 import os

@@ -11,7 +11,6 @@ from test_fixture_cleanup import cleanup_frontend
 import shlex
 import shutil
 import signal
-import socket
 import sqlite3
 import struct
 import subprocess

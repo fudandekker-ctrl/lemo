@@ -50,9 +50,9 @@ LAG/LEAD 由原生片段执行：已有类型的一至三个参数，INTEGER 正
 
 COUNT 返回非空 BIGINT；无分组空输入 COUNT=0，其他现有聚合通常为 NULL；普通分组空输入无组。SUM(integer/DECIMAL) 为 DECIMAL(38,s)，DOUBLE SUM 保持 DOUBLE；MIN/MAX 保留输入类型。完整规则见[聚合参考](aggregation.md)。
 
-多参数 COUNT 按整行参数的非 NULL 条件计数；DISTINCT 按整个参数向量去重，不能用 ROW 包装替代该 NULL 契约。普通 COUNT 可沿既有 partial/merge，DISTINCT 和 complete-only 混合保留完整组。FILTER 保护各个可失败输入，同时保留全被过滤的组，不提前计算被屏蔽参数。
+多参数 COUNT 按整行参数的非 NULL 条件计数；DISTINCT 按整个参数向量去重，不能用 ROW 包装替代该 NULL 契约。普通 COUNT 可沿既有 partial/merge，DISTINCT 和 complete-only 混合保留完整组。FILTER 保留全被过滤的组；参数求值和错误遵循固定 DuckDB，不保证被过滤行的参数不会求值，详见[聚合参考](aggregation.md#filter去重及权限)。
 
-COVAR/CORR/REGR_AVGX/REGR_AVGY 使用成对非 NULL 输入与 nullable DOUBLE；统计最终值不当作可加状态。CORR 对零方差按 PG 规范为 NULL。REGR_COUNT 降低为既有双参数 COUNT，空域和未匹配关联行返回 0；保留 PG DOUBLE 参数绑定，不能宣称大整数先转 DOUBLE 后仍精确。
+COVAR/CORR/REGR_AVGX/REGR_AVGY 使用成对非 NULL 输入与 nullable DOUBLE；统计最终值不当作可加状态。CORR 的单对/零方差及非有限值行为见[差异清单](type-semantics-differences.md#精度统计与成对去重)。REGR_COUNT 降低为既有双参数 COUNT，空域和未匹配关联行返回 0；保留 PG DOUBLE 参数绑定，不能宣称大整数先转 DOUBLE 后仍精确。
 
 REGR_AVGX/AVGY DISTINCT 保留 PG 整对去重域，不等同 AVG(DISTINCT x/y)。BOOL_AND/EVERY、BOOL_OR 复用既有 MIN/MAX 等价降低，不据此开放任意自定义聚合。原函数 EXECUTE 权限在降低后仍须复核。
 
@@ -72,11 +72,11 @@ PG 窗口支持函数可能改写 `frameOptions` 而保留原 offset 表达式�
 
 IS DISTINCT FROM / IS NOT DISTINCT FROM 和六种布尔真值测试返回 BOOLEAN NOT NULL。NULLIF 保留第一结果类型并仅求值其左表达式一次；不表示通用共享表达式或 UDF 已开放。
 
-GREATEST/LEAST 忽略 NULL，全 NULL 返回 NULL，使用显式共同类型。CONCAT_WS 仅分隔符决定 NULL 性，跳过 NULL 内容并保留空串；只开放文本签名，单参数重载由 managed PG 兼容注册。
+GREATEST/LEAST 忽略 NULL，全 NULL 返回 NULL，使用显式共同类型。CONCAT_WS 仅分隔符决定 NULL 性，跳过 NULL 内容并保留空串；单参数重载由 managed PG 兼容注册；已支持的标量内容参数由固定 DuckDB Binder 完成文本转换，显式 VARIADIC 数组仍拒绝。
 
-LPAD/RPAD 按 Unicode 码点处理长度；NULL、负长度、空填充与分配上限保持显式规则。REPEAT 按 UTF8 字节重复、非正次数为空串、严格 NULL 传播，并在分配前检查 PG 实际字节上限 1073741819；不表示 BINARY/ARRAY 重复已开放。
+LPAD/RPAD 采用固定 DuckDB 内置函数，按 Unicode 码点处理长度，负长度按零处理；空填充可用于截断，但需要扩长时报告 insufficient padding。NULL 传播和结果字符串大小上限由同一内核检查。REPEAT 同样采用固定 DuckDB 内置函数，按 UTF8 字节重复、非正次数为空串、严格 NULL 传播，结果受内核字符串大小上限约束；不表示 BINARY/ARRAY 重复已开放。
 
-已有 LOWER 使用 C locale 的 ASCII 大写转换，非 ASCII 保持。浮点 ROUND 保留 PG ties-even 等兼容差异，见[差异清单](type-semantics-differences.md)。cspark 的关系改写仍保留显式兼容求值边界；任务内 LIMIT、TopK、HAVING 和输出裁剪服从固定 DuckDB 的优化及错误处理，允许消除未消费计算。不得以强制中间物化重新求值已消除的子树。
+LOWER/UPPER 使用固定 DuckDB 的 Unicode 大小写转换，前端仍检查已准入的 C collation/字符分类；详见[差异清单](type-semantics-differences.md#semantic-baseline-migration)。浮点 ROUND 保留 PG ties-even 等兼容差异，见[差异清单](type-semantics-differences.md)。cspark 的关系改写仍保留显式兼容求值边界；任务内 LIMIT、TopK、HAVING 和输出裁剪服从固定 DuckDB 的优化及错误处理，允许消除未消费计算。不得以强制中间物化重新求值已消除的子树。
 
 <a id="cte"></a>
 <a id="cte-two-step-authorized"></a>

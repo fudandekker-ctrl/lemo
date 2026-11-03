@@ -2,8 +2,6 @@
 """Contract test for native WebHDFS reads; this is not an HDFS cluster."""
 import http.server
 import json
-import os
-import time
 import pathlib
 import tempfile
 import subprocess
