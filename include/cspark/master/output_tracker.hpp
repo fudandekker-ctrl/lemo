@@ -47,10 +47,15 @@ public:
     // Exact identity makes duplicate/stale invalidation a no-op.
     bool invalidate(const TaskIdentity &producer);
     std::vector<TaskIdentity> outputs_on_worker(const Endpoint &endpoint, const std::string &incarnation) const;
+    using InputSnapshot = std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const SelectedTaskOutput>>;
+    // Called on the control turn. Consumers retain this exact selected generation
+    // while preparing requests; later invalidation cannot mutate these records.
+    InputSnapshot inputs(uint32_t consumer) const;
+    void release();
     uint64_t epoch() const { return epoch_; }
 private:
     struct StageOutputs {
-        std::map<uint32_t, SelectedTaskOutput> tasks;
+        std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> tasks;
         bool ready = false;
     };
     std::string query_;

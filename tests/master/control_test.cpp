@@ -534,7 +534,15 @@ public:
         }
     }
     std::vector<SchedulingNode> &workers() override { return nodes; }
-    void submit(size_t, const RemoteTask &) override {}
+    void submit(size_t, const RemoteTask &request) override {
+        const auto expected = simulated_task(request.spec.identity.query_id,
+            request.spec.identity.stage_id, request.spec.identity.task_id);
+        const auto *fragment = task_native_fragment(request.spec);
+        check(fragment && fragment->payload == expected.spec.native_fragment->payload &&
+            request.spec.inputs.size() == 1 && request.spec.inputs.front().empty && request.files.size() == 1 &&
+            request.spec.input_ports.size() == 1 && request.spec.output_ports.size() == 1,
+            "selected Worker loss retried an incomplete computation/input request");
+    }
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
     RemoteStatus status(size_t node, const TaskIdentity &id) override {
@@ -563,7 +571,16 @@ void selected_worker_loss(const fs::path &root) {
     };
     TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("batch",{},placement,cspark::test::with_dispatch(callbacks),std::move(backend)); auto &scheduler = *scheduler_context;
     scheduler.initialize();
-    scheduler.submit_tasks({1,1},{simulated_task("batch",1,0),simulated_task("batch",1,1),simulated_task("batch",1,2)});
+    std::vector<RemoteTask> identities;
+    for (uint32_t task = 0; task < 3; ++task) {
+        RemoteTask request; request.spec.identity = {"batch",1,task,0};
+        identities.push_back(std::move(request));
+    }
+    // Exercise loss after the initial requests have been expanded, when the
+    // deferred factory can already have released its shared input references.
+    scheduler.submit_tasks({1,1},std::move(identities),[](const TaskIdentity &identity) {
+        return simulated_task(identity.query_id,identity.stage_id,identity.task_id);
+    });
     unsigned losses = 0;
     std::vector<TaskSetEvent> done;
     for (unsigned i = 0; i < 12 && done.empty(); ++i) {
@@ -1374,8 +1391,15 @@ void callback_concurrency(const fs::path &root) {
     struct Release { AsyncGate &a, &b, &c; ~Release() { a.open(); b.open(); c.open(); } } release{prepare_gate, read_gate, confirm_gate};
     query->initialize();
     std::vector<RemoteTask> tasks;
-    for (uint32_t i = 0; i < 8; ++i) tasks.push_back(simulated_task("parallel-callbacks", 1, i));
-    query->submit_tasks({1, 1}, std::move(tasks));
+    for (uint32_t i = 0; i < 8; ++i) {
+        RemoteTask task; task.spec.identity = {"parallel-callbacks", 1, i, 0};
+        tasks.push_back(std::move(task));
+    }
+    auto materialized = std::make_shared<std::atomic<unsigned>>(0);
+    query->submit_tasks({1, 1}, std::move(tasks), [materialized](const TaskIdentity &identity) {
+        ++*materialized;
+        return simulated_task(identity.query_id, identity.stage_id, identity.task_id);
+    });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     const auto wait = [&](const auto &predicate) {
         while (!predicate()) {
@@ -1406,7 +1430,7 @@ void callback_concurrency(const fs::path &root) {
     check(confirm_calls == 1 && selected == 0, "confirmation fence did not retain stateful handoff");
     confirm_gate.open(); wait([&] { return selected == 8; });
     std::vector<TaskSetEvent> events; wait([&] { events = query->poll(); return !events.empty(); });
-    check(events.size() == 1 && events[0].results.size() == 8 && prepare_peak == 2 && read_peak == 2 && confirm_peak == 1,
+    check(events.size() == 1 && events[0].results.size() == 8 && *materialized == 8 && prepare_peak == 2 && read_peak == 2 && confirm_peak == 1,
         "bounded callback pipeline lost results or concurrency");
     query->detach();
     std::cout << "PASS callback concurrency: preparation=2, result reads=2, confirmation=1; peers progress behind all gates\n";

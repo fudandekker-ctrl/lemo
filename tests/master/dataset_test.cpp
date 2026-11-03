@@ -73,6 +73,13 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     const auto *view=tracker.complete(stage);
     check(view && view->generation==1 && view->blocks.size()==8);
     check(tracker.complete(stage)->generation==1 && tracker.epoch()==2);
+    const auto shared_view = *view;
+    const auto *selected_manifest = &tracker.selected(stage,ref.task_id)->local;
+    const auto shared_manifest = std::find_if(shared_view.blocks.producers.begin(), shared_view.blocks.producers.end(),
+        [&](const auto &manifest) { return manifest.get() == selected_manifest; });
+    check(shared_manifest != shared_view.blocks.producers.end());
+    const auto first_block = *shared_view.blocks.begin();
+    check(&first_block.output == &shared_view.blocks.producers.front()->outputs.front());
     const auto consumer1=tracker.block(ref),consumer2=tracker.block(ref);
     check(consumer1->producer==consumer2->producer && consumer1->source.key==consumer2->source.key &&
         consumer1->sha256==consumer2->sha256 && consumer1->epoch==consumer2->epoch);
@@ -85,6 +92,7 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     check(!tracker.invalidate({"foreign",stage,0,0}) && tracker.epoch()==2);
     check(tracker.invalidate(first.local.identity) && tracker.epoch()==3 && !tracker.ready(stage));
     check(!tracker.invalidate(first.local.identity) && tracker.epoch()==3);
+    check((*shared_manifest)->identity == first.local.identity && shared_view.blocks.size()==8);
     check(tracker.selected_count(stage)==1 && tracker.selected(stage,second.local.identity.task_id));
     rejects([&]{tracker.stage_outputs(stage);});
     rejects([&]{tracker.register_selected(first);});
@@ -100,6 +108,11 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     OutputTracker restored(plan,"q",std::string(64,'a'));
     restored.register_selected(replacement);restored.register_selected(second);
     check(restored.complete(stage)->generation==1 && restored.block(ref)->sha256==tracker.block(ref)->sha256);
+    std::weak_ptr<const ResultManifest> released = restored.materialization(stage)->blocks.producers.front();
+    restored.release(); restored.release();
+    check(released.expired());
+    rejects([&] { restored.block(ref); });
+    rejects([&] { restored.register_selected(replacement); });
 }
 
 

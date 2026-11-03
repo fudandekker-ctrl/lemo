@@ -146,7 +146,8 @@ void TaskSchedulerQuery::announce_pending() {
             manager.zombie_ ? 0 : manager.pending_.size());
     }
 }
-uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests) {
+uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
+    std::function<RemoteTask(const TaskIdentity &)> materialize) {
     auto lock = lock_state();
     callbacks_.check_cancelled();
     check(initialized_, "scheduler not initialized");
@@ -160,6 +161,8 @@ uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std:
         check(entry.second->zombie_ || entry.second->execution_.stage_id != execution.stage_id,
             "stage already has an active task set");
     auto manager = std::make_shared<TaskSetManager>(execution, std::move(requests));
+    check(!materialize || bool(callbacks_.prepare_task), "deferred requests require preparation pipeline");
+    manager->materialize_ = std::move(materialize);
     if(callbacks_.prepare_task)manager->enable_pipeline();
     manager->enable_events(options_);
     const auto id = next_task_set_++;
@@ -419,6 +422,15 @@ void TaskSchedulerQuery::detach() {
     // No pool work can enter Task/Attempt state. The control thread skips a
     // detached context. Serialize repeated joins without holding query state.
     drain_work();
+    {
+        auto lock = lock_state();
+        // Pool callbacks have drained. Release input factories, request/Attempt
+        // snapshots and selected handoff copies even if the detached query
+        // context remains alive for result consumption or diagnostics.
+        // Unknown remote occupancy stays in Registry until close confirmation.
+        task_sets_.clear();
+        pushed_status_.clear(); attempt_locations_.clear();
+    }
 }
 TaskSchedulerImpl::TaskSchedulerImpl(DispatchPipelineLimits limits)
     : dispatch_budget_(limits), preparations_(limits.preparation_threads,limits.prepared_tasks),

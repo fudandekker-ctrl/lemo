@@ -12,6 +12,8 @@ class DAGScheduler {
 public:
     struct Callbacks {
         std::function<RemoteTask(const PlanStage &, const PlanTask &)> make_task;
+        // Returns a factory sharing a fixed plan and selected-output generation.
+        std::function<std::function<RemoteTask(const TaskIdentity &)>(const PlanStage &)> make_task_factory;
         // Optional observer; output/scheduler owners perform invalidation.
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
         std::function<void(uint32_t)> completed;

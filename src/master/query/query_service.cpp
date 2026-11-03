@@ -82,14 +82,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::string incarnation;
     };
     struct PlanDescription {
-        explicit PlanDescription(ExecutionPlan value) : plan(std::move(value)) {}
-        std::string text() const {
-            std::call_once(once,[this] { description=describe_plan(plan).substr(0,32768); });
-            return description;
-        }
-        const ExecutionPlan plan;
-        mutable std::once_flag once;
-        mutable std::string description;
+        explicit PlanDescription(const ExecutionPlan &plan) : description(describe_plan(plan).substr(0,32768)) {}
+        std::string text() const { return description; }
+        const std::string description;
     };
     struct Query {
         std::string id, state="queued", detail, key, sha256;

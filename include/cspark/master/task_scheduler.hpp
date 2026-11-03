@@ -54,7 +54,8 @@ class TaskSchedulerImpl;
 class TaskSchedulerQuery {
 public:
     void initialize();
-    uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
+    uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
+        std::function<RemoteTask(const TaskIdentity &)> materialize = {});
     std::vector<TaskSetEvent> poll();
     std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerQuery();

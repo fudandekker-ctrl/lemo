@@ -18,8 +18,11 @@ void add(uint64_t &total, uint64_t value) {
     total += value;
 }
 
+const ResultManifest &manifest_value(const ResultManifest &value) { return value; }
+const ResultManifest &manifest_value(const std::shared_ptr<const ResultManifest> &value) { return *value; }
+template <typename Selected>
 StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::string &query_id,
-    const std::string &plan_sha256, uint32_t stage_id, const std::vector<ResultManifest> &selected) {
+    const std::string &plan_sha256, uint32_t stage_id, const Selected &selected) {
     require(!query_id.empty(), "empty query");
     require(plan_sha256.size() == 64 && plan_sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
         "invalid plan SHA256");
@@ -31,7 +34,8 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
     StageStatistics result{query_id, plan_sha256, stage_id, {}, {}};
     std::set<uint32_t> tasks;
     std::set<std::filesystem::path> paths;
-    for (const auto &manifest : selected) {
+    for (const auto &entry : selected) {
+        const auto &manifest = manifest_value(entry);
         const auto &identity = manifest.identity;
         require(identity.query_id == query_id && identity.stage_id == stage_id, "wrong identity");
         require(tasks.insert(identity.task_id).second, "duplicate task or mixed attempts");
@@ -52,7 +56,7 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
 }
 } // namespace
 StageStatistics MaterializationState::summarize_selected(uint32_t dataset,
-    const std::vector<ResultManifest> &selected) const {
+    const MaterializedBlocks::Producers &selected) const {
     return summarize_validated_stage(plan(), query_, digest_, dataset, selected);
 }
 StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &query_id,

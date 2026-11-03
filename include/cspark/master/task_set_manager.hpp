@@ -91,6 +91,10 @@ private:
     void advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget);
     void retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget);
     void fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input = {}, bool terminal = false);
+    // Deferred factories own immutable plan/output references, never Coordinator
+    // aliases. Only one unadmitted expanded request is retained per TaskSet.
+    std::function<RemoteTask(const TaskIdentity &)> materialize_;
+    std::optional<size_t> materialized_;
     std::vector<RemoteTask> requests_;
     std::vector<Task> tasks_;
     std::set<size_t> pending_, active_;

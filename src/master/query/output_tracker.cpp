@@ -7,6 +7,7 @@
 
 namespace cspark {
 void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
+    if (!materializations_.plan_) throw std::invalid_argument("output tracker: query outputs released");
     for (auto id : stages) {
         if (ready(id)) throw std::invalid_argument("adaptive stage already complete");
         for (const auto &entry : latest_) if (entry.first.first == id)
@@ -44,6 +45,7 @@ OutputTracker::OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, 
     for (const auto &s:materializations_.plan().stages) stages_.emplace(s.id,StageOutputs{});
 }
 const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
+    require(bool(materializations_.plan_), "query outputs released");
     const auto &stages = materializations_.plan().stages;
     const auto found=std::find_if(stages.begin(),stages.end(),[&](const auto &s){return s.id==id;});
     require(found!=stages.end(),"unknown stage");return *found;
@@ -73,16 +75,16 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     auto &outputs=stages_.at(id.stage_id);
     const auto current=outputs.tasks.find(id.task_id);
     if (current!=outputs.tasks.end()) {
-        require(current->second.local.identity==id && metadata(current->second)==metadata(value),"changed valid selection");
+        require(current->second->local.identity==id && metadata(*current->second)==metadata(value),"changed valid selection");
         return false;
     }
     require(epoch_!=std::numeric_limits<uint64_t>::max(),"epoch overflow");
-    latest_[key]=id.attempt_id;outputs.tasks.emplace(id.task_id,std::move(value));++epoch_;
+    latest_[key]=id.attempt_id;outputs.tasks.emplace(id.task_id,std::make_shared<const SelectedTaskOutput>(std::move(value)));++epoch_;
     return true;
 }
 const SelectedTaskOutput *OutputTracker::selected(uint32_t id,uint32_t task) const {
     stage_definition(id);const auto &tasks=stages_.at(id).tasks;const auto found=tasks.find(task);
-    return found==tasks.end()?nullptr:&found->second;
+    return found==tasks.end()?nullptr:found->second.get();
 }
 size_t OutputTracker::selected_count(uint32_t id) const {stage_definition(id);return stages_.at(id).tasks.size();}
 const Materialization *OutputTracker::complete(uint32_t id) {
@@ -91,8 +93,11 @@ const Materialization *OutputTracker::complete(uint32_t id) {
     if (outputs.ready) return materializations_.ready(id);
     const Materialization *view=nullptr;
     if (!is_table_output(planned)) {
-        std::vector<ResultManifest> manifests;
-        for (const auto &task:planned.tasks) manifests.push_back(outputs.tasks.at(task.id).local);
+        MaterializedBlocks::Producers manifests;
+        for (const auto &task:planned.tasks) {
+            const auto &selected = outputs.tasks.at(task.id);
+            manifests.emplace_back(selected, &selected->local);
+        }
         view=&materializations_.build(id,manifests);
     }
     outputs.ready=true;return view;
@@ -103,7 +108,7 @@ const Materialization *OutputTracker::materialization(uint32_t id) const {
 }
 std::vector<SelectedTaskOutput> OutputTracker::stage_outputs(uint32_t id) const {
     require(ready(id),"stage not ready");std::vector<SelectedTaskOutput> result;
-    for (const auto &task:stage_definition(id).tasks) result.push_back(stages_.at(id).tasks.at(task.id));
+    for (const auto &task:stage_definition(id).tasks) result.push_back(*stages_.at(id).tasks.at(task.id));
     return result;
 }
 std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &ref) const {
@@ -121,7 +126,7 @@ bool OutputTracker::invalidate(const TaskIdentity &id) {
     if (id.query_id!=query_) return false;
     const auto found=stages_.find(id.stage_id);if(found==stages_.end())return false;
     auto &outputs=found->second;const auto current=outputs.tasks.find(id.task_id);
-    if(current==outputs.tasks.end() || !(current->second.local.identity==id))return false;
+    if(current==outputs.tasks.end() || !(current->second->local.identity==id))return false;
     require(epoch_!=std::numeric_limits<uint64_t>::max(),"epoch overflow");
     invalidated_.emplace(id.stage_id,id.task_id,id.attempt_id);
     materializations_.discard(id.stage_id);outputs.ready=false;outputs.tasks.erase(current);++epoch_;return true;
@@ -129,10 +134,35 @@ bool OutputTracker::invalidate(const TaskIdentity &id) {
 std::vector<TaskIdentity> OutputTracker::outputs_on_worker(const Endpoint &endpoint,const std::string &incarnation) const {
     std::vector<TaskIdentity> result;
     for(const auto &s:stages_)for(const auto &entry:s.second.tasks) {
-        const auto &value=entry.second;
+        const auto &value=*entry.second;
         if(value.worker.endpoint.str()==endpoint.str() && value.worker.incarnation==incarnation)
             result.push_back(value.local.identity);
     }
     return result;
+}
+OutputTracker::InputSnapshot OutputTracker::inputs(uint32_t consumer) const {
+    InputSnapshot result;
+    for (const auto &task : stage_definition(consumer).tasks) for (const auto &input : task.inputs) {
+        if (!input.producer) continue;
+        const auto &ref = *input.producer;
+        const auto key = std::make_pair(ref.stage_id, ref.task_id);
+        if (result.count(key)) continue;
+        require(!is_table_output(stage_definition(ref.stage_id)), "table handoff is not an Exchange block");
+        require(ready(ref.stage_id), "stage not ready for binding");
+        const auto &tasks = stages_.at(ref.stage_id).tasks;
+        const auto selected = tasks.find(ref.task_id);
+        require(selected != tasks.end(), "missing selected producer");
+        result.emplace(key, selected->second);
+    }
+    return result;
+}
+void OutputTracker::release() {
+    materializations_.ready_.clear();
+    materializations_.generations_.clear();
+    stages_.clear();
+    latest_.clear();
+    invalidated_.clear();
+    materializations_.plan_.reset();
+    query_.clear();
 }
 } // namespace cspark

@@ -72,16 +72,13 @@ MaterializationState::MaterializationState(std::shared_ptr<const ExecutionPlanSn
     : plan_(std::move(plan)), query_(std::move(query)), digest_(std::move(digest)) {
     if (!plan_ || plan_->query() != query_) throw std::invalid_argument("materialization snapshot query mismatch");
 }
-const Materialization &MaterializationState::build(uint32_t dataset, const std::vector<ResultManifest> &selected) {
+const Materialization &MaterializationState::build(uint32_t dataset, const MaterializedBlocks::Producers &selected) {
     // Validate a complete selection before touching a previously ready generation.
     Materialization value;
     value.statistics = summarize_selected(dataset, selected);
-    for (const auto &manifest : selected) for (const auto &output : manifest.outputs)
-        value.blocks.push_back({manifest.identity, output});
-    std::sort(value.blocks.begin(), value.blocks.end(), [](const auto &a, const auto &b) {
-        if (a.producer.task_id != b.producer.task_id) return a.producer.task_id < b.producer.task_id;
-        if (a.output.port != b.output.port) return a.output.port < b.output.port;
-        return a.output.partition < b.output.partition;
+    value.blocks.producers = selected;
+    std::sort(value.blocks.producers.begin(), value.blocks.producers.end(), [](const auto &a, const auto &b) {
+        return a->identity.task_id < b->identity.task_id;
     });
     auto &generation = generations_[dataset];
     if (generation == std::numeric_limits<uint64_t>::max()) throw std::runtime_error("materialization generation overflow");

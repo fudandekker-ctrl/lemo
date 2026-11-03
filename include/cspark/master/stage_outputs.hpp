@@ -16,6 +16,7 @@ public:
     StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string digest,
                        const std::filesystem::path &directory);
     ~StageOutputTracker();
+    const std::string &query() const { return query_; }
     void selected(SelectedStageOutput output);
     void register_selected(SelectedStageOutput output);
     void collect(uint32_t stage, const std::vector<ResultManifest> &results);
@@ -29,7 +30,10 @@ public:
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
     void retire() { shuffle_.retire(); }
-    void release() { shuffle_.release(); }
+    void release() { shuffle_.release(); pending_.clear(); tracker_.release(); }
+    OutputTracker::InputSnapshot inputs(uint32_t stage) const {
+        shuffle_.require_active(); return tracker_.inputs(stage);
+    }
     RemoteFile input(const ProducerPartition &producer, std::string *sha256 = nullptr) const;
     // Null means a stale failure against an already replaced output. An absent
     // selected producer still returns its stage, deduplicating an ongoing repair.

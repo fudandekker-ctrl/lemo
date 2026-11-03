@@ -394,36 +394,54 @@ struct NetworkCoordinator::Impl {
             check(found != plan().stages.end(), "lineage stage missing"); return *found;
         };
         std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
-        auto make_request = [&](const PlanStage &planned, const PlanTask &task) {
-            auto task_build_timer = task_scheduler->control_timings()->measure(ControlTimings::TaskBuild);
-            RemoteTask request;
-            auto &base = task_bases[{planned.id, task.native_variant}];
-            if (!base) base = std::make_shared<const StageTaskBase>(planned, task.native_variant);
-            request.spec = base->bind(task, {query, planned.id, task.id, 0}, "/network/output");
-            request.spec.inputs.clear();
-            for (const auto &input : task.inputs) {
-                if (!input.uri.empty() || input.empty) {
-                    request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
-                    request.spec.inputs.back().range = input.range;
-                    request.files.push_back({}); continue;
-                }
-                RemoteFile file;
-                check(input.producer.has_value(), "input requires Worker-readable storage or selected producer");
-                {
-                    std::string sha256;
-                    file = outputs->input(*input.producer, &sha256);
-                    const auto index = static_cast<uint32_t>(request.files.size());
-                    request.input_sha256.emplace(index, sha256);
-                    for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::PartitionPairs) &&
-                        std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
-                        request.broadcast_inputs.emplace(index, sha256);
-                }
-                request.spec.inputs.push_back({fs::path("/network") /
-                    ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});
-                request.spec.inputs.back().range = input.range;
-                request.files.push_back(std::move(file));
+        auto make_request_factory = [&](const PlanStage &planned) -> std::function<RemoteTask(const TaskIdentity &)> {
+            std::map<uint32_t, std::shared_ptr<const StageTaskBase>> bases;
+            std::map<uint32_t, const PlanTask *> tasks;
+            for (const auto &task : planned.tasks) {
+                auto &base = task_bases[{planned.id, task.native_variant}];
+                if (!base) base = std::make_shared<const StageTaskBase>(planned, task.native_variant);
+                bases.emplace(task.native_variant, base);
+                tasks.emplace(task.id, &task);
             }
-            return request;
+            return [snapshot = active_plan, inputs = outputs->inputs(planned.id), bases = std::move(bases),
+                    tasks = std::move(tasks), control = task_scheduler->control_timings()](const TaskIdentity &identity) {
+                check(snapshot && identity.query_id == snapshot->query(), "task factory query mismatch");
+                auto task_build_timer = control->measure(ControlTimings::TaskBuild);
+                const auto &task = *tasks.at(identity.task_id);
+                RemoteTask request;
+                request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
+                request.spec.inputs.clear();
+                for (const auto &input : task.inputs) {
+                    if (!input.uri.empty() || input.empty) {
+                        request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
+                        request.spec.inputs.back().range = input.range;
+                        request.files.push_back({}); continue;
+                    }
+                    RemoteFile file;
+                    check(input.producer.has_value(), "input requires Worker-readable storage or selected producer");
+                    {
+                        std::string sha256;
+                        const auto &ref = *input.producer;
+                        const auto &selected = *inputs.at({ref.stage_id, ref.task_id});
+                        const auto found = std::find_if(selected.local.outputs.begin(), selected.local.outputs.end(),
+                            [&](const auto &output) { return output.port == ref.port && output.partition == ref.partition; });
+                        check(found != selected.local.outputs.end(), "unknown output port/partition");
+                        const auto offset = static_cast<size_t>(found - selected.local.outputs.begin());
+                        file = selected.sources.at(offset);
+                        sha256 = selected.sha256.at(offset);
+                        const auto index = static_cast<uint32_t>(request.files.size());
+                        request.input_sha256.emplace(index, sha256);
+                        for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::PartitionPairs) &&
+                            std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
+                            request.broadcast_inputs.emplace(index, sha256);
+                    }
+                    request.spec.inputs.push_back({fs::path("/network") /
+                        ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});
+                    request.spec.inputs.back().range = input.range;
+                    request.files.push_back(std::move(file));
+                }
+                return request;
+            };
         };
         DAGScheduler dag(active_plan, *outputs);
         DAGScheduler::Callbacks dag_callbacks;
@@ -556,7 +574,7 @@ struct NetworkCoordinator::Impl {
             }
             preparation.complete();
         };
-        dag_callbacks.make_task = make_request;
+        dag_callbacks.make_task_factory = make_request_factory;
         dag_callbacks.worker_lost = [&](const SchedulingWorker &worker) {
             check_cancelled();
             std::set<uint32_t> affected;

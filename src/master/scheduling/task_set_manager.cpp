@@ -88,6 +88,13 @@ void TaskSetManager::produce(TaskSchedulerQuery &scheduler,size_t &budget) {
     size_t count=0;
     while(!unprepared_.empty() && budget && count++<64) {
         const auto i=*unprepared_.begin();auto &task=tasks_[i];
+        if (materialize_ && !materialized_) {
+            const auto identity = requests_[i].spec.identity;
+            auto request = materialize_(identity);
+            check(request.spec.identity == identity && request.registration.empty(), "materialization changed Task identity/session");
+            requests_[i] = std::move(request);
+            materialized_ = i;
+        }
         if(!task.dispatch_bytes) {
             const auto charge=dispatch_charge(requests_[i]);
             check(charge<=std::numeric_limits<uint64_t>::max()/2,"dispatch charge overflow");
@@ -112,7 +119,10 @@ void TaskSetManager::produce(TaskSchedulerQuery &scheduler,size_t &budget) {
         },completion(i,scheduler));
         if(!work){requests_[i]=std::move(*source);break;}
         task.producing=std::move(*work);task.prepared_credit=std::move(credit);
-        unprepared_.erase(i);producing_.insert(i);--budget;++scheduler.work_stats_.task_steps;
+        materialized_.reset();
+        unprepared_.erase(i);
+        if (unprepared_.empty()) materialize_ = {};
+        producing_.insert(i);--budget;++scheduler.work_stats_.task_steps;
     }
 }
 void TaskSetManager::consume_produced(size_t index) {
@@ -124,6 +134,13 @@ void TaskSetManager::consume_produced(size_t index) {
     } catch (...) {producing_.erase(index);task.prepared_credit.reset();throw;}
 }
 void TaskSetManager::discard_unreserved() {
+    if (materialized_) {
+        auto &request = requests_[*materialized_];
+        const auto identity = request.spec.identity;
+        request = RemoteTask{}; request.spec.identity = identity;
+        materialized_.reset();
+    }
+    materialize_ = {};
     unprepared_.clear();pending_.clear();
     for(auto &task:tasks_)if(!task.active && !task.producing.valid()) {
         task.prepared_credit.reset();task.prepared_task.reset();
@@ -809,6 +826,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 remove_running_attempt(i, scheduler, occupied, offers);
                 record(state.history_index, "selected");
                 diagnostics(history_[state.history_index], nodes_[state.node].descriptor());
+                // An unfinished TaskSet may revoke this selection after Worker
+                // output loss. Retain the full request for re-preparation until
+                // the TaskSet completes or query detach drains and releases it.
             } else if (status.state == "fetch_failed") {
                 check(status.failed_input && *status.failed_input < request.files.size(), "invalid failed input index");
                 diagnostics(history_[state.history_index], nodes_[state.node].descriptor());

@@ -118,7 +118,7 @@ bool DAGScheduler::finished() const {
 }
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
     auto lock = scheduler.lock_state();
-    if (!callbacks.make_task)
+    if (!callbacks.make_task && !callbacks.make_task_factory)
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
     const auto required = required_stages();
@@ -132,13 +132,21 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             [&](const auto &value) { return value.id == id; });
         require(definition != plan_->stages.end(), "stage definition missing");
         const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
+        auto materialize = callbacks.make_task_factory ? callbacks.make_task_factory(*definition)
+            : std::function<RemoteTask(const TaskIdentity &)>{};
+        require(bool(materialize) || bool(callbacks.make_task), "empty Task factory");
         std::vector<RemoteTask> tasks;
         for (const auto &task : definition->tasks)
-            if (missing_ids.count(task.id))
-                tasks.push_back(callbacks.make_task(*definition, task));
+            if (missing_ids.count(task.id)) {
+                if (materialize) {
+                    RemoteTask request;
+                    request.spec.identity = {outputs_.query(), id, task.id, 0};
+                    tasks.push_back(std::move(request));
+                } else tasks.push_back(callbacks.make_task(*definition, task));
+            }
         const auto execution = begin(id, missing);
         try {
-            stage.task_set = scheduler.submit_tasks(execution, std::move(tasks));
+            stage.task_set = scheduler.submit_tasks(execution, std::move(tasks), std::move(materialize));
         } catch (const Cancelled &) {
             stage.state = State::Cancelled;
             throw;

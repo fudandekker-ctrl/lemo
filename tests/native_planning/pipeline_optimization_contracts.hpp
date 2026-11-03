@@ -786,7 +786,10 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     try { (void)coalesce_stage_partitions(plan,sink->id,stale); }
     catch (const std::exception &) { rejected = true; }
     check(rejected,"physical coalesce accepted unversioned materialization");
-    auto incomplete = view; incomplete.blocks.pop_back();
+    auto incomplete = view;
+    auto partial = std::make_shared<ResultManifest>(*incomplete.blocks.producers.back());
+    partial->outputs.pop_back();
+    incomplete.blocks.producers.back() = std::move(partial);
     rejected = false;
     try { (void)coalesce_stage_partitions(plan,sink->id,incomplete); }
     catch (const std::exception &) { rejected = true; }
@@ -1159,7 +1162,7 @@ void verify_partition_pair_proofs(TableCatalog tables) {
                     const uint64_t bytes=bucket==3 && (hot_sides&(1u<<side))?20ULL*1024*1024:10;
                     manifest.outputs.push_back({bucket,"/tmp/pair-"+std::to_string(producer.id)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),10,bytes,port.port});
                 }
-                for(const auto &output:manifest.outputs)inputs[side].blocks.push_back({manifest.identity,output});
+                inputs[side].blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
                 selected.push_back(std::move(manifest));
             }
             inputs[side].generation=1;
@@ -1231,7 +1234,7 @@ void verify_partition_pair_proofs(TableCatalog tables) {
                     const uint64_t bytes=!side && bucket==3?20ULL*1024*1024:10;
                     manifest.outputs.push_back({bucket,"/tmp/bounded-pair-"+std::to_string(parent)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),10,bytes,output.port});
                 }
-                for(const auto &output:manifest.outputs)values[side].blocks.push_back({manifest.identity,output});
+                values[side].blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
                 selected.push_back(std::move(manifest));
             }
             values[side].generation=1;values[side].statistics=summarize_stage(bounded,"bounded-pair",digest,parent,selected);
