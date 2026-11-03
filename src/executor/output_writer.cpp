@@ -2,6 +2,7 @@
 #include "cspark/common/partition_rows.hpp"
 #include "output_fingerprint.hpp"
 #include <type_traits>
+#include <deque>
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog.hpp>
@@ -30,7 +31,7 @@ struct ParquetOutputWriter::Impl {
     struct Bucket {
         d::unique_ptr<d::GlobalFunctionData> global;
         d::unique_ptr<d::LocalFunctionData> local;
-        d::unique_ptr<d::ColumnDataCollection> pending;
+        std::deque<d::unique_ptr<d::ColumnDataCollection>> pending;
         uint64_t rows = 0;
     };
     std::vector<Bucket> buckets;
@@ -111,7 +112,7 @@ struct ParquetOutputWriter::Impl {
     void set_file_metadata(const std::map<std::string, std::string> &metadata) {
         check_stopped();
         if (metadata_set || finished || std::any_of(buckets.begin(), buckets.end(), [](const auto &bucket) {
-            return bucket.global || bucket.pending || bucket.rows;
+            return bucket.global || !bucket.pending.empty() || bucket.rows;
         })) throw std::logic_error("file metadata must be set once before writing");
         if (metadata.empty()) throw std::invalid_argument("empty file metadata");
         d::child_list_t<d::Value> values;
@@ -141,26 +142,30 @@ struct ParquetOutputWriter::Impl {
         check_stopped();
         open(index);
         auto &bucket = buckets[index];
-        if (buffered) {
-            auto batch = d::make_uniq<d::ColumnDataCollection>(*connection.context, chunk.GetTypes());
-            batch->Append(chunk);
-            auto prepared = function.prepare_batch(*connection.context, *bind, *bucket.global, std::move(batch));
-            check_stopped();
-            function.flush_batch(*connection.context, *bind, *bucket.global, *prepared);
-        } else {
-            function.copy_to_sink(context, *bind, *bucket.global, *bucket.local, chunk);
-        }
+        function.copy_to_sink(context, *bind, *bucket.global, *bucket.local, chunk);
         bucket.rows += chunk.size();
     }
     void write(size_t index, d::DataChunk &chunk) {
         if (!buffered) { write_parquet(index, chunk); return; }
         check_stopped();
+        if (chunk.size() > STANDARD_VECTOR_SIZE) {
+            for (d::idx_t offset = 0; offset < chunk.size(); offset += STANDARD_VECTOR_SIZE) {
+                d::DataChunk slice;
+                slice.InitializeEmpty(chunk.GetTypes());
+                slice.Slice(chunk,offset,std::min<d::idx_t>(chunk.size(),offset+STANDARD_VECTOR_SIZE));
+                write(index,slice);
+            }
+            return;
+        }
         auto &pending = buckets[index].pending;
-        if (!pending) pending = d::make_uniq<d::ColumnDataCollection>(*connection.context, chunk.GetTypes(),
-            d::ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
+        // Bound the sole buffered collection before encoding: native Parquet
+        // prepares one row group per collection and must not pin an entire bucket.
+        if (pending.empty() || pending.back()->Count() + chunk.size() > STANDARD_VECTOR_SIZE)
+            pending.push_back(d::make_uniq<d::ColumnDataCollection>(*connection.context, chunk.GetTypes(),
+                d::ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR));
         // Append's local state releases its pins before returning. Retaining a
         // state per bucket would pin all active tails and prevent eviction.
-        pending->Append(chunk);
+        pending.back()->Append(chunk);
         check_stopped();
     }
     void append(duckdb_data_chunk handle) {
@@ -217,19 +222,17 @@ struct ParquetOutputWriter::Impl {
         for (size_t index = 0; index < buckets.size(); ++index) {
             check_stopped();
             auto &bucket = buckets[index];
-            if (bucket.pending) {
-                d::ColumnDataScanState scan;
-                bucket.pending->InitializeScan(scan, d::ColumnDataScanProperties::DISALLOW_ZERO_COPY);
-                d::DataChunk chunk;
-                bucket.pending->InitializeScanChunk(scan, chunk);
-                while (bucket.pending->Scan(scan, chunk)) {
-                    // The copied chunk owns its strings. Release source blocks
-                    // before Parquet allocates row-group/encoding buffers.
-                    scan.current_chunk_state.handles.clear();
-                    check_stopped();
-                    write_parquet(index, chunk);
-                }
-                bucket.pending.reset();
+            while (!bucket.pending.empty()) {
+                open(index);
+                const auto rows=bucket.pending.front()->Count();
+                // Native batch COPY transfers the collection to prepare_batch.
+                // Do not Scan/copy it into chunks and append a second collection.
+                auto prepared=function.prepare_batch(*connection.context,*bind,*bucket.global,std::move(bucket.pending.front()));
+                bucket.pending.pop_front();
+                check_stopped();
+                function.flush_batch(*connection.context,*bind,*bucket.global,*prepared);
+                bucket.rows+=rows;
+                check_stopped();
             }
             open(index); // Empty partitions still produce valid schema-bearing files.
             if (!buffered) function.copy_to_combine(context, *bind, *bucket.global, *bucket.local);
