@@ -1056,6 +1056,20 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
     }
 }
 
+// AQE scenarios assert optional observer output and own an isolated sink.
+struct AdaptiveTraceConfiguration {
+        std::optional<std::string> enabled, directory;
+        explicit AdaptiveTraceConfiguration(const fs::path &root) {
+            if(const auto *value=std::getenv("CSPARK_QUERY_TRACE")) enabled=value;
+            if(const auto *value=std::getenv("CSPARK_QUERY_TRACE_DIR")) directory=value;
+            setenv("CSPARK_QUERY_TRACE","1",1);setenv("CSPARK_QUERY_TRACE_DIR",root.c_str(),1);
+        }
+        ~AdaptiveTraceConfiguration() {
+            if(enabled)setenv("CSPARK_QUERY_TRACE",enabled->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
+            if(directory)setenv("CSPARK_QUERY_TRACE_DIR",directory->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");
+        }
+};
+
 void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
     const auto trace_directory=root/"runtime-join-trace";

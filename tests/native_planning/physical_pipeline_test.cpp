@@ -1122,7 +1122,8 @@ template <class Node, class Mutate>
 void reject_changed_computation(const NativeQuery &query, const TableCatalog &tables,
                                 physical::PhysicalNodeKind kind, Mutate mutate,
                                 const std::string &label, bool structural_rejection = false,
-                                const PhysicalBuildOptions &options = {}) {
+                                const PhysicalBuildOptions &options = {},
+                                const std::string &structural_error = "typed parameter region is not declared by node") {
     namespace p = cspark::physical;
     auto build = build_native_physical_query(query,tables,options);
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
@@ -1140,7 +1141,7 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
         try { forged.selected_node = std::make_shared<const Node>(node.description(),std::move(spec)); }
         catch (const p::InvalidPhysicalPlan &error) {
             if (!structural_rejection || std::string(error.what()) !=
-                "invalid_physical_plan: typed parameter region is not declared by node") throw;
+                "invalid_physical_plan: " + structural_error) throw;
             rejected = true;
             return encode_native_region(*build.session,request);
         }
@@ -1581,6 +1582,43 @@ void verify_seed_contracts(const TableCatalog &tables) {
 }
 void verify_expression_key_contracts(const TableCatalog &tables) {
     namespace p=cspark::physical;
+    for (auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Full}) {
+        auto joined=test::join_query_fixture(tables,"l","r",kind);
+        const auto coalesce=[&](uint32_t relation) {
+            const auto column=test::query_column(joined,relation,"k");
+            return std::make_shared<const BoundExpression>(BoundExpression{
+                ExpressionKind::Coalesce,column->type,false,0,0,{},{},0,{column,integer_expression(0)}});
+        };
+        const auto left=coalesce(1),right=coalesce(2);
+        joined.native_blocks[0].joins.back().condition=test::join_key_fixture(left,right);
+        auto native=build_native_physical_query(joined,tables);
+        bool found=false;
+        for(const auto &entry:native.plan.plan().nodes()) {
+            if(entry.second->kind()!=p::PhysicalNodeKind::HashPartitionedJoin) continue;
+            const auto &node=dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second);
+            check(node.parameters().keys.size()==1,"computed Join lost its equality key");
+            const auto &key=node.parameters().keys.front();
+            check(key.left.ordinal>0 && key.right.ordinal>0,"computed Join keys were not materialized");
+            found=true;
+        }
+        check(found,"safe computed Join fell back to complete inputs");
+        check(native.plan.plan().result().columns.size()==joined.native_blocks[0].output_schema.size(),
+              "computed Join keys escaped public result");
+        auto prepared=p::prepare_physical_plan(std::move(native.plan));
+        auto partitioned=p::lower_physical_partitions(prepared);
+        bool checked=false;
+        p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if(request.kind==p::PhysicalNodeKind::HashPartitionedJoin) {
+                auto forged=request;forged.inputs[0].bindings.clear();
+                bool rejected=false;try { encode_native_region(*native.session,forged); }
+                catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"computed Join accepted missing key bindings");checked=true;
+            }
+            return encode_native_region(*native.session,request);
+        });
+        check(checked,"computed Join key proof was not exercised");
+    }
+
     auto query=test::scan_query_fixture("l",tables.at("l"));
     const auto computed=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
     NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};
@@ -1590,12 +1628,16 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
     BoundExpression reference{ExpressionKind::Scalar,call.type,true};
     reference.name="__cspark_native_window";reference.integer=1;
     test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"n",std::make_shared<const BoundExpression>(reference)}});
-    auto build=build_native_physical_query(query,tables);
+    PhysicalBuildOptions window_options;window_options.buckets=3;
+    auto build=build_native_physical_query(query,tables,window_options);
     const p::WindowNode *window=nullptr;
     for (const auto &entry:build.plan.plan().nodes())
         if(entry.second->kind()==p::PhysicalNodeKind::Window) window=&dynamic_cast<const p::WindowNode &>(*entry.second);
     check(window && window->inputs()[0].columns.size()>=4,"computed Window keys were not materialized");
     const auto &input=window->inputs()[0];const auto &spec=window->parameters();
+    check(spec.hash && spec.buckets==3 && window->required_inputs().front().distribution.kind==p::DistributionKind::Clustered,
+        "partitioned Window still requires Single input");
+    check(window->required_inputs().front().ordering.empty(),"native Window sorting was duplicated outside its kernel");
     check(spec.partition_keys.size()==1 && spec.order.size()==1 &&
         spec.partition_keys[0].value!=spec.order[0].value.value,"independent key occurrences were merged");
     auto invalid=spec;invalid.partition_keys[0].ordinal=static_cast<uint32_t>(input.columns.size());
@@ -1609,8 +1651,12 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
     auto prepared=p::prepare_physical_plan(std::move(build.plan));
     auto partitioned=p::lower_physical_partitions(prepared);
     bool checked=false;
-    p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
         if(request.kind==p::PhysicalNodeKind::Window) {
+            auto missing=request;missing.partition_keys.clear();
+            bool key_rejected=false;try { encode_native_region(*build.session,missing); }
+            catch(const p::InvalidPhysicalPlan &) { key_rejected=true; }
+            check(key_rejected,"encoder accepted missing Window partition key");
             auto forged=request;forged.inputs[0].bindings.pop_back();
             bool rejected=false;try { encode_native_region(*build.session,forged); }
             catch(const p::InvalidPhysicalPlan &) { rejected=true; }
@@ -1619,6 +1665,26 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
         return encode_native_region(*build.session,request);
     });
     check(checked,"computed Window key encoder not exercised");
+    bool distributed=false;
+    for(const auto &stage:lowered.execution.stages) {
+        if(!stage.native_fragment) continue;
+        const auto has_window=[](const NativeTaskFragment &fragment) {
+            if(!is_native_region(fragment)) return fragment.partitioning.scope==NativePartitionScope::HashWindow;
+            const auto region=decode_native_region(fragment);
+            return std::any_of(region.nodes.begin(),region.nodes.end(),[](const auto &node) {
+                return node.fragment.partitioning.scope==NativePartitionScope::HashWindow;
+            });
+        };
+        if(!has_window(*stage.native_fragment)) continue;
+        check(stage.tasks.size()==3,"partitioned Window did not produce one task per bucket");
+        auto missing=lowered.execution;
+        auto target=std::find_if(missing.stages.begin(),missing.stages.end(),[&](const auto &item){return item.id==stage.id;});
+        target->tasks.pop_back();
+        bool rejected=false;try { validate_plan(missing); }catch(const std::exception &) { rejected=true; }
+        check(rejected,"partitioned Window accepted incomplete bucket coverage");
+        distributed=true;
+    }
+    check(distributed,"partitioned Window did not retain its native HashWindow proof");
     auto duplicate_partitions=query;
     auto duplicate_call=call;duplicate_call.function="row_number";duplicate_call.partitions.push_back(computed);
     duplicate_partitions.native_blocks[0].windows.push_back(duplicate_call);
@@ -1714,7 +1780,11 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
         [](auto &spec) { spec.order[0].descending = true; },"Window ordering");
     reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
-        [](auto &spec) { spec.partition_keys.clear(); },"Window partition keys");
+        [](auto &spec) { spec.partition_keys.clear(); },"Window partition keys",true,{},"partitioned Window has no partition key");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { ++spec.buckets; },"Window bucket count");
+    reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
+        [](auto &spec) { spec.hash.reset(); },"Window Hash contract",true,{},"Single Window has multiple buckets");
     reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
         [](auto &spec) { spec.exclusion = p::FrameExclusion::CurrentRow; },"Window exclusion");
     reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
@@ -2270,6 +2340,8 @@ int main(int argc,char **argv) {
             tables.emplace("empty",empty);
             const auto left="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
             const auto right="read_parquet("+sql_string(r.string())+")";
+            std::optional<AdaptiveTraceConfiguration> trace_configuration;
+            if(group=="adaptive" || group=="adaptive-skew") trace_configuration.emplace(root);
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
                 WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

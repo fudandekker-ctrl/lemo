@@ -12,6 +12,34 @@ import native_package
 
 
 class Contracts(unittest.TestCase):
+    def test_packaging_preflight_reports_all_missing_tools(self):
+        for system, tools in [('Linux', ['patchelf']),
+                              ('Darwin', ['otool', 'install_name_tool', 'codesign'])]:
+            with self.subTest(system=system), \
+                    patch.object(native_package.platform, 'system', return_value=system), \
+                    patch.object(native_package.shutil, 'which', return_value=None):
+                with self.assertRaises(native_package.PackageError) as error:
+                    native_package.preflight(pg_build=True)
+                for tool in [*tools, 'make', 'patch', 'bison', 'flex']:
+                    self.assertIn(tool, str(error.exception))
+
+    def test_missing_packaging_tools_fail_before_dependency_bootstrap(self):
+        from types import SimpleNamespace
+        environment = SimpleNamespace(root=Path('/fixture'), args=SimpleNamespace(compiler_cache='auto'))
+        with patch.object(native_package, 'checkouts', return_value=[]), \
+                patch.object(native_package, 'find_install', return_value=None), \
+                patch.object(native_package.platform, 'system', return_value='Linux'), \
+                patch.object(native_package.shutil, 'which', return_value=None):
+            # This environment deliberately has no bootstrap method: a missing
+            # prerequisite must be diagnosed before attempting any dependency.
+            with self.assertRaisesRegex(native_package.PackageError, 'patchelf'):
+                native_package.make_kit(environment, Path('/unused'), {})
+
+    def test_existing_pg_does_not_require_pg_build_tools(self):
+        with patch.object(native_package.platform, 'system', return_value='Linux'), \
+                patch.object(native_package.shutil, 'which', side_effect=lambda name: '/bin/patchelf' if name == 'patchelf' else None):
+            native_package.preflight()
+
     def test_receipt_checks_bytes_identity_and_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             prefix = Path(tmp) / 'install'; prefix.mkdir()

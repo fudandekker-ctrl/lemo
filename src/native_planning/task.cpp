@@ -157,7 +157,7 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29) && fragment.state_codec);
     result.topn=fragment.topn;result.range=fragment.range;
     result.composition=fragment.composition;
     result.window=fragment.window;
@@ -218,7 +218,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.range){result.format_version=19;result.range=fragment.range;}
     if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)result.format_version=20;
     if(!fragment.output_lineage.empty()) {
-        result.format_version=21;result.output_lineage=fragment.output_lineage;
+        result.format_version=fragment.state_codec?28:21;result.state_codec=fragment.state_codec;result.output_lineage=fragment.output_lineage;
         for(auto &lineage:result.output_lineage) {
             const auto source=std::find_if(result.sources.begin(),result.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
             if(source==result.sources.end() || lineage.source.field>=source->schema.size() || lineage.output>=result.output_schema.size())
@@ -232,6 +232,8 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::GroupedUnionLocal) result.format_version = 24;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartialWindow) result.format_version = 25;
     if(fragment.partition_pairs){result.partition_pairs=true;result.format_version=27;}
+    if (fragment.state_codec && fragment.window && fragment.partitioning &&
+        fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||
