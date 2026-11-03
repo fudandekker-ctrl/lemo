@@ -4542,8 +4542,9 @@ print(json.dumps(result))
             assert query('EXECUTE extrema_argument(2)')==[['0','2','0'],['1','2','1'],['2','2','2'],['3','3','2']];query('DEALLOCATE extrema_argument')
             for name in ['GREATEST','LEAST']:
                 rows,errors,_,_=client.query('SELECT '+name+'(NULL::INTEGER,mod(1,id-id)) AS v FROM business.items LIMIT 1')
-                assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
-                rows,errors,_,_=client.query('SELECT '+name+'(wide,fraction) FROM business.money LIMIT 1')
+                assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
+                native_baseline('SELECT '+name+'(wide,fraction) FROM business.money ORDER BY id')
+                rows,errors,_,_=client.query('SELECT '+name+'(CAST(wide AS DECIMAL(38,10)),fraction) FROM business.money LIMIT 1')
                 assert not rows and errors and 'range' in errors[0]['M'].lower(),(rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             query('SET ROLE cspark_reader');query('PREPARE extrema_acl AS SELECT GREATEST(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
@@ -4589,8 +4590,9 @@ print(json.dumps(result))
             assert query('EXECUTE nullif_argument(2)')==[['0'],['1'],[None],['3']]
             assert query('EXECUTE nullif_argument(NULL)')==[['0'],['1'],['2'],['3']];query('DEALLOCATE nullif_argument')
             assert query('SELECT NULLIF(NULL::INTEGER,mod(1,id-id)) AS v FROM business.items LIMIT 1')==[[None]]
-            for sql in ['SELECT NULLIF(CASE WHEN id>=0 THEN NULL::INTEGER ELSE id END,mod(1,id-id)) AS v FROM business.items LIMIT 1','SELECT NULLIF(mod(1,id-id),id) AS v FROM business.items']:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and 'division by zero' in errors[0]['M'],(sql,rows,errors)
+            native_baseline('SELECT NULLIF(CASE WHEN id>=0 THEN NULL::INTEGER ELSE id END,mod(1,id-id)) AS v FROM business.items LIMIT 1')
+            for sql in ['SELECT NULLIF(mod(1,id-id),id) AS v FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(sql,rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             query('SET ROLE cspark_reader');query('PREPARE nullif_acl AS SELECT NULLIF(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
             query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
