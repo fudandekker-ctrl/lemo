@@ -4,12 +4,13 @@
 
 ## 一次部署、常驻运行
 
-先按 README bootstrap 固定的 PG 17.4 / DuckDB 并构建，`build/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认安装到 `.deps/pg-portal`，原 `.deps/pg` 保留。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
+先按 README 执行 `python3 scripts/prepare_dev.py`，`build/test-runner/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/master --shared-table orders=/absolute/orders.parquet --frontend-role "$USER"
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
-python3 scripts/pg_frontend.py init runs/frontend --master 127.0.0.1:19090 --password-file /secure/pg-password --socket-dir /tmp/cspark-frontend --port 55432
+./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/master --shared-table orders=/absolute/orders.parquet --frontend-role "$USER"
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
+PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
+python3 scripts/pg_frontend.py init runs/frontend --deps "$PG_DEPS" --module "$PWD/build/test-runner/cspark_pg.so" --master 127.0.0.1:19090 --password-file /secure/pg-password --socket-dir /tmp/cspark-frontend --port 55432
 python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password
 python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
 psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT SUM(amount) FROM business.orders'
@@ -85,8 +86,10 @@ PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核
 
 ```sh
 python3 scripts/bootstrap_pg.py --deps .deps/pg-sql-inline
-cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-sql-inline" -UCSPARK_PQ_LIBRARY
-cmake --build build
+python3 scripts/run_tests.py --tests module_boundaries --prepare-target cspark --prepare-target cspark_pg \
+  --pg-deps "$PWD/.deps/pg-sql-inline" --list
+python3 scripts/run_tests.py --tests module_boundaries --prepare-target cspark --prepare-target cspark_pg \
+  --pg-deps "$PWD/.deps/pg-sql-inline" --prepare-only
 ```
 
 当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包含 CONCAT_WS 单参数和多参数 COUNT 兼容签名。旧部署不自动注册；升级通过新 frontend 目录完成，不修改旧安装。干净安装可以使用默认依赖目录。部署前核对 PG、模块与配置匹配；原函数权限须在规范化前保存，并在 Portal 使用时重新检查；不能仅检查降低后的实现函数。

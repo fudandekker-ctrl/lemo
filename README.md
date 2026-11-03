@@ -13,16 +13,14 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v2.0.0、PostgreSQL 17.4 和 gRPC 1.76.0，安装脚本校验摘要。普通查询运行时需要已部署的常驻 PG frontend；Python 用于 bootstrap/部署和测试 fixture，不在正常编译/执行热路径。PG 模块不链接 DuckDB。
 
 ```sh
-python3 scripts/bootstrap_duckdb.py --cpp
-python3 scripts/bootstrap_pg.py
-python3 scripts/bootstrap_grpc.py --destination .deps/test-runner/grpc-1.76.0
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
+python3 scripts/prepare_dev.py
 ```
 
 Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/reference/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
 
-开发与验收的环境准备、注册检查和测试统一使用 `python3 scripts/run_tests.py`；上面的 bootstrap 命令用于部署说明，不代替测试入口。先用 `--list` 检查选择，再通过 `--suite ut|it|system|all`、`--tests`、`--jobs` 和 `--build-jobs` 控制范围与并发。完整参数、隔离与报告规则见[统一测试入口](docs/testing/runner.md)。
+开发准备和编译固定使用上面的入口，制品在 `build/test-runner/`；只需依赖环境时加 `--dependencies-only`。默认从独立用户缓存消费已校验的依赖包，删除旧 worktree 不影响包。首次制包、依赖或工具链变化需要额外时间；源码改变后的项目编译/链接也不属于几秒环境命中的承诺。根 CMake 拒绝绕过受管入口的直接配置。
+
+注册检查和测试统一使用 `python3 scripts/run_tests.py`，与开发入口使用同一依赖包。先用 `--list` 检查选择，再通过 `--suite ut|it|e2e|tooling|all`、`--tests`、`--jobs` 和 `--build-jobs` 控制范围与并发。完整参数、隔离与报告规则见[统一测试入口](docs/testing/runner.md)。
 
 依赖下载支持 macOS 和 Linux amd64/arm64；Linux 环境准备见[验证指南](docs/testing/environments/linux.md)，历史 Ubuntu ARM64 证据见[记录](docs/history/linux-validation.md)。平台下载支持不等于当前制品已在全部平台验证，Windows 进程启动尚不支持。
 
@@ -33,15 +31,15 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 先生成演示文件：
 
 ```sh
-./build/cspark demo-data runs/input
+./build/test-runner/cspark demo-data runs/input
 ```
 
 分别在三个终端运行，目录须为各进程独立使用：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=runs/input/a.parquet --shared-table orders=runs/input/b.parquet --frontend-role "$USER"
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=runs/input/a.parquet --shared-table orders=runs/input/b.parquet --frontend-role "$USER"
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
 AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验和运行期间的失败重试保持生效；不提供 master 重启后的旧查询恢复。
@@ -51,7 +49,8 @@ AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关
 另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
 
 ```sh
-python3 scripts/pg_frontend.py init runs/frontend --master 127.0.0.1:19090 --socket-dir /tmp/cspark-frontend --password-file /secure/pg-password
+PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
+python3 scripts/pg_frontend.py init runs/frontend --deps "$PG_DEPS" --module "$PWD/build/test-runner/cspark_pg.so" --master 127.0.0.1:19090 --socket-dir /tmp/cspark-frontend --password-file /secure/pg-password
 python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password
 python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
 psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'

@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CSPARK_MANAGED_BUILD)
+  message(FATAL_ERROR "Use python3 scripts/prepare_dev.py for daily builds, or scripts/run_tests.py for selected tests; direct configuration bypasses dependency package checks")
+endif()
 project(cspark LANGUAGES C CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_STANDARD 17)

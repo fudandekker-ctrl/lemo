@@ -6,6 +6,9 @@ import unittest
 from unittest.mock import patch
 
 import build_cache
+import dependency_reuse
+import prepare_dev
+import native_package
 
 
 class Contracts(unittest.TestCase):
@@ -68,6 +71,161 @@ class Contracts(unittest.TestCase):
             self.assertEqual(build_cache.launcher('off'), '')
             with self.assertRaises(RuntimeError):
                 build_cache.launcher('ccache')
+
+    def test_worktree_discovery_keeps_current_first_and_preserves_spaces(self):
+        with tempfile.TemporaryDirectory(prefix='dependency reuse ') as tmp:
+            root = Path(tmp).resolve()
+            output = 'worktree /other checkout\0HEAD abc\0\0worktree ' + str(root) + '\0\0'
+            with patch.object(dependency_reuse.subprocess, 'check_output', return_value=output):
+                self.assertEqual(dependency_reuse.checkouts(root), [root, Path('/other checkout')])
+            with patch.object(dependency_reuse.subprocess, 'check_output', side_effect=OSError):
+                self.assertEqual(dependency_reuse.checkouts(root), [root])
+
+    def test_reuse_skips_wrong_identity_and_rejects_modified_explicit_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            first = root / '.deps/test-runner/grpc-builds/a/install'
+            second = root / '.deps/test-runner/grpc-builds/b/install'
+            for prefix, identity in [(first, {'compiler': 'old'}), (second, {'compiler': 'current'})]:
+                prefix.mkdir(parents=True)
+                (prefix / 'lib.a').write_bytes(b'compiled')
+                (prefix / 'cspark-build-receipt.json').write_text(json.dumps({
+                    'identity': identity, 'files': {'lib.a': build_cache.sha(prefix / 'lib.a')}}))
+            with patch.object(build_cache, 'identity', return_value={'compiler': 'current'}):
+                self.assertEqual(dependency_reuse.grpc_install(root, [root], 'Debug'), second)
+                (second / 'lib.a').write_bytes(b'changed')
+                self.assertIsNone(dependency_reuse.grpc_install(root, [root], 'Debug'))
+                with self.assertRaisesRegex(build_cache.BuildCacheError, 'Read-only'):
+                    dependency_reuse.grpc_install(root, [root], 'Debug', second)
+
+    def test_daily_preparation_previews_same_targets_and_propagates_failure(self):
+        from types import SimpleNamespace
+        with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py', '--build-jobs', '2']), \
+                patch.object(prepare_dev, 'default_jobs', return_value=(2, 2)), \
+                patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(prepare_dev.main(), 0)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[0][:-1], commands[1][:-1])
+            self.assertEqual([c[-1] for c in commands], ['--list', '--prepare-only'])
+            self.assertIn('cspark_pg', commands[1])
+            self.assertIn('cspark', commands[1])
+        with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py']), \
+                patch.object(prepare_dev, 'default_jobs', return_value=(2, 2)), \
+                patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=2)) as run:
+            self.assertEqual(prepare_dev.main(), 2)
+            self.assertEqual(run.call_count, 1)
+
+    def test_package_archive_survives_producer_deletion_and_detects_corruption(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            producer = root / 'producer'; producer.mkdir()
+            (producer / 'library.a').write_bytes(b'compiled dependency')
+            expected = {'compiler': 'fixed'}
+            native_package.seal(producer, expected)
+            archive = root / 'kit.tar.gz'
+            native_package.export_archive(producer, archive)
+            shutil.rmtree(producer)
+            consumer = root / 'consumer'; consumer.mkdir()
+            native_package.unpack(archive, consumer, expected)
+            self.assertTrue(native_package.verify(consumer, expected))
+            self.assertFalse(native_package.verify(consumer, {'compiler': 'different'}))
+            artifact = consumer / 'library.a'
+            artifact.chmod(0o644); artifact.write_bytes(b'corrupted'); artifact.chmod(0o444)
+            self.assertFalse(native_package.verify(consumer, expected))
+
+    def test_archive_rejects_escape_and_symlinks(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name, kind in [('../escape', tarfile.REGTYPE), ('link', tarfile.SYMTYPE)]:
+                archive = root / 'bad.tar.gz'
+                with tarfile.open(archive, 'w:gz') as bundle:
+                    member = tarfile.TarInfo(name); member.type = kind
+                    member.linkname = '/outside'
+                    bundle.addfile(member)
+                target = root / 'target'; target.mkdir(exist_ok=True)
+                with self.assertRaisesRegex(native_package.PackageError, 'Invalid'):
+                    native_package.unpack(archive, target, {})
+            self.assertFalse((root / 'escape').exists())
+
+    def test_concurrent_package_publication_builds_once_and_restores_archive(self):
+        import concurrent.futures
+        import shutil
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(); checkout = root / 'checkout'; checkout.mkdir()
+            args = SimpleNamespace(build_type='Debug', dependency_cache=root / 'cache')
+            expected = {'compiler': 'fixed'}
+            calls = []
+            def build(env, destination, identity):
+                calls.append(destination)
+                (destination / 'lib.a').write_bytes(b'compiled')
+                native_package.seal(destination, identity)
+            with patch.object(native_package, 'identity', return_value=expected), \
+                    patch.object(native_package, 'checkouts', return_value=[checkout]), \
+                    patch.object(native_package, 'make_kit', side_effect=build):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    paths = list(pool.map(lambda _: native_package.acquire(
+                        SimpleNamespace(root=checkout, args=args), True), range(2)))
+                self.assertEqual(paths[0], paths[1])
+                self.assertEqual(len(calls), 1)
+                shutil.rmtree(paths[0])
+                restored = native_package.acquire(SimpleNamespace(root=checkout, args=args), True)
+                self.assertTrue(native_package.verify(restored, expected))
+                self.assertEqual(len(calls), 1)
+
+    def test_macos_pg_dependency_relocation_is_loader_relative_and_resigned(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / 'install'; (install / 'bin').mkdir(parents=True)
+            binary = install / 'bin/psql'; binary.write_bytes(b'\xcf\xfa\xed\xfe')
+            calls = []
+            def command(argv, **kwargs):
+                calls.append(list(map(str, argv)))
+                return SimpleNamespace(stdout='psql:\n /old/install/lib/libpq.5.dylib (compatibility version 5.0)\n')
+            with patch.object(native_package.platform, 'system', return_value='Darwin'):
+                native_package.relocate_pg(install, Path('/old/install'), command)
+            self.assertEqual(calls[1], ['install_name_tool', '-change', '/old/install/lib/libpq.5.dylib',
+                                       '@loader_path/../lib/libpq.5.dylib', str(binary)])
+            self.assertEqual(calls[2][0], 'codesign')
+
+    def test_failed_package_creation_is_not_published(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(); checkout = root / 'checkout'; checkout.mkdir()
+            args = SimpleNamespace(build_type='Debug', dependency_cache=root / 'cache')
+            expected = {'compiler': 'fixed'}
+            with patch.object(native_package, 'identity', return_value=expected), \
+                    patch.object(native_package, 'checkouts', return_value=[checkout]), \
+                    patch.object(native_package, 'make_kit', side_effect=native_package.PackageError('interrupted')):
+                with self.assertRaisesRegex(native_package.PackageError, 'interrupted'):
+                    native_package.acquire(SimpleNamespace(root=checkout, args=args), True)
+            key = native_package.key_for(expected)
+            self.assertFalse((args.dependency_cache / key).exists())
+            self.assertFalse((args.dependency_cache / (key + '.tar.gz')).exists())
+
+    def test_linux_pg_relocation_uses_origin_without_source_prefix(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / 'install'; (install / 'bin').mkdir(parents=True)
+            binary = install / 'bin/psql'; binary.write_bytes(b'\x7fELF')
+            calls = []
+            def command(argv, **kwargs):
+                calls.append(list(map(str, argv)))
+                return SimpleNamespace(stdout='/old/install/lib:/usr/lib\n', returncode=0)
+            with patch.object(native_package.platform, 'system', return_value='Linux'), \
+                    patch.object(native_package.shutil, 'which', return_value='/usr/bin/patchelf'):
+                native_package.relocate_pg(install, Path('/old/install'), command)
+            self.assertEqual(calls[-1], ['patchelf', '--set-rpath', '$ORIGIN/../lib:/usr/lib', str(binary)])
+
+    def test_pkgconfig_relocates_absolute_include_and_library_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pc = root / 'absl.pc'
+            pc.write_text('prefix=/old/install\nlibdir=/old/install/lib\nincludedir=/old/install/include\n')
+            native_package.relocate_pkgconfig(root, Path('/old/install'))
+            self.assertEqual(pc.read_text(), 'prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n')
 
 
 if __name__ == '__main__':

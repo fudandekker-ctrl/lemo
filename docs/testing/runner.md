@@ -2,6 +2,14 @@
 
 仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。
 
+日常 C++ + PG 开发准备只需从仓库根目录执行：
+
+```sh
+python3 scripts/prepare_dev.py
+```
+
+该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 构建 `build/test-runner/cspark` 与 `build/test-runner/cspark_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--dependencies-only`，它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `CSPARK_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
+
 ## 选择范围与模式
 
 ```sh
@@ -43,6 +51,11 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |
 | `--cache-from DEPS` | 从另一安装只读复制下载归档，仍交给已有 bootstrap 检查固定摘要；不复制构建或查询数据 |
 | `--pg-deps / --duckdb-root / --extensions-dir / --test-python` | 显式只读复用安装。版本/摘要不匹配则拒绝，绝不向该路径执行安装或修复 |
+| `--dependency-reuse auto/off` | 默认 auto，使用 worktree 外的独立依赖包；off 只使用当前 checkout 或显式路径，不能作为日常提速路径 |
+| `--dependency-cache PATH` | 独立包缓存，默认 `~/.cache/cspark/native-v1`，也可由 `CSPARK_DEPENDENCY_CACHE` 指定；禁止放在 Git 登记的任一 worktree 内 |
+| `--dependency-archive PATH` | 缓存缺失时导入匹配本机平台/工具链/配方的 `.tar.gz` 依赖包，逐文件核验后发布，不编译依赖 |
+| `--native-package-only` | runner 的仅依赖准备模式，须配合 native 选择和 `--prepare-only`；日常使用 `prepare_dev.py --dependencies-only` |
+| `--grpc-prefix PATH` | 显式只读 gRPC 安装，核对完整构建身份和实际文件摘要；须使用 cached 模式，不匹配即拒绝 |
 | `--venv-python PATH` | 用于新建隔离测试环境的 Python ≥3.11；与只读 --test-python 互斥。默认探测当前解释器与 PATH 中可用的 3.12/3.11/3.13 |
 | `--java-home / --metadata-compiler` | 指定 JDK 17、独立元信息 C++23 编译器 |
 
@@ -136,7 +149,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 仅选择 `module_boundaries` / `console_diagnostics` 这些 CTest 脚本检查且未追加运行制品时，runner 用 `CSPARK_SCRIPT_TESTS_ONLY` 注册同一脚本命令，默认构建目录为 `build/test-runner-scripts`，不进入 frontend/引擎依赖准备。该依赖选择与层级独立，Console 诊断归 UT；选入需要引擎的测试或追加 `--prepare-target` 时沿完整构建准备并注册。源码分类、实际注册和资源检查仍执行，构建回执区分这两种配置。
 
-入口的安装、构建和报告使用本 checkout 的 `.deps/test-runner/`、`build/test-runner/` 和 `runs/test-runner/`（固定 Iceberg bootstrap 的不可变下载/源码仍在本 checkout `.deps/`）。拒绝将写入路径通过 symlink 指向其他 checkout。同一 checkout 的 runner 用非阻塞锁排他，重复启动立即报错。中断只终止自己创建的子进程组，不使用全局 kill 或清理其他终端的进程。
+新建安装、构建和报告使用本 checkout 的 `.deps/test-runner/`、`build/test-runner/` 和 `runs/test-runner/`（固定 Iceberg bootstrap 的不可变下载/源码仍在本 checkout `.deps/`）；校验通过的现有原生安装可以只读复用。拒绝将写入路径通过 symlink 指向其他 checkout。同一 checkout 的 runner 用非阻塞锁排他，重复启动立即报错。中断只终止自己创建的子进程组，不使用全局 kill 或清理其他终端的进程。
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。pip/Maven 可以按原配置使用下载缓存，不修改其他虚拟环境、已安装依赖或构建制品。
 
@@ -201,8 +214,18 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、准备脚本/构建配方、编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
 
-依赖构建与安装仍由当前工作区拥有，不借用其他活跃 worktree 的对象目录。不同工具链、依赖配方或构建类型独立建缓存；未实现跨工作区二进制依赖包复用。`--grpc-build embedded` 可显式使用原嵌入构建方式；切换模式会改变主工程依赖身份，须重新准备。已有主构建目录不自动删除。编译器切换若使 CMake 重置并丢失命令行选项，runner 在构建前至多重放一次完整配置并核对 launcher/依赖前缀，避免静默回退为嵌入构建。`--cache-from` 仍仅按原规则只读复用归档。
+默认 `--dependency-reuse auto` 使用独立用户缓存中的 `<identity>/` 安装包及 `<identity>.tar.gz` 归档，附归档 SHA-256。身份包含 gRPC 固定来源/编译器/系统/SDK/构建参数、PG/DuckDB 准备配方和 Portal 补丁摘要、包格式与制包配方摘要。命中时逐文件检查实际 SHA-256 和权限，不以时间戳代替字节校验；不解压归档、不访问生产方安装或 build。修改过的包拒绝使用并保留现场，不原地修复。
 
-该实现采用固定 gRPC 1.76.0 `BUILDING.md` 与 `test/distrib/cpp/run_distrib_test_cmake_module_install.sh` 的 module 依赖安装及下游 package 导入方式，未更改 gRPC 版本、来源校验或运行时协议，不运行上游发行测试。runner 报告记录编译 launcher、依赖安装路径，以及各准备/构建命令墙钟耗时。缓存和回执边界检查入口为 `build_cache`。
+首次缓存缺失时，优先导入指定归档或缓存内归档；无归档才将当前/其他已登记 worktree 中通过既有来源检查的安装迁入独立包，仍无合格安装则由 runner 在当前 checkout 构建。迁入只读生产方安装，包保存自己的库、头文件、工具和来源回执，使用复制而非符号链接或借用 build。PG 初始迁入沿既有版本/补丁检查，不能倒推出旧 PG 构建具有完整工具链证明；迁入后的包拥有逐文件摘要。每个身份独立加锁，暂存、核验及归档完成后原子发布，并发消费者不会读半成品；删除生产方 worktree 不影响包。失败不发布目录，原安装不改写。缓存不随 worktree 清理而删除，不自动回收已发布包。
+
+gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为相对前缀；PG 保留 `pg_config`/运行时路径重定位，制包时将动态库引用改为 loader-relative。macOS 用 `install_name_tool` 并重签修改后的文件；Linux 制包需要已安装的 `patchelf`，消费已有包无需再次修正二进制。系统库、OS/架构和工具链兼容性仍需满足，不是跨平台通用包。独立 metadata 的 C++23 依赖仍按原工具链独立构建，不复用主工程的 gRPC 二进制。
+
+可复制归档与 SHA-256 到另一环境，再执行 `python3 scripts/prepare_dev.py --dependencies-only --dependency-archive /artifacts/IDENTITY.tar.gz`。配方/工具链不匹配会拒绝导入。显式 `--pg-deps`、`--duckdb-root` 或 `--grpc-prefix` 是特殊部署/诊断路径，会关闭自动整包选择；调用者仍须保留这些显式路径，不能将其当作独立包保证。
+
+准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_package` 和各 `commands[].seconds` 可区分这些成本。
+
+`--grpc-build embedded` 可显式使用原嵌入构建方式；切换模式会改变主工程依赖身份，须重新准备。已有主构建目录不自动删除。编译器切换若使 CMake 重置并丢失命令行选项，runner 在构建前至多重放一次完整配置并核对 launcher/依赖前缀，避免静默回退为嵌入构建。`--cache-from` 仍仅按原规则只读复用归档。
+
+源码依据为固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `BUILDING.md`、CMake 包导出和 `test/distrib/cpp/run_distrib_test_cmake_module_install.sh`；PG 17.4 的 `src/bin/pg_config/pg_config.c`、`src/port/path.c::make_relative_path`、`src/Makefile.shlib` 及安装 PGXS 的 `Makefile.global`。采用安装后消费和 PG 原有路径重定位，新增包锁、回执、归档及平台动态库修正；未改变运行时协议。未运行上游发行测试，也未检查出上游覆盖本项目整包生命周期的测试；包迁移/损坏/并发/恢复由本项目 `build_cache` 契约检查，真实运行边界按实际所选测试报告。
 
 当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `physical_pipeline_test.cpp` 的计划合同和场景构造，以及 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。

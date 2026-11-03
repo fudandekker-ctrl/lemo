@@ -228,6 +228,11 @@ def parser():
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
+    result.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto', help='Use independent native package cache; off keeps checkout-local preparation')
+    result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/cspark/native-v1)')
+    result.add_argument('--dependency-archive', type=Path, help='Import a matching relocatable dependency archive on a cache miss')
+    result.add_argument('--native-package-only', action='store_true', help='Prepare native dependency kit without compiling project targets; requires --prepare-only')
+    result.add_argument('--grpc-prefix', type=Path, help='Read-only gRPC install with matching build identity and artifact checksums')
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
     result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
     result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
@@ -358,9 +363,10 @@ class Runner:
         cache_launcher = build_cache.launcher(self.args.compiler_cache)
         dependency_prefix = ''
         if 'native' in features and hasattr(environment, 'grpc') and not script_tests_only and self.args.grpc_build == 'cached':
-            dependency_prefix = str(build_cache.grpc_package(self.root, environment.grpc,
+            reused_prefix = getattr(environment, 'grpc_prefix', '')
+            dependency_prefix = str(reused_prefix or build_cache.grpc_package(self.root, environment.grpc,
                 self.args.build_type, self.args.build_jobs, cache_launcher, self.command, prepare))
-            if prepare:
+            if prepare and not reused_prefix:
                 # The verified install is the reusable artifact. Object files in
                 # this dedicated staging tree are redundant after installation.
                 staging = local_path(self.root, Path(dependency_prefix).parent / 'build')
@@ -388,6 +394,7 @@ class Runner:
             self.build.mkdir(parents=True, exist_ok=True)
             (self.build / 'test-runner.json').write_text(json.dumps({'root': str(self.root), 'status': 'configuring'}))
             configure = ['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
+                          '-DCSPARK_MANAGED_BUILD=ON',
                           '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
                           '-DCSPARK_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
                           '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
@@ -512,6 +519,8 @@ class Runner:
         return all(r['status'] == 'passed' for r in self.report['results'])
 
     def run(self):
+        if self.args.native_package_only and not (self.args.prepare_only or self.args.list):
+            raise EnvironmentError('--native-package-only requires --prepare-only')
         if self.args.prepare_target and not (self.args.prepare_only or self.args.list):
             raise EnvironmentError('--prepare-target requires --prepare-only')
         commands, selection = self.selection()
@@ -552,6 +561,14 @@ class Runner:
                 if features:
                     environment.ensure(features, prepare=True)
                     self.report['dependencies'] = environment.identity(features)
+                    if hasattr(environment, 'package_info'):
+                        self.report['native_package'] = environment.package_info
+                if self.args.native_package_only:
+                    if not hasattr(environment, 'package_info'):
+                        raise EnvironmentError('--native-package-only requires native selection and automatic package reuse without explicit dependency overrides')
+                    self.report['prepared_scope'] = 'native-dependencies'
+                    self.report['status'] = 'prepared'
+                    return 0
                 if needs_engine:
                     self.prepare_build(environment, features, commands, selection, prepare=True)
                 self.report['source_sha256'] = source_fingerprint(self.root)
