@@ -594,6 +594,7 @@ public:
             (spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
             spec.semantic_families == std::vector<std::string>{"grouping_sets_input"} ||
             spec.semantic_families == std::vector<std::string>{"compressed_aggregate"} ||
+            spec.semantic_families == std::vector<std::string>{"private_aggregate"} ||
             spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"});
         const bool evaluation = spec.reason == SingleRegionReason::ClosedEvaluation &&
             (spec.semantic_families == std::vector<std::string>{"evaluation_demand"} ||

@@ -39,6 +39,7 @@ public:
             if (command == worker_rpc::inventory_command) {
                 WorkerResourceConfig resources; resources.slots = 64; resources.threads = 1; resources.memory_bytes = 268435456;
                 std::ostringstream out;
+                // This fixture tests scheduling scale, not old Task capability rejection.
                 out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" " << WorkerInventory{}.task_protocol << ' ' << WorkerInventory{}.remote_protocol << " \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
                     << std::quoted(encode_worker_resources(resources)) << " 0 0";
                 return RpcResponse{0, out.str()};

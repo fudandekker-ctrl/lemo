@@ -6,7 +6,15 @@ PG remains the frontend: analyzed grouping clauses are expanded to ordered group
 
 The native builder copies these sets into DuckDB `GroupByNode`. It constructs `OperatorExpression(GROUPING_FUNCTION)` and an INTEGER cast for the PG result type. DuckDB's Binder validates membership in the group expressions, and owns the bitmap and aggregate semantics. A normal scalar FunctionExpression named grouping would bypass DuckDB's actual parser/Binder entry point and is deliberately not used.
 
-Multiple grouping sets, GROUPING functions, and a single incomplete grouping set do not acquire an ordinary hash-group distribution proof. Existing lowering supplies complete Single/Gather inputs; existing partial-state eligibility rejects these cases. A single complete ordinary grouping set can retain its existing proof. The worker already serializes LogicalAggregate grouping sets/functions, so this change requires no new Task protocol.
+The distributed compiler now defaults to shared-input independent aggregate branches, preserving set occurrences and synthetic NULLs before ordinary PP preparation; [optimizer policy](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式) owns the algorithm and independent switches. Each branch acquires its own proven aggregate distribution. With that optional policy disabled, residual grouping sets retain the original complete Single/Gather or kernel-selected state cascade. No Task protocol changes are required.
+
+## 当前本地验证（2026-11-03）
+
+分布式默认策略、保守开关及开源适配差异归[优化器策略](../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。本轮无 SQL/表名特例，无 Worker wire 或状态权威变更。新增真实双 Worker 场景覆盖重复/空集合、实际 NULL、空输入、GROUPING、DISTINCT/FILTER/HAVING、Join 上 IN/NOT IN 含 NULL 及两项开关组合；保守 kernel/state 冻结反例通过显式关闭新策略继续验证。
+
+最终原生范围报告 `runs/test-runner/20261102T165946Z-9ae244d5/report.json`：31 个主工程测试通过，documentation 6 项通过、0 错误/0 review hints。最终本地双 Worker、SF0.01、AQE-on TPC-DS 99 报告 `runs/tpcds-local-0a0qv13y/observation/report.json`：99/99 成功，90 ordered_equal、9 bag_equal；统一入口报告 `runs/test-runner/20261102T170144Z-cc98e7de/report.json` 通过，未改变原查询时限。
+
+同一二进制、同一 SF0.01 数据的 Q18 单次配置对照：保守开关（distributed-grouping-sets=off,in-clause=on）请求 3.188 秒、17 Stage/30 Task；默认请求 1.753 秒、14 Stage/18 Task，两者均 ordered_equal。合成 NULL 等语义由上述 oracle 与聚焦矩阵验证；这是本地小规模观测，不是稳定性能基准或远端 SF10 结果。未执行上游测试，未验证万节点、HA、内存极限或远端吞吐。
 
 ## Inspected upstream evidence and adaptation
 

@@ -11,6 +11,14 @@ public:
 };
 // Worker protocol client. Generic RPC and artifact transfer are inherited.
 class NetworkClient : public RpcClient {
+    // Only the registered Backend can supply this session's negotiated
+    // capability. Standalone callers retain the Inventory probe.
+    friend class NetworkSchedulerBackend;
+    std::future<int> submit_registered_async(const std::string &incarnation,
+        const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed);
+    std::future<int> start_submit_async(const std::string &incarnation, const RemoteTask &task,
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe);
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
     WorkerTimings timings();

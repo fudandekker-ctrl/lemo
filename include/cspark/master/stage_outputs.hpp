@@ -13,6 +13,8 @@ class StageOutputTracker {
 public:
     StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
                        const std::filesystem::path &directory);
+    StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string digest,
+                       const std::filesystem::path &directory);
     ~StageOutputTracker();
     void selected(SelectedStageOutput output);
     void register_selected(SelectedStageOutput output);

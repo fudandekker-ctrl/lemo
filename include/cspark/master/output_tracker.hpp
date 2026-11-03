@@ -26,6 +26,7 @@ struct TrackedOutputBlock {
 class OutputTracker {
 public:
     OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
+    OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string plan_sha256);
     // Idempotent for identical metadata. A valid selection cannot be replaced.
     bool register_selected(SelectedTaskOutput selected);
     // Borrowed until the next adaptive replacement; never retain across a control turn.

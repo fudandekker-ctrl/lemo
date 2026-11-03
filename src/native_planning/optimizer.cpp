@@ -12,7 +12,9 @@ const Rule rules[] = {
     {NativeOptimizerRule::UnusedColumns,"unused-columns",duckdb::OptimizerType::UNUSED_COLUMNS},
     {NativeOptimizerRule::JoinOrder,"join-order",duckdb::OptimizerType::JOIN_ORDER},
     {NativeOptimizerRule::BuildSideProbeSide,"build-side-probe-side",duckdb::OptimizerType::BUILD_SIDE_PROBE_SIDE},
-    {NativeOptimizerRule::TopN,"top-n",duckdb::OptimizerType::TOP_N}
+    {NativeOptimizerRule::TopN,"top-n",duckdb::OptimizerType::TOP_N},
+    {NativeOptimizerRule::InClause,"in-clause",duckdb::OptimizerType::IN_CLAUSE},
+    {NativeOptimizerRule::GroupingSets,"grouping-sets",duckdb::OptimizerType::GROUPING_SETS}
 };
 const Rule &rule_for(NativeOptimizerRule value) {
     for(const auto &rule:rules)if(rule.rule==value)return rule;
@@ -20,6 +22,7 @@ const Rule &rule_for(NativeOptimizerRule value) {
 }
 }
 void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string &name,bool enabled) {
+    if(name=="distributed-grouping-sets"){options.rules[NativeOptimizerRule::DistributedGroupingSets]=enabled;return;}
     if(name=="window-group-limit"){options.rules[NativeOptimizerRule::WindowGroupLimit]=enabled;return;}
     for(const auto &rule:rules)if(name==rule.name){options.rules[rule.rule]=enabled;return;}
     throw std::invalid_argument("unknown native optimizer rule: "+name);
@@ -27,7 +30,7 @@ void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string
 void apply_native_optimizer_options(duckdb::DBConfig &config,const NativeOptimizerOptions &options) {
     duckdb::set<duckdb::OptimizerType> disabled;
     for(const auto &[rule,enabled]:options.rules) {
-        if(rule==NativeOptimizerRule::WindowGroupLimit)continue; // Distributed LP→PP rule, not a kernel optimizer.
+        if(rule==NativeOptimizerRule::WindowGroupLimit || rule==NativeOptimizerRule::DistributedGroupingSets)continue; // Distributed LP→PP rule, not a kernel optimizer.
         const auto kernel=rule_for(rule).kernel;
         if(!enabled)disabled.insert(kernel);
     }

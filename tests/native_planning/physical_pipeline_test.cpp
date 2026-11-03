@@ -37,6 +37,10 @@
 #include <duckdb/common/types/data_chunk.hpp>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
+#include <cstdlib>
 #include <iostream>
 #include "cspark/master/planning.hpp"
 #include "cspark/master/plan_comparison.hpp"
@@ -908,6 +912,12 @@ void verify_shared_read_identities(const TableCatalog &tables) {
     });
 }
 void verify_closed_input_contracts(const TableCatalog &tables) {
+    // Keep exercising the conservative kernel/cascade contract when the
+    // independent distributed strategy is disabled.
+    PhysicalBuildOptions conservative;
+    conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
+    conservative.optimizer.rules[NativeOptimizerRule::InClause] = true;
+
     namespace p=cspark::physical;
     for(bool computed:{false,true}) {
         auto query=test::join_query_fixture(tables,"l","r");auto &block=query.native_blocks[0];
@@ -916,7 +926,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
         block.aggregation=true;block.groups={key};block.grouping_sets={{0},{},{0}};
         block.aggregates={{"sum",{TypeKind::Double},{cast_expression(test::query_column(query,2,"v"),{TypeKind::Double})}}};
         test::query_outputs(query,{{"key",key},{"total",test::aggregate_reference({TypeKind::Double},1)}});
-        auto build=build_native_physical_query(query,tables);
+        auto build=build_native_physical_query(query,tables,conservative);
         bool join=false,grouped=false,cascade=false;
         for(const auto &entry:build.plan.plan().nodes()) {
             for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
@@ -974,7 +984,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
         outer.projections={{"k",key},{"total",test::aggregate_reference({TypeKind::Double},1)}};
         outer.output_schema={{1,"k",key->type,true},{2,"total",{TypeKind::Double},true}};
         query.native_blocks.push_back(outer);query.native_root=query.native_blocks.size();
-        auto build=build_native_physical_query(query,tables);
+        auto build=build_native_physical_query(query,tables,conservative);
         bool grouped=false,cascade=false;
         for(const auto &entry:build.plan.plan().nodes()) {
             for(const auto &output:entry.second->outputs())for(const auto &column:output.columns)
@@ -1007,7 +1017,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
     outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};outer.output_schema=inner.output_schema;
     query.native_blocks={inner,outer};query.native_root=2;query.native_query_version=20;
-    auto build=build_native_physical_query(query,tables);
+    auto build=build_native_physical_query(query,tables,conservative);
     bool join=false,closed=false;
     for(const auto &entry:build.plan.plan().nodes()) {
         join=join||entry.second->kind()==p::PhysicalNodeKind::HashPartitionedJoin;
@@ -1036,9 +1046,15 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     });
 }
 void reject_grouping_sets_tampering(NativeQuery query, const TableCatalog &tables) {
+    // Keep exercising the conservative kernel/cascade contract when the
+    // independent distributed strategy is disabled.
+    PhysicalBuildOptions conservative;
+    conservative.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = false;
+    conservative.optimizer.rules[NativeOptimizerRule::InClause] = true;
+
     namespace p = cspark::physical;
     query.native_blocks.front().grouping_sets = {{0},{}};
-    auto build = build_native_physical_query(query,tables);
+    auto build = build_native_physical_query(query,tables,conservative);
     const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
         [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::GroupingSetsAggregate; });
     if(found==build.plan.plan().nodes().end()) {

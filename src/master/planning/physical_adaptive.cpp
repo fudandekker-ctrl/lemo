@@ -14,7 +14,7 @@ const PlanStage &stage(const ExecutionPlan &p,uint32_t id) {
 }
 PlanStage &stage(ExecutionPlan &p,uint32_t id) { return const_cast<PlanStage &>(stage(static_cast<const ExecutionPlan &>(p),id)); }
 uint64_t add(uint64_t a,uint64_t b) { require(b<=UINT64_MAX-a,"adaptive byte overflow");return a+b; }
-std::map<Block,uint64_t> checked_blocks(const ExecutionPlan &p,const Materialization &m) {
+std::map<Block,uint64_t> checked_blocks(const ExecutionPlan &p,const Materialization &m,const ValidatedAdaptivePlan *validated) {
     require(m.generation>0,"adaptive materialization is unversioned");
     std::map<uint32_t,ResultManifest> manifests;std::map<Block,uint64_t> result;
     for(const auto &b:m.blocks) {
@@ -23,7 +23,7 @@ std::map<Block,uint64_t> checked_blocks(const ExecutionPlan &p,const Materializa
         require(result.emplace(Block{b.producer.stage_id,b.producer.task_id,b.output.port,b.output.partition},b.output.bytes).second,"duplicate adaptive block");
     }
     std::vector<ResultManifest> selected;for(const auto &m:manifests)selected.push_back(m.second);
-    const auto stats=summarize_stage(p,m.statistics.query_id,m.statistics.plan_sha256,m.statistics.stage_id,selected);
+    const auto stats=summarize_stage(p,m.statistics.query_id,m.statistics.plan_sha256,m.statistics.stage_id,selected,validated);
     require(encode_stage_statistics(stats)==encode_stage_statistics(m.statistics),"adaptive blocks/statistics disagree");return result;
 }
 // All output layouts remain unchanged. Wide consumers get the new map domain;
@@ -86,8 +86,9 @@ bool rebind_consumers(const ExecutionPlan &original,AdaptiveResultPlan &r,
         }
     }return true;
 }
-bool candidate_fits(const ExecutionPlan &plan,const std::string &query) {
-    try { (void)encode_plan(plan,query);return true; }
+bool candidate_fits(AdaptiveResultPlan &candidate, const ValidatedAdaptivePlan *validated) {
+    try { candidate.snapshot=validated ? make_plan_snapshot(std::move(candidate.plan),candidate.query_id,validated->snapshot()) :
+        make_plan_snapshot(candidate.plan,candidate.query_id);return true; }
     catch(const PlanCapacityExceeded &) { return false; }
 }
 void append_input(PlanTask &task,PlanInputPort &port,const ProducerPartition &ref) {
@@ -96,18 +97,19 @@ void append_input(PlanTask &task,PlanInputPort &port,const ProducerPartition &re
 }
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &context,
     const ExecutionPlan &plan,uint32_t id,const Materialization &left,const Materialization &right,
-    const AdaptiveOptimizationOptions &options) {
+    const AdaptiveOptimizationOptions &options, const ValidatedAdaptivePlan *validated) {
     require(options.target_bytes>0 && options.skew_factor>0 && options.broadcast_bytes<=uint64_t(INT64_MAX),"invalid adaptive physical policy");
+    if (validated) require(validated->matches(plan,left.statistics.query_id),"physical AQE input differs from validated snapshot");
     const auto region=context.regions.find(id);
     if(region==context.regions.end() || (!options.broadcast && !options.skew))return {};
     const auto &sink=stage(plan,id);
     if(sink.table_output || sink.tasks.empty() || !sink.native_variants.empty() || !sink.native_fragment ||
-       encode_native_task_fragment(*sink.native_fragment)!=encode_native_task_fragment(region->second.original))return {};
+       !same_native_task_fragment(*sink.native_fragment,region->second.original))return {};
     const auto &request=region->second.request;
     const auto *join=dynamic_cast<const physical::HashPartitionedJoinNode *>(request.selected_node.get());
     if(!join || join->parameters().keys.size()!=1 || sink.tasks.front().input_ports.size()!=2)return {};
     if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
-    const auto l=checked_blocks(plan,left),rr=checked_blocks(plan,right);
+    const auto l=checked_blocks(plan,left,validated),rr=checked_blocks(plan,right,validated);
     std::map<Block,uint64_t> sizes=l;for(const auto &b:rr)require(sizes.emplace(b).second,"adaptive sources overlap");
     const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},exchanges[2]{};
     const auto &keys=region->second.keys;if(keys.size()!=2)return {};
@@ -179,7 +181,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 (void)replacement.selected_node->derive_output_properties(children);
                 result.selected_node=replacement.selected_node;
                 result.rule=AdaptiveRule::Broadcast;
-                if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result.plan,result.query_id))return {};return result;
+                if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
             }
         }
     }
@@ -233,6 +235,6 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     auto replacement=request;replacement.partition_pairs=true;const auto encoded=context.encode(replacement);
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
     updated.native_fragment=encoded.fragment;result.selected_node=request.selected_node;result.rule=AdaptiveRule::Skew;
-    if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result.plan,result.query_id))return {};return result;
+    if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
 }
 } // namespace cspark

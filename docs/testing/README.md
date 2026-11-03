@@ -71,6 +71,25 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
+## 当前回归基线与待恢复入口（2026-11-02）
+
+停止继续拆分，先恢复现有入口；浮点复合键、补覆盖和提速继续后置。默认 `all` 注册 154 个入口（主工程 144、独立 metadata 2、辅助检查 8），不含显式远程专项和手动 case。全部依赖已完成准备。提交 `ac02bd3c` 的一次完整回归为 139 通过、15 失败，报告 `runs/test-runner/20261102T104356Z-f8de0357/report.json`；这不是最新 main 的通过声明。
+
+合并远端后的 `602e17c7` 对 9 个未后置失败入口复核，4 通过、5 失败，报告 `runs/test-runner/20261102T111428Z-e04f99e4/report.json`。`master_control`、`consumption`、`transport_rpc`、`s3_scan` 通过；不据一次通过声称之前所有超时/失联根因已修复。Console 的 Parquet field ID 和 source layout 的位置 wire ID 适配已修复，合并前复核通过，合并后远端新增场景未包含在这 9 项中。
+
+容量测试模拟 Worker 的 Task 协议从硬编码 29 改为当前 `WorkerInventory` 默认值，保留原负载、deadline 和调度断言。实际原生片段要求更高协议，旧声明导致无兼容 offer；生产调度兼容性门禁保持。修复后 `scheduler_scale` 完整通过（5.49 秒），报告 `runs/test-runner/20261102T111937Z-2c7f7b01/report.json`。
+
+| 仍未恢复的入口 | 原因证据与最小修复方向 |
+|---|---|
+| `pg_native_subqueries`、`pg_aggregate_demand` | 求值域被选中后，`evaluation_closure` 对 scalar 守卫、内部类型与排序的证明不能承接实际 LP，返回能力拒绝而非原生执行错误。需按通用求值域资格逐项补齐证明，保留原生窗口、排序和 scalar COUNT/FIRST/CASE/error 的位置，不能全局放开校验或针对 SQL 特判 |
+| `pg_expression_exists` | ROLLUP 外的相关 scalar 子查询产生多个来源 occurrence，当前 GroupingSets 闭合区域要求唯一完整输入，实际 collect 不能证明。需区分分组输入域与分组后相关计算，保留合成 NULL、相关身份和基数错误，不能简单删除单输入校验 |
+| `hdfs_bridge` | 原 cancel-task 子进程 10 秒超时重复复现。线程采样中主线程在 future 退出等待，执行线程在 restore_native_task 的 httpfs 范围读取中等待；桥接停止后的新连接处理是待核对嫌疑，尚未确认最终根因。应核对绑定阶段取消、HTTP 重试与监听 socket 生命周期，使在途及后续请求均有界退出，不以加长测试超时处理 |
+| `pg_native_query_counts` | 已记录并后置的浮点 STRUCT 复合键问题，未改断言、未在本次 9 项复核中重跑 |
+
+HDFS 诊断报告 `runs/test-runner/20261102T112048Z-972b4375/report.json`，同目录 `hdfs-cancel.sample.txt` 保留线程证据。SQL 静态核对已读取固定 DuckDB v2.0.0 的 `plan_subquery.cpp` scalar COUNT/FIRST/CASE/error 构造和 `test_uncorrelated_scalar_subquery.test` 基数错误反例；没有运行上游测试，也没有改生产规划、取消或恢复机制。上述修复方向仍是方案，不是已实现能力。
+
+此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
+
 ## 1. 选择规则
 
 ### 基本原则

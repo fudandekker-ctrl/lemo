@@ -10,6 +10,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/executor/executor.hpp"
+#include <grpcpp/grpcpp.h>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -29,7 +30,8 @@ int wait(void *session,CsparkPgError &error){
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
     for(;;){auto n=cspark_pg_session_poll(session,&error);if(n)return n;check(std::chrono::steady_clock::now()<deadline,"gateway deadline");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
 }
-int main(){
+#include "status_retry_contracts.hpp"
+int main(int argc,char **argv){
     const auto root=fs::temp_directory_path()/("cspark-pg-gateway-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
@@ -37,6 +39,7 @@ int main(){
         DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
+        if(argc==2 && std::string(argv[1])=="--status-retry") {verify_status_retry(plan,file);fs::remove_all(root);return 0;}
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
         ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
             [&](const NativeQuery &p,uint32_t partitions,const std::string &role){

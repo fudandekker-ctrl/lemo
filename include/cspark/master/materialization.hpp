@@ -20,9 +20,10 @@ struct Materialization {
 class MaterializationState {
     friend class OutputTracker;
     MaterializationState(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
-    // Owned, codec-validated definition shared by output checks and statistics.
+    MaterializationState(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string plan_sha256);
+    // Immutable validated definition shared by output checks and statistics.
     // Borrow only within the serialized control turn; AQE replacement invalidates references.
-    const ExecutionPlan &plan() const noexcept { return plan_; }
+    const ExecutionPlan &plan() const noexcept { return plan_->plan(); }
     const Materialization &build(uint32_t dataset, const std::vector<ResultManifest> &selected);
     void discard(uint32_t dataset);
     const Materialization *ready(uint32_t dataset) const;
@@ -30,9 +31,9 @@ class MaterializationState {
         const ValidatedAdaptivePlan *validated = nullptr);
     // Uses only this owner's fixed plan; never revalidates the whole query graph.
     StageStatistics summarize_selected(uint32_t dataset, const std::vector<ResultManifest> &selected) const;
-    // Independent decoded state (or the writer's private decoded revision).
-    // No caller-owned mutable expression aliases enter this snapshot.
-    ExecutionPlan plan_;
+    // Immutable definition shared with the active query revision. Output facts
+    // and invalidation remain private to OutputTracker.
+    std::shared_ptr<const ExecutionPlanSnapshot> plan_;
     std::string query_, digest_;
     std::map<uint32_t, uint64_t> generations_;
     std::map<uint32_t, Materialization> ready_;

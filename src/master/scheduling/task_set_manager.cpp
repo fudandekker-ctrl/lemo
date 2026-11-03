@@ -3,11 +3,36 @@
 #include "cspark/common/cancellation.hpp"
 #include <stdexcept>
 #include <algorithm>
+#include <limits>
 
 namespace cspark {
 namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
+}
+// Conservative local queue charge, computed once per logical Task. Shared base
+// bytes are charged per entry as well, covering later full-message assembly.
+uint64_t dispatch_charge(const RemoteTask &request) {
+    uint64_t size=4096;
+    const auto add=[&](uint64_t value) {
+        check(value<=(std::numeric_limits<uint64_t>::max()-size)/2,"dispatch charge overflow"); size+=value*2;
+    };
+    const auto schema=[&](const Schema &fields) { for(const auto &f:fields)add(128+f.name.size()); };
+    add(request.spec.identity.query_id.size()+request.spec.output_directory.native().size());
+    for(const auto &input:request.spec.inputs)add(128+input.path.native().size()+input.uri.size());
+    for(const auto &port:request.spec.input_ports)add(64+port.inputs.size()*16);
+    for(const auto &port:request.spec.output_ports)add(128+port.key_fields.size()*16);
+    if(request.spec.table_output)schema(request.spec.table_output->schema);
+    if(request.spec.computation_base)add(request.spec.computation_base->encoded_fragment().size());
+    else if(const auto *fragment=task_native_fragment(request.spec)) {
+        add(fragment->payload.size()*2);schema(fragment->output_schema);
+        for(const auto &source:fragment->sources){add(128+source.identity.size());schema(source.schema);}
+    }
+    for(const auto &file:request.files)add(256+file.owner.host.size()+file.fallback.host.size()+file.key.size()+file.fallback_key.size());
+    for(const auto &entry:request.input_sha256)add(128+entry.second.size());
+    for(const auto &entry:request.broadcast_inputs)add(256+entry.second.size());
+    check(size<=std::numeric_limits<uint64_t>::max()/2,"dispatch charge overflow");
+    return size*2; // source/result ownership while a producer publishes its reply
 }
 void release_completed(const SchedulingHooks &hooks, const SchedulingWorker &worker, const TaskIdentity &task,
     uint64_t sequence) {
@@ -42,7 +67,7 @@ bool TaskSetManager::finished() const {
     return selected_count_ == tasks_.size();
 }
 bool TaskSetManager::in_flight() const {
-    return !active_.empty();
+    return !active_.empty() || !producing_.empty();
 }
 void TaskSetManager::WorkInbox::post(size_t index, uint32_t attempt) {
     std::lock_guard<std::mutex> lock(mutex); events.emplace_back(index, attempt);
@@ -55,6 +80,61 @@ std::vector<std::pair<size_t, uint32_t>> TaskSetManager::WorkInbox::take(size_t 
 }
 bool TaskSetManager::WorkInbox::pending() {
     std::lock_guard<std::mutex> lock(mutex); return !events.empty();
+}
+void TaskSetManager::enable_pipeline() {
+    pipeline_=true;unprepared_.swap(pending_);
+}
+void TaskSetManager::produce(TaskSchedulerQuery &scheduler,size_t &budget) {
+    if(!pipeline_ || zombie_ || scheduler.admitting_)return;
+    size_t count=0;
+    while(!unprepared_.empty() && budget && count++<64) {
+        const auto i=*unprepared_.begin();auto &task=tasks_[i];
+        if(!task.dispatch_bytes) {
+            const auto charge=dispatch_charge(requests_[i]);
+            check(charge<=std::numeric_limits<uint64_t>::max()/2,"dispatch charge overflow");
+            task.dispatch_bytes=charge*2;
+        }
+        auto credit=scheduler.dispatch_budget_->prepare(scheduler.query_,task.dispatch_bytes);
+        if(!credit)break;
+        const auto identity=requests_[i].spec.identity;
+        auto source=std::make_shared<RemoteTask>(std::move(requests_[i]));
+        source->registration.clear();source->spec.identity.attempt_id=0;
+        requests_[i].spec.identity=source->spec.identity;
+        auto prepare=scheduler.callbacks_.prepare_task;auto control=scheduler.control_timings();
+        auto work=scheduler.preparation_pool_->submit([source,prepare,control,identity,charge=task.dispatch_bytes]() mutable {
+            auto timer=control->measure(ControlTimings::TaskPrepare);
+            auto request=prepare(std::move(*source));
+            check(request.spec.identity.query_id==identity.query_id && request.spec.identity.stage_id==identity.stage_id &&
+                request.spec.identity.task_id==identity.task_id && request.spec.identity.attempt_id==0 && request.registration.empty(),
+                "independent preparation changed Task identity/session");
+            check(dispatch_charge(request)<=charge,"preparation exceeded reserved request bytes");
+            auto snapshot=std::make_shared<const RemoteTask>(request);
+            return PreparedTask{std::move(request),std::move(snapshot)};
+        },completion(i,scheduler));
+        if(!work){requests_[i]=std::move(*source);break;}
+        task.producing=std::move(*work);task.prepared_credit=std::move(credit);
+        unprepared_.erase(i);producing_.insert(i);--budget;++scheduler.work_stats_.task_steps;
+    }
+}
+void TaskSetManager::consume_produced(size_t index) {
+    auto &task=tasks_[index];
+    try {
+        auto result=task.producing.get();
+        requests_[index]=std::move(result.request);task.prepared_task=std::move(result.snapshot);
+        producing_.erase(index);
+    } catch (...) {producing_.erase(index);task.prepared_credit.reset();throw;}
+}
+void TaskSetManager::discard_unreserved() {
+    unprepared_.clear();pending_.clear();
+    for(auto &task:tasks_)if(!task.active && !task.producing.valid()) {
+        task.prepared_credit.reset();task.prepared_task.reset();
+    }
+    for(auto i=producing_.begin();i!=producing_.end();) {
+        auto &task=tasks_[*i];
+        if(!reply_ready(task.producing)){++i;continue;}
+        try{task.producing.get();}catch(...){}
+        task.prepared_credit.reset();task.prepared_task.reset();i=producing_.erase(i);
+    }
 }
 void TaskSetManager::enable_events(const NetworkOptions &options) {
     for (auto i : pending_) arm(i, tasks_[i].waiting_since + std::chrono::milliseconds(options.admission_timeout_ms));
@@ -92,8 +172,10 @@ void TaskSetManager::refresh_task(size_t index) {
         ++active_by_node_[task.node]; active_.insert(index);
         task.counted_node = task.node; task.counted_active = true;
     }
-    if (!task.active && !selected && !zombie_) pending_.insert(index);
-    else pending_.erase(index);
+    if (!task.active && !selected && !zombie_) {
+        if(!pipeline_ || task.prepared_task)pending_.insert(index);
+        else if(!task.producing.valid())unprepared_.insert(index);
+    } else {pending_.erase(index);unprepared_.erase(index);}
 }
 void TaskSetManager::remove_running_attempt(size_t index, TaskSchedulerQuery &scheduler,
     std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers) {
@@ -106,7 +188,7 @@ void TaskSetManager::remove_running_attempt(size_t index, TaskSchedulerQuery &sc
     task.active = false;
     task.submitted = false;
     --occupied[task.node];
-    offers.update(task.node, node.alive && node.schedulable, occupied[task.node]);
+    if (!offers.candidates().empty()) offers.update(task.node, node.alive && node.schedulable, occupied[task.node]);
 }
 void TaskSetManager::discard_candidate(Task &task) {
     task.candidate.reset();
@@ -127,6 +209,7 @@ void TaskSetManager::release_result_read(Task &task, TaskSchedulerQuery &schedul
     if (scheduler.wake_scheduler_) scheduler.wake_scheduler_();
 }
 void TaskSetManager::release_submission(Task &task, TaskSchedulerQuery &scheduler) {
+    task.send_credit.reset();
     if (!task.submission_counted) return;
     check(scheduler.submissions_ > 0, "submission accounting underflow");
     --scheduler.submissions_; task.submission_counted = false;
@@ -144,14 +227,15 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     const auto now = Clock::now(), retry = now + std::chrono::milliseconds(5);
     if (task.wake_at) { deadlines_.erase({*task.wake_at, index}); task.wake_at.reset(); }
     if (task.selected || (zombie_ && !task.active)) return;
+    if (task.producing.valid()) { if(reply_ready(task.producing))queue_task(index);return; }
     if (!task.active) {
         const auto deadline = task.waiting_since + std::chrono::milliseconds(scheduler.options_.admission_timeout_ms);
         arm(index, deadline > now ? deadline : retry); return;
     }
     // Future readiness is delivered after its immutable reply is installed.
     // A callback may already be in the mailbox before the future is assigned.
-    if (task.preparing.valid() || task.submitting.valid() || task.reading.valid() || task.reading_result.valid() || task.validating.valid() || task.retiring.valid()) {
-        if (reply_ready(task.preparing) || reply_ready(task.submitting) || reply_ready(task.reading) ||
+    if (task.preparing.valid() || task.starting.valid() || task.submitting.valid() || task.reading.valid() || task.reading_result.valid() || task.validating.valid() || task.retiring.valid()) {
+        if (reply_ready(task.preparing) || reply_ready(task.starting) || reply_ready(task.submitting) || reply_ready(task.reading) ||
             reply_ready(task.reading_result) || reply_ready(task.validating) || reply_ready(task.retiring)) queue_task(index);
         return;
     }
@@ -181,10 +265,10 @@ std::vector<size_t> TaskSetManager::take_work(TaskSchedulerQuery &scheduler, Sch
     if (scheduler.admitting_) {
         // Admission is bounded by actual preparation/dispatch permits. Never
         // reserve every pending task merely to enforce FIFO priority.
-        size_t permits = std::min(
+        size_t permits = pipeline_ ? budget : std::min(
             TaskSchedulerQuery::preparation_limit_ - scheduler.preparations_,
             TaskSchedulerQuery::dispatch_pipeline_limit_ - scheduler.dispatch_pending_);
-        if (scheduler.preparation_busy_ || offers.empty()) return work;
+        if ((!pipeline_ && scheduler.preparation_busy_) || offers.empty()) return work;
         permits = std::min(permits, budget);
         for (auto i : pending_) { if (!permits) break; --permits; work.push_back(i); }
         budget -= work.size();
@@ -194,7 +278,7 @@ std::vector<size_t> TaskSetManager::take_work(TaskSchedulerQuery &scheduler, Sch
     const auto limit = std::min<size_t>(64, budget);
     for (const auto &event : inbox_->take(limit)) {
         const auto &task = tasks_[event.first];
-        if (task.active && !task.selected && requests_[event.first].spec.identity.attempt_id == event.second)
+        if ((task.active || task.producing.valid()) && !task.selected && requests_[event.first].spec.identity.attempt_id == event.second)
             queue_task(event.first);
     }
     const auto now = Clock::now();
@@ -231,12 +315,14 @@ std::vector<ResultManifest> TaskSetManager::results() const {
 }
 void TaskSetManager::fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input, bool terminal) {
     if (zombie_) return;
+    send_admission_->close();
     zombie_ = true;
     failure_ = TaskSetEvent{0, execution_, kind == TaskFailureKind::FetchFailed && !terminal ? TaskSetEventKind::FetchFailed : TaskSetEventKind::Failed,
         {}, {kind}, detail, requests_.at(task), input};
 }
 void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget) {
     scheduler.withdraw(*this);
+    discard_unreserved();
     auto &nodes = scheduler.backend_->workers();
     if (!retirement_started_) {
         retirement_started_ = true;
@@ -258,6 +344,11 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                     if (!reply_ready(task.preparing)) continue;
                     try { requests_[i] = task.preparing.get(); } catch (...) {}
                     release_preparation(task, scheduler);
+                }
+                if (task.starting.valid()) {
+                    if (!reply_ready(task.starting)) continue;
+                    try { auto started=task.starting.get();task.request_snapshot=std::move(started.snapshot);task.submitting=std::move(started.reply); }
+                    catch (...) { release_submission(task,scheduler); }
                 }
                 if (task.submitting.valid()) {
                     if (!reply_ready(task.submitting)) continue;
@@ -330,6 +421,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
 }
 void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget) {
     if (zombie_) { retire(scheduler, occupied, offers, budget); return; }
+    produce(scheduler,budget);
     check(scheduler.latest_round_.at(execution_.stage_id) == execution_.round, "stale TaskSet cannot select output");
     auto &manager = *this;
     auto &backend_ = scheduler.backend_;
@@ -363,6 +455,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             scheduler.validation_busy_ = false;
         }
         discard_candidate(state);
+        state.prepared_task.reset();state.prepared_credit.reset();
         nodes_[state.node].alive = false;
         // Unknown completion retains the global reservation until query close
         // or membership expiry. Do not make capacity available speculatively.
@@ -397,6 +490,18 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         auto &state = running[i];
         if (zombie_) break;
         if (state.selected) continue;
+        if (state.producing.valid()) {
+            if(!reply_ready(state.producing))continue;
+            consume_produced(i);
+            if(!scheduler.admitting_)continue;
+        }
+        if (state.starting.valid()) {
+            if(!reply_ready(state.starting))continue;
+            try {
+                auto started=state.starting.get();state.request_snapshot=std::move(started.snapshot);
+                state.submitting=std::move(started.reply);
+            } catch(const NetworkError &error) {lose(i,error.what());continue;}
+        }
         // Pending operations retain their exact Attempt and reservation. No
         // control-thread wait and no retry can reuse their mutable request.
         if (state.preparing.valid()) {
@@ -425,21 +530,23 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms), "cluster capacity wait deadline exceeded");
                 continue;
             }
-            if ((scheduler.preparation_busy_ ||
+            if (!pipeline_ && (scheduler.preparation_busy_ ||
                 scheduler.preparations_ >= TaskSchedulerQuery::preparation_limit_ ||
                 scheduler.dispatch_pending_ >= TaskSchedulerQuery::dispatch_pipeline_limit_)) continue;
+            if(pipeline_ && !state.prepared_task)continue;
             check(state.tries < options_.max_attempts, "attempt limit reached");
             auto &attempt = next_attempt_[{request.spec.identity.stage_id, request.spec.identity.task_id}];
             if (attempt >= options_.max_attempts) {
                 fail(TaskFailureKind::ExecutorLost, "attempt limit reached during lineage recovery", i); break;
             }
             request.spec.identity.attempt_id = attempt;
-            const bool serial_preparation = !callbacks_.concurrent_preparation || !callbacks_.concurrent_preparation(request);
+            const bool serial_preparation = !pipeline_ && (!callbacks_.concurrent_preparation || !callbacks_.concurrent_preparation(request));
             if (serial_preparation && scheduler.preparations_) continue;
             auto admission_timer = control->measure(ControlTimings::TaskAdmission);
             const auto placement = reserve_worker(offers, i + state.tries,
                 request.spec.identity, scheduling_, [&](const SchedulingWorker &worker) {
-                    return task_protocol_compatible(request.spec, worker.task_protocol);
+                    return task_protocol_compatible(request.spec, worker.task_protocol) &&
+                        (!pipeline_ || scheduler.dispatch_budget_->can_send(scheduler.query_,state.dispatch_bytes,worker));
                 });
             admission_timer.stop();
             const auto selected = placement.value_or(nodes_.size());
@@ -453,6 +560,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 if (scheduling_.discover) check(std::chrono::steady_clock::now()-state.waiting_since <
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 break; // A rejected offer does not probe every pending partition.
+            }
+            if(pipeline_) {
+                state.send_credit=scheduler.dispatch_budget_->send(scheduler.query_,state.dispatch_bytes,nodes_[selected].descriptor());
+                check(bool(state.send_credit),"dispatch credits changed during single-owner placement");
             }
             state.node = selected; state.cancel_sent=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
@@ -476,13 +587,14 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             {
                 // Admission is authoritative before slow preparation. If the
                 // bounded queue is full, keep the reservation and retry enqueue.
+                if(pipeline_){state.prepared_credit.reset();queue_task(i);continue;}
                 state.serial_preparation = serial_preparation;
                 state.preparation_counted = true; ++scheduler.preparations_;
                 state.dispatch_counted = true; ++scheduler.dispatch_pending_;
                 if (serial_preparation) scheduler.preparation_busy_ = true;
             }
         }
-        if (!state.request_snapshot) {
+        if (!pipeline_ && !state.request_snapshot) {
             const auto worker = nodes_[state.node].descriptor();
             auto prepare = callbacks_.prepare_attempt;
             auto validate = callbacks_.validate_worker;
@@ -493,7 +605,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
                     if (prepare) prepare(request); }
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
-                    request = decode_remote_task(encode_remote_task(request)); }
+                    request = make_remote_task_snapshot(std::move(request)); }
                 return std::move(request);
             }, completion(i, scheduler));
             if (work) state.preparing = std::move(*work);
@@ -511,6 +623,27 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             bool submitted = false, busy = false;
             {
                 if (!state.submitting.valid()) {
+                    if(pipeline_) {
+                        const auto worker=nodes_[state.node].descriptor();
+                        if(!state.send_credit)state.send_credit=scheduler.dispatch_budget_->send(scheduler.query_,state.dispatch_bytes,worker);
+                        if(!state.send_credit)continue;
+                        auto source=state.request_snapshot ? state.request_snapshot : state.prepared_task;
+                        check(bool(source),"pipeline request template missing");
+                        auto send=backend_->submission(selected);auto validate=callbacks_.validate_worker;
+                        const auto identity=request.spec.identity;const auto registration=request.registration;
+                        auto acquire=callbacks_.acquire_dispatch;auto gate=send_admission_;
+                        auto completed=completion(i,scheduler);const auto begin=control->now();
+                        auto work=scheduler.sender_pool_->submit([source,send,validate,worker,identity,registration,acquire,gate,completed,control,begin]() mutable {
+                            auto request=*source;request.spec.identity=identity;request.registration=registration;
+                            {auto timer=control->measure(ControlTimings::TaskWorkerCheck);if(validate)validate(request,worker);}
+                            auto snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
+                            auto reply=send(*snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed,control,begin]{
+                                control->observe(ControlTimings::TaskSubmit,control->now()-begin);completed();});
+                            return StartedSubmit{std::move(snapshot),std::move(reply)};
+                        },completion(i,scheduler));
+                        if(work)state.starting=std::move(*work);
+                        continue;
+                    }
                     if (scheduler.submissions_ >= TaskSchedulerQuery::submission_limit_) continue;
                     const auto begin = control->now();
                     auto completed = completion(i, scheduler);
@@ -521,9 +654,14 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     state.submission_counted = true; ++scheduler.submissions_;
                     continue;
                 }
+                // Busy retries keep the same target and reservation. Keep
+                // their send credit too, so new ready work cannot accumulate
+                // extra reserved Tasks behind a saturated sender.
+                auto credit=std::move(state.send_credit);
                 release_submission(state, scheduler);
                 const auto outcome = state.submitting.get();
                 submitted = outcome == 0; busy = outcome == 1;
+                if (busy) state.send_credit=std::move(credit);
             }
 
             if (busy) {
@@ -533,6 +671,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             if (!submitted) { lose(i, "submit unreachable/timeout"); continue; }
             state.submitted = true;
+            state.prepared_task.reset();
             release_dispatch(state, scheduler);
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.task_timeout_ms);
             record(state.history_index, "running");

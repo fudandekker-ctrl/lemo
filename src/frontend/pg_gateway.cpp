@@ -166,7 +166,40 @@ struct Session {
         if(auto *relations=bound_relations(plan))for(auto &r:*relations)bind(r.table,r.definition.schema,r.definition.snapshot);
         if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
     }
-    QueryStatus status(){auto s=call([&]{return client.query_status(id);});require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
+    QueryStatus status() {
+        // QueryStatus is an idempotent observation/renewal of this identity.
+        // A missed response says nothing about the remote execution outcome.
+        // Bound consecutive communication failure independently of SQL runtime;
+        // only the master can accept renewal or declare an expired consumer.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        auto backoff=std::chrono::milliseconds(50);
+        std::string last_transport_error;
+        for(;;) {
+            if(stopping)throw GatewayError("57014","query cancelled");
+            const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline-std::chrono::steady_clock::now()).count();
+            if(remaining<=0)throw NetworkError("QueryStatus unavailable for 10000ms; execution status unknown; last transport error: "+last_transport_error);
+            try {
+                ClusterClient probe(client.endpoint(),static_cast<int>(std::min<int64_t>(client.timeout_ms(),remaining)));
+                auto s=probe.query_status(id);
+                require(s.id==id,"query status identity");
+                if(s.state=="failed" || s.state=="cancelled")
+                    throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);
+                return s;
+            } catch(const NetworkError &error) {
+                last_transport_error=std::string(error.what()).substr(0,1024);
+                // Retry this observation, not Submit, OpenResult or FetchBatch.
+            } catch(const WorkerBusy &error) {
+                last_transport_error=std::string(error.what()).substr(0,1024);
+                // The master did not acquire its short registry critical section.
+            }
+            std::unique_lock<std::mutex> lock(mutex);
+            const auto delay=std::min(backoff,std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::max(deadline-std::chrono::steady_clock::now(),std::chrono::steady_clock::duration::zero())));
+            wake.wait_for(lock,delay,[this]{return bool(stopping);});
+            backoff=std::min(backoff*2,std::chrono::milliseconds(250));
+        }
+    }
     void execute(){
         auto phase=std::chrono::steady_clock::now();
         refresh();

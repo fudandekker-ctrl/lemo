@@ -1,0 +1,146 @@
+#pragma once
+void dispatch_budget_contract() {
+    DispatchPipelineLimits limits;
+    limits.prepared_tasks=2;limits.query_prepared_tasks=1;
+    limits.sends=2;limits.query_sends=1;limits.worker_sends=1;
+    limits.prepared_bytes=limits.query_prepared_bytes=limits.send_bytes=limits.query_send_bytes=limits.worker_send_bytes=1024;
+    DispatchBudget budget(limits);
+    auto a=budget.prepare("a",600);
+    check(a && !budget.prepare("a",1) && !budget.prepare("b",600),"ready queue ignored Query/byte limits");
+    auto b=budget.prepare("b",400);
+    check(b && !budget.prepare("c",1),"ready queue ignored count limit");
+    auto alias=a;a.reset();
+    check(!budget.prepare("a",1),"shared credit released before its last owner");
+    alias.reset();b.reset();check(bool(budget.prepare("a",1024)),"ready credits leaked");
+    rejects([&]{budget.prepare("a",1025);});
+    SchedulingWorker w1{{"worker-1",1},"instance","generation",8},w2{{"worker-2",1},"instance","generation",8};
+    a=budget.send("a",600,w1);
+    check(a && !budget.send("a",1,w2) && !budget.send("b",1,w1),"send credits ignored Query/Worker limits");
+    b=budget.send("b",400,w2);check(b && !budget.send("c",1,w2),"send credits ignored global count/bytes");
+    a.reset();b.reset();check(bool(budget.send("a",1024,w1)),"send credits leaked");
+    rejects([&]{budget.send("a",1025,w1);});
+}
+struct PipelineReplies {
+    struct Reply { std::promise<int> promise;std::function<void()> done;std::shared_ptr<void> lease; };
+    std::mutex mutex;
+    bool hold=true;
+    std::vector<std::shared_ptr<Reply>> waiting;
+    std::atomic<unsigned> sends{0}, peak{0}, outstanding{0};
+    void finish(const std::shared_ptr<Reply> &reply) {
+        reply->lease.reset();--outstanding;reply->promise.set_value(0);if(reply->done)reply->done();
+    }
+    void resume() {
+        std::vector<std::shared_ptr<Reply>> replies;
+        {std::lock_guard<std::mutex> lock(mutex);hold=false;replies.swap(waiting);}
+        for(auto &reply:replies)finish(reply);
+    }
+};
+class PipelineBackend final : public AsyncBackend {
+public:
+    explicit PipelineBackend(std::shared_ptr<PipelineReplies> replies) : replies_(std::move(replies)) {
+        nodes.clear();
+        for(unsigned i=0;i<10000;++i)
+            nodes.push_back({{"logical-worker-"+std::to_string(i),1},"instance",true,1,"generation",true,false,false,37});
+    }
+    AsyncSubmitter submission(size_t index) override {
+        const auto worker=nodes.at(index).descriptor();
+        return [state=replies_,worker](const RemoteTask &task,auto acquire,auto done) {
+            auto reply=std::make_shared<PipelineReplies::Reply>();auto future=reply->promise.get_future();
+            reply->lease=acquire();reply->done=std::move(done);
+            check(bool(reply->lease) && task.registration==worker.registration,"pipeline changed target/fence");
+            ++state->sends;const auto active=++state->outstanding;
+            auto old=state->peak.load();while(old<active && !state->peak.compare_exchange_weak(old,active)){}
+            {std::lock_guard<std::mutex> lock(state->mutex);
+                if(state->hold && task.spec.identity.query_id=="pipeline-main"){state->waiting.push_back(reply);return future;}}
+            state->finish(reply);return future;
+        };
+    }
+    std::future<RemoteStatus> status_async(size_t worker,const TaskIdentity &id,std::function<void()> done) override {
+        std::promise<RemoteStatus> promise;auto reply=promise.get_future();promise.set_value(AsyncBackend::status(worker,id));
+        if(done)done();return reply;
+    }
+private:
+    std::shared_ptr<PipelineReplies> replies_;
+};
+void dispatch_pipeline_contract(const fs::path &) {
+    DispatchPipelineLimits limits;
+    limits.prepared_tasks=64;limits.query_prepared_tasks=48;
+    limits.sends=64;limits.query_sends=32;limits.worker_sends=1;
+    TaskSchedulerImpl owner(limits);AsyncGate slow;
+    auto replies=std::make_shared<PipelineReplies>();
+    std::mutex ledger;std::map<std::string,std::string> reservations;
+    SchedulingHooks resources;
+    resources.reserve=[&](const SchedulingWorker &worker,const TaskIdentity &task) {
+        std::lock_guard<std::mutex> lock(ledger);
+        if(std::any_of(reservations.begin(),reservations.end(),[&](const auto &r){return r.second==worker.endpoint.str();}))return false;
+        return reservations.emplace(remote_task_key(task),worker.endpoint.str()).second;
+    };
+    resources.release=[&](const auto &,const TaskIdentity &task) {std::lock_guard<std::mutex> lock(ledger);reservations.erase(remote_task_key(task));};
+    const auto callbacks=[&] {
+        NetworkSchedulingCallbacks hooks;
+        hooks.check_cancelled=[]{};hooks.submit_fenced=[](const auto &send){send();};
+        hooks.acquire_dispatch=[] {return std::make_shared<int>(1);};hooks.event=[](const auto &){};
+        hooks.prepare_task=[&](RemoteTask task) {
+            if(task.spec.identity.query_id=="pipeline-main" && !task.spec.identity.task_id)slow.wait();
+            return make_remote_task_snapshot(std::move(task));
+        };
+        hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+        hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+        return hooks;
+    };
+    auto main=owner.create_query("pipeline-main",{},resources,callbacks(),std::make_unique<PipelineBackend>(replies));
+    main->initialize();std::vector<RemoteTask> tasks;
+    const auto seed=simulated_task("pipeline-main",1,0);
+    const auto base=make_task_computation_base(*seed.spec.native_fragment);
+    for(unsigned i=0;i<256;++i) {auto task=seed;task.spec.identity.task_id=i;task.spec.computation_base=base;task.spec.native_fragment.reset();tasks.push_back(std::move(task));}
+    main->submit_tasks({1,1},std::move(tasks));
+    struct Release {AsyncGate &gate;std::shared_ptr<PipelineReplies> replies;~Release(){gate.open();replies->resume();}} release{slow,replies};
+    const auto wait=[](const auto &predicate) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"dispatch pipeline deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    };
+    wait([&]{return slow.entered && replies->outstanding==32;});
+    check(replies->peak==32,"Query send share did not bound the pipeline");
+    {std::lock_guard<std::mutex> lock(ledger);
+        check(!reservations.count(remote_task_key({"pipeline-main",1,0,0})),"slow unprepared Task occupied a Worker slot");
+        check(reservations.size()==32,"ready backlog reserved slots without send credits");}
+    auto peer=owner.create_query("pipeline-peer",{},resources,callbacks(),std::make_unique<PipelineBackend>(replies));
+    peer->initialize();auto task=simulated_task("pipeline-peer",1,0);peer->submit_tasks({1,1},{task});
+    bool peer_done=false;
+    wait([&]{for(const auto &event:peer->poll()){check(event.kind==TaskSetEventKind::Completed,"peer failed");peer_done=true;}return peer_done;});
+    peer->detach();check(replies->outstanding==32,"slow send consumed unrelated Query share");
+    slow.open();replies->resume();bool done=false;
+    wait([&]{for(const auto &event:main->poll()) {check(event.kind==TaskSetEventKind::Completed && event.results.size()==256,"pipeline lost Tasks");done=true;}return done;});
+    main->detach();
+    {std::lock_guard<std::mutex> lock(ledger);check(reservations.empty(),"pipeline leaked reservations");}
+    check(replies->sends==257 && !replies->outstanding,"pipeline duplicated sends or leaked in-flight work");
+    std::cout << "PASS pipeline: 10000 logical Workers, 256 Tasks, 32 concurrent sends, slow preparation unreserved, peer progressed\n";
+}
+void cancelled_pipeline_preparation() {
+    DispatchPipelineLimits limits;
+    limits.prepared_tasks=limits.query_prepared_tasks=1;
+    TaskSchedulerImpl owner(limits);AsyncGate slow;
+    auto replies=std::make_shared<PipelineReplies>();
+    std::atomic<unsigned> reserved{0};
+    SchedulingHooks resources;
+    resources.reserve=[&](const auto &,const auto &){++reserved;return true;};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &send){send();};
+    callbacks.acquire_dispatch=[]{return std::make_shared<int>(1);};
+    callbacks.event=[](const auto &){};
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
+    callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+    callbacks.prepare_task=[&](RemoteTask task){slow.wait();return make_remote_task_snapshot(std::move(task));};
+    auto query=owner.create_query("cancel-preparation",{},resources,callbacks,std::make_unique<PipelineBackend>(replies));
+    query->initialize();query->submit_tasks({1,1},{simulated_task("cancel-preparation",1,0)});
+    struct Release {AsyncGate &gate;~Release(){gate.open();}} release{slow};
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    while(!slow.entered) {check(std::chrono::steady_clock::now()<deadline,"producer did not enter");std::this_thread::yield();}
+    query->abandon(true);
+    auto detached=std::async(std::launch::async,[query]{query->detach();});
+    const bool draining=detached.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready;
+    slow.open();detached.get();
+    check(draining,"detach did not drain accepted producer");
+    check(!reserved && !replies->sends && query->poll().empty(),"cancelled preparation reserved, sent or selected work");
+    std::cout << "PASS pipeline cancellation: producer drained without reservation or late submission\n";
+}

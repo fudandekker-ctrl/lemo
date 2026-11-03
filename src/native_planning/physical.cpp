@@ -23,6 +23,8 @@
 
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
+#include <duckdb/optimizer/optimizer.hpp>
+#include <duckdb/optimizer/aggregate_rewrite_helper.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -69,6 +71,7 @@ namespace cspark {
 namespace {
 namespace d = duckdb;
 namespace p = physical;
+#include "independent_grouping.inc"
 void require(bool condition, const std::string &message) {
     if (!condition) throw p::InvalidPhysicalPlan(message);
 }
@@ -402,6 +405,7 @@ struct NativePlanningSession::Impl {
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     bool range_sort = false;
     bool state_aggregates = false;
+    bool independent_grouping_sets = true;
     std::optional<NativeQueryBlock> closed_grouping;
     d::vector<d::ColumnBinding> closed_grouping_outputs;
     bool building_closed_grouping = false;
@@ -417,7 +421,14 @@ struct NativePlanningSession::Impl {
         config.SetOptionByName(d::Identifier("enable_external_access"), d::Value::BOOLEAN(false));
         config.SetOptionByName(d::Identifier("autoload_known_extensions"), d::Value::BOOLEAN(false));
         config.SetOptionByName(d::Identifier("autoinstall_known_extensions"), d::Value::BOOLEAN(false));
-        apply_native_optimizer_options(config, options.optimizer);
+        auto kernel_options = options.optimizer;
+        // Node-local IN->MARK conversion can close an entire distributed join
+        // subtree. Keep native IN evaluation unless explicitly requested.
+        kernel_options.rules.emplace(NativeOptimizerRule::InClause, false);
+        const auto grouping = options.optimizer.rules.find(NativeOptimizerRule::DistributedGroupingSets);
+        independent_grouping_sets = grouping == options.optimizer.rules.end() || grouping->second;
+        if (independent_grouping_sets) kernel_options.rules[NativeOptimizerRule::GroupingSets] = false;
+        apply_native_optimizer_options(config, kernel_options);
         database = std::make_unique<d::DuckDB>(nullptr, &config);
         connection = std::make_unique<d::Connection>(*database);
     }
@@ -996,6 +1007,11 @@ struct NativePlanningSession::Impl {
                     columns.push_back(draft.plan().output(parents[0]).columns.at(i));
                 else {
                     bool nullable = true;
+                    if (type == d::LogicalOperatorType::LOGICAL_UNION) {
+                        nullable = false;
+                        for (const auto parent : parents)
+                            nullable = nullable || draft.plan().output(parent).columns.at(i).nullable;
+                    }
                     if (type == d::LogicalOperatorType::LOGICAL_GET)
                         nullable = !native_generator_output_nonnull(op, i);
                     if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
@@ -1439,6 +1455,8 @@ struct NativePlanningSession::Impl {
             return result;
         }
         // Optimizer-generated state cascades use ordinary typed PP boundaries.
+        if (private_aggregate_family(op))
+            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, false, false, true);
         const auto demand = evaluation.outputs.find(&op);
         if (!state_aggregates && demand != evaluation.outputs.end() &&
             demand->second.kind == native_query_detail::DemandKind::Complete &&
@@ -1753,6 +1771,8 @@ struct NativePlanningSession::Impl {
                         supported = compressed_aggregate_family(*body.root);
                     else if (spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"})
                         supported = global_aggregate_finalize_family(*body.root);
+                    else if (spec.semantic_families == std::vector<std::string>{"private_aggregate"})
+                        supported = private_aggregate_family(*body.root);
                 }
                 break;
             }
@@ -2236,7 +2256,7 @@ struct NativePlanningSession::Impl {
                     "public output type differs from native region: " + column.name + " actual=" + column.type.ToString() +
                     " expected=" + type_sql(public_schema->at(i).type));
                 if (!public_schema->at(i).nullable && column.nullable)
-                    unavailable("public NOT NULL output requires an unconnected expression proof");
+                    unavailable("public NOT NULL output requires an unconnected expression proof: " + column.name);
                 column.name = public_schema->at(i).name;
                 column.nullable = public_schema->at(i).nullable;
             }
@@ -2296,6 +2316,19 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = native_query_detail::build_query(*state.connection, query);
     state.logical = plan_native_query(*state.connection, std::move(statement));
+    if (state.independent_grouping_sets) {
+        state.connection->context->RunFunctionInTransaction([&] {
+            auto binder = d::Binder::CreateBinder(*state.connection->context);
+            d::LogicalPlanStatement rebound(std::move(state.logical.root));
+            auto bound = binder->Bind(static_cast<d::SQLStatement &>(rebound));
+            state.logical.root = std::move(bound.plan);
+            d::Optimizer optimizer(*binder, *state.connection->context);
+            independent_grouping::IndependentGroupingSets rewrite(optimizer);
+            rewrite.VisitOperator(state.logical.root);
+            state.logical.root->ResolveOperatorTypes();
+            d::Planner::VerifyPlan(*state.connection->context, state.logical.root);
+        });
+    }
     const auto &root_block = query.native_blocks.at(query.native_root - 1);
     bool native_grouping_sets=false;
     std::function<void(d::LogicalOperator &)> grouping=[&](d::LogicalOperator &op) {

@@ -262,6 +262,33 @@ int main() {
         db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,1),(1,2),(2,3),(NULL,4)) t(k,v)) TO "+sql_string(r.string())+" (FORMAT PARQUET)");
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         const auto native_plan=native_fixture({a,b},r);
+        {
+            const auto base = make_plan_snapshot(native_plan,"validation-reuse");
+            // Both branch producers are independently reusable. A changed
+            // producer must invalidate its unchanged Join/aggregate consumers.
+            auto invalid = native_plan;
+            ++invalid.stages[0].exchanges[0].buckets;
+            for (auto &task : invalid.stages[0].tasks) ++task.output_ports[0].buckets;
+            bool rejected = false;
+            try { (void)make_plan_snapshot(invalid,"validation-reuse",base); }
+            catch (const std::exception &) { rejected = true; }
+            require(rejected,"producer domain change reused stale consumer coverage");
+            auto changed = native_plan;
+            changed.stages[0].tasks[0].inputs[0].uri += ".replacement";
+            const auto revised = make_plan_snapshot(changed,"validation-reuse",base);
+            validate_plan(revised->plan());
+            require(revised->validation_reuse().reused_stages == 1 &&
+                revised->validation_reuse().checked_stages == 3,
+                "Stage proof invalidation did not follow the upstream closure");
+            const auto survivor = make_plan_snapshot(changed,"validation-reuse",revised);
+            require(survivor->validation_reuse().checked_stages == 0,
+                "new valid revision did not publish reusable evidence");
+            bool wrong_query = false;
+            try { (void)make_plan_snapshot(changed,"another-query",base); }
+            catch (const std::exception &) { wrong_query = true; }
+            require(wrong_query,"validation reuse accepted another query's base");
+        }
+
         for (bool loss:{false,true}) {
             const auto job=root/(loss?"loss":"normal"); bool removed=false;
             SchedulingHooks hooks;

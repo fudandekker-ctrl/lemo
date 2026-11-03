@@ -651,11 +651,13 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
         require((spec.semantic_families == std::vector<std::string>{"grouping_sets_state"} ||
             spec.semantic_families == std::vector<std::string>{"grouping_sets_input"} ||
             spec.semantic_families == std::vector<std::string>{"compressed_aggregate"} ||
+            spec.semantic_families == std::vector<std::string>{"private_aggregate"} ||
             spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"}),
             "closed native region family is not connected");
         // A proven global aggregate may own its VALUES/dummy input inside the
         // native body. Its complete domain then has no external input ports.
-        require(!node.inputs.empty() || spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"},
+        require(!node.inputs.empty() || spec.semantic_families == std::vector<std::string>{"global_aggregate_finalize"} ||
+            spec.semantic_families == std::vector<std::string>{"private_aggregate"},
             "closed native region has no fixed input domain");
     }
 }

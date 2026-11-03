@@ -8,6 +8,12 @@ Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
+Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公共原生计算由受检工厂一次生成不可变 `TaskComputationBase`，保存独立规范值、精确文本编码及最低协议能力。每个 Task 只绑定自己的身份、输入、输出布局和表输出合同；`TaskSpec` 的独立片段与共享 base 只能存在一个。计划修订安装后撤销 base 索引，已在途 Task 继续持有原版本；无跨查询或 Worker 安装缓存。
+
+本地 `make_remote_task_snapshot` 仅对 Task 增量使用私有绑定 codec，保留原解码器的身份、版本、字符串、输入覆盖和容量检查；省略的不可变 base 字节仍计入原 16 MiB TaskSpec 总预算。Remote 外壳复用信封校验并保留 Endpoint 检查、源占位/缺省 fallback 规范化、Remote7 摘要补全和 Remote8 全部 Exchange 摘要覆盖。公开 codec 不提供跳过外部计算校验的入口；独立 Task 仍走完整原路径。
+
+网络仍发送现有完整 protobuf 请求，Worker 继续完整解码、接纳与 Attempt 去重；本次共享发生在 Master 内，不代表公共计算已按引用分发到 Worker，也不改变取消或未知预留的处理。
+
 ## 协议对象和版本
 
 | 对象 | 当前最高版本 | 职责 |
@@ -25,6 +31,8 @@ Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range
 下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote8类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
+
+计划内批量校验使用 `TaskSpecValidator`：仅持有最近一次成功校验的原生片段值副本，完全相等时复用其合法性检查；片段内容或契约任一字段变化均重新检查，失败不更新快照。每个 Task 的身份、路径、输入覆盖、输出布局和表输出契约始终逐项检查。对象只在一次计划校验内使用，不提供跨查询或 Worker 接纳缓存；独立 `validate_task_spec`、编解码和网络入口仍完整校验。
 
 ## 身份与发布
 

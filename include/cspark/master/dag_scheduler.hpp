@@ -6,7 +6,8 @@
 namespace cspark {
 // Spark DAGScheduler subset. One query-local Stage record owns dependency,
 // task-domain, round and lifecycle facts on the serialized event pump.
-// Callers serialize access; borrowed plan/output owners outlive this object.
+// Callers serialize access. Value-plan callers retain their borrowed plan;
+// the runtime version constructor owns its immutable definition reference.
 class DAGScheduler {
 public:
     struct Callbacks {
@@ -18,11 +19,14 @@ public:
         std::function<void(uint32_t)> prepare;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs);
+    DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs);
     // Prepare/check task domains before the Coordinator installs output state.
     // The callback runs synchronously on the same serialized control turn; it
     // must not reenter this DAG. Failure propagates and terminates the query.
     // After it returns, task domains are installed without further allocation.
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
+        const std::function<void()> &install_outputs, AqeTelemetry *telemetry = nullptr);
+    void replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSnapshot> plan, const std::vector<uint32_t> &stages,
         const std::function<void()> &install_outputs, AqeTelemetry *telemetry = nullptr);
     // Event-loop entry points: submit ready work, then consume one delivered
     // batch. Neither waits nor polls the backend. The caller serializes them.
@@ -38,6 +42,7 @@ public:
     bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
                      const Callbacks &callbacks, const std::string &detail);
 private:
+    void initialize_stages();
     enum class State { Waiting, Running, Completed, Failed, Cancelled };
     struct Stage {
         std::set<uint32_t> parents, tasks;
@@ -51,7 +56,8 @@ private:
     bool parents_ready(const Stage &stage) const;
     void invalidate_stage(uint32_t stage);
     std::set<uint32_t> required_stages() const;
-    const ExecutionPlan &plan_;
+    std::shared_ptr<const ExecutionPlanSnapshot> plan_snapshot_;
+    const ExecutionPlan *plan_;
     StageOutputTracker &outputs_;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
