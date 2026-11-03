@@ -5,30 +5,39 @@ import hashlib
 import json
 import shutil
 import struct
+import shlex
 import subprocess
 import time
 from test_pg_custom_scan import packet
 from test_worker_resources import rpc
+from rpc_fixture import observe_queries
 
 def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoint):
     def check_main_path_aqe(aqe_sql,label,join=False):
         aqe_expected=[[None if v is None else str(v) for v in row] for row in db.execute(aqe_sql).fetchall()]
-        before_plans=set((root/'master').glob('session-*/**/execution.plan'))
+        before_queries=set(observe_queries(endpoint))
         parse=b'aqe_stmt\0'+aqe_sql.encode()+b'\0'+struct.pack('!H',0)
         bind=b'aqe_portal\0aqe_stmt\0'+struct.pack('!HHH',0,0,0)
         execute_aqe=lambda n:packet(b'E',b'aqe_portal\0'+struct.pack('!I',n))
         client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+execute_aqe(1)+packet(b'H'))
         aqe_first,errors,_,kind=client.read_until(b's')
         assert not errors and kind==b's' and len(aqe_first)==1,(errors,kind)
-        active_plans=set((root/'master').glob('session-*/**/execution.plan'))-before_plans
-        assert len(active_plans)==1,active_plans
-        job=next(iter(active_plans)).parent
+        observed=observe_queries(endpoint)
+        active_queries=set(observed)-before_queries
+        assert len(active_queries)==1,active_queries
+        query_id=next(iter(active_queries));original_text=observed[query_id].execution_plan
+        assert original_text.startswith('CSPARK_PLAN 1'),original_text
+        jobs=[path for path in (root/'master').rglob(query_id) if path.is_dir()]
+        assert len(jobs)==1,jobs
+        job=jobs[0]
+        assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists()
         assert not (job/'result-coalescing.plan').exists()
         assert not (job/'adaptive-revisions').exists()
         assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
         assert not (job/'result-coalescing.plan').exists() and not (job/'adaptive-revisions').exists(),list(job.iterdir())
-        original=(job/'execution.plan').read_bytes()
-        original_hash=hashlib.sha256(original).hexdigest()
+        statistics=(job/'stage-statistics.txt').read_text()
+        first_stage=next(shlex.split(line) for line in statistics.splitlines() if line.startswith('stage '))
+        original_hash=first_stage[first_stage.index('plan_sha256')+1]
         diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
         assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
         events=diagnostic['events'];rule='coalesce'
@@ -50,7 +59,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
                 previous=completed[0]
             snapshots.extend(inputs)
         evidence=root/label;shutil.copytree(job,evidence)
-        original_text=(evidence/'execution.plan').read_text()
+        (evidence/'observed-plan.txt').write_text(original_text)
         diagnostic=json.loads((evidence/'aqe-diagnostics.json').read_text())
         assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
         events=diagnostic['events'];rule='coalesce'
@@ -59,8 +68,8 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         original_tasks={};stage=None
         # Parse only top-level plan records; quoted LocalPlans contain SQL.
         for line in original_text.splitlines():
-            if line.startswith('stage '):stage=int(line.split()[1])
-            elif line.startswith('tasks '):original_tasks[stage]=int(line.split()[1])
+            if line.startswith('stage '):stage=int(line.split()[1]);original_tasks[stage]=0
+            elif line.startswith('task '):original_tasks[stage]+=1
         effective_tasks={};effective_selected={};stage=None
         for line in (evidence/'stage-statistics.txt').read_text().splitlines():
             if line.startswith('stage '):
@@ -83,7 +92,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
             assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
 
         proof_hashes={name:hashlib.sha256((evidence/name).read_bytes()).hexdigest()
-                      for name in ('execution.plan','aqe-diagnostics.json')}
+                      for name in ('observed-plan.txt','aqe-diagnostics.json')}
         client.socket.sendall(execute_aqe(0)+packet(b'H'))
         aqe_rest,errors,_,kind=client.read_until(b's')
         assert not errors and kind==b'C',(errors,kind)

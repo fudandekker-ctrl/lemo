@@ -340,15 +340,14 @@ struct NetworkCoordinator::Impl {
         intervals.record("setup_validation",phase_start);
         auto detail_started=std::chrono::steady_clock::now();
         used = true;
-        save_plan(job / "execution.plan", plan(), query);
-        { std::ofstream out(job / "plan.txt"); out << describe_plan(plan()); check(bool(out), "cannot save execution plan"); }
-        intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
+        const auto &original_sha256 = active_plan->sha256();
+        intervals.record("setup_identity",detail_started);detail_started=std::chrono::steady_clock::now();
         setup_ns = elapsed(phase_start);
         intervals.record("setup", phase_start);
         phase_start = std::chrono::steady_clock::now();
         control_begin_ns = task_scheduler->control_timings()->now();
         outputs = std::make_unique<StageOutputTracker>(active_plan, query,
-            fingerprint_local_file(job / "execution.plan").sha256, job);
+            original_sha256, job);
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
             const auto found = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan().stages.end(), "lineage stage missing"); return *found;

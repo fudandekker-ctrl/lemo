@@ -1,4 +1,3 @@
-#include "../saved_artifact_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "cspark/master/coordinator.hpp"
@@ -16,19 +15,14 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <unistd.h>
 
 namespace {
 using namespace cspark;
-using cspark::test::load_plan;
 namespace fs = std::filesystem;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
-struct LivePlanDiagnostics { ExecutionPlan plan; };
-LivePlanDiagnostics live_plan_diagnostics(const fs::path &job, const std::string &query) {
-    require(!fs::exists(job/"execution.context") && !fs::exists(job/"tasks"), "query wrote restart recovery state");
-    return {load_plan(job/"execution.plan",query)};
-}
 Expression column(uint32_t input, const ColumnField &field) {
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,input,field.id,{},field.name,0,{}});
 }
@@ -192,9 +186,9 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
             }
             require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
         }
-        require(encode_plan(load_plan(job/"execution.plan",query),"diamond")==wire &&
+        require(!fs::exists(job/"execution.plan") && !fs::exists(job/"plan.txt") &&
             !fs::exists(job/"execution.context") && !fs::exists(job/"tasks"),
-            "live execution persisted recovery state or changed its diagnostic plan");
+            "live execution persisted plan or recovery state");
     }
 }
 
@@ -263,7 +257,30 @@ int main() {
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         const auto native_plan=native_fixture({a,b},r);
         {
+            const auto job=root/"blocked-plan-paths";
+            WorkerServer isolated({"127.0.0.1",0},"127.0.0.1",root/"blocked-plan-worker");
+            isolated.start();
+            test::RegisteredCoordinator coordinator(job,{isolated.endpoint()});
+            fs::create_directories(job/"execution.plan");
+            fs::create_directories(job/"plan.txt");
+            equivalent(db,coordinator.execute(native_plan),a,b,r);
+            require(fs::is_directory(job/"execution.plan") && fs::is_directory(job/"plan.txt"),
+                "execution depended on local diagnostic plan paths");
+        }
+        {
             const auto base = make_plan_snapshot(native_plan,"validation-reuse");
+            require(base->sha256()==fingerprint_bytes(encode_plan(native_plan,base->query())).sha256,
+                "in-memory plan identity differs from canonical plan encoding");
+            const auto concurrent=make_plan_snapshot(native_plan,"concurrent-identity");
+            auto first=std::async(std::launch::async,[concurrent] { return concurrent->sha256(); });
+            auto second=std::async(std::launch::async,[concurrent] { return concurrent->sha256(); });
+            require(first.get()==second.get() && concurrent->sha256()==
+                fingerprint_bytes(encode_plan(native_plan,concurrent->query())).sha256,
+                "concurrent access changed the immutable plan identity");
+            const auto *digest_address=&base->sha256();
+            require(&base->sha256()==digest_address,"immutable plan identity was not retained");
+            require(make_plan_snapshot(native_plan,"different-query")->sha256()!=base->sha256(),
+                "plan identity lost its query binding");
             // Both branch producers are independently reusable. A changed
             // producer must invalidate its unchanged Join/aggregate consumers.
             auto invalid = native_plan;
@@ -308,11 +325,12 @@ int main() {
                 if(loss) {
                     bool repaired=false;
                     for(const auto &attempt:coordinator.attempts()) repaired|=attempt.identity.stage_id==0 && attempt.identity.task_id==0 && attempt.identity.attempt_id==1;
-                    require(removed && repaired,"typed producer was not recomputed from the saved task graph");
+                    require(removed && repaired,"typed producer was not recomputed from the in-memory task graph");
                 }
             }
-            const auto diagnostics=live_plan_diagnostics(job,query);
-            require(diagnostics.plan.result_port==native_plan.result_port && fs::is_regular_file(job/"result.parquet"),"typed query lost ports or result");
+            require(!fs::exists(job/"execution.plan") && !fs::exists(job/"plan.txt") &&
+                !fs::exists(job/"execution.context") && !fs::exists(job/"tasks") &&
+                fs::is_regular_file(job/"result.parquet"),"typed query persisted a plan or lost its result");
         }
         diamond_execution(db,root,server,a,b);
         fs::remove_all(root);

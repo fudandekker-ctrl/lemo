@@ -17,7 +17,7 @@ from collections import Counter
 
 import grpc
 from grpc_transport import ProxyServer, forward
-from rpc_fixture import call, convert
+from rpc_fixture import call, convert, observe_queries
 from test_pg_custom_scan import packet
 from test_worker_resources import quote, rpc
 
@@ -67,11 +67,11 @@ class ExchangeTaskGate:
             assert not self.errors, self.errors
 
 
-def _task_counts(wire):
-    tokens = shlex.split(wire); counts = {}; stage = None
-    for i, token in enumerate(tokens):
-        if token == 'stage': stage = int(tokens[i+1])
-        elif token == 'tasks': counts[stage] = int(tokens[i+1])
+def _task_counts(plan):
+    counts = {}; stage = None
+    for line in plan.splitlines():
+        if line.startswith('stage '): stage = int(line.split()[1]); counts[stage] = 0
+        elif line.startswith('task '): counts[stage] += 1
     return counts
 
 
@@ -154,17 +154,21 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
 
             # Hold a completed companion's result Portal so its advisory files
             # can be copied before normal QueryService cleanup removes the job.
-            before_plans = set((root/'master').glob('session-*/**/execution.plan'))
+            before_queries = set(observe_queries(endpoint))
             parse = b'crash_diag_stmt\0' + sql.encode() + b'\0' + struct.pack('!H', 0)
             bind = b'crash_diag_portal\0crash_diag_stmt\0' + struct.pack('!HHH', 0, 0, 0)
             execute = lambda count: packet(b'E', b'crash_diag_portal\0' + struct.pack('!I', count))
             client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) + execute(1) + packet(b'H'))
             first, errors, _, kind = client.read_until(b's')
             assert not errors and kind == b's' and len(first) == 1, (errors, kind)
-            observed = set((root/'master').glob('session-*/**/execution.plan')) - before_plans
+            observations = observe_queries(endpoint)
+            observed = set(observations) - before_queries
             assert len(observed) == 1, observed
-            companion_plan = next(iter(observed)); companion_job = companion_plan.parent
-            companion_query = shlex.split(companion_plan.read_text())[3]
+            companion_query = next(iter(observed)); companion_plan = observations[companion_query].execution_plan
+            jobs = [p for p in (root/'master').rglob(companion_query) if p.is_dir()]
+            assert len(jobs) == 1, jobs
+            companion_job = jobs[0]
+            assert not (companion_job/'execution.plan').exists() and not (companion_job/'plan.txt').exists()
             diagnostics = json.loads((companion_job/'aqe-diagnostics.json').read_text())
             assert diagnostics['advisory'] and diagnostics['version'] == 1 and diagnostics['omitted'] == 0
             events = diagnostics['events']
@@ -182,9 +186,10 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
                 previous = completed[0]
             assert not any(event['phase'] in ('publication', 'writer-install') for event in events), diagnostics
             producers,consumer=[e['source_stage'] for e in inputs],scope['stage']
-            original_tasks = _task_counts(companion_plan.read_text()); assert original_tasks[consumer] == 3
+            original_tasks = _task_counts(companion_plan); assert original_tasks[consumer] == 3
             evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
-            for name in ('execution.plan', 'aqe-diagnostics.json'):
+            (evidence/'observed-plan.txt').write_text(companion_plan)
+            for name in ('aqe-diagnostics.json',):
                 assert (companion_job/name).is_file(), name
                 (evidence/name).write_bytes((companion_job/name).read_bytes())
             companion_hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in evidence.iterdir()}
@@ -200,9 +205,12 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert gate.blocked.wait(10), 'ordinary query did not reach the Exchange consumer gate'
             query, blocked_stage, task, attempt = gate.identity
             assert query != companion_query and blocked_stage == consumer and task == 0
-            plans = [path for path in (root/'master').glob('session-*/**/execution.plan') if shlex.split(path.read_text())[3] == query]
-            assert len(plans) == 1, plans
-            job = plans[0].parent; assert _task_counts(plans[0].read_text()) == original_tasks
+            live = observe_queries(endpoint)[query]
+            assert _task_counts(live.execution_plan) == original_tasks
+            jobs = [p for p in (root/'master').rglob(query) if p.is_dir()]
+            assert len(jobs) == 1, jobs
+            job = jobs[0]
+            assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists()
             _assert_no_authority(job)
             with gate.lock: submissions = list(gate.requests)
             assert submissions

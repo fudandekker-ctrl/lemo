@@ -478,8 +478,7 @@ int main(int argc, char **argv) {
             const auto busy_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             // The shared scheduler queues work before creating an Attempt.
             // Observe the blocked query, not an obsolete per-Attempt event.
-            const bool backpressured = c.wait_until(busy_deadline) == std::future_status::timeout &&
-                fs::is_regular_file(root / "capacity-wait/execution.plan");
+            const bool backpressured = c.wait_until(busy_deadline) == std::future_status::timeout;
             NetworkOptions short_wait; short_wait.max_attempts = 1; short_wait.admission_timeout_ms = 100;
             cspark::test::RegisteredCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
             bool admission_timed_out = false;
