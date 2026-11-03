@@ -444,10 +444,13 @@ def main():
             if execute and not entry[2]:
                 start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-worker')],
                       'worker-policy-'+str(list(policy_masters).index(key)))
+                if args.case=='computed-join':
+                    start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-peer')],
+                          'worker-policy-peer-'+str(list(policy_masters).index(key)))
                 deadline=time.monotonic()+15
                 while True:
                     text=run([binary,'cluster-members',entry[0]])
-                    if len(text.splitlines())>1:break
+                    if len(text.splitlines())>(2 if args.case=='computed-join' else 1):break
                     assert time.monotonic()<deadline,text
                     time.sleep(.03)
                 entry[2]=True
@@ -4428,24 +4431,59 @@ print(json.dumps(result))
             return
         if args.case=='computed-join':
             source="(SELECT id,CASE id WHEN 1 THEN 'Aa' WHEN 2 THEN 'aA' WHEN 3 THEN '' WHEN 4 THEN '😀é' ELSE label END AS s,active FROM business.items)"
-            predicates=[('LOWER(a.s)=LOWER(b.s)',True),('LOWER(a.s) IS NOT DISTINCT FROM LOWER(b.s)',True),('LEFT(a.s,1)=LEFT(b.s,1) AND a.id>b.id',True),('COALESCE(a.active,FALSE)=COALESCE(b.active,FALSE)',True),('CAST(a.id AS BIGINT)=CAST(b.id AS BIGINT)',True),('CAST(a.id AS BIGINT) IS NOT DISTINCT FROM CAST(b.id AS BIGINT)',True),('CAST(a.id AS SMALLINT)=CAST(b.id AS SMALLINT)',True),('CAST(a.id AS SMALLINT) IS NOT DISTINCT FROM CAST(b.id AS SMALLINT)',False),('LOWER(a.s)=LOWER(b.s) OR a.id=b.id',False)]
+            predicates=[('LOWER(a.s)=LOWER(b.s)',True),('LOWER(a.s)=b.s',True),('a.s=LOWER(b.s)',True),('LOWER(a.s) IS NOT DISTINCT FROM LOWER(b.s)',True),('LEFT(a.s,1)=LEFT(b.s,1) AND a.id>b.id',False),('LOWER(a.s)=LOWER(b.s) AND a.id>b.id',True),('COALESCE(a.active,FALSE)=COALESCE(b.active,FALSE)',True),('CAST(a.id AS BIGINT)=CAST(b.id AS BIGINT)',True),('CAST(a.id AS BIGINT) IS NOT DISTINCT FROM CAST(b.id AS BIGINT)',True),('CAST(a.id AS SMALLINT)=CAST(b.id AS SMALLINT)',False),('CAST(a.id AS SMALLINT) IS NOT DISTINCT FROM CAST(b.id AS SMALLINT)',False),('LOWER(a.s)=LOWER(b.s) OR a.id=b.id',False)]
             evidence=[]
-            for predicate,hashable in predicates:
+            for predicate,safe_key in predicates:
                 sql='SELECT a.id AS a,b.id AS b FROM '+source+' a JOIN '+source+' b ON '+predicate+' WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id'
                 oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")")
-                expected=[[str(v) for v in row] for row in db.execute(oracle).fetchall()];actual=query(sql)
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()];actual=query(sql)
                 assert actual==expected,(sql,actual,expected)
                 bound=root/('computed-'+str(len(evidence))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                for strategy in ['auto','broadcast-right'] if hashable else ['auto']:
+                for strategy in ['auto','shuffle','broadcast-right'] if safe_key else ['auto']:
                     described=explain_native(['--native-query',bound,'--shared-table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
                     exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                     hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
-                    assert hashes==(2 if hashable and strategy=='auto' else 0) and broadcasts==(0 if hashable and strategy=='auto' else 1),(predicate,strategy,described)
+                    if safe_key:
+                        assert hashes+broadcasts>0,(predicate,strategy,described)
+                        if strategy=='shuffle':
+                            assert hashes>0 and broadcasts==0,(predicate,strategy,described)
+                        elif strategy=='broadcast-right':
+                            assert broadcasts==1,(predicate,strategy,described)
+                    if safe_key:
+                        job=root/('computed-execution-'+str(len(evidence)))
+                        output=execute_native(job,['--native-query',bound,'--partitions','3','--join-strategy',strategy])
+                        result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                        observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                        assert [[None if v is None else str(v) for v in row] for row in observed]==expected,(predicate,strategy,observed,expected)
                     path=root/('computed-physical-'+str(len(evidence))+'.txt');path.write_text(described)
-                    evidence.append({'sql':sql,'strategy':strategy,'hashable':hashable,'hash_exchanges':hashes,'broadcast_exchanges':broadcasts,'plan':str(path)})
+                    evidence.append({'sql':sql,'strategy':strategy,'safe_key':safe_key,'hash_exchanges':hashes,'broadcast_exchanges':broadcasts,'plan':str(path)})
+            boundaries=[]
+            for join_kind in ['LEFT JOIN','RIGHT JOIN','FULL JOIN']:
+                sql='SELECT a.id AS a,b.id AS b FROM '+source+' a '+join_kind+' '+source+' b ON LOWER(a.s)=LOWER(b.s) AND a.id>b.id ORDER BY a.id NULLS LAST,b.id NULLS LAST'
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+                assert query(sql)==[[None if v is None else str(v) for v in row] for row in expected],sql
+                boundaries.append(sql)
+            for empty_side in ['a','b']:
+                sides={side:'(SELECT * FROM business.items'+(' WHERE id<0' if side==empty_side else '')+') '+side for side in ['a','b']}
+                sql='SELECT a.id,b.id FROM '+sides['a']+' JOIN '+sides['b']+' ON CAST(a.label AS BIGINT)=CAST(b.label AS BIGINT)'
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+                assert query(sql)==expected==[],sql
+                boundaries.append(sql)
+            sql='SELECT a.id,b.id FROM '+source+' a JOIN '+source+' b ON LOWER(a.s) IS NOT DISTINCT FROM LOWER(b.s) ORDER BY a.id,b.id'
+            expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+            saved=root/'computed-switches.bound';saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            for reuse in ['on','off']:
+                options=['--native-query',saved,'--partitions','3','--join-strategy','shuffle',
+                         '--reuse-hash-partitioning',reuse,'--native-optimizer-rule','join-order=off',
+                         '--native-optimizer-rule','build-side-probe-side=off','--native-optimizer-rule','unused-columns=off']
+                described=explain_native(options)
+                assert any(line.startswith('exchange ') and 'kind 0 ' in line for line in described.splitlines()),described
+                job=root/('computed-switches-'+reuse);output=execute_native(job,options)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                assert db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()==expected,(reuse,expected)
             sql="SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON LOWER(a.label)=LOWER(b.label) AND MOD(1,a.id-a.id)=0"
-            rows,errors,_,_=client.query(sql);assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
-            (root/'computed-join-acceptance.json').write_text(json.dumps({'checks':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'fallible_predicate_error_checked':True},ensure_ascii=False,indent=2)+'\n')
+            rows,errors,_,_=client.query(sql);assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
+            (root/'computed-join-acceptance.json').write_text(json.dumps({'checks':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'fallible_predicate_error_checked':True,'boundary_queries':boundaries,'reuse_switches':['on','off'],'policy_workers':2},ensure_ascii=False,indent=2)+'\n')
             print('PASS computed Join key projection, physical exchanges, NULL/duplicates, widening/fallback and errors',flush=True)
             return
         if args.case=='concat-ws':

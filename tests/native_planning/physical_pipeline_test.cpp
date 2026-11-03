@@ -1556,6 +1556,43 @@ void verify_seed_contracts(const TableCatalog &tables) {
 }
 void verify_expression_key_contracts(const TableCatalog &tables) {
     namespace p=cspark::physical;
+    for (auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Full}) {
+        auto joined=test::join_query_fixture(tables,"l","r",kind);
+        const auto coalesce=[&](uint32_t relation) {
+            const auto column=test::query_column(joined,relation,"k");
+            return std::make_shared<const BoundExpression>(BoundExpression{
+                ExpressionKind::Coalesce,column->type,false,0,0,{},{},0,{column,integer_expression(0)}});
+        };
+        const auto left=coalesce(1),right=coalesce(2);
+        joined.native_blocks[0].joins.back().condition=test::join_key_fixture(left,right);
+        auto native=build_native_physical_query(joined,tables);
+        bool found=false;
+        for(const auto &entry:native.plan.plan().nodes()) {
+            if(entry.second->kind()!=p::PhysicalNodeKind::HashPartitionedJoin) continue;
+            const auto &node=dynamic_cast<const p::HashPartitionedJoinNode &>(*entry.second);
+            check(node.parameters().keys.size()==1,"computed Join lost its equality key");
+            const auto &key=node.parameters().keys.front();
+            check(key.left.ordinal>0 && key.right.ordinal>0,"computed Join keys were not materialized");
+            found=true;
+        }
+        check(found,"safe computed Join fell back to complete inputs");
+        check(native.plan.plan().result().columns.size()==joined.native_blocks[0].output_schema.size(),
+              "computed Join keys escaped public result");
+        auto prepared=p::prepare_physical_plan(std::move(native.plan));
+        auto partitioned=p::lower_physical_partitions(prepared);
+        bool checked=false;
+        p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if(request.kind==p::PhysicalNodeKind::HashPartitionedJoin) {
+                auto forged=request;forged.inputs[0].bindings.clear();
+                bool rejected=false;try { encode_native_region(*native.session,forged); }
+                catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"computed Join accepted missing key bindings");checked=true;
+            }
+            return encode_native_region(*native.session,request);
+        });
+        check(checked,"computed Join key proof was not exercised");
+    }
+
     auto query=test::scan_query_fixture("l",tables.at("l"));
     const auto computed=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
     NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};

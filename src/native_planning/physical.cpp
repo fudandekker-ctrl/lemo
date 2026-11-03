@@ -1204,6 +1204,68 @@ struct NativePlanningSession::Impl {
             for (auto &item : items) keys.push_back(&item.expression);
         };
         const auto kind=op->type;
+        if (kind==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            auto &join=op->Cast<d::LogicalComparisonJoin>();
+            const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
+            std::vector<d::unique_ptr<d::Expression> *> join_keys(2,nullptr);
+            const auto local_key=[](const d::Expression &expression,d::LogicalOperator &child) {
+                if (expression.IsVolatile() || expression.CanThrow()) return false;
+                const auto bindings=child.GetColumnBindings();
+                bool local=true,referenced=false;
+                d::ExpressionIterator::VisitExpressionClass(expression,d::ExpressionClass::BOUND_COLUMN_REF,[&](const d::Expression &value) {
+                    const auto &ref=value.Cast<d::BoundColumnRefExpression>(); referenced=true;
+                    local &= !ref.Depth() && std::find(bindings.begin(),bindings.end(),ref.Binding())!=bindings.end();
+                });
+                return local && referenced;
+            };
+            // Select one eligible equality just as JoinSpec does. Its residual
+            // predicates remain native; no expression CSE or predicate pushdown.
+            for (auto &condition:join.conditions) {
+                if (join.join_type==d::JoinType::MARK || join.join_type==d::JoinType::SINGLE) break;
+                if (!condition.IsComparison() ||
+                    (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
+                     condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)) continue;
+                auto &left=condition.LeftReference(); auto &right=condition.RightReference();
+                if (!left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
+                    !native_join_hash_type(left->GetReturnType(),true) ||
+                    !local_key(*left,*op->children[0]) || !local_key(*right,*op->children[1])) continue;
+                join_keys[0]=&left; join_keys[1]=&right; break;
+            }
+            d::BindingReplacementGraph inputs;
+            bool changed=false;
+            for (size_t side=0;side<2;++side) {
+                auto *selected=join_keys[side];
+                if (!selected || (*selected)->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) continue;
+                const auto original=op->children[side]->GetColumnBindings();
+                const auto types=op->children[side]->types;
+                const auto table=binder.GenerateTableIndex();
+                d::vector<d::unique_ptr<d::Expression>> expressions;
+                for (size_t i=0;i<original.size();++i)
+                    expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i],original[i]));
+                auto &key=*selected; const auto type=key->GetReturnType();
+                const d::ColumnBinding slot(table,d::ProjectionIndex(expressions.size()));
+                expressions.push_back(std::move(key));
+                key=d::make_uniq<d::BoundColumnRefExpression>(type,slot);
+                auto projection=d::make_uniq<d::LogicalProjection>(table,std::move(expressions));
+                projection->children.push_back(std::move(op->children[side]));projection->ResolveOperatorTypes();
+                const auto projected=projection->GetColumnBindings();
+                d::BindingReplacementGraph replacements;
+                for (size_t i=0;i<original.size();++i)
+                    if (std::find(original.begin(),original.begin()+i,original[i])==original.begin()+i) {
+                        replacements.Add(original[i],projected[i]);inputs.Add(original[i],projected[i]);
+                    }
+                op->children[side]=std::move(projection);
+                d::ColumnBindingRewrite::ApplyToChild(op,side,original,replacements);changed=true;
+            }
+            if (changed) {
+                op->ResolveOperatorTypes();
+                d::vector<d::unique_ptr<d::Expression>> restore;
+                for (size_t i=0;i<visible.size();++i)
+                    restore.push_back(d::make_uniq<d::BoundColumnRefExpression>(visible_types[i],inputs.Resolve(visible[i])));
+                auto projection=d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(),std::move(restore));
+                projection->children.push_back(std::move(op));projection->ResolveOperatorTypes();op=std::move(projection);
+            }
+        }
         if (kind==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             for (auto &group : op->Cast<d::LogicalAggregate>().groups) keys.push_back(&group);
         } else if (kind==d::LogicalOperatorType::LOGICAL_ORDER_BY) orders(op->Cast<d::LogicalOrder>().orders);
