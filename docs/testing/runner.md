@@ -67,6 +67,8 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
 
+`pg_distributed_set_ops` 对应 `--case distributed-set-ops`：双 Worker、三分区比较普通 DISTINCT、EXCEPT/INTERSECT ALL/DISTINCT 的完整行袋，覆盖 NULL、浮点等价、首键碰撞、空域、嵌套集合、窗口与内部宽值，以及独立优化开关。协议和缺失双侧输入证明由 `task_protocol`、`native_fragment_codec`、`native_physical_boundaries` 承接。
+
 
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：
 

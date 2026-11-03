@@ -349,7 +349,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::Distinct) {
         const auto &a = dynamic_cast<const DistinctNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const DistinctNode &>(selected).parameters();
-        return a.comparison == b.comparison && same_keys(a.keys, b.keys);
+        return a.comparison == b.comparison && same_keys(a.keys, b.keys) && a.buckets==b.buckets &&
+            bool(a.hash)==bool(b.hash) && (!a.hash || same_hash_contract(*a.hash,*b.hash));
     }
     if (frozen.kind() == PhysicalNodeKind::OrderedDistinct) {
         const auto &a = dynamic_cast<const OrderedDistinctNode &>(frozen).parameters();
@@ -360,7 +361,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::SetOperation) {
         const auto &a = dynamic_cast<const SetOperationNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const SetOperationNode &>(selected).parameters();
-        return a.mode == b.mode && a.all == b.all && a.comparison == b.comparison;
+        return a.mode == b.mode && a.all == b.all && a.comparison == b.comparison && same_keys(a.keys,b.keys) &&
+            a.buckets==b.buckets && bool(a.hash)==bool(b.hash) && (!a.hash || same_hash_contract(*a.hash,*b.hash));
     }
     if (frozen.kind() == PhysicalNodeKind::Sort) {
         const auto &a=dynamic_cast<const SortNode &>(frozen).parameters();
@@ -552,7 +554,12 @@ void validate_parameters(const GroupingSetsSpec &spec, const NodeDescription &no
     for (auto value : spec.synthetic_null_outputs) check_output_value(value, node, ValueRole::Business);
 }
 void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    check_keys(spec.keys, node); check_region(spec.comparison, node);
+    check_keys(spec.keys, node); check_region(spec.comparison, node);check_buckets(spec.buckets);
+    if(spec.hash) {
+        require(!spec.keys.empty(),"partitioned Distinct has no complete tuple key");
+        check_hash(*spec.hash,{spec.keys.front()},node);
+        require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"Distinct requires complete co-partitioned groups");
+    } else {require(spec.buckets==1,"Single Distinct has multiple buckets");check_complete_domain(node);}
 }
 void validate_parameters(const OrderedDistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "DISTINCT ON has no keys");
@@ -570,7 +577,16 @@ void validate_parameters(const UnionAllSpec &, const NodeDescription &node, Phys
 }
 void validate_parameters(const SetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SetMode::Except), "invalid set mode");
-    check_region(spec.comparison, node); check_complete_domain(node);
+    check_region(spec.comparison, node);check_buckets(spec.buckets);
+    if(spec.hash) {
+        require(spec.keys.size()==2,"partitioned Set requires both routing keys");
+        for(size_t side=0;side<2;++side) {
+            require(spec.keys[side].output==node.inputs[side].producer && spec.keys[side].ordinal==0,
+                "Set routing key differs from its input tuple");
+            check_hash(*spec.hash,{spec.keys[side]},node);
+            require(node.inputs[side].domain==ConsumptionDomain::CoPartitioned,"Set requires complete co-partitioned groups");
+        }
+    } else {require(spec.keys.empty() && spec.buckets==1,"Single Set has distributed keys");check_complete_domain(node);}
     validate_parameters(UnionAllSpec{}, node, PhysicalNodeKind::UnionAll);
 }
 void validate_parameters(const OrderSpec &spec, const NodeDescription &node, PhysicalNodeKind) {

@@ -32,7 +32,6 @@ public:
     SIMPLE(SingleRegion)
     SIMPLE(SingleJoin)
     SIMPLE(UnionAll)
-    SIMPLE(SetOperation)
     SIMPLE(SharedBoundary)
     SIMPLE(SharedRead)
 #undef SIMPLE
@@ -69,6 +68,10 @@ public:
         auto &c = get(base); auto spec = node.parameters();
         for (auto &key : spec.aggregate.groups) c.rebind(key);
         c.result = std::make_unique<GroupingSetsAggregateNode>(c.description, std::move(spec));
+    }
+    void visit(const SetOperationNode &node, VisitContext &base) override {
+        auto &c=get(base);auto spec=node.parameters();for(auto &key:spec.keys)c.rebind(key);
+        c.result=std::make_unique<SetOperationNode>(c.description,std::move(spec));
     }
     void visit(const DistinctNode &node, VisitContext &base) override {
         auto &c = get(base); auto spec = node.parameters();
