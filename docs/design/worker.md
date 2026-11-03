@@ -165,7 +165,7 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 |---|---|---|
 | master 准备/派发额度 | 当前 Query/TaskSet 身份 | 检查本查询管线额度后才尝试 Registry 预留；后台池满不阻塞控制线程，已取得的预留仍保留到重试排入或退出核对 |
 | Registry 槽位与 Worker 接纳 | 指定 Attempt/注册关系及 master 本地管线额度 | Worker 仍可因容量/配置拒绝；提交未知不能归还为“未执行”，同身份核对；成员代次失效的账本边界另见下文 |
-| 广播磁盘 payload 缓存 | 本地/内存输入选择后尚未满足的广播输入 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
+| 广播 payload 共享 | 已接纳 Attempt 的固定完整广播描述；先于通用私有输入分配 | 按对象/版本归并加载，内存共用 Shuffle 输入预算、磁盘使用广播预算；独立需求取消、租约排空、空闲驱逐与对象退役见[通用 Broadcast](distributed-execution.md#通用-broadcast-对象共享与生命周期)；准入不足回退固定私有输入 |
 | Shuffle 输入内存 | 已接纳的 Worker Attempt | Worker 全局预留整个远端块；接收中和驻留缓冲都计账，额度不足直接转磁盘；实际缓冲销毁后归还。与 DuckDB 计算内存分别核算 |
 | 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未被本地借用、内存或广播缓存满足文件的完整声明字节；单任务超上限明确失败，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
 | 全局/每 owner 网络许可 | 对应缓存字节或私有暂存预算 | 两项并发条件在同一预算锁下满足后一起登记；等待某 owner 不先占全局许可。主地址失败释放后按备用 owner 重取 |
@@ -334,4 +334,4 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 
 源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，cspark 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。
 
-同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0禁用；所有任务合计，超额直接写磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。
+普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0禁用；所有任务及共享广播合计；普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。

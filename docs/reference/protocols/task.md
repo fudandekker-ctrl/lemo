@@ -28,11 +28,17 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 编码器按原生片段实际字段选用兼容版本；
 未知能力必须拒绝。此兼容检查不等于一般混合版本滚动部署验收。
 
-下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote8类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
+下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote9类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
 计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或Worker接纳缓存；独立片段的公开编解码和网络入口仍完整校验。
+
+### Remote9 广播对象
+
+`RemoteTask.broadcasts`（protobuf 字段 9）携带完整 BroadcastObject：逻辑 id、不可变 version、消费 port、Schema 和有序块引用（input、生产 TaskIdentity/incarnation、输出 port/partition）。对象内容、大小和摘要的版本证明独立于 RemoteFile 位置；更换生产 Attempt 必须更换 version，重路由输入索引或更换同内容地址不改变 version。对象覆盖必须与整个消费端口的非空输入及 Schema 一致，空域仍携带 Schema，重复出现不得省略。所有缓存资格都须被对象覆盖；仍保留 Remote7/8 历史解码及低层独立块测试适配；当前 master 派发完整对象，当前 Worker 拒绝缺少对象的逐块广播接纳，以免绕过对象退役。
+
+文本 Remote9 在 Remote8 空 `native_write` 槽后增加 `broadcast_objects`，纳入同 Attempt 规范内容；本地 snapshot、文本和 protobuf 均保留对象。注册 Worker 当前要求 Remote9；独立客户端对对象请求检查 Remote9 能力，旧端不能静默忽略对象合同。无广播对象的文本仍可用其既有最低版本。对象身份与驻留/退役的职责由[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)维护。
 
 ## 身份与发布
 
@@ -529,3 +535,10 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，以及 pack/unpack 的固定构建和完整类型身份；codec 是非路由载荷的无损表示，不是 Hash 等值键。首键、帧和输出类型仍校验，旧 Worker38 在派发前拒绝 Task39；格式26 区域包含格式29时按最高内层能力提升到39。Task39 延续现有任务布局、取消和发布语义，不引入新的恢复权威。
 
 `task_protocol` 验证文本/Protobuf/区域往返、旧 Worker 与降级拒绝、必要标记缺失拒绝；`native_fragment_codec` 验证真实宽整数窗口树恢复和伪造路由字段拒绝；`pg_partitioned_window` 验证 SUM(BIGINT)、FILTER 与 RANGE 帧的多桶结果。
+
+
+## 格式30：完整元组组的分布执行（Task40）
+
+新增 scope17 `HashSet`：要求 composition、set_operations、双来源双键，左右键类型和 Hash 语义一致，各自对应同一元组位置。允许既有内部值 codec 作为非路由载荷；不允许窗口、Join、子查询、生成器、TopN、Range 或 output_lineage。格式30 的另一路径是带 state_codec 的单来源 HashDistinct，不允许 set_operations；无 codec 的普通 HashDistinct 继续使用格式7。
+
+编码核对不可变 PP 的模式、ALL、键及桶数；Worker 根据真实树重新推导来源字段和分布合同。完整元组比较、NULL 等价及 ALL 重复次数仍由 DuckDB 原生算子负责。Task 验证双侧共同桶域、每桶唯一消费和完整生产者块覆盖。格式30 最低 Task40，区域按最高内层能力提升；旧 Worker39、旧格式伪装、新格式缺少必要 feature 均拒绝。格式29及更旧能力门禁保持。重试、取消和发布沿用既有 Task 生命周期。

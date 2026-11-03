@@ -1824,6 +1824,46 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
         [](auto &spec) { spec.mode = p::SetMode::Except; },"SetOperation mode");
     reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
         [](auto &spec) { spec.all = !spec.all; },"SetOperation ALL");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { ++spec.buckets; },"SetOperation buckets");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { spec.keys.pop_back(); },"SetOperation missing side",true,{},"partitioned Set requires both routing keys");
+    reject_changed_computation<p::SetOperationNode>(set,tables,p::PhysicalNodeKind::SetOperation,
+        [](auto &spec) { spec.hash.reset(); },"SetOperation hash",true,{},"Single Set has distributed keys");
+    {
+        PhysicalBuildOptions options;options.buckets=3;
+        auto native=build_native_physical_query(set,tables,options);
+        auto prepared=p::prepare_physical_plan(std::move(native.plan));
+        auto partitioned=p::lower_physical_partitions(prepared);
+        bool checked=false;
+        const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if(request.kind==p::PhysicalNodeKind::SetOperation) {
+                check(request.partition_keys.size()==2,"Set lost a physical routing key");
+                auto missing=request;missing.partition_keys.pop_back();
+                bool rejected=false;try { encode_native_region(*native.session,missing); }
+                catch(const p::InvalidPhysicalPlan &) { rejected=true; }
+                check(rejected,"Set encoder accepted a missing input key");checked=true;
+            }
+            return encode_native_region(*native.session,request);
+        });
+        check(checked,"distributed Set boundary was not exercised");
+        bool distributed=false;
+        for(const auto &stage:lowered.execution.stages) {
+            if(!stage.native_fragment)continue;
+            bool has_set=stage.native_fragment->partitioning.scope==NativePartitionScope::HashSet;
+            if(is_native_region(*stage.native_fragment))for(const auto &node:decode_native_region(*stage.native_fragment).nodes)
+                has_set=has_set || node.fragment.partitioning.scope==NativePartitionScope::HashSet;
+            if(!has_set)continue;
+            check(stage.tasks.size()==3,"Set did not retain all bucket tasks");
+            auto missing=lowered.execution;
+            auto target=std::find_if(missing.stages.begin(),missing.stages.end(),[&](const auto &node){return node.id==stage.id;});
+            target->tasks.front().input_ports.back().inputs.pop_back();
+            bool rejected=false;try { validate_plan(missing); }catch(const std::exception &) { rejected=true; }
+            check(rejected,"Set accepted incomplete right-side producer coverage");distributed=true;
+        }
+        check(distributed,"Set did not retain its actual native domain proof");
+    }
+
 
     for (const auto &query : {sort,limit,window,distinct,ordered_distinct,set}) {
         auto build = build_native_physical_query(query,tables);

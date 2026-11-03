@@ -44,6 +44,10 @@ public:
     // True means ephemeral attempts/files are reclaimed.
     // False means execution is still unwinding; repeat to confirm cleanup.
     bool close_query(const std::string &incarnation, const std::string &query_id);
+    // Local-copy lifecycle, exact version only. Caller fences new bindings
+    // before destroy; false requires later reconciliation, never a repair.
+    bool broadcast_lifecycle(const std::string &incarnation, const std::string &query,
+        const std::string &id, const std::string &version, bool destroy);
     // Worker hashes its local output; no artifact bytes cross this RPC.
     std::vector<std::string> output_hashes(const std::string &incarnation, const ResultManifest &result);
     // Incarnation-scoped, bounded result payload retention independent of query

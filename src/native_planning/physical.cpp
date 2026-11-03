@@ -1069,7 +1069,17 @@ struct NativePlanningSession::Impl {
                 p::OrderedDistinctSpec spec; spec.keys = std::move(keys); spec.computation = ref;
                 if (distinct.order_by) spec.selection_order = orders(distinct.order_by->orders);
                 node = std::make_unique<p::OrderedDistinctNode>(description, std::move(spec));
-            } else node = std::make_unique<p::DistinctNode>(description, p::DistinctSpec{std::move(keys), ref});
+            } else {
+                p::DistinctSpec spec{std::move(keys),ref};
+                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                if (requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
+                    require(!spec.keys.empty() && spec.keys.front().ordinal==*requirement.key_field,
+                        "Distinct distribution differs from its complete tuple");
+                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
+                }
+                node=std::make_unique<p::DistinctNode>(description,std::move(spec));
+            }
         } else if (type == d::LogicalOperatorType::LOGICAL_UNION) {
             // No native set-operation region is evaluated: each branch is
             // materialized once into a newly numbered concatenated partition domain.
@@ -1078,8 +1088,19 @@ struct NativePlanningSession::Impl {
             return result;
         } else if (type == d::LogicalOperatorType::LOGICAL_EXCEPT || type == d::LogicalOperatorType::LOGICAL_INTERSECT) {
             auto &set = op.Cast<d::LogicalSetOperation>();
-            node = std::make_unique<p::SetOperationNode>(description, p::SetSpec{
-                type == d::LogicalOperatorType::LOGICAL_EXCEPT ? p::SetMode::Except : p::SetMode::Intersect, set.setop_all, ref});
+            p::SetSpec spec{type==d::LogicalOperatorType::LOGICAL_EXCEPT?p::SetMode::Except:p::SetMode::Intersect,set.setop_all,ref};
+            const auto requirements=native_distribution_requirements(op,buckets).front().children;
+            if (requirements.size()==2 && requirements[0].kind==NativeDistributionKind::Hash &&
+                requirements[1].kind==NativeDistributionKind::Hash) {
+                for(size_t side=0;side<2;++side) {
+                    require(requirements[side].key_field && *requirements[side].key_field==0,"Set routing key differs between branches");
+                    const auto &column=draft.plan().output(parents[side]).columns.front();
+                    spec.keys.push_back({parents[side],0,column.value});
+                    description.inputs[side].domain=p::ConsumptionDomain::CoPartitioned;
+                }
+                spec.hash=hash(draft.plan().output(parents.front()).columns.front());spec.buckets=buckets;
+            }
+            node=std::make_unique<p::SetOperationNode>(description,std::move(spec));
         } else if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
             require(!op.expressions.empty(), "empty window region");
             auto &window = op.expressions.front()->Cast<d::BoundWindowExpression>();
@@ -2208,10 +2229,22 @@ struct NativePlanningSession::Impl {
             if (spec.hash) expected={{request.node.inputs.front().port,spec.partition_keys.front().ordinal}};
             require(request.partition_keys==expected,"Window request changed selected partition key");
         }
+        if (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation) {
+            require(bool(request.selected_node),"set computation snapshot is missing");
+            std::vector<NativeHashKey> expected;
+            if (request.kind==p::PhysicalNodeKind::Distinct) {
+                const auto &spec=dynamic_cast<const p::DistinctNode &>(*request.selected_node).parameters();
+                if (spec.hash) expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+            } else {
+                const auto &spec=dynamic_cast<const p::SetOperationNode &>(*request.selected_node).parameters();
+                if (spec.hash) for(size_t side=0;side<2;++side) expected.push_back({request.node.inputs[side].port,spec.keys[side].ordinal});
+            }
+            require(request.partition_keys==expected,"set request changed selected partition keys");
+        }
         program->hash_lineage = request.hash_lineage;
         program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
-        program->single_domain = request.kind == p::PhysicalNodeKind::Distinct ||
+        program->single_domain = (request.kind == p::PhysicalNodeKind::Distinct && request.partition_keys.empty()) ||
             request.kind == p::PhysicalNodeKind::OrderedDistinct ||
             (request.kind == p::PhysicalNodeKind::Window && request.partition_keys.empty());
         auto native_port = [&](uint32_t physical) {
