@@ -132,15 +132,17 @@ HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE �
 
 STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），两端由真实聚合组键/输入来源证明完整域；显式 Partial/Final 才允许局部状态，Final 原生片段内合并并计算最终值。
 
-`cspark-native-4` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，对其他状态及准入的 HUGEINT/UHUGEINT、规范 STRUCT 使用 BLOB；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。输入适配采用固定 DuckDB Arrow scan 的共享流/线程局部批次机制：共享游标只串行取批次，解码与后续原生计算不持有游标锁。这里读取的是已暂存文件，不复制 Arrow ABI 或引入第二份输出选择权威。
+`cspark-native-5` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，顶层 HUGEINT（包括该底层类型的状态）使用内部 UUID 固定 16 字节载体，对其他状态及准入的 UHUGEINT、规范 STRUCT 使用 BLOB；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。输入适配采用固定 DuckDB Arrow scan 的共享流/线程局部批次机制：共享游标只串行取批次，解码与后续原生计算不持有游标锁。这里读取的是已暂存文件，不复制 Arrow ABI 或引入第二份输出选择权威。
 
-固定标量状态的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-4`，旧 Worker、native-3 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
+HUGEINT 的 UUID 只作为内部存储载体，不生成 UUID 业务表达式；计算图继续使用 HUGEINT。普通 UUID 文件必须经过完整原生类型校验，不能仅凭相同物理列类型冒充该载体。NULL 沿列 validity 传递；其 Hash 合同使用实际 UUID 存储类型保证同值同桶，不宣称与旧 BLOB Hash 相同，不提供排序证明。
+
+固定标量状态的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-5`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
 
 其他聚合状态的信封以 `CSPARK_STATE_2:`、固定 `native_fragment_build_id` 和分隔符开头，后接固定 DuckDB BinarySerializer 的完整类型及单值 Vector 数据；私有业务值使用 `CSPARK_VALUE_2:`。列类型描述按批次准备；读取端缓存已经核验的完整类型前缀，避免逐行重建类型。单信封序列化体上限 8 MiB，校验引擎/构建、大小、函数/参数/类型和完整消费；缺失 BLOB、错配、损坏及尾随字节均拒绝。有类型 NULL 与缺失信封分开，NULL STRUCT 与全 NULL 字段的 STRUCT 分开。
 
-PP 的 AggregateState/NativeValue 角色及状态签名继续随冻结模板和 Stage 校验；状态不得作为业务分区/排序键或公共结果。规范私有值的相等信封保持等值共同定位，消费端恢复原生比较；不宣称字节 Hash 等于原生 Hash，也不按信封排序。纯传递片段同样遵守输入输出适配，不再依赖计算图中的 codec 剥离逻辑。
+PP 的 AggregateState/NativeValue 角色及状态签名继续随冻结模板和 Stage 校验；状态不得作为业务分区/排序键或公共结果。规范私有值的相等载体/信封保持等值共同定位，消费端恢复原生比较；不宣称字节 Hash 等于原生 Hash，也不按信封排序。纯传递片段同样遵守输入输出适配，不再依赖计算图中的 codec 剥离逻辑。
 
-不新增 Task 外层字段或改变 Attempt/Shuffle 布局；旧 Worker 因固定 build 身份不符拒绝 native-4 片段。格式 3 的状态能力标记现在与真实图的原生私有输入/输出类型核对，不能降为普通格式 2。状态只用于匹配引擎/构建的临时交接，不承诺跨 DuckDB 版本持久兼容；无进程指针或聚合器内存布局复制。源码依据为固定 DuckDB v2.0.0 的 Vector::Serialize/Deserialize、ArrowTableFunction 的全局/局部扫描状态，以及状态导出/计数/SUM/溢出测试；本项目保留 BLOB 文件布局以覆盖普通 Parquet 会转为 DOUBLE 的完整 HUGEINT 值域，不改 DuckDB 单机计算。
+不新增 Task 外层字段或改变 Attempt/Shuffle 布局；旧 Worker 因固定 build 身份不符拒绝 native-5 片段。格式 3 的状态能力标记现在与真实图的原生私有输入/输出类型核对，不能降为普通格式 2。状态只用于匹配引擎/构建的临时交接，不承诺跨 DuckDB 版本持久兼容；无进程指针或聚合器内存布局复制。源码依据为固定 DuckDB v2.0.0 的 Vector::Serialize/Deserialize、ArrowTableFunction 的全局/局部扫描状态，以及状态导出/计数/SUM/溢出测试；本项目对顶层 HUGEINT 引用 UUID 列缓冲区，经现有固定 16 字节 Parquet 路径无损交接，避免 HUGEINT 默认转 DOUBLE；UHUGEINT 和复杂类型仍保留 BLOB 回退，不改 DuckDB 单机计算。
 
 ## Task v10 Join 分布复用的完整聚合
 
@@ -509,8 +511,8 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 
 证明分为两条独立检查：
 
-- lineage只记录类型不变的直接输出列，使用稳定输出字段ID及输入port/字段ID；普通Filter、直接列Project与Inner Join按原规则追踪，Broadcast只接受probe侧来源。pack/unpack表达式不作为直接列lineage；两个BLOB字段类型相同也不足以证明内容身份。
-- codec沿固定DuckDB原生类型构造与恢复：HUGEINT等私有值和AggregateState由对应函数及完整序列化类型身份区分，封装校验固定构建、类型与内容。Worker重新推导真实图的codec存在性及全部lineage；遗漏标志、伪造同类型来源或不匹配的封装继续拒绝。codec不使状态值成为合法Hash键，也不提供排序证明。
+- lineage只记录类型不变的直接输出列，使用稳定输出字段ID及输入port/字段ID；普通Filter、直接列Project与Inner Join按原规则追踪，Broadcast只接受probe侧来源。pack/unpack表达式不作为直接列lineage；两个存储字段类型相同（包括 HUGEINT 载体与业务 UUID）也不足以证明原生内容身份。
+- codec沿固定DuckDB原生类型构造与恢复：HUGEINT等私有值和AggregateState由文件级完整原生类型身份区分，载体或信封校验固定构建、类型与内容。Worker重新推导真实图的codec存在性及全部lineage；遗漏标志、伪造同类型来源或不匹配的封装继续拒绝。codec不使状态值成为合法Hash键，也不提供排序证明。
 
 典型触发路径是多个DISTINCT聚合分支合并：原生SUM的HUGEINT中间值需要codec，旁边的原分组键仍可保留直接字段身份。支持该组合不要求关闭Hash复用或将整个查询变成Single；关闭可选复用仍由必要准备补齐Exchange。
 

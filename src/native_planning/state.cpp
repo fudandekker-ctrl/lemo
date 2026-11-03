@@ -49,6 +49,12 @@ bool native_value_codec_type(const d::LogicalType &type) {
 }
 d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     if (!native_value_codec_type(type)) return type;
+    // Pinned DuckDB stores both HUGEINT and UUID as hugeint_t. UUID's
+    // Parquet path is a reversible 16-byte column, unlike HUGEINT -> DOUBLE.
+    // This is only an I/O view: no UUID cast/function enters the native plan.
+    if (type.id() == d::LogicalTypeId::HUGEINT && type.IsComplete() &&
+        type.InternalType() == d::LogicalType::UUID.InternalType())
+        return d::LogicalType::UUID;
     bool scalar = false;
     switch (type.id()) {
     case d::LogicalTypeId::BOOLEAN:
@@ -72,7 +78,7 @@ d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     }
     if (type.IsAggregateState() && scalar) {
         // Reconstruct a public type, dropping only the state alias/extension.
-        // HUGEINT/UHUGEINT must remain enveloped: Parquet maps them to DOUBLE.
+        // Other admitted states keep their exact public scalar layout.
         auto storage = type.id() == d::LogicalTypeId::DECIMAL
             ? d::LogicalType::DECIMAL(d::DecimalType::GetWidth(type), d::DecimalType::GetScale(type))
             : d::LogicalType(type.id());
@@ -201,7 +207,7 @@ d::unique_ptr<d::DataChunk> decode_boundary(d::DataChunk &input, const std::vect
         }
         const auto storage = native_boundary_storage_type(type);
         if (storage != d::LogicalType::BLOB) {
-            require(verified, "scalar aggregate state requires verified file metadata");
+            require(verified, "native scalar value requires verified file metadata");
             require(input.data[column].GetType().EqualsIncludingCollation(storage), "native boundary scalar storage mismatch");
             result->data[column].Reinterpret(input.data[column]);
             continue;

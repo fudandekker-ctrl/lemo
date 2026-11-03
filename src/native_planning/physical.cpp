@@ -2252,7 +2252,7 @@ struct NativePlanningSession::Impl {
                 // Reject an unrepresentable native result before comparing its
                 // public signature; never coerce HUGEINT into a nominal Decimal.
                 // Check the native result before an internal codec can hide
-                // its type behind a BLOB carrier in the physical columns.
+                // its type behind a storage carrier in the physical columns.
                 require(encode_duckdb_type(logical.types.at(i)) == public_schema->at(i).type &&
                     encode_duckdb_type(column.type) == public_schema->at(i).type,
                     "public output type differs from native region: " + column.name + " actual=" + column.type.ToString() +

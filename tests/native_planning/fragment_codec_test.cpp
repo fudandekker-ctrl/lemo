@@ -475,7 +475,7 @@ void codec_window_contracts() {
     parser.ParseQuery("SELECT SUM(v) OVER (PARTITION BY k ORDER BY v) AS total FROM "+native_source_function(1)+"()");
     auto plan=plan_native_query(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,plan);
-    Schema schema{{1,"total",{TypeKind::Blob},true}};
+    Schema schema{{1,"total",{TypeKind::Uuid},true}};
     auto task=native_task_fragment(fragment,{source},schema);
     require(task.format_version==29 && task.state_codec && task.window &&
         task.partitioning.scope==NativePartitionScope::HashWindow,"wide Window lost its typed partition capability");
@@ -492,7 +492,7 @@ void codec_lineage_contracts() {
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
     NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
-        {9,"raw",{TypeKind::Blob},true}}};
+        {9,"raw",{TypeKind::Uuid},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     auto plan=plan_native_query(owner,parse(owner,
         "SELECT k,k::HUGEINT AS payload FROM cspark_fragment_input_1()"));
@@ -501,7 +501,7 @@ void codec_lineage_contracts() {
         fragment.output_lineage.front().output==0 && fragment.output_lineage.front().source.field==0,
         "codec payload borrowed a direct field identity");
     auto task=native_task_fragment(fragment,{source},{{11,"k",{TypeKind::BigInt},true},
-        {13,"payload",{TypeKind::Blob},true}});
+        {13,"payload",{TypeKind::Uuid},true}});
     require(task.format_version==28 && task.state_codec && native_task_protocol(task)==38 &&
         task.output_lineage.front().source.field==7 && task.output_lineage.front().output==11,
         "codec lineage lost type/field/version identity");
@@ -532,8 +532,8 @@ void codec_lineage_contracts() {
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"codec lineage requires format28");
     auto forged=task;forged.output_lineage.push_back({13,{1,9}});
-    // Structurally matching BLOB fields do not prove that pack(k::HUGEINT)
-    // is the raw BLOB input. The receiver must inspect the actual expression.
+    // Matching UUID wire fields do not make k::HUGEINT identical to a
+    // business UUID input. Inspect the native expression and type identity.
     fails([&]{(void)restore_native_task_plan(receiver,forged);},"output lineage differs");
     auto wrong=task;wrong.output_lineage.front().source.field=9;
     fails([&]{validate_native_task_fragment(wrong);},"field/type mismatch");
@@ -541,7 +541,7 @@ void codec_lineage_contracts() {
     register_native_fragment_source(receiver,native_source_definition(source));
     fails([&]{
         std::vector<NativeFragmentInput> inputs;
-        inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT k, NULL::BLOB raw")});
+        inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT k, NULL::UUID raw")});
         (void)restore_native_fragment(receiver,lied,std::move(inputs));
     },"state format mismatch");
 }

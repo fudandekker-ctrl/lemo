@@ -199,7 +199,8 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         const auto bad=directory/(std::string(stem)+"-bad.parquet");
         std::vector<d::Value> wire_values{count.scalar,d::Value::BIGINT(5)};
         if(!type.IsAggregateState()) {
-            auto values=producer.Query("SELECT 9007199254740993::HUGEINT+i AS v FROM range(2) t(i)");
+            auto values=producer.Query("SELECT CASE WHEN i=0 THEN '-170141183460469231731687303715884105728'::HUGEINT "
+                "ELSE '170141183460469231731687303715884105727'::HUGEINT END v FROM range(2) t(i)");
             auto chunk=values->Fetch(); auto wire=cspark::encode_native_boundary(*chunk);
             wire_values={wire->GetValue(0,0),wire->GetValue(0,1)};
         }
@@ -235,7 +236,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
                 require(result->HasError(),"corrupt private input was accepted as EOF");
             } else {
                 const Rows expected=type.IsAggregateState()?Rows{{"4"},{"5"}}:
-                    Rows{{"9007199254740993"},{"9007199254740994"}};
+                    Rows{{"-170141183460469231731687303715884105728"},{"170141183460469231731687303715884105727"}};
                 require(collect(*result)==expected,"clean private input changed values after read failure");
             }
         };
@@ -275,7 +276,10 @@ inline void vector_batch_contracts() {
     }
     require(batches.size()>1,"I/O test did not cross native batches");
     for(size_t batch=0;batch<batches.size();++batch) {
-        auto decoded=cspark::decode_native_boundary(*batches[batch],types);Rows actual;
+        std::vector<uint64_t> columns;
+        for(size_t column=0;column<types.size();++column)columns.push_back(column);
+        cspark::NativeBoundaryDecoder decoder(types,columns,{cspark::native_boundary_metadata(types)});
+        auto decoded=decoder.decode(*batches[batch]);Rows actual;
         for(d::idx_t row=0;row<decoded->size();++row) {
             std::vector<std::string> values;
             for(d::idx_t col=0;col<decoded->ColumnCount();++col) {
@@ -288,6 +292,16 @@ inline void vector_batch_contracts() {
 }
 inline void wide_integer_contracts() {
     vector_batch_contracts();
+    fails([&] {
+        cspark::NativeBoundaryDecoder decoder({d::LogicalType::HUGEINT},{0},
+            {cspark::native_boundary_metadata({d::LogicalType::UUID})});
+    },"function/type mismatch");
+    d::DataChunk unverified;
+    unverified.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::UUID});
+    unverified.SetChildCardinality(1);
+    unverified.SetValue(0,0,d::Value(d::LogicalType::UUID));
+    fails([&] { (void)cspark::decode_native_boundary(unverified,{d::LogicalType::HUGEINT}); },
+        "verified file metadata");
     std::vector<PackedState> values;std::vector<std::string> expected;
     {
         d::DuckDB database(nullptr);d::Connection owner(database);
@@ -302,8 +316,16 @@ inline void wide_integer_contracts() {
                 auto result=owner.Query("SELECT CAST("+literal+" AS "+type.ToString()+") x, CAST("+literal+" AS "+type.ToString()+") y");
                 require(!result->HasError(),"wide integer fixture failed");auto chunk=result->Fetch();
                 auto wire=cspark::encode_native_boundary(*chunk);
-                require(wire->GetValue(0,0)==wire->GetValue(1,0),"equal wide values have different canonical Hash bytes");
-                values.push_back({d::StringValue::Get(wire->GetValue(0,0)),type});expected.push_back(number=="NULL"?"<NULL>":number);
+                const auto left=wire->GetValue(0,0),right=wire->GetValue(1,0);
+                require(left.IsNull()==right.IsNull() && (left.IsNull() || left==right),
+                    "equal wide values have different wire values/validity");
+                const auto value=wire->GetValue(0,0);
+                const auto storage=cspark::native_boundary_storage_type(type);
+                require(storage==(unsigned_value?d::LogicalType::BLOB:d::LogicalType::UUID),
+                    "wide integer selected an unproved storage layout");
+                values.push_back({storage==d::LogicalType::BLOB?d::StringValue::Get(value):std::string(),
+                    type,value,cspark::native_boundary_metadata({type})});
+                expected.push_back(number=="NULL"?"<NULL>":number);
             }
         }
     }

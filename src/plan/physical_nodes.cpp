@@ -23,7 +23,8 @@ void check_columns(const Columns &columns) {
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
         if (column.role == ValueRole::NativeValue)
-            require(column.type.id() == duckdb::LogicalTypeId::BLOB, "private value wire type must be BLOB");
+            require(column.type == duckdb::LogicalType::BLOB || column.type == duckdb::LogicalType::UUID,
+                "private value wire type must be BLOB or fixed-width UUID");
         if (column.role == ValueRole::AggregateState) {
             // Physical columns describe storage, not DuckDB's state alias. The
             // frozen native signature separately proves the exact state type.

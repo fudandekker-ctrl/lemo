@@ -33,7 +33,9 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 局部状态值仅在 Task 输入输出层适配。可无损写入 Parquet 的固定标量状态直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。
 
-复杂状态以及 HUGEINT/UHUGEINT、规范 STRUCT 仍使用既有无损 BLOB 信封，保留逐值编码和完整消费校验，尚未消除这部分 serde。计算片段不注册或插入自定义 pack/unpack 函数，遵循[单机计算边界](../design/README.md#cpp-spark-target)；聚合、combine/finalize、内存和 spill 仍由 DuckDB 原生执行。文件元数据写入已有中间 Parquet，不新增本地旁路文件。局部状态只进入既有选中 Attempt 的输出链，
+顶层 HUGEINT（含底层类型为 HUGEINT 的聚合状态）在 Task I/O 使用 UUID 作为内部固定 16 字节载体，按 Vector 引用交接；业务计算仍为 HUGEINT，不插入 SQL UUID cast 或自定义函数。UUID 仅描述文件中的存储布局，完整原生类型仍在 footer 逐文件校验，业务 UUID 不能冒充 HUGEINT。NULL 和选择向量随缓冲区保留。
+
+UHUGEINT、复杂聚合状态和规范 STRUCT 仍使用既有无损 BLOB 信封；STRUCT 内部的 HUGEINT 也尚未单独展开，保留逐值编码和完整消费校验，尚未消除这部分 serde。计算片段不注册或插入自定义 pack/unpack 函数，遵循[单机计算边界](../design/README.md#cpp-spark-target)；聚合、combine/finalize、内存和 spill 仍由 DuckDB 原生执行。文件元数据写入已有中间 Parquet，不新增本地旁路文件。局部状态只进入既有选中 Attempt 的输出链，
 重算和最终合并不获得另一份输出选择权威。HAVING/最终投影在状态合并和 finalize 之后执行。
 空输入、NULL、数值边界及失败重算的实际证据见
 [分段聚合记录](../work-items/pg-native-partial-aggregate.md)，状态协议见
@@ -47,7 +49,11 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 源码依据为 Spark v4.0.1 `AggUtils.planAggregateWithoutDistinct` 的 Partial/Final 和完整分组分布要求、`PlannerSuite` 的 count/mixed partial aggregation 断言；状态执行复用固定 DuckDB v2.0.0 的 EXPORT_STATE/combine_aggr/finalize，并阅读 count/sum 状态及 combine overflow 测试。普通非 DISTINCT 路径采用 Partial → 按完整分组键的一次 Shuffle（全局聚合为 Gather）→ Final；Final 原生片段执行 `finalize(combine_aggr(state))`，不再物化单独 Merge 输出。保留本项目原生状态 I/O 和 Attempt 选择，保留未准入的 DISTINCT/FILTER/顺序聚合完整执行，不迁移 Spark DISTINCT 算法或运行上游测试。
 
-标量状态 I/O 的源码依据为固定 DuckDB v2.0.0（源码包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `count.cpp::GetCountStateType`、`vector.cpp::Vector::Reinterpret`、`parquet_extension.cpp` 的 `kv_metadata` 绑定，以及 `test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`。采用原生列缓冲区引用和 Parquet footer 元数据，保留既有任务失败、取消、输出指纹及选中 Attempt 发布合同。对比 Spark v3.5.2 的 `Count.scala`（LongType buffer）与 `UnsafeRowSerializer.scala`（已有行字节传输），仅采用避免逐状态通用对象编码的原则，不移植 JVM 布局或聚合实现。native-4 的正确性与性能须由对应构建的运行报告确认；此前 native-3 的正确性与性能数据不能作为 native-4 的验证结论。
+标量状态 I/O 的源码依据为固定 DuckDB v2.0.0（源码包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `count.cpp::GetCountStateType`、`vector.cpp::Vector::Reinterpret`、`parquet_extension.cpp` 的 `kv_metadata` 绑定，以及 `test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`。采用原生列缓冲区引用和 Parquet footer 元数据，保留既有任务失败、取消、输出指纹及选中 Attempt 发布合同。对比 Spark v3.5.2 的 `Count.scala`（LongType buffer）与 `UnsafeRowSerializer.scala`（已有行字节传输），仅采用避免逐状态通用对象编码的原则，不移植 JVM 布局或聚合实现。native-5 的 HUGEINT 载体改动仅做静态源码核对，按要求未编译、未运行测试或基准；此前 native-3/native-4 的运行数据不能作为该改动的验证结论。
+
+HUGEINT 的固定宽度路径实际读取了固定 DuckDB v2.0.0 的 `column_writer.cpp`（UUID 使用 `StandardColumnWriter<hugeint_t, ...>`）、`writer/parquet_write_operators.hpp::ParquetUUIDOperator`、`reader/uuid_column_reader.hpp::UUIDValueConversion` 和 `uuid.cpp::BaseUUID::ToBlob/FromBlob`：16 字节写读的字节序与最高位变换互逆，覆盖完整 128 位。还核对 `Vector::Reinterpret` 的同尺寸检查与 dictionary 处理，以及 `test/sql/copy/parquet/writer/parquet_write_uuid.test` 的 NULL、重复、最高位边界和全 1 值、`test/parquet/delta_encoding/delta_byte_array_uuid.test` 的固定长度列读取。采用现有列 I/O 和 Vector 引用，未修改 DuckDB 源码或聚合内核，未运行上游测试。均值/求和的 STRUCT 状态暂未更换布局，UHUGEINT 也保留回退，不把有符号载体方案直接推广到其他布局。
+
+UUID 载体只需要保证相同 HUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定 HUGEINT 与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识升级为 `cspark-native-5`，禁止混用 native-4 的 BLOB 文件、布局和执行片段。
 
 <a id="native-io-performance-audit"></a>
 ## 原生 I/O 与计算适配的性能核对
@@ -57,14 +63,15 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 | 路径 | 当前事实 | 边界与后续方向 |
 |---|---|---|
 | `state.cpp::encode_native_boundary/decode_boundary` 的固定标量状态 | 按底层列类型传输，引用 Vector；没有逐状态 BinarySerializer | 保持此路径，文件级完整状态/构建签名不可省略 |
-| 同一适配器的复杂聚合状态、HUGEINT/UHUGEINT、规范 STRUCT 回退 | 仍逐值构造单值 Vector、BinarySerializer/Deserializer 和 BLOB；STRUCT 还逐值取 Value 规范 NULL 子字段。它们位于 I/O，成本并未消除 | 优先研究无损的原生列布局或批次传输；不得直接把 HUGEINT 写为 Parquet 默认 DOUBLE，不得破坏 STRUCT 等值共同定位、NULL、函数身份和生命周期。尚未实现替换 |
+| 同一适配器的顶层 HUGEINT | 原生 INT128 缓冲区引用为 UUID 列，经现有 Parquet 固定 16 字节路径交接；没有逐值 Vector/BinarySerializer/字符串信封 | 真实类型由文件元数据证明，保留 NativeValue/AggregateState 角色；不提供业务 UUID、排序或公共宽整数能力，native-5 尚未运行验证 |
+| 同一适配器的 UHUGEINT、复杂聚合状态、规范 STRUCT 回退 | 仍逐值构造单值 Vector、BinarySerializer/Deserializer 和 BLOB；STRUCT 还逐值取 Value 规范 NULL 子字段。它们位于 I/O，成本并未消除 | 优先研究无损的原生列布局或批次传输；不得直接把 HUGEINT 写为 Parquet 默认 DOUBLE，不得破坏 STRUCT 等值共同定位、NULL、函数身份和生命周期。尚未实现替换 |
 | `range.cpp::execute_bucket` | Range 路由自定义标量函数仍在 DuckDB pipeline 内逐行 GetValue；文本/UUID 路径还存在字符串转换。`range_sort` 默认关闭 | 它拥有分布式分桶语义，但现有执行位置和逐值适配属于待整改路径。优先评估输出路由边界上的批次实现；必须保留完整 min/max 域、同值同桶、NULL/降序和顺序合同，不在本次删除 |
 | `query.cpp::count_compat_arguments` 的 `struct_pack` | DuckDB 原生 STRUCT 构造，用于多参数 DISTINCT 的联合去重及 NULL 语义；不是 BLOB 传输 codec | 不按名称当作 transport pack 删除；只有证明等价语义并有性能证据后才替换 |
 | `fragment.cpp` 的计划载荷、`exchange_reuse.cpp` 的签名编码 | 编译/交接层序列化计划或表达式身份，不是逐数据行 pack/unpack | 与数据热路径区分；缓存和共享仍须保留绑定、来源和版本围栏 |
 
 当前生产源码没有注册 `cspark_native_state_pack_v1/unpack_v1` 或 `cspark_native_value_pack_v1/unpack_v1`；测试中的旧函数拒绝断言不代表生产仍存在这些函数。普通 Parquet 写出、Shuffle 文件打包与 PG 结果编码属于各自实际交接边界，不能仅因出现 encode/decode 就移除，也不能借此把编码塞回原生计算图。
 
-本次只完成上述路径的静态核对，未测量每条剩余适配的独占 CPU 成本，未审计 DuckDB 全部原生内部函数；不据此声称所有逐行开销已经消除。复杂状态回退及 Range 路由是明确的后续性能工作，默认部分聚合的低压缩率退避与 CBO 仍按前节保留为后续设计。
+本节的成本判断仅来自上述路径的静态核对，未测量每条剩余适配的独占 CPU 成本，未审计 DuckDB 全部原生内部函数；不据此声称所有逐行开销已经消除。复杂状态回退及 Range 路由是明确的后续性能工作，默认部分聚合的低压缩率退避与 CBO 仍按前节保留为后续设计。
 
 ## FILTER、去重及权限
 
