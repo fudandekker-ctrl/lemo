@@ -179,12 +179,16 @@ struct ParquetOutputWriter::Impl {
         }
         if(direct_buckets){
             range_partitions.resize(count);
+            auto &vector=chunk.data[hash_columns.front()];
+            if(vector.GetType()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
+            d::UnifiedVectorFormat format;vector.ToUnifiedFormat(chunk.size(),format);
+            const auto values=d::UnifiedVectorFormat::GetData<int64_t>(format);
             for(d::idx_t row=0;row<chunk.size();++row){
-                const auto value=chunk.GetValue(hash_columns.front(),row);
-                if(value.IsNull() || value.type()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
-                const auto bucket=value.GetValue<int64_t>();
+                const auto index=format.sel->get_index(row);
+                if(!format.validity.RowIsValid(index))throw std::invalid_argument("range bucket must be non-NULL BIGINT");
+                const auto bucket=values[index];
                 if(bucket<0 || uint64_t(bucket)>=buckets.size())throw std::invalid_argument("range bucket outside layout");
-                range_partitions[row] = bucket;
+                range_partitions[row]=bucket;
             }
             splitter->split_partitions(range_partitions.data(), count);
         }else{

@@ -46,7 +46,18 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             info.bindings.push_back({info.ref,{input.producer,static_cast<uint32_t>(i),columns[i].value},
                 bindings[i],NativeBindingDirection::Input,input.port,static_cast<uint32_t>(i)});
     }
-    remember(std::move(info),std::move(body),logical_bindings);
+    if (!description.outputs[0].columns.empty() && description.outputs[0].columns.back().role == p::ValueRole::Bucket) {
+        // The last storage column belongs to the Shuffle writer, not to a
+        // DuckDB expression. Native output carries two borrowed bounds columns.
+        const auto &columns = description.outputs[0].columns;
+        const auto bindings = body.root->GetColumnBindings();
+        require(bindings.size() == columns.size() + 1, "Range route batch width");
+        for (size_t i = 0; i + 1 < columns.size(); ++i)
+            info.bindings.push_back({info.ref,{{info.node,0},static_cast<uint32_t>(i),columns[i].value},
+                bindings[i],NativeBindingDirection::Output,0,static_cast<uint32_t>(i)});
+        const auto id = info.ref.region;
+        require(regions.emplace(id,Region{std::move(info),std::move(body)}).second,"duplicate Range route region");
+    } else remember(std::move(info),std::move(body),logical_bindings);
 }
 std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                           const std::vector<uint32_t> &path) {
@@ -121,7 +132,6 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
     auto route_data = range_input(0,data_ref,draft), route_bounds = range_input(1,broadcast_ref,draft);
     auto data_query = connection->TableFunction(native_source_function(route_data.proxy.port))->GetQueryNode();
     auto extrema_query = connection->TableFunction(native_source_function(route_bounds.proxy.port))->GetQueryNode();
-    register_native_range_bucket(*connection,key_type);
     NativeLogicalPlan route_body;
     connection->context->RunFunctionInTransaction([&] {
         auto binder = d::Binder::CreateBinder(*connection->context);
@@ -133,17 +143,14 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         d::vector<d::unique_ptr<d::Expression>> fields;
         for (size_t i = 0; i < data_columns.size(); ++i)
             fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(left.plan->types[i],left_bindings[i]));
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,left_bindings[key.ordinal]));
         for (size_t i = 0; i < 2; ++i)
-            arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,right_bindings[i]));
-        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(buckets)));
-        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(descending)));
-        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(nulls_first)));
-        fields.push_back(d::make_uniq<d::BoundFunctionExpression>(d::BoundScalarFunction(native_range_bucket_function(key_type)),std::move(arguments),nullptr));
+            fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(key_type,right_bindings[i]));
         auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(fields));
         projection->children.push_back(d::make_uniq<d::LogicalCrossProduct>(std::move(left.plan),std::move(right.plan)));
-        projection->ResolveOperatorTypes(); route_body = native_plan(std::move(projection),route_columns);
+        projection->ResolveOperatorTypes();
+        auto batch_columns = data_columns;
+        batch_columns.insert(batch_columns.end(),bounds_columns.begin(),bounds_columns.end());
+        route_body = native_plan(std::move(projection),batch_columns);
     });
     const auto route_bindings = route_body.root->GetColumnBindings();
     remember_range(route,std::move(route_body),{route_data,route_bounds},route_bindings);

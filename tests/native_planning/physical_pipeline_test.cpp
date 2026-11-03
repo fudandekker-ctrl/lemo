@@ -1,3 +1,4 @@
+#include "cspark/native_planning/range.hpp"
 #include "cspark/common/async_log.hpp"
 #include <regex>
 #include "cspark/optimizer/physical.hpp"
@@ -119,10 +120,11 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
         const auto verify = [&](const NativeTaskFragment &fragment) {
             duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
             auto body = restore_native_task_plan(connection, fragment);
-            size_t packs = 0, unpacks = 0;
+            size_t packs = 0, unpacks = 0, routes = 0;
             const auto expression = [&](const auto &self, const duckdb::Expression &value) -> void {
                 if (value.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION) {
                     const auto name = value.Cast<duckdb::BoundFunctionExpression>().Function().GetName().GetIdentifierName();
+                    routes += name.find("__cspark_native_range_bucket_") == 0;
                     packs += name == "cspark_native_state_pack_v1" || name == "cspark_native_value_pack_v1";
                     unpacks += name == "cspark_native_state_unpack_v1" || name == "cspark_native_value_unpack_v1";
                 }
@@ -135,7 +137,7 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
                 for (const auto &child : op.children) self(self, *child);
             };
             visit(visit, *body.root);
-            check(packs == 0 && unpacks == 0,
+            check(packs == 0 && unpacks == 0 && routes == 0,
                 "Task computation contains custom transport functions: stage=" + std::to_string(stage.id) +
                 " pack=" + std::to_string(packs) + " unpack=" + std::to_string(unpacks));
         };
@@ -2285,6 +2287,7 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 
 #include "pipeline_basic_scenarios.hpp"
 #include "pipeline_joins_scenarios.hpp"
+#include "range_batch_contracts.hpp"
 #include "pipeline_ordering_scenarios.hpp"
 #include "pipeline_aggregates_scenarios.hpp"
 #include "pipeline_aggregate_states_scenarios.hpp"
@@ -2313,7 +2316,8 @@ int main(int argc,char **argv) {
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
-    const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()) + "-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         check(fs::create_directory(root), "fixture directory already exists");
         DuckDBExecutor db((root / "oracle").string());
@@ -2417,7 +2421,10 @@ int main(int argc,char **argv) {
         }
         std::vector<Scenario> scenarios;
         if (pipeline_group == "joins") scenarios = make_pipeline_joins_scenarios(tables,root,db,left,right);
-        else if (pipeline_group == "ordering") scenarios = make_pipeline_ordering_scenarios(tables,left,right);
+        else if (pipeline_group == "ordering") {
+            verify_range_batch_contracts(db);
+            scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
+        }
         else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
@@ -2431,6 +2438,12 @@ int main(int argc,char **argv) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
+                if (pipeline_group == "ordering") verify_task_boundary_codecs(plan);
+                if(scenario.name.find("range_typed_")==0)
+                    check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+                        return stage.native_fragment && stage.native_fragment->range &&
+                            stage.native_fragment->range->role==NativeRangeRole::Route;
+                    }),"typed Range scenario silently fell back to Gather");
                 for (const auto &stage : plan.stages)
                     check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");

@@ -82,7 +82,6 @@ inline void setup(d::Connection &connection) {
     execute(connection,"CREATE TABLE a AS SELECT * FROM (VALUES (1::BIGINT,10::BIGINT,'x'),(1,10,'x'),(2,NULL,'y'),(NULL,30,'z'),(3,40,'q')) t(k,v,unused)");
 }
 struct PackedState {
-    std::string bytes;
     d::LogicalType type;
     d::Value scalar;
     std::string metadata;
@@ -99,8 +98,8 @@ inline PackedState pack_state(d::Connection &connection,const std::string &call,
     auto wire=cspark::encode_native_boundary(*chunk);
     const auto value = wire->GetValue(0,0);
     const auto storage = cspark::native_boundary_storage_type(exported.types[0]);
-    return {storage == d::LogicalType::BLOB ? d::StringValue::Get(value) : std::string(),
-        exported.types[0], value, cspark::native_boundary_metadata({exported.types[0]})};
+    require(storage != d::LogicalType::BLOB, "state used a transport envelope");
+    return {exported.types[0], value, cspark::native_boundary_metadata({exported.types[0]})};
 }
 inline Rows decode_state(d::Connection &connection,const PackedState &state) {
     const auto storage = cspark::native_boundary_storage_type(state.type);
@@ -108,7 +107,7 @@ inline Rows decode_state(d::Connection &connection,const PackedState &state) {
     cspark::NativeBoundaryDecoder decoder({state.type}, {0}, {metadata});
     d::DataChunk wire;wire.Initialize(d::Allocator::DefaultAllocator(),{storage});
     wire.SetChildCardinality(1);
-    wire.SetValue(0,0,storage == d::LogicalType::BLOB ? d::Value::BLOB_RAW(state.bytes) : state.scalar);
+    wire.SetValue(0,0,state.scalar);
     auto decoded=decoder.decode(wire);
     auto value=decoded->GetValue(0,0);
     if(!state.type.IsAggregateState())return {{value.IsNull()?"<NULL>":value.ToString()}};
@@ -133,7 +132,7 @@ inline void aggregate_state_contracts() {
             "same aggregate state changed its PP identity");
         require(cspark::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
             "scalar count state still uses a BLOB envelope");
-        require(count.bytes.empty() && count.scalar.type() == d::LogicalType::BIGINT,
+        require(count.scalar.type() == d::LogicalType::BIGINT,
             "scalar state performed per-value serialization");
         fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {std::string()}); }, "metadata");
         auto missing_file = cspark::NativeBoundaryDecoder({count.type}, {0}, {});
@@ -351,8 +350,7 @@ inline void wide_integer_contracts() {
                 const auto storage=cspark::native_boundary_storage_type(type);
                 require(storage==d::LogicalType::UUID,
                     "wide integer selected an unproved storage layout");
-                values.push_back({storage==d::LogicalType::BLOB?d::StringValue::Get(value):std::string(),
-                    type,value,cspark::native_boundary_metadata({type})});
+                values.push_back({type,value,cspark::native_boundary_metadata({type})});
 
                 expected.push_back(number=="NULL"?"<NULL>":number);
             }
@@ -387,9 +385,19 @@ inline void struct_hidden_null_contracts() {
 inline void struct_value_contracts() {
     struct_hidden_null_contracts();
     const auto empty_struct = d::LogicalType::STRUCT({});
-    require(cspark::native_boundary_storage_type(empty_struct) == d::LogicalType::BLOB,
-        "empty STRUCT bypassed Parquet fallback");
+    fails([&] { (void)cspark::native_boundary_storage_type(empty_struct); }, "unsupported encoded DuckDB type");
+    d::DataChunk unsupported; unsupported.Initialize(d::Allocator::DefaultAllocator(), {empty_struct});
+    unsupported.SetChildCardinality(1);
+    fails([&] { (void)cspark::encode_native_boundary(unsupported); }, "unsupported encoded DuckDB type");
     fails([&] { (void)cspark::encode_duckdb_storage_type(empty_struct); }, "");
+    const auto nested_empty = d::LogicalType::STRUCT({{"empty", empty_struct}});
+    fails([&] { (void)cspark::native_boundary_storage_type(nested_empty); }, "unsupported encoded DuckDB type");
+    auto deep = d::LogicalType::STRUCT({{"v", d::LogicalType::BIGINT}});
+    for (size_t depth = 0; depth < 33; ++depth) deep = d::LogicalType::STRUCT({{"nested", deep}});
+    fails([&] { (void)cspark::native_boundary_storage_type(deep); }, "unsupported encoded DuckDB type");
+    cspark::NativeBoundaryDecoder unsupported_decoder({empty_struct}, {0},
+        {cspark::native_boundary_metadata({empty_struct})});
+    fails([&] { (void)unsupported_decoder.decode(unsupported); }, "unsupported encoded DuckDB type");
     std::vector<PackedState> values;std::vector<Rows> expected;
     {
         d::DuckDB database(nullptr);d::Connection owner(database);
@@ -411,7 +419,7 @@ inline void struct_value_contracts() {
             expected.push_back({{chunk->GetValue(0,0).IsNull()?"<NULL>":chunk->GetValue(0,0).ToString()}});
             stored.push_back(wire->GetValue(0,0));
             const auto type=chunk->data[0].GetType();
-            values.push_back({{},type,wire->GetValue(0,0),cspark::native_boundary_metadata({type})});
+            values.push_back({type,wire->GetValue(0,0),cspark::native_boundary_metadata({type})});
         }
         require(!stored[1].IsNull() && stored[2].IsNull(),"NULL STRUCT collapsed into STRUCT of NULLs");
         for(const auto &expression:{"struct_pack(x := 0.0::DOUBLE)","struct_pack(x := [1,2])"}) {

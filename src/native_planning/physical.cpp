@@ -158,7 +158,7 @@ NativePlanningOptions binding_options(const PhysicalBuildOptions &options) {
 void check_materialized_types(const d::vector<d::LogicalType> &types) {
     for (const auto &type : types) (void)encode_duckdb_type(type);
 }
-// Private states retain native identity; task wires use scalar columns or envelopes.
+// Private states retain native identity; Shuffle wires use native columns.
 d::vector<d::LogicalType> boundary_types(d::LogicalOperator &op) {
     auto types = op.types;
     for (auto &type : types) type = native_boundary_storage_type(type);
@@ -2008,10 +2008,12 @@ struct NativePlanningSession::Impl {
             }
             result.fragment.sources = std::move(inputs);
         }
-        require(bool(body.root) && body.root->types.size() == expected_schema.size(), "encoded output width differs");
+        const bool range_route = request.range && request.range->role == NativeRangeRole::Route;
+        const auto data_width = range_route ? expected_schema.size() - 1 : expected_schema.size();
+        require(bool(body.root) && body.root->types.size() == (range_route ? data_width + 2 : data_width), "encoded output width differs");
         const auto types = boundary_types(*body.root);
         body.names.clear(); body.types = body.root->types;
-        for (size_t i = 0; i < expected_schema.size(); ++i) {
+        for (size_t i = 0; i < data_width; ++i) {
             require(types[i].EqualsIncludingCollation(decode_duckdb_type(expected_schema[i].type)), "encoded output type differs");
             body.names.emplace_back(expected_schema[i].name);
         }
@@ -2078,7 +2080,9 @@ struct NativePlanningSession::Impl {
                 require(!request.public_result && request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]),
                     "private aggregate state cannot be a public result");
         body.types = body.root->types; body.names.clear();
-        for (const auto &field : request.output_schema) body.names.emplace_back(field.name);
+        for (size_t i = 0; i < (range_route ? data_width : request.output_schema.size()); ++i)
+            body.names.emplace_back(request.output_schema[i].name);
+        if (range_route) { body.names.emplace_back("__range_low"); body.names.emplace_back("__range_high"); }
         // Session proxy identities name immutable region templates. Wire ports
         // belong to this fragment only; rebuilding on a fresh connection keeps
         // port 1 reusable without replacing another template's source contract.
