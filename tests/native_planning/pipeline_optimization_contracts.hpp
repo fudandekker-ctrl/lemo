@@ -259,7 +259,7 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
         }
         const std::string id = "union-pipeline";
         const auto wire = encode_plan(plan,id);
-        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 15\n",0)==0,"Union missing versioned Task computations");
+        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0,"Union missing versioned Task computations");
         plan = decode_plan(wire,id);
         if (enabled) {
             auto sparse = plan; sparse.stages.back().tasks.front().partition_id = UINT32_MAX;
@@ -579,14 +579,14 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 16\n",0) == 0 &&
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0) == 0 &&
         same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
-    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 13\n",0) == 0,
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 18\n",0) == 0,
         "disabled compilation changed the original plan encoding version");
     // Compare lowering with exactly the same selected physical graph/session.
     // Off must differ only by the absent optional AQE descriptors.

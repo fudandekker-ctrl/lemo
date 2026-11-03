@@ -292,13 +292,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if(scheduler.uses_task_status_updates(task.node)) {
                     if(task.retiring.valid()) {task.retiring.get();task.cancel_sent=true;}
                     if(!task.cancel_sent) {
-                        if (scheduler.backend_->asynchronous()) {
-                            task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, false, completion(i, scheduler));
-                            continue;
-                        }
-                        auto cancel=scheduler.backend_->send_cancel(task.node,request.spec.identity);
-                        auto work=scheduler.transport_pool_->submit([cancel]{cancel();return RemoteStatus{"queued",0,{},{},{}};}, completion(i, scheduler));
-                        if(work)task.retiring=std::move(*work);
+                        task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, false, completion(i, scheduler));
                         continue;
                     }
                     const auto *notice=scheduler.task_status_notice(task.node,request.spec.identity);
@@ -307,14 +301,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                     status.observation_sequence=notice->sequence;
                 } else {
                 if (!task.retiring.valid()) {
-                    if (scheduler.backend_->asynchronous()) {
-                        task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, true, completion(i, scheduler));
-                        continue;
-                    }
-                    auto cancel = scheduler.backend_->send_cancel(task.node, request.spec.identity);
-                    auto status = scheduler.backend_->fetch_status(task.node, request.spec.identity);
-                    auto work = scheduler.transport_pool_->submit([cancel, status] { cancel(); return status(); }, completion(i, scheduler));
-                    if (work) task.retiring = std::move(*work);
+                    task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, true, completion(i, scheduler));
                     continue;
                 }
                 if (!reply_ready(task.retiring)) continue;
@@ -381,13 +368,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         // or membership expiry. Do not make capacity available speculatively.
         if (scheduling_.discover) {
             {
-                if (backend_->asynchronous()) {
-                    scheduler.background_rpc_.push_back(backend_->retire_async(state.node, requests[i].spec.identity, false, {}));
-                } else {
-                    auto cancel = backend_->send_cancel(state.node, requests[i].spec.identity);
-                    auto work = scheduler.transport_pool_->submit([cancel] { try { cancel(); } catch (...) {} });
-                    if (work) scheduler.background_.push_back(std::move(*work));
-                }
+                scheduler.background_rpc_.push_back(backend_->retire_async(state.node, requests[i].spec.identity, false, {}));
             }
         }
         state.waiting_since=std::chrono::steady_clock::now();
@@ -531,31 +512,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             {
                 if (!state.submitting.valid()) {
                     if (scheduler.submissions_ >= TaskSchedulerQuery::submission_limit_) continue;
-                    if (backend_->asynchronous() && callbacks_.acquire_dispatch) {
-                        const auto begin = control->now();
-                        auto completed = completion(i, scheduler);
-                        state.submitting = backend_->submit_async(selected, request, callbacks_.acquire_dispatch,
-                            [control, begin, completed] {
-                                control->observe(ControlTimings::TaskSubmit, control->now() - begin); completed();
-                            });
-                        state.submission_counted = true; ++scheduler.submissions_;
-                        continue;
-                    }
-                    auto send = backend_->send(selected, request);
-                    auto fence = callbacks_.submit_fenced;
-                    auto work = scheduler.transport_pool_->submit([send, fence, control] {
-                        auto submit_timer = control->measure(ControlTimings::TaskSubmit);
-                        for (int attempt = 0; attempt < 2; ++attempt) {
-                            try { fence(send); return 0; }
-                            catch (const WorkerBusy &) { return 1; }
-                            catch (const NetworkError &) {}
-                        }
-                        return 2;
-                    }, completion(i, scheduler));
-                    if (work) {
-                        state.submitting = std::move(*work);
-                        state.submission_counted = true; ++scheduler.submissions_;
-                    }
+                    const auto begin = control->now();
+                    auto completed = completion(i, scheduler);
+                    state.submitting = backend_->submit_async(selected, request, callbacks_.acquire_dispatch,
+                        [control, begin, completed] {
+                            control->observe(ControlTimings::TaskSubmit, control->now() - begin); completed();
+                        });
+                    state.submission_counted = true; ++scheduler.submissions_;
                     continue;
                 }
                 release_submission(state, scheduler);
@@ -586,22 +549,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             const auto request_status = [&] {
                 const auto now = std::chrono::steady_clock::now();
                 if (now < state.next_status) return;
-                if (backend_->asynchronous()) {
-                    const auto begin = control->now();
-                    auto completed = completion(i, scheduler);
-                    state.reading = backend_->status_async(state.node, request.spec.identity,
-                        [control, begin, completed] {
-                            control->observe(ControlTimings::ResultStatus, control->now() - begin); completed();
-                        });
-                    state.next_status = now + std::chrono::milliseconds(5);
-                    return;
-                }
-                auto fetch = backend_->fetch_status(state.node, request.spec.identity);
-                auto work = scheduler.transport_pool_->submit([fetch, control] {
-                    auto status_timer = control->measure(ControlTimings::ResultStatus);
-                    return fetch();
-                }, completion(i, scheduler));
-                if (work) { state.reading = std::move(*work); state.next_status = now + std::chrono::milliseconds(5); }
+                const auto begin = control->now();
+                auto completed = completion(i, scheduler);
+                state.reading = backend_->status_async(state.node, request.spec.identity,
+                    [control, begin, completed] {
+                        control->observe(ControlTimings::ResultStatus, control->now() - begin); completed();
+                    });
+                state.next_status = now + std::chrono::milliseconds(5);
             };
             RemoteStatus status;
             const bool pushed=scheduler.uses_task_status_updates(state.node);

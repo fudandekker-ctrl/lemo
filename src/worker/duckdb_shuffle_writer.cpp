@@ -8,8 +8,8 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
         port.buckets > 10000 || port.partition >= port.buckets ||
-        (port.layout == OutputLayout::Single && (port.key_field != 0 || !port.key_fields.empty())) ||
-        (!port.key_fields.empty() && (port.layout != OutputLayout::Hash || port.key_field || port.key_fields.size() < 2)) ||
+        (port.layout == OutputLayout::Single && !port.key_fields.empty()) ||
+        (partitioned_output(port.layout) && (port.key_fields.empty() || (port.layout==OutputLayout::Range && port.key_fields.size()!=1))) ||
         (partitioned_output(port.layout) && port.partition != 0))
         throw std::invalid_argument("shuffle writer: invalid output layout");
     const auto count = partitioned_output(port.layout) ? port.buckets : 1;

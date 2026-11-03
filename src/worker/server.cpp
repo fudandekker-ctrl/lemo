@@ -21,9 +21,7 @@ FileFingerprint fingerprint_output_block(const MaterializedShuffleBlock &block,
 // Wait outside the node/instance locks so status, heartbeat and cancellation
 // remain available while an existing PROCESS_ALL task finishes.
 bool resource_update_requires_drain(const WorkerResourceConfig &current,const WorkerResourceConfig &target) {
-    if(current.mode!=target.mode || (target.mode=="fixed" && current.slots!=target.slots))return true;
-    const auto divisor=target.mode=="fixed"?target.slots:1;
-    return current.threads/divisor!=target.threads/divisor;
+    return current.threads!=target.threads;
 }
 uint64_t shuffle_staging_limit() {
     const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");

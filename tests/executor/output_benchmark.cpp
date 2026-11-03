@@ -1,6 +1,8 @@
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include <duckdb/main/relation.hpp>
+#include <duckdb/main/appender.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/bound_statement.hpp>
 #include <chrono>
@@ -40,13 +42,31 @@ int main(int argc, char **argv) {
             executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
             for (const auto &output:writer.finish()) {written+=output.rows;bytes+=output.bytes;}
         } else {
-            auto sink=executor.materialize(plan,schema);
+            // Historical whole-result materialization is benchmark-only.
+            duckdb::unique_ptr<duckdb::Connection> sink;
+            duckdb::unique_ptr<duckdb::Appender> appender;
+            DuckDBPlan materialized{[&](duckdb::Connection &connection) {
+                sink=duckdb::make_uniq<duckdb::Connection>(*connection.context->db);
+                auto created=sink->Query("CREATE TEMP TABLE computed(k BIGINT NOT NULL,s VARCHAR NOT NULL)");
+                if(created->HasError())throw std::runtime_error(created->GetError());
+                appender=duckdb::make_uniq<duckdb::Appender>(*sink,"computed");
+                return plan.bind(connection);
+            }};
+            executor.query(materialized,[&](duckdb_data_chunk chunk) {
+                validate_chunk(chunk,schema);
+                appender->AppendDataChunk(*reinterpret_cast<duckdb::DataChunk *>(chunk));
+                return true;
+            });
+            appender->Close();appender.reset();
             for (size_t i=0;i<count;++i) {
                 const auto select="SELECT * FROM computed WHERE hash(k)%"+std::to_string(count)+"="+std::to_string(i);
-                sink->query("COPY ("+select+") TO "+sql_string(paths[i].string())+" (FORMAT PARQUET)");
-                sink->query("SELECT COUNT(*)::UBIGINT FROM ("+select+") t",[&](duckdb_data_chunk chunk){
-                    written+=*static_cast<uint64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;
-                });
+                auto copied=sink->Query("COPY ("+select+") TO "+sql_string(paths[i].string())+" (FORMAT PARQUET)");
+                if(copied->HasError())throw std::runtime_error(copied->GetError());
+                auto counted=sink->Query("SELECT COUNT(*)::UBIGINT FROM ("+select+") t");
+                if(counted->HasError())throw std::runtime_error(counted->GetError());
+                auto chunk=counted->Fetch();
+                if(!chunk || chunk->size()!=1)throw std::runtime_error("missing benchmark count");
+                written+=chunk->GetValue(0,0).GetValue<uint64_t>();
                 bytes+=fs::file_size(paths[i]);
             }
         }

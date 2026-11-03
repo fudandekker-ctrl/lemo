@@ -17,19 +17,10 @@ void FifoTaskQueue::close(uint64_t ticket) {
     queries_.erase(ticket);
 }
 SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resources) {
-    if (!resources.reserve || !resources.release || resources.place)
+    if (!resources.reserve || !resources.release || resources.place_offers)
         throw std::invalid_argument("FIFO requires an unwrapped authoritative resource ledger");
     auto hooks = resources;
     hooks.priority = ticket;
-    hooks.place = [this, ticket, resources](const std::vector<SchedulingCandidate> &candidates,
-        size_t start, const TaskIdentity &task) -> std::optional<size_t> {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto query = queries_.find(ticket);
-        if (query == queries_.end()) return std::nullopt;
-        // TaskSet order is owned by the central scheduler, not re-proved by
-        // scanning predecessor Tasks inside the resource ledger.
-        return reserve_worker(candidates, start, task, resources);
-    };
     hooks.place_offers = [this, ticket, resources](SchedulingOfferBatch &offers,
         size_t start, const TaskIdentity &task) -> std::optional<size_t> {
         std::lock_guard<std::mutex> lock(mutex_);

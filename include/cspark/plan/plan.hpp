@@ -46,11 +46,13 @@ struct PlanExchange {
     uint32_t port = 0;
     ExchangeKind kind = ExchangeKind::Hash;
     uint32_t buckets = 1;
-    uint32_t key_field = 0;
-    // Composite Hash keys in evaluation order; scalar field remains the legacy
-    // single-key/Range representation. Exactly one representation is allowed.
     std::vector<uint32_t> key_fields = {};
-    std::vector<uint32_t> hash_fields() const { return key_fields.empty() ? std::vector<uint32_t>{key_field} : key_fields; }
+    PlanExchange() = default;
+    PlanExchange(uint32_t id, uint32_t port, ExchangeKind kind, uint32_t buckets, uint32_t key,
+        std::vector<uint32_t> keys = {}) : id(id), port(port), kind(kind), buckets(buckets),
+        key_fields(keys.empty() && key ? std::vector<uint32_t>{key} : std::move(keys)) {}
+    uint32_t single_key() const { return key_fields.size()==1 ? key_fields.front() : 0; }
+    const std::vector<uint32_t> &hash_fields() const { return key_fields; }
 };
 struct PlanTask {
     uint32_t id = 0;

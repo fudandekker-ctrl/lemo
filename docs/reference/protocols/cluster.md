@@ -56,7 +56,7 @@ WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/
 
 Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。状态通知的批量、序号、状态值和 Query 身份由共享值校验检查；RPC 不通过生成旧文本信封来校验。
 
-资源配置 mode 为 shared/fixed，slots 1..64，threads/memory 正数；fixed 要求明确 spill 额度。在线更新保持 incarnation/registration，不清空未知预留；版本必须单调，更新中停止新预留，缩容可暂时保留超额真实占用。配置回执和恢复仍由 Worker 资源所有者管理。
+资源配置 mode 仅支持 shared，slots 1..64，threads/memory 正数；旧 fixed 明确拒绝。在线更新保持 incarnation/registration，不清空未知预留；版本必须单调，更新中停止新预留，缩容可暂时保留超额真实占用。配置回执和恢复仍由 Worker 资源所有者管理。
 
 ## 大规模成员生命周期
 

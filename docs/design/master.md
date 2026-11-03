@@ -298,7 +298,7 @@ flowchart LR
 
 例如候选下标0、1、2均可用，初次选择的请求下标0从0开始，请求下标1从1开始；下标1对应 Worker 满载时从2继续找。这里的 i 不是 task_id，也不是分区桶号。Backend 保留既有下标并追加新成员代次，候选顺序不等于每轮重新按负载排序；重试偏移也不等于历史失败节点排除。
 
-当前选择只利用可调度性与空槽，没有基于数据本地性、CPU/内存实时负载、网络距离或预计时长的评分，也没有 Spark 的本地性等待、资源画像匹配或推测执行。非默认嵌入式调用者可注入 place_offers/place，必须遵守成功返回即持有权威预留的合同；不能由扩展钩子的存在推断生产入口已有其他策略。
+当前选择只利用可调度性与空槽，没有基于数据本地性、CPU/内存实时负载、网络距离或预计时长的评分，也没有 Spark 的本地性等待、资源画像匹配或推测执行。非默认嵌入式调用者仅可注入 place_offers，消费同一 SchedulingOfferBatch，不保留单 Task 候选向量入口；成功返回即持有权威预留，不能由扩展钩子的存在推断生产入口已有其他策略。
 
 实现入口为 [全局宿主与候选映射](../../src/master/scheduling/task_scheduler.cpp)、[TaskSetManager](../../src/master/scheduling/task_set_manager.cpp)、[放置算法](../../src/master/scheduling/scheduling.cpp)、[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp)、[Registry](../../src/master/cluster/registry.cpp) 和 [Worker 接收](../../src/worker/server.cpp)。FifoTaskQueue 保存 ticket、摘要和诊断，顺序裁决在全局宿主；队列不持有工作定义或另一份资源权威。
 
@@ -373,3 +373,7 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 ### 通知邮箱与退出等待的锁范围依据
 
 核对固定 Spark 4.0.1 的 [EventLoop.post/stop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 和 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的多线程投递、重复 stop：采用投递与消费分离、关闭后不再进入状态、等待事件线程/后台工作退出后销毁所有者。cspark 沿用现有调度控制线程与完整身份校验，新增的是有界合并邮箱及 Busy 重试，不引入 JVM 或上游无界队列；未运行上游测试，不扩大成员租约、未知预留或 Attempt 选择语义。
+
+调度 Backend 仅提供异步派发、状态读取和退休 future；测试阻塞门闩由测试适配器转成相同异步合同，不在生产 TaskSetManager 保留同步分支。派发持有 `acquire_dispatch` 返回的围栏租约直到响应退出，未知派发继续占用原预留。核对 Spark 4.0.1 的 [SchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/SchedulerBackend.scala)、[CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala) 的 StatusUpdate/KillTask 与 [Backend 测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/CoarseGrainedSchedulerBackendSuite.scala) 的忙闲容量场景；采用消息交接与状态回传，cspark 保留 C++ future、gRPC 回调及原有身份/预留核对，不移植 JVM RPC，也未运行上游测试。
+
+放置接口收敛核对固定 Spark 4.0.1 的 [TaskSchedulerImpl.resourceOffers](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 中共享 offers/availableCpus 和有序 TaskSet，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 zombie TaskSet、失效原因未定时不重派场景。沿用批量资源视图与状态围栏；cspark 保留既有下标环绕、能力过滤和 Registry 原子预留，不引入 Spark 的 locality/exclusion 策略，也未运行上游测试。

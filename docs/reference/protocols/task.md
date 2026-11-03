@@ -470,9 +470,9 @@ ExecutionPlan 首批只允许一个共享 read_group：全部端口为 Shuffle�
 
 ### Task v34 复合 Hash 键
 
-Task 输出和 Stage Exchange 的 `key_fields` 是有序字段 ID 列表，仅用于至少两列的 Hash；此时 `key_field` 必须为 0。单列 Hash 与 Range 沿用 `key_field`，Single 禁止两种键表示。每列须属于输出 Schema；Protobuf `TaskOutputPort.key_fields` 使用字段 6。Task34 保持 main 的原生片段专用信封，不恢复已退休的 LocalPlan 或 `native_task` 分支；输出 port 后追加键数与有序键 ID。格式23/Task32 和格式24/Task33 的原有非复合编码不变。复合输出或多键 HashAggregate 输入要求 Task34，旧 Worker 不得接收。
+Task 输出和 Stage Exchange 从运行时到文本及 Protobuf 都只使用有序 `key_fields` 列表：Single 为空，单列 Hash/Range 一列，复合 Hash 多列。文本输出端口统一保存 port、layout、buckets、partition、键数量和键 ID，不再按 Task 版本切换键表示。Protobuf 只使用 `TaskOutputPort.key_fields`（字段 6），不声明或转换标量 `key_field`；未知输出端口字段明确拒绝。每列须属于输出 Schema，列表大小、Hash 键顺序及 Range 单列约束继续校验。Task 的计算能力版本门禁保持，不承担旧键编码兼容。
 
-ExecutionPlan17 同步保存 Exchange 与输出端口的键列表，保留 main 对退休计划字段的拒绝。分桶沿固定 DuckDB 有序 Hash/CombineHash 和原始桶数的 unsigned modulo；AQE 只能修改桶读集合，不能缩短 Hash 元组。输入校验继续比较完整有序键列表、类型、块覆盖、唯一消费者及计算片段证明。来源与机制边界见[物理 Hash 合同](../../design/physical-plan.md)。
+ExecutionPlan v18 同样直接保存键列表。分桶沿固定 DuckDB 有序 Hash/CombineHash 和原始桶数的 unsigned modulo；AQE 只能修改桶读集合，不能缩短 Hash 元组。输入校验继续比较完整有序键列表、类型、块覆盖、唯一消费者及计算片段证明。来源与机制边界见[物理 Hash 合同](../../design/physical-plan.md)。
 
 
 ## 格式25：局部排名候选与 Task35

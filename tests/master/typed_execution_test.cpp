@@ -223,6 +223,17 @@ int main() {
             task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={task};
             ExecutionPlan plan;plan.stages={producer,consumer};plan.result_stage=1;plan.result_port=0;validate_plan(plan);
             const auto encoded = encode_plan(plan,"retired-read");
+            require(encoded.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0 &&
+                encoded.find("local_plan")==std::string::npos && encoded.find("task_plan")==std::string::npos &&
+                encoded.find("SELECT * FROM input")==std::string::npos &&
+                encoded.find("explicit_read_sets")==std::string::npos,"retired plan placeholders emitted");
+            for(unsigned version=13;version<=17;++version) {
+                auto old=encoded;old.replace(0,std::string("CSPARK_EXECUTION_PLAN 18").size(),
+                    "CSPARK_EXECUTION_PLAN "+std::to_string(version));
+                bool rejected=false;
+                try {(void)decode_plan(old,"retired-read");}catch(const std::exception &){rejected=true;}
+                require(rejected,"retired plan version accepted");
+            }
             for (unsigned kind = 5; kind <= 8; ++kind) {
                 auto bad = plan;
                 bad.stages.front().tasks.front().input_ports.front().kind = static_cast<PartitionReadKind>(kind);

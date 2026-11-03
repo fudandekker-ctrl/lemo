@@ -18,7 +18,7 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
     check(!query_.empty(), "scheduler requires query identity");
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
-    check(callbacks_.check_cancelled && callbacks_.submit_fenced &&
+    check(callbacks_.check_cancelled && callbacks_.submit_fenced && callbacks_.acquire_dispatch &&
         callbacks_.read_result && callbacks_.confirm_result && callbacks_.event,
         "incomplete network scheduling callbacks");
     check(options_.max_attempts > 0 && options_.max_attempts <= 1000 && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&

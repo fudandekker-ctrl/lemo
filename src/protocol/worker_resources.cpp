@@ -26,12 +26,11 @@ bool operator==(const WorkerResourceConfig &a, const WorkerResourceConfig &b) {
 }
 bool operator!=(const WorkerResourceConfig &a, const WorkerResourceConfig &b) { return !(a==b); }
 void validate_worker_resources(const WorkerResourceConfig &c) {
-    require(c.mode=="shared" || c.mode=="fixed", "unsupported resource mode");
+    require(c.mode=="shared", "unsupported resource mode");
     require(c.slots>0 && c.slots<=64 && c.threads>0 && c.threads<=INT32_MAX && c.memory_bytes>0 && c.memory_bytes<=INT64_MAX,
         "invalid Worker resource budget");
     require(!c.max_temp_bytes || *c.max_temp_bytes<=INT64_MAX, "invalid spill budget");
-    if (c.mode=="fixed") require(c.threads>=c.slots && c.memory_bytes>=c.slots && c.max_temp_bytes.has_value(),
-        "fixed mode requires positive per-slot budgets and explicit spill budget");
+
 }
 std::string encode_worker_resources(const WorkerResourceConfig &c) {
     validate_worker_resources(c); std::ostringstream o;

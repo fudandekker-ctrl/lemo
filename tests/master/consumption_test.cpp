@@ -16,6 +16,8 @@
 #include "../worker_commands_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <condition_variable>
+#include <algorithm>
+#include <functional>
 #include <mutex>
 #include <atomic>
 #include <chrono>
@@ -50,9 +52,15 @@ public:
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
     unsigned submissions() {std::lock_guard<std::mutex> lock(mutex_);return submissions_;}
-    void wait_for_gate() {
+    void wait_for_gate(const std::function<void()> &keep_alive) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
         std::unique_lock<std::mutex> lock(mutex_);
-        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return entered_;}),"terminal Worker gate deadline");
+        while(!entered_) {
+            lock.unlock();keep_alive();lock.lock();
+            check(std::chrono::steady_clock::now()<deadline,"terminal Worker gate deadline");
+            wake_.wait_until(lock,std::min(deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(50)),
+                [&]{return entered_;});
+        }
     }
     void release() {
         std::lock_guard<std::mutex> lock(mutex_);released_=true;wake_.notify_all();
@@ -292,14 +300,21 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
         FixtureClient client(service.endpoint(),2000);
-        auto call=[&](const std::string &body){return client.service(cluster_request(body));};
+        auto call=[&](const std::string &body){
+            try {return client.service(cluster_request(body));}
+            catch(const std::exception &e) {
+                throw std::runtime_error("terminal race "+std::to_string(static_cast<int>(race))+" "+body+": "+e.what());
+            }
+        };
         call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
         call("submit_plan 1 \"race\" 1 \"reader\" "+quote(wire));
         fs::path session;
         for(const auto &entry:fs::directory_iterator(directory/"master"))
             if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         if(race!=TerminalRace::WorkerCancelled) {
-            worker.wait_for_gate();
+            // Expiry is injected only after the handoff gate. Keep the consumer
+            // alive during planning/execution, including slow parallel runs.
+            worker.wait_for_gate([&]{call("query_status \"race\"");});
             check(test_rpc::query_status(call("query_status \"race\"")).state=="running","gate did not hold service handoff");
             if(race==TerminalRace::ExpireAfterPublish) {
                 check(fs::is_regular_file(session/"race/result.parquet"),"consumer expiry preceded publication");

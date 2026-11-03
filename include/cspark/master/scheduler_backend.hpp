@@ -33,9 +33,6 @@ public:
     virtual std::vector<size_t> reclaim_retired(const std::set<size_t> &,
         const std::function<void(const std::vector<size_t> &)> & = {}) { return {}; }
     virtual std::vector<SchedulingNode> &workers() = 0;
-    virtual void submit(size_t worker, const RemoteTask &task) = 0;
-    virtual RemoteStatus status(size_t worker, const TaskIdentity &identity) = 0;
-    virtual void cancel(size_t worker, const TaskIdentity &identity) = 0;
     // True confirms all work for this query closed on the exact incarnation;
     // false means draining. Exceptions mean unknown. No resource-ledger changes.
     virtual bool close_query(size_t worker, const std::string &query) = 0;
@@ -46,24 +43,12 @@ public:
                 nodes[i].registration == worker.registration) return close_query(i, query);
         throw std::runtime_error("query cleanup Worker no longer retained by Backend");
     }
-    virtual bool asynchronous() const { return false; }
     virtual std::future<int> submit_async(size_t, const RemoteTask &,
-        std::function<std::shared_ptr<void>()>, std::function<void()>) { throw std::logic_error("async backend unavailable"); }
+        std::function<std::shared_ptr<void>()>, std::function<void()>) = 0;
     virtual std::future<RemoteStatus> status_async(size_t, const TaskIdentity &,
-        std::function<void()>) { throw std::logic_error("async backend unavailable"); }
+        std::function<void()>) = 0;
     virtual std::future<RemoteStatus> retire_async(size_t, const TaskIdentity &, bool,
-        std::function<void()>) { throw std::logic_error("async backend unavailable"); }
-    // Snapshot transport work before handing it to an I/O thread. Production
-    // closures capture the exact incarnation and never access the mutable nodes.
-    virtual std::function<void()> send(size_t worker, RemoteTask task) {
-        return [this, worker, task = std::move(task)] { submit(worker, task); };
-    }
-    virtual std::function<RemoteStatus()> fetch_status(size_t worker, TaskIdentity identity) {
-        return [this, worker, identity = std::move(identity)] { return status(worker, identity); };
-    }
-    virtual std::function<void()> send_cancel(size_t worker, TaskIdentity identity) {
-        return [this, worker, identity = std::move(identity)] { cancel(worker, identity); };
-    }
+        std::function<void()>) = 0;
 };
 class NetworkSchedulerBackend final : public SchedulerBackend {
 public:
@@ -73,21 +58,14 @@ public:
     std::vector<size_t> reclaim_retired(const std::set<size_t> &pinned,
         const std::function<void(const std::vector<size_t> &)> &remap_users = {}) override;
     std::vector<SchedulingNode> &workers() override { return nodes_; }
-    void submit(size_t worker, const RemoteTask &task) override;
-    RemoteStatus status(size_t worker, const TaskIdentity &identity) override;
-    void cancel(size_t worker, const TaskIdentity &identity) override;
     bool close_query(size_t worker, const std::string &query) override;
     bool close_query(const SchedulingWorker &worker, const std::string &query) override;
-    bool asynchronous() const override { return true; }
     std::future<int> submit_async(size_t worker, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) override;
     std::future<RemoteStatus> status_async(size_t worker, const TaskIdentity &identity,
         std::function<void()> completed) override;
     std::future<RemoteStatus> retire_async(size_t worker, const TaskIdentity &identity, bool fetch_status,
         std::function<void()> completed) override;
-    std::function<void()> send(size_t worker, RemoteTask task) override;
-    std::function<RemoteStatus()> fetch_status(size_t worker, TaskIdentity identity) override;
-    std::function<void()> send_cancel(size_t worker, TaskIdentity identity) override;
 private:
     int timeout_ms_;
     uint64_t membership_revision_ = 0;

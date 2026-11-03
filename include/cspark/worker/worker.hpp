@@ -19,11 +19,8 @@ public:
     void configure(const WorkerResourceConfig &resources);
     static WorkerResourceConfig environment_configuration();
 private:
-    std::filesystem::path root_;
     mutable std::mutex mutex_;
     WorkerResourceConfig configuration_;
-    std::vector<std::shared_ptr<DuckDBInstance>> instances_;
-    uint64_t generation_ = 0;
-    void create_instances();
+    std::shared_ptr<DuckDBInstance> instance_;
 };
 } // namespace cspark

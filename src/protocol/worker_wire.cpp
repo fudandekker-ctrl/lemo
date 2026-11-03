@@ -68,7 +68,6 @@ wire::TaskOutputPort to_wire(const TaskOutputPort &value) {
     result.set_layout(static_cast<wire::OutputLayoutValue>(value.layout));
     result.set_buckets(value.buckets);
     result.set_partition(value.partition);
-    result.set_key_field(value.key_field);
     for (auto key : value.key_fields) result.add_key_fields(key);
     return result;
 }
@@ -80,7 +79,8 @@ TaskOutputPort from_wire(const wire::TaskOutputPort &value) {
     decoded.layout = static_cast<OutputLayout>(value.layout());
     decoded.buckets = value.buckets();
     decoded.partition = value.partition();
-    decoded.key_field = value.key_field();
+    if(value.GetReflection()->GetUnknownFields(value).field_count())
+        throw std::invalid_argument("unknown TaskOutputPort field");
     decoded.key_fields.assign(value.key_fields().begin(), value.key_fields().end());
     return decoded;
 }

@@ -132,34 +132,4 @@ void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema) {
         }
     }
 }
-std::shared_ptr<DuckDBExecutor> DuckDBExecutor::materialize(const DuckDBPlan &plan, const Schema &schema,
-    const std::function<void(const std::shared_ptr<DuckDBExecutor> &)> &register_sink) {
-    const auto native_schema = decode_duckdb_schema(schema);
-    auto sink = std::make_shared<DuckDBExecutor>(instance_);
-    if (register_sink) register_sink(sink);
-    check_stopped();
-    std::string create = "CREATE TEMP TABLE computed (";
-    for (size_t i = 0; i < schema.size(); ++i) {
-        if (i) create += ',';
-        create += sql_identifier(schema[i].name) + " " + type_sql(schema[i].type);
-        if (!schema[i].nullable) create += " NOT NULL";
-    }
-    sink->query(create + ")");
-    struct Appender {
-        duckdb_appender value = nullptr;
-        ~Appender() { duckdb_appender_destroy(&value); }
-    } appender;
-    if (duckdb_appender_create(sink->connection_, nullptr, "computed", &appender.value) == DuckDBError)
-        throw std::runtime_error("cannot create native output appender");
-    query(plan, [&](duckdb_data_chunk chunk) {
-        validate_chunk(chunk, native_schema);
-        if (duckdb_append_data_chunk(appender.value, chunk) == DuckDBError)
-            throw std::runtime_error(duckdb_appender_error(appender.value));
-        return true;
-    });
-    check_stopped();
-    if (duckdb_appender_close(appender.value) == DuckDBError)
-        throw std::runtime_error(duckdb_appender_error(appender.value));
-    check_stopped(); return sink;
-}
 } // namespace cspark

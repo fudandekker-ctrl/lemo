@@ -391,3 +391,5 @@ QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 的旧文本编�
 NativeQuery 已删除固定的 `format_version` / `semantic_version` 和路线布尔 `native_query`。查询载荷仍由 `native_query_version` 与内层 composition 版本严格校验，分析请求/结果各自的协议版本保持不变；`native_analysis_only` 继续禁止分析模板进入执行。`PlanHandle` 不再保存第二份 analysis_only，字段读取和缓存签名直接检查其查询的分析标志；Adapter 的构建上下文仍按原规则处理分析专用表达式。
 
 PG owned ABI 的输出数量只存于查询块；`CsparkPgQuery.outputs`、被 Binder 类型标记覆盖的 `native_relations` 及重复的 `native_with_ties` 已删除，版本选择读取现有类型标记和查询块特性。ExecutionPlan 解码在入口拒绝低于 v3 的载荷后直接读取 v3 公共字段，保留后续版本能力校验及保留字段检查。
+
+`SchedulerBackend` 生产边界仅有异步任务传输，阻塞式测试 Worker 适配位于 `tests/scheduler_backend_fixture.hpp`。`DuckDBExecutor` 不提供整结果临时表物化接口；历史比较仅由 `tests/executor/output_benchmark.cpp` 的私有实现维护。

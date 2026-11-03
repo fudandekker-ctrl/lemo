@@ -1,5 +1,7 @@
 # E04 Worker 资源策略与在线配置
 
+本文保留旧资源策略的历史实现与验收证据。当前仅支持 shared；旧 fixed 多实例模式已退役，现行行为及升级要求见 [Worker 指南](../guides/deployment/worker.md)。
+
 日期：2026-10-23。基线 `265e17d`，工作目录 `/Users/dekker/.codex/worktrees/single-node-engine/cspark`。本记录说明实现及验证，资源设计仍以[标准设计第 5 节](../design/worker.md#5-compute-worker-与-duckdb)为准。
 
 ## 范围与实现
@@ -23,6 +25,6 @@
 
 ## 限制
 
-没有 OS CPU/RSS 硬隔离、任意策略插件 ABI、自动压力调节或严格无饥饿保证。配置在线更新对在途计算的影响遵循 DuckDB，不保证固定生效时延；线程缩减可能等待已有内部工作。状态为 unavailable 时 effective 只代表最后确认值，不声明实际实例可用。首期只开放 shared/fixed 和显式资源字段；后续策略需扩展校验与 Worker 策略组织，不接受任意 SQL 配置。
+没有 OS CPU/RSS 硬隔离、任意策略插件 ABI、自动压力调节或严格无饥饿保证。配置在线更新对在途计算的影响遵循 DuckDB，不保证固定生效时延；线程缩减可能等待已有内部工作。状态为 unavailable 时 effective 只代表最后确认值，不声明实际实例可用。当前只开放 shared 和显式资源字段；历史 fixed 已退役，迁移见 [Worker 指南](../guides/deployment/worker.md)；后续策略需扩展校验与 Worker 策略组织，不接受任意 SQL 配置。
 
 未验证 Linux、物理多主机、吞吐提升或峰值 RSS。新 Worker 使用 inventory v2，旧 master 不支持，不能宣称混合版本滚动升级兼容。配置请求收据保留在 Worker root；当前没有自动归档/回收策略。

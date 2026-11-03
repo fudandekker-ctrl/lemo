@@ -156,7 +156,7 @@ std::string describe_plan(const ExecutionPlan &plan) {
         }
         for (const auto &exchange : stage.exchanges) {
             out << "exchange " << exchange.id << " output_port " << exchange.port
-            << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field;
+            << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.single_key();
             for (auto key : exchange.key_fields) out << " key " << key;
             out << '\n';
         }
@@ -178,7 +178,7 @@ std::string describe_plan(const ExecutionPlan &plan) {
                 }
             }
             for (const auto &port : task.output_ports) out << "output_port " << port.port << " layout " << unsigned(port.layout)
-                << " buckets " << port.buckets << " partition " << port.partition << " key_field " << port.key_field << '\n';
+                << " buckets " << port.buckets << " partition " << port.partition << " key_field " << port.single_key() << '\n';
         }
         continue;
 

@@ -89,8 +89,27 @@ int main() {
         require(tuple_wire.find("native_task ")==std::string::npos, "retired computation switch returned");
         require(encode_task_spec(decode_task_spec(tuple_wire))==tuple_wire, "composite text roundtrip");
         require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(composite)))==tuple_wire, "composite protobuf roundtrip");
+        auto unknown_output=protobuf::to_wire(composite);
+        auto *unknown_port=unknown_output.mutable_output_ports(0);
+        unknown_port->GetReflection()->MutableUnknownFields(unknown_port)->AddVarint(5,key);
+        rejects([&]{(void)protobuf::from_wire(unknown_output);});
+        auto single_key=composite;single_key.output_ports.front().key_fields={key};
+        const auto single_wire=protobuf::to_wire(single_key);
+        require(single_wire.output_ports(0).key_fields_size()==1 &&
+            single_wire.output_ports(0).key_fields(0)==key,"single Hash key not carried as a list");
+        const auto single_text=encode_task_spec(single_key);
+        require(encode_task_spec(decode_task_spec(single_text))==single_text &&
+            encode_task_spec(protobuf::from_wire(single_wire))==single_text,"single Hash key roundtrip");
+        require(protobuf::to_wire(task).output_ports(0).key_fields_size()==0,"Single output carries keys");
+        for(const auto &port:std::vector<TaskOutputPort>{
+                {0,OutputLayout::Single,1,0,0}, {0,OutputLayout::Hash,3,0,key},
+                {0,OutputLayout::Hash,3,0,0,{key,key+1}}, {0,OutputLayout::Range,3,0,key}}) {
+            const auto encoded=protobuf::to_wire(port);
+            require(static_cast<size_t>(encoded.key_fields_size())==port.key_fields.size() &&
+                protobuf::from_wire(encoded).key_fields==port.key_fields,"output key list changed shape or order");
+        }
         require(!task_protocol_compatible(composite,33) && task_protocol_compatible(composite,34), "composite capability gate");
-        auto invalid = composite; invalid.output_ports.front().key_field=key;
+        auto invalid = composite; invalid.output_ports.front().key_fields.clear();
         rejects([&]{validate_task_spec(invalid);});
         invalid=composite;invalid.output_ports.front().key_fields={key,999};
         rejects([&]{validate_task_spec(invalid);});

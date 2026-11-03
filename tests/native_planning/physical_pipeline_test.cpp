@@ -513,7 +513,7 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
             tuple=tuple || exchange.key_fields.size()==query.native_blocks[0].groups.size();
         check(tuple,"composite grouping was lowered to a scalar Shuffle");
         const auto wire=encode_plan(lowered.execution,"composite-grouping");
-        check(wire.rfind("CSPARK_EXECUTION_PLAN 17\n",0)==0 &&
+        check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0 &&
             encode_plan(decode_plan(wire,"composite-grouping"),"composite-grouping")==wire,
             "execution plan lost ordered composite Shuffle fields");
         auto forged=lowered.execution;

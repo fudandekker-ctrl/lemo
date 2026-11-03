@@ -65,8 +65,10 @@ void check_identity(const TaskIdentity &id) {
 void check_spec(const TaskSpec &spec) {
     check_identity(spec.identity);
     for (const auto &port : spec.output_ports)
-        require(port.key_fields.empty() || (port.layout == OutputLayout::Hash && !port.key_field &&
-            port.key_fields.size() >= 2 && port.key_fields.size() <= max_entries), "invalid composite Hash representation");
+        require(port.key_fields.size()<=max_entries &&
+            (port.layout==OutputLayout::Hash ? !port.key_fields.empty() :
+             port.layout==OutputLayout::Range ? port.key_fields.size()==1 : port.key_fields.empty()),
+            "invalid output keys");
     require(spec.native_fragment.has_value(), "native task fragment required; LocalPlan is retired");
     validate_native_task_fragment(*spec.native_fragment);
     check_path(spec.output_directory);
@@ -76,7 +78,7 @@ void check_spec(const TaskSpec &spec) {
     const auto &output = spec.output_ports[0];
     require(output.partition == 0, "native output partition must be zero");
     if (output.layout == OutputLayout::Single)
-        require(output.buckets == 1 && !output.key_field && output.key_fields.empty(), "invalid native Single output");
+        require(output.buckets == 1 && output.key_fields.empty(), "invalid native Single output");
     else {
         require(spec.native_fragment->format_version >= 2 && (output.layout == OutputLayout::Hash || (output.layout==OutputLayout::Range && spec.native_fragment->range && spec.native_fragment->range->role==NativeRangeRole::Route && output.buckets==spec.native_fragment->range->buckets)) &&
             output.buckets && output.buckets <= 4096, "unsupported native Hash output");
@@ -85,7 +87,7 @@ void check_spec(const TaskSpec &spec) {
                 [&](const auto &f) { return f.id == id; }), "invalid native Hash key");
     }
     if(spec.native_fragment->range){const auto &range=*spec.native_fragment->range;
-        if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.key_field==spec.native_fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
+        if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.single_key()==spec.native_fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
         else require(output.layout==OutputLayout::Single,"native Range Sort/Bounds output layout");}
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
@@ -575,7 +577,7 @@ NativeTaskFragment decode_native_task_fragment(const std::string &text) {
 
 uint32_t required_task_protocol(const TaskSpec &spec) {
     if (std::any_of(spec.output_ports.begin(), spec.output_ports.end(),
-            [](const auto &port) { return !port.key_fields.empty(); })) return std::max(34u,spec.native_fragment?native_task_protocol(*spec.native_fragment):0u);
+            [](const auto &port) { return port.key_fields.size()>1; })) return std::max(34u,spec.native_fragment?native_task_protocol(*spec.native_fragment):0u);
     if(spec.native_fragment) {
         uint32_t required=native_task_protocol(*spec.native_fragment);
         if(spec.table_output)required=std::max(23u,required);
@@ -610,11 +612,8 @@ std::string encode_task_spec(const TaskSpec &spec) {
     out << "output_ports " << spec.output_ports.size() << '\n';
     for (const auto &port : spec.output_ports) {
         out << "port " << port.port << ' ' << unsigned(port.layout)
-            << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field;
-        if (required_task_protocol(spec) >= 34) {
-            out << ' ' << port.key_fields.size();
-            for (auto key : port.key_fields) out << ' ' << key;
-        }
+            << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_fields.size();
+        for (auto key : port.key_fields) out << ' ' << key;
         out << '\n';
     }
     out << "inputs " << spec.inputs.size() << '\n';
@@ -664,11 +663,9 @@ TaskSpec decode_task_spec(const std::string &text) {
         for (uint64_t i = 0; i < count; ++i) {
             field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
             port.layout = static_cast<OutputLayout>(number(in, 2)); port.buckets = number(in, max_entries);
-            port.partition = number(in, UINT32_MAX); port.key_field = number(in, UINT32_MAX);
-            if (version >= 34) {
-                const auto keys = number(in, max_entries);
-                for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
-            }
+            port.partition = number(in, UINT32_MAX);
+            const auto keys = number(in, max_entries);
+            for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
             spec.output_ports.push_back(port);
         }
     }

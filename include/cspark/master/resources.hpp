@@ -35,7 +35,6 @@ struct SchedulingHooks {
     // TaskSet summaries and grant diagnostics contain no per-Task candidate copies.
     std::function<void(uint32_t, uint64_t, size_t)> task_set_pending = {};
     std::function<void(const TaskIdentity &, const SchedulingWorker &, uint64_t)> dispatched = {};
-    std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
     std::function<std::optional<size_t>(SchedulingOfferBatch &, size_t, const TaskIdentity &)> place_offers = {};
     // Spark FIFO priority: query admission ticket, then Stage ID.
     uint64_t priority = 0;

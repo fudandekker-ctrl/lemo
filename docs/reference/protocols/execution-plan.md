@@ -31,41 +31,29 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 编码格式与兼容
 
-编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。编码按所需能力选择版本，当前仅接受 v13～v16，不强制所有简单图写成最高版本。
+编码包含原 query ID 与固定 snapshots；`decode_plan` 校验完整图及预期身份。可解码不表示可恢复查询；当前计划文本只用于通信、诊断和独立快照校验，不承载 Task/Attempt 或输出选择权威。当前仅接受 v18，不保留旧保存图的兼容入口。
 
-| 格式 | 兼容内容 |
-|---|---|
-| v1～v12 | 已退役的 SQL/LocalPlan 图，版本入口直接拒绝；原有末端校验已不允许这些格式执行 |
-| v13 | 原生 Stage 片段与分区执行合同，保留原 Stage/Task/Exchange/输入引用格式 |
-| v14 | Stage 可选 physical_read：物理 plan/node 身份、读取修订、原 Hash 桶数和连续区间边界；保留旧独立合同兼容 |
-| v15 | Stage 原生计算变体和 Task 变体选择、父逻辑分区身份，保留 Union 分支计算 |
-| v16 | Stage 的 Shuffle 读取兼容组：端口/Exchange/read_group、Task 列表、原桶数、连续边界与修订；从实际计算和读取域重推导精确核验 |
-
-现行类型化格式保留原空字段的位置，以免无关任务升级外壳：Stage 的两项旧 SQL/key 字符串、三项旧 Schema、read-set/dataset 标签和 Task 两项旧整数都只接受固定空值、0 或 none。内存值已移除这些字段；它们不能承载旧执行逻辑。旧模分区及 FileRoundRobin 规则均不再准入，当前只保留 DuckDBHash。
-
-不同格式保持原字段含义；未知版本和不能证明的读取布局应拒绝。旧源码中的类名和旧 SQL Task 格式不会恢复为第二套正常规划链路。
+v18 统一保存原生片段、变体、physical_read 和 Shuffle 读取兼容组；删除旧 SQL/LocalPlan 空字段和 Task 旧整数占位。Exchange/Task 输出使用唯一的有序键列表。旧模分区及 FileRoundRobin 规则均不再准入，当前只保留 DuckDBHash。未知版本和不能证明的读取布局明确拒绝，不引入第二套规划或恢复路径。
 
 ## 保存字段与校验边界
 
-[保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage/固定占位 SQL、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan；旧 LocalPlan/任务图槽、SQL/key、Schema 及其他已退役槽只接受固定空值。
+[保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan；v18 删除旧 LocalPlan/任务图、SQL/key、空 Schema 及其他已退役占位槽。
 
-Task 保存 task ID、固定空的 task_plan 槽和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty、uri 或 file 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。独立 TableOutput、Range 读取继续由当前原生图合同校验，不再决定旧图格式版本。
+Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty、uri 或 file 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。独立 TableOutput、Range 读取继续由当前原生图合同校验，不再决定旧图格式版本。
 
-编码器仅选择四种现行外壳：普通原生图 v13、physical_read 图 v14、原生变体/逻辑分区域 v15、含 shuffle_reads 的图 v16。字段顺序和现行版本含义保持；空 task_plan 不表示存在可选旧图执行路径。删除旧版本特征探测与解析不改变当前输入完整性、分区证明或 AQE 修订校验。
+编码器和解码器统一使用 v18，physical_read、native_variants、shuffle_reads 始终显式保存（可为空）；Exchange 和 Task 输出键统一保存有序字段 ID 列表，Single/Broadcast/Gather 为空，单列 Hash/Range 为一列，复合 Hash 为多列。不补全旧占位或转换旧表示。输入完整性、分区证明及 AQE 修订校验保持。
+
 
 ## 原生 Stage
 
-局部 Top-N 的格式 5 仍使用保存图 v13。可选 Local/Global 元数据不覆盖原输入分区 scope/keys，
+局部 Top-N 的格式 5 使用保存图 v18。可选 Local/Global 元数据不覆盖原输入分区 scope/keys，
 Local 只能经唯一 Gather 交给唯一终端单 Task Global；两端候选 Schema、排序列位置/方向/NULL 顺序
 与 K=limit+offset 一致，禁止结果暴露及绕过该 Gather 的读取。完整生产者覆盖沿既有校验，
 Worker 分别重算真实图与底层域证明，不能从信封角色直接推断图安全。
 状态 codec 在格式 5 内显式保存；见[Task v11](task.md#task-v11-局部-top-n-候选配对)。
 
 
-v13 的每个 Stage 在 `local_plan` 前保存 `native_plan "原生值合同文本"`。
-当前只准入全部 Stage 均为原生格式 2、3、4 或 5 的图；local_plan/task_plan 必须为空，
-不混合旧片段、表输出、Range、Broadcast 或任务专属片段。
-所有原生任务仍使用 LocalPlan 操作码，计算载荷由 native_fragment 互斥区分。
+每个 Stage 保存 `native_plan "原生值合同文本"` 及可选原生变体。Task 仍沿现有原生片段计算合同执行，保存图不包含旧 LocalPlan 计算入口。
 
 Single 算子仅允许一个完整 Task，输入为 Source 或完整 Gather；RowLocal 可逐文件并行。
 HashJoin 在多个任务中必须使用两个成对 Shuffle 端口，其 Hash 键、类型、桶数和
@@ -119,9 +107,9 @@ Stage/端口；组内读取块不重复，跨 Task 合起来覆盖该生产端�
 它固定的父分区。共享 CTE 消费者沿相同生产端建立独立依赖，选中 Attempt 与失效恢复仍由 master 维护。
 没有新增持久化字段，使用既有分组读取格式；HashDistinct 片段另由 Task13 能力标记。
 
-### 执行计划 v17：复合 Hash
+### 执行计划 v18：统一 Hash 键
 
-含复合 Hash 的执行图编码为 v17。`exchange` 和 Task 的 `output_port` 在原 `key_field` 后追加 `key_fields` 数量和有序字段 ID；其他字段沿 v16。无复合键的图继续使用原版本。仅 Hash 可携带至少两列的列表且标量字段必须为 0；Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。范围桶、广播、Gather 及结果布局不变。Task 派发能力另见 [Task v34](task.md#task-v34-复合-hash-键)。
+含复合 Hash 的执行图同样编码为 v18。Exchange 与所有生产 Task 的完整布局必须一致，消费端逐端口核对完整键顺序、桶域和块覆盖。运行时只保存 `key_fields` 列表；Task 文本和 Protobuf 同样直接传递键列表，计算能力版本门禁不变。见 [Task v34](task.md#task-v34-复合-hash-键)。
 
 ## Worker 直接读取来源
 

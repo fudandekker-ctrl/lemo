@@ -85,10 +85,6 @@ public:
                      const std::function<bool(duckdb_data_chunk)> &consume = {});
     QueryStats query(const DuckDBPlan &plan,
                      const std::function<bool(duckdb_data_chunk)> &consume = {});
-    // Materialize streamed native results into a task-local temp table using a
-    // separate connection to this same instance, without reparsing compute SQL.
-    std::shared_ptr<DuckDBExecutor> materialize(const DuckDBPlan &plan, const Schema &schema,
-        const std::function<void(const std::shared_ptr<DuckDBExecutor> &)> &register_sink = {});
     void request_cancel();
     // Permanently stop this executor, including subsequent statements.
     void request_stop();

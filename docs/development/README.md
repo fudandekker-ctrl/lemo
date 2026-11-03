@@ -14,7 +14,7 @@
 | 调度与 AQE | 共享调度与选中输出驱动依赖修复；Coordinator 使用当前有效物化对未启动的受控前沿执行 coalesce、动态广播与普通 Inner 热点拆分 | [Coordinator](../../src/master/query/coordinator.cpp)、[当前选择器](../../src/master/planning/dataset.cpp)。范围见[有界物理修订](../design/physical-plan.md#物化输入上的物理-join-修订)，保留输出 Exchange、逐规则开关及旧协议编号；不支持 master 重启接续或跨对象原子安装保证 |
 | 内部值与结果边界 | AggregateState、HUGEINT/UHUGEINT 以固定构建/类型的信封跨物理边界无损传输；公共结果与内部计算证明分开 | [内部 codec](../../src/native_planning/state.cpp)、[物理值角色](../../src/native_planning/physical.cpp)。宽整数不成为公开列，状态不能作键，信封不提供排序；公共重复名称、零列及一般非空证明仍受门禁 |
 | 集群成员 | Registry、Worker 注册与成员/资源交接实现有界核验、租约、注册代次围栏与跨查询资源预留 | [Registry](../../src/master/cluster/registry.cpp)、[成员协议](../reference/protocols/cluster.md)。已有旧传输的模拟成员实测不能证明当前 gRPC 的同等容量、物理万机或长期稳定性 |
-| Worker 资源 | 默认 shared 为单个长期 DuckDB 实例及独立任务连接；fixed 按槽位创建多个实例，预算和在线配置沿现有实现 | [WorkerNode](../../src/worker/worker.cpp)。单实例内 Task 固定份额仍未实现；槽位、DuckDB 预算、外围 I/O 与进程 RSS 不是同一种限额 |
+| Worker 资源 | 仅 shared，单个长期 DuckDB 实例及独立任务连接；旧 fixed 多实例模式已退役 | [WorkerNode](../../src/worker/worker.cpp)。单实例内 Task 固定份额仍未实现；槽位、DuckDB 预算、外围 I/O 与进程 RSS 不是同一种限额 |
 | 表与提交 | NativeQuery 读来源和 INSERT 目标使用固定绑定；服务组合将选中表输出交内部事务确认，外部格式保持各自权威 | [StatementPlan](../../include/cspark/plan/statement.hpp)、[入口组合](../../src/cli/cluster.cpp)、[表指南](../guides/tables/internal.md)。受限 PG INSERT SELECT 不等于多语句、跨表或外部格式通用写入；本次未全面重审表格式实现 |
 
 配置与独立开关见[优化器参考](../reference/optimizer-framework.md)和[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。HA、自动读取持有释放、单实例固定份额、流式 Exchange、一般能力路由等仍按各自设计问题讨论，不由状态页预定机制。

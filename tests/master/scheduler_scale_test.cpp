@@ -1,3 +1,4 @@
+#include "../scheduler_backend_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
@@ -38,7 +39,7 @@ public:
             if (command == worker_rpc::inventory_command) {
                 WorkerResourceConfig resources; resources.slots = 64; resources.threads = 1; resources.memory_bytes = 268435456;
                 std::ostringstream out;
-                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" 29 8 \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
+                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" " << WorkerInventory{}.task_protocol << ' ' << WorkerInventory{}.remote_protocol << " \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
                     << std::quoted(encode_worker_resources(resources)) << " 0 0";
                 return RpcResponse{0, out.str()};
             }
@@ -117,6 +118,8 @@ static RemoteTask request(const std::string &query, uint32_t task) {
 static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, unsigned round, std::ostream &out) {
     (void)request("warmup",0);
     NetworkClient client(endpoint, 3000); const auto incarnation = client.health();
+    require(task_protocol_compatible(request("warmup",0).spec,client.inventory(incarnation).task_protocol),
+        "scale Worker cannot execute the measured Task protocol");
     ClusterRegistry registry(600000, 3000); registry.register_worker("scale-fixture", incarnation, endpoint);
     FifoTaskQueue fifo; TaskSchedulerImpl scheduler;
     const bool diagnostic = std::getenv("CSPARK_SCHEDULER_SCALE_DIAGNOSTIC") != nullptr;
@@ -131,6 +134,7 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [] {};
         callbacks.submit_fenced = [q](const auto &send) { q->fence.run(send); };
+        callbacks.acquire_dispatch = [q] { return q->fence.try_acquire(); };
         callbacks.concurrent_preparation = [](const auto &) { return true; };
         callbacks.event = [](const auto &) {};
         callbacks.read_result = [](const auto &task, const auto &, const auto &result) {
@@ -154,7 +158,7 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
                 return result;
             };
         }
-        q->context = scheduler.create_query(name, options, hooks, callbacks);
+        q->context = scheduler.create_query(name, options,hooks,cspark::test::with_dispatch(callbacks));
         q->context->initialize();
         std::vector<RemoteTask> tasks;
         for (unsigned task = i; task < total; task += concurrency) tasks.push_back(request(name, task));
