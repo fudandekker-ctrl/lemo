@@ -267,7 +267,7 @@ struct ComputationContext : VisitContext {
         requested.public_result = true;
         requested.result_bindings = contract.bindings;
         // Public metadata is a result view. Internal ValueIds and proofs remain unchanged.
-        validate_schema(requested.output_schema);
+        validate_storage_schema(requested.output_schema);
     }
     // This is a compile-time computation/partition contract record. Region
     // planning below determines schedulable Stage boundaries before returning.

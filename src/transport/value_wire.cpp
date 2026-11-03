@@ -1,19 +1,37 @@
 #include "value_wire.hpp"
 #include <stdexcept>
 namespace cspark::protobuf {
-wire::DataType to_wire(const DataType &value) {
+namespace {
+wire::DataType encode_storage_type(const DataType &value) {
     wire::DataType result;
     result.set_kind(static_cast<wire::TypeKindValue>(value.kind));
     result.set_precision(value.precision);
     result.set_scale(value.scale);
+    for (const auto &name : value.child_names) result.add_child_names(name);
+    for (const auto &child : value.children) *result.add_children() = encode_storage_type(child);
     return result;
 }
-DataType from_wire(const wire::DataType &value) {
+DataType decode_storage_type(const wire::DataType &value, unsigned depth, size_t &nodes) {
+    if (depth > 32 || ++nodes > 10000 || value.children_size() > 10000 ||
+        value.children_size() != value.child_names_size()) throw std::invalid_argument("storage type tree limit");
     DataType decoded{};
     if (!wire::TypeKindValue_IsValid(value.kind())) throw std::invalid_argument("invalid TypeKind");
     decoded.kind = static_cast<TypeKind>(value.kind());
     decoded.precision = value.precision();
     decoded.scale = value.scale();
+    for (const auto &name : value.child_names()) decoded.child_names.push_back(name);
+    for (const auto &child : value.children()) decoded.children.push_back(decode_storage_type(child, depth + 1, nodes));
+    return decoded;
+}
+}
+wire::DataType to_wire(const DataType &value) {
+    (void)type_sql(value);
+    return encode_storage_type(value);
+}
+DataType from_wire(const wire::DataType &value) {
+    size_t nodes = 0;
+    auto decoded = decode_storage_type(value, 0, nodes);
+    (void)type_sql(decoded);
     return decoded;
 }
 

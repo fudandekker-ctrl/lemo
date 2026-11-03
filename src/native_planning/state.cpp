@@ -4,12 +4,17 @@
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
+#include <duckdb/common/vector/struct_vector.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/common/vector/string_vector.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <stdexcept>
 #include <cstring>
+#include <cstddef>
+#include <type_traits>
+#include <duckdb/common/hugeint.hpp>
+#include <duckdb/common/uhugeint.hpp>
 #include <duckdb/common/constants.hpp>
 
 namespace cspark {
@@ -37,6 +42,105 @@ bool private_value_type(const d::LogicalType &type) {
     return (type.id() == d::LogicalTypeId::HUGEINT || type.id() == d::LogicalTypeId::UHUGEINT ||
             type.id() == d::LogicalTypeId::STRUCT) && canonical_value_type(type);
 }
+bool unsigned_wide_boundary(const d::LogicalType &type) {
+    return type.id() == d::LogicalTypeId::UHUGEINT && type.IsComplete() &&
+        type.InternalType() == d::PhysicalType::UINT128;
+}
+// UINT128 and UUID use distinct C++ objects. Copy their fixed-width object
+// representations at I/O rather than aliasing an unsigned vector as hugeint_t.
+template <class Source, class Target>
+void copy_wide_boundary(const d::Vector &source, d::Vector &target, d::idx_t count) {
+    static_assert(std::is_trivially_copyable<Source>::value && std::is_trivially_copyable<Target>::value,
+        "wide boundary requires trivially copyable storage");
+    static_assert(std::is_standard_layout<Source>::value && std::is_standard_layout<Target>::value,
+        "wide boundary requires standard layout");
+    static_assert(sizeof(Source) == 16 && sizeof(Target) == 16 &&
+        offsetof(Source, lower) == offsetof(Target, lower) &&
+        offsetof(Source, upper) == offsetof(Target, upper), "wide boundary layout changed");
+    if (!count) return;
+    auto flat = d::Vector::Ref(source);
+    flat.Flatten();
+    std::memcpy(d::FlatVector::GetDataMutable<Target>(target),
+        d::FlatVector::GetData<Source>(flat), count * sizeof(Source));
+    d::FlatVector::ValidityMutable(target).Copy(d::FlatVector::Validity(flat), count);
+}
+bool struct_storage_type(const d::LogicalType &type, d::LogicalType &storage, unsigned depth = 0,
+    size_t *nodes = nullptr) {
+    size_t root_nodes = 0;
+    if (!nodes) nodes = &root_nodes;
+    if (depth > 32 || ++*nodes > 10000 || !type.IsComplete()) return false;
+    if (type.id() != d::LogicalTypeId::STRUCT) {
+        storage = native_boundary_storage_type(type);
+        // An opaque state fallback cannot be smuggled into a plain leaf column.
+        if (type.IsAggregateState() && storage == d::LogicalType::BLOB) return false;
+        try { (void)encode_duckdb_type(storage); return true; }
+        catch (const UnsupportedTypeEncoding &) { return false; }
+    }
+    const auto &fields = d::StructType::GetChildTypes(type);
+    if (fields.empty()) return false; // Parquet explicitly rejects empty STRUCT.
+    d::child_list_t<d::LogicalType> children;
+    for (const auto &field : fields) {
+        d::LogicalType child;
+        if (!struct_storage_type(field.second, child, depth + 1, nodes)) return false;
+        children.emplace_back(field.first, std::move(child));
+    }
+    storage = d::LogicalType::STRUCT(std::move(children));
+    try { (void)encode_duckdb_storage_type(storage); return true; }
+    catch (const std::invalid_argument &) { return false; }
+}
+// Build independent STRUCT containers. Leaf buffers remain read-only borrowed
+// views unless unsigned layout conversion or ancestor NULL masking requires copy.
+d::Vector adapt_struct_boundary(const d::Vector &source, const d::LogicalType &native,
+    bool encode, d::idx_t count, const d::ValidityMask *ancestor = nullptr) {
+    auto target_type = native;
+    if (encode) {
+        // Nested state fields need the proven recursive storage mapping even
+        // when that child STRUCT is not itself a canonical comparison key.
+        if (native.id() == d::LogicalTypeId::STRUCT)
+            require(struct_storage_type(native, target_type), "unproved STRUCT boundary storage");
+        else target_type = native_boundary_storage_type(native);
+    }
+    if (native.id() == d::LogicalTypeId::STRUCT) {
+        require(source.GetVectorType() == d::VectorType::FLAT_VECTOR ||
+            source.GetVectorType() == d::VectorType::CONSTANT_VECTOR, "unsupported STRUCT boundary vector representation");
+        d::UnifiedVectorFormat format;
+        source.ToUnifiedFormat(format);
+        d::ValidityMask validity(count);
+        for (d::idx_t row = 0; row < count; ++row)
+            if (!format.validity.RowIsValid(format.sel->get_index(row)) ||
+                (ancestor && !ancestor->RowIsValid(row))) validity.SetInvalid(row);
+        const auto &fields = d::StructType::GetChildTypes(native);
+        const auto &inputs = d::StructVector::GetEntries(source);
+        require(fields.size() == inputs.size(), "STRUCT boundary child count mismatch");
+        // Public Vector construction owns the container and its validity.
+        // Replace only its private children; never Flatten a shared STRUCT.
+        d::Vector result(target_type, count);
+        auto &children = d::StructVector::GetEntries(result);
+        for (size_t i = 0; i < fields.size(); ++i)
+            children[i].Reference(adapt_struct_boundary(inputs[i], fields[i].second, encode, count,
+                encode ? &validity : nullptr));
+        d::FlatVector::ValidityMutable(result).Copy(validity, count);
+        return result;
+    }
+    d::Vector result(target_type, nullptr);
+    if (unsigned_wide_boundary(native)) {
+        result.Initialize(d::VectorDataInitialization::UNINITIALIZED, count);
+        if (encode) copy_wide_boundary<d::uhugeint_t, d::hugeint_t>(source, result, count);
+        else copy_wide_boundary<d::hugeint_t, d::uhugeint_t>(source, result, count);
+    } else result.Reinterpret(source);
+    if (ancestor && ancestor->CanHaveNull() && count) {
+        // A new flat buffer also owns its validity; do not modify a shared leaf.
+        if (!unsigned_wide_boundary(native)) {
+            d::Vector copied(target_type, count);
+            d::VectorOperations::Copy(result, copied, count, 0, 0);
+            result.Reference(copied);
+        }
+        auto &validity = d::FlatVector::ValidityMutable(result);
+        for (d::idx_t row = 0; row < count; ++row)
+            if (!ancestor->RowIsValid(row)) validity.SetInvalid(row);
+    }
+    return result;
+}
 std::string type_header(const d::LogicalType &type) {
     d::MemoryStream stream;d::BinarySerializer::Serialize(type,stream);
     std::string result=type.IsAggregateState()?prefix:value_prefix;
@@ -49,6 +153,18 @@ bool native_value_codec_type(const d::LogicalType &type) {
 }
 d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     if (!native_value_codec_type(type)) return type;
+    // Pinned DuckDB stores both HUGEINT and UUID as hugeint_t. UUID's
+    // Parquet path is a reversible 16-byte column, unlike HUGEINT -> DOUBLE.
+    // This is only an I/O view: no UUID cast/function enters the native plan.
+    if (type.id() == d::LogicalTypeId::HUGEINT && type.IsComplete() &&
+        type.InternalType() == d::LogicalType::UUID.InternalType())
+        return d::LogicalType::UUID;
+    if (unsigned_wide_boundary(type)) return d::LogicalType::UUID;
+    if (type.id() == d::LogicalTypeId::STRUCT) {
+        d::LogicalType storage;
+        if (struct_storage_type(type, storage)) return storage;
+        return d::LogicalType::BLOB;
+    }
     bool scalar = false;
     switch (type.id()) {
     case d::LogicalTypeId::BOOLEAN:
@@ -72,7 +188,7 @@ d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     }
     if (type.IsAggregateState() && scalar) {
         // Reconstruct a public type, dropping only the state alias/extension.
-        // HUGEINT/UHUGEINT must remain enveloped: Parquet maps them to DOUBLE.
+        // Other admitted states keep their exact public scalar layout.
         auto storage = type.id() == d::LogicalTypeId::DECIMAL
             ? d::LogicalType::DECIMAL(d::DecimalType::GetWidth(type), d::DecimalType::GetScale(type))
             : d::LogicalType(type.id());
@@ -156,7 +272,8 @@ d::unique_ptr<d::DataChunk> encode_native_boundary(d::DataChunk &input) {
     d::vector<bool> allocate;
     for(const auto &vector:input.data) {
         types.push_back(native_boundary_storage_type(vector.GetType()));
-        allocate.push_back(native_value_codec_type(vector.GetType()) && types.back() == d::LogicalType::BLOB);
+        allocate.push_back(native_value_codec_type(vector.GetType()) &&
+            (types.back() == d::LogicalType::BLOB || unsigned_wide_boundary(vector.GetType())));
     }
     // Referenced scalar/business vectors do not need an intermediate data buffer.
     result->Initialize(d::Allocator::DefaultAllocator(),types,allocate,input.size());
@@ -164,8 +281,14 @@ d::unique_ptr<d::DataChunk> encode_native_boundary(d::DataChunk &input) {
     for(d::idx_t column=0;column<input.ColumnCount();++column) {
         const auto &type=input.data[column].GetType();
         if(!native_value_codec_type(type)) {result->data[column].Reference(input.data[column]);continue;}
+        if (types[column].id() == d::LogicalTypeId::STRUCT) {
+            result->data[column].Reference(adapt_struct_boundary(input.data[column], type, true, input.size()));
+            continue;
+        }
         if (types[column] != d::LogicalType::BLOB) {
-            result->data[column].Reinterpret(input.data[column]);
+            if (unsigned_wide_boundary(type))
+                copy_wide_boundary<d::uhugeint_t, d::hugeint_t>(input.data[column], result->data[column], input.size());
+            else result->data[column].Reinterpret(input.data[column]);
             continue;
         }
         const auto header=type_header(type);
@@ -190,7 +313,8 @@ d::unique_ptr<d::DataChunk> decode_boundary(d::DataChunk &input, const std::vect
     auto result=d::make_uniq<d::DataChunk>();
     d::vector<bool> allocate;
     for (const auto &type : types)
-        allocate.push_back(native_value_codec_type(type) && native_boundary_storage_type(type) == d::LogicalType::BLOB);
+        allocate.push_back(native_value_codec_type(type) &&
+            (native_boundary_storage_type(type) == d::LogicalType::BLOB || unsigned_wide_boundary(type)));
     result->Initialize(d::Allocator::DefaultAllocator(),d::vector<d::LogicalType>(types.begin(),types.end()),allocate,input.size());
     result->SetChildCardinality(input.size());
     for(d::idx_t column=0;column<types.size();++column) {
@@ -201,9 +325,13 @@ d::unique_ptr<d::DataChunk> decode_boundary(d::DataChunk &input, const std::vect
         }
         const auto storage = native_boundary_storage_type(type);
         if (storage != d::LogicalType::BLOB) {
-            require(verified, "scalar aggregate state requires verified file metadata");
+            require(verified, "native scalar value requires verified file metadata");
             require(input.data[column].GetType().EqualsIncludingCollation(storage), "native boundary scalar storage mismatch");
-            result->data[column].Reinterpret(input.data[column]);
+            if (storage.id() == d::LogicalTypeId::STRUCT)
+                result->data[column].Reference(adapt_struct_boundary(input.data[column], type, false, input.size()));
+            else if (unsigned_wide_boundary(type))
+                copy_wide_boundary<d::hugeint_t, d::uhugeint_t>(input.data[column], result->data[column], input.size());
+            else result->data[column].Reinterpret(input.data[column]);
             continue;
         }
         require(input.data[column].GetType()==d::LogicalType::BLOB,"native boundary private column is not BLOB");

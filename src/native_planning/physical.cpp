@@ -1483,7 +1483,7 @@ struct NativePlanningSession::Impl {
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
                 "__seed_" + std::to_string(i), types[i], nullable, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
                     p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
-                        p::ValueRole::RowWitness : p::ValueRole::Business), comparison(op.types[i])});
+                        p::ValueRole::RowWitness : boundary_role(op.types[i])), comparison(op.types[i])});
             auto description = describe(op, {}, std::move(columns), draft);
             const p::OutputRef result{description.id, 0};
             cut_region(op, description, path);
@@ -1611,7 +1611,8 @@ struct NativePlanningSession::Impl {
         if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead)
             check_shared_request(request);
         check_union_request(request);
-        validate_schema(request.output_schema);
+        if (request.public_result) validate_schema(request.output_schema);
+        else validate_storage_schema(request.output_schema);
         const auto expected_schema = p::physical_wire_schema(request.node.outputs.front().columns);
         std::vector<uint32_t> result_slots(request.output_schema.size());
         require(request.public_result ? request.result_bindings.size() == result_slots.size() :
@@ -2252,7 +2253,7 @@ struct NativePlanningSession::Impl {
                 // Reject an unrepresentable native result before comparing its
                 // public signature; never coerce HUGEINT into a nominal Decimal.
                 // Check the native result before an internal codec can hide
-                // its type behind a BLOB carrier in the physical columns.
+                // its type behind a storage carrier in the physical columns.
                 require(encode_duckdb_type(logical.types.at(i)) == public_schema->at(i).type &&
                     encode_duckdb_type(column.type) == public_schema->at(i).type,
                     "public output type differs from native region: " + column.name + " actual=" + column.type.ToString() +

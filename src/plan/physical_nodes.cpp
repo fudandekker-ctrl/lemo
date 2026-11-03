@@ -1,4 +1,5 @@
 #include "cspark/plan/physical_nodes.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -23,7 +24,14 @@ void check_columns(const Columns &columns) {
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
         if (column.role == ValueRole::NativeValue)
-            require(column.type.id() == duckdb::LogicalTypeId::BLOB, "private value wire type must be BLOB");
+            require(column.type == duckdb::LogicalType::BLOB || column.type == duckdb::LogicalType::UUID ||
+                column.type.id() == duckdb::LogicalTypeId::STRUCT,
+                "private value wire type must be BLOB, UUID or restricted STRUCT");
+        if (column.type.id() == duckdb::LogicalTypeId::STRUCT) {
+            require(column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState,
+                "STRUCT storage requires a private native role");
+            (void)encode_duckdb_storage_type(column.type);
+        }
         if (column.role == ValueRole::AggregateState) {
             // Physical columns describe storage, not DuckDB's state alias. The
             // frozen native signature separately proves the exact state type.
@@ -46,7 +54,8 @@ void check_columns(const Columns &columns) {
             case duckdb::LogicalTypeId::TIMESTAMP:
             case duckdb::LogicalTypeId::TIMESTAMP_TZ:
             case duckdb::LogicalTypeId::UUID:
-            case duckdb::LogicalTypeId::BLOB: scalar = true; break;
+            case duckdb::LogicalTypeId::BLOB:
+            case duckdb::LogicalTypeId::STRUCT: scalar = true; break;
             default: break;
             }
             require(scalar && !column.type.HasAlias() && !column.type.HasExtensionInfo(),

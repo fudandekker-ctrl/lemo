@@ -14,6 +14,8 @@ public:
 // LogicalType directly; these conversions do not infer or widen SQL types.
 duckdb::LogicalType decode_duckdb_type(const DataType &encoded);
 DataType encode_duckdb_type(const duckdb::LogicalType &type);
+// Restricted internal storage; does not expand public type encoding.
+DataType encode_duckdb_storage_type(const duckdb::LogicalType &type);
 bool same_duckdb_types(const std::vector<duckdb::LogicalType> &left,
     const std::vector<duckdb::LogicalType> &right);
 

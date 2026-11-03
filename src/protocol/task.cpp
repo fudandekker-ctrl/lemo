@@ -125,7 +125,7 @@ template<class Writer> void schema(Writer &out, const char *name, const Schema &
     out << name << ' ' << columns.size() << '\n';
     for (const auto &column : columns)
         out << "column " << column.id << ' ' << wire_quoted(column.name) << ' ' << static_cast<unsigned>(column.type.kind)
-            << ' ' << column.type.precision << ' ' << column.type.scale << ' ' << column.nullable << '\n';
+            << ' ' << column.type.precision << ' ' << column.type.scale << storage_type_suffix(column.type) << ' ' << column.nullable << '\n';
 }
 Schema schema(std::istream &in, const char *name) {
     field(in, name);
@@ -135,13 +135,15 @@ Schema schema(std::istream &in, const char *name) {
         field(in, "column");
         const auto id = static_cast<uint32_t>(number(in, UINT32_MAX));
         const auto column_name = quoted(in);
-        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::Last)));
+        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::InternalStruct)));
         const auto precision = static_cast<uint32_t>(number(in, 38));
         const auto scale = static_cast<uint32_t>(number(in, 38));
+        DataType type{kind, precision, scale};
+        read_storage_type_suffix(in, type);
         const bool nullable = number(in, 1);
-        columns.push_back({id, column_name, {kind, precision, scale}, nullable});
+        columns.push_back({id, column_name, std::move(type), nullable});
     }
-    validate_schema(columns);
+    validate_storage_schema(columns);
     return columns;
 }
 
@@ -353,12 +355,12 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     }
     require(!fragment.payload.empty() && fragment.payload.size() <= 1024 * 1024, "native fragment payload limit");
     require(fragment.sources.size() <= 128, "native source count limit");
-    validate_schema(fragment.output_schema);
+    validate_storage_schema(fragment.output_schema);
     std::set<uint32_t> ports;
     for (const auto &source : fragment.sources) {
         require(source.port && source.port <= 128 && ports.insert(source.port).second && !source.identity.empty() && source.identity.size() <= 4096 &&
             source.identity.find('\0') == std::string::npos, "invalid native source contract");
-        validate_schema(source.schema);
+        validate_storage_schema(source.schema);
     }
     if (is_native_region(fragment)) {
         require(fragment.partitioning == NativePartitionContract{} && !fragment.state_codec &&
@@ -579,6 +581,11 @@ NativeTaskFragment make_native_region(NativeTaskRegion region, std::vector<Nativ
 }
 
 uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
+    const auto nested = [](const Schema &schema) {
+        return std::any_of(schema.begin(), schema.end(), [](const auto &field) { return internal_storage_type(field.type); });
+    };
+    if (nested(fragment.output_schema) || std::any_of(fragment.sources.begin(), fragment.sources.end(),
+        [&](const auto &source) { return nested(source.schema); })) return 41;
     if(fragment.format_version==30)return 40;
     if(fragment.format_version==29)return 39;
     if(fragment.format_version==28)return 38;
@@ -684,7 +691,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 40); require(version >= 6 && version != 27, "retired task version; supported native fragment required");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 41); require(version >= 6 && version != 27, "retired task version; supported native fragment required");
     TaskSpec spec;
     spec.identity = identity(in);
     check_operation(in);
@@ -700,16 +707,17 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const auto *fragment = task_native_fragment(spec);
         const auto computation_protocol = spec.computation_base ? spec.computation_base->required_protocol() :
             native_task_protocol(*fragment);
+        require(computation_protocol != 41 || version == 41, "nested storage requires Task41");
         require(!is_native_region(*fragment) || version >= computation_protocol, "native region Task capability mismatch");
-        require(fragment->format_version != 23 || version == 32 || version == 34, "Union local requires Task32");
-        require(fragment->format_version != 24 || version == 33 || version == 34, "Grouped Union requires Task33");
-        require(fragment->format_version!=30 || version==40,"distributed sets require Task40");
-        require(fragment->format_version!=29 || version==39,"Codec Window requires Task39");
-        require(fragment->format_version!=28 || version==38,"Codec lineage requires Task38");
-        require(fragment->format_version!=27 || version==37 || version==38,"Partition pairs require Task37");
-        require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==38,"Partial Window requires Task35");
-        require(version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
-        require(version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || version==computation_protocol, "native aggregate Task version mismatch");
+        require(fragment->format_version != 23 || version == 41 || version == 32 || version == 34, "Union local requires Task32");
+        require(fragment->format_version != 24 || version == 41 || version == 33 || version == 34, "Grouped Union requires Task33");
+        require(fragment->format_version!=30 || version==41 || version==40,"distributed sets require Task40");
+        require(fragment->format_version!=29 || version==41 || version==39,"Codec Window requires Task39");
+        require(fragment->format_version!=28 || version==41 || version==38,"Codec lineage requires Task38");
+        require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
+        require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
+        require(version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
+        require(version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || version==computation_protocol, "native aggregate Task version mismatch");
 
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;

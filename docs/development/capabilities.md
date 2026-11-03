@@ -31,7 +31,7 @@
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window_limit.inc` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_subquery.inc`、`physical_shared.inc` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_subquery.inc` |
-| 内部状态和宽整数 | AggregateState 的可无损固定标量布局直接按列传输，完整构建/状态类型在 Parquet footer 逐文件校验；复杂状态及 HUGEINT/UHUGEINT 保留 BLOB 信封（native-4，验证以具体构建报告为准）；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_private_states.inc`、`physical.cpp` |
+| 内部状态和宽整数 | AggregateState 的可无损固定标量布局直接按列传输，完整构建/状态类型在 Parquet footer 逐文件校验；顶层 HUGEINT 用 UUID 固定 16 字节载体，UHUGEINT 与复杂状态保留 BLOB 信封（native-5 的 HUGEINT 路径仅静态核对，未编译/测试）；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_private_states.inc`、`physical.cpp` |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
 
 上述 `physical*.cpp/inc` 未写目录者属于 [native_planning](../../src/native_planning/physical.cpp)；RDD/Stage 展开属于 [master/planning](../../src/master/planning/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。
