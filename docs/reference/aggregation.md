@@ -26,17 +26,28 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 ### 原生规划的状态路径
 
-原生规划对已证明的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX
+`state_aggregates` 默认开启，原生规划对已证明的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX
 使用 DuckDB `EXPORT_STATE`、`combine_aggr`、`finalize`。AVG 合并原生 count/sum 状态，
 不平均分区均值；不为此路径重新实现聚合 buffer。文本/BLOB 等变长 MIN/MAX、缺少状态
 类型或 combine callback 的实现，以及其他未证明组合，保持原完整组 Hash/Gather。
 
-局部状态值经固定 DuckDB 值 codec 交接为 BLOB，函数/参数/类型身份与构建版本受检；
-类型化 NULL 状态不同于缺失状态信封。局部状态只进入既有选中 Attempt 的输出链，
+局部状态值仅在 Task 输入输出层适配。可无损写入 Parquet 的固定标量状态直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。
+
+复杂状态以及 HUGEINT/UHUGEINT、规范 STRUCT 仍使用既有无损 BLOB 信封，保留逐值编码和完整消费校验，尚未消除这部分 serde。计算片段不注册或插入自定义 pack/unpack 函数，遵循[单机计算边界](../design/README.md#cpp-spark-target)；聚合、combine/finalize、内存和 spill 仍由 DuckDB 原生执行。文件元数据写入已有中间 Parquet，不新增本地旁路文件。局部状态只进入既有选中 Attempt 的输出链，
 重算和最终合并不获得另一份输出选择权威。HAVING/最终投影在状态合并和 finalize 之后执行。
 空输入、NULL、数值边界及失败重算的实际证据见
 [分段聚合记录](../work-items/pg-native-partial-aggregate.md)，状态协议见
 [Task v9](protocols/task.md#task-v9-聚合状态片段)。
+
+### 默认选择与后续性能策略
+
+默认开启基于语义和状态能力的部分聚合选择；资格不满足时继续原完整聚合，而非拒绝查询。该资格判断不是性能自动退避。显式关闭 `--state-aggregates` 后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
+
+当前不以分组基数、输入行数、压缩率、状态宽度或成本模型抑制合法部分聚合。高基数分组可能几乎不减少行数，即使 Shuffle 字节减少，状态编码/解码、局部 Hash 和合并仍可能产生更大成本，默认开启不承诺每条 SQL 都加速。后续设计运行时低压缩率退避、内存压力下的策略切换，以及基于基数、状态宽度和传输成本的 CBO；需明确采样、切换时机及已经输出状态的合并合同，当前均未实现，也不修改 DuckDB 既有内存治理或 spill。
+
+源码依据为 Spark v4.0.1 `AggUtils.planAggregateWithoutDistinct` 的 Partial/Final 和完整分组分布要求、`PlannerSuite` 的 count/mixed partial aggregation 断言；状态执行复用固定 DuckDB v2.0.0 的 EXPORT_STATE/combine_aggr/finalize，并阅读 count/sum 状态及 combine overflow 测试。普通非 DISTINCT 路径采用 Partial → 按完整分组键的一次 Shuffle（全局聚合为 Gather）→ Final；Final 原生片段执行 `finalize(combine_aggr(state))`，不再物化单独 Merge 输出。保留本项目原生状态 I/O 和 Attempt 选择，保留未准入的 DISTINCT/FILTER/顺序聚合完整执行，不迁移 Spark DISTINCT 算法或运行上游测试。
+
+标量状态 I/O 的源码依据为固定 DuckDB v2.0.0（源码包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `count.cpp::GetCountStateType`、`vector.cpp::Vector::Reinterpret`、`parquet_extension.cpp` 的 `kv_metadata` 绑定，以及 `test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`。采用原生列缓冲区引用和 Parquet footer 元数据，保留既有任务失败、取消、输出指纹及选中 Attempt 发布合同。对比 Spark v3.5.2 的 `Count.scala`（LongType buffer）与 `UnsafeRowSerializer.scala`（已有行字节传输），仅采用避免逐状态通用对象编码的原则，不移植 JVM 布局或聚合实现。native-4 的正确性与性能须由对应构建的运行报告确认；此前 native-3 的正确性与性能数据不能作为 native-4 的验证结论。
 
 ## FILTER、去重及权限
 

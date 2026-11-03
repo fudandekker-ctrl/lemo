@@ -25,6 +25,8 @@ struct ParquetOutputWriter::Impl {
     std::unique_ptr<executor_detail::OutputFingerprintRegistration> fingerprints;
     d::CopyFunction function;
     d::unique_ptr<d::FunctionData> bind;
+    d::CopyInfo copy_info;
+    bool metadata_set = false;
     struct Bucket {
         d::unique_ptr<d::GlobalFunctionData> global;
         d::unique_ptr<d::LocalFunctionData> local;
@@ -70,7 +72,7 @@ struct ParquetOutputWriter::Impl {
             names.push_back(d::Identifier(field.name));
             types.push_back(field.type);
         }
-        d::CopyInfo info;
+        auto &info = copy_info;
         info.is_from = false;
         info.format = "parquet";
         if (field_ids) {
@@ -105,6 +107,28 @@ struct ParquetOutputWriter::Impl {
     void check_stopped() const {
         owner.check_stopped();
         sink.check_stopped();
+    }
+    void set_file_metadata(const std::map<std::string, std::string> &metadata) {
+        check_stopped();
+        if (metadata_set || finished || std::any_of(buckets.begin(), buckets.end(), [](const auto &bucket) {
+            return bucket.global || bucket.pending || bucket.rows;
+        })) throw std::logic_error("file metadata must be set once before writing");
+        if (metadata.empty()) throw std::invalid_argument("empty file metadata");
+        d::child_list_t<d::Value> values;
+        for (const auto &entry : metadata) {
+            if (entry.first.empty()) throw std::invalid_argument("empty file metadata key");
+            values.emplace_back(entry.first, d::Value::BLOB_RAW(entry.second));
+        }
+        copy_info.options["kv_metadata"] = {d::Value::STRUCT(std::move(values))};
+        d::vector<d::Identifier> names;
+        d::vector<d::LogicalType> types;
+        for (const auto &field : schema) {
+            names.emplace_back(field.name);
+            types.push_back(field.type);
+        }
+        d::CopyFunctionBindInput input(copy_info);
+        bind = function.copy_to_bind(*connection.context, input, names, types);
+        metadata_set = true;
     }
     void open(size_t index) {
         auto &bucket = buckets[index];
@@ -226,6 +250,7 @@ ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema
     std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns)
     : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns))) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
+void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }
 void ParquetOutputWriter::request_stop() { impl_->sink.request_stop(); }

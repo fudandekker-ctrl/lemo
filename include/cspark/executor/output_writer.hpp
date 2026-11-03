@@ -3,6 +3,7 @@
 #include "cspark/common/partition_rows.hpp"
 #include <filesystem>
 #include <vector>
+#include <map>
 
 namespace cspark {
 struct WrittenPartition {
@@ -20,6 +21,8 @@ public:
         bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate,
         std::vector<size_t> hash_columns = {});
     ~ParquetOutputWriter();
+    // Set once before any rows/files are written, including empty partitions.
+    void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
     std::vector<WrittenPartition> finish();
     void request_stop();

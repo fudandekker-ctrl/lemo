@@ -11,6 +11,8 @@ cspark 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前�
 
 以固定 Spark 源码作为所选分布式规划、执行和调度机制的设计依据，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。不承诺 Spark API、流处理、完整 PG 兼容或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
 
+cspark 不介入 DuckDB 单机内部计算：只提供固定输入和原生算子 pipeline，消费其输出并交给下一段。聚合状态合并、finalize、局部内存管理和 spill 由 DuckDB 原生机制承担；必要的无损传输适配与类型校验属于 Task 输入输出边界，不向计算 pipeline 插入自定义 pack/unpack 函数。实现边界见[聚合状态参考](../reference/aggregation.md#原生规划的状态路径)。
+
 生产计算主体保持 C++ master/worker。既有 Java 表格式适配和显式 JVM oracle 各有独立边界，不引入 JVM Spark/Catalyst/JNI 生产执行链路。
 
 <a id="architecture-change-policy"></a>
