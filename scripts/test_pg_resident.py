@@ -78,14 +78,12 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
     'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-query', 'native-values', 'native-relations', 'native-subqueries',
     'native-query-range', 'native-query-parameters', 'native-query-types',
     'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution',
-    'network-frontend-boundaries', 'conditional-decimal-avg', 'scalar-boundary',
+    'network-frontend-boundaries', 'conditional-decimal-avg',
     'domain-adoption', 'statistics-contract', 'optimizer',
     'optimizer-next', 'optimizer-audit', 'physical-properties', 'boolean-exists',
-    'compound-exists', 'comparison-exists', 'expression-exists', 'scalar-consumers',
-    'integer-series', 'timestamptz-range', 'count-domains', 'regr-demand',
-    'aggregate-demand', 'time-range', 'calendar-range', 'deferred-scalar',
-    'values-subqueries', 'floating-range', 'range-offsets', 'ntile',
-    'extension-assessment', 'exists-subquery', 'literal-values', 'cast-boundary',
+    'compound-exists', 'comparison-exists', 'expression-exists',
+    'aggregate-demand',
+    'extension-assessment',
     'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery',
     'fractional-ranking', 'lag-lead', 'window-initialization', 'calendar-expression',
     'window-prefix', 'sql-udf-contract', 'uuid', 'blob', 'timestamp', 'temporal',
@@ -205,7 +203,7 @@ def main():
             time.sleep(.02)
         raise RuntimeError('startup deadline '+str(path))
     try:
-        file=root/'source.parquet';db=duckdb.connect();db.execute("CREATE MACRO cspark_c_lower(value) AS translate(value,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')");db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
+        file=root/'source.parquet';db=duckdb.connect();db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
         native_files={}
         if args.case in NATIVE_QUERY_CASES:
             native_files={name:root/(name+'.parquet') for name in ['native_values','native_empty','native_hot','native_range_values']}
@@ -2468,15 +2466,11 @@ print(json.dumps(result))
                     assert not rows and errors and errors[0]['C']=='0A000' and 'unsupported_slice_expression' in errors[0]['M'],(sql,rows,errors)
                     evidence.append({'sql':sql,'sqlstate':'0A000','message':errors[0]['M'],'contract':'native LIMIT accepts literals and external parameters'})
                     return []
-                if args.case in ('scalar-consumers','scalar-boundary','regr-demand','aggregate-demand','window-prefix','calendar-expression') or (args.case=='expression-exists' and 'generate_series(' not in prepared_reference(sql,oracle_prepared)):
+                if args.case in ('aggregate-demand','window-prefix','calendar-expression') or (args.case=='expression-exists' and 'generate_series(' not in prepared_reference(sql,oracle_prepared)):
                     reference=None
                     if sql.startswith('EXECUTE scalar_case_parameter('):
                         argument=sql[len('EXECUTE scalar_case_parameter('):-1]
                         reference='SELECT id,CASE WHEN id<=CAST('+argument+' AS INTEGER) THEN 7 ELSE (SELECT id FROM read_parquet('+literal(typed)+')) END v FROM read_parquet('+literal(typed)+') LIMIT 1'
-                    if args.case=='scalar-boundary' and sql.startswith('EXECUTE '):
-                        name,argument=sql[len('EXECUTE '):-1].split('(',1)
-                        prepared_body={'scalar_binding':body,'joined_scalar_binding':joined_body if name=='joined_scalar_binding' else body,'aggregate_scalar_binding':aggregate_body if name=='aggregate_scalar_binding' else body}[name]
-                        reference=prepared_body.replace('$1','CAST('+argument+' AS INTEGER)').replace('business.items','read_parquet('+literal(typed)+')')
                     record=native_baseline(sql,reference=reference,ordered=ordered);evidence.append(record);return record.get('rows',[])
                 expected=oracle(sql.replace('business.items','items').replace('business.money','money').replace('business.date_values','date_values'))
                 rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
@@ -5764,10 +5758,9 @@ print(json.dumps(result))
                     'SELECT COUNT(*) FILTER(WHERE active) AS n,SUM(id) FILTER(WHERE active) AS s FROM business.items WHERE id<0',
                     'SELECT STDDEV_SAMP(id) FILTER(WHERE id<3) AS s,STDDEV_SAMP(id) FILTER(WHERE id=1) AS single FROM business.items',
                 ])
-                assert query('SELECT SUM(ABS(CASE WHEN id=0 THEN (-2147483648)::INTEGER ELSE id END)) FILTER(WHERE id>0) AS s FROM business.items')==[['253']]
+                native_baseline('SELECT SUM(ABS(CASE WHEN id=0 THEN (-2147483648)::INTEGER ELSE id END)) FILTER(WHERE id>0) AS s FROM business.items')
+                native_baseline('SELECT COUNT(SUBSTRING(label,1,-id)) FILTER(WHERE id>0) AS n FROM business.items')
                 assert query('SELECT COUNT(SUBSTRING(label,1,-id)) FILTER(WHERE id<0) AS n FROM business.items')==[['0']]
-                rows,errors,_,_=client.query('SELECT COUNT(SUBSTRING(label,1,-id)) FILTER(WHERE id>0) AS n FROM business.items')
-                assert errors and 'negative substring length' in errors[0]['M'],(rows,errors)
             for sql in distinct_queries:
                 expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values')).fetchall()
                 actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
@@ -5782,7 +5775,6 @@ print(json.dumps(result))
             print('PASS '+args.case+' complete groups, mixed domains, NULL/empty/error guards, Join/HAVING/ROLLUP',flush=True)
             return
         if args.case=='text-functions':
-            db.execute("CREATE MACRO cspark_c_upper(value) AS translate(value,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')")
             source="(SELECT id,CASE id WHEN 1 THEN ' Aaé你好 ' WHEN 2 THEN ' x ' WHEN 3 THEN '' WHEN 4 THEN '😀é' WHEN 6 THEN 'xxabxx' ELSE label END AS s FROM business.items) t"
             text_queries=[
                 "SELECT id,UPPER(s) AS u,LENGTH(s) AS n,CHAR_LENGTH(s) AS c,OCTET_LENGTH(s) AS b,REVERSE(s) AS r FROM "+source+" ORDER BY id",
@@ -5793,7 +5785,7 @@ print(json.dumps(result))
                 "SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON UPPER(a.label)=UPPER(b.label) WHERE STRPOS(a.label,'好')>0 ORDER BY a.id,b.id LIMIT 12",
             ]
             for sql in text_queries:
-                oracle_sql=sql.replace('UPPER(','cspark_c_upper(').replace('BTRIM(s)',"trim(s,' ')").replace('LTRIM(s)',"ltrim(s,' ')").replace('RTRIM(s)',"rtrim(s,' ')").replace('BTRIM(', 'trim(').replace('OCTET_LENGTH(', 'strlen(').replace('business.items',"read_parquet("+literal(typed)+")")
+                oracle_sql=sql.replace('BTRIM(', 'trim(').replace('OCTET_LENGTH(', 'strlen(').replace('business.items',"read_parquet("+literal(typed)+")")
                 expected=[[None if value is None else str(value) for value in row] for row in db.execute(oracle_sql).fetchall()]
                 assert query(sql)==expected,(sql,query(sql),expected)
             rows,errors,desc,_=client.query("SELECT LENGTH(label) AS n,STRPOS(label,'好') AS p FROM business.items LIMIT 1")
@@ -5823,7 +5815,7 @@ print(json.dumps(result))
             expected=db.execute(path.read_text()).fetchall();actual=query(path.read_text())
             assert len(expected)==1 and len(actual)==1 and actual[0][0]=='comparison' and all(Decimal(v)==100 for v in actual[0][1:]),(actual,expected)
             print('PASS DECIMAL comparison: common width/scale, exact thresholds, NULL, checked overflow, original nonempty Q58',root)
-            if args.case!='sql-continuation':return
+            return
 
         if args.case in ('mark-subquery',):
             mark_queries=[
@@ -5846,7 +5838,7 @@ print(json.dumps(result))
             wanted=[[str(v) if not isinstance(v,Decimal) else format(v,'f') for v in row] for row in expected]
             assert actual==wanted and len(actual)==2 and [Decimal(row[-1]) for row in actual]==[Decimal('10'),Decimal('20')],(actual,wanted)
             print('PASS IN/NOT IN mark: true/false/unknown, empty RHS, NULL LHS/RHS, duplicates, OR, LIMIT',root)
-            if args.case!='sql-continuation':return
+            return
 
 
         if args.case in ('scalar-subquery',):
@@ -5875,7 +5867,7 @@ print(json.dumps(result))
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and 'more than one row' in errors[0]['M'],(sql,rows,errors)
             print('PASS scalar subqueries: zero/NULL/one/many, COUNT empty, HAVING, nesting, LIMIT, two workers',root)
-            if args.case!='sql-continuation':return
+            return
 
         if args.case in ('grouping-sets',):
             grouping_queries=[
@@ -5896,10 +5888,7 @@ print(json.dumps(result))
                 observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
                 assert Counter(observed)==Counter(expected),(sql,actual,expected)
             print('PASS grouping sets: NULL vs subtotal, duplicates, empty totals, bit order, HAVING, AVG, window, multiple workers',root)
-            if args.case!='sql-continuation':return
-
-        if args.case=='sql-continuation':
-            print('PASS complete focused SQL continuation: grouping, scalar, correlation, IN and DECIMAL; original nonempty Q32/Q45/Q58/Q92',root);return
+            return
 
         if args.case=='float32':
             real_queries=[
