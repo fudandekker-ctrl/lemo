@@ -204,6 +204,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
             key.field = source->schema[key.field].id;
         }
     }
+    if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups)result.format_version=31;
     if(fragment.topn){result.format_version=5;result.topn=fragment.topn;result.state_codec=fragment.state_codec;}
     if(fragment.composition){result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct?7:6;result.composition=true;result.state_codec=fragment.state_codec;}
     if(fragment.window){result.format_version=fragment.window_frames?9:8;result.window_frames=fragment.window_frames;result.window=true;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}

@@ -1198,6 +1198,40 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
 }
 
 NativeFragment serialize_native_fragment(d::Connection &connection,NativeLogicalPlan &plan) {return serialize_fragment(connection,plan,{});}
+namespace {
+bool partial_groups_graph(d::LogicalOperator &root) {
+    auto *node=&root;
+    while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size()==1) {
+        const auto bindings=node->children.front()->GetColumnBindings();
+        if(node->expressions.size()!=bindings.size())return false;
+        for(size_t i=0;i<bindings.size();++i) {
+            const auto &expression=*node->expressions[i];
+            if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return false;
+            const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
+            if(ref.Depth() || ref.Binding()!=bindings[i])return false;
+        }
+        node=node->children.front().get();
+    }
+    if(node->type!=d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || node->children.size()!=1 ||
+        !node->expressions.empty())return false;
+    const auto &aggregate=node->Cast<d::LogicalAggregate>();
+    if(aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1)return false;
+    if(!aggregate.grouping_sets.empty()) {
+        const auto &set=aggregate.grouping_sets.front();
+        if(set.size()!=aggregate.groups.size())return false;
+        for(size_t i=0;i<aggregate.groups.size();++i)if(!set.count(d::ProjectionIndex(i)))return false;
+    }
+    std::vector<uint32_t> ports;
+    return row_local(*node->children.front(),ports) && ports.size()==1 &&
+        !native_state_fragment(root) && !composition_graph(root) && !window_graph(root);
+}
+}
+NativeFragment serialize_native_partial_groups_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    require(partial_groups_graph(*plan.root),"invalid local grouping graph");
+    auto result=serialize_native_fragment(connection,plan);
+    result.partitioning=NativePartitionContract{NativePartitionScope::PartialGroups,{}};
+    return result;
+}
 NativeFragment serialize_native_window_group_limit_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     require(window_candidate_graph(*plan.root),"invalid local window candidate graph");
     auto result=serialize_native_fragment(connection,plan);
@@ -1376,6 +1410,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {
             require(window_candidate_graph(*root),"local window candidate proof mismatch");
             actual_partition=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
+        }
+        if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups) {
+            require(partial_groups_graph(*root),"invalid local grouping graph");
+            actual_partition=NativePartitionContract{NativePartitionScope::PartialGroups,{}};
         }
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow || actual_partition.scope==NativePartitionScope::HashSet);

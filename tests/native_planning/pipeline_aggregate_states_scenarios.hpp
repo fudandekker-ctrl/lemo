@@ -67,6 +67,43 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         "SELECT r.a,r.b,r.c,r.d,sum(l.v) FROM read_parquet(["+sql_string(partial_fact.string())+","+
         sql_string(partial_fact_b.string())+","+sql_string(partial_empty.string())+"]) l JOIN read_parquet("+sql_string(partial_dim.string())+") r ON l.k=r.k GROUP BY r.a,r.b,r.c,r.d"});
 
+    // Default selection must put the reduction before the required Exchange;
+    // disabling it must retain a legal complete-aggregate plan.
+    for(bool grouped:{false,true}) {
+        auto query=aggregate_query(tables.at("l"),grouped);
+        auto selected=build_native_physical_query(query,tables);
+        bool partial=false,merge=false,final=false;
+        for(const auto &entry:selected.plan.plan().nodes()) {
+            partial |= entry.second->kind()==physical::PhysicalNodeKind::PartialAggregate;
+            merge |= entry.second->kind()==physical::PhysicalNodeKind::MergeAggregate;
+            final |= entry.second->kind()==physical::PhysicalNodeKind::FinalAggregate;
+        }
+        check(partial && merge && final,"default aggregation did not select its native state phases");
+        auto prepared=physical::prepare_physical_plan(std::move(selected.plan));
+        for(const auto &entry:prepared.plan().nodes())if(entry.second->kind()==physical::PhysicalNodeKind::Exchange) {
+            const auto &exchange=dynamic_cast<const physical::ExchangeNode &>(*entry.second);
+            bool state=false;for(const auto &column:exchange.inputs().front().columns)
+                state |= column.role==physical::ValueRole::AggregateState;
+            check(state,"automatic aggregation exchanges raw input before its map reduction");
+        }
+        PhysicalBuildOptions off;off.state_aggregates=false;
+        auto complete=build_native_physical_query(query,tables,off);
+        for(const auto &entry:complete.plan.plan().nodes())
+            check(entry.second->kind()!=physical::PhysicalNodeKind::PartialAggregate,"disabled aggregation still selected a map phase");
+    }
+    {
+        auto groups=aggregate_query(tables.at("l"),true);
+        auto key=groups.native_blocks.front().groups.front();groups.native_blocks.front().aggregates.clear();
+        test::query_outputs(groups,{{"k",key}});
+        auto selected=build_native_physical_query(groups,tables);
+        bool local=false;
+        for(const auto &entry:selected.plan.plan().nodes())if(entry.second->kind()==physical::PhysicalNodeKind::PartialAggregate) {
+            const auto &spec=dynamic_cast<const physical::PartialAggregateNode &>(*entry.second).parameters();
+            check(spec.states.empty() && !spec.groups.empty(),"local grouping invented aggregate state");local=true;
+        }
+        check(local,"key-only grouping has no map deduplication");
+        scenarios.push_back({"map_group_only",groups,"SELECT k FROM "+left+" GROUP BY k"});
+    }
     NativePlanningOptions states; states.state_aggregates = true;
     scenarios.push_back({"state_grouped", aggregate_query(tables.at("l"),true),
         "SELECT k,sum(CAST(v AS DOUBLE)) AS total FROM " + left + " GROUP BY k", false, states});

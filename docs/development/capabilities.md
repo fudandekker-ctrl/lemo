@@ -21,7 +21,7 @@
 | Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、`optimizer/broadcast.cpp::select_broadcast_join/optimize_physical_plan` |
 | 非等值 / Cross / Any Join | 普通纯 comparison 非等值 Inner 使用左流分区、右完整复制；无合格分区规格的形态使用显式完整域 SingleJoin。该节点不提供 Outer 非等值分区算法或通用失败后备 | `physical.cpp::relational/extended` |
 | 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
-| 显式 Partial / Merge / Final | `state_aggregates` 默认为 false；开启后只接受具备状态回调、布局和原生 codec 的已准入聚合，资格不符明确拒绝。默认不由自有规则自动拆分，DuckDB 自身关系改写另按真实 LP 承接 | `physical_aggregate.inc`、`NativePlanningOptions` |
+| 显式 Partial / Merge / Final | `state_aggregates` 默认 true；按原生状态类型/合并及序列化回调证明选择 map Partial、Merge、Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete。只有键的 GROUP BY 使用局部分组及完整组归并；全局聚合只收集局部状态 | `physical_aggregate.inc`、`NativePlanningOptions` |
 | GroupingSets / ROLLUP / CUBE | PG 保存展开集合与 GROUPING；优化后仍有多集合内核时走专用完整输入区域，已展开的 CTE/状态/Union 走普通节点。输入闭合、重复集合、合成 NULL 和私有状态须通过证明，非任意来源通用接入 | `plan_adapter.c`、`physical.cpp`、`physical_subquery.inc` |
 | DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 保留完整域和选行排序；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
 | Sort / TopN / Limit / Offset | 普通全局排序与 TopN 使用完整 Single；PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |

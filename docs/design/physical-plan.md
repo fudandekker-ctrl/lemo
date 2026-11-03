@@ -50,6 +50,18 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 上游依据为 Spark **v4.0.1** 的 [AggUtils.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 与 [BaseAggregateExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/BaseAggregateExec.scala)：显式阶段、缓冲区身份及 Clustered/AllTuples 输入要求；DuckDB **v2.0.0** 的 `src/optimizer/partial_aggregate_pushdown.cpp` 和 `test/optimizer/partial_aggregate_pushdown.test`：状态导出、合并、Join 重数及空/NULL 语义。保留的架构差异是 cspark 传输 DuckDB 版本化状态信封，而非导入 Spark JVM 缓冲区与运行时；未迁移新的优化器、调度或 AQE 机制，未执行上游测试套件。
 
+#### 自动 map 端聚合与最终合并
+
+`state_aggregates` 默认开启。普通 LogicalAggregate 逐个核对原生状态类型完整、combine 回调及成对 export/import 回调，选择显式 Partial → 必要 Exchange → Merge → Final；资格不足保留合法 Complete，不以函数名白名单或 SQL 文本选路。关闭开关只停止该选择，不省略完整组输入准备。原生已经导出的状态继续遵守原完整域，不能根据返回类型推断 Partial。FILTER 留在 Partial 的原调用中，Merge 不再应用输入过滤；DISTINCT 先由固定 DuckDB 的去重分支改写，剩余 DISTINCT 调用不能直接导出并合并局部状态。
+
+分组键先沿已有键物化得到值；每个 map 分区输出组键与状态，跨分区按完整键建立同组输入，再合并、最终化。全局聚合只汇集各 map 状态，最终单任务不集中原始输入。状态使用现有固定构建和完整类型身份的信封，DuckDB 执行状态导出/合并/最终化，不在本项目复制 SUM、AVG 或统计函数的状态公式。空输入、全 NULL、COUNT 的零值与 SUM 的 NULL 由原生状态保持。有限消费和可失败最终投影沿已有需求闭合规则，不能为了部分聚合提前求值被 LIMIT/OFFSET 抑制的表达式。
+
+无聚合函数的普通 GROUP BY（也包括 DISTINCT 改写后的去重分支）选择局部分组和完整组归并；局部分组只有键，不虚构聚合状态。PP PartialAggregate 的空状态变体要求非空键及严格仅键输出；独立格式31/Task41/scope18 `PartialGroups` 在 Worker 恢复时证明单来源、无聚合调用、普通非空完整分组及逐行输入，不沿旧格式放宽资格。ROLLUP/CUBE/重复或空 grouping set 沿已有共享输入独立分支展开，每个分支采用上述普通聚合或全局状态合并，原集合 occurrence 和 GROUPING/NULL 身份保持。
+
+实际读取 Spark **v4.0.1** `AggUtils.planAggregateWithoutDistinct/planAggregateWithOneDistinct`：无分布要求的 Partial、按组聚集的 Final，以及去重键参与中间分组；`DataFrameAggregateSuite` 的空输入、AVG、COUNT DISTINCT、多列去重和 ROLLUP/CUBE。固定 DuckDB **v2.0.0**（归档 SHA256 同上）的 `aggregate_export.cpp::ExportAggregateFunction::Bind`、`AggregateStateSerialization` 调用和 combine 异常清理，`multi_stage_aggregate_rewriter.cpp::TryRewrite/CreateDistinctBranch` 的 FILTER/去重分支及全局空行连接，`partial_aggregate_pushdown.cpp::IsSupportedAggregate` 的局部提前聚合资格；阅读 `partial_aggregate_pushdown.test`、`distinct_aggregate_rewrite.test`、`bool_and_export_state.test`、`test_corr_state_export.test` 和 SUM/AVG 状态测试。采用阶段、状态合并和独立去重机制；此处仅跨 Exchange 分阶段，不迁移上游 Join 下推重数算法，也不引入 JVM、内核修改或新的恢复权威。上游套件未执行，Task 失败、取消及重试仍沿已有生命周期。
+
+项目验证入口为 `pg_distributed_aggregates`（固定输入分成三个文件、双 Worker，开关两路比较）、聚合阶段/最终化/需求合同、片段与 Task 协议测试。不从源码或本机正确性结果推导性能、物理多机和任意扩展聚合函数能力。
+
 #### 内部宽整数与已展开 GroupingSets
 
 普通 GROUP BY 使用 GROUPING 时，DuckDB LogicalAggregate 或 owned 查询块的空 grouping_sets 列表表示隐含的完整键集合。LP→PP 在普通与闭合 grouping 两个构造入口将其具体化为一次完整键集合；显式空集合（列表中的空成员）、顺序和重复集合保持原样。GroupingSetsSpec 的非空集合校验不放宽，Worker 继续执行原有 DuckDB 片段。
@@ -510,7 +522,7 @@ O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每�
 | 编号 / 节点 | 参数与输入输出 | 要求及保证 | lowering 与拒绝边界 |
 |---|---|---|---|
 | O11 CompleteAggregate | 分组值/完整聚合模板、公开输出映射；1 输入、1 输出 | 分组 Clustered 或 Single；无分组必须 Complete+Single；输出只保留直接分组值保证 | 每组完整输入交 DuckDB；空输入总计与 NULL/溢出由模板处理；不可将最终 AVG 当可合并状态 |
-| O12 PartialAggregate | 分组键、函数/状态 codec、state Schema 与角色标记；1 输入、1 输出 | PerPartition；输出为分组键+状态，非最终值，无全局组唯一性 | 每个父分区导出原生状态；DISTINCT/FILTER/ORDER 和函数组合必须具备专门合并资格，不满足不能强拆 |
+| O12 PartialAggregate | 分组键、函数/状态 codec、state Schema 与角色标记；无函数变体严格仅键输出；1 输入、1 输出 | PerPartition；输出为分组键+状态或局部唯一键，非全局最终值，无全局组唯一性 | 每个父分区导出原生状态；DISTINCT/FILTER/ORDER 和函数组合必须具备专门合并资格，不满足不能强拆 |
 | O13 MergeAggregate | 与 Partial 匹配的状态签名、分组映射；1 输入、1 输出 | 全局合并时要求组 Clustered/Single；输出仍为状态，保留已证明分组布局 | 调 DuckDB combine，不 finalize；不同引擎/函数/类型/codec 状态拒绝混合 |
 | O14 FinalAggregate | 状态签名、finalize 模板及公开输出；1 输入、1 输出 | 覆盖组的完整状态域；输出键+最终值，不暴露 state 字段 | 可结合 combine+finalize；状态域不完整拒绝。多个 partial 空输出仍须恢复全局总计语义 |
 | O15 GroupingSetsAggregate | 有序 grouping_sets 列表、重复次数、grouping 掩码/合成 NULL 映射、聚合模板；1 输入、1 输出 | 保守完整 Single；输出 Single | 一次完整原生区域或显式展开 O11+O18 子图；若展开必须先进入物理图。重复集合不去重，真实 NULL 与合成 NULL 区分；不隐含通用 Expand |

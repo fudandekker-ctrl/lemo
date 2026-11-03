@@ -423,7 +423,8 @@ NativeQuery limited_global_finalize_query(const TableCatalog &tables, const std:
 }
 void verify_global_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables, bool require_limit=false) {
     namespace p=physical;
-    auto build=build_native_physical_query(query,tables);
+    PhysicalBuildOptions complete; complete.state_aggregates=false;
+    auto build=build_native_physical_query(query,tables,complete);
     size_t closures=0;
     for (const auto &entry:build.plan.plan().nodes()) {
         if (entry.second->kind()!=p::PhysicalNodeKind::SingleRegion) continue;
@@ -488,7 +489,7 @@ NativeQuery grouped_finalize_query(const TableCatalog &tables, const std::string
 }
 void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCatalog &tables) {
     namespace p=physical;
-    PhysicalBuildOptions options; options.buckets=3;
+    PhysicalBuildOptions options; options.buckets=3; options.state_aggregates=false;
     auto build=build_native_physical_query(query,tables,options);
     size_t fused=0;
     for (const auto &entry:build.plan.plan().nodes()) {
@@ -698,7 +699,9 @@ NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::st
 }
 void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &tables) {
     namespace p=physical;
-    auto build=build_native_physical_query(query,tables);
+    // Keep the Complete codec guard covered independently of automatic phases.
+    PhysicalBuildOptions complete; complete.state_aggregates=false;
+    auto build=build_native_physical_query(query,tables,complete);
     bool typed=false;
     for(const auto &entry:build.plan.plan().nodes()) {
         if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion)
@@ -1216,6 +1219,7 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::SingleJoinNode>(single,tables,p::PhysicalNodeKind::SingleJoin,
         [](auto &spec) { spec.type = p::JoinType::Right; },"Single Join type");
     auto aggregate = aggregate_query(tables.at("l"),true);
+    PhysicalBuildOptions complete; complete.state_aggregates=false;
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
         [](auto &spec) {
             spec.groups.push_back(spec.groups[0]);
@@ -1223,9 +1227,9 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
             // reaches the frozen-computation boundary, not the width check.
             spec.hash->key_types.push_back(spec.hash->key_types.front());
             spec.hash->comparisons.push_back(spec.hash->comparisons.front());
-        },"CompleteAggregate group list");
+        },"CompleteAggregate group list",false,complete);
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
-        [](auto &spec) { ++spec.computation.region.value; },"CompleteAggregate computation",true);
+        [](auto &spec) { ++spec.computation.region.value; },"CompleteAggregate computation",true,complete);
     PhysicalBuildOptions states; states.state_aggregates = true;
     reject_changed_computation<p::PartialAggregateNode>(aggregate,tables,p::PhysicalNodeKind::PartialAggregate,
         [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"PartialAggregate group list",false,states);
@@ -1704,7 +1708,7 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
     auto distinct=scan;distinct.native_blocks[0].distinct_on={computed};
     distinct.native_blocks[0].order={{computed,false,true},{test::query_column(scan,1,"v"),true,false}};
     for (auto entry:std::vector<std::pair<NativeQuery,p::PhysicalNodeKind>>{
-            {grouped,p::PhysicalNodeKind::CompleteAggregate},{sorted,p::PhysicalNodeKind::Sort},
+            {grouped,p::PhysicalNodeKind::PartialAggregate},{sorted,p::PhysicalNodeKind::Sort},
             {distinct,p::PhysicalNodeKind::OrderedDistinct},{ranged,p::PhysicalNodeKind::Window},
             {duplicate_partitions,p::PhysicalNodeKind::Window}}) {
         auto native=build_native_physical_query(entry.first,tables);

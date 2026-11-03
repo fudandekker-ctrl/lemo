@@ -536,3 +536,10 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 新增 scope17 `HashSet`：要求 composition、set_operations、双来源双键，左右键类型和 Hash 语义一致，各自对应同一元组位置。允许既有内部值 codec 作为非路由载荷；不允许窗口、Join、子查询、生成器、TopN、Range 或 output_lineage。格式30 的另一路径是带 state_codec 的单来源 HashDistinct，不允许 set_operations；无 codec 的普通 HashDistinct 继续使用格式7。
 
 编码核对不可变 PP 的模式、ALL、键及桶数；Worker 根据真实树重新推导来源字段和分布合同。完整元组比较、NULL 等价及 ALL 重复次数仍由 DuckDB 原生算子负责。Task 验证双侧共同桶域、每桶唯一消费和完整生产者块覆盖。格式30 最低 Task40，区域按最高内层能力提升；旧 Worker39、旧格式伪装、新格式缺少必要 feature 均拒绝。格式29及更旧能力门禁保持。重试、取消和发布沿用既有 Task 生命周期。
+
+
+## 格式31：map 端无状态分组（Task41）
+
+scope18 `PartialGroups` 仅允许单来源、无路由键、无 codec 的局部分组。所有 composition、Window、Join、集合、子查询、生成器、TopN、Range、lineage 及窗口修饰标记均禁止。Worker 从恢复树重新证明：仅投影包裹的非空普通 GROUP BY、没有任何聚合调用、无额外 grouping occurrence/函数、单来源逐行输入。它只证明分区内去重，后续仍须建立完整元组组分布并最终归并，不能冒充 HashAggregate 或全局唯一性。
+
+格式31 最低 Task41，区域按最高叶子能力提升；旧 Worker40、降级为旧格式、伪装真实聚合调用、携带状态或路由键均拒绝。原有有状态 PartialAggregate 和 HashAggregate 协议保持。正常聚合的默认阶段选择见[物理设计](../../design/physical-plan.md#自动-map-端聚合与最终合并)。

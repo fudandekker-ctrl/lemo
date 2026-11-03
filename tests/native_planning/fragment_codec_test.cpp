@@ -478,6 +478,31 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void partial_group_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"local-groups",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    auto grouped=[&](const std::string &sql) {
+        d::Parser parser(*owner.context);parser.ParseQuery(sql);
+        return plan_native_query(owner,std::move(parser.statements.front()));
+    };
+    auto plan=grouped("SELECT k,v FROM "+native_source_function(1)+"() GROUP BY k,v");
+    auto fragment=serialize_native_partial_groups_fragment(owner,plan);
+    auto schema=native_intermediate_schema(plan.types);schema[0].name="k";schema[1].name="v";
+    auto task=native_task_fragment(fragment,{source},schema);
+    require(task.format_version==31 && task.partitioning.scope==NativePartitionScope::PartialGroups,"local group proof missing");
+    (void)restore_native_task_plan(receiver,task);
+    auto complete=task;complete.partitioning.scope=NativePartitionScope::Single;complete.format_version=2;
+    (void)restore_native_task_plan(receiver,complete);
+    auto count=grouped("SELECT k,count(*) AS n FROM "+native_source_function(1)+"() GROUP BY k");
+    fails([&]{(void)serialize_native_partial_groups_fragment(owner,count);},"invalid local grouping graph");
+    auto projected=grouped("SELECT k+1 AS k,v FROM "+native_source_function(1)+"() GROUP BY k,v");
+    fails([&]{(void)serialize_native_partial_groups_fragment(owner,projected);},"invalid local grouping graph");
+    const auto counted=serialize_native_fragment(owner,count);
+    auto forged=task;forged.payload=counted.payload;
+    fails([&]{(void)restore_native_task_plan(receiver,forged);},"invalid local grouping graph");
+}
 void set_partition_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);register_native_state_functions(owner);
@@ -714,6 +739,7 @@ int main() {
         join_key_capability_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
+        partial_group_contracts();
         set_partition_contracts();
         optimizer_contract();
         map_join_execution_contracts();

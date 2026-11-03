@@ -515,7 +515,13 @@ void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &
 }
 void validate_parameters(const AggregateSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     check_region(spec.computation, node); check_keys(spec.groups, node);
-    if (kind != PhysicalNodeKind::CompleteAggregate || !spec.states.empty()) check_states(spec.states);
+    if (kind==PhysicalNodeKind::PartialAggregate && spec.states.empty()) {
+        require(!spec.groups.empty(), "local grouping requires nonempty keys");
+        require(node.outputs.front().columns.size()==spec.groups.size(), "local grouping has non-key output");
+        for(size_t i=0;i<spec.groups.size();++i)
+            require(node.outputs.front().columns[i].value==spec.groups[i].value &&
+                node.outputs.front().columns[i].role!=ValueRole::AggregateState,"local grouping changed key identity");
+    } else if (kind != PhysicalNodeKind::CompleteAggregate || !spec.states.empty()) check_states(spec.states);
     if (spec.groups.empty() && kind != PhysicalNodeKind::PartialAggregate) check_complete_domain(node);
     if (kind == PhysicalNodeKind::CompleteAggregate && !spec.groups.empty()) {
         check_buckets(spec.buckets);

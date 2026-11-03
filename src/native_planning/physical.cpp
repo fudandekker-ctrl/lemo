@@ -211,6 +211,7 @@ struct NativePlanningSession::Impl {
         bool hash_lineage = false, complete_aggregate = false, single_domain = false;
         bool nested_loop = false;
         bool window_group_limit = false;
+        bool partial_groups = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeTopNRole> topn;
@@ -253,7 +254,7 @@ struct NativePlanningSession::Impl {
     }
     std::optional<std::vector<uint32_t>> wire_projection(const TaskProgram &program) const {
         if (program.sources.size() != 1 || program.hash_lineage || program.complete_aggregate ||
-            program.single_domain || program.broadcast || program.range || program.topn || !program.builds.empty()) return {};
+            program.single_domain || program.partial_groups || program.broadcast || program.range || program.topn || !program.builds.empty()) return {};
         auto *node = program.body.root.get();
         auto wanted = node->GetColumnBindings();
         while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size() == 1) {
@@ -378,6 +379,7 @@ struct NativePlanningSession::Impl {
         NativeFragment fragment;
         PlanningTraceScope serialize_trace("planning.fragment_serialize");
         if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
+        else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
@@ -411,7 +413,7 @@ struct NativePlanningSession::Impl {
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     bool range_sort = false;
-    bool state_aggregates = false;
+    bool state_aggregates = true;
     bool independent_grouping_sets = true;
     bool closed_input_pushdown = true;
     std::optional<NativeQueryBlock> closed_grouping;
@@ -1551,13 +1553,13 @@ struct NativePlanningSession::Impl {
         if (private_aggregate_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, false, false, true);
         const auto demand = evaluation.outputs.find(&op);
-        if (!state_aggregates && demand != evaluation.outputs.end() &&
+        if (demand != evaluation.outputs.end() &&
             demand->second.kind == native_query_detail::DemandKind::Complete &&
             needs_aggregate_demand_closure(op) && aggregate_demand_closure(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, true);
-        if (global_aggregate_finalize_family(op))
+        if (global_aggregate_finalize_family(op) && !phased_finalize_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, true);
-        if (!state_aggregates && grouped_aggregate_finalize_family(op))
+        if (grouped_aggregate_finalize_family(op) && !phased_finalize_family(op))
             return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, true);
         if (evaluation.closures.count(&op)) {
             if (!evaluation_closure(op))
@@ -1580,8 +1582,7 @@ struct NativePlanningSession::Impl {
             return closed_subquery(op, draft, path);
         if (state_aggregates && op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             auto phased = build_state_aggregate(op, draft, path);
-            if (!phased) unavailable("aggregate has no selected native state codec");
-            return *phased;
+            if (phased) return *phased;
         }
         const bool generator = op.type == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(op);
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
@@ -2242,6 +2243,7 @@ struct NativePlanningSession::Impl {
             require(request.partition_keys==expected,"set request changed selected partition keys");
         }
         program->hash_lineage = request.hash_lineage;
+        program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();
         program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
         program->single_domain = (request.kind == p::PhysicalNodeKind::Distinct && request.partition_keys.empty()) ||
@@ -2314,7 +2316,7 @@ struct NativePlanningSession::Impl {
                 }
             });
         }
-        if (!state_aggregates && !closed_grouping) {
+        if (!closed_grouping) {
             evaluation = native_query_detail::evaluation_demands(*logical.root);
             connection->context->RunFunctionInTransaction([&] {
                 if (normalize_aggregate_demand_scope(logical.root)) {

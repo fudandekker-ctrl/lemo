@@ -189,6 +189,8 @@ struct ComputationContext : VisitContext {
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
         }
+        if(request.kind==PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty())
+            require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
         if(request.kind==PhysicalNodeKind::WindowGroupLimit)
             require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
         if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)

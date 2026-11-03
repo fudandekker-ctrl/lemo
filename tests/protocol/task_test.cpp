@@ -247,6 +247,24 @@ int main() {
             }
 
             {
+                auto groups=identity;groups.format_version=31;groups.state_codec=false;groups.output_lineage.clear();
+                groups.partitioning={NativePartitionScope::PartialGroups,{}};
+                check_fragment_size(groups);
+                auto grouped_task=task;grouped_task.native_fragment=make_native_region({{{1,groups,{{1,0,1,{}}}}}},groups.sources);
+                TaskInput empty;empty.empty=true;grouped_task.inputs={empty};grouped_task.input_ports={{1,{0}}};
+                const auto wire=encode_task_spec(grouped_task);
+                require(native_task_protocol(*grouped_task.native_fragment)==41 && !task_protocol_compatible(grouped_task,40),
+                    "local groups lost its old Worker gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(grouped_task)))==wire,"local groups roundtrip changed fields");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 41").size(),"CSPARK_TASK 40");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=groups;wrong.state_codec=true;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=groups;wrong.format_version=2;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=groups;wrong.partitioning.keys={{1,groups.sources.front().schema.front().id}};
+                rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            {
                 auto set=identity;set.format_version=30;set.composition=true;set.set_operations=true;
                 set.output_lineage.clear();set.state_codec=false;
                 auto right=set.sources.front();right.port=2;right.identity="set-right";set.sources.push_back(right);
@@ -329,6 +347,7 @@ int main() {
         static_assert(static_cast<int>(NativePartitionScope::RangeRoute) == 10);
         static_assert(static_cast<int>(NativePartitionScope::PartialWindow) == 16);
         static_assert(static_cast<int>(NativePartitionScope::HashSet) == 17);
+        static_assert(static_cast<int>(NativePartitionScope::PartialGroups) == 18);
         static_assert(cspark::wire::NATIVE_PARTITION_HASH_SET == 17);
         static_assert(cspark::wire::NATIVE_PARTITION_RANGE_ROUTE == 10);
         require(!cspark::wire::NativePartitionScopeValue_IsValid(9),"retired protobuf scope is still declared");
