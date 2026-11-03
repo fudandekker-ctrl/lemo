@@ -194,3 +194,15 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 `tpcds_remote` 只按名称运行，不随 `all/e2e` 自动连接环境。操作端先建立 SSH 认证，再以 `CSPARK_TPCDS_REMOTE_CONFIG` 指定不含凭据的 JSON：`output` 是本 checkout 的 `runs/` 子目录，`driver` 是该目录内的观测脚本，`main_commit` 固定被测提交，`queries`、`rounds` 是必须完整记录的查询与轮次；可选 `engines` 为 `cspark`、`spark` 的非空子集，省略时要求两者。单引擎诊断不启动或填充另一引擎。脚本负责独立环境的部署、原始结果、错误、HTML 和 `comparison.json` 收集；构建与环境准备仍调用统一 runner。
 
 先执行 `python3 scripts/run_tests.py --tests tpcds_remote --list`，然后通过同入口执行，按观测总时长设置 `--prepare-timeout`。此项通过仅表示观测及报告完整，不表示 SQL 全部成功、结果一致或性能通过；具体结论必须读取报告中每条查询的状态和比较结果。
+
+## 编译缓存与固定依赖复用
+
+默认 `--compiler-cache auto` 使用 PATH 中已有的 ccache 作为 C/C++ launcher；未安装时正常直编，`--compiler-cache ccache` 要求安装，`--compiler-cache off` 显式关闭。保留 ccache 默认的编译器、头文件、参数与工作目录校验，不设置 sloppiness、不忽略编译参数、不改用户全局缓存大小或清理规则。ccache 使用其原有缓存位置与容量配置；本入口不安装软件。
+
+默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、准备脚本/构建配方、编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
+
+依赖构建与安装仍由当前工作区拥有，不借用其他活跃 worktree 的对象目录。不同工具链、依赖配方或构建类型独立建缓存；未实现跨工作区二进制依赖包复用。`--grpc-build embedded` 可显式使用原嵌入构建方式；切换模式会改变主工程依赖身份，须重新准备。已有主构建目录不自动删除。编译器切换若使 CMake 重置并丢失命令行选项，runner 在构建前至多重放一次完整配置并核对 launcher/依赖前缀，避免静默回退为嵌入构建。`--cache-from` 仍仅按原规则只读复用归档。
+
+该实现采用固定 gRPC 1.76.0 `BUILDING.md` 与 `test/distrib/cpp/run_distrib_test_cmake_module_install.sh` 的 module 依赖安装及下游 package 导入方式，未更改 gRPC 版本、来源校验或运行时协议，不运行上游发行测试。runner 报告记录编译 launcher、依赖安装路径，以及各准备/构建命令墙钟耗时。缓存和回执边界检查入口为 `build_cache`。
+
+当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `physical_pipeline_test.cpp` 的计划合同和场景构造，以及 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。

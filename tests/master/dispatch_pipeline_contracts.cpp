@@ -1,4 +1,14 @@
-#pragma once
+#include "control_fixture.hpp"
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <thread>
+
+using namespace cspark;
+using cspark::test::control::AsyncGate;
+using cspark::test::control::AsyncBackend;
+namespace fs = std::filesystem;
+
 void dispatch_budget_contract() {
     DispatchPipelineLimits limits;
     limits.prepared_tasks=2;limits.query_prepared_tasks=1;

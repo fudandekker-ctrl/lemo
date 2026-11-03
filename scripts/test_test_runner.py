@@ -442,6 +442,25 @@ cspark_label_tests(tooling ok bad)
             result = instance.run()
         return result, instance
 
+    def test_configuration_replays_options_after_cmake_cache_reset(self):
+        original = runner.Runner.command
+        configured = []
+        def reset_once(instance, arguments, **kwargs):
+            result = original(instance, arguments, **kwargs)
+            if arguments[0] == 'cmake' and '-S' in arguments:
+                configured.append(arguments)
+                if len(configured) == 1:
+                    cache = instance.build / 'CMakeCache.txt'
+                    cache.write_text('\n'.join(
+                        line.split('=', 1)[0] + '=reset-marker' if line.startswith('CSPARK_GRPC_PREFIX:') else line
+                        for line in cache.read_text().splitlines()) + '\n')
+            return result
+        with patch.object(runner.Runner, 'command', reset_once):
+            result, instance = self.invoke('--tests', 'ok', '--prepare-only')
+        self.assertEqual(result, 0)
+        self.assertEqual(len(configured), 2)
+        self.assertIn('CSPARK_GRPC_PREFIX:', (instance.build / 'CMakeCache.txt').read_text())
+
     def test_jvm_resource_lock_serializes_only_its_group(self):
         names = ('external_catalog', 'jvm_peer_a', 'jvm_peer_b', 'background')
         fixture = self.root / 'resource_fixture.py'

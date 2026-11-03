@@ -4,6 +4,8 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import time
+import build_cache
 import ast
 from datetime import datetime, timezone
 import fcntl
@@ -31,6 +33,7 @@ AUXILIARY = {
     'scheduler_remote': ('it', 'test_scheduler_remote.py'),
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
+    'build_cache': ('tooling', 'test_build_cache.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
     'http_observer': ('tooling', 'test_http_observer.py'),
@@ -223,6 +226,8 @@ def parser():
     result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
+    result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
+    result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
     result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
     result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
@@ -258,6 +263,7 @@ class Runner:
         args = list(map(str, args))
         env = dict(os.environ if env is None else env, PYTHONDONTWRITEBYTECODE='1')
         log = self.output / ('command-%03d.log' % (len(self.report['commands']) + 1)) if self.output else None
+        started = time.monotonic()
         record = {'argv': args, 'log': str(log) if log else None}
         self.report['commands'].append(record)
         self.save_report()
@@ -295,6 +301,7 @@ class Runner:
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
                 raise
+        record['seconds'] = round(time.monotonic() - started, 3)
         record['returncode'] = process.returncode
         self.save_report()
         if capture and log:
@@ -348,6 +355,30 @@ class Runner:
     def prepare_build(self, environment, features, commands, selection, prepare):
         script_tests_only = (not self.args.prepare_target and bool(selection['main'])
                              and set(selection['main']) <= SCRIPT_ONLY_MAIN)
+        cache_launcher = build_cache.launcher(self.args.compiler_cache)
+        dependency_prefix = ''
+        if 'native' in features and hasattr(environment, 'grpc') and not script_tests_only and self.args.grpc_build == 'cached':
+            dependency_prefix = str(build_cache.grpc_package(self.root, environment.grpc,
+                self.args.build_type, self.args.build_jobs, cache_launcher, self.command, prepare))
+            if prepare:
+                # The verified install is the reusable artifact. Object files in
+                # this dedicated staging tree are redundant after installation.
+                staging = local_path(self.root, Path(dependency_prefix).parent / 'build')
+                if staging.is_symlink():
+                    raise EnvironmentError('Refusing symlinked dependency staging directory')
+                if staging.is_dir():
+                    shutil.rmtree(staging)
+        if hasattr(environment, 'grpc'):
+            environment.grpc_prefix = dependency_prefix
+        compiler_arguments = []
+        if dependency_prefix:
+            toolchain = json.loads((Path(dependency_prefix) / 'cspark-build-receipt.json').read_text())['identity']['compilers']
+            compiler_arguments = ['-DCMAKE_C_COMPILER=' + toolchain['CC'][0],
+                                  '-DCMAKE_CXX_COMPILER=' + toolchain['CXX'][0]]
+        cache_arguments = ['-DCMAKE_C_COMPILER_LAUNCHER=' + cache_launcher,
+                           '-DCMAKE_CXX_COMPILER_LAUNCHER=' + cache_launcher,
+                           '-DCSPARK_GRPC_PREFIX=' + dependency_prefix, *compiler_arguments]
+        self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
         if prepare:
             if (self.build / 'CMakeCache.txt').exists() and not (self.build / 'test-runner.json').exists():
                 raise EnvironmentError('Preserving unmanaged build directory; choose another --build-dir')
@@ -356,11 +387,29 @@ class Runner:
                 raise EnvironmentError('Build directory belongs to another source checkout')
             self.build.mkdir(parents=True, exist_ok=True)
             (self.build / 'test-runner.json').write_text(json.dumps({'root': str(self.root), 'status': 'configuring'}))
-            self.command(['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
+            configure = ['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
                           '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
                           '-DCSPARK_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
                           '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
-                          '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *environment.cmake_arguments(features)])
+                          '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
+            # CMake may reset all -D options while changing the compiler in an
+            # existing build tree. Replay the requested configuration once before
+            # building; never silently fall back to embedded dependencies.
+            expected_options = dict(option[2:].split('=', 1) for option in cache_arguments)
+            for attempt in range(2):
+                configured = self.command(configure, allow_failure=True, timeout=self.args.prepare_timeout)
+                values = {}
+                if cache.exists():
+                    for line in cache.read_text().splitlines():
+                        if '=' in line and ':' in line.split('=', 1)[0]:
+                            name, value = line.split('=', 1)
+                            values[name.split(':', 1)[0]] = value
+                matches = all(values.get(name) == value for name, value in expected_options.items())
+                if configured.returncode == 0 and matches:
+                    break
+                if matches or attempt:
+                    raise EnvironmentError('CMake configuration failed or discarded requested cache settings; inspect ' +
+                                           str(self.report['commands'][-1]['log']))
             targets = sorted(set(selected_targets(self.root, commands, selection['main'])) | set(self.args.prepare_target))
             if targets:
                 self.command(['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets])
@@ -371,7 +420,8 @@ class Runner:
                 raise EnvironmentError('Prepared build receipt missing; use --prepare-only')
             saved = json.loads(marker.read_text())
             desired = environment.identity(features)
-            if (saved.get('script_tests_only', False) != script_tests_only
+            if (saved.get('compiler_cache', '') != cache_launcher
+                    or saved.get('script_tests_only', False) != script_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
                     or any(saved.get('dependencies', {}).get(k) != v for k, v in desired.items())):
@@ -397,6 +447,7 @@ class Runner:
                 'root': str(self.root),
                 'dependencies': environment.identity(features),
                 'artifacts_sha256': artifacts,
+                'compiler_cache': cache_launcher,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
                 'registration': registrations}, indent=2) + '\n')
@@ -514,7 +565,7 @@ class Runner:
             except KeyboardInterrupt:
                 self.report['status'] = 'interrupted'
                 raise
-            except (EnvironmentError, OSError, ValueError) as error:
+            except (EnvironmentError, build_cache.BuildCacheError, OSError, ValueError) as error:
                 self.report['status'] = 'environment-failure'
                 self.report['error'] = str(error)
                 raise
@@ -530,7 +581,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         return Runner(ROOT, args).run()
-    except (EnvironmentError, OSError, ValueError) as error:
+    except (EnvironmentError, build_cache.BuildCacheError, OSError, ValueError) as error:
         print('Environment/selection error: ' + str(error), file=sys.stderr)
         return 2
     except KeyboardInterrupt:
