@@ -560,6 +560,12 @@ void optimizer_contract(){
         cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options);
         require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
     }
+    for(bool enabled:{false,true}) {
+        cspark::set_native_optimizer_rule(options,"closed-input-pushdown",enabled);
+        cspark::apply_native_optimizer_options(config,options);
+        require(options.rules.at(cspark::NativeOptimizerRule::ClosedInputPushdown)==enabled,
+            "closed input control was not retained separately from kernel rules");
+    }
     bool rejected=false;try{cspark::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     require(rejected,"legacy rule was falsely mapped to a native optimizer stage");
 }

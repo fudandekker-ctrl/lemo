@@ -715,8 +715,15 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
             const bool eligible=!retained_state && !retained_compression && !retained_demand && !position.empty() &&
                 (!grouped_finalize_domain || selected_grouped_input) &&
                 (grouping ? input_domain : has_fixed_input(node));
+            // Finite demand still owns throwing/volatile expressions and guards.
+            // Only pure Filter/Project inputs may cross that boundary; the full
+            // descendant proof uses incomplete demand, never the parent's Limit.
+            const bool safe_evaluation_input=closed_input_pushdown &&
+                (node.type==d::LogicalOperatorType::LOGICAL_FILTER ||
+                 node.type==d::LogicalOperatorType::LOGICAL_PROJECTION);
             const bool subtree=selected_grouped_input ||
-                (!grouped_finalize_domain && !evaluation_domain && eligible && closed_input(node,grouping && full_demand));
+                (!grouped_finalize_domain && (!evaluation_domain || safe_evaluation_input) &&
+                 eligible && closed_input(node,grouping && full_demand));
             // Select this finite domain before building it, rather than catching a
             // failed ordinary build. Its complete output is the one GroupingSets
             // input; private intermediate values remain inside native execution.

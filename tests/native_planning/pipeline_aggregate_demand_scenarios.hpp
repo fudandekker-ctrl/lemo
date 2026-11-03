@@ -3,6 +3,63 @@
 std::vector<Scenario> make_pipeline_aggregate_demand_scenarios(const TableCatalog &tables, const fs::path &root, const std::string &left, const std::string &right) {
     std::vector<Scenario> scenarios;
     const auto allnull=root/"allnull.parquet", wide_a=root/"wide a.parquet", wide_b=root/"wide b.parquet";
+    // A finite consumer may prefilter pure inputs, but must retain its fallible
+    // projection in the demand domain. Exercise the conservative switch too.
+    for(bool enabled:{false,true}) {
+        auto finite=test::scan_query_fixture("l",tables.at("l"));
+        finite.native_blocks[0].filter=comparison_expression("<",test::query_column(finite,1,"v"),integer_expression(10));
+        test::query_outputs(finite,{{"narrow",cast_expression(test::query_column(finite,1,"v"),{TypeKind::Decimal,1,0})}});
+        finite.native_blocks[0].materialized=true;
+        NativeQueryBlock reader;reader.inputs={{0,1,"s",finite.native_blocks[0].output_schema}};
+        reader.joins={{1,0,0,NativeJoinKind::Inner,{}}};reader.join_root=1;
+        reader.projections={{"narrow",bind_column(1,"s",reader.inputs[0].schema,"narrow")}};
+        reader.output_schema=finite.native_blocks[0].output_schema;
+        reader.has_slice=true;reader.limit=1;
+        finite.native_blocks.push_back(reader);finite.native_root=2;
+        NativePlanningOptions options;
+        options.optimizer.rules[NativeOptimizerRule::ClosedInputPushdown]=enabled;
+        PhysicalBuildOptions physical_options;physical_options.optimizer=options.optimizer;
+        auto build=build_native_physical_query(finite,tables,physical_options);
+        bool filter=false,closed=false;
+        for(const auto &entry:build.plan.plan().nodes()) {
+            if(entry.second->kind()==physical::PhysicalNodeKind::PartitionLocal) {
+                const auto &node=dynamic_cast<const physical::PartitionLocalNode &>(*entry.second);
+                for(const auto &step:node.parameters().steps) filter|=step.kind==physical::LocalStepKind::Filter;
+            }
+            if(entry.second->kind()==physical::PhysicalNodeKind::SingleRegion) closed=true;
+        }
+        check(closed && filter==enabled,"finite input pushdown: enabled="+std::to_string(enabled)+", filter="+std::to_string(filter)+", closed="+std::to_string(closed));
+        scenarios.push_back({enabled?"finite_pure_filter_on":"finite_pure_filter_off",finite,
+            "WITH s AS MATERIALIZED (SELECT v::DECIMAL(1,0) narrow FROM "+left+" WHERE v<10) SELECT narrow FROM s LIMIT 1",false,options});
+        finite.native_blocks.back().limit=0;
+        finite.native_blocks[0].filter=comparison_expression(">",test::query_column(finite,1,"v"),integer_expression(9));
+        scenarios.push_back({enabled?"finite_zero_throw_on":"finite_zero_throw_off",finite,
+            "WITH s AS MATERIALIZED (SELECT v::DECIMAL(1,0) narrow FROM "+left+" WHERE v>9) SELECT narrow FROM s LIMIT 0",false,options});
+    }
+    // A throwing filter must stay inside its finite CTE domain even when
+    // ordinary output types are encodable.
+    {
+        auto guarded=test::scan_query_fixture("l",tables.at("l"));
+        auto &producer=guarded.native_blocks[0];producer.materialized=true;
+        const auto value=test::query_column(guarded,1,"v");
+        producer.filter=comparison_expression("<",
+            cast_expression(value,{TypeKind::Decimal,1,0}),integer_expression(9));
+        test::query_outputs(guarded,{{"v",value}});
+        NativeQueryBlock reader;reader.inputs={{0,1,"s",producer.output_schema}};
+        reader.joins={{1,0,0,NativeJoinKind::Inner,{}}};reader.join_root=1;
+        reader.projections={{"v",bind_column(1,"s",producer.output_schema,"v")}};
+        reader.output_schema=producer.output_schema;reader.has_slice=true;reader.limit=1;
+        guarded.native_blocks.push_back(reader);guarded.native_root=2;
+        auto build=build_native_physical_query(guarded,tables);bool closed=false;
+        for(const auto &entry:build.plan.plan().nodes()) {
+            if(entry.second->kind()==physical::PhysicalNodeKind::SingleRegion) closed=true;
+            if(entry.second->kind()!=physical::PhysicalNodeKind::PartitionLocal) continue;
+            const auto &node=dynamic_cast<const physical::PartitionLocalNode &>(*entry.second);
+            for(const auto &step:node.parameters().steps)
+                check(step.kind!=physical::LocalStepKind::Filter,"unsafe finite filter escaped its native guard");
+        }
+        check(closed,"unsafe finite filter lost its evaluation domain");
+    }
     auto global=global_finalize_query(tables,"l");
     auto limited_global=limited_global_finalize_query(tables,"l");
     verify_global_aggregate_finalize(limited_global,tables,true);

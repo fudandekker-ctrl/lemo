@@ -2,7 +2,7 @@
 #include <map>
 
 namespace cspark {
-enum class NativeOptimizerRule { FilterPushdown, UnusedColumns, JoinOrder, BuildSideProbeSide, TopN, WindowGroupLimit, InClause, GroupingSets, DistributedGroupingSets };
+enum class NativeOptimizerRule { FilterPushdown, UnusedColumns, JoinOrder, BuildSideProbeSide, TopN, WindowGroupLimit, InClause, GroupingSets, DistributedGroupingSets, ClosedInputPushdown };
 // Explicit requests. Distributed planning additionally selects its documented
 // IN-expression and independent grouping-set defaults; task-local kernel defaults remain separate.
 struct NativeOptimizerOptions {

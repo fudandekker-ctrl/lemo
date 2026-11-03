@@ -101,3 +101,9 @@ Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接
 分布式规划默认关闭节点内 `in-clause` 优化，将 IN/NOT IN 保留为原生表达式执行，避免常量列表变成 MARK/CHUNK_GET 后扩大完整子查询域；不是把 MARK 当作 INNER Join 或丢弃 NULL 语义。显式 `in-clause=on` 可恢复原有节点内改写，原完整子查询封闭与标量基数守卫继续生效。仅分布式规划连接采用这些默认值，独立 DuckDB oracle 和任务局部配置不改动。`grouping-sets` 控制原生内核规则；启用分布式展开时由后者优先保留集合，关闭分布式展开后才沿内核配置处理。
 
 源码依据：实际读取固定 DuckDB v2.0.0 `grouping_sets_optimizer.cpp::TryExpandGroupingSets/TryRewriteGroupingSets`、`aggregate_rewrite_helper.hpp`、`in_clause_rewriter.cpp`，以及 `grouping_sets_optimizer.test` 的开关、NULL、重复/空集合场景。显式分支展开适配其原算法；不复制级联 state CTE。另读取 Spark commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Analyzer.scala::constructExpand/constructAggregate`、`DataFrameAggregateSuite`，Doris `3.0.3-rc01` 的 `NormalizeRepeat::normalizeRepeat` 与 `NormalizeRepeatTest` 的 NULL 保留断言。采用分组输入与合成键分离、出现次数及 NULL 保留语义；此实现是共享输入后的独立聚合分支，并非 Spark Expand 或 Doris Repeat 算子的移植。空输入由各分支普通全局聚合负责，聚合失败、取消、重试和物化仍沿既有路径。未执行上游测试，未验证远端性能。
+
+### 有限求值域的安全输入前置
+
+`closed-input-pushdown` 默认开启：有限求值闭合域内，仅 Filter/Projection 候选可沿既有普通 PP 提前物化；整个候选子树须通过 `closed_input(..., false)` 的类型、ColumnBinding、CTE 所有权及非易变、不会抛错证明。证明不继承父级 LIMIT 的完整输入假设。可能抛错的 CAST、聚合最终化、标量基数守卫及 LIMIT 留在原闭合域；不开启聚合状态传输或共享等价中间结果。关闭此开关保留原来仅来源/既有共享输入外置的有限域计划，仍执行完整的分布准备和校验。
+
+源码参照为固定 DuckDB v2.0.0 的 `src/optimizer/pushdown/pushdown_projection.cpp`：检查易变性及 `CanThrow`，保留求值屏障并按 ColumnBinding 精确重绑；同时阅读 `test/sql/filter/test_throwing_filter_pushdown.test` 中已过滤坏值、有限读取与真正到达坏值的反例。cspark 适配的是已有物理域的安全输入切分，不复制内核过滤改写，也不改变任务调度、恢复或内核算子。未执行上述上游测试。
