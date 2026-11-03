@@ -7,6 +7,7 @@
 #include "cspark/common/source_snapshot.hpp"
 #include <optional>
 #include <memory>
+#include <mutex>
 
 namespace cspark {
 
@@ -159,7 +160,7 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
 void validate_plan_header(const ExecutionPlan &plan);
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 std::string describe_plan(const ExecutionPlan &plan);
-// Versioned recovery format, bound to the original query. Decoding validates the whole graph.
+// Versioned plan interchange, bound to the query. Decoding validates the whole graph.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // Optionally retain the independent result of the same mandatory round-trip
 // validation. Wire bytes/checks are identical; output is unchanged on rejection.
@@ -184,6 +185,8 @@ public:
     const ExecutionPlan &plan() const { return plan_; }
     const std::string &query() const { return query_; }
     std::string wire() const;
+    // Query-bound identity of this immutable definition, computed once in memory.
+    const std::string &sha256() const;
     WireSize wire_size() const { return wire_size_; }
     const std::vector<uint32_t> &topological_order() const { return order_; }
     const PlanValidationReuse &validation_reuse() const { return reuse_; }
@@ -198,11 +201,11 @@ private:
     std::string query_;
     WireSize wire_size_;
     std::vector<uint32_t> order_;
+    mutable std::once_flag digest_once_;
+    mutable std::string digest_;
 };
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &,
     const std::shared_ptr<const ExecutionPlanSnapshot> &base);
 
-// Trusted, exclusively owned directories; immutable publication, no replacement.
-void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id);
 } // namespace cspark

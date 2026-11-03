@@ -487,7 +487,7 @@ def main():
                         '--partitions',str(partitions)])
             identity=next(line.split('request_id=',1)[1] for line in output.splitlines() if 'accepted request_id=' in line)
             execution=next(directory.glob('session-*/'+identity))
-            for name in ('execution.plan','aqe-diagnostics.json','stage-statistics.txt'):
+            for name in ('aqe-diagnostics.json','stage-statistics.txt'):
                 if (execution/name).is_file():shutil.copy2(execution/name,job/name)
             return output
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
@@ -1946,12 +1946,12 @@ print(json.dumps(result))
                 assert not (job/'execution.context').exists()
                 assert not any(p.suffix in ('.reservation','.remote','.selected') for p in (job/'tasks').glob('*'))
                 if enabled=='on':
-                    saved_plan=(job/'execution.plan').read_bytes()
+                    assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists()
                     query_id='unsupported-retired-resume'
                     replay=subprocess.run(list(map(str,[binary,'resume-query',job,query_id,endpoint])),capture_output=True,text=True,timeout=30)
                     (root/'join-order-resume.txt').write_text(replay.stdout+replay.stderr)
                     assert replay.returncode==2 and 'Usage:' in replay.stderr and 'resume-query' not in replay.stderr,replay
-                    assert (job/'execution.plan').read_bytes()==saved_plan,'resume recompiled CBO graph'
+                    assert not (job/'execution.plan').exists() and not (job/'plan.txt').exists(),'unsupported resume created a plan file'
 
 
             comparisons=[
@@ -3556,22 +3556,28 @@ print(json.dumps(result))
                     error_evidence.append(native_baseline(sql))
                     query('DEALLOCATE calendar_demand');oracle('DEALLOCATE calendar_demand')
                 # Completed portals release their jobs. Hold one real bound
-                # portal after its first row while inspecting durable fragments.
+                # portal after its first row while observing the live plan.
                 query('BEGIN READ ONLY');statement=b'calendar_wire';portal=b'calendar_live'
                 body=b'SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) FROM business.date_values'
                 client.socket.sendall(packet(b'P',statement+b'\0'+body+b'\0'+struct.pack('!HII',2,1186,701)))
                 parameters=[b'1 month',b'12'];bind=portal+b'\0'+statement+b'\0'+struct.pack('!HH',0,2)
                 for value in parameters:bind+=struct.pack('!I',len(value))+value
                 bind+=struct.pack('!H',0)
+                from rpc_fixture import observe_queries
+                before_queries=set(observe_queries(endpoint))
                 client.socket.sendall(packet(b'B',bind)+packet(b'E',portal+b'\0'+struct.pack('!I',1))+packet(b'S'))
                 rows,errors,_,_=client.read_until(b'Z');assert len(rows)==1 and not errors,(rows,errors)
                 saved=[]
-                for path in (root/'master').rglob('execution.plan'):
-                    if 'native_fragment' in path.read_text() or 'CSPARK_NATIVE_QUERY' in path.read_text():
-                        target=root/('calendar-runtime-'+str(len(saved))+'.execution.plan');target.write_bytes(path.read_bytes());saved.append(target)
-                assert saved,'runtime fragments lost native calendar execution'
+                observed=observe_queries(endpoint)
+                for query_id in set(observed)-before_queries:
+                    plan=observed[query_id].execution_plan
+                    if 'native_fragment' in plan:
+                        target=root/('calendar-runtime-'+str(len(saved))+'.plan.txt');target.write_text(plan);saved.append(target)
+                assert saved,'live observation lost native calendar execution'
+                assert not list((root/'master').rglob('execution.plan'))
+                assert not list((root/'master').rglob('plan.txt'))
                 query('ROLLBACK')
-                (root/'calendar-expression-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'saved_native_execution_plans':list(map(str,saved)),'scope':'Worker initialization; basic interval arithmetic and LIMIT0; no execution or complete combinations'},indent=2)+'\n')
+                (root/'calendar-expression-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'observed_native_execution_plans':list(map(str,saved)),'scope':'Worker initialization; basic interval arithmetic and LIMIT0; no execution or complete combinations'},indent=2)+'\n')
                 print('PASS deferred calendar arithmetic and window initialization demand',flush=True)
                 return
             filter_queries=[];filter_errors=[]

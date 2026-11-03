@@ -2,7 +2,6 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
 #include <algorithm>
-#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -256,6 +255,10 @@ std::string ExecutionPlanSnapshot::wire() const {
     write_plan(out, plan_, query_);
     return out.str();
 }
+const std::string &ExecutionPlanSnapshot::sha256() const {
+    std::call_once(digest_once_, [&] { digest_ = fingerprint_bytes(wire()).sha256; });
+    return digest_;
+}
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan plan, const std::string &query) {
     return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(std::move(plan),query));
 }
@@ -387,14 +390,5 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     r.in >> std::ws; require(r.in.eof(), "trailing data");
     validate_plan(plan);
     return plan;
-}
-void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id) {
-    const auto text = encode_plan(plan, query_id);
-    const auto temporary = std::filesystem::path(path.string() + ".tmp");
-    // The coordinator exclusively owns this query directory; never reuse an old checkpoint.
-    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "checkpoint already exists");
-    { std::ofstream out(temporary, std::ios::binary); out << text; out.close(); require(bool(out), "cannot write checkpoint"); }
-    publish_local_file(temporary, path);
-    std::filesystem::remove(temporary);
 }
 } // namespace cspark

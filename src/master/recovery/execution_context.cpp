@@ -45,7 +45,7 @@ AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string 
 AdaptivePlanState::AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot> original)
     : query_(original ? original->query() : std::string{}), current_state_(std::move(original)) {
     require(bool(current_state_), "missing original plan snapshot");
-    original_sha256_ = fingerprint_bytes(current_state_->wire()).sha256;
+    original_sha256_ = current_state_->sha256();
 }
 std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const ExecutionPlan &current,
     uint32_t stage, const Materialization &source, const Materialization *secondary,

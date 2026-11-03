@@ -266,3 +266,10 @@ def rpc(endpoint,command,body='',timeout=5):
     with channel(endpoint) as connection:response=call(connection,command,body,timeout)
     assert response.status==0,response.body.decode()
     return response.body.decode()
+
+
+def observe_queries(endpoint):
+    """Read the production in-memory query observation interface."""
+    with channel(endpoint) as connection:
+        response = typed_call(connection, 'Cluster', 'Observe')
+    return {query.id: query for query in response.queries}

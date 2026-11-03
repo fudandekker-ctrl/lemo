@@ -99,30 +99,13 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 `NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前仅使用 TableOutput 声明表用途，详见[执行计划](protocols/execution-plan.md)。
 
-本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；历史文件按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
-
-QueryService 使用 `execute_table` 返回的选中 ResultManifest 集合交接提交。selected.txt 是文件交接标记，不能授权自动恢复查询或提交；持久提交回执按表事务合同核对。
-
-清单字段见[本地表交接清单](#本地表交接清单)。
+QueryService 直接消费 `execute_table` 返回的 owned `ResultManifest` 集合，包含选中 Attempt 身份、数据路径、行数和字节数。Coordinator 仅暂存实际 Parquet 数据，不再生成本地 `selected.txt`、逐 Task manifest、`terminal.intent` 或 `publication.receipt`。取消与内存交接共用终态互斥锁；取消先赢则拒绝交接，交接完成也不代表表快照已提交。
 
 ## 本地表交接清单
 
-当前 [finish_table](../../src/master/query/coordinator.cpp) 仍发布 `table-output/selected.txt`，格式为 `CSPARK_TABLE_OUTPUTS 2`。它是本地发布标记。字段顺序如下（结构示意）：
+当前清单是内存对象，不是目录协议。`finish_table` 在数据文件成功发布后，一次交出完整选中集合；部分目录不构成成功交接，也不能扫描目录认领旧数据。后续提交由 transaction 层按操作身份 prepare/seal/commit，Catalog 持久回执决定提交结果；master 不建立第二套本地提交记录。事务层现有持久日志、文件归属登记、提交未知重试和恢复接口保持。历史数据目录不由本项自动迁移或删除。
 
-```text
-CSPARK_TABLE_OUTPUTS 2
-query "原内部 query ID"
-schema "describe_schema 生成的完整目标 Schema"
-tasks N
-task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFEST_SHA256"
-...其余选中任务...
-```
-
-每项引用独立 manifest，manifest 中只允许一个表输出文件；数据文件和 manifest 都有单独字节数与 SHA-256 绑定。写入先不可覆盖发布数据与 manifest，再最后发布 selected.txt；没有选中标记的部分目录不能被推断为成功集合。取消与最终标记发布共用终态围栏，发布结果未知保留现场核对。
-
-旧读取器曾提供路径、身份和元信息指纹校验；删除后不再据此承诺目录重载能力。当前提交仍消费本次执行的选中集合并核对导入文件；不能通过修改清单版本号或扫描目录认领旧文件。已有目录的处置需按原操作身份和持久回执核对。
-
-本清单表示本地执行交接，不代表 Catalog 事务已提交；历史远端已发布对象走后述恢复接口和原生回执，不用这份本地布局代替远端所有权核验。
+对照 Spark 4.0.1 的 `FileCommitProtocol.commitJob(taskCommits)` 与 `FileFormatWriter.writeAndCommit`，采用计算侧返回内存提交消息、提交器拥有最终提交的交接方式；本项目继续使用原生 transaction/Catalog，不引入 Hadoop committer，也不改变表提交及恢复语义。上游故障测试未运行；本项目验证范围覆盖内存清单、取消与交接裁决、内部 INSERT 和提交确认未知。
 
 ## 原始 Parquet 导入接口
 

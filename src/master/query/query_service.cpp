@@ -19,6 +19,7 @@
 #include "../../protocol/cluster_detail.hpp"
 #include <condition_variable>
 #include <deque>
+#include <set>
 #include <fstream>
 #include <iostream>
 #include <algorithm>
@@ -135,6 +136,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     uint64_t result_reserved=0; // guarded by mutex, returned only after deletion
     std::thread sweeper;
     std::ofstream scheduling_events;
+    // Service-lifetime identity fences; all access is guarded by mutex.
+    std::set<std::string> released_ids, cancelled_ids;
     FifoTaskQueue scheduling_queue;
     std::mutex mutex;
     std::mutex failure_diagnostics_mutex; // advisory archive only; never the scheduler lock
@@ -167,8 +170,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         try {
             // A new service boot has a separate namespace. Earlier jobs remain available for manual recovery.
             root/= "session-"+token(); fs::create_directories(root);
-            fs::create_directory(root/".released-ids");
-            fs::create_directory(root/".cancelled-ids");
             result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
@@ -371,8 +372,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         guard.unlock();
         wire::QueryObservation observed;
         try {
-            {std::ofstream marker(root/".released-ids"/snapshot.id);marker<<snapshot.id<<'\n';
-                marker.close();require(bool(marker),"cannot mark released query");}
+            {std::lock_guard<std::mutex> lock(mutex); released_ids.insert(snapshot.id); cancelled_ids.erase(snapshot.id);}
             // Diagnostics are advisory and cannot prevent payload cleanup.
             try {observed=observation(snapshot);} catch (...) {}
             retain_failure_diagnostics(snapshot);
@@ -382,7 +382,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 try {
                     const auto target=fs::path(sink)/snapshot.id;
                     fs::create_directories(target);
-                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "coordinator-intervals.json", "control-intervals.json", "stage-statistics.txt", "execution.plan"}) {
+                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "coordinator-intervals.json", "control-intervals.json", "stage-statistics.txt"}) {
                         if (fs::exists(root/snapshot.id/name))
                             fs::copy_file(root/snapshot.id/name,target/name,fs::copy_options::overwrite_existing);
                     }
@@ -525,13 +525,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     q.partitions==partitions,"request ID reused with different query");
                 renew(q);
             } else {
-                require(!fs::exists(root/".released-ids"/id),"query ID was released");
+                require(!released_ids.count(id),"query ID was released");
                 require(!fs::exists(root/id),"request ID conflicts with an existing service path");
                 require(queue.size()<64 && queries.size()<1024,"query registry full");
                 auto q=std::make_shared<Query>(); q->id=id;q->partitions=partitions;
                 q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);q->plan_wire=std::move(wire);q->principal=std::move(principal);
                 renew(*q);
-                if(fs::exists(root/".cancelled-ids"/id)) {q->cancel_accepted=true;q->state="cancelled";}
+                if(cancelled_ids.count(id)) {q->cancel_accepted=true;q->state="cancelled";}
                 else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
                 queries.emplace(id,q);wake.notify_all();
             }
@@ -637,10 +637,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         } else guard.lock();
         const auto found=queries.find(id);
         if(command=="cancel" && found==queries.end()) {
-            if(fs::exists(root/".released-ids"/id)){response.state="terminal";return response;}
-            std::ofstream marker(root/".cancelled-ids"/id);marker<<id<<'\n';require(bool(marker),"cannot mark cancelled request");{response.state="accepted";return response;}
+            if(released_ids.count(id)){response.state="terminal";return response;}
+            cancelled_ids.insert(id);{response.state="accepted";return response;}
         }
-        if (command=="release" && found==queries.end() && fs::exists(root/".released-ids"/id)) {response.state="released";return response;}
+        if (command=="release" && found==queries.end() && released_ids.count(id)) {response.state="released";return response;}
         require(found!=queries.end(),"unknown query"); auto &q=*found->second;
         if(command=="status" || command=="query_status")renew(q);
         if (command=="release") {
