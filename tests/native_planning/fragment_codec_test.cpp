@@ -419,6 +419,87 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void codec_window_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr), remote(nullptr);
+    d::Connection owner(database), receiver(remote);register_native_state_functions(owner);
+    NativeTaskSource source{1,"codec-window",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    d::Parser parser(*owner.context);
+    parser.ParseQuery("SELECT cspark_native_value_pack_v1(SUM(v) OVER (PARTITION BY k ORDER BY v)) AS total FROM "+native_source_function(1)+"()");
+    auto plan=plan_native_query(owner,std::move(parser.statements[0]));
+    const auto fragment=serialize_native_fragment(owner,plan);
+    auto schema=native_intermediate_schema(plan.types);schema.front().name="total";
+    auto task=native_task_fragment(fragment,{source},schema);
+    require(task.format_version==29 && task.state_codec && task.window &&
+        task.partitioning.scope==NativePartitionScope::HashWindow,"wide Window lost its typed partition capability");
+    (void)restore_native_task_plan(receiver,task);
+    auto wrong=task;wrong.partitioning.keys.front().field=9;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+    auto legacy=task;legacy.format_version=task.window_frames?9:8;
+    fails([&]{validate_native_task_fragment(legacy);},"window graph requires");
+    auto missing=task;missing.state_codec=false;
+    fails([&]{validate_native_task_fragment(missing);},"format29 requires");
+}
+void codec_lineage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr), remote(nullptr);
+    d::Connection owner(database), receiver(remote);
+    register_native_state_functions(owner);
+    NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
+        {9,"raw",{TypeKind::Blob},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    auto plan=plan_native_query(owner,parse(owner,
+        "SELECT k,cspark_native_value_pack_v1(k::HUGEINT) AS payload FROM cspark_fragment_input_1()"));
+    const auto fragment=serialize_native_hash_lineage_fragment(owner,plan);
+    require(fragment.state_codec && fragment.output_lineage.size()==1 &&
+        fragment.output_lineage.front().output==0 && fragment.output_lineage.front().source.field==0,
+        "codec payload borrowed a direct field identity");
+    auto task=native_task_fragment(fragment,{source},{{11,"k",{TypeKind::BigInt},true},
+        {13,"payload",{TypeKind::Blob},true}});
+    require(task.format_version==28 && task.state_codec && native_task_protocol(task)==38 &&
+        task.output_lineage.front().source.field==7 && task.output_lineage.front().output==11,
+        "codec lineage lost type/field/version identity");
+    const auto wire=encode_native_task_fragment(task);
+    task=decode_native_task_fragment(wire);
+    auto restored=restore_native_task_plan(receiver,task);
+    require(serialize_native_hash_lineage_fragment(receiver,restored).state_codec,
+        "codec lineage lost its codec on restore");
+    auto right=source;right.port=2;right.identity="codec-lineage-right";
+    register_native_fragment_source(owner,native_source_definition(right));
+    auto joined=plan_native_query(owner,parse(owner,
+        "SELECT a.k,cspark_native_value_pack_v1(a.k::HUGEINT) AS payload "
+        "FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k"));
+    for (bool broadcast : {false,true}) {
+        const auto encoded=broadcast?serialize_native_broadcast_fragment(owner,joined,{2,1},true):
+            serialize_native_hash_lineage_fragment(owner,joined);
+        auto joined_task=native_task_fragment(encoded,{source,right},task.output_schema);
+        require(joined_task.format_version==28 && joined_task.state_codec,
+            "Join codec lineage lost its capability");
+        (void)restore_native_task_plan(receiver,joined_task);
+        if (broadcast) {
+            auto build_side=joined_task;build_side.output_lineage.front().source.port=2;
+            fails([&]{validate_native_task_fragment(build_side);},"probe side");
+        }
+    }
+    auto legacy=task;legacy.format_version=21;
+    fails([&]{validate_native_task_fragment(legacy);},"codec lineage requires format28");
+    auto missing=task;missing.state_codec=false;
+    fails([&]{validate_native_task_fragment(missing);},"codec lineage requires format28");
+    auto forged=task;forged.output_lineage.push_back({13,{1,9}});
+    // Structurally matching BLOB fields do not prove that pack(k::HUGEINT)
+    // is the raw BLOB input. The receiver must inspect the actual expression.
+    fails([&]{(void)restore_native_task_plan(receiver,forged);},"output lineage differs");
+    auto wrong=task;wrong.output_lineage.front().source.field=9;
+    fails([&]{validate_native_task_fragment(wrong);},"field/type mismatch");
+    auto lied=fragment;lied.state_codec=false;
+    register_native_fragment_source(receiver,native_source_definition(source));
+    fails([&]{
+        std::vector<NativeFragmentInput> inputs;
+        inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT k, NULL::BLOB raw")});
+        (void)restore_native_fragment(receiver,lied,std::move(inputs));
+    },"state format mismatch");
+}
 void map_join_execution_contracts() {
     using namespace cspark;
     const auto directory = std::filesystem::temp_directory_path() /
@@ -530,6 +611,8 @@ int main() {
         rejection_contracts();
         distribution_contracts();
         join_key_capability_contracts();
+        codec_lineage_contracts();
+        codec_window_contracts();
         optimizer_contract();
         map_join_execution_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";

@@ -1,4 +1,11 @@
 #include "cspark/cli/sql_execution.hpp"
+#include "cspark/common/planning_trace.hpp"
+#include "../../src/native_planning/query_internal.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/view_catalog_entry.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/parser/statement/select_statement.hpp>
+#include <sstream>
 #include "cspark/plan/native_query.hpp"
 #include <unistd.h>
 #include "cspark/native_planning/query.hpp"
@@ -34,6 +41,58 @@ NativeQuery owned(const Schema &schema){
     for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"s1",schema,field.name)});
     query.native_blocks={block};return query;
 }
+
+void direct_source_contracts(const TableCatalog &fixed,const NativeQuery &query,const NativePlanningOptions &options) {
+    namespace d=duckdb;
+    const char *old=std::getenv("CSPARK_QUERY_TRACE");
+    const auto saved=old ? std::optional<std::string>(old) : std::nullopt;
+    check(setenv("CSPARK_QUERY_TRACE","1",1)==0,"enable source binding trace");
+    auto restore=trace_finally([&] {if(saved)setenv("CSPARK_QUERY_TRACE",saved->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");});
+    WallIntervals intervals;PlanningTraceContext trace(intervals);
+    d::DuckDB database(nullptr);d::Connection connection(database),separate(database);
+    rejects([&]{(void)native_query_detail::build_query(separate,query);});
+    // A failed layout validation must not publish a partial source mapping.
+    auto invalid=options;
+    invalid.source_layout=[&](const auto &,const auto &)->std::optional<NativeSourceLayout> {
+        return NativeSourceLayout{fixed.at("orders").schema,{999}};
+    };
+    rejects([&]{(void)native_query_detail::bind_sources(connection,query,fixed,invalid);});
+    const auto sources=native_query_detail::bind_sources(connection,query,fixed,options);
+    check(sources.size()==1 && sources[0].schema.size()==3,"source registration lost physical Schema");
+    rejects([&]{(void)native_query_detail::bind_sources(connection,query,fixed,options);});
+    auto first=native_query_detail::build_query(connection,query);
+    auto second=native_query_detail::build_query(connection,query);
+    check(first.get()!=second.get(),"mutable parsed nodes were shared between bindings");
+    connection.context->RunFunctionInTransaction([&] {
+        const auto view=d::Catalog::GetEntry<d::ViewCatalogEntry>(*connection.context,
+            d::QualifiedName("temp","main","__cspark_logical_source_1"),d::OnEntryNotFound::RETURN_NULL);
+        check(!view,"source registration created a temporary view");
+    });
+    std::ostringstream before;intervals.write_json(before);
+    check(before.str().find("planning.source_proxy_bind")==std::string::npos,
+        "source registration/AST construction bound the source eagerly");
+    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(first);
+    const auto bound=plan_native_query(connection,std::move(statement));
+    check(bound.names.size()==2 && bound.names[0]==d::Identifier("label") && bound.names[1]==d::Identifier("n") &&
+        bound.types[0]==d::LogicalType::VARCHAR && bound.types[1]==d::LogicalType::BIGINT,
+        "direct source projection changed output names/order/types");
+    std::ostringstream after;intervals.write_json(after);const auto measured=after.str();
+    const std::string phase="planning.source_proxy_bind";const auto pos=measured.find(phase);
+    check(pos!=std::string::npos && measured.find(phase,pos+phase.size())==std::string::npos,
+        "single source was not bound exactly once by the formal planner");
+    // The immutable function definition may be shared, but its contract and
+    // logical projection are owned by each connection.
+    const Schema other_schema{{1,"other",{TypeKind::Double},true}};
+    auto other=owned(other_schema);TableCatalog other_fixed{{"orders",TableDefinition(fixed.at("orders").files,other_schema)}};
+    native_query_detail::bind_sources(separate,other,other_fixed);
+    auto other_statement=d::make_uniq<d::SelectStatement>();
+    other_statement->node=native_query_detail::build_query(separate,other);
+    check(plan_native_query(separate,std::move(other_statement)).types[0]==d::LogicalType::DOUBLE,
+        "connection-local source contract was not isolated");
+    statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(second);
+    check(plan_native_query(connection,std::move(statement)).types[0]==d::LogicalType::VARCHAR,
+        "another connection overwrote the source projection");
+}
 }
 int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+std::to_string(getpid()));try{
     check(fs::create_directory(root),"fresh layout fixture required");const auto file=root/"physical.parquet",bad=root/"bad.parquet";
@@ -44,7 +103,9 @@ int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+st
     const Schema physical{{1,"_hoodie_commit_time",{TypeKind::Varchar},true},{2,"n",{},true},{3,"label",{TypeKind::Varchar},true}};
     TableDefinition source({file},logical);TableCatalog fixed{{"orders",source}};
     NativePlanningOptions options;options.source_layout=[&](const std::string &name,const TableDefinition &value)->std::optional<NativeSourceLayout>{check(name=="orders" && value.schema==logical,"layout lost logical fixed source contract");return NativeSourceLayout{physical,{2,1}};};
-    const auto query=owned(logical);const auto expected=std::vector<std::string>{"a|11","b|12","b|12"};
+    const auto query=owned(logical);
+    direct_source_contracts(fixed,query,options);
+    const auto expected=std::vector<std::string>{"a|11","b|12","b|12"};
     const auto compiled=compile_native_query(query,fixed,1,options);
     check(compiled.stages[0].tasks[0].inputs[0].uri=="file://"+file.string(),"source was not bound to Worker storage");
     auto retired_plan=encode_plan(compiled,"retired-source");

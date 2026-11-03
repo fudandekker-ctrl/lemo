@@ -206,8 +206,8 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         const auto mode = order[sample]; const auto name = mode ? "shuffle" : "auto";
         wait_idle();
         const auto before = total_timings(); const auto start = Clock::now();
-        const auto id=client.submit_plan(3,name,query);
-        const auto job=master_session/id;
+        const auto id = client.submit_plan(3,name,query);
+        const auto job = master_session / id;
         const auto deadline = Clock::now()+std::chrono::milliseconds(execution_options.task_timeout_ms);
         while (true) {
             const auto status = client.query_status(id);

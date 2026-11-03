@@ -327,6 +327,8 @@ struct WindowSpec {
     WindowFrameMode mode = WindowFrameMode::Rows;
     FrameBound start, end;
     FrameExclusion exclusion = FrameExclusion::NoOthers;
+    std::optional<HashContract> hash; // Selected complete partition groups; native Window owns local sorting.
+    uint32_t buckets = 1;
 };
 // Candidate-only local ranking. The original Window and rank predicate remain
 // responsible for final results over their complete input domain.

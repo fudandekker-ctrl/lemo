@@ -27,6 +27,7 @@ TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
+    'duckdb_initialization': ('tooling', 'test_duckdb_initialization.py'),
     'trace_remote': ('e2e', 'test_trace_remote.py'),
     'tpcds_remote': ('e2e', 'test_tpcds_remote.py'),
     'membership_remote': ('it', 'test_membership_remote.py'),
@@ -76,7 +77,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote'):
+    for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote', 'duckdb_initialization'):
         if remote not in names:
             auxiliary.discard(remote)
     metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}
@@ -162,6 +163,9 @@ def source_fingerprint(root):
 
 def require_tools(metadata=False):
     tools = {}
+    missing = [name for name in ('cmake', 'ctest', 'ninja') if not shutil.which(name)]
+    if missing:
+        raise EnvironmentError('Required tools missing: ' + ', '.join(missing))
     for name in ('cmake', 'ctest', 'ninja'):
         executable = shutil.which(name)
         if executable is None:
@@ -385,6 +389,11 @@ class Runner:
                            '-DCMAKE_CXX_COMPILER_LAUNCHER=' + cache_launcher,
                            '-DCSPARK_GRPC_PREFIX=' + dependency_prefix, *compiler_arguments]
         self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
+        cache_status = ('enabled' if cache_launcher else
+                        'disabled by request' if self.args.compiler_cache == 'off' else
+                        'unavailable: ccache not found in PATH; compiling directly')
+        self.report['build_cache']['compiler_cache_status'] = cache_status
+        print('Compiler cache: ' + cache_status + (' (' + cache_launcher + ')' if cache_launcher else ''), flush=True)
         if prepare:
             if (self.build / 'CMakeCache.txt').exists() and not (self.build / 'test-runner.json').exists():
                 raise EnvironmentError('Preserving unmanaged build directory; choose another --build-dir')

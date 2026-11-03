@@ -136,8 +136,26 @@ public:
         // Native selection ordering is not a materialized output-order proof.
     }
     void visit(const WindowNode &node, VisitContext &ctx) override {
-        auto &c = context(ctx); complete(node, c);
+        auto &c = context(ctx);
         const auto &spec = node.parameters();
+        if (spec.hash) {
+            auto r=any(node.inputs().front().port);
+            r.distribution.kind=DistributionKind::Clustered;
+            r.distribution.keys={spec.partition_keys.front()};
+            r.distribution.partitions=spec.buckets;
+            r.distribution.hash=spec.hash;
+            c.requirements={r};
+            if (c.children) {
+                require(distribution_satisfies(child(node,c),r.distribution),
+                    "Window input splits a complete partition group");
+                if (single(child(node,c))) establish_single(c);
+            }
+            // DuckDB PhysicalWindow owns partition/order sorting. The frozen
+            // WindowSpec and native region retain the full order and frame;
+            // no scan or materialized output order is promised here.
+            return;
+        }
+        complete(node, c);
         auto &order = c.requirements.front().ordering;
         for (const auto &key : spec.partition_keys) {
             const auto &input = node.inputs().front();
@@ -149,8 +167,6 @@ public:
         order.insert(order.end(), spec.order.begin(), spec.order.end());
         if (c.children) require(ordering_satisfies(child(node, c).ordering, order),
             "Window input lacks its partition/order requirement");
-        // This implementation executes one complete window domain. It does
-        // not claim Hash placement or globally ordered Window output.
     }
     void visit(const WindowGroupLimitNode &node, VisitContext &ctx) override {
         auto &c=context(ctx); c.requirements={any(node.inputs().front().port)};

@@ -28,14 +28,19 @@ void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string
     for(const auto &rule:rules)if(name==rule.name){options.rules[rule.rule]=enabled;return;}
     throw std::invalid_argument("unknown native optimizer rule: "+name);
 }
+std::set<NativeOptimizerRule> disabled_native_optimizer_rules(const NativeOptimizerOptions &options) {
+    std::set<NativeOptimizerRule> disabled;
+    for (const auto &[rule, enabled] : options.rules) {
+        if (rule == NativeOptimizerRule::WindowGroupLimit || rule == NativeOptimizerRule::DistributedGroupingSets ||
+            rule == NativeOptimizerRule::ClosedInputPushdown) continue;
+        (void)rule_for(rule);
+        if (!enabled) disabled.insert(rule);
+    }
+    return disabled;
+}
 void apply_native_optimizer_options(duckdb::DBConfig &config,const NativeOptimizerOptions &options) {
     duckdb::set<duckdb::OptimizerType> disabled;
-    for(const auto &[rule,enabled]:options.rules) {
-        if(rule==NativeOptimizerRule::WindowGroupLimit || rule==NativeOptimizerRule::DistributedGroupingSets ||
-            rule==NativeOptimizerRule::ClosedInputPushdown)continue; // Distributed LP→PP rule, not a kernel optimizer.
-        const auto kernel=rule_for(rule).kernel;
-        if(!enabled)disabled.insert(kernel);
-    }
+    for (auto rule : disabled_native_optimizer_rules(options)) disabled.insert(rule_for(rule).kernel);
     // These retain the logical Window nodes used by distributed proofs.
     disabled.insert(duckdb::OptimizerType::TOP_N_WINDOW_ELIMINATION);
     disabled.insert(duckdb::OptimizerType::WINDOW_SELF_JOIN);

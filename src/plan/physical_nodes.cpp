@@ -414,7 +414,9 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         if (!(a.functions == b.functions) || a.mode != b.mode || a.exclusion != b.exclusion ||
             a.start.kind != b.start.kind || !(a.start.offset == b.start.offset) ||
             a.end.kind != b.end.kind || !(a.end.offset == b.end.offset) ||
-            a.partition_keys.size() != b.partition_keys.size() || !same_order(a.order,b.order)) return false;
+            a.partition_keys.size() != b.partition_keys.size() || !same_order(a.order,b.order) ||
+            a.buckets != b.buckets || bool(a.hash) != bool(b.hash) ||
+            (a.hash && !same_hash_contract(*a.hash,*b.hash))) return false;
         for (size_t i=0;i<a.partition_keys.size();++i)
             if (!same_key(a.partition_keys[i],b.partition_keys[i])) return false;
         return true;
@@ -617,6 +619,16 @@ void validate_parameters(const TopNSpec &spec, const NodeDescription &node, Phys
 }
 void validate_parameters(const WindowSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_keys(spec.partition_keys, node); check_order(spec.order, node); check_region(spec.functions, node);
+    check_buckets(spec.buckets);
+    if (spec.hash) {
+        require(!spec.partition_keys.empty(), "partitioned Window has no partition key");
+        check_hash(*spec.hash,{spec.partition_keys.front()},node);
+        require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,
+            "partitioned Window requires complete co-partitioned groups");
+    } else {
+        require(spec.buckets==1,"Single Window has multiple buckets");
+        check_complete_domain(node);
+    }
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(WindowFrameMode::Groups) &&
         static_cast<unsigned>(spec.exclusion) <= static_cast<unsigned>(FrameExclusion::Ties), "invalid window mode");
     for (const auto &bound : {spec.start, spec.end}) {

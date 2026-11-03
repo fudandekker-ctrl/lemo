@@ -14,6 +14,10 @@
 
 测试环境准备和测试运行必须通过 `scripts/run_tests.py`；`--list` 只核对源码选择，不是实际注册或测试通过。当前统一入口没有通用性能 suite，不能凭旧实验脚本制造一个已支持的性能入口；需要自动运行新的基准场景时，先在统一入口补齐相应准备、隔离和选择路径。
 
+## DuckDB 初始化的独立计量
+
+`CSPARK_INIT_DUCKDB_ROOT=/已校验的固定依赖目录 python3 scripts/run_tests.py --tests duckdb_initialization` 只编译并运行独立 C++ 小程序，不构建 cspark、不启动集群；先用同一选择执行 `--list`。依赖只读且核对既有来源摘要。普通 `DuckDB(nullptr, &config)` 与 `DuckDB::CreateEmpty(&config)` 使用同一库和配置，分别测默认配置及关闭外部访问/扩展自动加载与安装的规划限制配置；保留其他默认选项。每种配置各测十对、逐对交换顺序，不另做预热，保留首样本与全部原始值。计时拆为配置、实例及 Connection 创建，查询可用性检查和销毁不计入；不按耗时设通过阈值。报告仅证明当前平台的局部初始化开销，不等同完整规划、异常路径或生产性能验收。该入口须按名称显式选择，不随默认回归执行。
+
 ## 跨机调度计量
 
 共享 TaskSet 调度的显式跨机入口为 [scheduler_remote](runner.md#显式跨机-taskset-验证)。先做只读容量检查，再使用独立容器、固定 CPU/内存上限和动态端口；构建与测试继续由统一 runner 接管。固定 Worker 数，通过增加 Task 数和并发查询数观察 pending 状态、派发等待、master CPU 与内存；不能从这种实验推导 Worker 数增长时的复杂度。
@@ -97,9 +101,9 @@ on/off 使用相同制品、数据、拓扑和 telemetry 配置；同时比较�
 
 Gateway 在异常展开时保留 refresh、submit、query_wait、open、fetch_rpc 已消耗的时间，并记录是否尝试提交、提交是否得到确认。QueryService 和 Coordinator 从成功、失败、取消出口独立导出，不依赖客户端稍后成功 release；未进入的后续阶段明确标注。Worker 保留 admission queue、执行和 publication，排队取消以独立终态标记结束；文件无完整结束标记时不能宣称完整。Attempt counter RPC 可能在取消时缺失，原始 Worker 生命周期区间仍必须核对，不能把缺失的 Worker 证据视为零开销。
 
-QueryService 的 `plan_snapshot` 独立记录编译结果移交及内存快照验收；共享入口的 Coordinator `setup_validation` 不再包含重复建快照，分析前后版本时须计入这段迁移，不能把计时位置变化当收益。`planning.region_materialize` 每段表示一次新计算形状的Region构造，Task动态绑定不计为重建。
+QueryService 的 `plan_snapshot` 独立记录编译结果移交及内存快照验收；共享入口的 Coordinator `setup_validation` 不再包含重复建快照，分析前后版本时须计入这段迁移，不能把计时位置变化当收益。`planning.region_materialize` 每段表示一次新计算形状的Region构造，Task动态绑定不计为重建。`planning.source_proxy_bind` 记录私有来源函数的实际 Binder 回调；可用它区分纯注册/AST构造与正式绑定，仍沿同步规划上下文和统一开关，不另启用日志。
 
-master 的 `query-service-timings.json` 同时包含 `planning.*` 子区间：来源解析、数据库初始化、查询树、逻辑绑定/优化、物理构造/准备、分区/Stage 展开、片段复制/编码和 AQE 模板复核。沿同步编译调用借用当前 Query 的既有 sink，返回或异常时恢复线程上下文；不传播到 Worker 或运行时 AQE。每个同名区间是一轮调用，次数由区间数得到；父区间包含子区间，不能把编码和物化、Stage 展开和编码直接相加。无当前启用的 trace 时不读阶段时钟、不分配区间；没有第二个开关或独立汇总文件。这些观测不改变 DuckDB 2.0.0 的 `Planner::CreatePlan`/`Optimize`、片段绑定或校验顺序。
+master 的 `query-service-timings.json` 同时包含 `planning.*` 子区间：来源解析、数据库初始化、查询树、逻辑绑定/优化、物理构造/准备、分区/Stage 展开、片段复制/编码和 AQE 模板复核。沿同步编译调用借用当前 Query 的既有 sink，返回或异常时恢复线程上下文；不传播到 Worker 或运行时 AQE。每个同名区间是一轮调用，次数由区间数得到；父区间包含子区间，不能把编码和物化、Stage 展开和编码直接相加。无当前启用的 trace 时不读阶段时钟、不分配区间；没有第二个开关或独立汇总文件。共享规划实例接入后，既有 `planning.database_init` 名称仍记录整个 NativePlanningSession 的请求准备（配置核对和独立 Connection），不再代表每请求创建数据库；服务实例创建在启动阶段，不计入 SQL 请求。比较前后须按这个阶段实际工作解释。类型分析 RPC 等待仍包含其请求准备和 Binder 工作，不能直接等同实例创建时间。这些观测不改变 DuckDB 2.0.0 的 `Planner::CreatePlan`/`Optimize`、片段绑定或校验顺序。
 
 所有区间为含子阶段的墙钟视图，PG、Gateway、master 和 Worker 的嵌套或并发时间不能相加。观测开销、缺失记录和 dropped spans 都须报告；没有可靠时钟映射时不能跨物理主机推导同步关键路径。`complete` 只表示所收集边界与组件记录覆盖，不表示 CPU 归因或跨机时钟已校准。
 

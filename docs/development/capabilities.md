@@ -27,7 +27,7 @@
 | Sort / TopN / Limit / Offset | 普通全局排序与 TopN 使用完整 Single；PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
 | Range Sort | `range_sort` 编译 API 显式启用既有单键 min/max、路由和末端桶内排序；默认 false，要求支持的可见键及末端形态，不是自动 Range 或采样均衡策略 | `physical_range.inc`、`NativePlanningOptions` |
-| Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 当前仍完整 Single，不能沿用旧 HashWindow 或自建惰性窗口机制的支持声明 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
+| Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 在物化分区首键及传输边界的证明下使用 Hash 完整组分布，桶内排序/帧由 DuckDB 执行；无分区键或证明不足保留 Single。内部宽值仅作为格式29/Task39的无损载荷，不取得任意私有类型 Hash 能力 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window_limit.inc` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_subquery.inc`、`physical_shared.inc` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_subquery.inc` |

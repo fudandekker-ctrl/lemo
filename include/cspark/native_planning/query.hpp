@@ -3,9 +3,11 @@
 #include "cspark/plan/plan.hpp"
 #include <stdexcept>
 #include <functional>
+#include <memory>
 #include "cspark/plan/native_optimizer.hpp"
 
 namespace cspark {
+class NativePlanningRuntime;
 // Planning diagnostics only. These codes do not authorize fallback or retries.
 // Unknown DuckDB/system failures retain their original exception type.
 class NativeQueryPlanningError : public std::invalid_argument {
@@ -19,6 +21,7 @@ struct NativeSourceLayout {
     std::vector<uint32_t> logical_to_physical; // Zero-based physical positions.
 };
 struct NativePlanningOptions {
+    std::shared_ptr<NativePlanningRuntime> runtime;
     JoinStrategy join_strategy = JoinStrategy::Auto;
     NativeOptimizerOptions optimizer;
     bool auto_broadcast = true;

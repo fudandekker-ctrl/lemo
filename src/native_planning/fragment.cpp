@@ -108,6 +108,7 @@ struct SourceData : d::FunctionData {
 };
 d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFunctionBindInput &input,
     d::vector<d::LogicalType> &types, d::vector<d::Identifier> &names) {
+    PlanningTraceScope source_trace("planning.source_proxy_bind");
     const auto &source = registered_source(context, input.info->Cast<SourceInfo>().port);
     types.assign(source.types.begin(), source.types.end());
     for (const auto &name : source.names) names.emplace_back(name);
@@ -1294,6 +1295,11 @@ NativeFragment serialize_native_hash_lineage_fragment(d::Connection &connection,
     auto result=serialize_native_fragment(connection,plan);
     require(result.partitioning && (result.partitioning->scope==NativePartitionScope::RowLocal ||
         result.partitioning->scope==NativePartitionScope::HashJoin),"Hash lineage requires local or Inner Join graph");
+    require(!result.composition && !result.window && !result.any_join && !result.set_operations &&
+        !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
+        !result.window_frames && !result.window_values && !result.window_ranges, "Hash lineage requires an ordinary graph");
+    // Codec projections may carry private payload columns. Only unchanged direct
+    // columns receive lineage; pack/unpack expressions are never identity proof.
     result.output_lineage=retained_lineage(*plan.root);
     require(!result.output_lineage.empty(),"Hash lineage has no direct retained output");
     return result;
@@ -1312,7 +1318,7 @@ NativeFragment serialize_native_map_fragment(d::Connection &connection, NativeLo
 }
 NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles, bool retain_hash_lineage) {
     auto result=serialize_native_fragment(connection,plan);
-    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && !result.state_codec,"native Broadcast requires clean ordinary Join graph");
+    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && (!result.state_codec || retain_hash_lineage),"native Broadcast requires clean ordinary Join graph");
     result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;
     if (retain_hash_lineage) {
         result.output_lineage=retained_lineage(*plan.root,roles.probe_port);
@@ -1402,7 +1408,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(!fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
-             (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition && !fragment.state_codec))),"native window domain contract");
+             (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition))),"native window domain contract");
         require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");

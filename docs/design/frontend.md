@@ -22,7 +22,7 @@ Join 分别保存 ON 与 WHERE，外连接的可空性扩宽不改变来源 Sche
 
 #### 类型、参数与结果签名
 
-分析和 Describe 使用同一 metadata-only builder，从完整词法 root 观察所需作用域；不执行数据、不调度 Task。VALUES 的共同列类型由真实 cell CAST/typed NULL 参与原生绑定，不能先用名义输入 Schema 强制转换；子查询、集合和派生引用沿结果重绑。前端不得另写一套仅供 Describe 的类型公式。
+分析和 Describe 使用同一 metadata-only builder，从完整词法 root 观察所需作用域；不执行数据、不调度 Task。来源固定合同仍由连接注册表持有，builder 直接生成私有表函数引用及必要的逻辑列投影，不经 Relation 的预绑定或临时视图 DDL。每个来源 occurrence 拥有独立 parsed 节点，保留原作用域别名；内部物理列显式限定来源别名，避免意外捕获外层列。正式 `CreatePlan`/Binder 及后续 PG 类型回写不变。VALUES 的共同列类型由真实 cell CAST/typed NULL 参与原生绑定，不能先用名义输入 Schema 强制转换；子查询、集合和派生引用沿结果重绑。前端不得另写一套仅供 Describe 的类型公式。
 
 用户显式 CAST 必须保留，不能因 PG 原定型时它恰好无操作而丢失。派生类型变化后的隐式共同类型转换由原生 Binder 重新确定；显式 CAST 不适用该处理。未定标 NUMERIC NULL、公开整数/DECIMAL 边界及 RANGE 精确载荷沿[类型设计](types.md)与[SQL 转换契约](../reference/sql-foundations.md)处理。
 

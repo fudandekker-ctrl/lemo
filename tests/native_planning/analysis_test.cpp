@@ -1,6 +1,13 @@
 #include "../expression_builders.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/analysis.hpp"
+#include "cspark/native_planning/runtime.hpp"
+#include <duckdb/main/connection_manager.hpp>
+#include <duckdb/main/valid_checker.hpp>
+#include <duckdb/main/config.hpp>
+#include <duckdb/common/enums/optimizer_type.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <future>
 #include "cspark/native_planning/query.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -33,6 +40,80 @@ NativeAnalysisRequest scalar(Expression value) {
     NativeAnalysisRequest request;auto &query=request.query;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
     query.native_blocks={block};return request;
+}
+void shared_runtime_contracts() {
+    auto runtime=std::make_shared<NativePlanningRuntime>();
+    auto &database=runtime->database();
+    auto &connections=d::ConnectionManager::Get(*database.instance);
+    NativePlanningOptions options;options.runtime=runtime;
+    auto constant=scalar(integer_expression(7)).query;constant.native_analysis_only=false;
+    NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="s1";
+    seed.schema={{1,"n",{},false}};seed.rows={{integer_expression(7)}};
+    constant.native_blocks[0].inputs={seed};
+    constant.native_blocks[0].joins={{1,0,0,NativeJoinKind::Inner,{}}};constant.native_blocks[0].join_root=1;
+    // The resulting adaptive plan can retain compilation sessions after the
+    // service's immediate owner is released.
+    auto compiled=compile_native_query(constant,{},2,options);
+    std::weak_ptr<NativePlanningRuntime> retained=runtime;
+    options.runtime.reset();runtime.reset();
+    require(!retained.expired(),"compiled native session lost shared engine owner");
+    runtime=retained.lock();
+    auto incompatible=NativeOptimizerOptions{};incompatible.rules[NativeOptimizerRule::TopN]=false;
+    fails([&]{runtime->require_options(incompatible);},"differ from shared instance");
+    runtime->require_options({});
+    NativePlanningRuntime differently_configured(incompatible);
+    require(differently_configured.database().instance->config.IsOptimizerDisabled(d::OptimizerType::TOP_N) &&
+        !database.instance->config.IsOptimizerDisabled(d::OptimizerType::TOP_N),
+        "service optimizer configurations leaked across engines");
+    std::vector<std::future<void>> work;
+    std::promise<void> release;auto ready=release.get_future().share();
+    for(unsigned worker=0;worker<6;++worker)work.push_back(std::async(std::launch::async,[&,worker,ready] {
+        ready.wait();
+        for(unsigned round=0;round<6;++round) {
+            if (worker==0 && round==0) {
+                NativePlanningOptions shared;shared.runtime=runtime;
+                (void)compile_native_query(constant,{},2,shared);
+            }
+            const bool fractional=worker%2;
+            const auto expression=fractional?numeric("1.25"):integer_expression(7);
+            auto request=scalar(observe(1,expression));
+            const Schema schema{{1,"k",fractional?DataType{TypeKind::Double}:DataType{TypeKind::BigInt},true}};
+            request.query.relational->relations={{1,"shared-source","s1",TableDefinition({},schema)}};
+            auto &block=request.query.native_blocks[0];block.inputs={{1,0,"s1",schema}};
+            block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+            block.projections={{"value",observe(1,bind_column(1,"s1",schema,"k"))}};
+            block.output_schema={{1,"value",schema[0].type,true}};
+            const TableCatalog fixed{{"shared-source",TableDefinition({},schema)}};
+            const auto result=analyze_native_query(request,fixed,runtime);
+            require(result.expressions.size()==1 && result.expressions[0].id==1 &&
+                result.expressions[0].kernel_type==(fractional?"DOUBLE":"BIGINT"),
+                "shared engine leaked source or observation types across connections");
+        }
+    }));
+    release.set_value();for(auto &result:work)result.get();
+    const auto before=connections.GetConnectionCount();
+    // The observation binds before the intentionally invalid second argument:
+    // the failed request must not leave its collected type for the next one.
+    auto invalid=scalar(observe(1,numeric("1.25")));
+    BoundExpression bad{ExpressionKind::Scalar,{},true};bad.name="abs";
+    BoundExpression text{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};text.name="not-a-number";
+    bad.children={std::make_shared<const BoundExpression>(text)};
+    invalid.query.native_blocks[0].projections.push_back({"bad",std::make_shared<const BoundExpression>(bad)});
+    invalid.query.native_blocks[0].output_schema.push_back({2,"bad",{},true});
+    bool failed=false;try {(void)analyze_native_query(invalid,{},runtime);}catch(const std::exception &){failed=true;}
+    require(failed,"invalid analysis unexpectedly succeeded");
+    require(connections.GetConnectionCount()==before,"failed analysis leaked a connection");
+    require(analyze_native_query(scalar(observe(1,integer_expression(7))),{},runtime).expressions[0].kernel_type=="BIGINT",
+        "failed observation contaminated next request");
+    {
+        d::Connection cancelled(database),other(database);
+        cancelled.Interrupt();
+        auto result=other.Query("SELECT 42");require(!result->HasError(),"cancel crossed request connection");
+    }
+    // Fatal engine invalidation must reject reuse without replacing its identity.
+    d::ValidChecker::Invalidate(*database.instance,"injected planning instance failure");
+    fails([&]{(void)analyze_native_query(scalar(observe(1,integer_expression(7))),{},runtime);},"instance invalidated");
+    NativePlanningRuntime unaffected;require(&unaffected.database()!=&database,"independent services shared an instance");
 }
 void ties_contracts() {
     NativeQuery query;query.native_query_version=23;query.native_root=1;query.relational=LogicalPlan{};
@@ -368,4 +449,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main() {try {contracts();ties_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main() {try {contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

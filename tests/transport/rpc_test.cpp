@@ -219,7 +219,7 @@ int main(int argc,char **argv) {
             explicit TraceCapture(std::streambuf *buffer) : previous(std::clog.rdbuf(buffer)) {}
             ~TraceCapture() { std::clog.rdbuf(previous); }
         } capture(trace.rdbuf());
-        setenv("CSPARK_TRACE_ARTIFACT_PHASES", "1", 1);
+        setenv("CSPARK_QUERY_TRACE", "1", 1);
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
         auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server");
