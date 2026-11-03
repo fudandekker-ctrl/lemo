@@ -422,14 +422,14 @@ void join_key_capability_contracts() {
 void codec_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
-    d::Connection owner(database), receiver(remote);register_native_state_functions(owner);
+    d::Connection owner(database), receiver(remote);
     NativeTaskSource source{1,"codec-window",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     d::Parser parser(*owner.context);
-    parser.ParseQuery("SELECT cspark_native_value_pack_v1(SUM(v) OVER (PARTITION BY k ORDER BY v)) AS total FROM "+native_source_function(1)+"()");
+    parser.ParseQuery("SELECT SUM(v) OVER (PARTITION BY k ORDER BY v) AS total FROM "+native_source_function(1)+"()");
     auto plan=plan_native_query(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,plan);
-    auto schema=native_intermediate_schema(plan.types);schema.front().name="total";
+    Schema schema{{1,"total",{TypeKind::Blob},true}};
     auto task=native_task_fragment(fragment,{source},schema);
     require(task.format_version==29 && task.state_codec && task.window &&
         task.partitioning.scope==NativePartitionScope::HashWindow,"wide Window lost its typed partition capability");
@@ -445,12 +445,11 @@ void codec_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
     d::Connection owner(database), receiver(remote);
-    register_native_state_functions(owner);
     NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
         {9,"raw",{TypeKind::Blob},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     auto plan=plan_native_query(owner,parse(owner,
-        "SELECT k,cspark_native_value_pack_v1(k::HUGEINT) AS payload FROM cspark_fragment_input_1()"));
+        "SELECT k,k::HUGEINT AS payload FROM cspark_fragment_input_1()"));
     const auto fragment=serialize_native_hash_lineage_fragment(owner,plan);
     require(fragment.state_codec && fragment.output_lineage.size()==1 &&
         fragment.output_lineage.front().output==0 && fragment.output_lineage.front().source.field==0,
@@ -468,7 +467,7 @@ void codec_lineage_contracts() {
     auto right=source;right.port=2;right.identity="codec-lineage-right";
     register_native_fragment_source(owner,native_source_definition(right));
     auto joined=plan_native_query(owner,parse(owner,
-        "SELECT a.k,cspark_native_value_pack_v1(a.k::HUGEINT) AS payload "
+        "SELECT a.k,a.k::HUGEINT AS payload "
         "FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k"));
     for (bool broadcast : {false,true}) {
         const auto encoded=broadcast?serialize_native_broadcast_fragment(owner,joined,{2,1},true):
