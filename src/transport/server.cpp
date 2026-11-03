@@ -1,3 +1,5 @@
+#include "cspark/common/async_log.hpp"
+#include "cspark/common/log_record.hpp"
 #include "cspark/transport/server.hpp"
 #include "grpc_detail.hpp"
 #include <iostream>
@@ -73,7 +75,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; };
+    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
@@ -142,7 +144,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     grpc::ServerUnaryReactor *ProcessInfo(grpc::CallbackServerContext *context,const wire::Empty *,wire::ProcessInfoResponse *response) override {
         auto *reactor=context->DefaultReactor();
         if(stopping)reactor->Finish({grpc::StatusCode::UNAVAILABLE,"server stopping"});
-        else {++requests;response->set_pid(getpid());response->set_incarnation(session);reactor->Finish(grpc::Status::OK);}
+        else {++requests;response->set_pid(getpid());response->set_incarnation(session);response->set_logging_status(logging_status_json());reactor->Finish(grpc::Status::OK);}
         return reactor;
     }
     struct FileStream : grpc::ServerWriteReactor<wire::ArtifactChunk> {
@@ -154,16 +156,28 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         bool held = false;
         std::atomic<bool> cancelled{false};
         bool trace=false;
-        void trace_phase(const char *phase) const {
+        std::shared_ptr<const LogContext> log_context;
+        void trace_phase(const char *phase) const noexcept {
             if(!trace)return;
-            static std::mutex trace_mutex;std::lock_guard<std::mutex> lock(trace_mutex);
-            std::clog<<"artifact_server phase="<<phase<<" endpoint="<<std::quoted(owner.address.str())
-                <<" incarnation="<<std::quoted(owner.session)<<" key="<<std::quoted(key.substr(0,128))
-                <<" steady_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()<<'\n';
+            capture_log([&] {
+                LogRecord record("transport", "artifact_server", "DEBUG", "artifact_stream_phase");
+                if(log_context)record.context(*log_context);
+                if(!log_context || log_context->incarnation.empty())record.field("incarnation", owner.session);
+                record.field("message", "").field("phase", phase).field("endpoint", owner.address.str())
+                    .field("key", key.substr(0,128)).field("server_incarnation", owner.session)
+                    .field("steady_ms", static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count()));
+                emit_log(std::clog, std::move(record));
+            });
         }
         FileStream(Impl &server, const wire::ArtifactRequest &request)
             : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
             const char *setting=std::getenv("CSPARK_TRACE_ARTIFACT_PHASES");trace=setting && !std::strcmp(setting,"1");
+            if(trace) {
+                std::lock_guard<std::mutex> lock(owner.mutex);
+                const auto found=owner.objects.find(key);
+                if(found!=owner.objects.end())log_context=found->second.log_context;
+            }
             trace_phase("entry");
             if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});
@@ -291,11 +305,12 @@ grpc::ServerUnaryReactor *NetworkServer::dispatch(grpc::CallbackServerContext *c
     return impl_->dispatch(context,std::move(work),lifecycle);
 }
 
-void NetworkServer::publish(const std::string &key, const fs::path &file) {
-    publish_batch({{key, file}});
+void NetworkServer::publish(const std::string &key, const fs::path &file, std::shared_ptr<const LogContext> log_context) {
+    publish_segments({{key, file, 0, {}, std::move(log_context)}});
 }
-void NetworkServer::publish_segment(const std::string &key, const fs::path &file, uint64_t offset, uint64_t bytes) {
-    publish_segments({{key, file, offset, bytes}});
+void NetworkServer::publish_segment(const std::string &key, const fs::path &file, uint64_t offset, uint64_t bytes,
+    std::shared_ptr<const LogContext> log_context) {
+    publish_segments({{key, file, offset, bytes, std::move(log_context)}});
 }
 void NetworkServer::publish_batch(const std::vector<std::pair<std::string, fs::path>> &files) {
     std::vector<ArtifactPublication> publications;
@@ -311,7 +326,7 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
         const auto size = fs::file_size(file.file);
         require(file.offset <= size && file.offset <= uint64_t(INT64_MAX) &&
             file.bytes.value_or(size) <= size-file.offset, "invalid published segment bounds");
-        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes}).second,
+        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context}).second,
             "duplicate artifact key in batch");
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -335,7 +350,7 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {
     impl_->artifact_drained = std::move(handler);
 }
-void NetworkServer::start() { impl_->start(); }
+void NetworkServer::start() { start_logging(); impl_->start(); }
 void NetworkServer::stop() { impl_->stop(); }
 void NetworkServer::join() { impl_->join(); }
 void NetworkServer::wait() { impl_->join(); }

@@ -580,20 +580,21 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             state.node = selected; state.cancel_sent=false;state.submission_started=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
+            request.log_context = {scheduling_.request_id, execution_.round, scheduling_.master_session};
             const auto cleanup_worker = nodes_[selected].descriptor();
             scheduler.cleanup_workers_.emplace(std::make_tuple(cleanup_worker.endpoint.str(),
                 cleanup_worker.incarnation, cleanup_worker.registration), cleanup_worker);
 
             ++state.tries;
             state.history_index = history_.size();
-            history_.push_back({request.spec.identity, nodes_[selected].endpoint, "pending", {}, execution_.round});
+            history_.push_back({request.spec.identity, nodes_[selected].endpoint, "pending", {}, execution_.round, nodes_[selected].incarnation, nodes_[selected].registration, nodes_[selected].worker_id});
             const auto key = remote_task_key(request.spec.identity);
             scheduler.history_index_[key] = state.history_index;
             scheduler.attempt_locations_[key] = {this, i};
             record(state.history_index, "pending");
 
             if (scheduling_.dispatched) scheduling_.dispatched(request.spec.identity, nodes_[selected].descriptor(),
-                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - state.waiting_since).count());
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - state.waiting_since).count(), execution_.round);
             state.active = true; ++occupied[selected];
             offers.update(selected, nodes_[selected].alive && nodes_[selected].schedulable, occupied[selected]);
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.admission_timeout_ms);
@@ -644,10 +645,11 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         check(bool(source),"pipeline request template missing");
                         auto send=backend_->submission(selected);auto validate=callbacks_.validate_worker;
                         const auto identity=request.spec.identity;const auto registration=request.registration;
+                        const auto log_context=request.log_context;
                         auto acquire=callbacks_.acquire_dispatch;auto gate=send_admission_;
                         auto completed=completion(i,scheduler);const auto begin=control->now();
-                        auto work=scheduler.sender_pool_->submit([source,send,validate,worker,identity,registration,acquire,gate,completed,control,begin]() mutable {
-                            auto request=*source;request.spec.identity=identity;request.registration=registration;
+                        auto work=scheduler.sender_pool_->submit([source,send,validate,worker,identity,registration,log_context,acquire,gate,completed,control,begin]() mutable {
+                            auto request=*source;request.spec.identity=identity;request.registration=registration;request.log_context=log_context;
                             {auto timer=control->measure(ControlTimings::TaskWorkerCheck);if(validate)validate(request,worker);}
                             auto snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(std::move(request)));
                             auto reply=send(*snapshot,[gate,acquire]{return gate->acquire(acquire());},[completed,control,begin]{

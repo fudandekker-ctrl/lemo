@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/log_context.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/protocol/worker_resources.hpp"
@@ -12,7 +13,7 @@ public:
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
     WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
     std::shared_ptr<DuckDBExecutor> open_task();
-    void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr);
+    void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr, const LogContext &log_context = {});
     WorkerResourceConfig configuration() const;
     void configure(const WorkerResourceConfig &resources);
     static WorkerResourceConfig environment_configuration();

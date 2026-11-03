@@ -8,6 +8,10 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+extern char **environ;
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/partition_spec.h>
 #include <iceberg/table_metadata.h>
@@ -78,9 +82,26 @@ void check_contract(MetadataClient &client, const MetadataTable &t, const Schema
 }
 
 }
-int main() {
+int main(int argc, char **argv) {
     auto root = fs::temp_directory_path() / ("cspark-metadata-runtime-" + std::to_string(getpid()));
     try {
+        check(argc==2,"metadata service executable required");
+        fs::create_directories(root);
+        const auto error_log=root/"cli-error.json";
+        posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions,STDERR_FILENO,error_log.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+        char *arguments[]={argv[1],nullptr};pid_t child=-1;
+        const auto spawned=posix_spawn(&child,argv[1],&actions,nullptr,arguments,environ);
+        posix_spawn_file_actions_destroy(&actions);
+        check(spawned==0,"cannot spawn metadata service CLI");
+        int status=0;check(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==1,
+            "metadata service invalid arguments changed exit status");
+        std::ifstream diagnostic(error_log);std::string line,extra;std::getline(diagnostic,line);
+        check(!std::getline(diagnostic,extra) && !line.empty() && line.front()=='{' && line.back()=='}' &&
+            line.find("\"log_version\":1")!=std::string::npos &&
+            line.find("\"event\":\"service_failed\"")!=std::string::npos &&
+            line.find("\"role\":\"metadata\"")!=std::string::npos &&
+            line.find("\"message\":")!=std::string::npos,"metadata service error is not a structured event");
         std::string catalog_id, table_id, metadata;
         Schema schema{{1, "x", {TypeKind::BigInt}, true}};
         auto t = resolve_metadata_table("analytics.sales.orders");

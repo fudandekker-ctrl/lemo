@@ -32,7 +32,7 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
     MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
     ShuffleMaterializationMetrics *metrics = nullptr,
-    const std::vector<std::string> &written_hashes = {});
+    const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {});
 
 class ShuffleFetchFailure : public std::runtime_error {
 public:
@@ -71,10 +71,10 @@ struct BroadcastInputLease {
 // leases cover every local reader. No cross-query or persistent reuse.
 class BroadcastInputCache {
 public:
-    BroadcastInputCache(std::filesystem::path root, uint64_t capacity_bytes);
+    BroadcastInputCache(std::filesystem::path root, uint64_t capacity_bytes, LogContext log_context = {});
     ~BroadcastInputCache();
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
-        ShuffleReadBudget &budget, const std::function<void()> &check_cancelled);
+        ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context = {});
     bool release_query(const std::string &query);
     // Retry failed unpublished loads; active readers and valid cache entries stay retained.
     bool reap_failed();

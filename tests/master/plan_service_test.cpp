@@ -1,3 +1,4 @@
+#include "../log_gate_fixture.hpp"
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
@@ -261,6 +262,26 @@ int main() {
         call("close_result 1 \"async-result\" \"async\"");
         rejects([&]{test_rpc::result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
         call("release \"async-result\"");
+        // A blocked logger must not block Query completion/release. Retained
+        // spool files are archived only after the accepted Attempt records.
+        {
+            const char *previous=std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+            const std::optional<std::string> saved=previous?std::optional<std::string>(previous):std::nullopt;
+            const auto target=root/"log-archive";
+            setenv("CSPARK_AQE_TELEMETRY_DIR",target.c_str(),1);
+            struct Restore {std::optional<std::string> value;~Restore(){if(value)setenv("CSPARK_AQE_TELEMETRY_DIR",value->c_str(),1);else unsetenv("CSPARK_AQE_TELEMETRY_DIR");}} restore{saved};
+            test::FileLogGate gate(root/"log-gate.log");
+            call("submit_plan 1 \"logging-release\" 3 \"reader\" "+quote(wire));
+            check(await_terminal("logging-release").state=="succeeded","logger blocked Query execution");
+            check(call("release \"logging-release\"")=="released" && !fs::exists(session/"logging-release"),"logger blocked payload release");
+            check(!fs::exists(target/"logging-release/events.log"),"archive ran before accepted records");
+            gate.open();drain_logging();
+            std::ifstream input(target/"logging-release/events.log");
+            const std::string archived((std::istreambuf_iterator<char>(input)),{});
+            check(archived.find("\"state\":\"pending\"")!=std::string::npos &&
+                archived.find("\"state\":\"running\"")!=std::string::npos &&
+                archived.find("\"state\":\"selected\"")!=std::string::npos,"release lost queued Attempt records");
+        }
         // Fail a real Worker read, then release the QueryService payload. The
         // separate archive must retain its original error and advisory snapshot.
         call("submit_plan 1 \"unsupported-plan\" 3 \"unsupported\" "+quote(wire));

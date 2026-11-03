@@ -284,7 +284,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     worker.release_renewal();
     // FIFO open is a deterministic slow diagnostic read. The reader remains
     // blocked until this scope opens its writer; status must progress first.
-    const auto events=session/"renewing"/"events.log",saved=session/"renewing"/"events.saved";
+    const auto events=session/"renewing"/"coordinator-timings.json",saved=session/"renewing"/"timings.saved";
     fs::rename(events,saved);check(::mkfifo(events.c_str(),0600)==0,"cannot create diagnostic gate");
     {
         struct ReadGate {

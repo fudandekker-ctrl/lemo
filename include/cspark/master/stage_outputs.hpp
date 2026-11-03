@@ -1,9 +1,10 @@
 #pragma once
+#include "cspark/common/log_context.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/aqe_telemetry.hpp"
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/scheduling.hpp"
-#include <fstream>
+#include "cspark/common/async_log.hpp"
 
 namespace cspark {
 using SelectedStageOutput = SelectedTaskOutput;
@@ -12,15 +13,15 @@ using SelectedStageOutput = SelectedTaskOutput;
 class StageOutputTracker {
 public:
     StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
-                       const std::filesystem::path &directory);
+                       const std::filesystem::path &directory, std::string request_id = {}, std::string master_session = {});
     StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string digest,
-                       const std::filesystem::path &directory);
+                       const std::filesystem::path &directory, std::string request_id = {}, std::string master_session = {});
     ~StageOutputTracker();
     void selected(SelectedStageOutput output);
     void register_selected(SelectedStageOutput output);
     void collect(uint32_t stage, const std::vector<ResultManifest> &results);
     std::vector<uint32_t> missing(uint32_t stage) const;
-    void commit(uint32_t stage);
+    void commit(uint32_t stage, uint64_t stage_round = 0);
     bool invalidate(const TaskIdentity &identity);
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
     std::vector<SelectedStageOutput> completed(uint32_t stage) const;
@@ -36,10 +37,12 @@ public:
     struct InputLoss { uint32_t stage; std::optional<TaskIdentity> identity; };
     std::optional<InputLoss> input_lost(const RemoteTask &task, uint32_t index) const;
 private:
-    std::string query_;
+    friend class DAGScheduler; // Diagnostic identity only; output authority stays private.
+    std::string query_, request_id_, master_session_;
+    LogContext context() const { LogContext value;value.request_id=request_id_;value.query_id=query_;value.master_session=master_session_;return value; }
     OutputTracker tracker_;
     ShuffleManager shuffle_;
     std::map<std::string, SelectedStageOutput> pending_;
-    std::ofstream events_;
+    AsyncLogFile events_;
 };
 } // namespace cspark

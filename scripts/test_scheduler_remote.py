@@ -164,14 +164,14 @@ class RemoteScheduler(unittest.TestCase):
                 self.assertEqual(checked, 'verified_rows=' + str(tasks))
             # Actual grants, rather than completion order, establish FIFO.
             logs = output(config, master, ['sh', '-c', 'cat ' + remote + '/state/master/session-*/scheduling.log'])
-            grants = [shlex.split(line) for line in logs.splitlines()]
-            selected = [row for row in grants if len(row) >= 7 and row[3] in ids]
-            order = [row[3] for row in selected]
+            grants = [json.loads(line) for line in logs.splitlines()]
+            selected = [row for row in grants if row.get('event') == 'dispatch' and row['request_id'] in ids]
+            order = [row['request_id'] for row in selected]
             fifo = order == sorted(order, key=ids.index)
             self.assertTrue(fifo, 'dispatches overtook a pending higher-priority TaskSet')
             if not failed:
                 self.assertEqual(order, [query for query in ids for _ in range(tasks)])
-            waits = sorted(int(row[6].split('=', 1)[1]) / 1e6 for row in selected)
+            waits = sorted(row['wait_ns'] / 1e6 for row in selected)
             def cpu_ticks(sample):
                 fields = sample['containers'][master]['stat'].rsplit(')',1)[1].split()
                 return int(fields[11]) + int(fields[12])

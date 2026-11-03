@@ -1,3 +1,4 @@
+#include "cspark/common/log_record.hpp"
 #include "cspark/client/cluster.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
@@ -230,7 +231,7 @@ bool run_cluster_cli(int argc,char **argv) {
             },[fixed_sources](const cspark::NativeAnalysisRequest &request,const std::string &principal) {
                 return cspark::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe));
             });
-        std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
+        cspark::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;
     }
     if (command=="join-worker") {
@@ -247,7 +248,7 @@ bool run_cluster_cli(int argc,char **argv) {
         auto worker = make_registered_worker(bind,advertise,argv[4]);
         worker->set_cluster_registration(""); worker->start();
         cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),*worker,heartbeat_ms);
-        std::cout<<"worker="<<worker->endpoint().str()<<" id="<<worker->worker_id()<<" incarnation="<<worker->incarnation()<<std::endl;
+        cspark::write_log_line(std::cout,"worker="+worker->endpoint().str()+" id="+worker->worker_id()+" incarnation="+worker->incarnation(),true);
         wait_for_stop(); return true;
     }
     if (command.rfind("cluster-",0)!=0) return false;

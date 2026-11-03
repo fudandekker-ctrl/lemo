@@ -1,3 +1,6 @@
+#include "cspark/common/async_log.hpp"
+#include "cspark/common/log_record.hpp"
+#include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/worker.hpp"
@@ -170,6 +173,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         return value;
     }
     struct Entry {
+        std::shared_ptr<const LogContext> log_context;
         RemoteTask request;
         std::string canonical;
         bool cancelled = false;
@@ -213,7 +217,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     TableReleaseCheck release_check, reconcile;
     std::mutex release_mutex;
     std::atomic<bool> stopping{false};
-    std::mutex mutex, cleanup_mutex, error_log_mutex;
+    std::mutex mutex, cleanup_mutex;
+    AsyncLogFile error_events;
     struct RetainedResult {
         fs::path path;
         uint64_t bytes;
@@ -225,6 +230,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::string query;
         std::chrono::steady_clock::time_point deadline;
         bool retiring = false, cleanup_reported = false;
+        std::shared_ptr<const LogContext> log_context;
     };
     std::map<std::string, RetainedResult> retained_results;
     uint64_t retained_bytes = 0;
@@ -239,16 +245,17 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
         if(!cleanup)return false;
         const auto path=found->second.path;
+        const auto log_context=found->second.log_context;
         std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
         if(error) {
             if(!found->second.cleanup_reported) {
                 found->second.cleanup_reported=true;
-                cleanup.run([&] {log_error(key,"result_cleanup_failed",path.string()+": "+error.message());return true;});
+                cleanup.run([&] {log_error(key,"result_cleanup_failed",path.string()+": "+error.message(),*log_context,"artifact_key");return true;});
             }
             return false;
         }
         if(found->second.cleanup_reported)
-            cleanup.run([&] {log_error(key,"result_cleanup_completed",path.string());return true;});
+            cleanup.run([&] {log_error(key,"result_cleanup_completed",path.string(),*log_context,"artifact_key");return true;});
         retained_bytes-=found->second.storage_bytes;retained_results.erase(found);return true;
     }
     void reap_retained(std::unique_lock<std::mutex> &lock) {
@@ -307,9 +314,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
+        error_events=AsyncLogFile(session_root/"attempt-errors.log",0,[](LogMessage message) {
+            emit_log(std::cerr,message->record().relabel("ERROR","diagnostic_write_failed"));
+        });
         fs::create_directory(session_root / "results");
         fs::create_directory(session_root / "closed-queries");
-        broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit());
+        broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit(), worker_context());
         {
             std::ofstream marker(session_root / "exclusive-root-v1");
             marker << session << '\n'; marker.close(); require(bool(marker), "cannot mark locked Worker session");
@@ -430,16 +440,27 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             {++next_observation_sequence,entry.request.spec.identity,entry.state}};
         if(task_status_callback)task_status_callback();
     }
-    void log_error(const std::string &key, const std::string &phase, const std::string &detail) noexcept {
-        try {
-            std::lock_guard<std::mutex> guard(error_log_mutex);
-            std::ofstream out(session_root/"attempt-errors.log",std::ios::app);
-            out << wall_ms() << ' ' << std::quoted(key) << ' ' << std::quoted(phase) << ' ' << std::quoted(detail) << '\n';
-            out.close();
-            if(out)return;
-        } catch (...) {}
-        try {std::cerr << "Worker diagnostic log unavailable: " << key << ' ' << phase << ": " << detail << '\n';} catch (...) {}
+    LogContext worker_context() const {
+        LogContext context;context.worker=transport.endpoint().str();context.worker_id=stable_worker_id;
+        context.incarnation=session;return context;
     }
+    LogContext attempt_context(const RemoteTask &request) const {
+        auto context=worker_context();const auto identity=task_log_context(request.spec.identity,request.log_context);
+        context.request_id=identity.request_id;context.query_id=identity.query_id;context.master_session=identity.master_session;
+        context.stage_id=identity.stage_id;context.task_id=identity.task_id;context.attempt_id=identity.attempt_id;
+        context.stage_round=identity.stage_round;context.registration=cluster_managed?request.registration:std::string{};return context;
+    }
+    void log_error(const std::string &key, const std::string &phase, const std::string &detail,
+        const LogContext &context, const char *key_field = "attempt_key") noexcept {
+        capture_log([&] {
+            const auto *level = phase == "cleanup_completed" || phase == "result_cleanup_completed" ||
+                phase == "cancelled" || (phase.size()>=10 && phase.compare(phase.size()-10,10,"_recovered")==0) ? "INFO" : "ERROR";
+            LogRecord record("worker", "worker_server", level, "attempt_diagnostic");
+            record.context(context).field(key_field, key).field("phase", phase).field("message", detail);
+            error_events.append(std::move(record));
+        });
+    }
+
     // Keep identity/registration and the exact canonical replay receipt. Execution
     // inputs and computation have no consumers once this Attempt has exited.
     static void release_execution_payload(Entry &entry) {
@@ -453,7 +474,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         if(entry->state!="succeeded" && !entry->error_reported) {
             entry->error_reported=true;
             const auto state=entry->state,detail=entry->detail;
-            cleanup.run([&] {log_error(key,state,detail);return true;});
+            cleanup.run([&] {log_error(key,state,detail,*entry->log_context);return true;});
         }
         release_execution_payload(*entry);
         if(whole_task) {
@@ -467,12 +488,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             entry->cleanup_pending=true;
             if(!entry->cleanup_reported) {
                 entry->cleanup_reported=true;
-                cleanup.run([&] {log_error(key,"cleanup_failed",path.string()+": "+error.message());return true;});
+                cleanup.run([&] {log_error(key,"cleanup_failed",path.string()+": "+error.message(),*entry->log_context);return true;});
             }
             return false;
         }
         if(entry->cleanup_reported)
-            cleanup.run([&] {log_error(key,"cleanup_completed",path.string());return true;});
+            cleanup.run([&] {log_error(key,"cleanup_completed",path.string(),*entry->log_context);return true;});
         entry->staging_lease.reset();
         entry->cleanup_pending=false;entry->cleanup_reported=false;
         return true;
@@ -669,13 +690,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto path=session_root/"results"/(key+".parquet");
             require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
             retained_results.emplace(key,RetainedResult{path,file.bytes,storage_bytes,digest,manifest_digest,manifest.identity.query_id,
-                std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms)});
+                std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms),false,false,entry->log_context});
             retained_bytes+=storage_bytes;
             bool linked=false;
             try {
                 fs::create_hard_link(source,path);linked=true;
-                if (block.segmented) transport.publish_segment(key,path,block.offset,block.bytes);
-                else transport.publish(key,path);
+                if (block.segmented) transport.publish_segment(key,path,block.offset,block.bytes,entry->log_context);
+                else transport.publish(key,path,entry->log_context);
             } catch (...) {
                 if(linked)release_retained(key,lock);
                 else {retained_results.erase(key);retained_bytes-=storage_bytes;}
@@ -826,6 +847,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     require(entries.size() < 4096, "worker attempt registry full; cleanup required");
                     auto entry = std::make_shared<Entry>();
                     entry->resource_revision=resource_status.revision;
+                    entry->log_context=std::make_shared<const LogContext>(attempt_context(request));
                     entry->request = std::move(request);
                     entry->canonical = std::move(canonical);
                     entries[key] = entry;
@@ -1125,7 +1147,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 const auto start = std::chrono::steady_clock::now();
                 const auto &source = entry->request.files[binding.first];
                 auto lease = broadcast_cache->acquire(spec.identity.query_id,
-                    {binding.first, source, {}, binding.second}, read_budget, check_cancel);
+                    {binding.first, source, {}, binding.second}, read_budget, check_cancel, *entry->log_context);
                 if (!lease) continue;
                 measurement.value.exchange_fetch_ns += elapsed_ns(start);
                 measurement.value.exchange_bytes += source.bytes; // Logical consumption includes cache hits.
@@ -1144,12 +1166,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         struct InputCleanup {
             fs::path path;
             std::shared_ptr<void> &lease;
+            const LogContext &context;
             ~InputCleanup() {
                 // Failed deletion still consumes disk. Retain the lease in the
                 // deduplication entry until a later cleanup removes its files.
-                worker_detail::remove_staged_files(path, lease);
+                worker_detail::remove_staged_files(path, lease, context);
             }
-        } input_cleanup{folder / "inputs", entry->staging_lease};
+        } input_cleanup{folder / "inputs", entry->staging_lease,*entry->log_context};
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->request.files.size(); ++i) {
@@ -1192,13 +1215,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<std::string> written_hashes;
         {
             PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
-            node->execute(spec, *executor, write_mode, &written_hashes);
+            node->execute(spec, *executor, write_mode, &written_hashes, *entry->log_context);
         }
         auto result = accept_result(spec);
         std::vector<MaterializedShuffleBlock> blocks;
         {
             PhaseTimer phase{measurement.value.publication_ns};
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes);
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1209,7 +1232,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 auto &file = result.outputs[i];
                 const auto object = key + output_suffix(file.port, file.partition);
                 artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt});
+                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context});
                 file.path = fs::path("/objects") / object;
             }
             transport.publish_segments(artifacts);
@@ -1221,25 +1244,43 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     void start() {
         retained_reaper=std::thread([this] {
+            std::map<std::pair<std::string,std::string>,std::string> maintenance_errors;
             std::unique_lock<std::mutex> lock(mutex);
             while(!stopping) {
                 retained_changed.wait_for(lock,std::chrono::milliseconds(100));
                 if(!stopping) {
-                    const auto maintain=[&](const char *phase, auto action) {
+                    const auto maintain=[&](const char *phase,const std::string &scope,auto action) {
+                        std::string error;
                         try {action();}
-                        catch(const std::exception &e) {
-                            const std::string detail=e.what();
-                            lock.unlock();log_error("maintenance",phase,detail);lock.lock();
-                        } catch (...) {
-                            lock.unlock();log_error("maintenance",phase,"unknown cleanup error");lock.lock();
-                        }
+                        catch(const std::exception &e) {error=e.what();}
+                        catch(...) {error="unknown cleanup error";}
+                        if(error.empty() && maintenance_errors.empty())return;
+                        capture_log([&] {
+                            const auto key=std::make_pair(std::string(phase),scope);
+                            const auto previous=maintenance_errors.find(key);
+                            if(error.empty()) {
+                                if(previous==maintenance_errors.end())return;
+                                maintenance_errors.erase(previous);
+                            } else {
+                                if(previous!=maintenance_errors.end() && previous->second==error)return;
+                                maintenance_errors[key]=error;
+                            }
+                            auto context=worker_context();
+                            if(std::string(phase)=="query_cleanup")context.query_id=scope;
+                            // Snapshot/enqueue only; never release the role lock for sink I/O.
+                            log_error(scope,error.empty()?std::string(phase)+"_recovered":phase,error,context,"scope");
+                        });
                     };
-                    maintain("registration_cleanup",[&] {reap_registration(lock);});
-                    maintain("attempt_cleanup",[&] {reap_attempts(lock);});
+                    maintain("registration_cleanup","registration",[&] {reap_registration(lock);});
+                    maintain("attempt_cleanup","attempts",[&] {reap_attempts(lock);});
                     const std::vector<std::string> closing(closing_queries.begin(),closing_queries.end());
                     for(const auto &query:closing)
-                        maintain("query_cleanup",[&] {reap_query(query,lock);});
-                    maintain("result_cleanup",[&] {reap_retained(lock);});
+                        maintain("query_cleanup",query,[&] {reap_query(query,lock);});
+                    maintain("result_cleanup","results",[&] {reap_retained(lock);});
+                    for(auto it=maintenance_errors.begin();it!=maintenance_errors.end();) {
+                        if(it->first.first=="query_cleanup" && !closing_queries.count(it->first.second))it=maintenance_errors.erase(it);
+                        else ++it;
+                    }
                 }
             }
         });
@@ -1278,7 +1319,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         entry->error_reported=true;
                         const auto key=remote_task_key(entry->request.spec.identity);
                         const auto state=entry->state,detail=entry->detail;
-                        lock.unlock();log_error(key,state,detail);lock.lock();
+                        lock.unlock();log_error(key,state,detail,*entry->log_context);lock.lock();
                     }
                     entry->executor.reset();
                     entry->active = false;
@@ -1320,8 +1361,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         // No execution or transport reader remains. Make one final cleanup
         // attempt; failures stay in diagnostics and are not claimed reclaimed.
         try {std::unique_lock<std::mutex> lock(mutex);reap_attempts(lock);}
-        catch(const std::exception &e) {log_error("shutdown","cleanup_failed",e.what());}
-        catch(...) {log_error("shutdown","cleanup_failed","unknown cleanup error");}
+        catch(const std::exception &e) {log_error("shutdown","cleanup_failed",e.what(),worker_context(),"scope");}
+        catch(...) {log_error("shutdown","cleanup_failed","unknown cleanup error",worker_context(),"scope");}
     }
 };
 WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root,

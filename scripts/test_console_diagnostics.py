@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compatibility and precision checks for the console's diagnostic contracts."""
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -39,6 +40,34 @@ class DiagnosticContracts(unittest.TestCase):
                 console._set=publish
                 console._run(job)
                 self.assertEqual(job['status'],'failed' if failed else 'succeeded')
+
+    def test_json_event_round_trip_and_truncated_tail(self):
+        event = dict(log_version=1, event='attempt_state', query_id='q',
+                     task='stage-1-task-2-attempt-3', stage_id=1, task_id=2, attempt_id=3,
+                     worker='w:1', state='failed', message='error\n"中文"', stage_round=4,
+                     started_ms=1000, finished_ms=1050, duration_ns=50000001)
+        text = json.dumps(event, ensure_ascii=False)
+        rows = attempts('{broken tail\n' + text)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['detail'], event['message'])
+        self.assertEqual(rows[0]['stage_round'], 4)
+        self.assertEqual(rows[0]['duration_ns'], '50000001')
+        self.assertEqual(attempts(text.replace('50000001', '-1')), [])
+        self.assertEqual(attempts(text.replace('"log_version": 1', '"log_version": 2')), [])
+        self.assertEqual(attempts('{"event":"dispatch","log_version":1}'), [])
+
+    def test_query_identity_separates_same_task_and_round(self):
+        def event(query,request,session='master'):
+            return json.dumps(dict(master_session=session,log_version=1,event='attempt_state',query_id=query,request_id=request,
+                task='stage-0-task-0-attempt-0',stage_id=0,task_id=0,attempt_id=0,stage_round=1,
+                worker='w:1',incarnation='inc',registration='reg',worker_id='worker',state='selected',message=''))
+        measured='"stage-0-task-0-attempt-0" 1 CSPARK_ATTEMPT_TIMINGS 1 1 1000 1001 1000000 0 1000000 0'
+        rows=attempts(event('q1','r1')+'\n'+event('q2','r2'),task_timings=measured)
+        self.assertEqual({(row['query_id'],row['request_id']) for row in rows},{('q1','r1'),('q2','r2')})
+        self.assertTrue(all(row['task_id']==0 and row['registration']=='reg' for row in rows))
+        self.assertTrue(all(row['clock_source']=='unknown' for row in rows))
+        rebooted=attempts(event('q','same','boot-one')+'\n'+event('q','same','boot-two'))
+        self.assertEqual({row['master_session'] for row in rebooted},{'boot-one','boot-two'})
 
     def test_attempt_terminal_tail_retains_exact_duration(self):
         rows=attempts('"query" stage-1-task-0-attempt-0 worker:1 selected "" round=2 started_ms=100000 finished_ms=100050 duration_ns=50000123')

@@ -56,11 +56,11 @@ void WorkerNode::configure(const WorkerResourceConfig &target) {
     }
     configuration_ = target;
 }
-void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode, std::vector<std::string> *hashes) {
+void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode, std::vector<std::string> *hashes, const LogContext &log_context) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (executor.instance() != instance_.get()) throw std::invalid_argument("task connection belongs to another Worker");
     }
-    execute_task(spec, &executor, mode, hashes);
+    execute_task(spec, &executor, mode, hashes, log_context);
 }
 } // namespace cspark

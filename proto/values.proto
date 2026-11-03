@@ -191,6 +191,11 @@ message InputDigest {
   uint32 index = 1;
   string sha256 = 2;
 }
+message AttemptLogContext {
+  string request_id = 1;
+  uint64 stage_round = 2;
+  string master_session = 3;
+}
 message RemoteTask {
   TaskSpec spec = 1;
   repeated RemoteFile files = 2;
@@ -200,6 +205,8 @@ message RemoteTask {
   reserved "native_write";
   repeated InputDigest broadcast_inputs = 6;
   repeated InputDigest input_sha256 = 7;
+  // Advisory only; absent on older senders. Not part of canonical replay.
+  AttemptLogContext log_context = 8;
 }
 message RemoteStatus {
   string state = 1;

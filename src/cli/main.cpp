@@ -1,3 +1,4 @@
+#include "cspark/common/log_record.hpp"
 #include "cspark/cli/internal_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -171,7 +172,7 @@ int main(int argc, char **argv) {
             cspark::NetworkServer server(endpoint, endpoint.host, argv[4]);
             cspark::CatalogRpcService catalog_rpc(server,store);
             server.start();
-            std::cout << "catalog=" << server.endpoint().str() << std::endl;
+            cspark::write_log_line(std::cout, "catalog=" + server.endpoint().str(), true);
             server.wait();
         } else {
             std::cerr << "DuckDB " << DuckDBExecutor::version() << "\nUsage:\n"
@@ -197,7 +198,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     } catch (const std::exception &error) {
-        std::cerr << "cspark: " << error.what() << '\n';
+        cspark::log_stderr("cli", "main", "ERROR", "command_failed", error.what());
         return 1;
     }
 }

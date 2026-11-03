@@ -1,3 +1,4 @@
+#include "cspark/common/log_record.hpp"
 #include "service.hpp"
 #include "cspark/transport/server.hpp"
 #include <iostream>
@@ -16,11 +17,11 @@ int main(int argc, char **argv) {
         cspark::NetworkServer server(endpoint, endpoint.host, argv[2]);
         service.install_rpc(server);
         server.start();
-        std::cout << "metadata=" << server.endpoint().str() << std::endl;
+        cspark::write_log_line(std::cout, "metadata=" + server.endpoint().str(), true);
         server.wait();
         return 0;
     } catch (const std::exception &e) {
-        std::cerr << e.what() << '\n';
+        cspark::log_stderr("metadata", "main", "ERROR", "service_failed", e.what());
         return 1;
     }
 }

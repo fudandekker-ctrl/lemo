@@ -1,3 +1,5 @@
+#include "cspark/common/async_log.hpp"
+#include <regex>
 #include "cspark/optimizer/physical.hpp"
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"

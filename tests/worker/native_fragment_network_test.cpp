@@ -234,6 +234,8 @@ void run(const fs::path &executable,const fs::path &root) {
 
     // Invalid native payload passes value-level framing, fails at Worker restore and publishes nothing.
     auto bad=produce;bad.spec.identity.stage_id=2;bad.spec.native_fragment->payload.resize(bad.spec.native_fragment->payload.size()/2);
+    bad.log_context={"native-logged-request",17};
+    bad.registration="unmanaged-registration";
     right.submit(second.incarnation,bad);auto failed=await(second,bad.spec.identity);
     require(failed.state=="failed" && !failed.result,"bad native payload published a result");
     rejects([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");});
@@ -249,6 +251,18 @@ void run(const fs::path &executable,const fs::path &root) {
     } while(std::chrono::steady_clock::now()<cleanup_deadline);
     require(!fs::exists(session_root/"tasks"/failed_key) && diagnostics.find(failed_key)!=std::string::npos,
         "failed Attempt retained private files or lost error diagnostics before query close");
+    require(diagnostics.find("\"log_version\":1")!=std::string::npos &&
+        diagnostics.find("\"role\":\"worker\"")!=std::string::npos &&
+        diagnostics.find("\"attempt_key\":")!=std::string::npos,
+        "Worker diagnostics lost structured event fields");
+    require(diagnostics.find("\"request_id\":\"native-logged-request\"")!=std::string::npos &&
+        diagnostics.find("\"stage_round\":17")!=std::string::npos &&
+        diagnostics.find("\"query_id\":\""+bad.spec.identity.query_id+"\"")!=std::string::npos &&
+        diagnostics.find("\"incarnation\":\""+second.incarnation+"\"")!=std::string::npos,
+        "failed native Attempt lost typed correlation context");
+    require(diagnostics.find("\"registration\":")==std::string::npos,
+        "standalone Worker claimed an unverified cluster registration");
+    bad.log_context={"replayed-request",99}; // Advisory changes cannot make a duplicate a new execution.
     right.submit(second.incarnation,bad);
     const auto replayed=right.status(second.incarnation,bad.spec.identity);
     require(replayed.state=="failed" && replayed.executions==1 && replayed.detail==failed.detail,
@@ -260,6 +274,19 @@ void run(const fs::path &executable,const fs::path &root) {
     right.submit(second.incarnation,schema_failure);
     auto wrong_schema=await(second,schema_failure.spec.identity);
     require(wrong_schema.state=="failed" && !wrong_schema.result,"native schema mismatch published a result");
+    const auto unscoped_key=remote_task_key(schema_failure.spec.identity);
+    bool unscoped_seen=false;
+    const auto unscoped_deadline=std::chrono::steady_clock::now()+5s;
+    while(!unscoped_seen && std::chrono::steady_clock::now()<unscoped_deadline) {
+        std::ifstream input(session_root/"attempt-errors.log");std::string line;
+        while(std::getline(input,line))if(line.find("\"attempt_key\":\""+unscoped_key+"\"")!=std::string::npos) {
+            require(line.find("request_id")==std::string::npos && line.find("stage_round")==std::string::npos,
+                "reused Worker thread leaked another Attempt's advisory identity");
+            unscoped_seen=true;
+        }
+        if(!unscoped_seen)std::this_thread::sleep_for(10ms);
+    }
+    require(unscoped_seen,"legacy sender failed Attempt diagnostic missing");
     const auto reordered=root/"reordered.parquet";
     oracle.query("COPY (SELECT v,k,unused FROM read_parquet("+sql_string(a.string())+")) TO "+
         sql_string(reordered.string())+" (FORMAT PARQUET)");

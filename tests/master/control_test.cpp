@@ -387,6 +387,16 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     const auto old_result = outputs.find(40,0)->local.identity;
     check(dag.output_lost(old_result, scheduler, hooks, "test final output lost"), "final output not invalidated");
     dag.run(scheduler, hooks);
+    drain_logging();
+    const auto materialization_events=[&] {
+        std::ifstream input(root/"materializations.log");
+        return std::string(std::istreambuf_iterator<char>(input),{});
+    };
+    const auto before_repeat=materialization_events();
+    outputs.commit(plan.result_stage);outputs.commit(plan.result_stage);
+    drain_logging();
+    check(materialization_events()==before_repeat,"idempotent Stage commit repeated materialization logs");
+
     check(outputs.find(40,0)->local.identity.attempt_id > old_result.attempt_id, "final repair reused Attempt");
     check(!dag.output_lost(old_result, scheduler, hooks, "late old result loss"), "stale loss invalidated replacement");
     check(outputs.missing(40).empty(), "final repair lost output");

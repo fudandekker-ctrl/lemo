@@ -1,3 +1,4 @@
+#include "cspark/common/log_record.hpp"
 #include "cspark/transport/server.hpp"
 #include "../../protocol/worker_wire.hpp"
 #include "../../plan/query_wire.hpp"
@@ -78,6 +79,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct ResultRenewal {
         Endpoint owner;
         std::string incarnation;
+        std::string renewal_error;
     };
     struct Query {
         std::string id, state="queued", detail, key, sha256;
@@ -101,7 +103,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t result_reserved=0;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
-        std::string execution_plan;
+        std::string execution_plan, execution_id;
+        std::string logged_state, last_fetch_error, last_cleanup_error;
+        bool cursor_close_reported=false;
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
         bool release_requested=false, releasing=false;
@@ -109,6 +113,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         unsigned cancellation_checks=0;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<NetworkCoordinator> execution;
+        std::shared_ptr<const NetworkCoordinator::Diagnostics> diagnostics;
         bool publication_in_progress() const {
             return state=="running" && phase==QueryPhase::Publication;
         }
@@ -135,9 +140,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     QueryConsumptionOptions consumption;
     uint64_t result_reserved=0; // guarded by mutex, returned only after deletion
     std::thread sweeper;
-    std::ofstream scheduling_events;
+    AsyncLogFile scheduling_events;
     // Service-lifetime identity fences; all access is guarded by mutex.
     std::set<std::string> released_ids, cancelled_ids;
+    const std::string master_session=token();
     FifoTaskQueue scheduling_queue;
     std::mutex mutex;
     std::mutex failure_diagnostics_mutex; // advisory archive only; never the scheduler lock
@@ -156,10 +162,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     int lock_fd=-1;
     Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe)
         : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
-          scheduling_queue([this](const std::string &event) {
-              scheduling_events << event << std::endl;
-              require(bool(scheduling_events),"cannot write scheduling diagnostics");
-          }) {
+          scheduling_queue([this](LogRecord event) {
+              return scheduling_events.append(std::move(event));
+          }, master_session) {
         require(consumption.lease_ms>=100 && consumption.lease_ms<=3600000 && consumption.sweep_ms>=10 && consumption.sweep_ms<=consumption.lease_ms,"invalid consumption lease");
         require(consumption.result_renew_ms>0 && consumption.result_renew_ms<=600000,"invalid result renewal cadence");
         require(bool(plan_resolver),"missing plan resolver");
@@ -169,12 +174,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if (::flock(lock_fd,LOCK_EX|LOCK_NB)!=0) { ::close(lock_fd); lock_fd=-1; throw std::runtime_error("Coordinator root already in use"); }
         try {
             // A new service boot has a separate namespace. Earlier jobs remain available for manual recovery.
-            root/= "session-"+token(); fs::create_directories(root);
+            root/= "session-"+master_session; fs::create_directories(root);
+            fs::create_directory(root/".query-logs"); // Reserve diagnostic namespace before admission.
             result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
             cleanup_pool=std::make_unique<AsyncWorkPool>(2,64);
-            scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
+            // Preserve the empty startup artifact; no query/control lock is held.
+            {std::ofstream initial(root/"scheduling.log");}
+            scheduling_events=AsyncLogFile(root/"scheduling.log");
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
                 ServerOptions{32768,1024,12});
             server->add_service(this);
@@ -201,6 +209,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::vector<std::shared_ptr<ResultCursor>> cursors;
         {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries)if(item.second->cursor)cursors.push_back(item.second->cursor);}
         for(auto &cursor:cursors)cursor->close();
+        {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries) {
+            auto &q=*item.second;
+            if(q.cursor && !q.cursor_close_reported){q.cursor_close_reported=true;query_event(q,"result_cursor_closed");}
+        }}
         fetch_pool.reset(); // Join active/queued fetches before callbacks lose this owner.
         server.reset();
     }
@@ -222,11 +234,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             guard.lock(); --q.cancellation_checks; wake.notify_all();
             if (!accepted || q.publication_in_progress()) return false;
         }
+        if(!q.cancel_accepted)query_event(q,"query_cancel_requested");
         q.cancel_accepted=true;
         scheduling_queue.close(q.ticket);
         if (q.state=="queued") {
             queue.erase(std::remove(queue.begin(),queue.end(),queries.at(q.id)),queue.end());
-            q.state="cancelled";
+            q.state="cancelled";query_state(q);
         }
         return true;
     }
@@ -293,14 +306,49 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         out.set_detail(q.detail);out.set_execution_plan(q.execution_plan.substr(0,32768));
         return out;
     }
-    void read_observation(wire::QueryObservation &out) {
-        out.set_events(diagnostic(root/out.id()/"events.log",32768));
+    void read_observation(wire::QueryObservation &out,
+        const std::shared_ptr<const NetworkCoordinator::Diagnostics> &logs={}) {
+        out.set_events(logs?logs->events.tail(32768):diagnostic(root/out.id()/"events.log",32768));
         out.set_coordinator_timings(diagnostic(root/out.id()/"coordinator-timings.json",8192));
         out.set_stage_statistics(diagnostic(root/out.id()/"stage-statistics.txt",8192));
-        out.set_task_timings(diagnostic(root/out.id()/"task-timings.log",32768));
+        out.set_task_timings(logs?logs->task_timings.tail(32768):diagnostic(root/out.id()/"task-timings.log",32768));
     }
     wire::QueryObservation observation(const Query &q) {
-        auto out=observation_snapshot(q);read_observation(out);return out;
+        auto out=observation_snapshot(q);read_observation(out,q.diagnostics);return out;
+    }
+    LogContext query_context(const Query &query) const {
+        LogContext context;context.request_id=query.id;context.query_id=query.execution_id;context.cursor_id=query.cursor_id;context.master_session=master_session;return context;
+    }
+    // Called at authoritative transitions under the registry mutex, never by
+    // polling RPCs. This bounded diagnostic state dies with its Query.
+    void query_event(const Query &q,const char *event) noexcept {
+        capture_log([&] {
+            LogRecord record("master","query_service",q.state=="failed"?"ERROR":"INFO",event);
+            record.context(query_context(q)).field("state",q.state).field("phase",q.phase_name())
+                .field("message",q.detail);
+            if(q.cleanup_reported && std::string(event)=="query_released")record.field("cleanup_recovered",uint64_t(1));
+            if(q.state=="failed")record.field("sqlstate",q.sqlstate);
+            if(q.state=="cancelled")record.field("sqlstate","57014");
+            emit_log(std::clog,std::move(record));
+        });
+    }
+    void query_state(Query &q) noexcept {
+        capture_log([&] {
+            const auto key=q.state+"/"+q.phase_name();
+            if(q.logged_state==key)return;
+            q.logged_state=key;query_event(q,"query_state");
+        });
+    }
+    void fetch_event(Query &q,const FetchResult &result,uint64_t sequence) noexcept {
+        capture_log([&] {
+            if(!result.error){q.last_fetch_error.clear();return;}
+            const auto key=std::to_string(sequence)+"/"+result.error->sqlstate+"/"+result.error->what();
+            if(q.last_fetch_error==key)return;
+            q.last_fetch_error=key;
+            LogRecord record("master","query_service","ERROR","result_fetch_failed");
+            record.context(query_context(q)).field("sequence",sequence).field("sqlstate",result.error->sqlstate)
+                .field("message",result.error->what());emit_log(std::clog,std::move(record));
+        });
     }
     void retain_failure_diagnostics(const Query &q) noexcept {
         if(q.state!="failed")return;
@@ -329,10 +377,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     else {write("aqe-diagnostics.json",text);aqe_status="retained";}
                 }
             } else if(error)aqe_status="unavailable";
-            const auto events=diagnostic(root/q.id/"events.log",32768);
+            const auto events=q.diagnostics?q.diagnostics->events.tail(32768):diagnostic(root/q.id/"events.log",32768);
             if(!events.empty())write("events-tail.log",events);
             std::ostringstream record;
             record<<"CSPARK_QUERY_FAILURE 1\nadvisory 1\nquery "<<std::quoted(q.id)
+                <<"\nmaster_session "<<std::quoted(master_session)
+                <<"\nexecution_query "<<std::quoted(q.execution_id)
                 <<"\nstate "<<std::quoted(q.state)<<"\nsqlstate "<<std::quoted(q.sqlstate)
                 <<"\nphase "<<std::quoted(q.phase_name())<<"\ncreated_ms "<<q.created_ms<<"\nstarted_ms "<<q.started_ms
                 <<"\nfinished_ms "<<q.finished_ms<<"\nerror "<<std::quoted(q.detail.substr(0,4096))
@@ -347,16 +397,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         } catch(...) {
             try {std::error_code ignored;fs::remove_all(root/".failure-diagnostics"/("."+q.id+".tmp"),ignored);}catch(...) {}
             // Diagnostics never prevent result release or change the original error.
-            try {std::cerr<<"query failure diagnostics unavailable query="<<q.id<<'\n';}catch(...) {}
+            try {log_stderr("master", "query_service", "WARN", "failure_diagnostics_unavailable", "query failure diagnostics unavailable", {}, query_context(q));}catch(...) {}
         }
     }
-    void report_cleanup_error(Query &q, const std::string &detail, std::unique_lock<std::mutex> &guard) {
-        if(q.cleanup_reported)return;
-        q.cleanup_reported=true;
-        const auto id=q.id;
-        guard.unlock();
-        try {std::cerr<<"query cleanup failed query="<<id<<": "<<detail<<'\n';}catch(...) {}
-        guard.lock();
+    void report_cleanup_error(Query &q, const std::string &detail, std::unique_lock<std::mutex> &) {
+        capture_log([&] {
+            if(q.cleanup_reported && q.last_cleanup_error==detail)return;
+            q.last_cleanup_error=detail;q.cleanup_reported=true;
+            log_stderr("master", "query_service", "WARN", "query_cleanup_failed", detail, {}, query_context(q));
+        });
     }
     void release(std::map<std::string,std::shared_ptr<Query>>::iterator found, std::unique_lock<std::mutex> &guard) {
         auto retained=found->second;auto &q=*retained;
@@ -383,6 +432,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     const auto target=fs::path(sink)/snapshot.id;
                     fs::create_directories(target);
                     for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "coordinator-intervals.json", "control-intervals.json", "stage-statistics.txt"}) {
+                        if(snapshot.diagnostics && !snapshot.diagnostics->owned_directory.empty() &&
+                            (std::string(name)=="events.log" || std::string(name)=="task-timings.log"))continue;
                         if (fs::exists(root/snapshot.id/name))
                             fs::copy_file(root/snapshot.id/name,target/name,fs::copy_options::overwrite_existing);
                     }
@@ -393,9 +444,19 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             for(const auto &owner:result_owners(snapshot)) {
                 try {NetworkClient(owner.second,std::max(3000,options.rpc_timeout_ms))
                     .release_results(owner.first.second,snapshot.remote_files.front().identity.query_id);}
-                catch (...) {}
+                catch(const std::exception &error) {
+                    capture_log([&] {auto context=query_context(snapshot);context.worker=owner.second.str();context.incarnation=owner.first.second;
+                        log_stderr("master","query_service","WARN","remote_result_release_unconfirmed",error.what(),{},context);});
+                }
+                catch (...) {query_event(snapshot,"remote_result_release_unconfirmed");}
             }
             fs::remove_all(root/snapshot.id);
+            if(snapshot.diagnostics && !snapshot.diagnostics->owned_directory.empty()) {
+                fs::path archive;
+                if(const auto *sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");sink && *sink)archive=fs::path(sink)/snapshot.id;
+                retire_log_files({snapshot.diagnostics->events,snapshot.diagnostics->task_timings},
+                    snapshot.diagnostics->owned_directory,std::move(archive));
+            }
         } catch(const std::exception &e) {
             guard.lock();q.releasing=false;
             report_cleanup_error(q,e.what(),guard);
@@ -411,6 +472,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(observations.size()>16)observations.pop_front();
         } catch (...) {}
         result_reserved-=q.result_reserved;q.result_reserved=0;
+        query_event(q,"query_released");
         queries.erase(found);
     }
     void cleanup_expired(const std::shared_ptr<Query> &q) {
@@ -424,6 +486,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 guard.unlock();
                 if(cursor)cursor->close();
                 guard.lock();
+                if(cursor && !q->cursor_close_reported){q->cursor_close_reported=true;query_event(*q,"result_cursor_closed");}
                 found=queries.find(q->id);
                 if(found!=queries.end() && found->second==q && !q->execution &&
                     q->state!="running" && !q->releasing) release(found,guard);
@@ -452,6 +515,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 for(auto it=q.renewing.begin();it!=q.renewing.end();) {
                     if(it->second.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
                         const auto error=it->second.get();
+                        auto &owner=q.result_renewals.at(it->first);
+                        capture_log([&] {
+                            if(owner.renewal_error==error)return;
+                            owner.renewal_error=error;
+                            auto context=query_context(q);context.worker=owner.owner.str();context.incarnation=owner.incarnation;
+                            log_stderr("master","query_service",error.empty()?"INFO":"WARN",
+                                error.empty()?"result_lease_recovered":"result_lease_renewal_failed",error,{},context);
+                        });
                         const auto next=now+std::chrono::milliseconds(error.empty()?consumption.result_renew_ms:
                             std::min(consumption.result_renew_ms,60000));
                         q.renewal_due.emplace(next,it->first);it=q.renewing.erase(it);
@@ -475,7 +546,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     q.renewing.emplace(index,work->share());q.renewal_due.erase(q.renewal_due.begin());
                 }
                 if(q.publication_in_progress() || (!q.release_requested && !q.expired && now<q.deadline))continue;
-                if(now>=q.deadline)q.expired=true;
+                if(now>=q.deadline && !q.expired){q.expired=true;query_event(q,"query_expired");}
                 if(q.cleanup_pending || q.releasing || (q.cancel_accepted && (q.execution || q.state=="running")))continue;
                 auto work=cleanup_pool->submit([this,retained=item.second] {cleanup_expired(retained);});
                 if(work)q.cleanup_pending=true;
@@ -531,9 +602,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 auto q=std::make_shared<Query>(); q->id=id;q->partitions=partitions;
                 q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);q->plan_wire=std::move(wire);q->principal=std::move(principal);
                 renew(*q);
+                query_state(*q);
                 if(cancelled_ids.count(id)) {q->cancel_accepted=true;q->state="cancelled";}
                 else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
-                queries.emplace(id,q);wake.notify_all();
+                queries.emplace(id,q);query_state(*q);wake.notify_all();
             }
             response.state="accepted";return response;
         }
@@ -550,24 +622,25 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if(command=="observe") {
             int live_count=0;
+            std::vector<std::shared_ptr<const NetworkCoordinator::Diagnostics>> log_snapshots;
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 std::vector<const Query *> live;for(const auto &entry:queries)live.push_back(entry.second.get());
                 std::sort(live.begin(),live.end(),[](auto a,auto b){return a->created_ms>b->created_ms;});
                 if(live.size()>16)live.resize(16);
                 response.observations.set_observed_at_ms(now_ms());
-                for(const auto *q:live)*response.observations.add_queries()=observation_snapshot(*q);
+                for(const auto *q:live){*response.observations.add_queries()=observation_snapshot(*q);log_snapshots.push_back(q->diagnostics);}
                 live_count=response.observations.queries_size();
                 for(auto it=observations.rbegin();it!=observations.rend();++it)*response.observations.add_queries()=it->second;
             }
             // Advisory files may disappear during release. They never retain a
             // Query or hold up admission/cancellation under the registry lock.
-            for(int i=0;i<live_count;++i)read_observation(*response.observations.mutable_queries(i));
+            for(int i=0;i<live_count;++i)read_observation(*response.observations.mutable_queries(i),log_snapshots[i]);
             return response;
         }
         if (command=="diagnostics") {
             std::ostringstream out;
-            out << scheduling_queue.describe() << '\n' << registry.describe();
+            out << scheduling_queue.describe() << '\n' << registry.describe()<<"\nCSPARK_LOGGING 1 "<<logging_status_json();
             std::lock_guard<std::mutex> guard(mutex);
             out << "\nCSPARK_RESULT_STAGING 1 " << consumption.result_staging_bytes << ' ' << result_reserved;
             out << "\nCSPARK_QUERIES 1 " << queries.size();
@@ -600,7 +673,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             require(!q.partitioned_result,"remote result selection missing");
                             q.cursor=std::make_shared<ResultCursor>(result_instance,(root/q.id/"result.parquet").string(),ResultDescriptor{q.key,q.result_schema,limits});
                         }
-                        q.cursor_id=cursor_id;
+                        q.cursor_id=cursor_id;query_event(q,"result_cursor_opened");
                     }
                     require(q.cursor_id==cursor_id && !q.cursor->closed() &&
                         q.cursor->descriptor().limits.rows==limits.rows && q.cursor->descriptor().limits.bytes==limits.bytes,"result cursor conflict/closed");
@@ -612,20 +685,26 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         require(q.fetching_sequence==sequence,"another result sequence is pending");
                         if(q.fetching.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
                             return pending(sequence);
-                        auto ready=q.fetching;q.fetching={};return fetched(*ready.get(),sequence);
+                        auto ready=q.fetching;q.fetching={};const auto result=ready.get();fetch_event(q,*result,sequence);return fetched(*result,sequence);
                     }
                     auto work=fetch_pool->submit([cursor,sequence] {return fetch_response(cursor,sequence);});
                     if(work) {
                         q.fetching_sequence=sequence;q.fetching=work->share();
                         if(q.fetching.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
-                            auto ready=q.fetching;q.fetching={};return fetched(*ready.get(),sequence);
+                            auto ready=q.fetching;q.fetching={};const auto result=ready.get();fetch_event(q,*result,sequence);return fetched(*result,sequence);
                         }
                     }
                     return pending(sequence);
                 }
             }
             if(command=="open_result"){response.descriptor=protobuf::to_wire(cursor->descriptor());return response;}
-            cursor->close();response.state="closed";return response;
+            cursor->close();
+            {std::lock_guard<std::mutex> lock(mutex);const auto found=queries.find(id);
+                if(found!=queries.end() && found->second->cursor==cursor && !found->second->cursor_close_reported) {
+                    found->second->cursor_close_reported=true;query_event(*found->second,"result_cursor_closed");
+                }
+            }
+            response.state="closed";return response;
         }
         require(command=="status" || command=="query_status" || command=="cancel" || command=="release","unknown command");
         const auto id=call.id; identity(id);
@@ -884,6 +963,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     // Caller holds the query registry mutex after deciding the execution outcome.
     void finish_execution(Query &q) {
+        query_state(q);
         q.finished_ms=now_ms();
         scheduling_queue.close(q.ticket);
         q.execution.reset();
@@ -922,7 +1002,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         {
             std::lock_guard<std::mutex> guard(mutex);
             if(q->cancel_accepted)return;
-            q->state="running";q->phase=QueryPhase::Planning;q->started_ms=now_ms();
+            q->state="running";q->phase=QueryPhase::Planning;q->started_ms=now_ms();query_state(*q);
         }
         try {
             const auto planning_started=std::chrono::steady_clock::now();
@@ -939,14 +1019,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto planning_ns=elapsed_ns(planning_started);
             intervals.record("planning",planning_started);
             const auto initialization_started=std::chrono::steady_clock::now();
-            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
+            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler,root/".query-logs");
             const auto initialization_ns=elapsed_ns(initialization_started);
             intervals.record("initialization",initialization_started);
             auto description=describe_plan(plan);
             bool cancel_after_install=false;
             {
                 std::lock_guard<std::mutex> guard(mutex);
-                q->execution=execution;q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);
+                q->execution=execution;q->diagnostics=execution->diagnostics();q->execution_id=execution->query_id();q->phase=QueryPhase::Execution;q->execution_plan=std::move(description);query_state(*q);
                 cancel_after_install=q->cancel_accepted || stopping;
             }
             if(cancel_after_install)execution->request_cancel();
@@ -956,7 +1036,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     std::unique_lock<std::mutex> guard(mutex);
                     wake.wait(guard,[&] { return q->cancellation_checks==0; });
                     if(q->cancel_accepted || stopping)throw Cancelled();
-                    q->phase=QueryPhase::Publication;
+                    q->phase=QueryPhase::Publication;query_state(*q);
                 }
                 // No Query mutex held across the native transaction RPC. Once
                 // publication begins, cancel/lease/shutdown cannot claim rollback.
@@ -1000,7 +1080,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             auto fingerprint=fingerprint_local_file(result);
             auto result_key="result-"+token();
-            if(!q->partitioned_result)server->publish(result_key,result);
+            if(!q->partitioned_result)server->publish(result_key,result,std::make_shared<const LogContext>(query_context(*q)));
             std::lock_guard<std::mutex> guard(mutex);
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.

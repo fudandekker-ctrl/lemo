@@ -238,6 +238,11 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
     *result.mutable_spec() = to_wire(value.spec);
     for (const auto &item : value.files) *result.add_files() = to_wire(item);
     if (value.publication) *result.mutable_publication() = to_wire(*value.publication);
+    if (!value.log_context.request_id.empty() || value.log_context.stage_round || !value.log_context.master_session.empty()) {
+        result.mutable_log_context()->set_request_id(value.log_context.request_id);
+        result.mutable_log_context()->set_stage_round(value.log_context.stage_round);
+        result.mutable_log_context()->set_master_session(value.log_context.master_session);
+    }
     result.set_registration(value.registration);
     for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
@@ -248,6 +253,14 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
     decoded.spec = from_wire(value.spec());
     for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
     if (value.has_publication()) decoded.publication = from_wire(value.publication());
+    // Malformed advisory text is ignored, never a reason to reject computation.
+    if (value.has_log_context()) {
+        if (wire_text::valid_key(value.log_context().request_id()))
+            decoded.log_context.request_id = value.log_context().request_id();
+        decoded.log_context.stage_round = value.log_context().stage_round();
+        if(wire_text::valid_key(value.log_context().master_session()))
+            decoded.log_context.master_session=value.log_context().master_session();
+    }
     decoded.registration = value.registration();
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);
     for (int i = 0; i < unknown.field_count(); ++i)
