@@ -74,7 +74,7 @@ IS DISTINCT FROM / IS NOT DISTINCT FROM 和六种布尔真值测试返回 BOOLEA
 
 GREATEST/LEAST 忽略 NULL，全 NULL 返回 NULL，使用显式共同类型。CONCAT_WS 仅分隔符决定 NULL 性，跳过 NULL 内容并保留空串；单参数重载由 managed PG 兼容注册；已支持的标量内容参数由固定 DuckDB Binder 完成文本转换，显式 VARIADIC 数组仍拒绝。
 
-LPAD/RPAD 采用固定 DuckDB 内置函数，按 Unicode 码点处理长度，负长度按零处理；空填充可用于截断，但需要扩长时报告 insufficient padding。NULL 传播和结果字符串大小上限由同一内核检查。REPEAT 按 UTF8 字节重复、非正次数为空串、严格 NULL 传播，并在分配前检查 PG 实际字节上限 1073741819；不表示 BINARY/ARRAY 重复已开放。
+LPAD/RPAD 采用固定 DuckDB 内置函数，按 Unicode 码点处理长度，负长度按零处理；空填充可用于截断，但需要扩长时报告 insufficient padding。NULL 传播和结果字符串大小上限由同一内核检查。REPEAT 同样采用固定 DuckDB 内置函数，按 UTF8 字节重复、非正次数为空串、严格 NULL 传播，结果受内核字符串大小上限约束；不表示 BINARY/ARRAY 重复已开放。
 
 LOWER/UPPER 使用固定 DuckDB 的 Unicode 大小写转换，前端仍检查已准入的 C collation/字符分类；详见[差异清单](type-semantics-differences.md#semantic-baseline-migration)。浮点 ROUND 保留 PG ties-even 等兼容差异，见[差异清单](type-semantics-differences.md)。cspark 的关系改写仍保留显式兼容求值边界；任务内 LIMIT、TopK、HAVING 和输出裁剪服从固定 DuckDB 的优化及错误处理，允许消除未消费计算。不得以强制中间物化重新求值已消除的子树。
 

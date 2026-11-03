@@ -28,13 +28,6 @@ from native_oracle_sql import native_count_sql as oracle_count_sql,native_numeri
 ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
-def native_subquery_wire(wire):
-    assert wire.startswith('CSPARK_NATIVE_QUERY '),wire
-    composition=shlex.split(wire)[2]
-    assert composition.startswith('CSPARK_NATIVE_COMPOSITION ') and '{QUERY' not in composition,composition
-    assert any(line.startswith('subqueries ') and int(line.split()[1])>0 for line in composition.splitlines()),composition
-    return composition
-
 def bind_test_source(socket_path, relation, source, schema='business'):
     """Use the CLI's SQL and fresh backends, without launching Python/psql per table."""
     def execute(sql):
@@ -49,22 +42,6 @@ def bind_test_source(socket_path, relation, source, schema='business'):
     ddl=execute('SELECT pg_catalog.cspark_source_ddl('+','.join(literal(s) for s in [schema,relation,source])+')')
     assert len(ddl)==1 and len(ddl[0])==1 and ddl[0][0],ddl
     execute('BEGIN; CREATE SCHEMA IF NOT EXISTS '+identifier(schema)+'; '+ddl[0][0]+'; COMMIT')
-
-def assert_shared_hash_join(physical):
-    exchanges=[shlex.split(line) for line in physical.splitlines()
-               if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line]
-    assert len(exchanges)==1,physical
-    exchange=exchanges[0][1]
-    stage=None;task=None;reads={}
-    for line in physical.splitlines():
-        fields=shlex.split(line) if line.startswith(('stage ','task ','read_port ')) else []
-        if fields and fields[0]=='stage':stage=int(fields[1])
-        elif fields and fields[0]=='task':task=int(fields[1])
-        elif fields and fields[0]=='read_port' and fields[3]=='2' and fields[5]==exchange:
-            reads.setdefault((stage,task),set()).add(int(fields[1]))
-    # Both Join sides retain separate read ports into the same three buckets.
-    assert len(reads)==3 and {task for _,task in reads}=={0,1,2},physical
-    assert all(len(ports)==2 for ports in reads.values()),physical
 
 # These focused cases do not consume the original-schema TPC-DS fixtures.
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
@@ -4646,11 +4623,11 @@ print(json.dumps(result))
             query('PREPARE repeat_argument(integer,text) AS SELECT REPEAT($2,$1) AS r FROM business.items WHERE id=1')
             for args_sql,expected in [("3,'你好'",[['你好你好你好']]),("-2,'x'",[['']]),("2147483647,''",[['']]),("2147483647,NULL",[[None]]),("NULL,'x'",[[None]])]:
                 assert query('EXECUTE repeat_argument('+args_sql+')')==expected,(args_sql,expected)
-            for args_sql,message in [("2147483647,'你好'",'repeat result too large'),("2147483648,'x'",'out of range')]:
-                rows,errors,_,_=client.query('EXECUTE repeat_argument('+args_sql+')');assert not rows and errors and message in errors[0]['M'],(rows,errors)
+            for args_sql,message in [("2147483647,'你好'",'maximum supported string size'),("2147483648,'x'",'out of range')]:
+                rows,errors,_,_=client.query('EXECUTE repeat_argument('+args_sql+')');assert not rows and errors and message in errors[0]['M'].lower(),(rows,errors)
             query('DEALLOCATE repeat_argument')
             rows,errors,_,_=client.query('SELECT REPEAT(label,mod(1,id-id)) FROM business.items')
-            assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
             rows,errors,desc,_=client.query('SELECT REPEAT(label,2) AS r FROM business.items LIMIT 1');assert not errors and desc,(errors,desc)
             offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==25
             for sql in ["SELECT REPEAT(label,1.5) FROM business.items","SELECT REPEAT(id,2) FROM business.items","SELECT REPEAT(label) FROM business.items"]:

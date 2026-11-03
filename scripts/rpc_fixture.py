@@ -93,7 +93,6 @@ def inventory_text(v):
 
 
 def manifest_text(v):return convert('encode-manifest',v.SerializeToString())
-def plan_text(v):return convert('encode-plan',v.SerializeToString())
 
 
 def metadata_table(t):
