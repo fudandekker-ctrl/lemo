@@ -105,7 +105,7 @@ DECIMAL AVG 使用 DuckDB 原生 Average，保留 DECIMAL 参数；非 DECIMAL �
 
 STDDEV 等统计采用固定 DuckDB 2.0.0 的 DOUBLE 状态与错误规则；STDDEV_SAMP 的 NaN/Infinity 混合有限值输入返回 NaN（1.4.3 的相同场景曾报 out-of-range）。统计值保持完整组计算，尚无一般中心矩跨 Task 合并协议；浮点累加次序不承诺任意数据逐位一致。
 
-CORR 的单对/零方差按 PG 规范化为 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 cspark 错误。该反例来自 DuckDB 1.4.3 的相关标量场景，不据此断言 2.0.0 仍有相同问题；独立计数只核对两参数均非 NULL 的行，不能放宽结果比较。
+CORR 采用固定 DuckDB 2.0.0：没有有效输入对时返回 NULL，单个有效输入对和零方差返回 NaN；非有限输入的结果或错误也遵循该内核，不再将 NaN 规范化为 PG 的 NULL。REGR_COUNT 保留 PG DOUBLE 输入，空组/帧与关联未匹配为 0；固定 DuckDB 的关联标量未匹配曾返回 NULL。对应专项采用独立 COUNT(CASE...) 核对，不能把参考引擎差异直接当作 cspark 错误。该反例来自 DuckDB 1.4.3 的相关标量场景，不据此断言 2.0.0 仍有相同问题；独立计数只核对两参数均非 NULL 的行，不能放宽结果比较。
 
 REGR_AVGX/AVGY DISTINCT 按 PG 原双参数对去重；Spark ReplaceExpressions 后的单 guarded Average 可能具有不同域。例如 (y,x)=(1,1),(2,1),(3,3)，整对域 AVGX=5/3，AVG(DISTINCT x)=2。保留这一区别，不能宣称全部 Spark DISTINCT 等价。
 

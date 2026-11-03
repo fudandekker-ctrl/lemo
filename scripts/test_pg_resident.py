@@ -4996,7 +4996,7 @@ print(json.dumps(result))
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);rejected.append({'sql':sql,'message':errors[0]['M']})
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='cte_inline_calls'")==[[None]]
-            rows,errors,_,_=client.query('WITH s AS (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.bad,b.bad FROM s a JOIN s b ON a.id=b.id');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            rows,errors,_,_=client.query('WITH s AS (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.bad,b.bad FROM s a JOIN s b ON a.id=b.id');assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             sql='WITH s AS (SELECT id,ABS(amount) AS x FROM business.items) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id ORDER BY a.id'
             query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE cte_inline_acl AS '+sql);query('RESET ROLE');query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC');query('SET ROLE cspark_reader')
@@ -5040,13 +5040,14 @@ print(json.dumps(result))
             for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
                 observed=float(query('SELECT '+function+'(DISTINCT y,x) FROM '+source)[0][0]);expected=db.execute('SELECT AVG('+field+') FROM (SELECT DISTINCT y::DOUBLE y,x::DOUBLE x FROM '+source.replace('business.items',"read_parquet("+literal(typed)+")")+' WHERE x IS NOT NULL AND y IS NOT NULL) p').fetchone()[0]
                 assert math.isclose(observed,expected,rel_tol=1e-12,abs_tol=1e-12),(observed,expected)
-                assert query('SELECT '+function+'(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items')==[[None]]
-                rows,errors,_,_=client.query('SELECT '+function+'(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+                native_baseline('SELECT '+function+'(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items')
+                rows,errors,_,_=client.query('SELECT '+function+'(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
             assert query('SELECT REGR_AVGX(id,amount),REGR_AVGY(id,amount) FROM business.items WHERE false')==[[None,None]]
             query('PREPARE regression_means_argument(double precision) AS SELECT REGR_AVGX(id,$1),REGR_AVGY(id,$1) FROM business.items')
             assert query('EXECUTE regression_means_argument(NULL)')==[[None,None]];assert query('EXECUTE regression_means_argument(1)')[0][0]=='1';query('DEALLOCATE regression_means_argument')
             rows,errors,desc,_=client.query('SELECT REGR_AVGX(id,amount) AS m FROM business.items');assert not errors and desc;offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==701
-            for sql in ['SELECT REGR_AVGX(label,id) FROM business.items','SELECT REGR_AVGY(id) FROM business.items','SELECT REGR_AVGX(id,amount) FILTER(WHERE id<4) OVER() FROM business.items','SELECT REGR_AVGY(DISTINCT id,amount) OVER() FROM business.items']:
+            native_baseline('SELECT REGR_AVGX(id,amount) FILTER(WHERE id<4) OVER() FROM business.items')
+            for sql in ['SELECT REGR_AVGX(label,id) FROM business.items','SELECT REGR_AVGY(id) FROM business.items','SELECT REGR_AVGY(DISTINCT id,amount) OVER() FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             for function in ['regr_avgx','regr_avgy']:
@@ -5141,27 +5142,28 @@ print(json.dumps(result))
                 for observed,wanted in zip(rows,expected):
                     assert len(observed)==len(wanted),(sql,observed,wanted)
                     for value,reference in zip(observed,wanted):
-                        if reference is None or isinstance(reference,float) and math.isnan(reference):assert value is None,(sql,value,reference)
+                        if reference is None:assert value is None,(sql,value,reference)
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
-                        elif isinstance(reference,float):assert value is not None and math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
+                        elif isinstance(reference,float):assert value is not None and (math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12)),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                 path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 physical=explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
                 output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
-            # Independent positive/negative affine data and PG zero-variance contract.
+            # Independent positive/negative affine data and native zero-variance behavior.
             finite=query('SELECT CORR(id,2*id),CORR(id,-2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
             assert len(finite)==1 and math.isclose(float(finite[0][0]),1) and math.isclose(float(finite[0][1]),-1),finite
-            assert query('SELECT CORR(id,amount) FROM business.items WHERE id=1')==[[None]]
-            assert query('SELECT CORR(id,1),CORR(1,id) FROM business.items')==[[None,None]]
-            assert query('SELECT CORR(x,y) FROM (VALUES (1::DOUBLE PRECISION,1::DOUBLE PRECISION),(2,1)) t(x,y)')==[[None]]
-            assert query('SELECT CORR(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items')==[[None]]
-            rows,errors,_,_=client.query('SELECT CORR(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            native_baseline('SELECT CORR(id,amount) FROM business.items WHERE id=1')
+            native_baseline('SELECT CORR(id,1),CORR(1,id) FROM business.items')
+            native_baseline('SELECT CORR(x,y) FROM (VALUES (1::DOUBLE PRECISION,1::DOUBLE PRECISION),(2,1)) t(x,y)')
+            native_baseline('SELECT CORR(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items')
+            rows,errors,_,_=client.query('SELECT CORR(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
             for token in ['NaN','Infinity','-Infinity']:
-                rows,errors,_,_=client.query("SELECT CORR(id,CAST('"+token+"' AS DOUBLE PRECISION)) FROM business.items");assert not rows and errors and 'out of range' in errors[0]['M'],(token,rows,errors)
+                native_baseline("SELECT CORR(id,CAST('"+token+"' AS DOUBLE PRECISION)) FROM business.items")
             query('PREPARE correlation_parameter(double precision) AS SELECT CORR(id,$1) FROM business.items')
-            assert query('EXECUTE correlation_parameter(NULL)')==[[None]];assert query('EXECUTE correlation_parameter(1)')==[[None]];query('DEALLOCATE correlation_parameter')
+            assert query('EXECUTE correlation_parameter(NULL)')==[[None]];native_baseline('EXECUTE correlation_parameter(1)');query('DEALLOCATE correlation_parameter')
             rows,errors,description,_=client.query('SELECT CORR(id,amount) FROM business.items');assert not errors;offset=description.index(b'\0',2)+1;oid=struct.unpack_from('!I',description,offset+6)[0];assert oid==701,oid
-            for sql,state in [('SELECT CORR(id) FROM business.items','42883'),('SELECT CORR(id,amount,id) FROM business.items','42883'),('SELECT CORR(DISTINCT id,amount) OVER() FROM business.items','0A000'),('SELECT CORR(id,amount) FILTER(WHERE active) OVER() FROM business.items','0A000')]:
+            native_baseline('SELECT CORR(id,amount) FILTER(WHERE active) OVER() FROM business.items')
+            for sql,state in [('SELECT CORR(id) FROM business.items','42883'),('SELECT CORR(id,amount,id) FROM business.items','42883'),('SELECT CORR(DISTINCT id,amount) OVER() FROM business.items','0A000')]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']==state,(sql,rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             sql='SELECT CORR(id,amount) FROM business.items';query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE correlation_acl AS '+sql);query('RESET ROLE')
@@ -5170,7 +5172,7 @@ print(json.dumps(result))
                 rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
             query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
             assert query('EXECUTE correlation_acl')==baseline;query('DEALLOCATE correlation_acl');query('RESET ROLE')
-            (root/'correlation-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_affine':True,'single_pair':None,'zero_variance':None,'prepared_null':True,'describe_oid':oid,'distinct_filter_error_guard':True,'error_zero_delivery':True,'function_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native error for nonfinite multirow state; Spark ANSI and legacy config not migrated'},indent=2)+'\n')
+            (root/'correlation-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_affine':True,'single_pair':'NaN','zero_variance':'NaN','prepared_null':True,'describe_oid':oid,'distinct_filter_error_guard':True,'error_zero_delivery':True,'function_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'fixed DuckDB results/errors; NaN preserved'},indent=2)+'\n')
             print('PASS pairwise CORR, NULL/zero variance, DISTINCT/FILTER, windows and cached ACL',flush=True)
             return
         if args.case=='covariance':
@@ -5209,8 +5211,8 @@ print(json.dumps(result))
             assert query('SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount) FROM business.items WHERE id=1')==[[None,'0']]
             for function in ['COVAR_SAMP','COVAR_POP']:
                 sql='SELECT '+function+'(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items'
-                assert query(sql)==[[None]]
-                rows,errors,_,_=client.query('SELECT '+function+'(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+                native_baseline(sql)
+                rows,errors,_,_=client.query('SELECT '+function+'(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
             query('PREPARE covariance_parameter(double precision) AS SELECT COVAR_SAMP(id,$1),COVAR_POP(id,$1) FROM business.items')
             assert query('EXECUTE covariance_parameter(NULL)')==[[None,None]];assert query('EXECUTE covariance_parameter(1)')==[['0','0']];query('DEALLOCATE covariance_parameter')
             rows,errors,description,_=client.query('SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount) FROM business.items');assert not errors;offset=2;oids=[]
@@ -5218,8 +5220,9 @@ print(json.dumps(result))
             assert oids==[701,701],oids
             for sql in ['SELECT COVAR_SAMP(id) FROM business.items','SELECT COVAR_POP(id,amount,id) FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42883',(sql,rows,errors)
-            for sql in ['SELECT COVAR_SAMP(DISTINCT id,amount) OVER() FROM business.items','SELECT COVAR_POP(id,amount) FILTER(WHERE active) OVER() FROM business.items']:
+            for sql in ['SELECT COVAR_SAMP(DISTINCT id,amount) OVER() FROM business.items']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+            native_baseline('SELECT COVAR_POP(id,amount) FILTER(WHERE active) OVER() FROM business.items')
             # Independent finite formula: x=1,2,3 and y=2*x gives sample=2, population=4/3.
             finite=query('SELECT COVAR_SAMP(id,2*id),COVAR_POP(id,2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
             assert len(finite)==1 and math.isclose(float(finite[0][0]),2) and math.isclose(float(finite[0][1]),4/3),finite

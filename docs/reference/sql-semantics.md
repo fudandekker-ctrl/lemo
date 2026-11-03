@@ -50,9 +50,9 @@ LAG/LEAD 由原生片段执行：已有类型的一至三个参数，INTEGER 正
 
 COUNT 返回非空 BIGINT；无分组空输入 COUNT=0，其他现有聚合通常为 NULL；普通分组空输入无组。SUM(integer/DECIMAL) 为 DECIMAL(38,s)，DOUBLE SUM 保持 DOUBLE；MIN/MAX 保留输入类型。完整规则见[聚合参考](aggregation.md)。
 
-多参数 COUNT 按整行参数的非 NULL 条件计数；DISTINCT 按整个参数向量去重，不能用 ROW 包装替代该 NULL 契约。普通 COUNT 可沿既有 partial/merge，DISTINCT 和 complete-only 混合保留完整组。FILTER 保护各个可失败输入，同时保留全被过滤的组，不提前计算被屏蔽参数。
+多参数 COUNT 按整行参数的非 NULL 条件计数；DISTINCT 按整个参数向量去重，不能用 ROW 包装替代该 NULL 契约。普通 COUNT 可沿既有 partial/merge，DISTINCT 和 complete-only 混合保留完整组。FILTER 保留全被过滤的组；参数求值和错误遵循固定 DuckDB，不保证被过滤行的参数不会求值，详见[聚合参考](aggregation.md#filter去重及权限)。
 
-COVAR/CORR/REGR_AVGX/REGR_AVGY 使用成对非 NULL 输入与 nullable DOUBLE；统计最终值不当作可加状态。CORR 对零方差按 PG 规范为 NULL。REGR_COUNT 降低为既有双参数 COUNT，空域和未匹配关联行返回 0；保留 PG DOUBLE 参数绑定，不能宣称大整数先转 DOUBLE 后仍精确。
+COVAR/CORR/REGR_AVGX/REGR_AVGY 使用成对非 NULL 输入与 nullable DOUBLE；统计最终值不当作可加状态。CORR 的单对/零方差及非有限值行为见[差异清单](type-semantics-differences.md#精度统计与成对去重)。REGR_COUNT 降低为既有双参数 COUNT，空域和未匹配关联行返回 0；保留 PG DOUBLE 参数绑定，不能宣称大整数先转 DOUBLE 后仍精确。
 
 REGR_AVGX/AVGY DISTINCT 保留 PG 整对去重域，不等同 AVG(DISTINCT x/y)。BOOL_AND/EVERY、BOOL_OR 复用既有 MIN/MAX 等价降低，不据此开放任意自定义聚合。原函数 EXECUTE 权限在降低后仍须复核。
 
