@@ -188,6 +188,26 @@ void values_runtime_contracts() {
     }
     require(feature,"VALUES capability fixture was optimized away");
 }
+void partitioned_subquery_stability_contracts() {
+    // Context-stable functions are constant only within one DuckDB connection,
+    // not necessarily across this query's independent Worker task contexts.
+    for(const auto stability:{d::FunctionStability::CONSISTENT,d::FunctionStability::VOLATILE,d::FunctionStability::CONSISTENT_WITHIN_QUERY}) {
+        d::DuckDB database(nullptr);d::Connection connection(database);
+        cspark::register_native_fragment_source(connection,source_a());
+        cspark::register_native_fragment_source(connection,source_b());
+        execute(connection,"PRAGMA disable_optimizer");
+        connection.context->RunFunctionInTransaction([&] {
+            d::ScalarFunction function(d::Identifier("closed_region_identity"),{d::LogicalType::BIGINT},d::LogicalType::BIGINT,
+                d::ScalarFunction::UnaryFunction<int64_t,int64_t,TestIdentity>);
+            function.SetStability(stability);d::CreateScalarFunctionInfo info(std::move(function));
+            d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
+        });
+        auto plan=cspark::plan_native_query(connection,parse(connection,
+            "SELECT closed_region_identity(x.k),y.label FROM cspark_fragment_input_1() x CROSS JOIN cspark_fragment_input_2() y"));
+        require(bool(cspark::native_subquery_probe_path(*plan.root))==(stability==d::FunctionStability::CONSISTENT),
+            "closed region confused per-context stability with cross-task repeatability");
+    }
+}
 void roundtrip_contracts() {
     const std::string sql = "SELECT x.k AS renamed, x.v+1 AS adjusted, upper(y.label) AS tag "
         "FROM cspark_fragment_input_1() x JOIN cspark_fragment_input_2() y ON x.k=y.k "
@@ -759,6 +779,7 @@ void optimizer_contract(){
 }
 int main() {
     try {
+        partitioned_subquery_stability_contracts();
         values_runtime_contracts();
         roundtrip_contracts();
         intermediate_batches_contract();

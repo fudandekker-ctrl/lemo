@@ -36,6 +36,10 @@ struct LowerContext : VisitContext {
                 dependency.replicated_input = input.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port;
             if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin)
                 dependency.replicated_input = input.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port;
+            if(node.kind()==PhysicalNodeKind::ClosedSubquery) {
+                const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(node).parameters();
+                dependency.replicated_input=spec.stream_port && input.port!=*spec.stream_port;
+            }
             if (node.kind() == PhysicalNodeKind::RangeRoute)
                 dependency.replicated_input = input.port == node.inputs()[1].port;
             if (dependency_kind != DependencyKind::Narrow) dependency.exchange = node.id();
@@ -108,7 +112,15 @@ public:
         c.add(node, c.parent(node, 0).partitions);
     }
     void visit(const ClosedSubqueryNode &node, VisitContext &context) override {
-        auto &c = get(context);
+        auto &c = get(context);const auto &spec=node.parameters();
+        if(spec.stream_port) {
+            const PhysicalRDD *stream=nullptr;
+            for(size_t side=0;side<node.inputs().size();++side) {
+                if(node.inputs()[side].port==*spec.stream_port)stream=&c.parent(node,side);
+                else require(c.parent(node,side).partitions==std::vector<uint32_t>{0},"closed subquery replica domain is incomplete");
+            }
+            require(stream,"closed subquery outer domain missing");c.add(node,stream->partitions);return;
+        }
         for (size_t side = 0; side < node.inputs().size(); ++side)
             require(c.parent(node, side).partitions == std::vector<uint32_t>{0},
                 "closed subquery requires complete Single parents");

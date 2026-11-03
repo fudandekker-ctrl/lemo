@@ -134,7 +134,17 @@ public:
     }
     void visit(const DistinctNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
     void visit(const SetOperationNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
-    void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override {
+        auto &c=context(ctx);const auto &spec=node.parameters();
+        if(!spec.stream_port) {complete(node,c);return;}
+        for(const auto &input:node.inputs()) {
+            auto r=any(input.port);
+            if(input.port!=*spec.stream_port)r.distribution.kind=DistributionKind::Broadcast;
+            c.requirements.push_back(r);
+            if(c.children)require(distribution_satisfies(c.children->at(input.port),r.distribution),"closed subquery build is not complete and replicated");
+        }
+        // Output belongs to the outer task domain, without a Hash/order claim.
+    }
     void visit(const SharedBoundaryNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
     void visit(const SharedReadNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
     void visit(const UnionAllNode &node, VisitContext &ctx) override {

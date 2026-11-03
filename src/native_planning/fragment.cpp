@@ -39,6 +39,7 @@
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
@@ -996,6 +997,85 @@ NativePartitionContract map_contract(d::LogicalOperator &root, uint32_t probe,
     result.build_ports.assign(expected.begin(), expected.end());
     return result;
 }
+// A closed scalar failure guard is intentionally volatile in DuckDB to stop
+// folding. It has no observable effect on successful rows. Verify the actual
+// pinned builtin callback and exact native message; arbitrary error/volatile
+// functions cannot borrow this exception.
+bool scalar_cardinality_guard(const d::BoundFunctionExpression &call) {
+    if(call.Function().GetName().GetIdentifierName()!="error" || call.GetChildren().size()!=1 ||
+        call.GetChildren()[0]->GetExpressionClass()!=d::ExpressionClass::BOUND_CONSTANT)return false;
+    const auto &message=call.GetChildren()[0]->Cast<d::BoundConstantExpression>().GetValue();
+    if(message.type()!=d::LogicalType::VARCHAR || message.IsNull() || message.GetValue<d::string>()!=
+        "More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to previous behavior of returning a random row.")return false;
+    static const auto builtin=[] {
+        d::DuckDB database(nullptr);d::Connection connection(database);d::shared_ptr<const d::ScalarFunction> function;
+        connection.context->RunFunctionInTransaction([&] {
+            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,"system","main","error");
+            function=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::VARCHAR});
+        });return function;
+    }();
+    using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
+    const auto actual=call.Function().GetFunctionCallback(),expected=builtin->GetFunctionCallback();
+    const auto a=actual.target<Callback>(),b=expected.target<Callback>();
+    return a && b && *a==*b;
+}
+bool repeatable_subquery(d::LogicalOperator &root) {
+    bool safe=true;
+    const auto expression=[&](const auto &self,const d::Expression &value)->void {
+        if(value.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
+            const auto &call=value.Cast<d::BoundFunctionExpression>();
+            if(call.Function().GetStability()!=d::FunctionStability::CONSISTENT && !scalar_cardinality_guard(call))safe=false;
+        }
+        if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY ||
+            (value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF && value.Cast<d::BoundColumnRefExpression>().Depth()))safe=false;
+        d::ExpressionIterator::EnumerateChildren(value,[&](const d::Expression &child){self(self,child);});
+    };
+    const auto visit=[&](const auto &self,d::LogicalOperator &op)->void {
+        if(op.type==d::LogicalOperatorType::LOGICAL_GET && op.HasSideEffects())safe=false;
+        d::LogicalOperatorVisitor::EnumerateExpressions(op,[&](d::unique_ptr<d::Expression> *value){expression(expression,**value);});
+        for(auto &child:op.children)self(self,*child);
+    };
+    visit(visit,root);return safe;
+}
+std::optional<std::vector<uint32_t>> subquery_probe_path(d::LogicalOperator &root) {
+    if(!repeatable_subquery(root))return {};
+    auto *op=&root;std::vector<uint32_t> path;
+    while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1) {
+        path.push_back(0);op=op->children[0].get();
+    }
+    if(op->children.size()!=2)return {};
+    if(op->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {path.push_back(0);return path;}
+    if(op->type!=d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->type!=d::LogicalOperatorType::LOGICAL_DELIM_JOIN &&
+        op->type!=d::LogicalOperatorType::LOGICAL_ANY_JOIN)return {};
+    const auto &join=static_cast<const d::LogicalJoin &>(*op);
+    const bool flipped=op->type==d::LogicalOperatorType::LOGICAL_DELIM_JOIN && op->Cast<d::LogicalComparisonJoin>().delim_flipped;
+    const auto type=join.join_type;
+    const bool preserves=flipped ? (type==d::JoinType::INNER || type==d::JoinType::RIGHT || type==d::JoinType::RIGHT_SEMI || type==d::JoinType::RIGHT_ANTI) :
+        (type==d::JoinType::INNER || type==d::JoinType::LEFT || type==d::JoinType::SEMI || type==d::JoinType::ANTI || type==d::JoinType::MARK || type==d::JoinType::SINGLE);
+    if(!preserves)return {};
+    path.push_back(flipped?1:0);return path;
+}
+NativePartitionContract partitioned_subquery_contract(d::LogicalOperator &root,uint32_t probe,const std::vector<uint32_t> &builds) {
+    const auto path=subquery_probe_path(root);require(bool(path),"closed subquery has no partition-preserved outer domain");
+    auto *outer=&root;for(auto side:*path)outer=outer->children.at(side).get();
+    std::vector<uint32_t> ports;
+    require(row_local(*outer,ports) && ports==std::vector<uint32_t>{probe},"closed subquery probe is not one isolated row-local source");
+    const auto sources=native_fragment_sources(root);
+    std::set<uint32_t> expected;
+    for(const auto &source:sources)if(source.port!=probe)expected.insert(source.port);
+    require(probe && !expected.empty() && expected.size()==builds.size() && expected==std::set<uint32_t>(builds.begin(),builds.end()) &&
+        !expected.count(probe),"closed subquery complete-build roles differ from actual sources");
+    size_t occurrences=0;
+    const auto inspect=[&](const auto &self,d::LogicalOperator &op)->void {
+        if(op.type==d::LogicalOperatorType::LOGICAL_GET) {
+            auto &get=op.Cast<d::LogicalGet>();
+            if(get.function.bind==bind_source && get.bind_data && get.bind_data->Cast<SourceData>().source.port==probe)++occurrences;
+        }
+        for(auto &child:op.children)self(self,*child);
+    };
+    inspect(inspect,root);require(occurrences==1,"closed subquery reuses the partitioned source outside its outer domain");
+    NativePartitionContract result{NativePartitionScope::MapPipeline,{}};result.probe_port=probe;result.build_ports=builds;return result;
+}
 NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles, bool extended=false) {
     auto *op=&root;
     while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children[0].get();
@@ -1224,6 +1304,8 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
 }
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
+bool native_subquery_repeatable(d::LogicalOperator &root) {return repeatable_subquery(root);}
+std::optional<std::vector<uint32_t>> native_subquery_probe_path(d::LogicalOperator &root) {return subquery_probe_path(root);}
 bool native_generator_graph(d::LogicalOperator &root) {return generators_graph(root);}
 bool native_grouped_union_graph(d::LogicalOperator &root) {return GroupedUnionProof{}.prove(root);}
 bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
@@ -1362,6 +1444,12 @@ NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,Nat
     }
     return result;
 }
+NativeFragment serialize_native_partitioned_subquery_fragment(d::Connection &connection,NativeLogicalPlan &plan,uint32_t probe,const std::vector<uint32_t> &builds) {
+    auto result=serialize_fragment(connection,plan,{},true);
+    require(!result.topn && !result.range && !result.join_keys,"closed subquery mixed execution capabilities");
+    result.partitioning=partitioned_subquery_contract(*plan.root,probe,builds);
+    result.partitioned_subquery=true;return result;
+}
 NativeFragment serialize_native_ordered_distinct_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     require(result.composition && !result.generators && !result.subqueries && !result.values && !result.any_join &&
@@ -1445,31 +1533,38 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},fragment.extended_nested_loop);
+        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},fragment.extended_nested_loop || fragment.partitioned_subquery);
+        std::optional<NativePartitionContract> subquery_map;
+        if(fragment.partitioned_subquery) {
+            require(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::MapPipeline &&
+                !fragment.join_keys && !fragment.topn && !fragment.range && fragment.output_lineage.empty(),"partitioned subquery capability/roles missing");
+            subquery_map=partitioned_subquery_contract(*root,fragment.partitioning->probe_port,fragment.partitioning->build_ports);
+            require(*subquery_map==*fragment.partitioning,"partitioned subquery proof differs from declared roles");
+        }
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
         require(fragment.generators==generators_graph(*root),"native generator graph capability mismatch");
-        require(!fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
+        require(bool(subquery_map) || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
-        require(!fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
+        require(bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
-        require(!fragment.values || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native VALUES require complete Single domain");
+        require(bool(subquery_map) || !fragment.values || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native VALUES require complete Single domain");
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
         require(fragment.set_operations==set_operations_graph(*root),"native set operation graph capability mismatch");
-        require(!fragment.set_operations || (fragment.partitioning && !fragment.topn &&
+        require(bool(subquery_map) || !fragment.set_operations || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2))),
             "native set operations require complete Single or proven HashSet domain");
-        require(!fragment.any_join || (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::Single ||
+        require(bool(subquery_map) || !fragment.any_join || (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::Single ||
             (fragment.extended_nested_loop && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)) && fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
-        require(!fragment.window || (fragment.partitioning && !fragment.topn &&
+        require(bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition))),"native window domain contract");
-        require(!fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
+        require(bool(subquery_map) || !fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
             (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2) ||
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
@@ -1484,8 +1579,11 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
-            require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
-            actual_partition = map_contract(*root, fragment.partitioning->probe_port, fragment.partitioning->build_ports);
+            if(subquery_map)actual_partition=*subquery_map;
+            else {
+                require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
+                actual_partition = map_contract(*root, fragment.partitioning->probe_port, fragment.partitioning->build_ports);
+            }
         } else if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
             require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");
             actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);

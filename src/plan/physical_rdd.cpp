@@ -185,7 +185,10 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
                 (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin &&
                 dependency.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port) ||
-                (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port);
+                (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port) ||
+                (node.kind()==PhysicalNodeKind::ClosedSubquery &&
+                dynamic_cast<const ClosedSubqueryNode &>(node).parameters().stream_port &&
+                dependency.port!=*dynamic_cast<const ClosedSubqueryNode &>(node).parameters().stream_port);
             require(dependency.replicated_input == replicated,
                 "replicated read marker differs from Broadcast Join build input");
             require(parent.output == dependency.producer && graph.outputs.at(input->producer) == dependency.parent,

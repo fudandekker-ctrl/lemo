@@ -136,6 +136,8 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
         case K::LOGICAL_WINDOW:case K::LOGICAL_EXPRESSION_GET:case K::LOGICAL_EMPTY_RESULT:case K::LOGICAL_DUMMY_SCAN:
         case K::LOGICAL_MATERIALIZED_CTE:case K::LOGICAL_CTE_REF:break;
         case K::LOGICAL_CHUNK_GET:if(!private_intermediates){safe=false;return;}break;
+        case K::LOGICAL_DELIM_JOIN:case K::LOGICAL_DELIM_GET:
+            if(!(private_intermediates && full_input && preserve_scalar_guards)){safe=false;return;}break;
         default:safe=false;return;
         }
         if(node.type==K::LOGICAL_UNION && !node.Cast<d::LogicalSetOperation>().setop_all) {safe=false;return;}
@@ -143,8 +145,8 @@ bool closed_input(d::LogicalOperator &root, bool full_input, bool private_interm
         // A complete private input keeps FIRST/COUNT/error and SINGLE at their
         // original native position. Ordinary cuts may not extract such guards.
         const bool guarded_domain=private_intermediates && full_input && preserve_scalar_guards;
-        if(node.type==d::LogicalOperatorType::LOGICAL_DELIM_JOIN || node.type==d::LogicalOperatorType::LOGICAL_DELIM_GET ||
-            (owns_subquery_expression(node) && !guarded_domain)) {safe=false;return;}
+        if((node.type==d::LogicalOperatorType::LOGICAL_DELIM_JOIN || node.type==d::LogicalOperatorType::LOGICAL_DELIM_GET ||
+            owns_subquery_expression(node)) && !guarded_domain) {safe=false;return;}
         if(node.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
             if((type==d::JoinType::SINGLE && !guarded_domain) || (type==d::JoinType::MARK && !private_intermediates)) {safe=false;return;}
@@ -205,7 +207,9 @@ bool evaluation_closure(d::LogicalOperator &op) {
         !op.HasSideEffects() && !has_order(op) &&
         // Only the closed region boundary is transported. Native window/aggregate
         // intermediates (for example SUM(BIGINT)'s HUGEINT) stay inside DuckDB.
-        closed_input(op, true, true, false, true);
+        // Retain the complete native scalar/correlation guard inside this
+        // one finite domain; no outer or inner expression crosses its Limit.
+        closed_input(op, true, true, native_subquery_graph(op) && native_subquery_repeatable(op), true);
 }
 
 // Ordering and windows over a self-contained root own one complete local row domain.
@@ -770,7 +774,20 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
                 collect(*node.children[i], std::move(child),child_domain||producer,occurrence,child_demand||producer);
             }
         };
+    // Select only an actual materialized outer subtree. Ancestor/global
+    // operations and ambiguous source occurrences cannot become a stream.
+    const d::LogicalOperator *probe_node=nullptr;
+    if(!grouping && !grouping_private_state && !grouping_private_input && !evaluation_domain && !compression_domain &&
+        !aggregate_finalize_domain && !grouped_finalize_domain && !independent_ordered_domain) {
+        if(const auto probe_path=native_subquery_probe_path(op)) {
+            auto *candidate=&op;for(auto side:*probe_path)candidate=candidate->children.at(side).get();
+            probe_node=candidate;
+        }
+    }
     collect(op, {},false,{},false);
+    std::optional<uint32_t> stream_port;
+    if(probe_node && leaves.size()>=2)for(size_t side=0;side<leaves.size();++side)
+        if(leaves[side].node==probe_node)stream_port=side;
     if (grouped_finalize_domain) require(leaves.size()==1 && leaves[0].bindings==grouped_input->GetColumnBindings(),
         "grouped finalization must retain exactly its original aggregate input");
     if (leaves.empty() && grouping) unavailable("source-free GroupingSets input is not connected");
@@ -816,7 +833,8 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         const auto &leaf = leaves[side];
         p::InputPort input; input.port = side; input.producer = leaf.producer;
         input.columns = draft.plan().output(leaf.producer).columns;
-        input.domain = grouped_finalize_domain ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete;
+        input.domain = stream_port ? (side==*stream_port?p::ConsumptionDomain::PerPartition:p::ConsumptionDomain::ReplicatedBuild) :
+            grouped_finalize_domain ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete;
         for (size_t i = 0; i < input.columns.size(); ++i)
             input.bindings.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(i), input.columns[i].value});
         description.inputs.push_back(input);
@@ -971,7 +989,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.semantic_families = {"source_free_ordered"};
         auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
         freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
-    } else if(evaluation_domain || aggregate_demand_domain) {
+    } else if(evaluation_domain || (aggregate_demand_domain && !stream_port)) {
         p::SingleRegionSpec spec;
         spec.reason = p::SingleRegionReason::ClosedEvaluation;
         spec.computation = ref;
@@ -980,7 +998,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         spec.semantic_families = {aggregate_demand_domain ? "aggregate_demand" : "evaluation_demand"};
         auto closed_node = std::make_unique<p::SingleRegionNode>(description, std::move(spec));
         freeze_computation(*closed_node); draft.add_node(std::move(closed_node));
-    } else if(private_grouping || compression_domain || aggregate_finalize_domain || private_aggregate_domain) {
+    } else if(private_grouping || compression_domain || aggregate_finalize_domain || (private_aggregate_domain && !stream_port)) {
         p::SingleRegionSpec spec;
         spec.reason=p::SingleRegionReason::ClosedNativeRegion;
         spec.computation=ref;
@@ -996,7 +1014,7 @@ p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft
         auto closed_node=std::make_unique<p::SingleRegionNode>(description,std::move(spec));
         freeze_computation(*closed_node);draft.add_node(std::move(closed_node));
     } else {
-        p::ClosedSubquerySpec spec; spec.mode = mode; spec.computation = ref;
+        p::ClosedSubquerySpec spec; spec.mode = mode; spec.computation = ref;spec.stream_port=stream_port;
         spec.null_aware = has_mark; spec.reject_multiple_rows = true;
         spec.independent_evaluation = leaves.empty();
         auto closed_node = std::make_unique<p::ClosedSubqueryNode>(description, std::move(spec));

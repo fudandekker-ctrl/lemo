@@ -281,6 +281,7 @@ struct ClosedSubquerySpec {
     bool null_aware = false;
     bool reject_multiple_rows = false;
     bool independent_evaluation = false; // No external row domain: evaluate the closed body once.
+    std::optional<uint32_t> stream_port; // Other ports are complete replicated inputs.
 };
 struct AggregateStateSignature {
     std::string engine_version;

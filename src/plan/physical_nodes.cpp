@@ -212,7 +212,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &b = dynamic_cast<const ClosedSubqueryNode &>(selected).parameters();
         return a.mode == b.mode && a.computation == b.computation && same_keys(a.correlation,b.correlation) &&
             a.null_aware == b.null_aware && a.reject_multiple_rows == b.reject_multiple_rows &&
-            a.independent_evaluation == b.independent_evaluation;
+            a.independent_evaluation == b.independent_evaluation && a.stream_port==b.stream_port;
     }
     if (frozen.kind() == PhysicalNodeKind::RangeSummary) {
         const auto &a = dynamic_cast<const RangeSummaryNode &>(frozen).parameters();
@@ -533,7 +533,16 @@ void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node
 void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SubqueryMode::Delim), "invalid subquery mode");
     require(spec.independent_evaluation == node.inputs.empty(), "closed evaluation seed/input arity mismatch");
-    check_region(spec.computation, node); check_keys(spec.correlation, node); check_complete_domain(node);
+    check_region(spec.computation, node); check_keys(spec.correlation, node);
+    if(spec.stream_port) {
+        require(!spec.independent_evaluation && node.inputs.size()>=2,"partitioned subquery requires an outer and complete build inputs");
+        size_t streams=0;
+        for(const auto &input:node.inputs) {
+            const bool stream=input.port==*spec.stream_port;streams+=stream;
+            require(input.domain==(stream?ConsumptionDomain::PerPartition:ConsumptionDomain::ReplicatedBuild),"partitioned subquery input role differs");
+        }
+        require(streams==1,"partitioned subquery outer port missing");
+    }else check_complete_domain(node);
     if (spec.mode == SubqueryMode::Scalar || spec.mode == SubqueryMode::Single)
         require(spec.reject_multiple_rows, "scalar subquery must retain cardinality error");
 }

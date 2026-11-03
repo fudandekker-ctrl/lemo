@@ -99,7 +99,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 | 路径 | 当前边界 | 通用补齐方向 |
 |---|---|---|
-| ClosedSubquery Mark/Single/Delim | `physical_subquery.inc` 保留闭合输入、NULL-aware MARK、标量多行错误和相关域 | 普通 Mark/Single 可证明完整 build 与保留侧流；Delim 必须先证明相关键域及重复消除。不能仅改变消费域 |
+| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 全局外层操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
 | Limit/Offset 与中间 Sort | 常量 Limit 仍完整域；终端完整排序已有 Range，其他消费排序仍保守 | 有限无序 Limit 使用局部 N+offset 候选及全局截断；OFFSET-only 需要分区行数前缀与有序消费。必须保持可失败/易变表达式的有限求值域 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series；种子完整域。源无输入 Values 本身只需一次执行 | 逐种子独立展开可按种子分区；单个大范围另需精确端点/步长/溢出/ordinality 切分，不能复制整个生成器 |
 | GroupingSets 残余闭合状态图 | 默认 independent grouping-sets 已展开共享输入与独立分组分支；残余 kernel/私有状态闭合域仍 Single | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
@@ -107,6 +107,22 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 | 易变/可失败 ClosedEvaluation 与未证明类型域 | `SingleRegion` 的求值次数、错误、精确类型与来源保护 | 先建立需求/来源证明，不能以取消校验代替算法 |
 
 核对参考包括实际读取的 Spark v4.0.1 `limit.scala::CollectLimitExec`（局部候选再全局 offset）、`WindowExecBase::requiredChildDistribution`，以及 DuckDB v2.0.0 `limit_pushdown.cpp`（offset 与 volatile 限制）、`range.cpp` 的逐输入种子状态。该清单是源码范围核对，不声称通用分布式 Apply、范围生成器切分或任意 Window 已实现；对应未实现目标需要独立合同和验证，不能作为同一门禁放开。
+
+### 闭合子查询的外层分区域执行
+
+`ClosedSubquerySpec.stream_port` 选择唯一外层物化输入，其余输入逐一完整复制。RDD 继承该外层输入的分区域，Stage 与全图同时复核所有 replicated 标记、build 覆盖及唯一 probe 读域；输出不凭此获得 Hash 或排序保证。源无输入的 `independent_evaluation` 仍只求值一次，不能与 stream_port 同时出现。
+
+资格来自实际原生树：仅穿过 Project/Filter，在保留外层行域的 Comparison/Any/Cross 或 Delim Join 下选择外层输入；Delim 按 `delim_flipped` 与 Join 类型核对哪侧可以承接输出，不能复制产生未匹配 build 行。重建后的外层必须只有一个 row-local 来源，且该来源在整个闭合图恰好出现一次；其余全部来源必须恰好对应声明的完整 build 端口。原生 DelimGet 的作用域、列数和类型继续由现有原生校验重证。外层全局聚合、窗口、排序、Limit 或 CTE owner 不能被当成 row-local 壳放行。
+
+MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行错误，Delim 在每个任务内缓存本分区外层行并建立去重相关域。相同相关键跨分区时可重复计算，因此原生区域要求确定性；普通易变函数及仅在单个 DuckDB query/transaction 内稳定的函数不取得跨任务资格，已在规划端折叠为常量的值不受影响。唯一异常是固定 DuckDB 的标量基数 error guard：必须同时匹配实际 builtin 回调与固定原生错误常量，且 guard 原样保留，不把它当作可提前执行的普通表达式。该判断识别固定内核 guard，不匹配业务 SQL、表名或列名。
+
+去相关后的 SUM 等可能只剩普通 Left Join、共享 CTE 和聚合的 sensitive finalize 区域，不再有 MARK/SINGLE 标记。完全消费的这类闭合区域可使用同一外层归属证明；原有 aggregate-demand 家族证明仍检查，敏感聚合和所有激活消费者继续留在同一个原生任务体中，不能把可失败 finalize 提前物化。有限消费中的 scalar/Delim guard 则连同原始 Limit/共享消费者留在一个 `ClosedEvaluation` 内：完整闭合与固定 guard 证明通过才接纳，不将这种区域强拆为分区计算，也不改变 guard 的原生求值位置。
+
+独立片段格式37/Task47及带 codec 的38/Task48复用 MapPipeline 的一 probe、多完整 build 端口布局；不使用格式22的窄 Join 资格或其 map-join 内核 lowering。Worker 对真实树重做闭合资格、可重复性、输入来源和角色证明，重新核对全部功能标志、精确字段与 codec 类型；旧格式15保留完整 Single，旧格式22保留普通窄 Join 门禁，旧 Worker 不接纳新格式。
+
+实际阅读 Spark **v4.0.1** [DecorrelateInnerQuery](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/DecorrelateInnerQuery.scala) 的 domain 与 NULL-safe 键、[RewriteCorrelatedScalarSubquery/RewritePredicateSubquery](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala) 的 LeftSingle、COUNT 空集及 null-aware NOT IN，以及 `BroadcastNestedLoopJoinExec::outerJoin/existenceJoin` 和 `SubquerySuite` 的多行错误、NULL/空子查询及 COUNT bug 场景。DuckDB **v2.0.0** 固定源码归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：实际阅读 `flatten_dependent_join.cpp`、`plan_delim_join.cpp`、左右 `physical_*_delim_join.cpp` 的缓存/去重/sink/finalize/reset、`join_hashtable.cpp::NextMarkJoin/NextSingleJoin`、`generic/error.cpp`，以及 `constant_mark_join.test`、`test_scalar_subquery.test`、`test_correlated_subquery.test`、`test_correlated_side_effects.test`、`joins_with_correlated_subqueries.test`。采用完整 build、外层输出归属和原生 NULL/COUNT/基数语义；保留 C++ master/Worker 与原有失败发布、取消和 Attempt 选择。与 Spark 全局 domain 去重不同，这里在任务内保留 DuckDB 相关域，相同键可能重复计算；未迁移全局去相关优化器、JVM、跨 Task Apply 或新的恢复状态，未运行上游套件。
+
+验证入口 `pg_distributed_subqueries` 同时核对完整结果、三个结果任务及双 Worker 的实际发布记录；具体运行结果以交付报告为准，不构成性能或物理多机结论。
 
 ### Join 计算等值键
 
@@ -296,7 +312,7 @@ Join 快照核对类型、完整谓词 RegionRef、有序左右键及 NULL 等�
 
 编码先保留已有阶段/状态签名诊断，再核对冻结计算；缺少 selected snapshot 不能绕过。seed 模式切换引起的输入数变化仍在结构校验拒绝，不能将此当作快照覆盖证据。计算核对允许合法 producer/槽位重绑；桶数/Hash、物理 Exchange 和 Task 布局继续由原有合同验证。
 
-ClosedSubquery 冻结 mode/computation/correlation/null_aware/reject_multiple_rows/independent_evaluation，保留原生 MARK 三值、SINGLE/Scalar 基数错误和完整域。Range Bounds/Route 冻结 BoundsId、桶数、算法、完整排序合同及 bucket_output；这些字段参与固定 Range 模板，不能当成任意可变布局。独立 request.range 的角色、端口、键、桶数和桶列另与所选 Spec 核对。
+ClosedSubquery 冻结 mode/computation/correlation/null_aware/reject_multiple_rows/independent_evaluation/stream_port，保留原生 MARK 三值、SINGLE/Scalar 基数错误和完整 build 域。Range Bounds/Route 冻结 BoundsId、桶数、算法、完整排序合同及 bucket_output；这些字段参与固定 Range 模板，不能当成任意可变布局。独立 request.range 的角色、端口、键、桶数和桶列另与所选 Spec 核对。
 
 Shared 没有原生计算 Region，故采用 session 的 NodeId→owned 节点快照表。冻结共享生产/读取身份、完整生产要求、occurrence、输入/输出端口、DatasetId、列身份及槽映射；encoder 核对 selected_node、node 描述和 FragmentInput 三份视图。prepare 可更换 schema 保持的 producer，不允许通过更换列身份或片段输入 Schema 偷换 SharedRead 的逐槽含义，也不伪造 Region。当前 Shared 输入仍要求完整列宽，未由此开放任意共享读取子集。
 
@@ -550,7 +566,7 @@ Scan 是 Source 对固定读取的描述，不另造重复 Scan 节点。原生�
 | O08 BroadcastJoin | JoinSpec + 明确 build/probe 侧；2 输入、1 输出 | probe PerPartition、build 完整 ReplicatedBuild；通常保留 probe 分布，无顺序保证 | build 全量发布后每个 probe Task 读取一次；Inner 可任选合法侧，Left/左 Semi/左 Anti 只能 build 右侧，Right/右 Semi/右 Anti 反之；Full 不支持此实现，除非另行设计全局未匹配归属 |
 | O09 SingleJoin | Join 类型、完整谓词/输出模板；2 输入、1 输出 | 两侧 Complete+Single；输出 Single，无顺序 | Gather 两侧后执行非等值、Cross 或完整域 Join；条件为空仅在 Cross 合法。不能把此合同当作每分区重复读两侧完整表 |
 | O29 PartitionedNestedLoopJoin | Inner/Cross、Left/Right、LeftSemi/LeftAnti、完整谓词、streamed/replicated 端口；2 输入、1 输出 | 保留侧 Any、另一侧完整 Broadcast；保留仍可证明的 streamed 分布，不新增顺序保证 | Right 流右侧，其他流左侧；原生片段重证实际类型、来源与角色。Full 不直接进入该局部节点 |
-| O10 ClosedSubquery | Scalar/Mark/Single/Delim 模式、外层/相关域键、NULL/多行处理、原生封闭区域；按区域声明 1..N 输入、1 输出 | 每个声明输入为 Complete+Single；输出 Single；Scalar/Mark 的值和错误语义由原生区域实现 | 完整域一次执行；Mark 的三值逻辑、Scalar 多行错误、Delim 相关域不可丢。外引用未封闭或需要跨 Task Apply 时拒绝，不新增任意分布式 Apply |
+| O10 ClosedSubquery | Scalar/Mark/Single/Delim 模式、外层/相关域键、NULL/多行处理、原生封闭区域；按区域声明 1..N 输入、1 输出 | 有 stream_port 时外层 PerPartition、其余完整 Broadcast，输出沿外层分区域；否则 Complete+Single/独立 seed | 原生区域保留三值、基数错误与相关域；不宣称输出 Hash/全局顺序，不将未封闭外引用变成跨 Task Apply |
 
 O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每一项是否运行可用单独标记。SQL NOT IN 不能未经 NULL/三值证明直接标为普通 Anti。各 JoinType 分别证明分布资格，不能默认套用 Inner 合同。O10 允许封闭区域内部保留 DuckDB 去关联产生的局部 Join，但必须标明封闭原因、输入域和模式，不允许区域内部启动另一个分布式编译器。
 

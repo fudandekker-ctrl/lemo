@@ -210,7 +210,7 @@ struct NativePlanningSession::Impl {
         std::vector<NativeTaskSource> sources;
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
-        bool nested_loop = false;
+        bool nested_loop = false, partitioned_subquery = false;
         bool window_group_limit = false;
         bool partial_groups = false;
         std::optional<NativeBroadcastJoin> broadcast;
@@ -391,6 +391,7 @@ struct NativePlanningSession::Impl {
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
+        else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
@@ -2112,7 +2113,10 @@ struct NativePlanningSession::Impl {
             const auto actual = body.root->type;
             bool supported = false;
             switch (request.kind) {
-            case p::PhysicalNodeKind::ClosedSubquery: supported = native_subquery_graph(*body.root); break;
+            case p::PhysicalNodeKind::ClosedSubquery:
+                supported = native_subquery_graph(*body.root) ||
+                    (request.selected_node && dynamic_cast<const p::ClosedSubqueryNode &>(*request.selected_node).parameters().stream_port &&
+                     (private_aggregate_family(*body.root) || aggregate_demand_closure(*body.root)));break;
             case p::PhysicalNodeKind::PartialAggregate: case p::PhysicalNodeKind::MergeAggregate: case p::PhysicalNodeKind::FinalAggregate: supported = true; break;
             case p::PhysicalNodeKind::TopN: supported = actual == d::LogicalOperatorType::LOGICAL_TOP_N; break;
             case p::PhysicalNodeKind::Values: supported = actual == d::LogicalOperatorType::LOGICAL_EXPRESSION_GET; break;
@@ -2547,6 +2551,13 @@ struct NativePlanningSession::Impl {
                 [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
             require(port != result.ports.end(), "unknown physical input port"); return port->native_port;
         };
+        if(request.kind==p::PhysicalNodeKind::ClosedSubquery) {
+            const auto &spec=dynamic_cast<const p::ClosedSubqueryNode &>(*request.selected_node).parameters();
+            if(spec.stream_port) {
+                program->partitioned_subquery=true;program->probe=native_port(*spec.stream_port);
+                for(const auto &input:request.node.inputs)if(input.port!=*spec.stream_port)program->builds.push_back(native_port(input.port));
+            }
+        }
         if (request.range) {
             program->range = request.range;
             program->range->data_port = native_port(program->range->data_port);

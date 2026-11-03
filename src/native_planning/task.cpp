@@ -157,9 +157,10 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38) && fragment.state_codec);
     result.topn=fragment.topn;result.range=fragment.range;
     result.topn_codec_candidate=fragment.format_version==32;
+    result.partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
     result.ordered_distinct=fragment.format_version==36;
     result.extended_nested_loop=fragment.format_version==34 || fragment.format_version==35;
     result.composition=fragment.composition;
@@ -241,6 +242,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
         fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec))) result.format_version=30;
+    if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||
@@ -491,7 +493,8 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");
     auto root = restore_native_fragment(connection, native_fragment(fragment), bindings);
-    if (fragment.partitioning.scope == NativePartitionScope::MapPipeline) lower_map_joins(root);
+    // Closed subqueries share the input-role contract, not the native map-join lowering.
+    if (fragment.format_version==22) lower_map_joins(root);
     return root;
 }
 } // namespace

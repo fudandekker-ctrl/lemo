@@ -47,7 +47,7 @@ def bind_test_source(socket_path, relation, source, schema='business'):
 NATIVE_QUERY_CASES = ('native-query', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values')
 
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'trace-contract', 'partitioned-window', 'distributed-set-ops', 'distributed-aggregates', 'distributed-order','distributed-topn',
+    'trace-contract', 'partitioned-window', 'distributed-subqueries', 'distributed-set-ops', 'distributed-aggregates', 'distributed-order','distributed-topn',
     'native-query-ordering', 'native-query-protocol', 'native-query-window-values',
     'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations',
     'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
@@ -68,7 +68,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['distributed-order','distributed-topn', 'distributed-aggregates', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['distributed-order','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
@@ -454,13 +454,13 @@ def main():
             if execute and not entry[2]:
                 start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-worker')],
                       'worker-policy-'+str(list(policy_masters).index(key)))
-                if args.case in ('computed-join','partitioned-window','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-order'):
+                if args.case in ('computed-join','partitioned-window','distributed-subqueries','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-order'):
                     start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-peer')],
                           'worker-policy-peer-'+str(list(policy_masters).index(key)))
                 deadline=time.monotonic()+15
                 while True:
                     text=run([binary,'cluster-members',entry[0]])
-                    if len(text.splitlines())>(2 if args.case in ('computed-join','partitioned-window','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-order') else 1):break
+                    if len(text.splitlines())>(2 if args.case in ('computed-join','partitioned-window','distributed-subqueries','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-order') else 1):break
                     assert time.monotonic()<deadline,text
                     time.sleep(.03)
                 entry[2]=True
@@ -1073,6 +1073,81 @@ print(json.dumps(result))
                 assert len(map_workers)==2 or time.monotonic()<deadline,map_workers
                 if len(map_workers)<2:time.sleep(.05)
             (root/'distributed-aggregate-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'map_workers':sorted(map_workers),'state_switch':['on','off']},indent=2)+'\n')
+            return
+        if args.case=='distributed-subqueries':
+            scenarios=[
+                ('mark_null',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<9) AS m FROM business.items o"),
+                ('mark_empty',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<0) AS m FROM business.items o"),
+                ('correlated_mark',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id%4=o.id%4) AS m FROM business.items o"),
+                ('correlated_not_in',"SELECT o.id FROM business.items o WHERE o.active NOT IN (SELECT i.active FROM business.items i WHERE i.id%4=o.id%4)"),
+                ('single',"SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id=o.id) AS n FROM business.items o"),
+                ('count_empty',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.id<o.id) AS n FROM business.items o"),
+                ('nullable_domain',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.active IS NOT DISTINCT FROM o.active) AS n FROM business.items o"),
+                ('multiple_keys',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.active IS NOT DISTINCT FROM o.active AND i.id%3=o.id%3) AS n FROM business.items o"),
+                ('wide_state',"SELECT o.id,(SELECT sum(i.amount) FROM business.items i WHERE i.id%3=o.id%3) AS n FROM business.items o"),
+                ('scalar_global',"SELECT o.id,(SELECT max(i.amount) FROM business.items i) AS n FROM business.items o"),
+                ('nested',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.id%3=o.id%3 AND i.active IN (SELECT j.active FROM business.items j WHERE j.id%2=i.id%2)) AS n FROM business.items o"),
+            ]
+            # A complete GROUP BY gives the outer relation three real Hash
+            # partitions even though the small fixture is one Parquet row group.
+            outer='(SELECT id,amount,active FROM business.items GROUP BY id,amount,active) o'
+            scenarios=[(name,sql.replace('FROM business.items o','FROM '+outer)) for name,sql in scenarios]
+            scenarios.append(('duplicate_outer', 'SELECT o.id,o.active IN (SELECT i.active FROM business.items i) AS m FROM (SELECT id,active FROM business.items UNION ALL SELECT id,active FROM business.items) o'))
+            records=[];executions=set();executed_workers=set()
+            for name,sql in scenarios:
+                record=native_oracle(sql,ordered=False)
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                options=['--native-query',saved,'--partitions','3','--aqe','off']
+                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
+                stages=[]
+                for line in described.splitlines():
+                    if line.startswith('stage '):stages.append([])
+                    elif line.startswith('task '):stages[-1].append(line)
+                # No final ORDER/aggregate: the subquery result itself owns the
+                # original outer partition domain, not merely its scans.
+                result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+                task_counts={}
+                current=None
+                for line in described.splitlines():
+                    if line.startswith('stage '):current=int(line.split()[1]);task_counts[current]=0
+                    elif line.startswith('task '):task_counts[current]+=1
+                expected_parts=2 if name=='duplicate_outer' else 3
+                assert task_counts[result_stage]==expected_parts,(name,described)
+                output=execute_native(root/(name+'-execution'),options)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                actual='SELECT * FROM read_parquet('+literal(result)+')'
+                difference='(('+actual+') EXCEPT ALL ('+oracle+')) UNION ALL (('+oracle+') EXCEPT ALL ('+actual+'))'
+                assert db.execute(difference).fetchall()==[],(name,result)
+                handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                executions.add((handle,result_stage));record.update(name=name,partitions=expected_parts);records.append(record)
+                print('PASS distributed-subqueries '+name,flush=True)
+            error_sql=('SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id%2=o.id%2) FROM '+outer)
+            native_oracle(error_sql,error=('XX000','more than one row'))
+            saved=root/'cardinality-error.bound';saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(error_sql)+')')[0][0])
+            options=['--native-query',saved,'--partitions','3','--aqe','off']
+            described=explain_native(options)
+            result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+            count=0;current=None
+            for line in described.splitlines():
+                if line.startswith('stage '):current=int(line.split()[1])
+                elif line.startswith('task ') and current==result_stage:count+=1
+            assert count==3,described
+            try:execute_native(root/'cardinality-error-execution',options)
+            except RuntimeError as failure:assert 'more than one row' in str(failure).lower(),str(failure)
+            else:raise AssertionError('partitioned scalar subquery lost its multiple-row error')
+            deadline=time.monotonic()+5
+            while len(executed_workers)<2:
+                for log in root.glob('worker-policy-*.log'):
+                    for line in log.read_text().splitlines():
+                        if not line.startswith('{'):continue
+                        try:event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
+                            executed_workers.add(event['worker_id'])
+                assert len(executed_workers)==2 or time.monotonic()<deadline,(executed_workers,sorted(executions))
+                if len(executed_workers)<2:time.sleep(.05)
+            (root/'distributed-subquery-acceptance.json').write_text(json.dumps({'scenarios':records,'executed_workers':sorted(executed_workers)},indent=2)+'\n')
             return
         if args.case=='distributed-set-ops':
             base='SELECT id%5 AS k,label AS s,active AS b FROM business.items'

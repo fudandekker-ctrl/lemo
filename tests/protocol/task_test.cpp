@@ -265,6 +265,29 @@ int main() {
                 wrong=candidate;wrong.topn->offset=1;rejects([&]{validate_native_task_fragment(wrong);});
             }
             for(const bool codec:{false,true}) {
+                auto subquery=identity;subquery.format_version=codec?38:37;subquery.output_lineage.clear();
+                subquery.subqueries=true;subquery.state_codec=codec;
+                auto build=subquery.sources.front();build.port=2;build.identity+="-subquery-build";subquery.sources.push_back(build);
+                subquery.partitioning={NativePartitionScope::MapPipeline,{}};
+                subquery.partitioning.probe_port=subquery.sources.front().port;subquery.partitioning.build_ports={2};
+                auto selected_task=task;selected_task.native_fragment=subquery;
+                TaskInput empty;empty.empty=true;selected_task.inputs={empty,empty};
+                selected_task.input_ports={{subquery.sources.front().port,{0}},{2,{1}}};
+                const auto version=codec?48u:47u;const auto wire=encode_task_spec(selected_task);
+                require(native_task_protocol(subquery)==version && !task_protocol_compatible(selected_task,version-1),"partitioned subquery lost its capability gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected_task)))==wire,"partitioned subquery protocol roundtrip");
+                auto old=wire;const auto prefix="CSPARK_TASK "+std::to_string(version);
+                old.replace(0,prefix.size(),"CSPARK_TASK "+std::to_string(version-1));rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=subquery;wrong.format_version=22;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=subquery;wrong.join_keys=true;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=subquery;wrong.partitioning.probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=subquery;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
+                auto region=make_native_region({{{1,subquery,{{subquery.sources.front().port,0,subquery.sources.front().port,{}},{2,0,2,{}}}}}},subquery.sources);
+                require(native_task_protocol(region)==version && decode_native_region(region).nodes.front().fragment.format_version==subquery.format_version,
+                    "region hid partitioned subquery capability");
+            }
+            for(const bool codec:{false,true}) {
                 auto join=identity;join.format_version=codec?35:34;join.output_lineage.clear();join.state_codec=codec;
                 auto right=join.sources.front();right.port=2;right.identity+="-right";join.sources.push_back(right);
                 join.partitioning={NativePartitionScope::PartitionedNestedLoopJoin,{}};

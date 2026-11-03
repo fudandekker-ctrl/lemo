@@ -207,6 +207,21 @@ struct ComputationContext : VisitContext {
         if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
             require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
                 encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
+        if(request.kind==PhysicalNodeKind::ClosedSubquery) {
+            const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(*request.selected_node).parameters();
+            if(spec.stream_port) {
+                const auto native_port=[&](uint32_t physical) {
+                    const auto found=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &port){return port.physical_port==physical;});
+                    require(found!=encoded.ports.end(),"subquery role has no encoded port");return found->native_port;
+                };
+                std::vector<uint32_t> builds;
+                for(const auto &input:request.node.inputs)if(input.port!=*spec.stream_port)builds.push_back(native_port(input.port));
+                require(encoded.fragment.partitioning.scope==NativePartitionScope::MapPipeline &&
+                    (encoded.fragment.format_version==37 || encoded.fragment.format_version==38) &&
+                    encoded.fragment.partitioning.probe_port==native_port(*spec.stream_port) && encoded.fragment.partitioning.build_ports==builds,
+                    "native codec changed closed subquery row/build domains");
+            } else require(encoded.fragment.partitioning.scope==NativePartitionScope::Single,"complete subquery acquired a partitioned domain");
+        }
         if (request.broadcast) {
             const auto native_port = [&](uint32_t physical_port) {
                 const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),

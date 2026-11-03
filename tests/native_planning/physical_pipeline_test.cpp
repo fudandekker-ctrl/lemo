@@ -715,11 +715,17 @@ void verify_aggregate_demand_contracts(const NativeQuery &query,const TableCatal
     size_t domains=0;bool topn=false;
     for(const auto &entry:build.plan.plan().nodes()) {
         topn|=entry.second->kind()==p::PhysicalNodeKind::TopN;
-        if(entry.second->kind()!=p::PhysicalNodeKind::SingleRegion)continue;
-        const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
-        if(node.parameters().semantic_families!=std::vector<std::string>{"aggregate_demand"})continue;
-        ++domains;check(!node.inputs().empty(),"aggregate demand lost its finite business inputs");
-        auto logical=build.session->copy_region(node.parameters().computation);
+        std::optional<p::RegionRef> computation;
+        if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion) {
+            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+            if(node.parameters().semantic_families==std::vector<std::string>{"aggregate_demand"})computation=node.parameters().computation;
+        }else if(entry.second->kind()==p::PhysicalNodeKind::ClosedSubquery) {
+            const auto &node=dynamic_cast<const p::ClosedSubqueryNode &>(*entry.second);
+            if(node.parameters().stream_port)computation=node.parameters().computation;
+        }
+        if(!computation)continue;
+        ++domains;check(!entry.second->inputs().empty(),"aggregate demand lost its finite business inputs");
+        auto logical=build.session->copy_region(*computation);
         size_t owners=0,reads=0;
         std::function<void(duckdb::LogicalOperator &)> inspect=[&](duckdb::LogicalOperator &op){
             owners+=op.type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
@@ -741,6 +747,18 @@ void verify_aggregate_demand_contracts(const NativeQuery &query,const TableCatal
                 auto changed=request;changed.selected_node=std::make_shared<p::SingleRegionNode>(node.description(),spec);
                 bool rejected=false;try{(void)encode_native_region(*build.session,changed);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
                 check(rejected,"aggregate demand accepted a changed owner proof");
+            }
+        }
+        if(request.kind==p::PhysicalNodeKind::ClosedSubquery && request.selected_node) {
+            const auto &node=dynamic_cast<const p::ClosedSubqueryNode &>(*request.selected_node);
+            if(node.parameters().stream_port) {
+                const auto outer=std::find_if(node.inputs().begin(),node.inputs().end(),[&](const auto &input){return input.port==*node.parameters().stream_port;});
+                check(partitioned.output({node.id(),0}).partitions==partitioned.output(outer->producer).partitions,
+                    "partitioned aggregate demand lost its exact outer domain");
+                auto spec=node.parameters();spec.null_aware=!spec.null_aware;
+                auto changed=request;changed.selected_node=std::make_shared<p::ClosedSubqueryNode>(node.description(),spec);
+                bool rejected=false;try{(void)encode_native_region(*build.session,changed);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"partitioned aggregate demand accepted changed frozen semantics");
             }
         }
         return encode_native_region(*build.session,request);
@@ -1139,6 +1157,21 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
                 try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
                 check(rejected,"closed region accepted changed computation semantics");
             };
+            if(node.parameters().stream_port) {
+                auto spec=node.parameters();auto description=node.description();
+                const auto other=std::find_if(description.inputs.begin(),description.inputs.end(),[&](const auto &input){return input.port!=*spec.stream_port;});
+                spec.stream_port=other->port;
+                for(auto &input:description.inputs)input.domain=input.port==*spec.stream_port?p::ConsumptionDomain::PerPartition:p::ConsumptionDomain::ReplicatedBuild;
+                auto forged=request;forged.selected_node=std::make_shared<const p::ClosedSubqueryNode>(description,spec);
+                bool rejected=false;try{encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"closed subquery accepted a changed outer row domain");
+                auto encoded=encode_native_region(*build.session,request);
+                auto &roles=encoded.fragment.partitioning;
+                std::swap(roles.probe_port,roles.build_ports.front());
+                duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);rejected=false;
+                try{(void)restore_native_task_plan(connection,encoded.fragment);}catch(const std::exception &){rejected=true;}
+                check(rejected,"native subquery decoder trusted forged probe/build declarations");
+            }
             auto spec = node.parameters(); spec.mode = spec.mode == p::SubqueryMode::Mark ? p::SubqueryMode::Scalar : p::SubqueryMode::Mark; reject(spec);
             spec = node.parameters(); spec.null_aware = !spec.null_aware; reject(spec);
             spec = node.parameters();
