@@ -173,6 +173,7 @@ p::ComparisonSemantics comparison(const d::LogicalType &type) {
     p::ComparisonSemantics result;
     result.domain = "duckdb-v2.0.0:" + (native_value_codec_type(type) ? native_value_type_identity(type) : type.ToString());
     if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
+    if (native_value_codec_type(type) && !type.IsAggregateState()) result.decoded_type = type;
     result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
     return result;
 }
@@ -223,7 +224,15 @@ struct NativePlanningSession::Impl {
         if (column.role != p::ValueRole::AggregateState && column.role != p::ValueRole::NativeValue)
             return column.type;
         const auto cached = computational_types.find(column.value);
-        if (cached != computational_types.end()) return cached->second;
+        const auto prove = [&](const d::LogicalType &type) {
+            require(column.role != p::ValueRole::NativeValue ||
+                (column.comparison.decoded_type && column.comparison.decoded_type->EqualsIncludingCollation(type) &&
+                 column.comparison.domain == comparison(type).domain && column.role == boundary_role(type)),
+                "private value computational type proof differs for " + column.name + ": " + type.ToString() +
+                    " versus " + (column.comparison.decoded_type ? column.comparison.decoded_type->ToString() : "missing"));
+            return type;
+        };
+        if (cached != computational_types.end()) return prove(cached->second);
         std::optional<d::LogicalType> result;
         for (const auto &entry : regions) {
             const auto &region = entry.second;
@@ -236,7 +245,7 @@ struct NativePlanningSession::Impl {
             }
         }
         require(bool(result), "private value has no frozen computational type");
-        return *result;
+        return prove(*result);
     }
 
     NativeLogicalPlan copy_program(const TaskProgram &program) const {
@@ -1222,6 +1231,121 @@ struct NativePlanningSession::Impl {
         }
         return replacements;
     }
+    // Like TakeOrderedAndProjectExec, keep key computation before selection and
+    // evaluate independent payload only on selected rows. Preserve the original
+    // projection bindings above TopN; no expression CSE or key duplication.
+    void defer_topn_payload(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
+        for (auto &child : op->children) defer_topn_payload(child, binder);
+        d::LogicalOperator *ordered = op.get();
+        if (op->type == d::LogicalOperatorType::LOGICAL_LIMIT) {
+            const auto &limit = op->Cast<d::LogicalLimit>();
+            if (limit.limit_val.Type() != d::LimitNodeType::CONSTANT_VALUE ||
+                (limit.offset_val.Type() != d::LimitNodeType::CONSTANT_VALUE &&
+                 limit.offset_val.Type() != d::LimitNodeType::UNSET)) return;
+            // The same placement remains necessary with the optional kernel
+            // TopN rewrite disabled. Follow DuckDB LimitPushdown's row-local
+            // transpose, conservatively retaining every volatile projection.
+            if (op->children[0]->type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
+                auto &project = *op->children[0];
+                bool safe = true;
+                for (auto &expression : project.expressions)
+                    d::ExpressionIterator::EnumerateExpression(expression, [&](d::Expression &value) {
+                        if (value.IsVolatile() || value.GetExpressionClass() == d::ExpressionClass::BOUND_SUBQUERY ||
+                            (value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                             value.Cast<d::BoundColumnRefExpression>().Depth())) safe = false;
+                    });
+                if (!safe) return;
+                auto outer = std::move(op->children[0]);
+                op->children[0] = std::move(outer->children[0]);
+                defer_topn_payload(op, binder);
+                outer->children[0] = std::move(op);
+                outer->ResolveOperatorTypes();
+                op = std::move(outer);
+                return;
+            }
+            ordered = op->children[0].get();
+            if (ordered->type != d::LogicalOperatorType::LOGICAL_ORDER_BY ||
+                !ordered->Cast<d::LogicalOrder>().projection_map.empty()) return;
+        } else if (op->type != d::LogicalOperatorType::LOGICAL_TOP_N) return;
+        if (ordered->children.size() != 1 ||
+            ordered->children[0]->type != d::LogicalOperatorType::LOGICAL_PROJECTION) return;
+        auto &projection = ordered->children[0]->Cast<d::LogicalProjection>();
+        if (projection.children.size() != 1) return;
+        const auto outputs = projection.GetColumnBindings();
+        std::set<size_t> early;
+        bool valid = true, deferred = false;
+        auto &orders = ordered->type == d::LogicalOperatorType::LOGICAL_TOP_N ?
+            ordered->Cast<d::LogicalTopN>().orders : ordered->Cast<d::LogicalOrder>().orders;
+        for (auto &order : orders)
+            d::ExpressionIterator::EnumerateExpression(order.expression, [&](d::Expression &expression) {
+                if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return;
+                const auto &ref = expression.Cast<d::BoundColumnRefExpression>();
+                const auto found = std::find(outputs.begin(), outputs.end(), ref.Binding());
+                if (ref.Depth() || found == outputs.end()) valid = false;
+                else early.insert(found - outputs.begin());
+            });
+        for (size_t i = 0; i < projection.expressions.size(); ++i) {
+            const auto &expression = *projection.expressions[i];
+            // Preserve pinned DuckDB's volatile evaluation/offset semantics.
+            if (expression.IsVolatile()) early.insert(i);
+            deferred |= !early.count(i) && expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF;
+            d::ExpressionIterator::EnumerateExpression(projection.expressions[i], [&](const d::Expression &value) {
+                if (value.GetExpressionClass() == d::ExpressionClass::BOUND_SUBQUERY ||
+                    (value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                        value.Cast<d::BoundColumnRefExpression>().Depth())) valid = false;
+            });
+        }
+        if (!valid) return;
+        const bool direct_keys = std::all_of(early.begin(), early.end(), [&](size_t i) {
+            return projection.expressions[i]->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF;
+        });
+        if (direct_keys) {
+            // Bubble through alias/projection chains without creating another
+            // carrier layer that would hide deferred expressions below it.
+            d::ColumnBindingReplacer keys;
+            for (const auto i : early)
+                keys.replacement_bindings.emplace_back(outputs[i],
+                    projection.expressions[i]->Cast<d::BoundColumnRefExpression>().Binding());
+            auto outer = std::move(ordered->children[0]);
+            ordered->children[0] = std::move(outer->children[0]);
+            keys.VisitOperatorBindings(*ordered);
+            op->ResolveOperatorTypes();
+            defer_topn_payload(op, binder);
+            outer->children[0] = std::move(op);
+            outer->ResolveOperatorTypes();
+            op = std::move(outer);
+            return;
+        }
+        if (!deferred) return;
+        auto outer = std::move(ordered->children[0]);
+        auto input = std::move(outer->children[0]);
+        input->ResolveOperatorTypes();
+        const auto bindings = input->GetColumnBindings();
+        const auto table = binder.GenerateTableIndex();
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        for (size_t i = 0; i < bindings.size(); ++i)
+            expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(input->types[i], bindings[i]));
+        d::ColumnBindingReplacer keys, payload;
+        for (size_t i = 0; i < bindings.size(); ++i)
+            payload.replacement_bindings.emplace_back(bindings[i], d::ColumnBinding(table, d::ProjectionIndex(i)));
+        for (const auto i : early) {
+            const auto type = outer->expressions[i]->GetReturnType();
+            const d::ColumnBinding binding(table, d::ProjectionIndex(expressions.size()));
+            expressions.push_back(std::move(outer->expressions[i]));
+            outer->expressions[i] = d::make_uniq<d::BoundColumnRefExpression>(type, binding);
+            keys.replacement_bindings.emplace_back(outputs[i], binding);
+        }
+        payload.VisitOperatorBindings(*outer);
+        keys.VisitOperatorBindings(*ordered);
+        auto inner = d::make_uniq<d::LogicalProjection>(table, std::move(expressions));
+        inner->children.push_back(std::move(input));
+        inner->ResolveOperatorTypes();
+        ordered->children[0] = std::move(inner);
+        op->ResolveOperatorTypes();
+        outer->children[0] = std::move(op);
+        outer->ResolveOperatorTypes();
+        op = std::move(outer);
+    }
     // Mandatory input construction: each remaining key occurrence becomes an
     // explicit column at its consumer boundary, without expression CSE/pushdown.
     d::BindingReplacementGraph materialize_keys(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
@@ -1680,7 +1804,7 @@ struct NativePlanningSession::Impl {
         for (size_t i = 0; i < a.size(); ++i)
             if (a[i].value != b[i].value || !a[i].type.EqualsIncludingCollation(b[i].type) || a[i].nullable != b[i].nullable || a[i].role != b[i].role ||
                 a[i].comparison.domain != b[i].comparison.domain || a[i].comparison.collation != b[i].comparison.collation ||
-                a[i].comparison.nulls_equal != b[i].comparison.nulls_equal || a[i].comparison.nans_equal != b[i].comparison.nans_equal) return false;
+                a[i].comparison.nulls_equal != b[i].comparison.nulls_equal || a[i].comparison.nans_equal != b[i].comparison.nans_equal || a[i].comparison.decoded_type != b[i].comparison.decoded_type) return false;
         return true;
     }
     static bool same_slots(const std::vector<p::SlotBinding> &a, const std::vector<p::SlotBinding> &b) {
@@ -1839,7 +1963,7 @@ struct NativePlanningSession::Impl {
                 return a.value == b.value && a.name == b.name && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable &&
                     a.role == b.role && a.comparison.domain == b.comparison.domain &&
                     a.comparison.collation == b.comparison.collation &&
-                    a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal;
+                    a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal && a.comparison.decoded_type == b.comparison.decoded_type;
             };
             const auto same_state = [&](const p::AggregateStateSignature &a, const p::AggregateStateSignature &b) {
                 if (a.engine_version != b.engine_version || a.function_identity != b.function_identity ||
@@ -1967,7 +2091,7 @@ struct NativePlanningSession::Impl {
                     require(binding.value == source.value && source.value == target.value && source.type == target.type &&
                         source.nullable == target.nullable && source.role == target.role &&
                         source.comparison.domain == target.comparison.domain && source.comparison.collation == target.comparison.collation &&
-                        source.comparison.nulls_equal == target.comparison.nulls_equal && source.comparison.nans_equal == target.comparison.nans_equal,
+                        source.comparison.nulls_equal == target.comparison.nulls_equal && source.comparison.nans_equal == target.comparison.nans_equal && source.comparison.decoded_type == target.comparison.decoded_type,
                         "fragment input mapping changes value/type/nullability/comparison");
                 }
                 const auto declared = std::find_if(request.node.inputs.begin(), request.node.inputs.end(),
@@ -2354,6 +2478,7 @@ struct NativePlanningSession::Impl {
             d::LogicalPlanStatement statement(std::move(logical.root));
             auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
             logical.root=std::move(bound.plan);
+            defer_topn_payload(logical.root,*binder);
             materialize_keys(logical.root,*binder);
             logical.root->ResolveOperatorTypes();
             d::Planner::VerifyPlan(*connection->context,logical.root);

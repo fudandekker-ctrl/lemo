@@ -213,11 +213,15 @@ NativeQuery nested_topn_join_query(const TableCatalog &tables, NativeJoinKind ki
     return query;
 }
 void verify_intermediate_topn(const NativeQuery &query, const TableCatalog &tables) {
-    const auto plan=compile_native_query(query,tables,3);
+    // A post-selection projection can share its execution region with TopN.
+    // Inspect the same expanded leaf graph validated by production, retaining
+    // the incomplete-domain tampering checks for embedded intermediate TopN.
+    const auto plan=expand_native_execution_regions_for_validation(compile_native_query(query,tables,3));
+    validate_plan(plan);
     bool observed=false;
     for(size_t index=0;index<plan.stages.size();++index) {
         const auto &stage=plan.stages[index];
-        if(!stage.native_fragment->topn || stage.exchanges.empty() || stage.native_fragment->topn->role==NativeTopNRole::Local)continue;
+        if(!stage.native_fragment->topn || stage.id==plan.result_stage || stage.native_fragment->topn->role==NativeTopNRole::Local)continue;
         check(stage.native_fragment->topn->role==NativeTopNRole::Global && stage.tasks.size()==1,
             "intermediate Top-N lost its complete computation domain");
         observed=true;
@@ -262,13 +266,14 @@ void verify_distributed_topn(const NativeQuery &query,const TableCatalog &tables
     auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
         if(request.kind==p::PhysicalNodeKind::TopN) {
             check(bool(request.topn),"TopN lost explicit native role");
-            for(int change=0;change<3;++change) {
+            for(int change=0;change<4;++change) {
                 auto forged=request;
                 if(change==0)++forged.topn->limit;
                 if(change==1)forged.topn->role=forged.topn->role==NativeTopNRole::Local?NativeTopNRole::Global:NativeTopNRole::Local;
                 if(change==2)forged.topn->keys.front().nulls_first=!forged.topn->keys.front().nulls_first;
+                if(change==3)forged.inputs.front().source_columns.front().comparison.decoded_type=duckdb::LogicalType::HUGEINT;
                 bool rejected=false;try{(void)encode_native_region(*selected.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
-                check(rejected,"TopN accepted changed selected bounds/order/role");
+                check(rejected,"TopN accepted changed selected bounds/order/role/type proof");
             }
             const auto &node=dynamic_cast<const p::TopNNode &>(*request.selected_node);
             auto spec=node.parameters();++*spec.slice.limit;

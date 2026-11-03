@@ -13,7 +13,7 @@ void require(bool condition, const std::string &message) {
 bool same_value(const PhysicalColumn &a, const PhysicalColumn &b) {
     return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable && a.role == b.role &&
         a.comparison.domain == b.comparison.domain && a.comparison.collation == b.comparison.collation &&
-        a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal;
+        a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal && a.comparison.decoded_type == b.comparison.decoded_type;
 }
 } // namespace
 

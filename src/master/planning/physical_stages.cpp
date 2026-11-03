@@ -62,7 +62,7 @@ struct ComputationContext : VisitContext {
                     source.comparison.domain == target.comparison.domain &&
                     source.comparison.collation == target.comparison.collation &&
                     source.comparison.nulls_equal == target.comparison.nulls_equal &&
-                    source.comparison.nans_equal == target.comparison.nans_equal,
+                    source.comparison.nans_equal == target.comparison.nans_equal && source.comparison.decoded_type == target.comparison.decoded_type,
                     "physical boundary changes value/type/nullability/comparison");
             }
             r.inputs.push_back({input.port, input.producer, input.columns, physical_wire_schema(parent), {}, parent, input.bindings});

@@ -58,6 +58,8 @@ struct ComparisonSemantics {
     std::string collation;
     bool nulls_equal = false;
     bool nans_equal = false;
+    // Exact computational type for a private wire value; never a BLOB ordering.
+    std::optional<duckdb::LogicalType> decoded_type;
 };
 enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata, RowWitness, NativeValue };
 struct PhysicalColumn {

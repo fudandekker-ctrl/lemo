@@ -29,7 +29,7 @@ bool same_range_order(const SortKeys &left, const SortKeys &right) {
         const auto &a = left[i]; const auto &b = right[i];
         if (a.value.value != b.value.value || a.descending != b.descending || a.nulls_first != b.nulls_first ||
             a.comparison.domain != b.comparison.domain || a.comparison.collation != b.comparison.collation ||
-            a.comparison.nulls_equal != b.comparison.nulls_equal || a.comparison.nans_equal != b.comparison.nans_equal)
+            a.comparison.nulls_equal != b.comparison.nulls_equal || a.comparison.nans_equal != b.comparison.nans_equal || a.comparison.decoded_type != b.comparison.decoded_type)
             return false;
     }
     return true;

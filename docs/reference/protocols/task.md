@@ -547,6 +547,6 @@ scope18 `PartialGroups` 仅允许单来源、无路由键、无 codec 的局部�
 
 ## 格式32：带内部值载荷的局部 TopN（Task42）
 
-沿用 `native_topn` 字段编码，但要求 Local 角色、零 offset、非空排序键、state_codec=true 和单来源 RowLocal，无 Hash 键、lineage、Join、窗口及修饰、composition、集合、子查询、生成器或 Range。排序键位置和 limit/offset 从真实 LogicalTopN 复核；外部投影仅可按原位置保留全部直接列，或对该列调用固定类型/构建身份的既有 pack，不接受重排、丢列或任意新计算。内部载荷按原生类型恢复，BLOB 仅为传输表示，不赋予私有宽值排序键资格。
+沿用 `native_topn` 字段编码，但要求 Local 角色、零 offset、非空排序键、state_codec=true 和单来源 RowLocal，无 Hash 键、lineage、Join、窗口及修饰、composition、集合、子查询、生成器或 Range。排序键位置和 limit/offset 从真实 LogicalTopN 复核；外部投影仅可按原位置保留全部直接列，或对该列调用固定类型/构建身份的既有 pack，不接受重排、丢列或任意新计算。内部载荷按原生类型恢复，BLOB 仅为传输表示；私有 HUGEINT/UHUGEINT 作排序键还须通过 PP 完整计算类型和冻结输入证明，恢复后由原生整数排序，不按信封字节比较。
 
 旧格式5保持 Local 必须以 TopN 为根的校验，不能降级携带新投影；Global 格式5原有投影/codec 能力不变。格式32 最低 Task42，区域按最高叶子提升，Worker41 和版本降级拒绝。执行图中的唯一 Gather/Global 配对、相同键/Schema、候选上界及完整生产者覆盖不变。规则和上游依据见[TopN 物理合同](../../design/physical-plan.md#topn-的局部候选与最终选择)。

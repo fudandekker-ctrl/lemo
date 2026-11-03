@@ -902,6 +902,13 @@ print(json.dumps(result))
                 ('distinct','SELECT DISTINCT id%7 AS k FROM business.items ORDER BY k DESC LIMIT 3 OFFSET 2',None),
                 ('set','(SELECT id FROM business.items EXCEPT ALL SELECT id FROM business.items WHERE id%3=0) ORDER BY id DESC LIMIT 5 OFFSET 2',None),
                 ('wide_aggregate','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k LIMIT 3 OFFSET 1',None),
+                ('hidden_wide_sort','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY SUM(amount) DESC,id%5',None),
+                ('hidden_wide_aggregate','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY SUM(amount) DESC,id%5 LIMIT 3 OFFSET 1',None),
+                ('deferred_case','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 2',None),
+                ('deferred_nested','SELECT v FROM (SELECT id,CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items) q ORDER BY id LIMIT 2',None),
+                ('deferred_computed_key','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id+1 LIMIT 2',None),
+                ('deferred_case_zero','SELECT CASE WHEN id<0 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 0',None),
+                ('deferred_case_offset','SELECT CASE WHEN id<3 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 2 OFFSET 1',None),
                 ('hidden_decimal_aggregate','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY CAST(SUM(amount) AS numeric(38,0)) DESC,id%5 LIMIT 3 OFFSET 1',None),
                 ('wide_window','SELECT id,SUM(amount) OVER (PARTITION BY label ORDER BY id) AS n FROM business.items ORDER BY id DESC LIMIT 4 OFFSET 2',None),
                 ('nested','SELECT * FROM (SELECT id,amount FROM business.items ORDER BY amount DESC,id LIMIT 8 OFFSET 2) q ORDER BY id LIMIT 3 OFFSET 1',None),
@@ -914,8 +921,9 @@ print(json.dumps(result))
                 record=native_oracle(sql,ordered=True,reference=reference)
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
-                for mode in ['on','off']:
-                    options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+mode]
+                for mode in (['on','off','sort'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
+                    options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode=='sort' else mode)]
+                    if mode=='sort':options+=['--native-optimizer-rule','top-n=off']
                     described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
                     output=execute_native(root/(name+'-'+mode),options)
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -933,15 +941,20 @@ print(json.dumps(result))
                         assert source_stage is not None,described
                         executions.add((handle,source_stage))
                 records.append(record);print('PASS distributed-topn '+name,flush=True)
-            # Private wide ordering has no PP comparison proof yet. Keep the
-            # same explicit rejection with and without distributed candidates.
-            unsupported='SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY SUM(amount) DESC,id%5 LIMIT 3 OFFSET 1'
-            saved=root/'unsupported-native-order.bound'
-            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(unsupported)+')')[0][0])
-            for mode in ['on','off']:
-                try:explain_native(['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+mode])
-                except AssertionError as error:assert 'encoded native value is not an ordering key' in str(error),error
-                else:raise AssertionError(('unsupported native ordering accepted',mode))
+            # Payload deferral must not hide errors in selected rows or keys.
+            for name,sql in [
+                ('selected_case_error','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 3'),
+                ('order_case_error','SELECT id FROM business.items ORDER BY CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END LIMIT 2'),
+            ]:
+                _,errors,_,_=client.query(sql)
+                assert errors and 'Could not convert string' in errors[0]['M'],(name,errors)
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                for mode in ['on','off','sort']:
+                    options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode=='sort' else mode)]
+                    if mode=='sort':options+=['--native-optimizer-rule','top-n=off']
+                    try:execute_native(root/(name+'-'+mode),options)
+                    except RuntimeError as error:assert 'Could not convert string' in str(error),(name,mode,error)
+                    else:raise AssertionError((name,mode,'required evaluation error was hidden'))
             deadline=time.monotonic()+5
             while len(workers)<2:
                 for log in root.glob('worker-policy-*.log'):
@@ -953,7 +966,7 @@ print(json.dumps(result))
                             workers.add(event['worker_id'])
                 assert len(workers)==2 or time.monotonic()<deadline,workers
                 if len(workers)<2:time.sleep(.05)
-            (root/'distributed-topn-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'map_workers':sorted(workers),'distributed_topn':['on','off']},indent=2)+'\n')
+            (root/'distributed-topn-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'map_workers':sorted(workers),'distributed_topn':['on','off'],'sort_fallback_scenarios':[name for name,_,_ in scenarios if name.startswith(('deferred_','hidden_wide_'))],'required_errors':['selected_case_error','order_case_error']},indent=2)+'\n')
             return
         if args.case=='distributed-aggregates':
             aggregate="count(*) AS n,count(amount) AS nn,sum(amount) AS total,avg(amount) AS mean,min(label) AS lo,max(label) AS hi,bool_and(active) AS a,bool_or(active) AS o"

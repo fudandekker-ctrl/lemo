@@ -8,7 +8,7 @@ void require(bool condition, const std::string &message) {
 }
 bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b) {
     return a.domain == b.domain && a.collation == b.collation &&
-        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
+        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal && a.decoded_type == b.decoded_type;
 }
 bool same_keys(const PhysicalKey &a, const PhysicalKey &b) {
     if (a.size() != b.size()) return false;

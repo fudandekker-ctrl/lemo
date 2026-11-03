@@ -10,7 +10,7 @@ void require(bool condition, const std::string &message) {
 }
 bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b) {
     return a.domain == b.domain && a.collation == b.collation &&
-        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
+        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal && a.decoded_type == b.decoded_type;
 }
 bool same_column(const PhysicalColumn &a, const PhysicalColumn &b) {
     return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable &&
@@ -22,6 +22,9 @@ void check_columns(const Columns &columns) {
         require(column.type.IsComplete(), "invalid/incomplete value type");
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
+        if (column.comparison.decoded_type)
+            require(column.role == ValueRole::NativeValue && column.comparison.decoded_type->IsComplete() &&
+                !column.comparison.decoded_type->IsAggregateState(), "decoded comparison type requires a private native value");
         if (column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue)
             require(column.type.id() == duckdb::LogicalTypeId::BLOB, "aggregate state wire type must be BLOB");
     }
@@ -49,7 +52,13 @@ void check_keys(const PhysicalKey &keys, const NodeDescription &node) {
 void check_order(const SortKeys &keys, const NodeDescription &node) {
     for (const auto &key : keys) {
         const auto &column = check_ref(key.value, node);
-        require(column.role != ValueRole::AggregateState && column.role != ValueRole::NativeValue, "encoded native value is not an ordering key");
+        require(column.role != ValueRole::AggregateState, "aggregate state is not an ordering key");
+        if (column.role == ValueRole::NativeValue) {
+            const auto &type = column.comparison.decoded_type;
+            require(column.type.id() == duckdb::LogicalTypeId::BLOB && type &&
+                (type->id() == duckdb::LogicalTypeId::HUGEINT || type->id() == duckdb::LogicalTypeId::UHUGEINT),
+                "encoded native ordering key has no supported computational type proof");
+        }
         require(same_comparison(key.comparison, column.comparison), "sort comparison domain mismatch");
     }
 }
