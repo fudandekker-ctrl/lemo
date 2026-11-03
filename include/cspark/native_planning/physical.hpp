@@ -8,6 +8,7 @@
 namespace cspark {
 
 struct PhysicalBuildOptions {
+    std::shared_ptr<NativePlanningRuntime> runtime;
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     NativeOptimizerOptions optimizer;

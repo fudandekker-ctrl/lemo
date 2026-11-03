@@ -1,6 +1,7 @@
 #include "cspark/common/planning_trace.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/optimizer.hpp"
+#include "cspark/native_planning/runtime.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "query_internal.hpp"
@@ -394,7 +395,8 @@ struct NativePlanningSession::Impl {
     p::PlanIdentity identity{p::PlanId(compilation_identity()), 0};
     p::SessionId session{compilation_identity()};
     // Destruction order: regions/logical plan, connection, then database.
-    std::unique_ptr<d::DuckDB> database;
+    std::shared_ptr<NativePlanningRuntime> runtime;
+    d::DuckDB *database = nullptr;
     std::unique_ptr<d::Connection> connection;
     NativeLogicalPlan logical;
     std::map<p::RegionId, Region> regions;
@@ -423,21 +425,13 @@ struct NativePlanningSession::Impl {
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
         window_group_limit_selector = options.window_group_limit_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
-        d::DBConfig config;
-        config.SetOptionByName(d::Identifier("enable_external_access"), d::Value::BOOLEAN(false));
-        config.SetOptionByName(d::Identifier("autoload_known_extensions"), d::Value::BOOLEAN(false));
-        config.SetOptionByName(d::Identifier("autoinstall_known_extensions"), d::Value::BOOLEAN(false));
-        auto kernel_options = options.optimizer;
-        // Node-local IN->MARK conversion can close an entire distributed join
-        // subtree. Keep native IN evaluation unless explicitly requested.
-        kernel_options.rules.emplace(NativeOptimizerRule::InClause, false);
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
         closed_input_pushdown = closed_input == options.optimizer.rules.end() || closed_input->second;
         const auto grouping = options.optimizer.rules.find(NativeOptimizerRule::DistributedGroupingSets);
         independent_grouping_sets = grouping == options.optimizer.rules.end() || grouping->second;
-        if (independent_grouping_sets) kernel_options.rules[NativeOptimizerRule::GroupingSets] = false;
-        apply_native_optimizer_options(config, kernel_options);
-        database = std::make_unique<d::DuckDB>(nullptr, &config);
+        runtime = options.runtime ? options.runtime : std::make_shared<NativePlanningRuntime>(options.optimizer);
+        runtime->require_options(options.optimizer);
+        database = &runtime->database();
         connection = std::make_unique<d::Connection>(*database);
     }
     void import_source(const NativeTaskSource &source, const TableDefinition &fixed) {

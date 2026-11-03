@@ -1,4 +1,18 @@
 // Included inside the physical pipeline fixture namespace.
+auto enable_pipeline_query_trace(const fs::path &directory) {
+    const auto previous_trace=std::getenv("CSPARK_QUERY_TRACE");
+    const auto saved_trace=previous_trace?std::optional<std::string>(previous_trace):std::nullopt;
+    const auto previous_directory=std::getenv("CSPARK_QUERY_TRACE_DIR");
+    const auto saved_directory=previous_directory?std::optional<std::string>(previous_directory):std::nullopt;
+    setenv("CSPARK_QUERY_TRACE","1",1);
+    setenv("CSPARK_QUERY_TRACE_DIR",directory.c_str(),1);
+    return trace_finally([saved_trace,saved_directory] {
+        if(saved_trace)setenv("CSPARK_QUERY_TRACE",saved_trace->c_str(),1);
+        else unsetenv("CSPARK_QUERY_TRACE");
+        if(saved_directory)setenv("CSPARK_QUERY_TRACE_DIR",saved_directory->c_str(),1);
+        else unsetenv("CSPARK_QUERY_TRACE_DIR");
+    });
+}
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset();tables.at("r").statistics.reset();
@@ -726,6 +740,8 @@ void benchmark_aqe_snapshot() {
 }
 void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
+    const auto trace_directory=root/"coalesce-trace";
+    auto trace_guard=enable_pipeline_query_trace(trace_directory);
     auto query = aggregate_query(tables.at("l"), true);
     const auto plan = compile_native_query(query, tables, 8);
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(),
@@ -988,7 +1004,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
             };
             test::RegisteredCoordinator coordinator(job, {first.endpoint(), second.endpoint()}, options, hooks);
             const auto result = coordinator.execute(execution);
-            std::ifstream diagnostics_file(job/"aqe-diagnostics.json");
+            std::ifstream diagnostics_file(trace_directory/job.filename()/"aqe-diagnostics.json");
             const std::string diagnostics((std::istreambuf_iterator<char>(diagnostics_file)),{});
             check(diagnostics_file.is_open(),"missing AQE diagnostics");
             check(diagnostics.find("\"rule\":\"skew\"")==std::string::npos &&
@@ -1042,6 +1058,8 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
 
 void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    const auto trace_directory=root/"runtime-join-trace";
+    auto trace_guard=enable_pipeline_query_trace(trace_directory);
     NativePlanningOptions compile;compile.join_strategy=JoinStrategy::Auto;
     compile.auto_broadcast=false;
     const bool pipeline=true;
@@ -1064,7 +1082,9 @@ void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &roo
         const auto result=coordinator.execute(execution);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");std::sort(actual.begin(),actual.end());
         check(actual==expected,"runtime physical Broadcast changed the result bag");
-        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        std::ifstream input(trace_directory/job.filename()/"aqe-diagnostics.json");
+        check(bool(input),"runtime Join trace diagnostics missing");
+        const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
         const bool selected=diagnostic.find("\"rule\":\"broadcast\"")!=std::string::npos;
         check(selected==(mode==2 || mode==4),"runtime Broadcast switch or activation lost");
         check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==(mode>=2),"runtime AQE revision was not installed");
@@ -1074,6 +1094,8 @@ void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &roo
 }
 
 void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto trace_directory=root/"skew-trace";
+    auto trace_guard=enable_pipeline_query_trace(trace_directory);
     // Keep the same 1s lease as RegisteredWorkers, but exercise production
     // report/status delivery instead of repeated health/inventory polling.
     ClusterRegistry registry(1000,500);
@@ -1127,7 +1149,7 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
         const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
         check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(result.string())+")")==expected,"runtime skew changed NULL/Join/aggregate result");
-        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        std::ifstream input(trace_directory/job.filename()/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
         check((diagnostic.find("\"rule\":\"skew\"")!=std::string::npos)==enabled,"real hot bucket did not select skew or ignored rule off");
         // Materialization events retain measured producer sizes even when a later
         // membership loss revokes an output after its consumer has fetched it.

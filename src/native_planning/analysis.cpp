@@ -1,4 +1,8 @@
 #include "cspark/native_planning/analysis.hpp"
+#include "cspark/native_planning/runtime.hpp"
+#include <duckdb/main/client_context_state.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <mutex>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/duckdb/types.hpp"
 #include "query_internal.hpp"
@@ -21,7 +25,7 @@ namespace cspark {
 namespace {
 namespace d=duckdb;
 void require(bool value,const std::string &message) {if(!value)throw std::invalid_argument(message);}
-struct Observations : d::ScalarFunctionInfo {
+struct Observations : d::ClientContextState {
     std::map<uint32_t,d::LogicalType> types;
 };
 d::unique_ptr<d::FunctionData> observe(d::BindScalarFunctionInput &input) {
@@ -39,7 +43,9 @@ d::unique_ptr<d::FunctionData> observe(d::BindScalarFunctionInput &input) {
     const auto &identity=identity_expression->Cast<d::BoundConstantExpression>().GetValue();
     require(!identity.IsNull() && identity.type().IsIntegral(),"native analysis observer identity constant type");
     const auto id=identity.GetValue<int64_t>();require(id>0 && uint64_t(id)<=UINT32_MAX,"native analysis observer identity range");
-    auto &function=input.GetBoundFunction();auto &collector=function.GetExtraFunctionInfo().Cast<Observations>();
+    auto collector_state=input.GetClientContext().registered_state->Get<Observations>("cspark_native_analysis_observations_v1");
+    require(bool(collector_state),"native analysis observer outside analysis request");
+    auto &function=input.GetBoundFunction();auto &collector=*collector_state;
     const auto &type=arguments[1]->GetReturnType();
     const auto inserted=collector.types.emplace(static_cast<uint32_t>(id),type);
     require(inserted.second || inserted.first->second.EqualsIncludingCollation(type),"native analysis conflicting observed type id="+std::to_string(id));
@@ -93,18 +99,31 @@ void no_observer(d::LogicalOperator &root) {
     for(auto &child:root.children)no_observer(*child);
 }
 }
-NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,const TableCatalog &fixed) {
+NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,const TableCatalog &fixed,
+        const std::shared_ptr<NativePlanningRuntime> &runtime) {
     validate_native_analysis(request);
     const auto expected=requested_ids(request.query);
-    d::DuckDB database(nullptr);d::Connection connection(database);
-    auto observations=d::make_shared_ptr<Observations>();
-    connection.context->RunFunctionInTransaction([&] {
-        d::ScalarFunction function(d::Identifier("__cspark_observe_type"),{d::LogicalType::BIGINT,d::LogicalType::ANY},
-            d::LogicalType::ANY,nullptr,observe);
-        function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
-        function.SetBindExpressionCallback(unwrap);function.SetExtraFunctionInfo(observations);
-        d::CreateScalarFunctionInfo info(std::move(function));d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
-    });
+    auto private_database=runtime ? nullptr : std::make_unique<d::DuckDB>(nullptr);
+    d::Connection connection(runtime ? runtime->database() : *private_database);
+    auto observations=connection.context->registered_state->GetOrCreate<Observations>("cspark_native_analysis_observations_v1");
+    static std::mutex registration_mutex;
+    {
+        std::lock_guard<std::mutex> guard(registration_mutex);
+        connection.context->RunFunctionInTransaction([&] {
+            d::ScalarFunction function(d::Identifier("__cspark_observe_type"),{d::LogicalType::BIGINT,d::LogicalType::ANY},
+                d::LogicalType::ANY,nullptr,observe);
+            function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
+            function.SetBindExpressionCallback(unwrap);
+            d::CreateScalarFunctionInfo info(std::move(function));
+            info.on_conflict=d::OnCreateConflict::IGNORE_ON_CONFLICT;
+            d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
+            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+                d::QualifiedName("system","main","__cspark_observe_type"));
+            auto actual=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT,d::LogicalType::ANY});
+            require(actual->GetBindCallback()==observe && actual->GetBindExpressionCallback()==unwrap,
+                "native analysis observer registration conflict");
+        });
+    }
     (void)native_query_detail::bind_sources(connection,request.query,fixed);
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=native_query_detail::build_query(connection,request.query);
     NativeAnalysisResult result;
