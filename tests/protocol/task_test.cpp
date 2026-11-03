@@ -224,6 +224,28 @@ int main() {
                 rejects([&]{(void)decode_task_spec(old);});
             }
 
+            {
+                auto window=identity;window.format_version=29;window.window=true;window.state_codec=true;
+                window.output_lineage.clear();
+                window.partitioning={NativePartitionScope::HashWindow,{{window.sources.front().port,window.sources.front().schema.front().id}}};
+                check_fragment_size(window);
+                auto window_task=task;window_task.native_fragment=make_native_region({{{1,window,{{window.sources.front().port,0,1,{}}}}}},window.sources);
+                window_task.input_ports={{1,{0}}};TaskInput empty;empty.empty=true;window_task.inputs={empty};
+                require(native_task_protocol(*window_task.native_fragment)==39 &&
+                    !task_protocol_compatible(window_task,38) && task_protocol_compatible(window_task,39),
+                    "codec Window capability did not reach the region/Worker gate");
+                const auto wire=encode_task_spec(window_task);
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(window_task)))==wire,
+                    "codec Window Task39 roundtrip changed fields");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 39").size(),"CSPARK_TASK 38");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto legacy=window;legacy.format_version=8;rejects([&]{validate_native_task_fragment(legacy);});
+                auto missing=window;missing.state_codec=false;rejects([&]{validate_native_task_fragment(missing);});
+                missing=window;missing.window=false;rejects([&]{validate_native_task_fragment(missing);});
+                missing=window;missing.partitioning={};rejects([&]{validate_native_task_fragment(missing);});
+            }
+
             NativeTaskRegion graph;
             graph.nodes.push_back({1,seed,{}});
             graph.nodes.push_back({2,identity,{{identity.sources.front().port,1,0,{}}}});

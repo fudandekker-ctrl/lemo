@@ -521,3 +521,11 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 典型触发路径是多个DISTINCT聚合分支合并：原生SUM的HUGEINT中间值需要codec，旁边的原分组键仍可保留直接字段身份。支持该组合不要求关闭Hash复用或将整个查询变成Single；关闭可选复用仍由必要准备补齐Exchange。
 
 源码依据为固定DuckDB 2.0.0（归档SHA-256由`scripts/bootstrap_duckdb.py`维护）的`src/optimizer/multi_stage_aggregate_rewriter.cpp`及`test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test`：保留各DISTINCT输入域、分组键的NULL安全分支连接以及原生中间类型。值封装沿用cspark既有`native_planning/state.cpp`的绑定和类型/构建校验，不复制DuckDB聚合实现。分布要求采用Spark 4.0.1 [`EnsureRequirements`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)及其[测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)的原则：满足要求才省略Exchange，否则保守准备；cspark保留C++ master和自身跨Task协议。上游源码与测试为阅读依据，不表示运行了上游测试。
+
+## 格式29：分区窗口与内部值 codec（Task39）
+
+格式29要求 `window=true`、`state_codec=true`、单来源单键 HashWindow，使用既有完整 feature 字段编码；不允许 composition、Join、子查询、生成器、TopN、Range 路由或 output_lineage。frame/value/RANGE-offset 标记仍逐项校验实际树。旧格式8/9/12/13的 HashWindow 继续拒绝 codec，不能通过改旧版本号获得能力。
+
+Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，以及 pack/unpack 的固定构建和完整类型身份；codec 是非路由载荷的无损表示，不是 Hash 等值键。首键、帧和输出类型仍校验，旧 Worker38 在派发前拒绝 Task39；格式26 区域包含格式29时按最高内层能力提升到39。Task39 延续现有任务布局、取消和发布语义，不引入新的恢复权威。
+
+`task_protocol` 验证文本/Protobuf/区域往返、旧 Worker 与降级拒绝、必要标记缺失拒绝；`native_fragment_codec` 验证真实宽整数窗口树恢复和伪造路由字段拒绝；`pg_partitioned_window` 验证 SUM(BIGINT)、FILTER 与 RANGE 帧的多桶结果。

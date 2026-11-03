@@ -1114,6 +1114,14 @@ struct NativePlanningSession::Impl {
                 const auto &other = expression->Cast<d::BoundWindowExpression>();
                 require(same_window_spec(window, other), "Window region contains unsplit specifications");
             }
+            const auto requirements=native_distribution_requirements(op,buckets).front().children.front();
+            if (requirements.kind==NativeDistributionKind::Hash && requirements.key_field) {
+                require(!spec.partition_keys.empty() && spec.partition_keys.front().ordinal==*requirements.key_field,
+                    "native Window distribution key differs from frozen partition");
+                spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                spec.buckets=buckets;
+                description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
+            }
             node = std::make_unique<p::WindowNode>(description, std::move(spec));
         } else {
             p::SingleJoinSpec spec;
@@ -2199,11 +2207,19 @@ struct NativePlanningSession::Impl {
         program->body = std::move(body);
         program->sources = std::move(result.fragment.sources);
         program->output_schema = request.output_schema;
+        if (request.kind==p::PhysicalNodeKind::Window) {
+            require(bool(request.selected_node),"Window computation snapshot is missing");
+            const auto &spec=dynamic_cast<const p::WindowNode &>(*request.selected_node).parameters();
+            std::vector<NativeHashKey> expected;
+            if (spec.hash) expected={{request.node.inputs.front().port,spec.partition_keys.front().ordinal}};
+            require(request.partition_keys==expected,"Window request changed selected partition key");
+        }
         program->hash_lineage = request.hash_lineage;
         program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
         program->single_domain = request.kind == p::PhysicalNodeKind::Distinct ||
-            request.kind == p::PhysicalNodeKind::OrderedDistinct || request.kind == p::PhysicalNodeKind::Window;
+            request.kind == p::PhysicalNodeKind::OrderedDistinct ||
+            (request.kind == p::PhysicalNodeKind::Window && request.partition_keys.empty());
         auto native_port = [&](uint32_t physical) {
             const auto port = std::find_if(result.ports.begin(), result.ports.end(),
                 [&](const p::FragmentPortBinding &binding) { return binding.physical_port == physical; });
