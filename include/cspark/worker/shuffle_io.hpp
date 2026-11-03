@@ -7,7 +7,7 @@
 #include <memory>
 
 namespace cspark {
-namespace worker_detail {struct ShuffleInputBlock;}
+namespace worker_detail {struct ShuffleInputBlock; class ShuffleInputStore;}
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
@@ -68,6 +68,10 @@ struct BroadcastInputLease {
     std::filesystem::path path;
     std::shared_ptr<void> hold;
     bool downloaded = false;
+    std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
+};
+struct BroadcastObjectLease {
+    std::vector<BroadcastInputLease> blocks;
 };
 // Query-scoped immutable payload reuse. Caller fences a query before release;
 // leases cover every local reader. No cross-query or persistent reuse.
@@ -77,8 +81,15 @@ public:
     ~BroadcastInputCache();
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context = {});
+    std::optional<BroadcastObjectLease> acquire(const RemoteTask &task, const BroadcastObject &object,
+        ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+        const std::function<void()> &check_cancelled, const LogContext &log_context = {});
+    // Nonblocking: false means active readers/loading/deletion still drain.
+    // Unpersist preserves validity; destroy fences this exact object version.
+    bool unpersist(const std::string &query, const std::string &id, const std::string &version);
+    bool destroy(const std::string &query, const std::string &id, const std::string &version);
     bool release_query(const std::string &query);
-    // Retry failed unpublished loads; active readers and valid cache entries stay retained.
+    // Retry failed loads and pending unpersist/destroy; active leases stay retained.
     bool reap_failed();
 private:
     struct Impl;
