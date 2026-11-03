@@ -89,6 +89,7 @@ enum NativePartitionScopeValue {
   NATIVE_PARTITION_UNION_LOCAL = 14;
   NATIVE_PARTITION_GROUPED_UNION_LOCAL = 15;
   NATIVE_PARTITION_PARTIAL_WINDOW = 16;
+  NATIVE_PARTITION_HASH_SET = 17;
 }
 message NativeHashKey { uint32 port = 1; uint32 field = 2; }
 message NativeBroadcastJoin { uint32 build_port = 1; uint32 probe_port = 2; }

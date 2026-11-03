@@ -419,6 +419,48 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void set_partition_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);register_native_state_functions(owner);
+    const Schema fields{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}};
+    NativeTaskSource left{1,"set-left",fields},right{2,"set-right",fields};
+    register_native_fragment_source(owner,native_source_definition(left));
+    register_native_fragment_source(owner,native_source_definition(right));
+    for(const auto &operation:{"EXCEPT","EXCEPT ALL","INTERSECT","INTERSECT ALL"}) for(bool codec:{false,true}) {
+        d::Parser parser(*owner.context);
+        const std::string projection=codec?"k,cspark_native_value_pack_v1(CAST(v AS HUGEINT)) AS v":"k,v";
+        parser.ParseQuery("SELECT "+projection+" FROM "+native_source_function(1)+"() "+operation+" SELECT "+projection+" FROM "+native_source_function(2)+"()");
+        auto plan=plan_native_query(owner,std::move(parser.statements[0]));
+        // Binding DISTINCT set operations introduces an outer deduplication.
+        // This fixture isolates the Set node just as the PP region boundary does.
+        while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
+            require(plan.root->children.size()==1,"Set fixture has no unary path to its operation");
+            auto child=std::move(plan.root->children.front());plan.root=std::move(child);
+        }
+        plan.types=plan.root->types;
+        const auto fragment=serialize_native_fragment(owner,plan);
+        auto schema=native_intermediate_schema(plan.types);schema[0].name="k";schema[1].name="v";
+        auto task=native_task_fragment(fragment,{left,right},schema);
+        require(task.format_version==30 && task.partitioning.scope==NativePartitionScope::HashSet,
+            "Set operation lost its two-sided distribution proof");
+        (void)restore_native_task_plan(receiver,task);
+        auto wrong=task;for(auto &key:wrong.partitioning.keys)key.field=9;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+        auto old=task;old.format_version=11;
+        fails([&]{validate_native_task_fragment(old);},"HashSet requires format30");
+    }
+    d::Parser parser(*owner.context);
+    parser.ParseQuery("SELECT DISTINCT k,cspark_native_value_pack_v1(CAST(v AS HUGEINT)) AS v FROM "+native_source_function(1)+"()");
+    auto distinct=plan_native_query(owner,std::move(parser.statements[0]));
+    const auto fragment=serialize_native_fragment(owner,distinct);
+    auto schema=native_intermediate_schema(distinct.types);schema[0].name="k";schema[1].name="v";
+    const auto task=native_task_fragment(fragment,{left},schema);
+    require(task.format_version==30 && task.state_codec && task.partitioning.scope==NativePartitionScope::HashDistinct,
+        "codec Distinct lost its complete tuple proof");
+    (void)restore_native_task_plan(receiver,task);
+    auto missing=task;missing.state_codec=false;
+    fails([&]{validate_native_task_fragment(missing);},"format30 requires");
+}
 void codec_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
@@ -612,6 +654,7 @@ int main() {
         join_key_capability_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
+        set_partition_contracts();
         optimizer_contract();
         map_join_execution_contracts();
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";

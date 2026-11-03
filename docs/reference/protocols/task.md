@@ -523,3 +523,10 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，以及 pack/unpack 的固定构建和完整类型身份；codec 是非路由载荷的无损表示，不是 Hash 等值键。首键、帧和输出类型仍校验，旧 Worker38 在派发前拒绝 Task39；格式26 区域包含格式29时按最高内层能力提升到39。Task39 延续现有任务布局、取消和发布语义，不引入新的恢复权威。
 
 `task_protocol` 验证文本/Protobuf/区域往返、旧 Worker 与降级拒绝、必要标记缺失拒绝；`native_fragment_codec` 验证真实宽整数窗口树恢复和伪造路由字段拒绝；`pg_partitioned_window` 验证 SUM(BIGINT)、FILTER 与 RANGE 帧的多桶结果。
+
+
+## 格式30：完整元组组的分布执行（Task40）
+
+新增 scope17 `HashSet`：要求 composition、set_operations、双来源双键，左右键类型和 Hash 语义一致，各自对应同一元组位置。允许既有内部值 codec 作为非路由载荷；不允许窗口、Join、子查询、生成器、TopN、Range 或 output_lineage。格式30 的另一路径是带 state_codec 的单来源 HashDistinct，不允许 set_operations；无 codec 的普通 HashDistinct 继续使用格式7。
+
+编码核对不可变 PP 的模式、ALL、键及桶数；Worker 根据真实树重新推导来源字段和分布合同。完整元组比较、NULL 等价及 ALL 重复次数仍由 DuckDB 原生算子负责。Task 验证双侧共同桶域、每桶唯一消费和完整生产者块覆盖。格式30 最低 Task40，区域按最高内层能力提升；旧 Worker39、旧格式伪装、新格式缺少必要 feature 均拒绝。格式29及更旧能力门禁保持。重试、取消和发布沿用既有 Task 生命周期。

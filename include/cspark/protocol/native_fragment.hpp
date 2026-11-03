@@ -9,7 +9,7 @@
 
 namespace cspark {
 // Scope 9 is retired and must never be reused.
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow, HashSet };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };

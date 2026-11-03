@@ -127,10 +127,12 @@ public:
         c.add(node, {0});
     }
     void visit(const SetOperationNode &node, VisitContext &context) override {
-        auto &c = get(context);
-        require(c.parent(node, 0).partitions == std::vector<uint32_t>{0} &&
-            c.parent(node, 1).partitions == std::vector<uint32_t>{0}, "Set operation requires complete Single parents");
-        c.add(node, {0});
+        auto &c=get(context);
+        std::vector<uint32_t> expected(node.parameters().hash?node.parameters().buckets:1);
+        std::iota(expected.begin(),expected.end(),0);
+        require(c.parent(node,0).partitions==expected && c.parent(node,1).partitions==expected,
+            "Set input partition domains differ from the selected complete groups");
+        c.add(node,std::move(expected));
     }
     void visit(const UnionAllNode &node, VisitContext &context) override {
         auto &c = get(context);

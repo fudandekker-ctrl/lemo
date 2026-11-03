@@ -118,8 +118,22 @@ public:
     }
     void visit(const SingleJoinNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
     void visit(const GroupingSetsAggregateNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
-    void visit(const DistinctNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
-    void visit(const SetOperationNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    template<class Node> static void set_groups(const Node &node, ContractContext &c) {
+        const auto &spec=node.parameters();
+        if (!spec.hash) { complete(node,c);return; }
+        for(size_t side=0;side<node.inputs().size();++side) {
+            auto r=any(node.inputs()[side].port);
+            r.distribution.kind=DistributionKind::Clustered;
+            r.distribution.keys={spec.keys.at(side)};
+            r.distribution.hash=spec.hash;r.distribution.partitions=spec.buckets;
+            c.requirements.push_back(r);
+            if(c.children) require(distribution_satisfies(c.children->at(r.port),r.distribution),
+                "set input splits a complete tuple group");
+        }
+        if(c.children && single(child(node,c))) establish_single(c);
+    }
+    void visit(const DistinctNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
+    void visit(const SetOperationNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
     void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
     void visit(const SharedBoundaryNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
     void visit(const SharedReadNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
