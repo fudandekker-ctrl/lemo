@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <iostream>
 #include "cspark/master/planning.hpp"
+#include "../../src/master/planning/physical_compilation.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -65,7 +66,86 @@ void check(bool value, const std::string &message) {
 }
 // These fixtures have no business BLOBs. Every codec must belong to an
 // external file column; a typed internal edge must contribute no codecs.
+// Exercise the compiler boundary without native encoding or schedulable Tasks.
+void verify_execution_region_planning(const TableCatalog &tables) {
+    namespace p = physical;
+    namespace c = physical::compilation;
+    auto query = test::scan_query_fixture("l", tables.at("l"));
+    auto native = build_native_physical_query(query, tables);
+    auto prepared = p::prepare_physical_plan(std::move(native.plan));
+    c::PhysicalComputationPlan graph;
+    graph.identity = prepared.plan().identity();
+    graph.session = prepared.plan().session();
+    graph.execution.result_stage = 2;
+    c::PhysicalComputation parent; parent.id = 1;
+    for (uint32_t id : {10U, 20U}) {
+        c::ComputationPartition partition; partition.id = id;
+        parent.partitions.push_back(std::move(partition));
+    }
+    c::PhysicalComputation child; child.id = 2;
+    for (uint32_t id : {20U, 10U}) {
+        c::ComputationPartition partition;
+        partition.id = static_cast<uint32_t>(child.partitions.size());
+        PlanInput input; input.producer = ProducerPartition{1, id, 0, 0};
+        partition.inputs.push_back(std::move(input));
+        partition.input_ports.push_back({7, {0}, PartitionReadKind::Narrow, 0});
+        child.partitions.push_back(std::move(partition));
+    }
+    graph.computations.push_back(std::move(parent));
+    graph.computations.push_back(std::move(child));
+    {
+        auto foreign = graph; ++foreign.identity.revision;
+        bool rejected = false;
+        try { (void)c::plan_execution_regions(std::move(foreign), prepared); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "Region planning accepted another physical revision");
+    }
+    static_assert(!std::is_copy_constructible<c::ExecutionRegionPlan>::value, "selected Region graph must have one owner");
+    static_assert(!std::is_copy_constructible<c::CompiledExecutionPlan>::value, "compiled templates must have one owner");
+    for (unsigned variant : {0U, 1U, 2U, 3U}) {
+        auto invalid = graph;
+        if (variant == 2) {
+            PlanInput back; back.producer = ProducerPartition{2, 0, 0, 0};
+            invalid.computations[0].partitions[0].inputs.push_back(back);
+            invalid.computations[0].partitions[0].input_ports.push_back({0, {0}, PartitionReadKind::Narrow, 0});
+        } else if (variant == 3) invalid.computations[1].id = 1;
+        else if (variant == 1) invalid.computations[1].partitions[0].inputs[0].producer->stage_id = 99;
+        else invalid.computations[1].partitions[0].input_ports[0].inputs = {9};
+        bool rejected = false;
+        try { (void)c::plan_execution_regions(std::move(invalid), prepared); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "Region planning accepted an invalid input graph before encoding");
+    }
+    auto selected = c::plan_execution_regions(graph, prepared);
+    check(selected.owner(1) == 2 && selected.groups().size() == 1,
+        "one-to-one permuted partitions did not form one execution region");
+    graph.computations[1].partitions[1].inputs[0].producer->task_id = 20;
+    check(c::plan_execution_regions(graph, prepared).groups().size() == 2,
+        "duplicated parent evaluation crossed the execution region boundary");
+    graph.computations[1].partitions[1].inputs[0].producer->task_id = 10;
+    graph.computations[0].exchanges.push_back({1, 0, ExchangeKind::Gather, 1, 0});
+    check(c::plan_execution_regions(graph, prepared).groups().size() == 2,
+        "execution region crossed an explicit Exchange writer");
+    // Verify the encoder cannot change the request's public/port contracts.
+    const auto source = std::find_if(prepared.plan().nodes().begin(), prepared.plan().nodes().end(),
+        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::Source; });
+    check(source != prepared.plan().nodes().end(), "compiler fixture has no Source");
+    const auto request = c::make_fragment_request(prepared, *source->second);
+    for (bool bad_port : {false, true}) {
+        bool rejected = false;
+        try {
+            c::compile_fragment(request, [&](const p::FragmentRequest &actual) {
+                auto encoded = encode_native_region(*native.session, actual);
+                if (bad_port) ++encoded.ports.front().native_port;
+                else encoded.fragment.output_schema.front().name = "forged";
+                return encoded;
+            });
+        } catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "native compiler changed its selected output or port contract");
+    }
+}
 void verify_default_execution_regions(const TableCatalog &tables) {
+    verify_execution_region_planning(tables);
     auto scan = test::scan_query_fixture("l",tables.at("l"));
     const auto k = test::query_column(scan,1,"k"), v = test::query_column(scan,1,"v");
     test::query_outputs(scan,{{"k",k},{"next",arithmetic_expression(ExpressionKind::Add,v,integer_expression(1))}});
@@ -2331,10 +2411,14 @@ int main(int argc,char **argv) {
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
-    const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()) + "-" +
-        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path root;
     try {
-        check(fs::create_directory(root), "fixture directory already exists");
+        // Retained failure evidence can outlive a PID. Atomically claim a new
+        // directory instead of adopting or deleting an older test's artifacts.
+        auto pattern = (fs::temp_directory_path() / "cspark-physical-pipeline-XXXXXX").string();
+        const auto created = ::mkdtemp(pattern.data());
+        check(created != nullptr, "cannot create isolated physical pipeline fixture");
+        root = created;
         DuckDBExecutor db((root / "oracle").string());
         if(argc==3 && std::string(argv[1])=="--join-choice-audit") {
             {

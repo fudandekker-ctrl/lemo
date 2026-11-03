@@ -186,8 +186,12 @@ int main() {
         auto await_terminal=[&](const std::string &id) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             for(;;) {
-                const auto status=test_rpc::query_status(call("query_status "+quote(id)));
-                if(status.state=="succeeded" || status.state=="failed" || status.state=="cancelled")return status;
+                try {
+                    const auto status=test_rpc::query_status(call("query_status "+quote(id)));
+                    if(status.state=="succeeded" || status.state=="failed" || status.state=="cancelled")return status;
+                } catch (const WorkerBusy &) {
+                    // Registry contention is a retryable observation, not a Query failure.
+                }
                 check(std::chrono::steady_clock::now()<deadline,"budget query deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }

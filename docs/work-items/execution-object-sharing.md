@@ -25,6 +25,14 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 
 实际阅读固定DuckDB **v2.0.0**源码包的`src/planner/logical_operator.cpp::Copy`（BinarySerializer/Deserializer）及`src/planner/planner.cpp::CreatePlan/Optimize`；保留可变树复制隔离，不替换上游内部结构。未执行上游测试，也不声称迁移完整Spark树或AQE机制。
 
+## 执行编译分层的源码依据
+
+固定 Spark v4.0.1：实际读取 `QueryExecution.lazyExecutedPlan/lazyToRdd/preparations`、`SparkPlan.execute/doExecute`、`RDD.getPartitions/getDependencies/compute/iterator`、`Dependency.NarrowDependency.getParents/OneToOneDependency/RangeDependency`、`ShuffleExchangeExec.shuffleDependency/doExecute`、`DAGScheduler.getOrCreateParentStages/getMissingParentStages/submitMissingTasks`、`ShuffleMapTask.runTask` 与 `ResultTask.runTask`。采用输入要求与执行展开分离、明确父分区映射、Exchange 边界、公共计算与分区 Task 分离。另读 `WholeStageCodegenExec.doExecute/CollapseCodegenStages`：codegen stage 不等于调度 Stage，不移植 JVM codegen 或 RDD 行迭代器。
+
+读取 `EnsureRequirements.ensureDistributionAndOrdering` 及 `EnsureRequirementsSuite` 的 PartitioningCollection、多输入键重排反例，`DAGSchedulerSuite` 的 trivial shuffle with fetch failure：选中输入缺失后补算上游缺失分区，再完成剩余结果，不能由编译器自行另选输出。当前重构只改变编译记录/接口，恢复与取消仍归现有运行模块；未重新审计完整 AQE、广播、推测执行及取消机制，不声称已迁移这些实现。
+
+固定 DuckDB v2.0.0 归档 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`。实际读取 `physical_plan/plan_get.cpp::PhysicalPlanGenerator::CreatePlan`、`operator/set/physical_cte.cpp` 的 consumer 身份/独立读取与注销，以及 `projection_pullup_projection_map.test`、`annotated_and_auto_materialized.test` 的绑定、重复槽及 CTE 场景。节点内原生计算、CTE 状态、列绑定与可变树复制隔离保留；cspark 只选择跨 Task 的计算边界和分区绑定，不复制 DuckDB pipeline、共享交换或 spill 算法。另核对同一归档 `bound_window_expression.cpp::PartitionsAreEquivalent/GetSharedOrders` 及 `materialized_cte_sibling_column_pruning.test`；共享读取与窗口候选的提取保留原生键比较、词法绑定与 occurrence 规则。未执行上游测试。内部结构和接口的唯一合同见[物理计划设计](../design/physical-plan.md#执行编译的内部边界)。
+
 ## 验证要求
 
 先完成代码和失败路径审查，再使用统一runner核对注册。聚焦覆盖：共享基座与独立Task绑定、不同variant、Region内部/外部端口与read-group差异、序列化相同、非法图仍拒绝、快照查询身份、外部可变输入隔离、旧AQE版本在途持有、取消/失败和历史描述释放。复用既有观测开关检查；最终按这些受影响边界选一次验收，不跑无关完整99或重复quick。性能验证若进行，仍独立小实例、每条一次、无预热，不以单样本声称稳定加速比。

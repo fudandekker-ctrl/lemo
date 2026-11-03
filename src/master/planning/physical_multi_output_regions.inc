@@ -1,21 +1,21 @@
 // Fold shared narrow producers into the actual Shuffle writers. All outputs of
 // one source partition commit/retry as one Task; never clone its evaluation.
-void assemble_multi_output_regions(LoweringResult &result) {
+void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledRegion> &regions) {
     for (;;) {
-        const auto &original=result.execution;
-        std::map<uint32_t,const PlanStage *> stages;
+        const auto &original=regions;
+        std::map<uint32_t,const CompiledRegion *> stages;
         std::map<uint32_t,std::set<uint32_t>> consumers;
-        for (const auto &stage : original.stages) {
+        for (const auto &stage : original) {
             stages.emplace(stage.id,&stage);
-            for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+            for (const auto &task : stage.partitions) for (const auto &input : task.inputs)
                 if(input.producer)consumers[input.producer->stage_id].insert(stage.id);
         }
-        const auto compatible = [&](const PlanStage &parent,const PlanStage &child) {
-            if (child.id==original.result_stage || child.table_output || child.physical_read ||
-                parent.tasks.size()!=child.tasks.size()) return false;
-            for (const auto &task : child.tasks) {
-                const auto part=std::find_if(parent.tasks.begin(),parent.tasks.end(),[&](const auto &p){return p.id==task.id;});
-                if (part==parent.tasks.end()) return false;
+        const auto compatible = [&](const CompiledRegion &parent,const CompiledRegion &child) {
+            if (child.id==result.execution.result_stage || child.table_output ||
+                parent.partitions.size()!=child.partitions.size()) return false;
+            for (const auto &task : child.partitions) {
+                const auto part=std::find_if(parent.partitions.begin(),parent.partitions.end(),[&](const auto &p){return p.id==task.id;});
+                if (part==parent.partitions.end()) return false;
                 bool used=false;
                 for (const auto &port : task.input_ports) for (auto index : port.inputs) {
                     const auto &ref=task.inputs.at(index).producer;
@@ -33,8 +33,8 @@ void assemble_multi_output_regions(LoweringResult &result) {
             const auto canonical=[&](uint32_t id){return group.count(id)?owner:id;};
             std::map<uint32_t,std::set<uint32_t>> edges;
             std::map<uint32_t,size_t> degrees;
-            for (const auto &stage : original.stages) degrees.emplace(canonical(stage.id),0);
-            for (const auto &stage : original.stages) for (const auto &task : stage.tasks)
+            for (const auto &stage : original) degrees.emplace(canonical(stage.id),0);
+            for (const auto &stage : original) for (const auto &task : stage.partitions)
                 for (const auto &port : task.input_ports) for (auto index : port.inputs) {
                     const auto &ref=task.inputs.at(index).producer;if(!ref)continue;
                     const auto from=canonical(ref->stage_id),to=canonical(stage.id);
@@ -50,9 +50,9 @@ void assemble_multi_output_regions(LoweringResult &result) {
         };
         std::set<uint32_t> group;
         uint32_t owner=0;
-        for (const auto &parent : original.stages) {
-            if(parent.id==original.result_stage || parent.table_output || !parent.exchanges.empty() ||
-                parent.physical_read || consumers[parent.id].size()<2)continue;
+        for (const auto &parent : original) {
+            if(parent.id==result.execution.result_stage || parent.table_output || !parent.exchanges.empty() ||
+                consumers[parent.id].size()<2)continue;
             std::set<uint32_t> proposed{parent.id};
             for(auto child : consumers[parent.id])if(compatible(parent,*stages.at(child)))proposed.insert(child);
             if(proposed.size()==1)continue;
@@ -71,25 +71,25 @@ void assemble_multi_output_regions(LoweringResult &result) {
         if(group.empty())break;
         using Output=std::pair<uint32_t,uint32_t>;
         std::set<Output> required;
-        for(const auto &stage : original.stages) {
+        for(const auto &stage : original) {
             if(group.count(stage.id)) {
                 for(const auto &exchange : stage.exchanges)required.emplace(stage.id,exchange.port);
                 continue;
             }
-            for(const auto &task : stage.tasks)for(const auto &input : task.inputs)
+            for(const auto &task : stage.partitions)for(const auto &input : task.inputs)
                 if(input.producer && group.count(input.producer->stage_id))
                     required.emplace(input.producer->stage_id,input.producer->port);
         }
         require(!required.empty() && required.size()<=128,"multi-output region output limit");
         std::map<Output,uint32_t> output_ports;
         for(const auto &out : required)output_ports.emplace(out,output_ports.size());
-        PlanStage combined;combined.id=owner;
+        CompiledRegion combined;combined.id=owner;bool has_fragment=false;
         for(auto id : group)for(auto exchange : stages.at(id)->exchanges) {
             exchange.port=output_ports.at({id,exchange.port});combined.exchanges.push_back(std::move(exchange));
         }
         std::map<std::vector<uint32_t>,uint32_t> variants;
-        for(const auto &seed : stages.at(owner)->tasks) {
-            PlanTask task;task.id=seed.id;task.partition_id=seed.partition_id;
+        for(const auto &seed : stages.at(owner)->partitions) {
+            CompiledPartition task;task.id=seed.id;task.partition_id=seed.partition_id;
             NativeTaskRegion region;
             std::vector<NativeTaskSource> sources;
             std::map<Output,uint32_t> computed;
@@ -97,12 +97,12 @@ void assemble_multi_output_regions(LoweringResult &result) {
             const auto collect = [&](const auto &self,uint32_t id) -> void {
                 if(computed.count({id,0}))return;
                 const auto &stage=*stages.at(id);
-                const auto found=std::find_if(stage.tasks.begin(),stage.tasks.end(),[&](const auto &p){return p.id==seed.id;});
-                require(found!=stage.tasks.end(),"multi-output partition mapping changed");
+                const auto found=std::find_if(stage.partitions.begin(),stage.partitions.end(),[&](const auto &p){return p.id==seed.id;});
+                require(found!=stage.partitions.end(),"multi-output partition mapping changed");
                 const auto &part=*found;
                 for(const auto &input : part.inputs)if(input.producer && group.count(input.producer->stage_id))self(self,input.producer->stage_id);
                 key.push_back(part.native_variant);
-                const auto &fragment=plan_native_fragment(stage,part);
+                const auto &fragment=(part.native_variant?stage.variants.at(part.native_variant-1):stage.fragment);
                 NativeTaskRegion local;
                 if(is_native_region(fragment))local=decode_native_region(fragment);
                 else local.nodes.push_back({id,fragment,{}});
@@ -140,7 +140,7 @@ void assemble_multi_output_regions(LoweringResult &result) {
             for(const auto &out : required) {
                 region.outputs.push_back({output_ports.at(out),computed.at(out)});
                 const auto &stage=*stages.at(out.first);
-                const auto part=std::find_if(stage.tasks.begin(),stage.tasks.end(),[&](const auto &p){return p.id==seed.id;});
+                const auto part=std::find_if(stage.partitions.begin(),stage.partitions.end(),[&](const auto &p){return p.id==seed.id;});
                 const auto layout=std::find_if(part->output_ports.begin(),part->output_ports.end(),[&](const auto &p){return p.port==out.second;});
                 require(layout!=part->output_ports.end(),"multi-output layout missing");
                 auto output=*layout;output.port=output_ports.at(out);task.output_ports.push_back(std::move(output));
@@ -151,24 +151,24 @@ void assemble_multi_output_regions(LoweringResult &result) {
             for(size_t n=0;n<uses.size();++n)if(uses[n]>1)region.nodes[n].shared=true;
             auto variant=variants.find(key);
             if(variant==variants.end()) {
-                const uint32_t index=combined.native_fragment?combined.native_variants.size()+1:0;
+                const uint32_t index=has_fragment?combined.variants.size()+1:0;
                 auto fragment=make_native_region(std::move(region),std::move(sources));
-                if(!combined.native_fragment)combined.native_fragment=std::move(fragment);
-                else combined.native_variants.push_back(std::move(fragment));
+                if(!has_fragment){combined.fragment=std::move(fragment);has_fragment=true;}
+                else combined.variants.push_back(std::move(fragment));
                 variant=variants.emplace(std::move(key),index).first;
             }
-            task.native_variant=variant->second;combined.tasks.push_back(std::move(task));
+            task.native_variant=variant->second;combined.partitions.push_back(std::move(task));
         }
-        ExecutionPlan execution=copy_plan_header(original);
-        for(const auto &stage : original.stages) {
+        std::vector<CompiledRegion> execution;
+        for(const auto &stage : original) {
             if(group.count(stage.id))continue;
             auto copy=stage;
-            for(auto &task : copy.tasks)for(auto &input : task.inputs)if(input.producer && group.count(input.producer->stage_id)) {
+            for(auto &task : copy.partitions)for(auto &input : task.inputs)if(input.producer && group.count(input.producer->stage_id)) {
                 auto &ref=*input.producer;ref.port=output_ports.at({ref.stage_id,ref.port});ref.stage_id=owner;
             }
-            execution.stages.push_back(std::move(copy));
+            execution.push_back(std::move(copy));
         }
-        execution.stages.push_back(std::move(combined));
+        execution.push_back(std::move(combined));
         for(auto output=result.outputs.begin();output!=result.outputs.end();) {
             auto &value=output->second;
             if(!group.count(value.stage)){++output;continue;}
@@ -179,7 +179,7 @@ void assemble_multi_output_regions(LoweringResult &result) {
             ++output;
         }
         for(auto &trace : result.traces)if(group.count(trace.stage)){trace.stage=owner;trace.ports.clear();}
-        execution.strategy_reason+=" / shared-multi-output";
-        result.execution=std::move(execution);
+        result.execution.strategy_reason+=" / shared-multi-output";
+        regions=std::move(execution);
     }
 }
