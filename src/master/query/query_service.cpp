@@ -104,7 +104,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
         bool release_requested=false, releasing=false;
-        bool cleanup_pending=false;
+        bool cleanup_pending=false, cleanup_reported=false;
         unsigned cancellation_checks=0;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<NetworkCoordinator> execution;
@@ -349,6 +349,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             try {std::cerr<<"query failure diagnostics unavailable query="<<q.id<<'\n';}catch(...) {}
         }
     }
+    void report_cleanup_error(Query &q, const std::string &detail, std::unique_lock<std::mutex> &guard) {
+        if(q.cleanup_reported)return;
+        q.cleanup_reported=true;
+        const auto id=q.id;
+        guard.unlock();
+        try {std::cerr<<"query cleanup failed query="<<id<<": "<<detail<<'\n';}catch(...) {}
+        guard.lock();
+    }
     void release(std::map<std::string,std::shared_ptr<Query>>::iterator found, std::unique_lock<std::mutex> &guard) {
         auto retained=found->second;auto &q=*retained;
         require(!q.releasing,"query cleanup already in progress");
@@ -388,8 +396,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 catch (...) {}
             }
             fs::remove_all(root/snapshot.id);
+        } catch(const std::exception &e) {
+            guard.lock();q.releasing=false;
+            report_cleanup_error(q,e.what(),guard);
+            throw;
         } catch (...) {
-            guard.lock();q.releasing=false;throw;
+            guard.lock();q.releasing=false;
+            report_cleanup_error(q,"unknown cleanup error",guard);
+            throw;
         }
         guard.lock();
         try {
@@ -416,8 +430,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             q->cleanup_pending=false;
         } catch(const std::exception &e) {
-            std::lock_guard<std::mutex> guard(mutex);
-            q->cleanup_pending=false;q->detail=std::string("result cleanup: ")+e.what();
+            std::unique_lock<std::mutex> guard(mutex);
+            q->cleanup_pending=false;
+            report_cleanup_error(*q,e.what(),guard);
+        } catch(...) {
+            std::unique_lock<std::mutex> guard(mutex);
+            q->cleanup_pending=false;
+            report_cleanup_error(*q,"unknown cleanup error",guard);
         }
     }
     void sweep() {
@@ -455,8 +474,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     if(!work)break;
                     q.renewing.emplace(index,work->share());q.renewal_due.erase(q.renewal_due.begin());
                 }
-                if(q.publication_in_progress() || (!q.expired && now<q.deadline))continue;
-                q.expired=true;
+                if(q.publication_in_progress() || (!q.release_requested && !q.expired && now<q.deadline))continue;
+                if(now>=q.deadline)q.expired=true;
                 if(q.cleanup_pending || q.releasing || (q.cancel_accepted && (q.execution || q.state=="running")))continue;
                 auto work=cleanup_pool->submit([this,retained=item.second] {cleanup_expired(retained);});
                 if(work)q.cleanup_pending=true;

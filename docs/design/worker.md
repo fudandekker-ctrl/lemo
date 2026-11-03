@@ -125,7 +125,6 @@ flowchart TD
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
 | Writer 与外围资源缺少统一额度 | 多桶 Writer 持有桶状态及编码缓冲；候选输出、合并复制和 URI I/O 不全计入私有输入或 DuckDB spill 预算 | 高桶数、宽行/大字符串及合并模式下的 RSS、FD、磁盘峰值和取消回收；不能把实例内存设置当作进程硬隔离 |
-| 临时输出清理失败缺少显式反馈 | execute_task 的 IncompleteOutput 析构用 error_code 删除并忽略错误；与输入删除失败保留 staging_lease 的机制不同，临时候选可能留存至后续查询清理 | 删除失败注入、诊断与重试所有权；当前不承诺异常后物理目录必已删除 |
 | 成功与本地退出存在时间差 | succeeded 在 execute 内登记，InputCleanup、executor reset 与 active=false 随后执行；普通接纳按 active 和 queue 计数 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
 | 原生错误类型未贯通 | native_plan.cpp 构造 DuckDBQueryError 只传诊断及阶段，没有填可选 type；Worker 一般异常再保存为 failed/detail。SQL C API 分支的结构化类型不能推广到全部原生片段/RPC | 如需按类型诊断或恢复，应验证原生错误取值与端到端传递；当前不能按消息文本猜类型或重试 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
@@ -135,6 +134,10 @@ flowchart TD
 查询/注册退役及结果租约清理先在状态锁内撤销 artifact 读取资格，再非阻塞尝试取得独立清理互斥量；繁忙时保留记录并返回 draining 或交维护线程重试。持有清理资格时释放 Worker 状态锁进行文件删除及广播副本回收，成功后重新加锁删除去重记录、归还额度；删除失败仍保留记录和额度。任务 active、元信息读者和传输读者退出条件不变。扫描结果租约的候选期限须在每次实际清理前复核，避免锁外删除其他文件期间误清理已续租对象。广播缓存也在锁内标记删除、锁外做 I/O；删除中的同键获取回退私有下载，不复用其路径。
 
 机制核对固定 Spark 4.0.1 的 [BlockManagerStorageEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)、[BlockManager.removeBlock](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManager.scala) 及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的移除与重复移除场景：沿用撤销可见性、等待读者、独立执行慢删除的边界。cspark 保留已有维护线程及受信任本地目录，使用串行清理资格，不复制 Spark 线程池/块管理器；删除失败继续保留额度是原有本地合同，未运行上游测试。短状态交接及查询关闭 marker 的持久围栏仍按原职责执行，不声明所有文件系统操作或取消退出均有固定时延。
+
+失败与取消的 Attempt 在执行线程、Writer 和辅助工作退出后，由既有维护线程撤销普通下载入口、等待读者并回收整个私有任务目录；成功 Attempt 只回收输入，正常输出仍服从查询关闭及独立结果租约。线程退出即释放 executor 和请求中的计算/输入对象；终态、原始错误、身份和精确请求回执保留至原去重生命周期结束，迟到重复提交不能重新执行。无效结果元数据在读者排空后释放。
+
+执行错误写入 session 的 `attempt-errors.log`，位于任务目录之外；低层析构删除失败写入进程日志。目录删除失败保留清理责任及尚未归还的暂存额度，由维护线程重试；任务目录和独立结果的首次失败及恢复分别记录，广播缓存首次失败记入进程日志，重复失败不逐周期刷日志。关闭中的查询、注册退役、失败广播加载及独立结果租约均沿各自所有者重试，确认物理删除后才归还额度。进程正常停止排空执行和传输后再尝试一次私有任务回收；诊断不是恢复账本，不承诺崩溃后自动清理旧 session。独立调用 execute_task 的调用方仍负责其目录生命周期。
 
 ### 跨层资源获取与等待关系
 

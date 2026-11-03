@@ -427,11 +427,23 @@ int main(){
         check(rejected && fs::exists(session/"release-retry"/"result.parquet"),"failed release deleted retained result");
         rejected=false;
         try {call("open_result 1 \"release-retry\" \"cursor\" 2 512");}
-        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos;}
+        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos ||
+            std::string(e.what()).find("lease expired")!=std::string::npos;}
         check(rejected,"failed release allowed a new consuming cursor");
         check(fs::remove(marker),"cannot repair release marker path");
-        check(call("release \"release-retry\"")=="released" && !fs::exists(session/"release-retry"),"release cleanup did not retry");
-        check(call("release \"release-retry\"")=="released","release retry lost idempotency");
+        const auto release_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(fs::exists(session/"release-retry")) {
+            check(std::chrono::steady_clock::now()<release_deadline,"release cleanup did not retry autonomously");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        for(;;) {
+            try {check(call("release \"release-retry\"")=="released","release retry lost idempotency");break;}
+            catch(const std::exception &e) {
+                check(std::string(e.what()).find("cleanup already in progress")!=std::string::npos &&
+                    std::chrono::steady_clock::now()<release_deadline,"autonomous release did not finish registry cleanup");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
         check(call("submit_cursor_plan 1 \"remote-abandon\" 2 \"reader\" "+quote(wire))=="accepted","remote abandon submit");
         terminal("remote-abandon");
         std::ifstream remote_marker(session/"remote-abandon/result-remote.txt");
