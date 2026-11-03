@@ -1,3 +1,5 @@
+#include "cspark/common/log_record.hpp"
+#include "cspark/protocol/log_context.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -9,20 +11,25 @@ void require(bool ok, const char *message) {
 }
 }
 StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
-    const std::filesystem::path &directory)
-    : query_(std::move(query)), tracker_(plan, query_, std::move(digest)), shuffle_(plan),
+    const std::filesystem::path &directory, std::string request_id, std::string master_session)
+    : query_(std::move(query)), request_id_(std::move(request_id)), master_session_(std::move(master_session)), tracker_(plan, query_, std::move(digest)), shuffle_(plan),
       events_(directory / "materializations.log") {
-    require(bool(events_), "cannot open materialization events");
-    events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
+    capture_log([&] {events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_opened")
+        .field("message", "").context(context()).field("validity", "coordinator_execution_only"));});
 }
 StageOutputTracker::StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan,
-    std::string query, std::string digest, const std::filesystem::path &directory)
-    : query_(std::move(query)), tracker_(plan,query_,std::move(digest)), shuffle_(plan),
+    std::string query, std::string digest, const std::filesystem::path &directory, std::string request_id, std::string master_session)
+    : query_(std::move(query)), request_id_(std::move(request_id)), master_session_(std::move(master_session)), tracker_(plan,query_,std::move(digest)), shuffle_(plan),
       events_(directory / "materializations.log") {
-    require(bool(events_), "cannot open materialization events");
-    events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
+    capture_log([&] {events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_opened")
+        .field("message", "").context(context()).field("validity", "coordinator_execution_only"));});
 }
-StageOutputTracker::~StageOutputTracker() { events_ << "closed\n"; }
+StageOutputTracker::~StageOutputTracker() {
+    try {
+        events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_closed")
+            .field("message", "").context(context()));
+    } catch (...) {} // Destruction cannot propagate diagnostic encoding errors.
+}
 void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
     shuffle_.require_active();
     // AQE can add/remove producers of an existing Exchange. Build the new
@@ -72,27 +79,40 @@ std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
     for (const auto &task : tracker_.stage_definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);
     return result;
 }
-void StageOutputTracker::commit(uint32_t id) {
+void StageOutputTracker::commit(uint32_t id, uint64_t stage_round) {
     require(missing(id).empty(), "incomplete Stage output");
+    const bool already_ready=tracker_.ready(id);
     const auto *value = tracker_.complete(id);
-    if (value) {
-        events_ << "ready " << id << " generation " << value->generation << '\n'
-                << encode_stage_statistics(value->statistics);
-        events_.flush();
-        require(bool(events_), "cannot publish materialization event");
-    }
+    if (value && !already_ready) capture_log([&] {
+        auto identity=context();identity.stage_id=id;if(stage_round)identity.stage_round=stage_round;
+        LogRecord record("master", "stage_outputs", "INFO", "materialization_ready");
+        const auto snapshot=tracker_.materialization_snapshot(id);
+        record.field("message", "").context(identity)
+            .field("generation", value->generation).deferred_field("statistics",
+                [snapshot]{return encode_stage_statistics(snapshot->statistics);},snapshot->retained_bytes);
+        events_.append(std::move(record));
+    });
 }
 
 bool StageOutputTracker::invalidate(const TaskIdentity &identity) {
     const auto key = remote_task_key(identity);
     const auto pending = pending_.find(key);
+    LogContext log_context;
+    capture_log([&] {
+    log_context=task_log_context(identity,{request_id_,0,master_session_});
+    const auto *selected=tracker_.selected(identity.stage_id,identity.task_id);
+    if(!selected && pending!=pending_.end())selected=&pending->second;
+    if(selected && selected->local.identity==identity) {
+        log_context.worker=selected->worker.endpoint.str();log_context.incarnation=selected->worker.incarnation;
+        log_context.registration=selected->worker.registration;log_context.worker_id=selected->worker.worker_id;
+    }
+    });
     bool changed = tracker_.invalidate(identity);
     if (pending != pending_.end()) { pending_.erase(pending); changed = true; }
-    if (changed) {
-        events_ << "invalidated " << identity.stage_id << ' ' << identity.task_id << ' ' << identity.attempt_id << '\n';
-        events_.flush();
-        require(bool(events_), "cannot invalidate materialization event");
-    }
+    if (changed) capture_log([&] {
+        events_.append(LogRecord("master", "stage_outputs", "INFO", "materialization_invalidated")
+            .field("message", "").context(log_context));
+    });
     return changed;
 }
 std::vector<SelectedStageOutput> StageOutputTracker::completed(uint32_t stage) const {

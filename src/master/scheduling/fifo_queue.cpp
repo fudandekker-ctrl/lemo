@@ -1,3 +1,5 @@
+#include "cspark/common/log_record.hpp"
+#include "cspark/protocol/log_context.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/scheduling.hpp"
 #include <iomanip>
@@ -20,7 +22,9 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
     if (!resources.reserve || !resources.release || resources.place_offers)
         throw std::invalid_argument("FIFO requires an unwrapped authoritative resource ledger");
     auto hooks = resources;
-    hooks.priority = ticket;
+    hooks.priority = ticket;hooks.master_session=master_session_;
+    { std::lock_guard<std::mutex> lock(mutex_);
+      const auto query=queries_.find(ticket);if(query!=queries_.end())hooks.request_id=query->second.name; }
     hooks.place_offers = [this, ticket, resources](SchedulingOfferBatch &offers,
         size_t start, const TaskIdentity &task) -> std::optional<size_t> {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -37,17 +41,23 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         if (count) pending[stage] = {round, count};
         else if (old != pending.end()) pending.erase(old);
     };
-    hooks.dispatched = [this, ticket](const TaskIdentity &task, const SchedulingWorker &worker, uint64_t wait_ns) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto query = queries_.find(ticket);
-        if (query == queries_.end()) return;
-        ++query->second.dispatched;
-        if (event_) {
-            std::ostringstream event;
-            event << "dispatch " << next_dispatch_++ << ' ' << ticket << ' ' << std::quoted(query->second.name)
-                << ' ' << std::quoted(remote_task_key(task)) << ' ' << worker.endpoint.str() << " wait_ns=" << wait_ns;
-            try { event_(event.str()); } catch (...) { diagnostic_failed_ = true; }
+    hooks.dispatched = [this, ticket](const TaskIdentity &task, const SchedulingWorker &worker, uint64_t wait_ns, uint64_t stage_round) {
+        uint64_t sequence;std::string request_id;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto query=queries_.find(ticket);if(query==queries_.end())return;
+            ++query->second.dispatched;sequence=next_dispatch_++;request_id=query->second.name;
         }
+        if(event_)capture_log([&] {
+            LogRecord event("master","scheduler","INFO","dispatch");
+            auto context=task_log_context(task,{request_id,stage_round,master_session_});
+            context.worker=worker.endpoint.str();context.incarnation=worker.incarnation;
+            context.registration=worker.registration;context.worker_id=worker.worker_id;
+            event.context(context).field("sequence",sequence).field("ticket",ticket)
+                .field("wait_ns",wait_ns).field("message","");
+            log_task_field(event,task,true);
+            if(!event_(std::move(event)))diagnostic_failed_=true;
+        });
     };
     return hooks;
 }

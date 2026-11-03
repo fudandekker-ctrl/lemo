@@ -1,3 +1,6 @@
+#include "cspark/common/async_log.hpp"
+#include "cspark/common/log_record.hpp"
+#include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "task_computation.hpp"
 #include "shuffle_inputs.hpp"
@@ -17,7 +20,11 @@
 namespace cspark {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs) {
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context) {
+    auto log_context=provided_context;
+    const auto identity=task_log_context(spec.identity);
+    log_context.query_id=identity.query_id;log_context.stage_id=identity.stage_id;
+    log_context.task_id=identity.task_id;log_context.attempt_id=identity.attempt_id;
     if (hashes) hashes->clear();
     std::vector<std::string> written_hashes;
     validate_task_spec(spec);
@@ -44,13 +51,14 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     struct IncompleteOutput {
         fs::path path;
         bool published = false;
+        LogContext context;
         ~IncompleteOutput() {
             if (!published) {
                 const auto error=worker_detail::remove_private_files(path);
-                if (error) worker_detail::log_cleanup_error(path,error);
+                if (error) worker_detail::log_cleanup_error(path,error,context);
             }
         }
-    } incomplete{temporary};
+    } incomplete{temporary,false,log_context};
     ResultManifest manifest{spec.identity, {}, spec.table_output.has_value()};
     {
         auto owned = provided_executor ? nullptr : std::make_unique<DuckDBExecutor>((temporary / "spill").string());
@@ -109,10 +117,14 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs);
         if (hdfs) {
             const auto stats = hdfs->stats();
-            std::cout << task_name(spec.identity) << " hdfs status_requests=" << stats.status_requests
-                << " range_requests=" << stats.range_requests << " failed_requests=" << stats.failed_requests
-                << " status_ns=" << stats.status_ns << " range_ns=" << stats.range_ns
-                << " range_bytes=" << stats.range_bytes << '\n';
+            capture_log([&] {
+                LogRecord record("worker", "task_execution", "INFO", "hdfs_request_summary");
+                record.field("message", "").context(log_context)
+                    .field("status_requests", stats.status_requests).field("range_requests", stats.range_requests)
+                    .field("failed_requests", stats.failed_requests).field("status_ns", stats.status_ns)
+                    .field("range_ns", stats.range_ns).field("range_bytes", stats.range_bytes);
+                log_task_field(record,spec.identity);emit_log(std::cout,std::move(record));
+            });
         }
         executor.check_stopped();
     }
@@ -125,6 +137,10 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     fs::rename(temporary, committed);
     incomplete.published = true;
     if (hashes) *hashes = std::move(written_hashes);
-    std::cout << task_name(spec.identity) << " committed manifest=" << (committed / "manifest.txt") << '\n';
+    capture_log([&] {
+        LogRecord record("worker", "task_execution", "INFO", "candidate_output_published");
+        record.field("message", "").context(log_context).field("manifest", (committed / "manifest.txt").string());
+        log_task_field(record,spec.identity);emit_log(std::cout,std::move(record));
+    });
 }
 } // namespace cspark

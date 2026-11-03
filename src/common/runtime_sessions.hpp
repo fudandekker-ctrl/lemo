@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/log_record.hpp"
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -15,10 +16,10 @@ inline void reap_runtime_sessions(const std::filesystem::path &root, const std::
                 name.find_first_not_of("0123456789abcdef",8)!=std::string::npos)continue;
             if(!fs::is_directory(entry.symlink_status()))continue;
             std::error_code error;fs::remove_all(entry.path(),error);
-            if(error)std::cerr<<"Runtime session cleanup failed: "<<entry.path()<<": "<<error.message()<<'\n';
+            if(error)log_stderr("runtime","session_cleanup","WARN","runtime_session_cleanup_failed",error.message(),{{"path",entry.path().string()}});
         }
     } catch(const std::exception &error) {
-        try {std::cerr<<"Runtime session cleanup unavailable: "<<root<<": "<<error.what()<<'\n';}catch(...) {}
+        try {log_stderr("runtime","session_cleanup","WARN","runtime_session_cleanup_unavailable",error.what(),{{"path",root.string()}});}catch(...) {}
     } catch(...) {}
 }
 }

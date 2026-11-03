@@ -58,6 +58,7 @@ add_test(NAME iceberg_store COMMAND iceberg_store_test)
 # objects/exceptions never cross the C++17/C++23 process boundary.
 include(../../cmake/Grpc.cmake)
 add_library(metadata_foundations
+  ../../src/common/async_log.cpp
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
   ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
@@ -78,7 +79,7 @@ add_executable(metadata_fault_worker ../../tests/catalog/metadata_fault_worker.c
 target_link_libraries(metadata_fault_worker PRIVATE cspark_iceberg_service)
 add_executable(metadata_runtime_test ../../tests/catalog/metadata_runtime_test.cpp)
 target_link_libraries(metadata_runtime_test PRIVATE cspark_iceberg_service)
-add_test(NAME metadata_runtime COMMAND metadata_runtime_test)
+add_test(NAME metadata_runtime COMMAND metadata_runtime_test $<TARGET_FILE:cspark-metadata>)
 
 # Share layer, ownership and resource metadata with the main test entry point.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/TestLabels.cmake")

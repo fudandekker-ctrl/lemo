@@ -1,3 +1,4 @@
+#include "../log_gate_fixture.hpp"
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
@@ -37,6 +38,8 @@ void rejects(const std::function<void()> &action) {
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
     try {
+        setenv("CSPARK_QUERY_TRACE","1",1);
+        setenv("CSPARK_QUERY_TRACE_DIR",(root/"query-traces").c_str(),1);
         fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         // Two physical files retain the former 33-occurrence bag without
@@ -238,6 +241,26 @@ int main() {
         call("close_result 1 \"async-result\" \"async\"");
         rejects([&]{test_rpc::result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
         call("release \"async-result\"");
+        // A blocked logger must not block Query completion/release. Retained
+        // spool files are archived only after the accepted Attempt records.
+        {
+            const char *previous=std::getenv("CSPARK_QUERY_TRACE_DIR");
+            const std::optional<std::string> saved=previous?std::optional<std::string>(previous):std::nullopt;
+            const auto target=root/"log-archive";
+            setenv("CSPARK_QUERY_TRACE_DIR",target.c_str(),1);
+            struct Restore {std::optional<std::string> value;~Restore(){if(value)setenv("CSPARK_QUERY_TRACE_DIR",value->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");}} restore{saved};
+            test::FileLogGate gate(root/"log-gate.log");
+            call("submit_plan 1 \"logging-release\" 3 \"reader\" "+quote(wire));
+            check(await_terminal("logging-release").state=="succeeded","logger blocked Query execution");
+            check(call("release \"logging-release\"")=="released" && !fs::exists(session/client.query_id("logging-release")),"logger blocked payload release");
+            check(!fs::exists(target/client.query_id("logging-release")/"events.log"),"archive ran before accepted records");
+            gate.open();drain_logging();
+            std::ifstream input(target/client.query_id("logging-release")/"events.log");
+            const std::string archived((std::istreambuf_iterator<char>(input)),{});
+            check(archived.find("\"state\":\"pending\"")!=std::string::npos &&
+                archived.find("\"state\":\"running\"")!=std::string::npos &&
+                archived.find("\"state\":\"selected\"")!=std::string::npos,"release lost queued Attempt records");
+        }
         // Fail a real Worker read, then release the QueryService payload. The
         // separate archive must retain its original error and advisory snapshot.
         call("submit_plan 1 \"unsupported-plan\" 3 \"unsupported\" "+quote(wire));
@@ -252,7 +275,7 @@ int main() {
         check(failure.state=="failed" && failure.sqlstate=="XX000" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
         const auto archive=root/"master"/"logs"/"failures";
         auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
-        const auto original_aqe=read_file(session/client.query_id("worker-failure")/"aqe-diagnostics.json");
+        const auto original_aqe=read_file(root/"query-traces"/client.query_id("worker-failure")/"aqe-diagnostics.json");
         check(!original_aqe.empty(),"controlled execution failure lacks AQE snapshot");
         check(call("release \"worker-failure\"")=="released" && !fs::exists(session/client.query_id("worker-failure")),"failed query payload not released");
         const auto record=read_file(archive/client.query_id("worker-failure")/"failure.txt");
@@ -268,7 +291,8 @@ int main() {
             check(await_terminal(id).state=="failed","planning fixture did not fail");
             if(i==0) {
                 fs::create_directories(session/client.query_id(id));
-                std::ofstream oversized(session/client.query_id(id)/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
+                fs::create_directories(root/"query-traces"/client.query_id(id));
+                std::ofstream oversized(root/"query-traces"/client.query_id(id)/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
                 std::ofstream events(session/client.query_id(id)/"events.log");events<<std::string(40000,'e');events.close();
             }
             check(call("release "+quote(id))=="released","planning failure release");

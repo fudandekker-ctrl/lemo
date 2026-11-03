@@ -1,3 +1,5 @@
+#include "cspark/common/log_record.hpp"
+#include "cspark/protocol/log_context.hpp"
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/planning.hpp"
@@ -48,14 +50,12 @@ struct NetworkCoordinator::Impl {
     SchedulingHooks scheduling;
     std::shared_ptr<TaskSchedulerQuery> task_scheduler;
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
-    std::mutex timing_log_mutex;
+    std::shared_ptr<Diagnostics> diagnostics=std::make_shared<Diagnostics>();
     std::unique_ptr<StageOutputTracker> outputs;
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
-    std::ofstream events, trace_events;
-    bool events_unavailable = false;
     bool used = false;
     std::atomic<bool> cancelled{false};
     std::mutex terminal_mutex;
@@ -77,15 +77,28 @@ struct NetworkCoordinator::Impl {
     AdaptiveDiagnostics adaptive_diagnostics{AdaptiveDiagnostics::configured()};
     uint64_t activated_revision = 0;
 
+    LogContext query_context() const {
+        LogContext context;context.request_id=scheduling.request_id;context.query_id=query;context.master_session=scheduling.master_session;return context;
+    }
+    LogContext attempt_context(const RemoteAttempt &attempt) const {
+        auto context=task_log_context(attempt.identity,{scheduling.request_id,attempt.stage_round,scheduling.master_session});
+        context.worker=attempt.worker.str();context.incarnation=attempt.incarnation;context.registration=attempt.registration;context.worker_id=attempt.worker_id;
+        return context;
+    }
+    LogContext worker_context(const SchedulingWorker &worker) const {
+        auto context=query_context();context.worker=worker.endpoint.str();context.worker_id=worker.worker_id;
+        context.incarnation=worker.incarnation;context.registration=worker.registration;return context;
+    }
+    LogContext result_context(const RemoteResultFile &file) const {
+        for(const auto &attempt:task_scheduler->attempts())
+            if(attempt.identity==file.identity && attempt.worker.str()==file.owner.str() && attempt.incarnation==file.incarnation)
+                return attempt_context(attempt);
+        auto context=task_log_context(file.identity,{scheduling.request_id,0,scheduling.master_session});
+        context.worker=file.owner.str();context.incarnation=file.incarnation;return context;
+    }
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - start).count());
-    }
-
-    void report_events_unavailable() noexcept {
-        if(events_unavailable)return;
-        events_unavailable=true;
-        try {std::cerr << "Query event log unavailable: " << job << '\n';}catch(...) {}
     }
 
     struct ProcessCpu {
@@ -108,7 +121,7 @@ struct NetworkCoordinator::Impl {
             if(const auto *sink=cspark_query_trace_directory())if(*sink){directory=fs::path(sink)/job.filename();fs::create_directories(directory);}
             std::ofstream out(directory/"aqe-diagnostics.json");adaptive_diagnostics.write(out);out.close();
             if(!out)throw std::runtime_error("cannot export AQE diagnostics");
-        }catch(...){std::cerr<<"AQE diagnostics export unavailable\n";}
+        }catch(...){log_stderr("master", "coordinator", "WARN", "aqe_diagnostics_unavailable", "AQE diagnostics export unavailable", {}, query_context());}
         if (aqe_telemetry.enabled()) {
             try {
                 auto directory = job;
@@ -124,7 +137,7 @@ struct NetworkCoordinator::Impl {
                 std::ofstream metrics(directory / "aqe-metrics.prom");
                 aqe_telemetry.write_metrics(metrics); metrics.close();
                 if (!trace || !metrics) throw std::runtime_error("cannot export AQE telemetry");
-            } catch (...) { std::cerr << "AQE telemetry export unavailable\n"; }
+            } catch (...) { log_stderr("master", "coordinator", "WARN", "aqe_telemetry_unavailable", "AQE telemetry export unavailable", {}, query_context()); }
         }
     }
 
@@ -160,7 +173,6 @@ struct NetworkCoordinator::Impl {
                 intervals.write_json(wall);
                 task_scheduler->control_timings()->write_intervals(control,control_begin_ns,control_end_ns);
             }
-            if(trace_events.is_open())trace_events.flush();
             for(const auto &target:trace_targets())try {
                 const auto write=[&](const char *name,const std::string &value){
                     const auto temporary=target/(std::string(".")+name+".tmp");
@@ -174,7 +186,7 @@ struct NetworkCoordinator::Impl {
                 }
             }catch(...) {} // A released execution directory is not a diagnostic lifetime.
         } catch (const std::exception &error) {
-            std::cerr << "Coordinator timings unavailable: " << error.what() << '\n';
+            log_stderr("master", "coordinator", "WARN", "coordinator_timings_unavailable", error.what(), {}, query_context());
         }
     }
 
@@ -196,7 +208,7 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler)
+    Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool)
         : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
         check(bool(scheduler_owner), "master scheduler owner required");
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
@@ -206,12 +218,26 @@ struct NetworkCoordinator::Impl {
               options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000, "invalid workers/retry/timeout settings");
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
-        try {events.open(job / "events.log", std::ios::out);}
-        catch(...) {report_events_unavailable();}
-        if(!events)report_events_unavailable();
-        if(cspark_query_trace_enabled())try {
-            for(const auto &target:trace_targets())if(target!=job){trace_events.open(target/"events.log");break;}
-        }catch(...) {}
+        auto log_directory=job;
+        if(!diagnostic_spool.empty()) {
+            const auto owned=fs::absolute(diagnostic_spool)/query;
+            try {
+                fs::create_directories(owned);
+                for(const auto *name:{"events.log","task-timings.log"}) {
+                    std::ofstream initial(owned/name);initial.close();
+                    check(bool(initial),"cannot create diagnostic spool file");
+                    fs::create_hard_link(owned/name,job/name);
+                }
+                log_directory=owned;diagnostics->owned_directory=owned;
+            }catch(...) {note_log_capture_failure();std::error_code ignored;fs::remove_all(owned,ignored);}
+        }
+        diagnostics->events=AsyncLogFile(log_directory/"events.log",32768);
+        diagnostics->task_timings=AsyncLogFile(log_directory/"task-timings.log",32768);
+        if(cspark_query_trace_enabled())capture_log([&] {
+            for(const auto &target:trace_targets())if(target!=job){
+                diagnostics->trace_events=AsyncLogFile(target/"events.log");diagnostics->trace_timings=AsyncLogFile(target/"task-timings.log");break;
+            }
+        });
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
@@ -287,53 +313,53 @@ struct NetworkCoordinator::Impl {
     struct AttemptClock {
         std::optional<std::chrono::steady_clock::time_point> started;
         uint64_t started_ms=0, finished_ms=0, duration_ns=0;
+        std::string last_state,last_detail;
     };
-    std::map<std::pair<std::string,uint64_t>,AttemptClock> attempt_clocks;
-    void record(const RemoteAttempt &attempt) noexcept {
-        try {
-            const auto &state = attempt.state;
-            const auto &detail = attempt.detail;
-            auto &clock=attempt_clocks[{task_name(attempt.identity),attempt.stage_round}];
-            const auto wall_ms=[] {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count());};
-            if(state=="running" && !clock.started) {clock.started=std::chrono::steady_clock::now();clock.started_ms=wall_ms();}
-            if(clock.started && !clock.finished_ms && (state=="selected" || state=="failed" || state=="lost" ||
-                state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
-                clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
-            }
-            const auto emit=[&](std::ostream &stream){
-            stream << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
-                   << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round;
-            if(clock.started)stream << " started_ms=" << clock.started_ms;
-            if(clock.finished_ms)stream << " finished_ms=" << clock.finished_ms << " duration_ns=" << clock.duration_ns;
-            stream << std::endl;
-            };
-            emit(events);if(!events)report_events_unavailable();
-            if(trace_events.is_open())try {emit(trace_events);}catch(...) {}
-            std::cout << "network " << task_name(attempt.identity) << " worker=" << attempt.worker.str()
-                      << " state=" << state << (detail.empty() ? "" : " detail=" + detail) << std::endl;
-        } catch(...) {report_events_unavailable();}
-    }
+    std::map<std::tuple<uint32_t,uint32_t,uint32_t,uint64_t>,AttemptClock> attempt_clocks;
+    void record(const RemoteAttempt &attempt) noexcept {capture_log([&] {
+        const auto &state = attempt.state;
+        const auto &detail = attempt.detail;
+        auto &clock=attempt_clocks[{attempt.identity.stage_id,attempt.identity.task_id,attempt.identity.attempt_id,attempt.stage_round}];
+        if(clock.last_state==state && clock.last_detail==detail)return;
+        clock.last_state=state;clock.last_detail=detail;
+        const auto wall_ms=[] {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());};
+        if(state=="running" && !clock.started) {clock.started=std::chrono::steady_clock::now();clock.started_ms=wall_ms();}
+        if(clock.started && !clock.finished_ms && (state=="selected" || state=="failed" || state=="lost" ||
+            state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
+            clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
+        }
+        LogRecord record("master", "coordinator", "INFO", "attempt_state");
+        record.context(attempt_context(attempt)).field("state",state).field("message",detail);
+        log_task_field(record,attempt.identity);
+        if(clock.started)record.field("started_ms", clock.started_ms);
+        if(clock.finished_ms)record.field("finished_ms", clock.finished_ms).field("duration_ns", clock.duration_ns);
+        const auto message=log_message(std::move(record));
+        diagnostics->events.append(message);if(diagnostics->trace_events)diagnostics->trace_events.append(message);
+    });}
 
     void collect_attempt_timing(const RemoteAttempt &attempt,const SchedulingWorker &worker) noexcept {
         try {
             for(int retry=0;retry<3;++retry) {
                 const auto timing=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
                 if(timing.ready) {
-                    std::lock_guard<std::mutex> guard(timing_log_mutex);
-                    for(const auto &target:trace_targets())try {
-                    std::ofstream out(target/"task-timings.log",std::ios::app);
-                    out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round
-                        << " CSPARK_ATTEMPT_TIMINGS 1 " << timing.ready << ' ' << timing.started_ms << ' ' << timing.finished_ms
-                        << ' ' << timing.total_ns << ' ' << timing.input_fetch_ns << ' ' << timing.task_execute_ns
-                        << ' ' << timing.publication_ns << '\n';
-                    }catch(...) {}
-                    return;
+                    const auto identity=attempt.identity;const auto round=attempt.stage_round;
+                    // Formatting and append happen on the diagnostic writer, not the scheduler.
+                    const auto text=[identity,round,timing] {
+                        std::ostringstream out;
+                        out<<std::quoted(task_name(identity))<<' '<<round<<" CSPARK_ATTEMPT_TIMINGS 1 "<<timing.ready
+                            <<' '<<timing.started_ms<<' '<<timing.finished_ms<<' '<<timing.total_ns
+                            <<' '<<timing.input_fetch_ns<<' '<<timing.task_execute_ns<<' '<<timing.publication_ns;
+                        return out.str();
+                    };
+                    const auto bytes=sizeof(identity)+identity.query_id.capacity()+sizeof(timing)+128;
+                    diagnostics->task_timings.append_deferred(text,bytes);
+                    if(diagnostics->trace_timings)diagnostics->trace_timings.append_deferred(text,bytes);return;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         } catch(const std::exception &error) {
-            std::cerr << "attempt timing unavailable " << task_name(attempt.identity) << ": " << error.what() << '\n';
+            log_stderr("master", "coordinator", "WARN", "attempt_timings_unavailable", error.what(), {{"task", task_name(attempt.identity)}}, attempt_context(attempt));
         }
     }
 
@@ -388,7 +414,7 @@ struct NetworkCoordinator::Impl {
         auto stages_trace=intervals.scope("stages");
         control_begin_ns = task_scheduler->control_timings()->now();
         outputs = std::make_unique<StageOutputTracker>(active_plan, query,
-            original_sha256, job);
+            original_sha256, job, scheduling.request_id, scheduling.master_session);
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
             const auto found = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan().stages.end(), "lineage stage missing"); return *found;
@@ -636,7 +662,7 @@ struct NetworkCoordinator::Impl {
             std::error_code ignored;
             fs::remove(job / "stage-statistics.tmp", ignored);
             fs::remove(job / "stage-statistics.txt", ignored);
-            std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
+            log_stderr("master", "coordinator", "WARN", "stage_statistics_unavailable", error.what(), {}, query_context());
         }
         statistics_ns = elapsed(statistics_started);
         intervals.record("statistics",statistics_started);
@@ -652,7 +678,7 @@ struct NetworkCoordinator::Impl {
             task_scheduler->detach();
             if (outputs) outputs->retire();
             intervals.record("cleanup_detach",detail_started);detail_started=std::chrono::steady_clock::now();
-            std::ofstream log(job / "cleanup.log");
+            AsyncLogFile log(job/"cleanup.log");
             // A prepared publication may already be durable; never revoke its
             // references on uncertain publication. Unpublished holds are garbage.
             try {
@@ -661,11 +687,14 @@ struct NetworkCoordinator::Impl {
                     for(const auto &file:remote_result_files) {
                         if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
                         try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
-                        catch(const std::exception &error) {log << "remote result retained until expiry " << std::quoted(error.what()) << '\n';}
+                        catch(const std::exception &error) {capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "remote_result_retained")
+                            .field("message", error.what()).context(result_context(file))
+                            .field("retention", "until_expiry"));});}
                     }
                 }
             } catch (const std::exception &error) {
-                log << "remote result cleanup unconfirmed " << std::quoted(error.what()) << '\n';
+                capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "remote_result_cleanup_unconfirmed")
+                    .field("message", error.what()).context(query_context()));});
             }
             const auto workers = task_scheduler->cleanup_workers();
             for (const auto &node : workers) {
@@ -677,19 +706,19 @@ struct NetworkCoordinator::Impl {
                         if (closed) break;
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
-                    log << node.endpoint.str() << ' ' << node.incarnation << ' '
-                        << (closed ? "closed" : "draining") << '\n';
+                    capture_log([&] {log.append(LogRecord("master", "coordinator", "INFO", "worker_query_close")
+                        .field("message", "").context(worker_context(node)).field("state", closed ? "closed" : "draining"));});
                 } catch (const std::exception &error) {
-                    log << node.endpoint.str() << ' ' << node.incarnation << " unconfirmed "
-                        << std::quoted(error.what()) << '\n';
+                    capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_query_close_unconfirmed")
+                        .field("message", error.what()).context(worker_context(node)));});
                 }
                 try {
                     if (scheduling.finish_query) scheduling.finish_query(node,query,closed);
                 } catch (const std::exception &error) {
                     // This registration's ledger remains unconfirmed. Continue
                     // closing other Workers and draining local file readers.
-                    log << node.endpoint.str() << ' ' << node.incarnation << " resource cleanup unconfirmed "
-                        << std::quoted(error.what()) << '\n';
+                    capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_resource_cleanup_unconfirmed")
+                        .field("message", error.what()).context(worker_context(node)));});
                 }
             }
             intervals.record("cleanup_workers",detail_started);detail_started=std::chrono::steady_clock::now();
@@ -700,15 +729,17 @@ struct NetworkCoordinator::Impl {
             if (outputs) outputs->release();
             for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
                 std::error_code error;
-                fs::remove_all(job / name, error);
-                log << "local " << name << ' ' << (error ? "unconfirmed" : "removed")
-                    << ' ' << std::quoted(error.message()) << '\n';
+                const auto removed=fs::remove_all(job / name, error);
+                if(!removed && !error)continue;
+                capture_log([&] {log.append(LogRecord("master", "coordinator", error ? "WARN" : "INFO", "local_cleanup")
+                    .field("message", error.message()).context(query_context()).field("path", name)
+                    .field("state", error ? "unconfirmed" : "removed"));});
             }
             intervals.record("cleanup_files",detail_started);
 
         } catch (...) {
             // Files and log may be unavailable (e.g. disk failure); no success claim.
-            std::cerr << "query cleanup could not finish: " << query << std::endl;
+            log_stderr("master", "coordinator", "WARN", "query_cleanup_unconfirmed", "query cleanup could not finish", {}, query_context());
         }
     }
 
@@ -836,12 +867,14 @@ struct NetworkCoordinator::Impl {
             remote_result_published=true;terminal=true;
         }
         // Explicit diagnostics cannot decide publication or prevent handoff.
-        if(const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");sink && *sink) {
+        const auto *result_sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+        if(!result_sink && cspark_query_trace_enabled())result_sink=cspark_query_trace_directory();
+        if(const auto sink=result_sink;sink && *sink) {
             try {
                 const auto directory=fs::path(sink)/job.filename();fs::create_directories(directory);
                 std::ofstream out(directory/"result-remote.txt");out<<text;out.close();
-                if(!out)std::cerr<<"Remote result diagnostics unavailable: "<<job<<'\n';
-            } catch(...) {try {std::cerr<<"Remote result diagnostics unavailable: "<<job<<'\n';}catch(...) {}}
+                if(!out)log_stderr("master","coordinator","WARN","remote_result_diagnostics_unavailable","remote result diagnostics unavailable",{},query_context());
+            } catch(...) {log_stderr("master","coordinator","WARN","remote_result_diagnostics_unavailable","remote result diagnostics unavailable",{},query_context());}
         }
         return {};
 
@@ -882,8 +915,8 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
-    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler))) {}
+NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool)
+    : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler),std::move(diagnostic_spool))) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
     const auto started = std::chrono::steady_clock::now();
@@ -953,6 +986,7 @@ std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPla
     return impl_->table_outputs;
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }
+std::shared_ptr<const NetworkCoordinator::Diagnostics> NetworkCoordinator::diagnostics() const {return impl_->diagnostics;}
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }
 const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->task_scheduler->attempts(); }
 } // namespace cspark

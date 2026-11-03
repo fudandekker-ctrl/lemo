@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/async_log.hpp"
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/plan/plan.hpp"
@@ -30,7 +31,7 @@ struct DeliveredQueryResult {
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
-        std::shared_ptr<TaskSchedulerImpl> scheduler);
+        std::shared_ptr<TaskSchedulerImpl> scheduler, std::filesystem::path diagnostic_spool = {});
     ~NetworkCoordinator();
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
@@ -52,6 +53,8 @@ public:
     // table handoff. This opt-in does not cancel/overwrite the handoff itself;
     // failed execution and normal query publication remain terminal.
     bool request_cancel(bool before_table_commit = false);
+    struct Diagnostics {AsyncLogFile events,task_timings,trace_events,trace_timings;std::filesystem::path owned_directory;};
+    std::shared_ptr<const Diagnostics> diagnostics() const;
     const std::string &query_id() const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:

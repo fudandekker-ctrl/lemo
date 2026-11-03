@@ -12,6 +12,8 @@
 
 `Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
 
+文件发布的服务端描述可附带不可变 LogContext 纯值，仅用于已有 artifact trace 的关联，不进入 Download 请求或路径授权、读者计数、租约和撤销判断。没有发布者上下文时不反向解析 key。Worker 接收的 RemoteTask.log_context 同样只是可选诊断旁路；规范请求仍按[Task 合同](task.md#身份与发布)校验。
+
 `RemoteTask` 的 protobuf 字段 5 与名称 `native_write` 保留为退役字段；收到该字段时拒绝。旧 Hudi 写入专用文本 Remote6 不再接受。Remote8 保持既有文本布局，末尾 `native_write` 槽必须为空；非空载荷拒绝。普通类型化表输出继续使用现有执行链；旧 S3 publication 新任务提交已退役，保存载荷的解码仅供历史回执协调和副本释放使用。
 
 内部节点和调用工具必须使用匹配的服务定义；开发阶段不保留旧 TCP 或通用 Call 的网络回退。
@@ -45,3 +47,5 @@ artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 r
 `connection_stats()` 返回请求次数、活跃控制 handler、活跃文件流；不再声称观测真实 TCP accept 数或 idle socket。`Transport.Stats` 以整数成员返回 files_sent/bytes_sent/executions。
 
 当前使用内部明文 gRPC，没有新增 TLS、对端认证或自动服务发现。incarnation/registration 是业务围栏，不是密码学身份。TLS 部署策略不在此次传输替换范围内。
+
+`Transport.ProcessInfoResponse.logging_status` 是可选兼容的 JSON 诊断字符串，提供当前进程日志队列的接纳、拒收、写入失败及待写计数，具体语义见[运行事件日志格式](../../design/master.md#运行事件日志格式)。不参与进程身份或恢复判定。

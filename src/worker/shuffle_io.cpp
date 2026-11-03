@@ -1,5 +1,6 @@
 #include "shuffle_inputs.hpp"
 #include <cstring>
+#include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
 #include "cspark/transport/client.hpp"
@@ -22,7 +23,7 @@ MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value
 }
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
-    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes) {
+    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context) {
     if (metrics) *metrics = {};
     check_cancelled();
     if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
@@ -56,11 +57,15 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
         throw std::runtime_error("Shuffle container already exists");
     struct Cleanup {
         std::filesystem::path path;
+        LogContext context;
         ~Cleanup() {
             const auto error=worker_detail::remove_private_files(path);
-            if(error)worker_detail::log_cleanup_error(path,error);
+            if(error)worker_detail::log_cleanup_error(path,error,context);
         }
-    } cleanup{staging};
+    } cleanup{staging,log_context};
+    const auto identity=task_log_context(spec.identity);
+    cleanup.context.query_id=identity.query_id;cleanup.context.stage_id=identity.stage_id;
+    cleanup.context.task_id=identity.task_id;cleanup.context.attempt_id=identity.attempt_id;
     char buffer[65536];
     for (auto &[port, indices] : ports) {
         std::sort(indices.begin(), indices.end(), [&](auto a, auto b) {
@@ -130,30 +135,33 @@ struct ReadLease {
 struct BroadcastInputCache::Impl {
     struct Entry {
         std::string query;
+        LogContext log_context;
         std::filesystem::path path;
         uint64_t bytes = 0;
         bool loading = true, ready = false, removing = false, cleanup_reported = false;
         std::condition_variable changed;
     };
     std::filesystem::path root;
+    LogContext log_context;
     uint64_t capacity, used = 0, next = 0;
     std::mutex mutex;
     std::map<std::string, std::shared_ptr<Entry>> entries;
-    Impl(std::filesystem::path directory, uint64_t bytes) : root(std::filesystem::absolute(directory).lexically_normal()), capacity(bytes) {
+    Impl(std::filesystem::path directory, uint64_t bytes, LogContext context)
+        : root(std::filesystem::absolute(directory).lexically_normal()), log_context(std::move(context)), capacity(bytes) {
         std::filesystem::create_directories(root.parent_path());
         if (!std::filesystem::create_directory(root)) throw std::invalid_argument("broadcast cache requires a new private directory");
     }
     ~Impl() {
         const auto error=worker_detail::remove_private_files(root);
-        if(error)worker_detail::log_cleanup_error(root,error);
+        if(error)worker_detail::log_cleanup_error(root,error,log_context);
     }
     bool release(const std::optional<std::string> &query);
 };
-BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t bytes)
-    : impl_(std::make_unique<Impl>(std::move(root), bytes)) {}
+BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t bytes, LogContext log_context)
+    : impl_(std::make_unique<Impl>(std::move(root), bytes, std::move(log_context))) {}
 BroadcastInputCache::~BroadcastInputCache() = default;
 std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled) {
+    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context) {
     check_cancelled();
     const bool valid=request.source.origin==InputOrigin::ExchangeOutput && request.expected_sha256.size()==64 &&
         request.expected_sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
@@ -180,6 +188,10 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
         // Bypass instead of waiting while queries retain other cache entries.
         if (!impl_->capacity || request.source.bytes > impl_->capacity - impl_->used || impl_->entries.size() >= 4096 || impl_->next == UINT64_MAX) return {};
         entry = std::make_shared<Impl::Entry>(); entry->query = query; entry->bytes = request.source.bytes;
+        entry->log_context=log_context;entry->log_context.query_id=query;
+        // Shared query cache has no unique consuming Stage/Task/Attempt.
+        entry->log_context.stage_id.reset();entry->log_context.task_id.reset();
+        entry->log_context.attempt_id.reset();entry->log_context.stage_round.reset();
         entry->path = impl_->root / std::to_string(impl_->next++) / "data.parquet";
         impl_->entries.emplace(key, entry); impl_->used += entry->bytes;
     }
@@ -190,7 +202,7 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
         check_cancelled();
     } catch (...) {
         const auto error=worker_detail::remove_private_files(entry->path.parent_path());
-        if(error)worker_detail::log_cleanup_error(entry->path.parent_path(),error);
+        if(error)worker_detail::log_cleanup_error(entry->path.parent_path(),error,entry->log_context);
         {
             std::lock_guard<std::mutex> lock(impl_->mutex);
             entry->loading = false; entry->cleanup_reported=bool(error);
@@ -221,7 +233,7 @@ bool BroadcastInputCache::Impl::release(const std::optional<std::string> &query)
             entry->removing=false;released=false;
             if(!entry->cleanup_reported) {
                 entry->cleanup_reported=true;
-                lock.unlock();worker_detail::log_cleanup_error(entry->path.parent_path(),error);lock.lock();
+                lock.unlock();worker_detail::log_cleanup_error(entry->path.parent_path(),error,entry->log_context);lock.lock();
             }
             continue;
         }

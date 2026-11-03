@@ -10,7 +10,7 @@ service Transport {
 }
 message HealthResponse { string incarnation = 1; }
 message TransportStats { uint64 files_sent = 1; uint64 bytes_sent = 2; uint64 executions = 3; }
-message ProcessInfoResponse { uint64 pid = 1; string incarnation = 2; }
+message ProcessInfoResponse { uint64 pid = 1; string incarnation = 2; string logging_status = 3; }
 message ArtifactRequest { string key = 1; uint64 expected_bytes = 2; }
 message ArtifactChunk { bytes data = 1; }
 

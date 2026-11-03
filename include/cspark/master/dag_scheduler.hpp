@@ -46,6 +46,7 @@ public:
 private:
     void initialize_stages();
     enum class State { Waiting, Running, Completed, Failed, Cancelled };
+    void set_state(uint32_t stage, State state, const std::string &detail = {});
     struct Stage {
         std::set<uint32_t> parents, tasks;
         uint64_t round = 0;

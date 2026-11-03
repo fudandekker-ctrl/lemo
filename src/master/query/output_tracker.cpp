@@ -102,6 +102,9 @@ const Materialization *OutputTracker::complete(uint32_t id) {
     }
     outputs.ready=true;return view;
 }
+std::shared_ptr<const Materialization> OutputTracker::materialization_snapshot(uint32_t id) const {
+    require(ready(id),"stage not ready");return materializations_.snapshot(id);
+}
 bool OutputTracker::ready(uint32_t id) const {stage_definition(id);return stages_.at(id).ready;}
 const Materialization *OutputTracker::materialization(uint32_t id) const {
     require(ready(id),"stage not ready");return materializations_.ready(id);

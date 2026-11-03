@@ -1,3 +1,4 @@
+#include "cspark/common/log_record.hpp"
 #pragma once
 #include <filesystem>
 #include <memory>
@@ -30,14 +31,14 @@ inline std::error_code remove_private_files(const std::filesystem::path &path) n
     catch (...) { error=std::make_error_code(std::errc::io_error); }
     return error;
 }
-inline void log_cleanup_error(const std::filesystem::path &path, const std::error_code &error) noexcept {
-    try { std::cerr << "Worker cleanup failed: " << path << ": " << error.message() << '\n'; } catch (...) {}
+inline void log_cleanup_error(const std::filesystem::path &path, const std::error_code &error, const LogContext &context = {}) noexcept {
+    try { log_stderr("worker", "staging_cleanup", "WARN", "private_files_cleanup_failed", error.message(), {{"path", path.string()}}, context); } catch (...) {}
 }
 // The deduplication record may outlive its files. Release its staging lease
 // whenever deletion is confirmed, including a later whole-task cleanup retry.
-inline bool remove_staged_files(const std::filesystem::path &path, std::shared_ptr<void> &lease) {
+inline bool remove_staged_files(const std::filesystem::path &path, std::shared_ptr<void> &lease, const LogContext &context = {}) {
     const auto error=remove_private_files(path);
-    if (error) { log_cleanup_error(path,error); return false; }
+    if (error) { log_cleanup_error(path,error,context); return false; }
     lease.reset();
     return true;
 }

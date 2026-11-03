@@ -90,11 +90,23 @@ int main() {
         caller_plan.stages.clear();
         cspark::test::register_outputs(fixed,selected);
         check(encode_stage_statistics(fixed.complete(0)->statistics)==encode_stage_statistics(result));
+        const auto retained=fixed.materialization_snapshot(0);
+        check(retained.get()==fixed.complete(0));
+        check(&retained->statistics==&fixed.materialization_snapshot(0)->statistics);
+        check(retained->retained_bytes>=sizeof(Materialization));
         fixed.invalidate(selected.front().identity);
+        check(!fixed.ready(0) && retained->generation==1);
+        check(encode_stage_statistics(retained->statistics)==encode_stage_statistics(result));
         rejects([&] { cspark::test::register_outputs(fixed,selected); });
         auto retry=selected;retry.front().identity.attempt_id++;
         cspark::test::register_outputs(fixed,retry);
         check(fixed.complete(0)->generation==2);
+        check(fixed.materialization_snapshot(0).get()!=retained.get());
+        check(retained->generation==1 && retained->statistics.selected.front()==selected.front().identity);
+        std::shared_ptr<const Materialization> after_owner;
+        {OutputTracker ephemeral(plan,"q",digest);cspark::test::register_outputs(ephemeral,selected);
+            ephemeral.complete(0);after_owner=ephemeral.materialization_snapshot(0);}
+        check(encode_stage_statistics(after_owner->statistics)==encode_stage_statistics(result));
 
         using Timing=ControlTimings;
         const auto nested=Timing::summarize({{Timing::ResultApply,0,10},{Timing::ResultCollect,1,3},

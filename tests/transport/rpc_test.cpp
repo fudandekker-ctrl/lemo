@@ -1,3 +1,4 @@
+#include "cspark/common/async_log.hpp"
 #include "../rpc_fixture.hpp"
 #include "../../src/transport/grpc_detail.hpp"
 #include "cspark/transport/client.hpp"
@@ -212,6 +213,13 @@ int main(int argc,char **argv) {
             replacement.stop();replacement.join();fs::remove_all(root);return 0;
         }
         check(argc==1,"unknown transport test arguments");
+        std::ostringstream trace;
+        struct TraceCapture {
+            std::streambuf *previous;
+            explicit TraceCapture(std::streambuf *buffer) : previous(std::clog.rdbuf(buffer)) {}
+            ~TraceCapture() { std::clog.rdbuf(previous); }
+        } capture(trace.rdbuf());
+        setenv("CSPARK_TRACE_ARTIFACT_PHASES", "1", 1);
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
         auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server");
@@ -280,7 +288,11 @@ int main(int argc,char **argv) {
         check(busy > 0 && held <= 38, "dispatch queue was not bounded");
         const auto source = root / "source";
         { std::ofstream out(source); out << std::string(200000, 'x'); }
-        server->publish("payload", source);
+        auto payload_context=std::make_shared<LogContext>();
+        payload_context->request_id="transport-request";payload_context->query_id="transport-query";
+        payload_context->master_session="master-session";payload_context->stage_id=0;
+        payload_context->task_id=0;payload_context->attempt_id=0;payload_context->stage_round=7;
+        server->publish("payload", source,payload_context);
         FixtureClient(endpoint, 3000).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact changed");
         const auto unavailable = [&](const std::string &key) {
@@ -431,6 +443,26 @@ int main(int argc,char **argv) {
         NetworkServer replacement(endpoint, endpoint.host, root / "replacement"); replacement.start();
         check(FixtureClient(endpoint, 3000).health() == replacement.incarnation(), "channel failed to reconnect");
         replacement.stop(); replacement.join();
+        drain_logging();
+        std::istringstream trace_lines(trace.str());std::string trace_line;unsigned trace_count=0,scoped_traces=0,unscoped_traces=0;
+        while(std::getline(trace_lines,trace_line)) {
+            check(!trace_line.empty() && trace_line.front()=='{' && trace_line.back()=='}',"artifact trace is not one JSON record");
+            check(trace_line.find("\"event\":\"artifact_stream_phase\"")!=std::string::npos &&
+                trace_line.find("\"level\":\"DEBUG\"")!=std::string::npos &&
+                trace_line.find("\"message\":")!=std::string::npos,"artifact trace lost common fields");
+            if(trace_line.find("\"key\":\"payload\"")!=std::string::npos) {
+                check(trace_line.find("\"request_id\":\"transport-request\"")!=std::string::npos &&
+                    trace_line.find("\"query_id\":\"transport-query\"")!=std::string::npos &&
+                    trace_line.find("\"stage_round\":7")!=std::string::npos,"artifact lost publisher context");
+                ++scoped_traces;
+            } else {
+                check(trace_line.find("request_id")==std::string::npos,"artifact stream leaked unrelated context");
+                ++unscoped_traces;
+            }
+            ++trace_count;
+        }
+        check(scoped_traces>0 && unscoped_traces>0,"scoped/unscoped artifact tracing not exercised");
+        check(trace_count>0,"artifact phase trace was not exercised");
         fs::remove_all(root);
         std::cout << "PASS gRPC unary/concurrency/deadline/unknown-result/file-isolation/cancellation/restart\n";
         return 0;

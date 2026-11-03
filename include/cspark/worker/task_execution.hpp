@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/log_context.hpp"
 #include "cspark/protocol/task.hpp"
 #include "cspark/common/partition_rows.hpp"
 #include <functional>
@@ -9,6 +10,6 @@ namespace cspark {
 class DuckDBExecutor;
 namespace worker_detail {class ShuffleTaskInputs;}
 void execute_task(const TaskSpec &spec, DuckDBExecutor *executor = nullptr, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs = {});
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs = {}, const LogContext &log_context = {});
 
 } // namespace cspark
