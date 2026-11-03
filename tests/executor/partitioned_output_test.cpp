@@ -108,6 +108,32 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
         "OR b IS DISTINCT FROM from_hex(lpad(hex(id),8,'0'))").rows==0,"buffered spill changed NULLs or typed payload");
     std::cout<<"PASS buffered "<<name<<" rows="<<rows<<" peak_temp_bytes="<<peak_temp<<'\n';
 }
+void native_row_group_contract(const fs::path &root) {
+    DuckDBExecutor executor((root/"row-group-spill").string(),ExecutorResources{1,128ULL*1024*1024});
+    const Schema fields{{1,"k",{},false},{2,"v",{},false}};
+    const std::string source="SELECT 0::BIGINT k,i::BIGINT v FROM range(280000) t(i)";
+    const auto oracle=root/"native-row-groups.parquet";
+    executor.query("COPY ("+source+") TO "+sql_string(oracle.string())+" (FORMAT PARQUET)");
+    const std::vector<fs::path> files{root/"group-0.parquet",root/"group-1.parquet",root/"group-2.parquet"};
+    ParquetOutputWriter writer(executor,fields,files,0,false,false,PartitionWriteMode::Buffered);
+    executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+    const auto written=writer.finish();size_t bucket=0;
+    while(bucket<written.size() && !written[bucket].rows)++bucket;
+    require(bucket<written.size() && written[bucket].rows==280000,"row-group fixture lost rows");
+    const auto groups=[&](const fs::path &path) {
+        std::vector<int64_t> result;
+        executor.query("SELECT DISTINCT row_group_id,row_group_num_rows::BIGINT FROM parquet_metadata("+
+            sql_string(path.string())+") ORDER BY row_group_id",[&](duckdb_data_chunk chunk) {
+            const auto values=static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,1)));
+            for(size_t row=0;row<duckdb_data_chunk_get_size(chunk);++row)result.push_back(values[row]);return true;
+        });return result;
+    };
+    const auto actual=groups(files[bucket]), expected=groups(oracle);
+    require(actual==expected && actual.size()>1 && actual.front()>2048,
+        "buffered row groups differ from pinned native COPY boundaries");
+    require(executor.query("SELECT * FROM read_parquet("+sql_string(files[bucket].string())+") WHERE k<>0 OR v<0 OR v>=280000").rows==0,
+        "native batch slicing changed values");
+}
 void concurrent_fingerprints(const fs::path &root) {
     auto instance=std::make_shared<DuckDBInstance>((root/"concurrent-spill").string(),ExecutorResources{8,512ULL*1024*1024});
     std::vector<std::future<void>> tasks;
@@ -205,6 +231,7 @@ int main() {
         run_case(root,"container-cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true,false,true);
         range_and_failure(root);
         composite_hash(root);
+        native_row_group_contract(root);
         concurrent_fingerprints(root);
         fs::remove_all(root);
     }catch(const std::exception &error){std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}

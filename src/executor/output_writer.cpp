@@ -9,6 +9,7 @@
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/execution/execution_context.hpp>
+#include <duckdb/execution/operator/persistent/copy_batch_slicer.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parallel/thread_context.hpp>
 
@@ -38,6 +39,8 @@ struct ParquetOutputWriter::Impl {
     bool finished = false;
     bool direct_buckets = false;
     bool buffered = false;
+    d::optional_idx batch_rows, batch_bytes;
+    d::unique_ptr<d::CopyBatchSlicer> batch_slicer;
     std::optional<std::filesystem::path> container;
     uint32_t split_capacity = STANDARD_VECTOR_SIZE;
     std::unique_ptr<PartitionRowSplitter> splitter;
@@ -90,8 +93,16 @@ struct ParquetOutputWriter::Impl {
         }
         d::CopyFunctionBindInput input(info);
         bind = function.copy_to_bind(*connection.context, input, names, types);
-        if (buffered && (!function.prepare_batch || !function.flush_batch))
+        if (buffered && (!function.prepare_batch || !function.flush_batch || !function.desired_batch_size))
             throw std::runtime_error("incomplete Parquet batch callbacks");
+        if(buffered) {
+            batch_rows=function.desired_batch_size(*connection.context,*bind);
+            if(!batch_rows.IsValid() || !batch_rows.GetIndex())throw std::runtime_error("invalid native Parquet batch size");
+            // Bound preparation of one Shuffle row group, not engine memory.
+            // The native byte slicer handles variable payloads and wide rows.
+            batch_bytes=std::max<uint64_t>(1,owner.resources().memory_bytes/8);
+            batch_slicer=d::make_uniq<d::CopyBatchSlicer>(types,batch_bytes);
+        }
         owner.initialize_shared("output-fingerprint-v1",[&] {
             if (owner.instance_->output_fingerprints_) return;
             auto registry = std::make_shared<executor_detail::OutputFingerprintRegistry>();
@@ -152,24 +163,16 @@ struct ParquetOutputWriter::Impl {
     void write(size_t index, d::DataChunk &chunk) {
         if (!buffered) { write_parquet(index, chunk); return; }
         check_stopped();
-        if (chunk.size() > STANDARD_VECTOR_SIZE) {
-            for (d::idx_t offset = 0; offset < chunk.size(); offset += STANDARD_VECTOR_SIZE) {
-                d::DataChunk slice;
-                slice.InitializeEmpty(chunk.GetTypes());
-                slice.Slice(chunk,offset,std::min<d::idx_t>(chunk.size(),offset+STANDARD_VECTOR_SIZE));
-                write(index,slice);
-            }
-            return;
-        }
         auto &pending = buckets[index].pending;
-        // Bound the sole buffered collection before encoding: native Parquet
-        // prepares one row group per collection and must not pin an entire bucket.
-        if (pending.empty() || pending.back()->Count() + chunk.size() > STANDARD_VECTOR_SIZE)
-            pending.push_back(d::make_uniq<d::ColumnDataCollection>(*connection.context, chunk.GetTypes(),
-                d::ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR));
-        // Append's local state releases its pins before returning. Retaining a
-        // state per bucket would pin all active tails and prevent eviction.
-        pending.back()->Append(chunk);
+        for(d::idx_t offset=0;offset<chunk.size();) {
+            if(pending.empty() || d::CopyFunctionBatchAnalyzer(*pending.back(),batch_rows,batch_bytes).MeetsFlushCriteria())
+                pending.push_back(d::make_uniq<d::ColumnDataCollection>(*connection.context,chunk.GetTypes(),
+                    d::ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR));
+            auto &slice=batch_slicer->Slice(chunk,offset,*pending.back());
+            // Native managed collections retain the only buffered copy. Append
+            // releases pins, and finish transfers each native-sized row group.
+            pending.back()->Append(slice);
+        }
         check_stopped();
     }
     void append(duckdb_data_chunk handle) {

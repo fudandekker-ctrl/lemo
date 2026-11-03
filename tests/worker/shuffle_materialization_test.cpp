@@ -326,7 +326,7 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     const auto &file=*found;
     const auto local=folder/"output"/output_file_name(file.port,file.partition);
     const auto row_groups=executor.query("SELECT DISTINCT row_group_id FROM parquet_metadata("+sql_string(local.string())+")").rows;
-    require(buffered ? row_groups==4 : row_groups==1,"Worker did not retain startup buffering policy");
+    require(row_groups==1,"Writer split one native row group into vector-sized groups");
     const auto held=client.retain_result(server.incarnation(),*status.result,position,hashes[position],30000);
     while(!client.close_query(server.incarnation(),task.spec.identity.query_id)) {
         require(Clock::now()<deadline,"default storage query cleanup");
