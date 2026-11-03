@@ -453,6 +453,9 @@ public:
     }
     RemoteStatus status(size_t, const TaskIdentity &id) override {
         std::lock_guard<std::mutex> lock(mutex);
+        // The late-success scenario requires the old peer to be admitted first.
+        if (!executor_loss && id.stage_id==1 && !id.attempt_id && id.task_id==0 &&
+            !active.count(remote_task_key({id.query_id,id.stage_id,1,0})))return {"running",1,{},{},{}};
         if (id.stage_id==1 && !id.attempt_id && id.task_id==1 && !cancelled)return {"running",1,{},{},{}};
         active.erase(remote_task_key(id));
         if (!id.attempt_id && id.task_id == 0)
@@ -714,6 +717,67 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+class RetirementAdmissionBackend final : public AsyncBackend {
+public:
+    AsyncGate *gate = nullptr;
+    int outcome = 1;
+    std::atomic<unsigned> sends{0}, cancels{0};
+    AsyncWorkPool pool{1};
+    std::future<int> submit_async(size_t, const RemoteTask &task, std::function<std::shared_ptr<void>()>,
+        std::function<void()> done) override {
+        if(task.spec.identity.task_id==0) {
+            std::promise<int> promise;auto future=promise.get_future();promise.set_value(0);if(done)done();return future;
+        }
+        ++sends;
+        auto work=pool.submit([this] {gate->wait();return outcome;},std::move(done));
+        check(bool(work),"retirement fixture queue full");return std::move(*work);
+    }
+    std::future<RemoteStatus> status_async(size_t, const TaskIdentity &id,std::function<void()> done) override {
+        std::promise<RemoteStatus> promise;auto future=promise.get_future();
+        if(id.task_id==0 && gate->entered)promise.set_value({"fetch_failed",1,"forced input loss",{},0});
+        else promise.set_value({"running",1,{},{},{}});
+        if(done)done();return future;
+    }
+    std::future<RemoteStatus> retire_async(size_t, const TaskIdentity &, bool,
+        std::function<void()> done) override {
+        ++cancels;
+        std::promise<RemoteStatus> promise;auto future=promise.get_future();
+        promise.set_exception(std::make_exception_ptr(NetworkError("unknown task attempt")));
+        if(done)done();return future;
+    }
+};
+void retirement_admission_contract(unsigned scenario) {
+    TaskSchedulerImpl owner;AsyncGate gate;
+    auto backend=std::make_unique<RetirementAdmissionBackend>();auto *remote=backend.get();
+    remote->gate=&gate;remote->outcome=scenario==2?0:scenario==3?2:1;
+    std::atomic<unsigned> reserved{0},released{0},abandoned{0};
+    SchedulingHooks hooks;
+    hooks.reserve=[&](const auto &,const auto &){++reserved;return true;};
+    hooks.release=[&](const auto &,const auto &){++released;};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &send){send();};
+    callbacks.event=[&](const RemoteAttempt &attempt){if(attempt.state=="abandoned")++abandoned;};
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{};};
+    callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+    if(scenario==0)callbacks.prepare_attempt=[&](auto &task){if(task.spec.identity.task_id==1)gate.wait();};
+    auto query=owner.create_query("retirement-admission",{},hooks,cspark::test::with_dispatch(callbacks),std::move(backend));
+    struct Release {AsyncGate &gate;~Release(){gate.open();}} release{gate};
+    query->initialize();query->submit_tasks({1,1},{simulated_task("retirement-admission",1,0),simulated_task("retirement-admission",1,1)});
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!gate.entered){check(std::chrono::steady_clock::now()<deadline,"admission fixture did not enter");std::this_thread::yield();}
+    bool failed=false;
+    while(!failed){for(const auto &event:query->poll())failed|=event.kind==TaskSetEventKind::FetchFailed;
+        check(std::chrono::steady_clock::now()<deadline,"fixture did not retire Stage after input loss");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    gate.open();
+    while(released<2 && !abandoned){check(std::chrono::steady_clock::now()<deadline,"retirement did not reconcile admission");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    query->detach();
+    check(reserved==2,"admission fixture did not reserve both tasks");
+    if(scenario<2)check(released==2 && remote->cancels==0 && !abandoned,
+        "definite non-admission cancelled remotely or leaked reservation");
+    else check(released==1 && remote->cancels==1 && abandoned==1,
+        "accepted/unknown submission released without termination proof");
+    check(remote->sends==(scenario==0?0u:1u),"retirement sent late or duplicate work");
+}
 void capability_snapshot_query(const fs::path &root) {
     auto backend = std::make_unique<AsyncBackend>();
     auto *fixture = backend.get();
@@ -949,6 +1013,7 @@ void asynchronous_worker_client(const fs::path &root) {
         if (command == worker_rpc::submit_command) {
             requests.push_back(payload); ++sends;
             if (mode == 1) return {3, "busy"};
+            if (mode == 3) {mode=1;return {2,"lost reply before busy retry"};}
             if (mode == 2) return {0, "invalid"};
             if (sends == 1) return {2, "lost reply"};
             return {0, "accepted"};
@@ -974,8 +1039,16 @@ void asynchronous_worker_client(const fs::path &root) {
     check(client.retire_async(worker.incarnation(), task.spec.identity, true, {}).get().state == "cancelled",
         "async cancellation/status chain changed termination");
     { std::unique_lock<std::mutex> lock(terminal); fence.close_and_wait(lock); }
-    rejects([&] { client.submit_async(worker.incarnation(), task, acquire, {}).get(); });
+    check(client.submit_async(worker.incarnation(), task, acquire, {}).get()==1,"closed fence was not definite non-admission");
     check(sends == 4, "closed fence started an async send");
+    mode=3;
+    check(client.submit_async(worker.incarnation(),task,[]{return std::make_shared<int>(1);},{}).get()==2 && sends==6,
+        "Busy retry erased an earlier unknown submission");
+    mode=3;unsigned acquisitions=0;
+    check(client.submit_async(worker.incarnation(),task,[&]() -> std::shared_ptr<void> {
+        return ++acquisitions==1 ? std::make_shared<int>(1) : nullptr;
+    },{}).get()==2 && sends==7 && acquisitions==2,
+        "closed retry admission erased an earlier unknown submission");
 }
 void registered_capability_submission(const fs::path &root) {
     NetworkServer worker({"127.0.0.1",0},"127.0.0.1",root);
@@ -1060,7 +1133,7 @@ void registered_capability_submission(const fs::path &root) {
         "stale endpoint accepted replacement incarnation or reused a probe");
     { std::unique_lock<std::mutex> lock(terminal); fence.close_and_wait(lock); }
     const auto cancelled_sends = sends.load();
-    rejects([&] { backend.submit_async(2,task,acquire,{}).get(); });
+    check(backend.submit_async(2,task,acquire,{}).get()==1,"closed registered fence was not definite non-admission");
     check(sends == cancelled_sends && service.inventories == 2, "closed fence sent a registered RPC");
     // Unregistered embedding retains the public client's conservative probe.
     descriptor.incarnation = worker.incarnation(); descriptor.registration.clear(); descriptor.task_protocol = 0;

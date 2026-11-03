@@ -54,6 +54,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         delayed_stage_validation(root / "delayed-stage-validation");
         delayed_stage_validation(root / "delayed-stage-read", true);
         membership_loss_classification(); membership_reclamation(); selected_worker_loss(root / "batch-loss");
+        for(unsigned scenario=0;scenario<4;++scenario)retirement_admission_contract(scenario);
         retired_rounds(root / "retire",false);
         retired_rounds(root / "executor-loss",true);
     }

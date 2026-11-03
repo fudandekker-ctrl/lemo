@@ -29,6 +29,8 @@ public:
     WorkerResourceStatus configure_resources(const std::string &incarnation, uint64_t expected_revision,
         const std::string &request_id, const WorkerResourceConfig &config);
     void submit(const std::string &incarnation, const RemoteTask &task);
+    // 0: accepted; 1: definitely not admitted (no earlier unknown send);
+    // 2: admission unknown. Later Busy/local fencing cannot erase uncertainty.
     std::future<int> submit_async(const std::string &incarnation, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed);
     std::future<RemoteStatus> status_async(const std::string &incarnation, const TaskIdentity &id,

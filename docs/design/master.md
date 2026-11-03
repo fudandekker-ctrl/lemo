@@ -397,3 +397,9 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 取消先于提交的标记与已释放查询身份由服务内存集合维护，受查询注册表互斥锁保护；取消抑制迟到提交、释放重试幂等及旧身份不可重用保持。集合仅属于当前服务实例，不提供跨重启恢复；不再为它们创建 `.cancelled-ids` 或 `.released-ids`。身份集合仍随服务实例保留，尚未提供有界身份回收策略。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。Worker 身份/资源持久化、Shuffle/结果和表数据保持。
 
 本项对照 Spark 4.0.1 的 `DAGScheduler.scala`（`jobIdToActiveJob`、`stageIdToStage`、`cancelledJobGroups`）与 `DAGSchedulerSuite.scala` 的共享 Stage 取消和 `assertDataStructuresEmpty` 检查，采用活跃控制状态由进程内对象持有的原则。本项目的取消/释放身份围栏仍保留到服务实例退出；没有照搬 Spark 有界取消组集合，因为提前遗忘查询身份会改变现有重试合同。未迁移上游调度机制，未执行 Spark 测试。
+
+### Stage 退役时的派发接纳核对
+
+退役先排空原 Attempt 的准备、发送及响应 future。未启动发送、或最终明确未接纳且没有更早未知发送的 Attempt，直接归还预留，不请求 Worker 取消或等待终态；已接纳及发送结果未知的 Attempt 保持取消/终态核对，终止未知继续保留预留。Worker 返回 NOT_FOUND 不能单独证明安全释放。异步提交结果 0/1/2 分别表示接纳、确定未接纳、结果未知；提交响应丢失后的 Busy、准入围栏关闭或本地未取得许可不能把未知改成确定未接纳。此区别按 Attempt/注册代持有，不把旧响应解释为新轮工作。
+
+对照固定 Spark 4.0.1 `TaskSetManager.scala` 的 `resourceOffer`、`removeRunningTask`、`executorLost` 与 `TaskSetManagerSuite.scala` 的 Task 启动/完成及资源 offer 检查，采用待启动与已运行生命周期分离、按完整任务身份归还占用的原则。本项目的 gRPC 接纳未知和预留核对是原有协议适配，不引入 Spark JVM Backend，也不改变未知终止的保守策略。未运行上游测试。
