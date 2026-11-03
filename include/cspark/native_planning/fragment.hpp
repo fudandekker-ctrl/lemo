@@ -63,6 +63,7 @@ struct NativeFragment {
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
+    bool topn_codec_candidate = false; // Wire format32; independent of the internal payload version.
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
 bool native_generator_graph(duckdb::LogicalOperator &root);

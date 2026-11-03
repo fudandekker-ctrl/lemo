@@ -478,6 +478,35 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void codec_topn_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    register_native_state_functions(owner);
+    NativeTaskSource source{1,"codec-topn",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    d::Parser parser(*owner.context);
+    parser.ParseQuery("SELECT k,cspark_native_value_pack_v1(v) AS v FROM (SELECT k,CAST(v AS HUGEINT) AS v FROM "+
+        native_source_function(1)+"() ORDER BY k DESC LIMIT 3) q");
+    auto plan=plan_native_query(owner,std::move(parser.statements.front()));
+    const auto fragment=serialize_native_topn_fragment(owner,plan,NativeTopNRole::Local);
+    auto schema=native_intermediate_schema(plan.types);schema[0].name="k";schema[1].name="v";
+    auto task=native_task_fragment(fragment,{source},schema);
+    require(task.format_version==32 && task.state_codec && task.topn->role==NativeTopNRole::Local,
+        "local typed TopN lost its capability");
+    (void)restore_native_task_plan(receiver,task);
+    auto wrong=task;--wrong.topn->limit;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native Top-N graph contract mismatch");
+    wrong=task;wrong.format_version=5;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native Top-N graph shape");
+    NativeLogicalPlan reordered;
+    owner.context->RunFunctionInTransaction([&] {
+        reordered.root=plan.root->Copy(*owner.context);
+        require(reordered.root->type==d::LogicalOperatorType::LOGICAL_PROJECTION,"codec TopN fixture lost its output projection");
+        std::swap(reordered.root->expressions[0],reordered.root->expressions[1]);
+        reordered.root->ResolveOperatorTypes();reordered.types=reordered.root->types;reordered.names=plan.names;
+    });
+    fails([&]{(void)serialize_native_topn_fragment(owner,reordered,NativeTopNRole::Local);},"codec TopN changed payload identity");
+}
 void partial_group_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -739,6 +768,7 @@ int main() {
         join_key_capability_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
+        codec_topn_contracts();
         partial_group_contracts();
         set_partition_contracts();
         optimizer_contract();

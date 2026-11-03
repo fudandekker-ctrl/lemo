@@ -113,3 +113,8 @@ Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接
 AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTaskBase`。只有片段全部字段和表写动作相同时才沿用基版本；任务输入、范围、输出布局及 Worker 能力仍逐 Task 检查。候选被拒不改变当前基底，安装成功后沿用已接纳的基底；在途 Task 保持原计算版本。原生规划保留 lowering 前后两份实际不同图的校验，移除仅追加策略说明后的第三次整图校验；AQE Join envelope 保存已解析的 owned 区域，每次候选修改独立副本，片段判等直接比较全部字段，外部 codec 校验不变。
 
 实现参照 Spark v4.0.1 `QueryStageExec.newReuseInstance` 对物化结果和错误引用的复用、`AdaptiveSparkPlanExec` 对当前/候选内存计划的比较及安装，以及 `AdaptiveQueryExecSuite` 的 Exchange reuse 与 AQE 开关结果对照。cspark 复用的是任务计算基底，不新增 Exchange 等价复用规则；保留自己的协议能力接纳、图校验、generation/Attempt 围栏及恢复权威，未运行上游测试。
+
+
+### 分布式 TopN 候选
+
+`distributed-topn` 默认开启，选择分区内 N+offset 候选与最终完整 TopN；关闭只省略该候选，保留合法全局计算及必要准备。它独立于 DuckDB 的 `top-n` 关系改写，后者关闭后不再假定实际树含 TopN；也不扩充窗口排名或 WITH TIES 的资格。字段、数量、作用域及版本合同见[物理设计](../design/physical-plan.md#topn-的局部候选与最终选择)。

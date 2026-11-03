@@ -95,6 +95,18 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 源码依据为固定 DuckDB v2.0.0 `plan_comparison_join.cpp`、`physical_hash_join.cpp` 的左右表达式执行器，以及 `Expression::CanThrow`、`BoundFunctionExpression::CanThrow`、`BoundCastExpression::CastCanThrow`；核对 `test_complex_join_expr.test` 和 `iejoin/predicate_expressions.test` 的计算条件、残余条件及 Outer Join。分布式部分对照固定 Spark v4.0.1 [ExtractEquiJoinKeys](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/planning/patterns.scala)、[ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 和 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala) 的计算键与残余条件。采用单侧等值键提取和按表达式值分区，保留 DuckDB 原生 NULL 安全比较，不迁入 Spark 的 NULL 键改写或 JVM 执行；额外保守限制可失败表达式，未运行上游测试。项目验证入口为 `pg_resident --case computed-join` 与 `native_physical_boundaries` 的键物化/编码合同。
 
+### TopN 的局部候选与最终选择
+
+`distributed-topn` 默认开启：对已绑定为有限 LogicalTopN 的节点，在原输入分区先取 `N + offset` 个候选，再经显式 Gather 交给原 TopN，最终取 N 并应用 offset。LocalCandidate 的 offset 严格为零，排序为分区内；GlobalFinal 保留原完整排序键、方向、NULL 顺序和最终输入域。候选和原输入相同列布局，隐藏排序键在最终裁列前保留。即使父输入已是 Single，所选局部候选仍与唯一 Gather/Global 配对，不能作为终端结果或旁路输入。
+
+计算规格冻结后，编码同时核对请求的角色、limit/offset、排序位置和方向；Worker 从真实树再次推导合同。全图继续要求唯一 Gather、唯一 Global 消费者、相同 Schema/keys、`local.limit = global.limit + global.offset` 及全部生产者块覆盖。所有数量均先核对 INT64 界限与加法；空/零 limit、没有 LIMIT 的排序、动态或尚未消费的扫描剪枝 offset 不借此取得候选资格。关闭本规则保留原完整 GlobalTopN；关闭内核 `top-n` 时，实际 Sort/Limit 沿原合法路径，不强制转换。输出顺序只由所选排序键定义，不额外承诺相同键行的稳定顺序。
+
+内部宽值或聚合状态载荷继续使用现有 codec，不按信封字节排序；排序键仍须通过已有物理比较资格，私有宽值作键继续明确拒绝，不借此扩大类型能力。局部 codec TopN 使用独立格式32/Task42：只允许单来源 RowLocal 输入、固定身份的等宽直接列/pack 输出投影、零 offset 和真实有限 TopN，拒绝重排/丢列/任意输出计算；普通局部及全局 TopN 保持格式5原有边界。WITH TIES 保留现有排名和 peers 路径，不能用固定 N 个候选截断并列；有限消费与可失败投影仍沿既有需求闭合证明，不将未证明的闭合域强拆成局部任务。
+
+实际读取 Spark **v4.0.1** `limit.scala::TakeOrderedAndProjectExec.doExecute/executeCollect`：分区内 `takeOrdered(limit)`、SinglePartition Shuffle、最终 `takeOrdered` 后丢弃 offset；Spark 的 limit 在该节点包含 offset，本项目用 N 与 offset 显式相加。读取 `TakeOrderedAndProjectSuite` 的空输入、多分区、投影、局部排序和非确定投影比较。固定 DuckDB **v2.0.0**（归档摘要同上）的 `topn_optimizer.cpp::TopN::CanOptimize`、`physical_top_n.cpp::TopNHeap` 构造及 `Combine`，`test_top_n.test` 与 `test_top_n_nulls_first.test` 的 OFFSET、越界/大 LIMIT、NULL 多向排序。采用两阶段候选和原生本地堆，不移植 Spark JVM/序列化或修改 DuckDB 算子；Task 失败、取消、重试、发布沿已有生命周期。上游套件未执行，动态过滤/扫描剪枝没有新增分布式实现。
+
+项目入口为 `pg_distributed_topn`（三文件、双 Worker、20 类查询及开关两路）、`native_physical_ordering`（冻结计算/候选边界及必要 Gather）、codec/Task 版本与伪造合同拒绝测试；没有性能或物理多机结论。
+
 ### 分区窗口的完整组分布
 
 普通窗口在固定内核分布分析可证明首个物化 PARTITION BY 键具有现有标量 Hash 合同时，选择 `WindowSpec.hash/buckets`。输入域为 CoPartitioned，必要准备建立选定键的 Hash Exchange；按完整复合键相等的行一定同桶，桶内仍比较全部分区表达式，不能把路由首键冒充完整窗口分组。无分区键或无可证明 Hash 键的窗口保留已有 Single 合同，不以 Single 假称已分布式执行。
@@ -196,6 +208,8 @@ RDD 的 `concatenated_inputs` 和 `replicated_input` 明确标记 Union 分支�
 ### 求值需求与物化边界
 
 **物化边界必须具备求值安全证明。** 当前节点/输入/行袋/排序/计算规格校验，不能证明表达式在原有需求范围和次数内执行。这是区域切分与物化策略的机制缺口；不足以推出需要重写 LP→PP→RDD→Stage/Task→Worker 架构。普通纯且不会失败的计算完整物化通常只增加成本；完整排序/TopN 的候选键本来就可能要求全域，不能把所有额外读取称为语义错误。
+
+已复现的 TopN 载荷反例：`SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM items ORDER BY id LIMIT 2`，其中 id 为 0..22、后续 label 含不可转为整数的文本。原生 DuckDB 基准只对选中的前两行返回 0、1；项目当前会因其他行的 CAST 报错。`distributed-topn` 开启和关闭均存在，属于既有投影/需求物化边界问题，不能据候选算法通过宣称已解决；需要在该求值合同内补齐对非排序载荷的证明与阶段安排，不以 SQL 文本特判。此反例不计入分布式 TopN 已通过场景。
 
 现有 `ConsumptionDomain::Complete` 表示分布式输入域覆盖，`independent_evaluation` 表示无源闭合体只展开一个 seed，`SharedSpec.complete_production` 表示完整发布承诺。三者不能替代表达式求值需求，也不能把公开结果行数当成实际函数调用次数。
 

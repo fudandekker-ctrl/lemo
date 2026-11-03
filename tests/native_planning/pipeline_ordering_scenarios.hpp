@@ -19,6 +19,7 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(const TableCatalog &table
     limit.native_blocks[0].has_slice = true;
     limit.native_blocks[0].limit = 3;
     limit.native_blocks[0].offset = 1;
+    verify_distributed_topn(limit,tables);
     scenarios.push_back({"ordered_limit", limit, "SELECT * FROM " + left +
         " ORDER BY v DESC NULLS FIRST,k LIMIT 3 OFFSET 1", true});
     auto unordered = scan;

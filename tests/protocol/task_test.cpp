@@ -247,6 +247,24 @@ int main() {
             }
 
             {
+                auto candidate=identity;candidate.format_version=32;candidate.state_codec=true;candidate.output_lineage.clear();
+                candidate.partitioning={NativePartitionScope::RowLocal,{}};
+                candidate.topn=NativeTopNContract{NativeTopNRole::Local,4,0,{{0,true,false}}};
+                check_fragment_size(candidate);
+                auto top_task=task;top_task.native_fragment=make_native_region({{{1,candidate,{{1,0,1,{}}}}}},candidate.sources);
+                TaskInput empty;empty.empty=true;top_task.inputs={empty};top_task.input_ports={{1,{0}}};
+                const auto wire=encode_task_spec(top_task);
+                require(native_task_protocol(*top_task.native_fragment)==42 && !task_protocol_compatible(top_task,41),
+                    "codec TopN lost its Task42 gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(top_task)))==wire,"codec TopN roundtrip changed fields");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 42").size(),"CSPARK_TASK 41");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=candidate;wrong.state_codec=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=candidate;wrong.topn->role=NativeTopNRole::Global;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=candidate;wrong.topn->offset=1;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            {
                 auto groups=identity;groups.format_version=31;groups.state_codec=false;groups.output_lineage.clear();
                 groups.partitioning={NativePartitionScope::PartialGroups,{}};
                 check_fragment_size(groups);

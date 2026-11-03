@@ -197,7 +197,7 @@ Local 必须 offset=0，保留底层 RowLocal/HashJoin/HashAggregate/HashJoinAgg
 对应单输入代理及声明，分区合同仍为 Single。同形节点的用途由显式角色和 Stage 配对共同证明。
 
 两种角色的非复合键任务使用 Task v11；复合 Hash 的能力提升见 v34，旧格式 1..4 编码不变。
-ExecutionPlan 禁止 Local 成为结果、表输出或旁路输入，只能经唯一 Gather 交给唯一终端 Global
+ExecutionPlan 禁止 Local 成为结果、表输出或旁路输入，只能经唯一 Gather 交给唯一完整 Global
 Task；候选 Schema/keys 相同且 local.limit=global.limit+global.offset，完整生产者覆盖继续严格校验。
 见[执行图](execution-plan.md#原生-stage)与[验证记录](../../work-items/native-local-topn.md)。
 
@@ -543,3 +543,10 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 scope18 `PartialGroups` 仅允许单来源、无路由键、无 codec 的局部分组。所有 composition、Window、Join、集合、子查询、生成器、TopN、Range、lineage 及窗口修饰标记均禁止。Worker 从恢复树重新证明：仅投影包裹的非空普通 GROUP BY、没有任何聚合调用、无额外 grouping occurrence/函数、单来源逐行输入。它只证明分区内去重，后续仍须建立完整元组组分布并最终归并，不能冒充 HashAggregate 或全局唯一性。
 
 格式31 最低 Task41，区域按最高叶子能力提升；旧 Worker40、降级为旧格式、伪装真实聚合调用、携带状态或路由键均拒绝。原有有状态 PartialAggregate 和 HashAggregate 协议保持。正常聚合的默认阶段选择见[物理设计](../../design/physical-plan.md#自动-map-端聚合与最终合并)。
+
+
+## 格式32：带内部值载荷的局部 TopN（Task42）
+
+沿用 `native_topn` 字段编码，但要求 Local 角色、零 offset、非空排序键、state_codec=true 和单来源 RowLocal，无 Hash 键、lineage、Join、窗口及修饰、composition、集合、子查询、生成器或 Range。排序键位置和 limit/offset 从真实 LogicalTopN 复核；外部投影仅可按原位置保留全部直接列，或对该列调用固定类型/构建身份的既有 pack，不接受重排、丢列或任意新计算。内部载荷按原生类型恢复，BLOB 仅为传输表示，不赋予私有宽值排序键资格。
+
+旧格式5保持 Local 必须以 TopN 为根的校验，不能降级携带新投影；Global 格式5原有投影/codec 能力不变。格式32 最低 Task42，区域按最高叶子提升，Worker41 和版本降级拒绝。执行图中的唯一 Gather/Global 配对、相同键/Schema、候选上界及完整生产者覆盖不变。规则和上游依据见[TopN 物理合同](../../design/physical-plan.md#topn-的局部候选与最终选择)。

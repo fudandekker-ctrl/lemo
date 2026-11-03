@@ -421,8 +421,14 @@ public:
     }
     void visit(const TopNNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
-        if (spec.slice.role != SliceRole::GlobalFinal || spec.order.scope != OrderScope::Global)
-            throw PhysicalCapabilityUnavailable("local-candidate TopN is not connected");
+        if(spec.slice.role==SliceRole::LocalCandidate) {
+            auto &c=context(ctx);c.requirements={any(node.inputs().front().port)};
+            if(c.children) {
+                if(single(child(node,c)))establish_single(c);
+                c.output.ordering.keys=output_order(node,spec.order.keys);
+            }
+            return;
+        }
         auto &c = context(ctx); complete(node, c);
         if (c.children) c.output.ordering.keys = output_order(node, spec.order.keys);
     }

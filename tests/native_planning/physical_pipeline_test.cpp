@@ -217,7 +217,7 @@ void verify_intermediate_topn(const NativeQuery &query, const TableCatalog &tabl
     bool observed=false;
     for(size_t index=0;index<plan.stages.size();++index) {
         const auto &stage=plan.stages[index];
-        if(!stage.native_fragment->topn || stage.exchanges.empty())continue;
+        if(!stage.native_fragment->topn || stage.exchanges.empty() || stage.native_fragment->topn->role==NativeTopNRole::Local)continue;
         check(stage.native_fragment->topn->role==NativeTopNRole::Global && stage.tasks.size()==1,
             "intermediate Top-N lost its complete computation domain");
         observed=true;
@@ -232,6 +232,78 @@ void verify_intermediate_topn(const NativeQuery &query, const TableCatalog &tabl
         rejects(std::move(shuffled));
     }
     check(observed,"nested Top-N fixture did not publish an intermediate output");
+}
+void verify_distributed_topn(const NativeQuery &query,const TableCatalog &tables) {
+    namespace p=physical;
+    PhysicalBuildOptions options;options.buckets=3;
+    auto selected=build_native_physical_query(query,tables,options);
+    const p::TopNNode *local=nullptr,*global=nullptr;
+    for(const auto &entry:selected.plan.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::TopN) {
+        const auto &node=dynamic_cast<const p::TopNNode &>(*entry.second);
+        if(node.parameters().slice.role==p::SliceRole::LocalCandidate)local=&node;else global=&node;
+    }
+    check(local && global,"TopN did not select local and final computations");
+    check(local->parameters().slice.offset==0 &&
+        local->parameters().slice.limit==*global->parameters().slice.limit+global->parameters().slice.offset &&
+        selected.plan.plan().node(global->inputs().front().producer.node).kind()==p::PhysicalNodeKind::Exchange,
+        "TopN candidate bounds/domain differ from final selection");
+    auto prepared=p::prepare_physical_plan(std::move(selected.plan));
+    auto partitioned=p::lower_physical_partitions(prepared);
+    for(const auto &entry:prepared.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::TopN) {
+        const auto &node=dynamic_cast<const p::TopNNode &>(*entry.second);
+        if(node.parameters().slice.role!=p::SliceRole::GlobalFinal)continue;
+        const auto &gather=prepared.plan().node(node.inputs().front().producer.node);
+        check(gather.kind()==p::PhysicalNodeKind::Exchange &&
+            dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
+            prepared.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::TopN,
+            "TopN gathers raw rows before selecting local candidates");
+    }
+    bool encoded=false;
+    auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if(request.kind==p::PhysicalNodeKind::TopN) {
+            check(bool(request.topn),"TopN lost explicit native role");
+            for(int change=0;change<3;++change) {
+                auto forged=request;
+                if(change==0)++forged.topn->limit;
+                if(change==1)forged.topn->role=forged.topn->role==NativeTopNRole::Local?NativeTopNRole::Global:NativeTopNRole::Local;
+                if(change==2)forged.topn->keys.front().nulls_first=!forged.topn->keys.front().nulls_first;
+                bool rejected=false;try{(void)encode_native_region(*selected.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"TopN accepted changed selected bounds/order/role");
+            }
+            const auto &node=dynamic_cast<const p::TopNNode &>(*request.selected_node);
+            auto spec=node.parameters();++*spec.slice.limit;
+            auto forged=request;forged.selected_node=std::make_shared<p::TopNNode>(node.description(),spec);
+            bool rejected=false;try{(void)encode_native_region(*selected.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+            check(rejected,"TopN accepted a changed frozen computation");
+            encoded=true;
+        }
+        return encode_native_region(*selected.session,request);
+    });
+    check(encoded,"TopN native role proof was not exercised");
+    bool paired=false;
+    for(size_t i=0;i<lowered.execution.stages.size();++i) {
+        const auto &fragment=lowered.execution.stages[i].native_fragment;
+        if(!fragment)continue;
+        auto forged=lowered.execution;
+        if(is_native_region(*fragment)) {
+            auto region=decode_native_region(*fragment);
+            auto &root=region.nodes.back().fragment;
+            if(!root.topn || root.topn->role!=NativeTopNRole::Local)continue;
+            --root.topn->limit;
+            forged.stages[i].native_fragment=make_native_region(std::move(region),fragment->sources);
+        } else {
+            if(!fragment->topn || fragment->topn->role!=NativeTopNRole::Local)continue;
+            --forged.stages[i].native_fragment->topn->limit;
+        }
+        bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"execution graph accepted a smaller local candidate set");paired=true;
+    }
+    check(paired,"TopN Gather pair validation was not exercised");
+    options.optimizer.rules[NativeOptimizerRule::DistributedTopN]=false;
+    auto complete=build_native_physical_query(query,tables,options);
+    for(const auto &entry:complete.plan.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::TopN)
+        check(dynamic_cast<const p::TopNNode &>(*entry.second).parameters().slice.role==p::SliceRole::GlobalFinal,
+            "disabled distributed TopN still selected a local candidate");
 }
 struct Scenario {
     std::string name;

@@ -116,8 +116,7 @@ public:
     void visit(const SharedBoundaryNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const SharedReadNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const TopNNode &node, VisitContext &context) override {
-        if (node.parameters().slice.role != SliceRole::GlobalFinal || node.parameters().order.scope != OrderScope::Global)
-            throw PhysicalCapabilityUnavailable("local-candidate TopN partitions are not connected");
+
         unary(node, context);
     }
     void visit(const SingleJoinNode &node, VisitContext &context) override {

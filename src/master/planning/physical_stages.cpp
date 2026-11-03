@@ -117,9 +117,9 @@ struct ComputationContext : VisitContext {
             r.synthetic_order = dynamic_cast<const SortNode &>(node).parameters();
         if (node.kind() == PhysicalNodeKind::TopN) {
             const auto &spec = dynamic_cast<const TopNNode &>(node).parameters();
-            if (spec.slice.role != SliceRole::GlobalFinal || !spec.slice.limit)
-                throw PhysicalCapabilityUnavailable("Stage TopN only supports selected GlobalFinal computation");
-            NativeTopNContract selected{NativeTopNRole::Global, *spec.slice.limit, spec.slice.offset, {}};
+            require(bool(spec.slice.limit),"Stage TopN has no selected limit");
+            NativeTopNContract selected{spec.slice.role==SliceRole::LocalCandidate?NativeTopNRole::Local:NativeTopNRole::Global,
+                *spec.slice.limit,spec.slice.offset,{}};
             for (const auto &key : spec.order.keys)
                 selected.keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
             r.topn = std::move(selected);

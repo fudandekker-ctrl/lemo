@@ -1009,9 +1009,29 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
         roles.probe_port == stream[0] && roles.build_port == replica[0], "non-equi Join source roles mismatch");
     return {NativePartitionScope::PartitionedNestedLoopJoin,{},roles};
 }
-NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role) {
+NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role,bool codec_candidate=false) {
     require(role==NativeTopNRole::Local || role==NativeTopNRole::Global,"unknown native Top-N graph role");
     auto *op=&root;
+    if(codec_candidate) {
+        require(role==NativeTopNRole::Local && native_state_fragment(root),"codec TopN requires local typed values");
+        while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1) {
+            const auto bindings=op->children.front()->GetColumnBindings();
+            require(op->expressions.size()==bindings.size(),"codec TopN changed payload width");
+            for(size_t i=0;i<bindings.size();++i) {
+                auto *value=op->expressions[i].get();
+                if(value->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
+                    const auto &call=value->Cast<d::BoundFunctionExpression>();
+                    const auto name=call.Function().GetName().GetIdentifierName();
+                    require((name==native_state_pack || name==native_value_pack) && call.GetChildren().size()==1,"codec TopN output is not a value envelope");
+                    value=call.GetChildren().front().get();
+                }
+                require(value->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
+                    !value->Cast<d::BoundColumnRefExpression>().Depth() && value->Cast<d::BoundColumnRefExpression>().Binding()==bindings[i],
+                    "codec TopN changed payload identity");
+            }
+            op=op->children.front().get();
+        }
+    }
     if(role==NativeTopNRole::Global)while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children[0].get();
     require(op->type==d::LogicalOperatorType::LOGICAL_TOP_N && op->children.size()==1,"native Top-N graph shape");
     const auto &top=op->Cast<d::LogicalTopN>();auto &child=*op->children[0];
@@ -1038,10 +1058,13 @@ NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role) {
     }
     require(!result.keys.empty(),"native Top-N requires ordering keys");return result;
 }
-NativePartitionContract topn_partition(d::LogicalOperator &root,NativeTopNRole role) {
+NativePartitionContract topn_partition(d::LogicalOperator &root,NativeTopNRole role,bool codec_candidate=false) {
     if(role==NativeTopNRole::Global)return partition_contract(root);
-    require(root.type==d::LogicalOperatorType::LOGICAL_TOP_N && root.children.size()==1,"local Top-N root");
-    auto result=partition_contract(*root.children[0]);
+    auto *node=&root;
+    if(codec_candidate)while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size()==1)node=node->children.front().get();
+    require(node->type==d::LogicalOperatorType::LOGICAL_TOP_N && node->children.size()==1,"local Top-N root");
+    auto result=partition_contract(*node->children[0]);
+    if(codec_candidate)require(result.scope==NativePartitionScope::RowLocal,"codec TopN requires one local input");
     require(result.scope==NativePartitionScope::RowLocal || result.scope==NativePartitionScope::HashJoin ||
         result.scope==NativePartitionScope::HashAggregate || result.scope==NativePartitionScope::HashJoinAggregate,"local Top-N base partition scope");
     return result;
@@ -1298,7 +1321,9 @@ NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLo
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
         require(!result.composition && !result.window && !result.any_join && !result.set_operations,"composition, window or arbitrary Join graph cannot carry local Top-N metadata");
-        result.topn=topn_contract(*plan.root,role);result.partitioning=topn_partition(*plan.root,role);
+        const bool codec_candidate=role==NativeTopNRole::Local && result.state_codec;
+        result.topn_codec_candidate=codec_candidate;
+        result.topn=topn_contract(*plan.root,role,codec_candidate);result.partitioning=topn_partition(*plan.root,role,codec_candidate);
         require(role!=NativeTopNRole::Global || result.partitioning->scope==NativePartitionScope::Single,"global Top-N complete domain");
     });
     return result;
@@ -1327,6 +1352,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     check_version();register_native_state_functions(connection);
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
+    require(!fragment.topn_codec_candidate || (fragment.topn && fragment.topn->role==NativeTopNRole::Local &&
+        fragment.state_codec),"invalid codec TopN capability");
     require(!fragment.payload.empty() && fragment.payload.size() <= max_payload, "invalid native fragment payload size");
     require(fragment.names.size() == fragment.types.size(), "native fragment result signature mismatch");
     std::map<uint32_t, const NativeFragmentInput *> by_port;
@@ -1372,8 +1399,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2) ||
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
-        if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role),"native Top-N graph contract mismatch");
-        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role):partition_contract(*root,fragment.join_keys);
+        if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
+        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);

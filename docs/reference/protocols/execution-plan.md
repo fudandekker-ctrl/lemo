@@ -54,11 +54,11 @@ Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输
 
 ## 原生 Stage
 
-局部 Top-N 的格式 5 使用保存图 v18。可选 Local/Global 元数据不覆盖原输入分区 scope/keys，
-Local 只能经唯一 Gather 交给唯一终端单 Task Global；两端候选 Schema、排序列位置/方向/NULL 顺序
+局部 Top-N 的普通格式5及内部值载荷格式32使用保存图 v18。可选 Local/Global 元数据不覆盖原输入分区 scope/keys，
+Local 只能经唯一 Gather 交给唯一完整单 Task Global；两端候选 Schema、排序列位置/方向/NULL 顺序
 与 K=limit+offset 一致，禁止结果暴露及绕过该 Gather 的读取。完整生产者覆盖沿既有校验，
 Worker 分别重算真实图与底层域证明，不能从信封角色直接推断图安全。
-状态 codec 在格式 5 内显式保存；见[Task v11](task.md#task-v11-局部-top-n-候选配对)。
+状态 codec 显式保存；格式32的局部载荷投影资格见[协议](task.md#格式32带内部值载荷的局部-topntask42)。普通格式5见[Task v11](task.md#task-v11-局部-top-n-候选配对)。
 
 
 每个 Stage 保存 `native_plan "原生值合同文本"` 及可选原生变体。Task 仍沿现有原生片段计算合同执行。

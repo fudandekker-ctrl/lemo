@@ -369,6 +369,13 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &b=dynamic_cast<const SortNode &>(selected).parameters();
         return a.scope == b.scope && same_order(a.keys,b.keys);
     }
+    if (frozen.kind() == PhysicalNodeKind::TopN) {
+        const auto &a=dynamic_cast<const TopNNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const TopNNode &>(selected).parameters();
+        return a.order.scope==b.order.scope && same_order(a.order.keys,b.order.keys) &&
+            a.slice.limit==b.slice.limit && a.slice.offset==b.slice.offset && a.slice.role==b.slice.role &&
+            same_order(a.slice.required_order,b.slice.required_order);
+    }
     if (frozen.kind() == PhysicalNodeKind::Limit) {
         const auto &a=dynamic_cast<const LimitNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const LimitNode &>(selected).parameters();
@@ -607,7 +614,11 @@ void validate_parameters(const SliceSpec &spec, const NodeDescription &node, Phy
 }
 void validate_parameters(const TopNSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     validate_parameters(spec.order, node, kind); validate_parameters(spec.slice, node, kind);
-    require(bool(spec.slice.limit), "TopN has no limit");
+    require(spec.slice.limit && *spec.slice.limit>0 && *spec.slice.limit<=uint64_t(INT64_MAX) &&
+        spec.slice.offset<=uint64_t(INT64_MAX)-*spec.slice.limit,"TopN has invalid candidate bounds");
+    if(spec.slice.role==SliceRole::LocalCandidate)
+        require(spec.slice.offset==0 && !spec.order.keys.empty() &&
+            node.inputs.front().domain==ConsumptionDomain::PerPartition,"invalid local TopN contract");
     require((spec.slice.role == SliceRole::GlobalFinal) == (spec.order.scope == OrderScope::Global),
         "TopN ordering/role mismatch");
 }

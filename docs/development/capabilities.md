@@ -24,13 +24,13 @@
 | 显式 Partial / Merge / Final | `state_aggregates` 默认 true；按原生状态类型/合并及序列化回调证明选择 map Partial、Merge、Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete。只有键的 GROUP BY 使用局部分组及完整组归并；全局聚合只收集局部状态 | `physical_aggregate.inc`、`NativePlanningOptions` |
 | GroupingSets / ROLLUP / CUBE | PG 保存展开集合与 GROUPING；优化后仍有多集合内核时走专用完整输入区域，已展开的 CTE/状态/Union 走普通节点。输入闭合、重复集合、合成 NULL 和私有状态须通过证明，非任意来源通用接入 | `plan_adapter.c`、`physical.cpp`、`physical_subquery.inc` |
 | DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 保留完整域和选行排序；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
-| Sort / TopN / Limit / Offset | 普通全局排序与 TopN 使用完整 Single；PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
+| Sort / TopN / Limit / Offset | 普通全局排序保留完整 Single；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 保留完整 Global；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
 | Range Sort | `range_sort` 编译 API 显式启用既有单键 min/max、路由和末端桶内排序；默认 false，要求支持的可见键及末端形态，不是自动 Range 或采样均衡策略 | `physical_range.inc`、`NativePlanningOptions` |
 | Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 在物化分区首键及传输边界的证明下使用 Hash 完整组分布，桶内排序/帧由 DuckDB 执行；无分区键或证明不足保留 Single。内部宽值仅作为格式29/Task39的无损载荷，不取得任意私有类型 Hash 能力 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window_limit.inc` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_subquery.inc`、`physical_shared.inc` |
-| 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_subquery.inc` |
+| 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价；含可失败 TopN 载荷的提前求值已有反例，见物理设计的求值安全边界 | `evaluation_demand.hpp`、`physical_subquery.inc` |
 | 内部状态和宽整数 | AggregateState、HUGEINT/UHUGEINT 经固定构建/完整类型签名的 BLOB 信封跨 PP/Exchange/SharedRead 传输；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_private_states.inc`、`physical.cpp` |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
 

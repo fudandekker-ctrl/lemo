@@ -413,6 +413,7 @@ struct NativePlanningSession::Impl {
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     bool range_sort = false;
+    bool distributed_topn = true;
     bool state_aggregates = true;
     bool independent_grouping_sets = true;
     bool closed_input_pushdown = true;
@@ -429,6 +430,8 @@ struct NativePlanningSession::Impl {
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
         closed_input_pushdown = closed_input == options.optimizer.rules.end() || closed_input->second;
+        const auto topn = options.optimizer.rules.find(NativeOptimizerRule::DistributedTopN);
+        distributed_topn = topn == options.optimizer.rules.end() || topn->second;
         const auto grouping = options.optimizer.rules.find(NativeOptimizerRule::DistributedGroupingSets);
         independent_grouping_sets = grouping == options.optimizer.rules.end() || grouping->second;
         runtime = options.runtime ? options.runtime : std::make_shared<NativePlanningRuntime>(options.optimizer);
@@ -572,7 +575,7 @@ struct NativePlanningSession::Impl {
             require(shared_snapshots.emplace(node.id(),node.with_inputs(node.inputs())).second, "duplicate shared computation snapshot");
             return;
         }
-        if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit &&
+        if (node.kind() != p::PhysicalNodeKind::Sort && node.kind() != p::PhysicalNodeKind::Limit && node.kind() != p::PhysicalNodeKind::TopN &&
             node.kind() != p::PhysicalNodeKind::WindowGroupLimit && node.kind() != p::PhysicalNodeKind::Window && node.kind() != p::PhysicalNodeKind::Distinct &&
             node.kind() != p::PhysicalNodeKind::OrderedDistinct && node.kind() != p::PhysicalNodeKind::SetOperation &&
             node.kind() != p::PhysicalNodeKind::PartitionLocal && node.kind() != p::PhysicalNodeKind::HashPartitionedJoin &&
@@ -1535,6 +1538,42 @@ struct NativePlanningSession::Impl {
 #include "physical_private_states.inc"
 #include "physical_aggregate.inc"
 #include "physical_range.inc"
+    p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+            const std::vector<uint32_t> &path) {
+        const auto &top=op.Cast<d::LogicalTopN>();
+        require(top.limit>0 && top.limit<=uint64_t(INT64_MAX)-top.offset,"TopN candidate bound overflow");
+        auto child_path=path;child_path.push_back(0);
+        const auto parent=build(*op.children.front(),draft,std::move(child_path));
+        d::unique_ptr<d::LogicalOperator> local;
+        connection->context->RunFunctionInTransaction([&] {
+            local=op.Copy(*connection->context);
+            auto &candidate=local->Cast<d::LogicalTopN>();candidate.limit=top.limit+top.offset;candidate.offset=0;
+            local->ResolveOperatorTypes();
+        });
+        auto description=describe(*local,{parent},inherited_columns(*local,{parent},draft),draft);
+        description.inputs.front().domain=p::ConsumptionDomain::PerPartition;
+        p::TopNSpec spec;spec.order.scope=p::OrderScope::PartitionLocal;
+        spec.slice.limit=top.limit+top.offset;spec.slice.role=p::SliceRole::LocalCandidate;
+        for(const auto &key:local->Cast<d::LogicalTopN>().orders) {
+            const auto value=value_ref(*key.expression,*local->children.front(),parent,draft);
+            spec.order.keys.push_back({value,key.type==d::OrderType::DESCENDING,
+                key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
+        }
+        spec.slice.required_order=spec.order.keys;
+        const p::OutputRef candidate{description.id,0};
+        cut_region(*local,description,path);
+        auto node=std::make_unique<p::TopNNode>(description,std::move(spec));
+        freeze_computation(*node);draft.add_node(std::move(node));
+        // Local candidates have one explicit, complete global consumer even
+        // when the current input happens to have only one physical partition.
+        auto gather=shared_description(candidate,draft.plan().output(candidate).columns,draft,
+            p::InputKind::Data,"TopN candidate gather");
+        p::ExchangeSpec exchange;exchange.mode=p::ExchangeMode::Gather;exchange.buckets=1;
+        const p::OutputRef gathered{gather.id,0};
+        draft.add_node(std::make_unique<p::ExchangeNode>(std::move(gather),std::move(exchange)));
+        // The final original TopN owns OFFSET and the full requested ordering.
+        return relational(op,{gathered},draft,path);
+    }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         if (path.size() > 256) unavailable("native region depth limit");
         if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
@@ -1584,6 +1623,9 @@ struct NativePlanningSession::Impl {
             auto phased = build_state_aggregate(op, draft, path);
             if (phased) return *phased;
         }
+        if(distributed_topn && op.type==d::LogicalOperatorType::LOGICAL_TOP_N &&
+            op.Cast<d::LogicalTopN>().limit>0)
+            return build_distributed_topn(op,draft,path);
         const bool generator = op.type == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(op);
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
@@ -2260,7 +2302,15 @@ struct NativePlanningSession::Impl {
             if (program->range->role == NativeRangeRole::Route)
                 program->range->bounds_port = native_port(program->range->bounds_port);
         }
-        if (request.kind == p::PhysicalNodeKind::TopN) program->topn = NativeTopNRole::Global;
+        if (request.kind == p::PhysicalNodeKind::TopN) {
+            require(bool(request.topn),"TopN request has no selected role");
+            const auto &spec=dynamic_cast<const p::TopNNode &>(*request.selected_node).parameters();
+            NativeTopNContract expected{spec.slice.role==p::SliceRole::LocalCandidate?NativeTopNRole::Local:NativeTopNRole::Global,
+                *spec.slice.limit,spec.slice.offset,{}};
+            for(const auto &key:spec.order.keys)expected.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});
+            require(*request.topn==expected,"TopN request changed selected bounds/order/role");
+            program->topn=request.topn->role;
+        }
         if (request.broadcast) {
             program->broadcast = NativeBroadcastJoin{native_port(request.broadcast->build_port), native_port(request.broadcast->probe_port)};
             program->nested_loop = request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin;
