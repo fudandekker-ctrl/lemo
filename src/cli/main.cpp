@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
             auto io = read_file_io(storage, argv[5]);
             cspark::IcebergTableFormat format(argv[5]);
             cspark::ScanPlanner planner(catalog, format, *io);
-            const auto resolved = planner.pin(argv[3]);
+            const auto resolved = planner.plan(argv[3]);
             std::cout << cspark::encode_source_binding(cspark::source_binding(argv[6], resolved.table));
         } else if (argc == 6 && std::string(argv[1]) == "catalog-backfill-references") {
             const std::string value(argv[4]); int64_t revision = 0;

@@ -104,10 +104,10 @@ bool run_metadata_cli(int argc, char **argv) {
         const auto text=[&]{std::string value;require(bool(in>>std::quoted(value)),"missing local command value");return value;};
         const auto end=[&]{in>>std::ws;require(in.eof(),"trailing local command data");};
         if(verb=="create") {auto table=metadata_table(in);auto op=text();auto schema=metadata_schema(in);end();metadata_read(std::cout,client.create(table,op,schema));}
-        else if(verb=="acquire" || verb=="release") {
+        else if(verb=="begin-read" || verb=="commit-read" || verb=="abort-read") {
             auto table=metadata_table(in);auto id=text();int64_t revision=0;
-            if(verb=="acquire"){require(bool(in>>revision),"missing revision");end();metadata_read(std::cout,client.acquire(table,id,revision));}
-            else {end();client.release(table,id);std::cout<<"ok";}
+            if(verb=="begin-read"){require(bool(in>>revision),"missing revision");end();metadata_read(std::cout,client.begin_read_transaction(table,id,revision));}
+            else {end();if(verb=="commit-read")client.commit_read_transaction(table,id);else client.abort_read_transaction(table,id);std::cout<<"ok";}
         } else {
             auto write=metadata_write(in);
             if(verb=="seal"){auto files=metadata_files(in);end();client.seal(write,files);std::cout<<"ok";}

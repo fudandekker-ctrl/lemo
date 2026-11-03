@@ -151,7 +151,7 @@ MetadataTableDescription from_wire(const wire::MetadataTableDescription &value) 
 wire::MetadataRead to_wire(const MetadataRead &value) {
     wire::MetadataRead result;
     *result.mutable_table()=to_wire(value.table);
-    result.set_read_id(value.read_id);
+    result.set_transaction_id(value.transaction_id);
     result.set_table_id(value.table_id);
     result.set_metadata(value.metadata);
     result.set_snapshot(value.snapshot);
@@ -164,7 +164,7 @@ wire::MetadataRead to_wire(const MetadataRead &value) {
 MetadataRead from_wire(const wire::MetadataRead &value) {
     MetadataRead result;
     result.table=from_wire(value.table());
-    result.read_id=value.read_id();
+    result.transaction_id=value.transaction_id();
     result.table_id=value.table_id();
     result.metadata=value.metadata();
     result.snapshot=value.snapshot();

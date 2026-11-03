@@ -62,10 +62,11 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
         std::string sha256;
     };
     iceberg::Result<std::vector<Object>> objects(const CommitContext &);
-    // Durable, explicitly released pins. There is no automatic expiration or GC.
-    iceberg::Result<std::string> acquire_read(std::string_view read_id, std::string_view ns,
-                                              std::string_view table, int64_t revision = 0);
-    iceberg::Status release_read(std::string_view read_id);
+    // Single-table read transactions own private durable pins. No automatic expiry.
+    iceberg::Result<std::string> begin_read_transaction(std::string_view transaction_id,
+        std::string_view ns, std::string_view table, int64_t revision = 0);
+    iceberg::Status finish_read_transaction(std::string_view transaction_id,
+        std::string_view ns, std::string_view table, bool commit);
     iceberg::Result<bool> is_pinned(std::string_view metadata_location);
     // Writes without operation identity are rejected. Receipt remains available
     // after subsequent head movement and process restart.

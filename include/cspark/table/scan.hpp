@@ -79,7 +79,7 @@ std::vector<std::string> collect_iceberg_references(const std::string &metadata_
 class ScanPlanner {
 public:
     ScanPlanner(CatalogClient &catalog, const TableFormat &format, const FileIO &io);
-    PlannedScan pin(const std::string &table, std::optional<int64_t> revision = {}) const;
+    PlannedScan plan(const std::string &table, std::optional<int64_t> revision = {}) const;
 private:
     CatalogClient &catalog_;
     const TableFormat &format_;

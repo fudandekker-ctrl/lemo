@@ -321,7 +321,7 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
 struct Service::Impl : wire::Metadata::CallbackService {
     NetworkServer *rpc_server=nullptr;
     struct Command {
-        std::string action, operation, name, ns, connector, root, read_id, management_action;
+        std::string action, operation, name, ns, connector, root, transaction_id, management_action;
         MetadataTable table;
         MetadataProperties properties;
         int64_t revision=0;
@@ -404,7 +404,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto md = take(ice::TableMetadataUtil::Read(*io, location));
         return take(ice::Table::Make(table_identifier(t), std::move(md), location, io, catalog(t, s, io)));
     }
-    MetadataRead describe(const MetadataTable &t, const std::string &location, const std::string &read_id,
+    MetadataRead describe(const MetadataTable &t, const std::string &location, const std::string &transaction_id,
                           std::shared_ptr<SqliteStore> s) {
         auto table = fixed(t, location, s);
         auto md = table->metadata();
@@ -412,7 +412,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "only unpartitioned Iceberg v2 supported");
         MetadataRead r;
         r.table = t;
-        r.read_id = read_id;
+        r.transaction_id = transaction_id;
         r.table_id = take(s->table_identity(t.ns, t.name));
         r.metadata = location;
         r.revision = take(s->revision_of(t.ns, t.name, location));
@@ -515,7 +515,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto valid_text=[](const std::string &value,size_t maximum=1048576) {
             require(value.size()<=maximum && value.find('\0')==std::string::npos,"invalid metadata text");
         };
-        for (const auto *value:{&call.operation,&call.name,&call.ns,&call.connector,&call.root,&call.read_id})
+        for (const auto *value:{&call.operation,&call.name,&call.ns,&call.connector,&call.root,&call.transaction_id})
             valid_text(*value,16384);
         for (const auto *value:{&call.write.operation,&call.write.query,&call.write.table_id,&call.write.base_metadata})
             valid_text(*value);
@@ -559,7 +559,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if(verb=="catalog-attach") {identifier(call.operation);identifier(call.name);router->attach(call.operation,call.name,call.connector,call.root);return response;}
         if(verb=="catalog-detach") {identifier(call.operation);identifier(call.name);router->detach(call.operation,call.name);return response;}
         if(verb=="catalog-refresh") {identifier(call.name);router->refresh(call.name);return response;}
-        const auto &target=(verb=="create" || verb=="acquire" || verb=="release")?call.table:call.write.table;
+        const auto &target=(verb=="create" || verb=="begin-read" || verb=="commit-read" || verb=="abort-read")?call.table:call.write.table;
         table_identifier(target);
         if(router->external(target.catalog))throw MetadataError(MetadataErrorCode::Unsupported,"external catalog is metadata-only; execution and writes unsupported");
         if (verb == "create") {
@@ -590,16 +590,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
                                                {{"write.metadata.delete-after-commit.enabled", "false"}}));
             response.read=describe(t,std::string(table->metadata_file_location()),"",s);return response;
         }
-        if (verb == "acquire" || verb == "release") {
-            auto t=call.table;auto id=call.read_id;
-            require(!id.empty() && id.size()<=16384 && id.find('\0')==std::string::npos,"invalid read identity");
+        if (verb == "begin-read" || verb == "commit-read" || verb == "abort-read") {
+            const auto &t=call.table;const auto &id=call.transaction_id;
+            require(!id.empty() && id.size()<=16384 && id.find('\0')==std::string::npos,"invalid transaction identity");
             const auto revision=call.revision;require(revision>=0,"invalid revision");
             auto s = store(t);
-            if (verb == "release") {
-                take(s->release_read(id));
+            if (verb != "begin-read") {
+                take(s->finish_read_transaction(id, t.ns, t.name, verb == "commit-read"));
                 return response;
             }
-            auto location = take(s->acquire_read(id, t.ns, t.name, revision));
+            const auto location = take(s->begin_read_transaction(id, t.ns, t.name, revision));
             response.read=describe(t,location,id,s);return response;
         }
         auto w=call.write;validate_schema(w.schema);
@@ -826,16 +826,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
         });},false);
     }
-    grpc::ServerUnaryReactor *AcquireRead(grpc::CallbackServerContext *context,const wire::MetadataAcquireRequest *request,wire::MetadataRead *response) override {
+    grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
-            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="acquire";call.table=protobuf::from_wire(request->table());call.read_id=request->read_id();call.revision=request->revision();
+            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();call.revision=request->revision();
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
         });},false);
     }
-    grpc::ServerUnaryReactor *ReleaseRead(grpc::CallbackServerContext *context,const wire::MetadataReleaseRequest *request,wire::Empty *response) override {
+    grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
-            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="release";call.table=protobuf::from_wire(request->table());call.read_id=request->read_id();
-            const auto value=execute(call);
+            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="commit-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();
+            (void)execute(call);
+        });},true);
+    }
+    grpc::ServerUnaryReactor *AbortReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {
+        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="abort-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();
+            (void)execute(call);
         });},true);
     }
     grpc::ServerUnaryReactor *SealWrite(grpc::CallbackServerContext *context,const wire::MetadataSealRequest *request,wire::Empty *response) override {

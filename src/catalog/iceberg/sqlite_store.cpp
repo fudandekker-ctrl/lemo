@@ -83,6 +83,10 @@ Status SqliteStore::Initialize() {
             exec("CREATE TABLE IF NOT EXISTS ice_reads(catalog TEXT NOT NULL,read_id TEXT NOT NULL,ns TEXT "
                  "NOT NULL,name TEXT NOT NULL,metadata TEXT NOT NULL,released INTEGER NOT NULL DEFAULT "
                  "0,PRIMARY KEY(catalog,read_id))"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_read_transactions(catalog TEXT NOT NULL,transaction_id TEXT NOT NULL,"
+            "ns TEXT NOT NULL,name TEXT NOT NULL,pin_id TEXT NOT NULL,state TEXT NOT NULL "
+            "CHECK(state IN ('active','committed','aborted')),PRIMARY KEY(catalog,transaction_id),UNIQUE(catalog,pin_id))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_objects(catalog TEXT NOT NULL,path "
                                        "TEXT NOT NULL,operation TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT "
                                        "-1,sha256 TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalog,path))"));
@@ -449,73 +453,84 @@ Status SqliteStore::abort_write(const CommitContext &ctx) {
         }
     });
 }
-Result<std::string> SqliteStore::acquire_read(std::string_view read_id, std::string_view ns,
-                                              std::string_view table, int64_t revision) {
-    if (!valid(read_id))
-        return InvalidArgument("invalid read ID");
+Result<std::string> SqliteStore::begin_read_transaction(std::string_view transaction_id,
+    std::string_view ns, std::string_view table, int64_t revision) {
+    if (!valid(transaction_id) || !valid(ns) || !valid(table) || revision < 0)
+        return InvalidArgument("invalid read transaction");
     std::string location;
     auto status = RunInTransaction([&]() -> Status {
         try {
             Statement old(db_,
-                          "SELECT ns,name,metadata,released FROM ice_reads WHERE catalog=? AND read_id=?");
-            old.bind(1, catalog_);
-            old.bind(2, read_id);
+                "SELECT t.ns,t.name,t.state,r.metadata,r.released FROM ice_read_transactions t "
+                "JOIN ice_reads r ON r.catalog=t.catalog AND r.read_id=t.pin_id "
+                "WHERE t.catalog=? AND t.transaction_id=?");
+            old.bind(1, catalog_); old.bind(2, transaction_id);
             if (old.next()) {
-                if (old.text(0) != ns || old.text(1) != table || sqlite3_column_int(old.stmt, 3))
-                    return ValidationFailed("read ID reused or already released");
-                location = old.text(2);
+                if (old.text(0) != ns || old.text(1) != table || old.text(2) != "active" ||
+                    sqlite3_column_int(old.stmt, 4))
+                    return ValidationFailed("read transaction reused or already finished");
+                location = old.text(3);
                 if (revision > 0) {
-                    ICEBERG_ASSIGN_OR_RAISE(auto pinned_revision, revision_of(ns, table, location));
-                    if (pinned_revision != revision)
-                        return ValidationFailed("read identity reused with another revision");
+                    ICEBERG_ASSIGN_OR_RAISE(auto fixed_revision, revision_of(ns, table, location));
+                    if (fixed_revision != revision)
+                        return ValidationFailed("read transaction reused with another revision");
                 }
                 return {};
             }
             ICEBERG_ASSIGN_OR_RAISE(auto head, GetTableMetadataLocation(ns, table));
-            if (!head)
-                return NoSuchTable("table not found");
+            if (!head) return NoSuchTable("table not found");
             location = *head;
             if (revision > 0) {
-                Statement historical(
-                    db_,
+                Statement historical(db_,
                     "SELECT metadata FROM ice_commits WHERE catalog=? AND table_id=(SELECT table_id FROM "
                     "ice_tables WHERE catalog=? AND ns=? AND name=?) ORDER BY rowid LIMIT 1 OFFSET ?");
-                historical.bind(1, catalog_);
-                historical.bind(2, catalog_);
-                historical.bind(3, ns);
-                historical.bind(4, table);
+                historical.bind(1, catalog_); historical.bind(2, catalog_);
+                historical.bind(3, ns); historical.bind(4, table);
                 sqlite3_bind_int64(historical.stmt, 5, revision - 1);
-                if (!historical.next())
-                    return NotFound("catalog revision not found");
+                if (!historical.next()) return NotFound("catalog revision not found");
                 location = historical.text(0);
             }
-            Statement s(db_, "INSERT INTO ice_reads VALUES(?,?,?,?,?,0)");
-            s.bind(1, catalog_);
-            s.bind(2, read_id);
-            s.bind(3, ns);
-            s.bind(4, table);
-            s.bind(5, location);
-            s.next();
+            Statement identity(db_, "SELECT 'tm-pin-' || lower(hex(randomblob(32)))");
+            if (!identity.next()) return IOError("cannot allocate read protection");
+            const auto pin_id = identity.text(0);
+            Statement pin(db_, "INSERT INTO ice_reads VALUES(?,?,?,?,?,0)");
+            pin.bind(1, catalog_); pin.bind(2, pin_id); pin.bind(3, ns);
+            pin.bind(4, table); pin.bind(5, location); pin.next();
+            Statement transaction(db_, "INSERT INTO ice_read_transactions VALUES(?,?,?,?,?,'active')");
+            transaction.bind(1, catalog_); transaction.bind(2, transaction_id);
+            transaction.bind(3, ns); transaction.bind(4, table); transaction.bind(5, pin_id);
+            transaction.next();
             return {};
-        } catch (const SqlError &e) {
-            return error(e);
-        }
+        } catch (const SqlError &e) { return error(e); }
     });
-    if (!status)
-        return unexpected(status.error());
+    if (!status) return unexpected(status.error());
     return location;
 }
-Status SqliteStore::release_read(std::string_view read_id) {
-    std::lock_guard lock(mutex_);
-    try {
-        Statement s(db_, "UPDATE ice_reads SET released=1 WHERE catalog=? AND read_id=?");
-        s.bind(1, catalog_);
-        s.bind(2, read_id);
-        s.next();
-        return {};
-    } catch (const SqlError &e) {
-        return error(e);
-    }
+Status SqliteStore::finish_read_transaction(std::string_view transaction_id,
+    std::string_view ns, std::string_view table, bool commit) {
+    if (!valid(transaction_id) || !valid(ns) || !valid(table))
+        return InvalidArgument("invalid read transaction");
+    return RunInTransaction([&]() -> Status {
+        try {
+            Statement transaction(db_,
+                "SELECT ns,name,pin_id,state FROM ice_read_transactions WHERE catalog=? AND transaction_id=?");
+            transaction.bind(1, catalog_); transaction.bind(2, transaction_id);
+            if (!transaction.next()) return NotFound("read transaction not found");
+            if (transaction.text(0) != ns || transaction.text(1) != table)
+                return ValidationFailed("read transaction table mismatch");
+            const std::string terminal = commit ? "committed" : "aborted";
+            const auto state = transaction.text(3);
+            if (state == terminal) return {};
+            if (state != "active") return ValidationFailed("read transaction already finished differently");
+            const auto pin_id = transaction.text(2);
+            Statement release(db_, "UPDATE ice_reads SET released=1 WHERE catalog=? AND read_id=?");
+            release.bind(1, catalog_); release.bind(2, pin_id); release.next();
+            Statement finish(db_,
+                "UPDATE ice_read_transactions SET state=? WHERE catalog=? AND transaction_id=?");
+            finish.bind(1, terminal); finish.bind(2, catalog_); finish.bind(3, transaction_id); finish.next();
+            return {};
+        } catch (const SqlError &e) { return error(e); }
+    });
 }
 Result<bool> SqliteStore::is_pinned(std::string_view metadata) {
     std::lock_guard lock(mutex_);

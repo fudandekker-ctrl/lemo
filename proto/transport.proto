@@ -218,7 +218,7 @@ message MetadataTableDescription {
 }
 message MetadataRead {
   MetadataTable table = 1;
-  string read_id = 2;
+  string transaction_id = 2;
   string table_id = 3;
   string metadata = 4;
   int64 snapshot = 5;
@@ -259,8 +259,8 @@ message MetadataNamespaceProperties { string operation = 1; string catalog = 2; 
 message MetadataAttachmentRequest { string operation = 1; string name = 2; string connector = 3; string root = 4; }
 message MetadataDetachRequest { string operation = 1; string name = 2; }
 message MetadataCreateRequest { MetadataTable table = 1; string operation = 2; repeated ColumnField schema = 3; }
-message MetadataAcquireRequest { MetadataTable table = 1; string read_id = 2; int64 revision = 3; }
-message MetadataReleaseRequest { MetadataTable table = 1; string read_id = 2; }
+message MetadataBeginReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; int64 revision = 3; }
+message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
 message MetadataSealRequest { MetadataWrite write = 1; repeated MetadataFile files = 2; }
 message MetadataLayoutRequest { MetadataTable table = 1; string metadata_uri = 2; }
 message MetadataDescribeVersionRequest { MetadataTable table = 1; string metadata_uri = 2; }
@@ -284,8 +284,9 @@ service Metadata {
   rpc DetachCatalog(.cspark.wire.MetadataDetachRequest) returns (.cspark.wire.Empty);
   rpc RefreshCatalog(.cspark.wire.MetadataName) returns (.cspark.wire.Empty);
   rpc CreateTable(.cspark.wire.MetadataCreateRequest) returns (.cspark.wire.MetadataRead);
-  rpc AcquireRead(.cspark.wire.MetadataAcquireRequest) returns (.cspark.wire.MetadataRead);
-  rpc ReleaseRead(.cspark.wire.MetadataReleaseRequest) returns (.cspark.wire.Empty);
+  rpc BeginReadTransaction(.cspark.wire.MetadataBeginReadTransactionRequest) returns (.cspark.wire.MetadataRead);
+  rpc CommitReadTransaction(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
+  rpc AbortReadTransaction(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
   rpc BeginWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Empty);
   rpc SealWrite(.cspark.wire.MetadataSealRequest) returns (.cspark.wire.Empty);
   rpc CommitWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.MetadataRead);

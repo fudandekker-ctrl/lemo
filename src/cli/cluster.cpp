@@ -158,12 +158,12 @@ bool run_cluster_cli(int argc,char **argv) {
                     const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri).table:client.describe_table(id);cspark::TableDefinition result;result.schema=description.schema;
                     result.snapshot=cspark::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
                 }
-                const auto read_id="resident-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-                auto read=client.acquire(id,read_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
+                const auto transaction_id="resident-tx-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+                auto read=client.begin_read_transaction(id,transaction_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
                 result.snapshot=cspark::SourceSnapshot{read.table_id,read.revision,read.metadata,read.snapshot};return result;
             }
             cspark::CatalogClient catalog(*catalog_endpoint);cspark::LocalFileIO io;cspark::IcebergTableFormat format(extensions);
-            return cspark::ScanPlanner(catalog,format,io).pin(remote->second,revision).table;
+            return cspark::ScanPlanner(catalog,format,io).plan(remote->second,revision).table;
         };
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)

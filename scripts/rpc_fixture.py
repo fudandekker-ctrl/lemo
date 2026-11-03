@@ -78,7 +78,7 @@ def metadata_table(t):
 def metadata_table_text(t):return ' '.join(map(quote,[t.catalog,t.ns,t.name]))+' '
 
 def metadata_read_text(v):
-    return metadata_table_text(v.table)+' '.join(map(quote,[v.read_id,v.table_id,v.metadata]))+' %s %s %s\n%s%s %s' % (
+    return metadata_table_text(v.table)+' '.join(map(quote,[v.transaction_id,v.table_id,v.metadata]))+' %s %s %s\n%s%s %s' % (
         v.snapshot,v.schema_id,v.revision,schema_text(v.schema),len(v.files),' '.join(map(quote,v.files)))
 
 def catalog_snapshot_text(v):
@@ -196,11 +196,11 @@ def call(connection, command, body='', timeout=5):
                 elif verb in ('table-describe','table-exists'):method='DescribeTable' if verb=='table-describe' else 'TableExists';request=metadata_table(t)
                 elif verb=='table-layout':method='DescribeLayout';request=m.MetadataLayoutRequest(table=metadata_table(t),metadata_uri=t.text())
                 elif verb=='create':method='CreateTable';request=m.MetadataCreateRequest(table=metadata_table(t),operation=t.text());request.schema.extend(schema(t))
-                elif verb=='acquire':method='AcquireRead';request=m.MetadataAcquireRequest(table=metadata_table(t),read_id=t.text(),revision=t.number())
-                elif verb=='release':method='ReleaseRead';request=m.MetadataReleaseRequest(table=metadata_table(t),read_id=t.text())
+                elif verb=='begin-read':method='BeginReadTransaction';request=m.MetadataBeginReadTransactionRequest(table=metadata_table(t),transaction_id=t.text(),revision=t.number())
+                elif verb in ('commit-read','abort-read'):method='CommitReadTransaction' if verb=='commit-read' else 'AbortReadTransaction';request=m.MetadataReadTransactionRequest(table=metadata_table(t),transaction_id=t.text())
                 else:raise ValueError('unsupported fixture metadata verb '+verb)
                 def format_response(r):
-                    if method in ('CreateTable','AcquireRead'):return metadata_read_text(r)
+                    if method in ('CreateTable','BeginReadTransaction'):return metadata_read_text(r)
                     if method=='TableExists':return str(int(r.value))
                     if method=='DescribeTable':
                         x=r.table;return metadata_table_text(x.table)+' '.join(map(quote,[x.table_id,x.format,x.ownership,x.metadata,x.location]))+' %s %s %s\n%s' % (x.revision,x.snapshot,x.schema_id,schema_text(x.schema))
