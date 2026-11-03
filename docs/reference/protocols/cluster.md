@@ -20,7 +20,7 @@
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 8及duckdb_hash_2_0_0精确匹配，Task范围5..37；实际派发另检查片段最低Task能力 |
+| 成员固定兼容性 | [registry.cpp](../../../src/master/cluster/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 9及duckdb_hash_2_0_0精确匹配，Task范围5..37；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../src/protocol/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../src/master/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
@@ -54,7 +54,7 @@ TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，�
 
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 忽略已安装序号及更早的活动/预算快照。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
-WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 37 / Remote 8 和 DuckDB 2.0.0 hash 语义；Remote 8 对应完整 Exchange 摘要交接。消息版本不是调度或存储权威。
+WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 37 / Remote 9 和 DuckDB 2.0.0 hash 语义；Remote 9 在完整 Exchange 摘要上增加广播对象身份/版本交接。消息版本不是调度或存储权威。
 
 Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。状态通知的批量、序号、状态值和 Query 身份由共享值校验检查；RPC 不通过生成旧文本信封来校验。
 
@@ -74,13 +74,13 @@ Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 maste
 
 Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execution.md#shuffle-functional-contract)，选中块绑定、存储、传输及代码风险见[Shuffle 架构](../../design/distributed-execution.md#shuffle-architecture)；本节维护具体输入准入配置。
 
-未由同 Worker 借用或内存层满足、且带独立广播缓存资格的输入另走 Worker 磁盘临时副本复用，默认容量 256 MiB，启动时 `CSPARK_BROADCAST_CACHE_BYTES` 可调整，0 关闭。按查询、源地址、选中块 key、字节和摘要隔离；相同块的并发请求等待同一下载，发布前验证摘要。消费任务持有副本租约，成功共享的输入不再计入其私有输入暂存预留。容量不足、单块过大或条目达到 4096 时回退到原校验下载路径，不等待缓存容量。
+广播先按 `(query,id,version)` 统一共享，再选择 payload 内存/磁盘驻留。内存使用 `CSPARK_SHUFFLE_MEMORY_BYTES` 的 Worker 全局预算，磁盘默认 256 MiB，由 `CSPARK_BROADCAST_CACHE_BYTES` 调整，0 关闭广播磁盘驻留；内存开关独立。完整对象校验后发布，消费租约保护共享副本；内存、磁盘或身份不足时可驱逐空闲条目，并在锁外删除后重做完整准入；已驻留对象及其退役标记按一个身份计数。驱逐后仍不能满足预算、4096 个身份或 64 个在途加载的上限时回退原校验私有下载，不等待缓存容量。成功共享的字节不重复计入 Task 私有暂存。`unpersist` 保留对象有效性，`destroy` 围栏精确版本，两者均排空读者并在删除成功后归还预算；生命周期和身份合同见[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
 
 业务来源只用 Worker 可读 URI，不占用广播 payload 缓存或 Shuffle 下载暂存。旧来源 RPC 分类值1、文本 `source` 及专用范围源缓存已退役；值1在 protobuf 保留，不能重新分配。现行 Worker 的 source_fetch_ns/source_bytes 为历史观测槽，保持0，不表示 Worker 的直接存储读取耗时或字节。
 
 查询关闭后等待全部任务退出，再在原 reap 流程删除广播副本；有租约或删除失败时保留条目和容量，不提前确认完整清理。只复用查询内 Parquet payload，不共享 DuckDB hash table，不跨查询/Worker 重启持久复用；缓存预算独立于下述私有下载预算和 DuckDB spill。
 
-同 Worker 的有效 Exchange 输出按 artifact key 在本进程借用原文件或容器区间，不发起自下载（`CSPARK_SHUFFLE_LOCAL_READ=0` 可独立退回原 RPC/磁盘路径）；长度和选中摘要仍核对，读者退出前不能删除原文件。远端已选 Exchange 输入优先使用内存缓冲，`CSPARK_SHUFFLE_MEMORY_BYTES` 默认为268435456字节（256MiB），0关闭；Worker 所有任务共享接收中和驻留缓冲额度，块过大、额度不足或分配失败时直接落盘。数据仍须完整获取和校验后才开始计算，内存额度与 DuckDB 内存、磁盘暂存分别计账。
+普通同 Worker 的有效 Exchange 输出按 artifact key 在本进程借用原文件或容器区间，不发起自下载（`CSPARK_SHUFFLE_LOCAL_READ=0` 可独立退回原 RPC/磁盘路径）；长度和选中摘要仍核对，读者退出前不能删除原文件。普通远端已选 Exchange 输入优先使用任务内存缓冲，`CSPARK_SHUFFLE_MEMORY_BYTES` 默认为268435456字节（256MiB），0关闭；Worker 所有任务与广播共享接收中和驻留缓冲额度，块过大、额度不足或分配失败时直接落盘。数据仍须完整获取和校验后才开始计算，内存额度与 DuckDB 内存、磁盘暂存分别计账。
 
 文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/分区配对重复块缓存首次下载共用。暂存预留覆盖整个任务仍需磁盘私有副本的完整文件输入集合（排除 URI、empty、本地借用、内存和广播缓存命中），默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
 

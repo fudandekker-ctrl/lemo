@@ -84,6 +84,36 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     require(broadcast.input_sha256 == request.broadcast_inputs, "snapshot lost legacy digest normalization");
     request.input_sha256 = request.broadcast_inputs;
     auto snapshot = equivalent(request); // Remote8.
+    {
+    BroadcastObject object;object.id=std::string(64,'b');object.port=request.spec.input_ports.front().port;
+    object.schema=request.spec.native_fragment->sources.front().schema;
+    object.blocks={{0,{request.spec.identity.query_id,7,3,2},"producer-incarnation",0,0}};
+    object.version=broadcast_version(request,object);request.broadcasts={object};
+    snapshot=equivalent(request);
+    require(encode_remote_task(snapshot).find("CSPARK_REMOTE 9\n")==0,"broadcast identity missing from Remote9");
+    auto changed=request;changed.files[0].owner={"localhost",2345};changed.files[0].key="replica";
+    require(broadcast_version(changed,object)==object.version,"broadcast identity depends on replica address");
+    equivalent(changed);
+    changed=request;changed.broadcasts.front().blocks.front().producer.attempt_id++;
+    rejected(changed);
+    changed=request;changed.broadcasts.front().blocks.clear();rejected(changed);
+    changed=request;changed.broadcasts.front().schema.front().nullable=!object.schema.front().nullable;
+    changed.broadcasts.front().version=broadcast_version(changed,changed.broadcasts.front());rejected(changed);
+    changed=request;changed.broadcasts.front().version=std::string(64,'c');rejected(changed);
+    changed=request;changed.spec.inputs.push_back(changed.spec.inputs.front());changed.files.push_back(changed.files.front());
+    changed.spec.input_ports.front().inputs.push_back(1);changed.input_sha256[1]=changed.input_sha256[0];
+    changed.broadcast_inputs[1]=changed.broadcast_inputs[0];
+    auto occurrence=object.blocks.front();occurrence.input=1;changed.broadcasts.front().blocks.push_back(occurrence);
+    changed.broadcasts.front().version=broadcast_version(changed,changed.broadcasts.front());equivalent(changed);
+    changed.broadcasts.front().blocks.pop_back();rejected(changed);
+
+    changed=request;changed.broadcasts.push_back(object);rejected(changed);
+    changed=request;changed.broadcasts.front().blocks.front().producer.query_id="another-query";rejected(changed);
+    changed=request;changed.spec.inputs[0]={};changed.spec.inputs[0].empty=true;changed.files[0]={};
+    changed.input_sha256.clear();changed.broadcast_inputs.clear();changed.broadcasts.front().blocks.clear();
+    changed.broadcasts.front().version=broadcast_version(changed,changed.broadcasts.front());equivalent(changed);
+    }
+
     request.spec.native_fragment->payload.front() ^= 1;
     request.files.front().key = "changed";
     require(snapshot.files.front().key == "block-1" &&
@@ -152,7 +182,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     invalid = request; invalid.spec.inputs.push_back(invalid.spec.inputs.front());
     invalid.spec.input_ports.front().inputs.push_back(1); invalid.files.push_back(invalid.files.front());
     rejected(invalid);
-    request.input_sha256.clear(); request.broadcast_inputs.clear(); request.files = {{}};
+    request.input_sha256.clear(); request.broadcast_inputs.clear(); request.broadcasts.clear(); request.files = {{}};
     request.files.front().owner.host = "ignored-source-placeholder";
     request.spec.inputs = {{{}, 0, "file:///snapshot/input.parquet"}};
     snapshot = equivalent(request);

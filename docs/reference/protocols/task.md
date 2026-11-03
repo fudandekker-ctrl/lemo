@@ -28,11 +28,17 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 编码器按原生片段实际字段选用兼容版本；
 未知能力必须拒绝。此兼容检查不等于一般混合版本滚动部署验收。
 
-下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote8类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
+下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote9类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
 计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或Worker接纳缓存；独立片段的公开编解码和网络入口仍完整校验。
+
+### Remote9 广播对象
+
+`RemoteTask.broadcasts`（protobuf 字段 9）携带完整 BroadcastObject：逻辑 id、不可变 version、消费 port、Schema 和有序块引用（input、生产 TaskIdentity/incarnation、输出 port/partition）。对象内容、大小和摘要的版本证明独立于 RemoteFile 位置；更换生产 Attempt 必须更换 version，重路由输入索引或更换同内容地址不改变 version。对象覆盖必须与整个消费端口的非空输入及 Schema 一致，空域仍携带 Schema，重复出现不得省略。所有缓存资格都须被对象覆盖；仍保留 Remote7/8 历史解码及低层独立块测试适配；当前 master 派发完整对象，当前 Worker 拒绝缺少对象的逐块广播接纳，以免绕过对象退役。
+
+文本 Remote9 在 Remote8 空 `native_write` 槽后增加 `broadcast_objects`，纳入同 Attempt 规范内容；本地 snapshot、文本和 protobuf 均保留对象。注册 Worker 当前要求 Remote9；独立客户端对对象请求检查 Remote9 能力，旧端不能静默忽略对象合同。无广播对象的文本仍可用其既有最低版本。对象身份与驻留/退役的职责由[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)维护。
 
 ## 身份与发布
 

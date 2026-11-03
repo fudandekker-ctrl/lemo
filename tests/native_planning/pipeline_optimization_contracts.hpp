@@ -1,4 +1,22 @@
 // Included inside the physical pipeline fixture namespace.
+// Diagnostics assertions opt in explicitly and read their own fixture directory.
+class AdaptiveTraceFixture {
+public:
+    explicit AdaptiveTraceFixture(const fs::path &root) {
+        if(const auto *value=std::getenv("CSPARK_QUERY_TRACE"))enabled_=value;
+        if(const auto *value=std::getenv("CSPARK_QUERY_TRACE_DIR"))directory_=value;
+        setenv("CSPARK_QUERY_TRACE","1",1);
+        setenv("CSPARK_QUERY_TRACE_DIR",root.c_str(),1);
+    }
+    ~AdaptiveTraceFixture() {
+        if(enabled_)setenv("CSPARK_QUERY_TRACE",enabled_->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
+        if(directory_)setenv("CSPARK_QUERY_TRACE_DIR",directory_->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");
+    }
+    AdaptiveTraceFixture(const AdaptiveTraceFixture &)=delete;
+    AdaptiveTraceFixture &operator=(const AdaptiveTraceFixture &)=delete;
+private:
+    std::optional<std::string> enabled_,directory_;
+};
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset();tables.at("r").statistics.reset();
@@ -1064,7 +1082,9 @@ void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &roo
         const auto result=coordinator.execute(execution);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");std::sort(actual.begin(),actual.end());
         check(actual==expected,"runtime physical Broadcast changed the result bag");
-        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        std::ifstream input(job/"aqe-diagnostics.json");
+        check(input.is_open(),"AQE diagnostic fixture did not export to its own directory");
+        const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
         const bool selected=diagnostic.find("\"rule\":\"broadcast\"")!=std::string::npos;
         check(selected==(mode==2 || mode==4),"runtime Broadcast switch or activation lost");
         check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==(mode>=2),"runtime AQE revision was not installed");
@@ -1127,7 +1147,9 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
         const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
         check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(result.string())+")")==expected,"runtime skew changed NULL/Join/aggregate result");
-        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        std::ifstream input(job/"aqe-diagnostics.json");
+        check(input.is_open(),"AQE diagnostic fixture did not export to its own directory");
+        const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
         check((diagnostic.find("\"rule\":\"skew\"")!=std::string::npos)==enabled,"real hot bucket did not select skew or ignored rule off");
         // Materialization events retain measured producer sizes even when a later
         // membership loss revokes an output after its consumer has fetched it.
