@@ -15,7 +15,6 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 from test_fixture_cleanup import cleanup_frontend
-import socket
 import struct
 import subprocess
 import tempfile
@@ -5684,6 +5683,7 @@ print(json.dumps(result))
                 'SELECT active,BOOL_AND(active),BOOL_OR(active),GROUPING(active) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS LAST',
                 'SELECT a.active,BOOL_AND(b.active),BOOL_OR(b.active),COUNT(*) FROM business.items a JOIN business.items b ON a.label=b.label GROUP BY a.active HAVING BOOL_OR(b.active) ORDER BY a.active NULLS LAST',
                 'SELECT id,BOOL_AND(active) OVER(),BOOL_OR(active) OVER(PARTITION BY label) FROM business.items ORDER BY id',
+                'SELECT id,BOOL_OR(active) FILTER(WHERE id>0) OVER() FROM business.items ORDER BY id',
                 'SELECT id,BOOL_AND(active) OVER w,BOOL_OR(active) OVER w,ROW_NUMBER() OVER w FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id',
                 'SELECT id,EVERY(active) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING),BOOL_OR(active) OVER(ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id',
                 'SELECT id,BOOL_AND(active) OVER(ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) FROM business.items WHERE active IS NULL ORDER BY id',
@@ -5700,15 +5700,14 @@ print(json.dumps(result))
                 offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
             assert types==[16,16,16],types
             failed('SELECT BOOL_AND(id) FROM business.items','42883')
-            failed('SELECT BOOL_OR(active) FILTER(WHERE id>0) OVER() FROM business.items','0A000')
-            # Existing FILTER lowering must suppress a fallible argument on
-            # excluded rows and still report errors before any row delivery.
+            # Argument evaluation follows the fixed DuckDB kernel, including
+            # errors in rows excluded by the aggregate FILTER.
             assert query('SELECT BOOL_AND(CAST(id AS SMALLINT)>0) FILTER(WHERE id>0) FROM business.items')==[['t']]
-            assert query('SELECT BOOL_OR(ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END)>0) FILTER(WHERE id<22) FROM business.items')==[['t']]
+            native_baseline('SELECT BOOL_OR(ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END)>0) FILTER(WHERE id<22) FROM business.items')
             rows,errors,_,_=client.query('SELECT BOOL_OR(ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END)>0) FROM business.items')
             assert errors and not rows,(rows,errors)
             (root/'boolean-aggregate-acceptance.json').write_text(json.dumps({'queries':boolean_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'describe_oids':types},indent=2)+'\n')
-            print('PASS boolean Min/Max lowering, NULL/empty/DISTINCT/FILTER/ROLLUP/Join and mixed moving windows',flush=True)
+            print('PASS boolean aggregates, NULL/empty/DISTINCT/FILTER/ROLLUP/Join and mixed moving windows',flush=True)
             return
         if args.case in ('aggregate-distinct','aggregate-filter'):
             distinct_queries=[
