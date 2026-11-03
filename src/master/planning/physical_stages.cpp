@@ -1,9 +1,10 @@
-#include "cspark/plan/physical_lowering.hpp"
+#include "physical_compilation.hpp"
 #include <algorithm>
 #include <set>
 #include <tuple>
 
 namespace cspark::physical {
+using namespace compilation;
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan("Stage lowering: " + message);
@@ -11,14 +12,11 @@ void require(bool value, const std::string &message) {
 struct ComputationContext : VisitContext {
     const PreparedPhysicalPlan &prepared;
     const PartitionedPhysicalPlan &partitioned;
-    const NativeFragmentFactory &factory;
-    const PhysicalStageLoweringOptions &options;
-    LoweringResult result;
+    PhysicalComputationPlan result;
     uint32_t next_computation = 1, next_exchange = 1;
     std::set<OutputRef> hash_lineage_outputs;
-    ComputationContext(const PreparedPhysicalPlan &p, const PartitionedPhysicalPlan &r, const NativeFragmentFactory &f,
-                 const PhysicalStageLoweringOptions &o)
-        : prepared(p), partitioned(r), factory(f), options(o) {
+    ComputationContext(const PreparedPhysicalPlan &p, const PartitionedPhysicalPlan &r)
+        : prepared(p), partitioned(r) {
         result.identity = p.plan().identity(); result.session = p.plan().session(); result.result = p.plan().result();
         result.execution.partition_rule = PartitionRule::DuckDBHash;
         result.execution.partition_count = 1;
@@ -43,187 +41,19 @@ struct ComputationContext : VisitContext {
             if (source.second.snapshot) result.execution.snapshots.push_back(*source.second.snapshot);
     }
     FragmentRequest request(const PhysicalNode &node) {
-        FragmentRequest r; r.identity = result.identity; r.session = result.session;
-        r.kind = node.kind(); r.node = node.description();
-        r.selected_node = node.with_inputs(node.inputs());
-        r.output_schema = physical_wire_schema(node.outputs().front().columns);
-        for (const auto &input : node.inputs()) {
-            const auto &parent = prepared.plan().output(input.producer).columns;
-            require(input.bindings.size() == input.columns.size(), "incomplete physical boundary mapping");
-            std::set<uint32_t> targets;
-            for (const auto &binding : input.bindings) {
-                require(binding.source_ordinal < parent.size() && binding.target_ordinal < input.columns.size() &&
-                    targets.insert(binding.target_ordinal).second, "invalid physical boundary slot");
-                const auto &source = parent[binding.source_ordinal];
-                const auto &target = input.columns[binding.target_ordinal];
-                require(binding.value == source.value && source.value == target.value && source.type == target.type &&
-                    source.nullable == target.nullable && source.role == target.role &&
-                    source.comparison.domain == target.comparison.domain &&
-                    source.comparison.collation == target.comparison.collation &&
-                    source.comparison.nulls_equal == target.comparison.nulls_equal &&
-                    source.comparison.nans_equal == target.comparison.nans_equal,
-                    "physical boundary changes value/type/nullability/comparison");
-            }
-            r.inputs.push_back({input.port, input.producer, input.columns, physical_wire_schema(parent), {}, parent, input.bindings});
-        }
-        for (const auto &required : node.required_inputs()) {
-            auto input = std::find_if(r.inputs.begin(), r.inputs.end(), [&](const FragmentInput &i) { return i.port == required.port; });
-            require(input != r.inputs.end(), "unknown required fragment input"); input->ordering = required.ordering;
-        }
-        if (node.kind() == PhysicalNodeKind::HashPartitionedJoin) {
-            const auto &spec = dynamic_cast<const HashPartitionedJoinNode &>(node).parameters();
-            r.partition_keys = {{node.inputs()[0].port, spec.keys.front().left.ordinal},
-                {node.inputs()[1].port, spec.keys.front().right.ordinal}};
-        }
-        if (node.kind() == PhysicalNodeKind::BroadcastJoin) {
-            const auto &spec = dynamic_cast<const BroadcastJoinNode &>(node).parameters();
-            require(spec.join.keys.size() == 1, "Broadcast Join requires one selected key");
-            r.partition_keys = {{node.inputs()[0].port, spec.join.keys.front().left.ordinal},
-                {node.inputs()[1].port, spec.join.keys.front().right.ordinal}};
-            r.broadcast = PhysicalBroadcastPorts{spec.build_port, spec.probe_port};
-        }
-        if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
-            const auto &spec = dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
-            r.broadcast = PhysicalBroadcastPorts{spec.replicated_port,spec.stream_port};
-        }
-        if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
-            const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
-            r.aggregate_states = spec.states;
-            for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
-        }
-        if(node.kind()==PhysicalNodeKind::Distinct) {
-            const auto &spec=dynamic_cast<const DistinctNode &>(node).parameters();
-            if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};
-        }
-        if(node.kind()==PhysicalNodeKind::SetOperation) {
-            const auto &spec=dynamic_cast<const SetOperationNode &>(node).parameters();
-            if(spec.hash)for(size_t side=0;side<2;++side)r.partition_keys.push_back({node.inputs()[side].port,spec.keys[side].ordinal});
-        }
-        if (node.kind()==PhysicalNodeKind::Window) {
-            const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();
-            if (spec.hash) r.partition_keys={{node.inputs().front().port,spec.partition_keys.front().ordinal}};
-        }
-        if (node.kind() == PhysicalNodeKind::PartialAggregate)
-            r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;
-        if (node.kind() == PhysicalNodeKind::MergeAggregate)
-            r.aggregate_states = dynamic_cast<const MergeAggregateNode &>(node).parameters().states;
-        if (node.kind() == PhysicalNodeKind::FinalAggregate)
-            r.aggregate_states = dynamic_cast<const FinalAggregateNode &>(node).parameters().states;
-        if (node.kind() == PhysicalNodeKind::GroupingSetsAggregate)
-            r.grouping_sets = dynamic_cast<const GroupingSetsAggregateNode &>(node).parameters();
-        if (node.kind() == PhysicalNodeKind::Source) r.source = dynamic_cast<const SourceNode &>(node).parameters().source;
-        if (node.kind() == PhysicalNodeKind::Sort && node.description().regions.empty())
-            r.synthetic_order = dynamic_cast<const SortNode &>(node).parameters();
-        if (node.kind() == PhysicalNodeKind::TopN) {
-            const auto &spec = dynamic_cast<const TopNNode &>(node).parameters();
-            if (spec.slice.role != SliceRole::GlobalFinal || !spec.slice.limit)
-                throw PhysicalCapabilityUnavailable("Stage TopN only supports selected GlobalFinal computation");
-            NativeTopNContract selected{NativeTopNRole::Global, *spec.slice.limit, spec.slice.offset, {}};
-            for (const auto &key : spec.order.keys)
-                selected.keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
-            r.topn = std::move(selected);
-        }
-        const auto range_keys = [](const SortKeys &order) {
-            std::vector<NativeTopNKey> keys;
-            for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
-            return keys;
-        };
-        if (node.kind() == PhysicalNodeKind::RangeBounds) {
-            const auto &spec = dynamic_cast<const RangeBoundsNode &>(node).parameters();
-            r.range = NativeRangeContract{NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
-                range_keys(spec.order)};
-        } else if (node.kind() == PhysicalNodeKind::RangeRoute) {
-            const auto &spec = dynamic_cast<const RangeRouteNode &>(node).parameters();
-            const auto &columns = node.outputs().front().columns;
-            const auto bucket = std::find_if(columns.begin(), columns.end(),
-                [&](const PhysicalColumn &column) { return column.value == spec.bucket_output; });
-            require(bucket != columns.end() && bucket + 1 == columns.end(), "Range bucket must be the final hidden slot");
-            r.range = NativeRangeContract{NativeRangeRole::Route, spec.buckets, node.inputs()[0].port,
-                node.inputs()[1].port, static_cast<uint32_t>(bucket - columns.begin()), range_keys(spec.order)};
-        } else if (node.kind() == PhysicalNodeKind::Sort) {
-            const auto &parent = prepared.plan().node(node.inputs().front().producer.node);
-            if (parent.kind() == PhysicalNodeKind::Exchange &&
-                dynamic_cast<const ExchangeNode &>(parent).parameters().mode == ExchangeMode::Range) {
-                const auto &exchange = dynamic_cast<const ExchangeNode &>(parent).parameters();
-                const auto &spec = dynamic_cast<const SortNode &>(node).parameters();
-                const auto &columns = node.inputs().front().columns;
-                require(!columns.empty() && columns.back().role == ValueRole::Bucket,
-                    "Range Sort input has no final hidden bucket");
-                r.range = NativeRangeContract{NativeRangeRole::Sort, exchange.buckets, node.inputs().front().port,
-                    0, static_cast<uint32_t>(columns.size() - 1), range_keys(spec.keys)};
-            }
-        }
-        return r;
+        return make_fragment_request(prepared, node);
     }
-    void encode(PlanStage &stage, const FragmentRequest &request, std::vector<FragmentPortBinding> &ports) {
-        auto encoded = factory(request); validate_native_task_fragment(encoded.fragment);
-        require(encoded.fragment.output_schema == request.output_schema, "factory changed output schema");
-        require(encoded.ports.size() == encoded.fragment.sources.size(), "factory port/source dimensions");
-        std::set<uint32_t> physical_ports, native_ports;
-        for (const auto &port : encoded.ports) {
-            require(physical_ports.insert(port.physical_port).second && native_ports.insert(port.native_port).second,
-                "duplicate fragment port mapping");
-            const auto source = std::find_if(encoded.fragment.sources.begin(), encoded.fragment.sources.end(),
-                [&](const NativeTaskSource &s) { return s.port == port.native_port; });
-            require(source != encoded.fragment.sources.end(), "factory mapped unknown native source");
-            if (!request.source) {
-                const auto input = std::find_if(request.inputs.begin(), request.inputs.end(),
-                    [&](const FragmentInput &i) { return i.port == port.physical_port; });
-                require(input != request.inputs.end() && input->schema == source->schema, "factory changed input schema");
-            } else require(port.physical_port == 0, "Source requires physical read port zero");
-        }
-        require(encoded.ports.size() == (request.source ? 1 : request.inputs.size()), "factory changed input arity");
-        if (!request.partition_keys.empty()) {
-            std::vector<NativeHashKey> expected;
-            for (const auto &key : request.partition_keys) {
-                const auto port = std::find_if(encoded.ports.begin(), encoded.ports.end(),
-                    [&](const FragmentPortBinding &p) { return p.physical_port == key.port; });
-                require(port != encoded.ports.end(), "key has no encoded port"); expected.push_back({port->native_port, key.field + 1});
-            }
-            const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
-                request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
-                request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow :
-                request.kind == PhysicalNodeKind::Distinct ? NativePartitionScope::HashDistinct :
-                request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
-            require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
-                "native codec qualification differs from selected physical keys");
-        }
-        if(request.kind==PhysicalNodeKind::WindowGroupLimit)
-            require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
-        if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
-            require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
-                encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
-        if (request.broadcast) {
-            const auto native_port = [&](uint32_t physical_port) {
-                const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
-                    [&](const FragmentPortBinding &p) { return p.physical_port == physical_port; });
-                require(found != encoded.ports.end(), "Broadcast role has no native port");
-                return found->native_port;
-            };
-            const NativeBroadcastJoin expected{native_port(request.broadcast->build_port),
-                native_port(request.broadcast->probe_port)};
-            require(encoded.fragment.partitioning.broadcast && *encoded.fragment.partitioning.broadcast == expected,
-                "native codec changed Broadcast build/probe roles");
-        }
-        if (request.topn)
-            require(encoded.fragment.topn && *encoded.fragment.topn == *request.topn,
-                "native codec changed selected TopN role/order/limit/offset");
-        if (request.range) {
-            auto expected = *request.range;
-            const auto native_port = [&](uint32_t physical_port) {
-                const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
-                    [&](const FragmentPortBinding &p) { return p.physical_port == physical_port; });
-                require(found != encoded.ports.end(), "Range role has no native port");
-                return found->native_port;
-            };
-            expected.data_port = native_port(expected.data_port);
-            if (expected.role == NativeRangeRole::Route) expected.bounds_port = native_port(expected.bounds_port);
-            require(encoded.fragment.range && *encoded.fragment.range == expected,
-                "native codec changed selected Range factory contract");
-        }
-        ports = std::move(encoded.ports); stage.native_fragment = std::move(encoded.fragment);
+    void public_result(FragmentRequest &request, OutputRef ref) {
+        bind_public_result(prepared, request, ref);
     }
-    void input(PlanTask &task, uint32_t native_port, const PhysicalStageOutput &parent, uint32_t partition) {
+    void register_computation(PhysicalComputation &computation, FragmentRequest request,
+                              std::vector<FragmentPortBinding> &ports) {
+        // Planning uses physical ports. Native port assignment belongs to compilation.
+        if (request.source) ports.push_back({0, 0});
+        else for (const auto &input : request.inputs) ports.push_back({input.port, input.port});
+        computation.request = std::move(request);
+    }
+    void input(ComputationPartition &task, uint32_t native_port, const PhysicalStageOutput &parent, uint32_t partition) {
         PlanInputPort port; port.port = native_port; port.kind = parent.read_kind; port.exchange = parent.exchange;
         for (const auto &producer : parent.partitions.at(partition)) {
             port.inputs.push_back(static_cast<uint32_t>(task.inputs.size()));
@@ -232,7 +62,7 @@ struct ComputationContext : VisitContext {
         require(!port.inputs.empty(), "dependency has no producer coordinates");
         task.input_ports.push_back(std::move(port));
     }
-    void source_input(PlanTask &task, uint32_t port, const FixedSource &source, const PhysicalSourcePartition &split) {
+    void source_input(ComputationPartition &task, uint32_t port, const FixedSource &source, const PhysicalSourcePartition &split) {
         PlanInputPort read; read.port = port; read.kind = PartitionReadKind::Source;
         for (const auto &slice : split.slices) {
             const auto &fixed = source.ranges.at(slice.range);
@@ -249,39 +79,20 @@ struct ComputationContext : VisitContext {
         }
         task.input_ports.push_back(std::move(read));
     }
-    void public_result(FragmentRequest &requested, OutputRef ref) {
-        const auto &contract = prepared.plan().result();
-        if (!(ref == contract.root)) return;
-        const auto &internal = requested.node.outputs.front().columns;
-        require(contract.bindings.size() == contract.columns.size(), "incomplete public output mapping");
-        requested.output_schema = physical_wire_schema(contract.columns);
-        for (size_t i = 0; i < contract.columns.size(); ++i) {
-            const auto binding = std::find_if(contract.bindings.begin(), contract.bindings.end(),
-                [&](const SlotBinding &b) { return b.target_ordinal == i; });
-            require(binding != contract.bindings.end() && binding->source_ordinal < internal.size() &&
-                binding->value == contract.columns[i].value && internal[binding->source_ordinal].value == binding->value,
-                "invalid public result slot mapping");
-            requested.output_schema[i].name = contract.columns[i].name;
-        }
-        requested.public_result = true;
-        requested.result_bindings = contract.bindings;
-        // Public metadata is a result view. Internal ValueIds and proofs remain unchanged.
-        validate_storage_schema(requested.output_schema);
-    }
     // This is a compile-time computation/partition contract record. Region
     // planning below determines schedulable Stage boundaries before returning.
     void computation(const PhysicalNode &node) {
         require(next_computation <= 10000, "Stage count limit");
-        PlanStage stage; stage.id = next_computation++;
+        PhysicalComputation stage; stage.id = next_computation++;
         auto requested = request(node);
         requested.hash_lineage = hash_lineage_outputs.count({node.id(),node.outputs().front().port}) != 0;
         public_result(requested, {node.id(), node.outputs().front().port});
-        std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
+        std::vector<FragmentPortBinding> ports; register_computation(stage, requested, ports);
         const OutputRef ref{node.id(), node.outputs().front().port};
         const auto &rdd = partitioned.output(ref);
         PhysicalStageOutput output; output.rdd = rdd.id; output.stage = stage.id;
         for (auto partition : rdd.partitions) {
-            PlanTask task; task.id = partition;
+            ComputationPartition task; task.id = partition;
             if (requested.source) {
                 const auto split = std::find_if(rdd.source_partitions.begin(), rdd.source_partitions.end(),
                     [&](const PhysicalSourcePartition &s) { return s.id == partition; });
@@ -307,24 +118,11 @@ struct ComputationContext : VisitContext {
             }
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};
-            stage.tasks.push_back(std::move(task));
-        }
-        // First AQE slice: unary Hash consumers with a proven native grouping
-        // or row-local contract. Other physical algorithms retain their layout.
-        if (options.adaptive_coalesce && (node.kind() == PhysicalNodeKind::CompleteAggregate || node.kind() == PhysicalNodeKind::PartitionLocal) &&
-            ports.size() == 1 && stage.tasks.size() > 1 &&
-            stage.tasks.front().input_ports.front().kind == PartitionReadKind::Shuffle &&
-            (stage.native_fragment->partitioning.scope == NativePartitionScope::HashAggregate ||
-             stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal)) {
-            PhysicalCoalesceRead read;
-            read.plan = result.identity.plan.value; read.node = node.id().value;
-            read.buckets = static_cast<uint32_t>(stage.tasks.size());
-            for (uint32_t i = 0; i <= read.buckets; ++i) read.boundaries.push_back(i);
-            stage.physical_read = std::move(read);
+            stage.partitions.push_back(std::move(task));
         }
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), stage.id, node.description().regions, ports});
-        result.execution.stages.push_back(std::move(stage));
+        result.computations.push_back(std::move(stage));
     }
     bool range_exchange(const ExchangeNode &node) {
         const auto &spec = node.parameters();
@@ -362,9 +160,9 @@ struct ComputationContext : VisitContext {
         }
         const auto &parent = result.outputs.at(producer);
         require(parent.read_kind == PartitionReadKind::Narrow, "Range layout requires evaluated narrow producer");
-        const auto found = std::find_if(result.execution.stages.begin(), result.execution.stages.end(),
-            [&](const PlanStage &stage) { return stage.id == parent.stage; });
-        require(found != result.execution.stages.end() && found->exchanges.empty(),
+        const auto found = std::find_if(result.computations.begin(), result.computations.end(),
+            [&](const PhysicalComputation &stage) { return stage.id == parent.stage; });
+        require(found != result.computations.end() && found->exchanges.empty(),
             "Range layout requires one previously unassigned output layout");
         require(next_exchange <= 10000, "Range Exchange count limit");
         const auto exchange_id = next_exchange++;
@@ -380,7 +178,7 @@ struct ComputationContext : VisitContext {
         }
         found->exchanges = {{exchange_id, parent.port, range_route ? ExchangeKind::Range :
             bounds_broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather, range_route ? spec.buckets : 1, key}};
-        if (range_route) for (auto &task : found->tasks) {
+        if (range_route) for (auto &task : found->partitions) {
             require(task.output_ports.size() == 1 && task.output_ports.front().port == parent.port,
                 "Range Route has unexpected output ports");
             task.output_ports = {{parent.port, OutputLayout::Range, spec.buckets, 0, key}};
@@ -391,7 +189,7 @@ struct ComputationContext : VisitContext {
         output.read_kind = range_route ? PartitionReadKind::Shuffle :
             bounds_broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         for (auto destination : partitioned.output(ref).partitions)
-            for (const auto &task : found->tasks)
+            for (const auto &task : found->partitions)
                 output.partitions[destination].push_back({found->id, task.id, range_route ? destination : 0, parent.port});
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), found->id, {}, {}});
@@ -420,22 +218,22 @@ struct ComputationContext : VisitContext {
             adapter_request.inputs.push_back(std::move(selected));
             adapter_request.node.regions.clear();
             adapter_request.union_phase = UnionFragmentPhase::BranchProjection;
-            PlanStage adapter; adapter.id = next_computation++;
+            PhysicalComputation adapter; adapter.id = next_computation++;
             std::vector<FragmentPortBinding> adapter_ports;
-            encode(adapter, adapter_request, adapter_ports);
+            register_computation(adapter, adapter_request, adapter_ports);
             require(adapter_ports.size() == 1, "UnionAll branch requires one native port");
             PhysicalStageOutput output; output.stage = adapter.id;
             const auto &parent = result.outputs.at(branch.producer);
             for (auto partition : partitioned.output(branch.producer).partitions) {
-                PlanTask task; task.id = partition;
+                ComputationPartition task; task.id = partition;
                 input(task, adapter_ports.front().native_port, parent, partition);
                 task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
                 output.partitions[partition] = {{adapter.id, task.id, 0, 0}};
-                adapter.tasks.push_back(std::move(task));
+                adapter.partitions.push_back(std::move(task));
             }
             normalized.emplace(branch.port, std::move(output));
             result.traces.push_back({node.id(), adapter.id, {}, adapter_ports, UnionFragmentPhase::BranchProjection});
-            result.execution.stages.push_back(std::move(adapter));
+            result.computations.push_back(std::move(adapter));
         }
         requested.inputs.resize(1);
         requested.node.regions.clear();
@@ -450,12 +248,12 @@ struct ComputationContext : VisitContext {
         common.schema = physical_wire_schema(columns);
         public_result(requested, ref);
         require(next_computation <= 10000, "UnionAll concatenation Stage limit");
-        PlanStage stage; stage.id = next_computation++;
-        std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
+        PhysicalComputation stage; stage.id = next_computation++;
+        std::vector<FragmentPortBinding> ports; register_computation(stage, requested, ports);
         require(ports.size() == 1, "UnionAll identity requires one native port");
         PhysicalStageOutput output; output.rdd = rdd.id; output.stage = stage.id;
         for (auto partition : rdd.partitions) {
-            PlanTask task; task.id = partition;
+            ComputationPartition task; task.id = partition;
             size_t owners = 0;
             for (const auto &branch : node.inputs()) {
                 const auto reads = partitioned.reads(ref, branch.port, partition);
@@ -470,11 +268,11 @@ struct ComputationContext : VisitContext {
             require(owners == 1, "UnionAll partition has no branch owner");
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};
-            stage.tasks.push_back(std::move(task));
+            stage.partitions.push_back(std::move(task));
         }
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), stage.id, {}, ports, UnionFragmentPhase::Concatenate});
-        result.execution.stages.push_back(std::move(stage));
+        result.computations.push_back(std::move(stage));
     }
     bool exchange_writer(const ExchangeNode &node, uint32_t key, const std::vector<uint32_t> &keys) {
         const auto producer = node.inputs().front().producer;
@@ -499,11 +297,11 @@ struct ComputationContext : VisitContext {
                 node.outputs().front().columns.at(binding.target_ordinal).value != binding.value) return false;
         const auto &parent = result.outputs.at(producer);
         if (parent.read_kind != PartitionReadKind::Narrow || parent.port != 0) return false;
-        auto stage = std::find_if(result.execution.stages.begin(), result.execution.stages.end(),
-            [&](const PlanStage &value) { return value.id == parent.stage; });
-        if (stage == result.execution.stages.end() || !stage->exchanges.empty() ||
-            stage->tasks.size() != parent.partitions.size()) return false;
-        for (const auto &task : stage->tasks) {
+        auto stage = std::find_if(result.computations.begin(), result.computations.end(),
+            [&](const PhysicalComputation &value) { return value.id == parent.stage; });
+        if (stage == result.computations.end() || !stage->exchanges.empty() ||
+            stage->partitions.size() != parent.partitions.size()) return false;
+        for (const auto &task : stage->partitions) {
             const auto partition = parent.partitions.find(task.id);
             if (partition == parent.partitions.end() || partition->second.size() != 1) return false;
             const auto &coordinate = partition->second.front();
@@ -517,7 +315,7 @@ struct ComputationContext : VisitContext {
         const auto kind = hash ? ExchangeKind::Hash :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
         stage->exchanges = {{exchange_id, 0, kind, hash ? spec.buckets : 1, key, keys}};
-        for (auto &task : stage->tasks)
+        for (auto &task : stage->partitions)
             task.output_ports = {{0, hash ? OutputLayout::Hash : OutputLayout::Single,
                 hash ? spec.buckets : 1, 0, key, keys}};
         const OutputRef ref{node.id(), node.outputs().front().port};
@@ -526,7 +324,7 @@ struct ComputationContext : VisitContext {
         output.read_kind = hash ? PartitionReadKind::Shuffle :
             spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         for (auto destination : partitioned.output(ref).partitions)
-            for (const auto &task : stage->tasks)
+            for (const auto &task : stage->partitions)
                 output.partitions[destination].push_back({stage->id, task.id, hash ? destination : 0, 0});
         result.outputs.erase(producer);
         result.inline_outputs.emplace(producer, node.id());
@@ -562,8 +360,8 @@ struct ComputationContext : VisitContext {
         auto requested = request(node);
         // The map side applies the selected input projection to each already
         // evaluated parent partition. Destination reads live in the output mapping.
-        PlanStage stage; stage.id = next_computation++;
-        std::vector<FragmentPortBinding> ports; encode(stage, requested, ports);
+        PhysicalComputation stage; stage.id = next_computation++;
+        std::vector<FragmentPortBinding> ports; register_computation(stage, requested, ports);
         require(ports.size() == 1, "Exchange map requires one input");
         const auto exchange_id = next_exchange++;
         const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash :
@@ -575,19 +373,18 @@ struct ComputationContext : VisitContext {
         output.read_kind = spec.mode == ExchangeMode::Hash ? PartitionReadKind::Shuffle :
             spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         for (auto partition : partitioned.output(producer).partitions) {
-            PlanTask task; task.id = partition; input(task, ports.front().native_port, parent, partition);
+            ComputationPartition task; task.id = partition; input(task, ports.front().native_port, parent, partition);
             task.output_ports = {{0, spec.mode == ExchangeMode::Hash ? OutputLayout::Hash : OutputLayout::Single,
                 spec.mode == ExchangeMode::Hash ? spec.buckets : 1, 0, key, keys}};
-            stage.tasks.push_back(std::move(task));
+            stage.partitions.push_back(std::move(task));
         }
         for (auto destination : partitioned.output(ref).partitions)
-            for (const auto &task : stage.tasks)
+            for (const auto &task : stage.partitions)
                 output.partitions[destination].push_back({stage.id, task.id, spec.mode == ExchangeMode::Hash ? destination : 0, 0});
         result.outputs.emplace(ref, std::move(output));
-        result.traces.push_back({node.id(), stage.id, {}, ports}); result.execution.stages.push_back(std::move(stage));
+        result.traces.push_back({node.id(), stage.id, {}, ports}); result.computations.push_back(std::move(stage));
     }
 };
-#include "physical_stage_regions.inc"
 class PhysicalLoweringVisitor final : public UnavailablePhysicalNodeVisitor {
     static ComputationContext &get(VisitContext &c) { return static_cast<ComputationContext &>(c); }
 public:
@@ -633,7 +430,7 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         const PhysicalExchangeReusePlan *reuse, const ExchangeReuseProofVerifier &verify) {
     require(bool(factory), "missing native fragment factory"); validate_physical_rdd_graph(prepared, partitioned.graph());
     if(reuse)validate_physical_exchange_reuse(prepared,partitioned,*reuse,verify);
-    ComputationContext context(prepared, partitioned, factory, options); PhysicalLoweringVisitor visitor;
+    ComputationContext context(prepared, partitioned); PhysicalLoweringVisitor visitor;
     std::set<NodeId> done;
     std::vector<std::pair<NodeId, bool>> stack{{prepared.plan().result().root.node, false}};
     while (!stack.empty()) {
@@ -667,28 +464,14 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
     if (root.read_kind != PartitionReadKind::Narrow)
         throw PhysicalCapabilityUnavailable("terminal Exchange requires an explicit physical result computation");
     context.result.execution.result_stage = root.stage; context.result.execution.result_port = root.port;
-    // Exchange realization may attach an output layout to a previously lowered
-    // computation. Such a stage is outside this first coalesce slice.
-    if (options.adaptive_coalesce) for (auto &stage : context.result.execution.stages) {
-        if (!stage.physical_read) continue;
-        const auto &first = stage.tasks.front();
-        const auto &producer = *first.inputs.front().producer;
-        const auto parent = std::find_if(context.result.execution.stages.begin(), context.result.execution.stages.end(),
-            [&](const auto &s) { return s.id == producer.stage_id; });
-        const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(),
-            [&](const auto &e) { return e.id == first.input_ports.front().exchange; });
-        if (!stage.exchanges.empty() || exchange == parent->exchanges.end() || exchange->kind != ExchangeKind::Hash ||
-            exchange->buckets != stage.physical_read->buckets) stage.physical_read.reset();
-    }
-    validate_plan(context.result.execution);
-    assemble_execution_regions(context.result, prepared);
-    // Re-derive after every Stage composition. Optional read metadata is not
-    // inherited by shape and cannot disappear merely because a writer is fused.
-    if (options.adaptive_coalesce) for (auto &stage : context.result.execution.stages) {
+    auto regions = plan_execution_regions(std::move(context.result), prepared);
+    auto compiled = compile_execution_regions(std::move(regions), factory);
+    auto result = expand_execution_tasks(std::move(compiled));
+    if (options.adaptive_coalesce) for (auto &stage : result.execution.stages) {
         stage.physical_read.reset();
-        stage.shuffle_reads = analyze_physical_shuffle_reads(context.result.execution,stage).groups;
+        stage.shuffle_reads = analyze_physical_shuffle_reads(result.execution, stage).groups;
     }
-    validate_plan(context.result.execution);
-    return std::move(context.result);
+    validate_plan(result.execution);
+    return result;
 }
 } // namespace cspark::physical

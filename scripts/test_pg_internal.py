@@ -286,18 +286,32 @@ def main():
             assert oracle() == expected
             query('EXECUTE filtered(100)')
             assert client.tags == ['INSERT 0 0'] and oracle() == expected
-            for command in ['submit_write_plan', 'write_result']:
+            # Submit has no replayable client query ID. Lose its response only
+            # after durable publication, then verify the unknown outcome by operation.
+            before = head()
+            def committed_submit():
+                deadline = time.monotonic() + 10
+                while head() == before:
+                    assert time.monotonic() < deadline, 'accepted write did not publish'
+                    time.sleep(.02)
+                assert head() == before + 1
+            with master_proxy.lock:
+                master_proxy.callback_kind = 'submit_write_plan'
+                master_proxy.callback = committed_submit
+            mark = master_proxy.arm('submit_write_plan')
+            failed(insert, '08007')
+            operation = query('SHOW cspark.last_write_operation')[0][0]
+            assert operation.startswith('pg-')
+            empty_registry()
+            assert len(master_proxy.matching(mark, 'submit_write_plan')) == 1
+            assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
+            expected += source_bag
+            assert head() == before + 1 and oracle() == expected
+            for command in ['write_result']:
                 master_proxy.drops[command] = 1
                 before = head()
-                if command=='submit_write_plan':
-                    failed(insert,'08007')
-                    deadline=time.monotonic()+20
-                    while head()==before:
-                        assert time.monotonic()<deadline,'unknown submission never reached its original commit'
-                        time.sleep(.02)
-                else:
-                    query(insert)
-                    assert client.tags == ['INSERT 0 3']
+                query(insert)
+                assert client.tags == ['INSERT 0 3']
                 assert head() == before + 1
                 expected += source_bag
                 assert oracle() == expected
