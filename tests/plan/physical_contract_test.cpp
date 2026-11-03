@@ -154,8 +154,22 @@ void exchange_writer_contract() {
         if (shared) {
             check(!lowered.inline_outputs.count(producer) && lowered.outputs.count(producer),
                 "Exchange writer discarded a shared producer output");
-            check(lowered.outputs.at(producer).stage!=lowered.outputs.at(sink).stage,
-                "shared producer was overwritten by an Exchange layout");
+            const auto &raw=lowered.outputs.at(producer), &shuffled=lowered.outputs.at(sink);
+            check(raw.stage==shuffled.stage && raw.port!=shuffled.port,
+                "shared producer did not fuse into independent Shuffle outputs");
+            const auto stage=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
+                [&](const auto &value){return value.id==raw.stage;});
+            check(stage!=lowered.execution.stages.end() && decode_native_region(*stage->native_fragment).outputs.size()==2,
+                "shared writer lost native output mapping");
+            for(const auto &task:stage->tasks) {
+                const auto raw_layout=std::find_if(task.output_ports.begin(),task.output_ports.end(),
+                    [&](const auto &port){return port.port==raw.port;});
+                const auto sink_layout=std::find_if(task.output_ports.begin(),task.output_ports.end(),
+                    [&](const auto &port){return port.port==shuffled.port;});
+                check(raw_layout!=task.output_ports.end() && raw_layout->layout==OutputLayout::Single && raw_layout->buckets==1 &&
+                    sink_layout!=task.output_ports.end() && sink_layout->layout==(mode==p::ExchangeMode::Hash?OutputLayout::Hash:OutputLayout::Single) &&
+                    sink_layout->buckets==spec.buckets,"shared producer was overwritten by an Exchange layout");
+            }
         } else {
             check(lowered.inline_outputs.at(producer)==sink.node && !lowered.outputs.count(producer),
                 "Exchange writer exposed a nonexistent ordinary intermediate file");

@@ -285,7 +285,7 @@ Join、Aggregate、Window、Set、Distinct 等关系域停止继承输入顺序�
 
 普通窄依赖不是 Stage 或文件边界。分布式节点与字段/输入域合同继续保留；Stage 展开应沿同分区依赖组成一个 Map/Reduce 原生区域，仅在真正 Exchange 及结果交付边界发布输出。当前跨 Task 共享发布的遗留限制见下文。广播 build 独立准备，probe 上的连续 Source/Filter/Project/广播 Join 留在同一任务中。排序/聚合的节点内阻塞与 spill 由 DuckDB 处理，不据此逐算子建立分布式文件交接。
 
-Stage 生成采用 Spark v4.0.1 的 NarrowDependency 连续执行、ShuffleDependency 划 Stage 原则。master 先保留逐节点冻结计算与 RDD 分区映射作为编译期合同记录，沿普通依赖收集执行区域，再生成可调度的 Stage/Task；编译期记录不发布输出、不拥有 Attempt，也不成为运行时第二份输出账本。Exchange 生产侧计算直接接既定 writer，读取侧成为下一区域的外部输入；SharedBoundary 不自动形成发布边界：全部窄依赖消费能汇入同一个最终 Task、每个生产分区唯一对应该 Task 时，保留一次原生 CTE 生产与独立读取。跨 Exchange 仍沿用 Shuffle 发布；不同最终 Task 或不满足唯一分区映射、且未形成 Exchange 的共享发布仍是遗留成本，本次未消除。现有原生 Task 只允许一个输出端口；继续消除此类前置文件需要支持一次原生共享生产、多个 Shuffle 输出及其完整提交/失败合同，不能用复制求值或压成单 Task 绕过。Sort、Limit、Join、Aggregate 的本地阻塞不单独形成 Stage。
+Stage 生成采用 Spark v4.0.1 的 NarrowDependency 连续执行、ShuffleDependency 划 Stage 原则。master 先保留逐节点冻结计算与 RDD 分区映射作为编译期合同记录，沿普通依赖收集执行区域，再生成可调度的 Stage/Task；编译期记录不发布输出、不拥有 Attempt，也不成为运行时第二份输出账本。Exchange 生产侧计算直接接既定 writer，读取侧成为下一区域的外部输入；SharedBoundary 不自动形成发布边界：全部窄依赖消费能汇入同一个最终 Task、每个生产分区唯一对应该 Task 时，保留一次原生 CTE 生产与独立读取。相同生产分区到多个消费者的唯一窄依赖映射，可合并为一次原生共享生产与多个实际 Shuffle sink；各端口独立保存 Schema、布局和桶域，整个 Attempt 共同提交、失败、取消及重试。合并必须保持 DAG 无环及原始并行分区数。跨 Exchange 仍沿用 Shuffle 发布；不能满足分区映射或存在全局屏障回流的分支不强行融合，尤其 Range 须保留同一数据供屏障后路由重放。多输出恢复约束见[共享计算合同](../work-items/native-task-multi-output.md)。Sort、Limit、Join、Aggregate 的本地阻塞不单独形成 Stage。
 
 连续区域生成是必经步骤，旧 `--narrow-pipeline` 开关与可选两两组合器已经删除。区域收集不读取广播阈值或重选物理算子；已有 Hash 分区利用、自动广播及 Exchange 复用仍分别由原开关控制。Union 按分支分区域生成 Task 变体，保留 occurrence 和逻辑分区身份，不把不同分支错误配对。多输入区域在单个 Task 中同时绑定其全部输入。范围排序的实际路由/边界合同继续由既有校验负责；不能用编码能力不足或片段大小超限无声增加文件边界。
 

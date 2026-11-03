@@ -1,0 +1,185 @@
+// Fold shared narrow producers into the actual Shuffle writers. All outputs of
+// one source partition commit/retry as one Task; never clone its evaluation.
+void assemble_multi_output_regions(LoweringResult &result) {
+    for (;;) {
+        const auto &original=result.execution;
+        std::map<uint32_t,const PlanStage *> stages;
+        std::map<uint32_t,std::set<uint32_t>> consumers;
+        for (const auto &stage : original.stages) {
+            stages.emplace(stage.id,&stage);
+            for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+                if(input.producer)consumers[input.producer->stage_id].insert(stage.id);
+        }
+        const auto compatible = [&](const PlanStage &parent,const PlanStage &child) {
+            if (child.id==original.result_stage || child.table_output || child.physical_read ||
+                parent.tasks.size()!=child.tasks.size()) return false;
+            for (const auto &task : child.tasks) {
+                const auto part=std::find_if(parent.tasks.begin(),parent.tasks.end(),[&](const auto &p){return p.id==task.id;});
+                if (part==parent.tasks.end()) return false;
+                bool used=false;
+                for (const auto &port : task.input_ports) for (auto index : port.inputs) {
+                    const auto &ref=task.inputs.at(index).producer;
+                    if (!ref || ref->stage_id!=parent.id) continue;
+                    if(port.kind!=PartitionReadKind::Narrow || port.exchange || port.inputs.size()!=1 ||
+                        ref->task_id!=task.id || ref->partition) return false;
+                    used=true;
+                }
+                if(!used)return false;
+            }
+            return true;
+        };
+        const auto acyclic = [&](const std::set<uint32_t> &group) {
+            const auto owner=*group.begin();
+            const auto canonical=[&](uint32_t id){return group.count(id)?owner:id;};
+            std::map<uint32_t,std::set<uint32_t>> edges;
+            std::map<uint32_t,size_t> degrees;
+            for (const auto &stage : original.stages) degrees.emplace(canonical(stage.id),0);
+            for (const auto &stage : original.stages) for (const auto &task : stage.tasks)
+                for (const auto &port : task.input_ports) for (auto index : port.inputs) {
+                    const auto &ref=task.inputs.at(index).producer;if(!ref)continue;
+                    const auto from=canonical(ref->stage_id),to=canonical(stage.id);
+                    if(from==to) { if(port.exchange || port.kind!=PartitionReadKind::Narrow)return false; continue; }
+                    if(edges[from].insert(to).second)++degrees.at(to);
+                }
+            std::vector<uint32_t> ready;
+            for(const auto &entry : degrees)if(!entry.second)ready.push_back(entry.first);
+            size_t visited=0;
+            while(!ready.empty()) {const auto id=ready.back();ready.pop_back();++visited;
+                for(auto child : edges[id])if(!--degrees.at(child))ready.push_back(child);}
+            return visited==degrees.size();
+        };
+        std::set<uint32_t> group;
+        uint32_t owner=0;
+        for (const auto &parent : original.stages) {
+            if(parent.id==original.result_stage || parent.table_output || !parent.exchanges.empty() ||
+                parent.physical_read || consumers[parent.id].size()<2)continue;
+            std::set<uint32_t> proposed{parent.id};
+            for(auto child : consumers[parent.id])if(compatible(parent,*stages.at(child)))proposed.insert(child);
+            if(proposed.size()==1)continue;
+            if(!acyclic(proposed)) {
+                proposed={parent.id};
+                for(auto child : consumers[parent.id])if(compatible(parent,*stages.at(child))) {
+                    auto candidate=proposed;candidate.insert(child);
+                    if(acyclic(candidate))proposed=std::move(candidate);
+                }
+            }
+            if(proposed.size()==1)continue;
+            group=std::move(proposed);
+            for(auto id : group)if(id!=parent.id){owner=id;break;}
+            break;
+        }
+        if(group.empty())break;
+        using Output=std::pair<uint32_t,uint32_t>;
+        std::set<Output> required;
+        for(const auto &stage : original.stages) {
+            if(group.count(stage.id)) {
+                for(const auto &exchange : stage.exchanges)required.emplace(stage.id,exchange.port);
+                continue;
+            }
+            for(const auto &task : stage.tasks)for(const auto &input : task.inputs)
+                if(input.producer && group.count(input.producer->stage_id))
+                    required.emplace(input.producer->stage_id,input.producer->port);
+        }
+        require(!required.empty() && required.size()<=128,"multi-output region output limit");
+        std::map<Output,uint32_t> output_ports;
+        for(const auto &out : required)output_ports.emplace(out,output_ports.size());
+        PlanStage combined;combined.id=owner;
+        for(auto id : group)for(auto exchange : stages.at(id)->exchanges) {
+            exchange.port=output_ports.at({id,exchange.port});combined.exchanges.push_back(std::move(exchange));
+        }
+        std::map<std::vector<uint32_t>,uint32_t> variants;
+        for(const auto &seed : stages.at(owner)->tasks) {
+            PlanTask task;task.id=seed.id;task.partition_id=seed.partition_id;
+            NativeTaskRegion region;
+            std::vector<NativeTaskSource> sources;
+            std::map<Output,uint32_t> computed;
+            std::vector<uint32_t> key;
+            const auto collect = [&](const auto &self,uint32_t id) -> void {
+                if(computed.count({id,0}))return;
+                const auto &stage=*stages.at(id);
+                const auto found=std::find_if(stage.tasks.begin(),stage.tasks.end(),[&](const auto &p){return p.id==seed.id;});
+                require(found!=stage.tasks.end(),"multi-output partition mapping changed");
+                const auto &part=*found;
+                for(const auto &input : part.inputs)if(input.producer && group.count(input.producer->stage_id))self(self,input.producer->stage_id);
+                key.push_back(part.native_variant);
+                const auto &fragment=plan_native_fragment(stage,part);
+                NativeTaskRegion local;
+                if(is_native_region(fragment))local=decode_native_region(fragment);
+                else local.nodes.push_back({id,fragment,{}});
+                std::map<uint32_t,NativeExecutionRegionInput> bindings;
+                for(const auto &port : part.input_ports) {
+                    NativeExecutionRegionInput binding;binding.read_group=port.read_group;
+                    const auto &first=part.inputs.at(port.inputs.front()).producer;
+                    if(first && group.count(first->stage_id)) binding.node=computed.at({first->stage_id,first->port});
+                    else {
+                        binding.external=sources.size()+1;
+                        const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==port.port;});
+                        require(source!=fragment.sources.end(),"multi-output source missing");
+                        auto definition=*source;definition.port=binding.external;sources.push_back(std::move(definition));
+                        auto input=port;input.port=binding.external;input.inputs.clear();
+                        for(auto index : port.inputs){input.inputs.push_back(task.inputs.size());task.inputs.push_back(part.inputs.at(index));}
+                        task.input_ports.push_back(std::move(input));
+                    }
+                    bindings.emplace(port.port,binding);
+                }
+                const uint32_t base=region.nodes.size();
+                for(auto node : local.nodes) {
+                    if(!is_native_region(fragment)) for(const auto &port : part.input_ports) {
+                        auto binding=bindings.at(port.port);binding.port=port.port;node.inputs.push_back(binding);
+                    }
+                    else for(auto &input : node.inputs) {
+                        if(input.node)input.node+=base;
+                        else {const auto port=input.port;input=bindings.at(input.external);input.port=port;}
+                    }
+                    region.nodes.push_back(std::move(node));
+                }
+                if(local.outputs.empty())computed.emplace(Output{id,0},region.nodes.size());
+                else for(const auto &out : local.outputs)computed.emplace(Output{id,out.port},base+out.node);
+            };
+            for(auto id : group)collect(collect,id);
+            for(const auto &out : required) {
+                region.outputs.push_back({output_ports.at(out),computed.at(out)});
+                const auto &stage=*stages.at(out.first);
+                const auto part=std::find_if(stage.tasks.begin(),stage.tasks.end(),[&](const auto &p){return p.id==seed.id;});
+                const auto layout=std::find_if(part->output_ports.begin(),part->output_ports.end(),[&](const auto &p){return p.port==out.second;});
+                require(layout!=part->output_ports.end(),"multi-output layout missing");
+                auto output=*layout;output.port=output_ports.at(out);task.output_ports.push_back(std::move(output));
+            }
+            std::vector<size_t> uses(region.nodes.size());
+            for(const auto &node : region.nodes)for(const auto &input : node.inputs)if(input.node)++uses.at(input.node-1);
+            for(const auto &out : region.outputs)++uses.at(out.node-1);
+            for(size_t n=0;n<uses.size();++n)if(uses[n]>1)region.nodes[n].shared=true;
+            auto variant=variants.find(key);
+            if(variant==variants.end()) {
+                const uint32_t index=combined.native_fragment?combined.native_variants.size()+1:0;
+                auto fragment=make_native_region(std::move(region),std::move(sources));
+                if(!combined.native_fragment)combined.native_fragment=std::move(fragment);
+                else combined.native_variants.push_back(std::move(fragment));
+                variant=variants.emplace(std::move(key),index).first;
+            }
+            task.native_variant=variant->second;combined.tasks.push_back(std::move(task));
+        }
+        ExecutionPlan execution=copy_plan_header(original);
+        for(const auto &stage : original.stages) {
+            if(group.count(stage.id))continue;
+            auto copy=stage;
+            for(auto &task : copy.tasks)for(auto &input : task.inputs)if(input.producer && group.count(input.producer->stage_id)) {
+                auto &ref=*input.producer;ref.port=output_ports.at({ref.stage_id,ref.port});ref.stage_id=owner;
+            }
+            execution.stages.push_back(std::move(copy));
+        }
+        execution.stages.push_back(std::move(combined));
+        for(auto output=result.outputs.begin();output!=result.outputs.end();) {
+            auto &value=output->second;
+            if(!group.count(value.stage)){++output;continue;}
+            const auto found=output_ports.find({value.stage,value.port});
+            if(found==output_ports.end()) {result.inline_outputs[output->first]=output->first.node;output=result.outputs.erase(output);continue;}
+            value.stage=owner;value.port=found->second;
+            for(auto &partition : value.partitions)for(auto &ref : partition.second){ref.stage_id=owner;ref.port=found->second;}
+            ++output;
+        }
+        for(auto &trace : result.traces)if(group.count(trace.stage)){trace.stage=owner;trace.ports.clear();}
+        execution.strategy_reason+=" / shared-multi-output";
+        result.execution=std::move(execution);
+    }
+}

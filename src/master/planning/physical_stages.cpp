@@ -588,6 +588,7 @@ struct ComputationContext : VisitContext {
     }
 };
 #include "physical_stage_regions.inc"
+#include "physical_multi_output_regions.inc"
 class PhysicalLoweringVisitor final : public UnavailablePhysicalNodeVisitor {
     static ComputationContext &get(VisitContext &c) { return static_cast<ComputationContext &>(c); }
 public:
@@ -682,6 +683,7 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
     }
     validate_plan(context.result.execution);
     assemble_execution_regions(context.result, prepared);
+    assemble_multi_output_regions(context.result);
     // Re-derive after every Stage composition. Optional read metadata is not
     // inherited by shape and cannot disappear merely because a writer is fused.
     if (options.adaptive_coalesce) for (auto &stage : context.result.execution.stages) {

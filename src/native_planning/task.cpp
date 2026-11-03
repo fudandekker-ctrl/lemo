@@ -1,3 +1,12 @@
+#include <duckdb/main/query_result_stream.hpp>
+#include <duckdb/common/vector/flat_vector.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/parser/tableref/table_function_ref.hpp>
+#include <duckdb/parser/query_node/set_operation_node.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/expression/comparison_expression.hpp>
+#include <duckdb/parser/expression/conjunction_expression.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/planner.hpp>
@@ -25,7 +34,6 @@
 #include <stdexcept>
 #include <algorithm>
 #include <mutex>
-#include <duckdb/main/query_result_stream.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/parser/tableref/subqueryref.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
@@ -278,6 +286,56 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     return result;
 }
 namespace {
+// A runtime-only batch adapter at an actual Shuffle output. DuckDB owns
+// pipelines, CTE consumption, scheduling and error/cancellation propagation.
+struct ShuffleSinkState : d::GlobalSinkState { uint64_t rows=0; };
+class PhysicalShuffleSink : public d::PhysicalOperator {
+public:
+    PhysicalShuffleSink(d::PhysicalPlan &plan,NativeTaskOutputSink sink)
+        : d::PhysicalOperator(plan,d::PhysicalOperatorType::EXTENSION,{d::LogicalType::BIGINT},1),sink_(std::move(sink)) {}
+    d::unique_ptr<d::GlobalSinkState> GetGlobalSinkState(d::ClientContext &) const override {
+        return d::make_uniq<ShuffleSinkState>();
+    }
+    bool IsSink() const override { return true; }
+    bool IsSource() const override { return true; }
+    bool SinkOrderDependent() const override { return true; }
+    d::SinkResultType Sink(d::ExecutionContext &,d::DataChunk &batch,d::OperatorSinkInput &input) const override {
+        // ParallelSink remains false. No additional collection, scheduler or
+        // consumer buffer between the native pipeline and this Shuffle writer.
+        sink_.append(batch);input.global_state.Cast<ShuffleSinkState>().rows+=batch.size();
+        return d::SinkResultType::NEED_MORE_INPUT;
+    }
+protected:
+    d::SourceResultType GetDataInternal(d::ExecutionContext &,d::DataChunk &chunk,d::OperatorSourceInput &) const override {
+        *d::FlatVector::GetDataMutable<int64_t>(chunk.data[0])=sink_state->Cast<ShuffleSinkState>().rows;
+        chunk.SetCardinality(1);return d::SourceResultType::FINISHED;
+    }
+private:
+    NativeTaskOutputSink sink_;
+};
+class LogicalShuffleSink : public d::LogicalExtensionOperator {
+public:
+    LogicalShuffleSink(d::TableIndex index,NativeTaskOutputSink sink,d::unique_ptr<d::LogicalOperator> child)
+        : index_(index),sink_(std::move(sink)) {
+        child->ResolveOperatorTypes();
+        const auto bindings=child->GetColumnBindings();
+        for(size_t i=0;i<bindings.size();++i)expressions.push_back(
+            d::make_uniq<d::BoundColumnRefExpression>(child->types[i],bindings[i]));
+        children.push_back(std::move(child));types={d::LogicalType::BIGINT};
+    }
+    d::string GetExtensionName() const override { return "cspark_shuffle_sink"; }
+    bool SupportSerialization() const override { return false; }
+    d::vector<d::ColumnBinding> GetColumnBindings() override { return GenerateColumnBindings(index_,1); }
+    d::vector<d::TableIndex> GetTableIndex() const override { return {index_}; }
+    d::PhysicalOperator &CreatePlan(d::ClientContext &,d::PhysicalPlanGenerator &planner) override {
+        auto &sink=planner.Make<PhysicalShuffleSink>(sink_);sink.children.push_back(planner.CreatePlan(*children[0]));return sink;
+    }
+protected:
+    void ResolveTypes() override { types={d::LogicalType::BIGINT}; }
+private:
+    d::TableIndex index_;
+    NativeTaskOutputSink sink_;
+};
 // Parquet's LazyMultiFileList retains its binding ClientContext. Keep every
 // region binding context alive for the outer query, including deferred scans.
 struct RegionConnections : d::ClientContextState {
@@ -289,7 +347,8 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &, const Nativ
     const std::vector<NativeFileInput> &, const RegionPlans &, bool,
     std::map<d::TableIndex,uint32_t> * = nullptr);
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
-    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata) {
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
+    const NativeTaskOutputFactory &outputs = {}) {
     const auto region = decode_native_region(fragment);
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("cspark_execution_region_connections_v1");
     lifetime->connections.clear();
@@ -343,7 +402,31 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     }
     // The local optimizer must retain the selected Join associations throughout
     // the region, just as it already does for a selected broadcast Map tree.
-    auto root = std::move(plans.back()->root);
+    inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
+    d::unique_ptr<d::LogicalOperator> root;
+    std::map<d::TableIndex,uint32_t> root_references;
+    if (!region.outputs.empty() && !metadata) {
+        if (!outputs) throw std::invalid_argument("multi-output region requires Shuffle sinks");
+        connection.context->RunFunctionInTransaction([&] {
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        d::vector<d::unique_ptr<d::LogicalOperator>> sinks;
+        // Share the binder's index space across the independent native tails.
+        for (const auto &out : region.outputs) {
+            auto plan=copy_native_logical_plan(*binder,*plans.at(out.node-1));
+            root_references.insert(plan.shared_references.begin(),plan.shared_references.end());
+            plan.root->ResolveOperatorTypes();
+            auto sink=outputs(out.port,plan.types);
+            if (!sink.append) throw std::invalid_argument("missing Shuffle output sink");
+            sinks.push_back(d::make_uniq<LogicalShuffleSink>(binder->GenerateTableIndex(),std::move(sink),std::move(plan.root)));
+        }
+        root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),1,std::move(sinks),
+            d::LogicalOperatorType::LOGICAL_UNION,true);
+        root->ResolveOperatorTypes();
+        });
+    } else {
+        const auto selected=region.outputs.empty()?plans.size()-1:region.outputs.front().node-1;
+        root=std::move(plans.at(selected)->root); root_references=plans.at(selected)->shared_references;
+    }
     // Producer copies may rebind registered source proxies in this context.
     inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
     if (!definitions.empty()) connection.context->RunFunctionInTransaction([&] {
@@ -371,7 +454,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
             visit(visit,tree);
             if (found != references.size()) throw std::invalid_argument("region shared reference lost");
         };
-        bind_references(*root, plans.back()->shared_references);
+        bind_references(*root, root_references);
         for (auto &entry : producers) bind_references(*entry.second.root, entry.second.shared_references);
         // Topological nesting gives each producer exactly one owner, including
         // producers that themselves consume an earlier shared computation.
@@ -382,7 +465,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
                 d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
         }
         root->ResolveOperatorTypes();
-        d::Planner::VerifyPlan(*connection.context, root);
+        if (!outputs) d::Planner::VerifyPlan(*connection.context, root);
     });
     std::vector<std::pair<const d::LogicalOperator *,size_t>> pending{{root.get(),1}};
     while (!pending.empty()) {
@@ -593,7 +676,9 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
 }
 } // namespace
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
-    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs) {
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
+    const NativeTaskOutputFactory &outputs) {
+    if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs);
     return restore_task_node(connection, fragment, inputs, {}, false);
 }
 } // namespace cspark

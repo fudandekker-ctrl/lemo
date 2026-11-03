@@ -62,7 +62,7 @@ Worker `BroadcastInputCache` 在通用任务私有内存分配之前按 `(query,
 
 `NetworkClient.broadcast_lifecycle` / Worker `BroadcastLifecycle` 提供 incarnation 围栏下的对象级驱逐/退役交接；返回 `closed` 或 `draining`，后者需重试核对，不能当作围栏已安装或副本已删除。该操作与查询/注册清理共用 cleanup claim，锁外执行文件删除；查询已关闭但仍排空时继续回复 draining，避免查询最终清理后重新插入退役标记。调用者须先停止给新 Task 绑定将退役的版本；RPC 只核对共享缓存的读者与删除；私有回退副本继续由原 Task 生命周期回收。RPC 不选择有效版本、不取消业务 Task，也不触发重算。当前 Coordinator 在查询结束统一清理，没有新增基于下游完成的提前退役策略。对象退役和删除完成不能混为一谈。
 
-本地驱逐后沿同一固定内容重新获取；加载时摘要不符或单个地址不可达先沿固定备用地址处理；全部合法来源不可用才按原输入编号交现有 `input_lost` / DAG 修复。资源准入失败与消费者取消不报生产数据丢失。OutputTracker 仍决定当前有效选中输出；DAG 仍核对陈旧失败、失效范围和精确补算。替代 Attempt 形成新版本，旧缓存不能自行延长旧选中输出的有效性；已经验收的下游不因随后退役而撤销。
+本地驱逐后沿同一固定内容重新获取；加载时摘要不符或单个地址不可达先沿固定备用地址处理；全部合法来源不可用才按原输入编号交现有 `input_lost` / DAG 修复。资源准入失败与消费者取消不报生产数据丢失。OutputTracker 仍决定当前有效选中输出；DAG 仍核对陈旧失败、失效范围和精确补算。替代 Attempt 形成新版本，旧缓存不能自行延长旧选中输出的有效性；普通单输出路径已验收下游不因随后退役而撤销；多输出共享计算按下述一致性回滚合同撤销全部传递下游候选。
 
 固定上游依据为 Spark **v4.0.1** 的 [BroadcastManager](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/broadcast/BroadcastManager.scala)（ID/缓存）、[TorrentBroadcast](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/broadcast/TorrentBroadcast.scala) 的 `readBroadcastBlock`/按 ID 的加载锁、分块验证与存储，[Broadcast](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/broadcast/Broadcast.scala) 的 `unpersist`/`destroy` 区分，以及 [BroadcastSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/broadcast/BroadcastSuite.scala) 的惰性获取、并发对象实例共享、磁盘缓存和驱逐后复用/退役后拒绝场景；均静态阅读，未运行上游测试。采用稳定身份、单次加载、介质共享及有效性/驻留分离；cspark 保留 Worker 生产 payload、显式预算/RAII 和原查询围栏，不迁移 Driver 集中物化、JVM 弱引用或 GC 清理。本轮不实现多节点副本登记/再次分发、DuckDB 解码或 Join 执行对象共享，也不声明迁移 Spark MemoryStore 的全部淘汰、网络重试和 SQL BroadcastExchange 机制。
 
@@ -299,7 +299,7 @@ Dataset 到 RDD 是分布式规划，不是把一个类改名。一个数据转�
 | Attempt | 一次 Task 执行身份、节点绑定及运行状态 | 改写 Task 的计算语义 |
 | 有效物化结果 | 已选 Attempt 的完整输出、位置、摘要与统计 | 另一份计算定义或输出选择策略 |
 
-多输入、分支与共享引用由分布式规划明确；每个 Task 只执行一个输出端口，该端口可以包含多个分区文件。正常 PG 提交 NativeQuery，固定 Binder/Planner/Optimizer 处理关系语义，master 生成分布要求、Exchange、Stage 和原生任务片段；来源元数据使用独立 SourceBinding。查询描述、计划与 Task 各自承担相应的版本、字段及区域校验；Worker 只执行固定原生片段，不建立第二套 SQL 规划入口。
+多输入、分支与共享引用由分布式规划明确；同一 Task 可执行多个输出端口，每个端口可以包含多个分区文件，全部端口作为一个候选 Attempt 提交与重试。正常 PG 提交 NativeQuery，固定 Binder/Planner/Optimizer 处理关系语义，master 生成分布要求、Exchange、Stage 和原生任务片段；来源元数据使用独立 SourceBinding。查询描述、计划与 Task 各自承担相应的版本、字段及区域校验；Worker 只执行固定原生片段，不建立第二套 SQL 规划入口。
 
 ### Dependency、Exchange 与 Stage：采用 Spark 机制
 
@@ -317,7 +317,7 @@ Exchange 的分布语义与具体传输方式分开。Hash 与需要跨分区收
 
 纯计算的共享引用可以按明确规划重复展开或共享；副作用、非确定性与重试须遵守原语义。Stage 规划不申请资源，不选择 Worker，不因下游运行失败修改 RDD 定义。
 
-同一固定 RDD 输出的相同 Exchange 契约（种类、桶数和字段键）使用同一 Exchange 身份及生产 Stage；不同来源输出或分布要求不得合并。各消费者保留自己的读取端口和父分区映射，共享生产不等于合并消费次数，分支汇合必须保留袋语义。已完成的独立分支可继续使用其有效输出；修复只补缺失生产任务，并沿原图重新绑定选中 Attempt，不按消费者数量重复修复共享生产者。
+同一固定 RDD 输出的相同 Exchange 契约（种类、桶数和字段键）使用同一 Exchange 身份及生产 Stage；不同来源输出或分布要求不得合并。各消费者保留自己的读取端口和父分区映射，共享生产不等于合并消费次数，分支汇合必须保留袋语义。已完成的独立分支可继续使用其有效输出；多输出共享生产者失效时，所有传递下游候选及旧 TaskSet 轮次一并撤销，防止重试前后求值混用。修复只补缺失生产任务，并沿原图重新绑定选中 Attempt，不按消费者数量重复修复共享生产者。
 
 基础 RDD/Stage 定义固定分区计算与依赖，AQE 按[master 契约](master.md#adaptive-plan-evolution)对未执行域形成显式修订；不能由某项运行时策略反向定义基础模型，也不能在基础调度中隐式改变计算。
 

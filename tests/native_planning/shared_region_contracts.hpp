@@ -1,5 +1,6 @@
 #pragma once
 #include <duckdb/planner/operator/logical_limit.hpp>
+#include "cspark/worker/task_execution.hpp"
 // Exercise the Task region adapter, including nested owners and native demand.
 inline void verify_shared_region_execution(const std::filesystem::path &directory) {
     namespace d = duckdb;
@@ -68,6 +69,79 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     codec::fails([&]{(void)make_native_region(forged,region.sources);},"without native sharing");
     forged=decode_native_region(region); forged.nodes.back().shared=true;
     codec::fails([&]{(void)make_native_region(forged,region.sources);},"root cannot");
+    // Two actual Shuffle outputs with different schemas and bucket domains.
+    const Schema text_schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
+    auto text_plan=plan_native_query(compiler,codec::parse(compiler,
+        "SELECT k,CAST(v AS VARCHAR) s FROM cspark_fragment_input_1()"));
+    const auto text=native_task_fragment(serialize_native_fragment(compiler,text_plan),
+        {{1,"shared-region",schema}},text_schema);
+    auto multi=make_native_region({{{1,producer,{{1,0,1,{}}},true},
+        {2,identity,{{1,1,0,{}}}},{3,text,{{1,1,0,{}}}}},{{0,2},{1,3}}},{{1,"shared-region",schema}});
+    TaskSpec task;task.identity={"shared-multi-output",1,0,0};task.output_directory=directory/"shared-multi-output";
+    task.native_fragment=multi;task.inputs={{file,std::filesystem::file_size(file)}};
+    task.input_ports={{1,{0}}};task.output_ports={{0,OutputLayout::Hash,7,0,1},{1,OutputLayout::Hash,3,0,1}};
+    const auto roundtrip=decode_task_spec(encode_task_spec(task));
+    check(roundtrip.native_fragment->payload==multi.payload && roundtrip.output_ports.size()==2,
+        "multi-output Task protocol changed native output mapping");
+    execute_task(task);const auto published=accept_result(task);
+    check(published.outputs.size()==10,"multi-output Task lost a bucket or output");
+    const auto read_port=[&](uint32_t port) {
+        std::string files="[";
+        for(const auto &output:published.outputs)if(output.port==port) {
+            if(files.size()>1)files+=",";files+=sql_string(output.path.string());
+        }
+        files+="]";return "read_parquet("+files+")";
+    };
+    auto equal=compiler.Query("SELECT k,CAST(v AS VARCHAR) FROM "+read_port(0)+
+        " EXCEPT ALL SELECT k,s FROM "+read_port(1));
+    check(codec::collect(*equal).empty(),"shared multi-output producer evaluated random() twice");
+    auto counts=compiler.Query("SELECT count(*) FROM "+read_port(0)+" UNION ALL SELECT count(*) FROM "+read_port(1));
+    check(codec::collect(*counts)==codec::Rows{{"4097"},{"4097"}},"multi-output bags differ");
+    // Incremental plan validation must keep aliases for cached nonzero ports.
+    auto same_schema=decode_native_region(multi);same_schema.nodes[2].fragment=identity;
+    ExecutionPlan plan;plan.partition_count=1;plan.result_stage=2;
+    PlanStage shared;shared.id=1;shared.native_fragment=make_native_region(same_schema,multi.sources);
+    PlanTask shared_task;shared_task.id=0;shared_task.inputs={PlanInput{"file://"+file.string(),{},false}};
+    shared_task.input_ports={{1,{0},PartitionReadKind::Source,0}};
+    shared_task.output_ports={{0,OutputLayout::Single,1,0,0},{1,OutputLayout::Single,1,0,0}};shared.tasks={shared_task};
+    const auto join_consumer=[&](const std::string &suffix) {
+        return fragment("SELECT a.k,a.v FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k"+suffix,
+            {{1,"shared-region",schema},{2,"shared-region",schema}});
+    };
+    PlanStage consumer;consumer.id=2;consumer.native_fragment=join_consumer("");
+    PlanTask consumer_task;consumer_task.id=0;consumer_task.inputs={
+        PlanInput{{},ProducerPartition{1,0,0,0}},PlanInput{{},ProducerPartition{1,0,0,1}}};
+    consumer_task.input_ports={{1,{0},PartitionReadKind::Narrow,0},{2,{1},PartitionReadKind::Narrow,0}};
+    consumer_task.output_ports={{0,OutputLayout::Single,1,0,0}};consumer.tasks={consumer_task};
+    plan.stages={shared,consumer};const auto base=make_plan_snapshot(plan,"multi-cache");
+    (void)make_plan_snapshot(plan,"multi-cache",base);
+    plan.stages[1].native_fragment=join_consumer(" WHERE a.k>0");
+    (void)make_plan_snapshot(plan,"multi-cache",base);
+    auto malformed=task;malformed.output_ports.pop_back();
+    codec::fails([&]{validate_task_spec(malformed);},"output");
+    // Failure after any private output has begun must publish no partial port.
+    auto failing_region=decode_native_region(multi);failing_region.nodes[2].fragment=throwing;
+    auto failed=task;failed.identity.attempt_id=1;failed.output_directory=directory/"shared-multi-failed";
+    failed.native_fragment=make_native_region(failing_region,multi.sources);
+    codec::fails([&]{execute_task(failed);},"Conversion");
+    check(!std::filesystem::exists(failed.output_directory) &&
+        !std::filesystem::exists(failed.output_directory.string()+".tmp"),"failed Task exposed partial output");
+    DuckDBExecutor cancelled((directory/"shared-cancel-spill").string());cancelled.request_stop();
+    auto stopped=task;stopped.identity.attempt_id=2;stopped.output_directory=directory/"shared-multi-cancelled";
+    bool interrupted=false;try {execute_task(stopped,&cancelled);}catch(const std::exception &) {interrupted=true;}
+    check(interrupted && !std::filesystem::exists(stopped.output_directory) &&
+        !std::filesystem::exists(stopped.output_directory.string()+".tmp"),"cancelled Task exposed partial output");
+    d::Connection cancel_pipeline(database);size_t cancellation_batches=0;
+    auto cancel_root=restore_native_task(cancel_pipeline,multi,{{1,{file.string()},false,{}}},
+        [&](uint32_t,const d::vector<d::LogicalType> &) {
+            return NativeTaskOutputSink{[&](d::DataChunk &) {
+                ++cancellation_batches;cancel_pipeline.Interrupt();
+            }};
+        });
+    auto cancelled_result=cancel_pipeline.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(cancel_root)));
+    if(!cancelled_result->HasError())while(auto batch=cancelled_result->Fetch())if(!batch->size())break;
+    check(cancellation_batches && cancelled_result->HasError(),"multi-output native sinks ignored cancellation");
+    std::filesystem::remove_all(task.output_directory);
     std::filesystem::remove(file);
     std::cout << "PASS shared region single evaluation, nested owners and demand errors" << std::endl;
 }

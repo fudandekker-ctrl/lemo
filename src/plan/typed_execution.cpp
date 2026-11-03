@@ -15,6 +15,7 @@ public:
     struct Stage {
         PlanStage original;
         std::vector<PlanStage> expanded;
+        std::map<uint32_t,uint32_t> output_nodes;
         std::map<uint32_t, std::shared_ptr<const NativeTaskRegion>> regions;
         std::map<uint32_t, std::shared_ptr<const StageTaskBase>> task_bases;
     };
@@ -114,8 +115,8 @@ void validate_output_action(const ExecutionPlan &plan, bool table_files) {
 void validate_output_action(const ExecutionPlanSnapshot &plan, bool table_files) {
     check_output_action(plan.plan(),table_files);
 }
-const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
-    if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
+Schema stage_output_schema(const PlanStage &stage, uint32_t port) {
+    if (stage.native_fragment) return port ? native_output_fragment(*stage.native_fragment,port).output_schema : stage.native_fragment->output_schema;
     throw std::invalid_argument("native Stage fragment required");
 }
 
@@ -172,6 +173,8 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         require(part.id < UINT32_MAX, "cached Stage identity exhausted");
         next = std::max(next, part.id + 1);
     }
+    std::map<std::pair<uint32_t,uint32_t>,uint32_t> output_aliases;
+    std::vector<std::shared_ptr<ExecutionPlanValidation::Stage>> new_proofs;
     for (const auto &stage : plan.stages) {
         require(stage.native_fragment.has_value(), "missing Stage computation");
         const ExecutionPlanValidation::Stage *previous = nullptr;
@@ -181,12 +184,13 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         }
         if (previous && plan_comparison_detail::Comparison::same(stage,previous->original)) {
             const auto proof = base->stages.at(stage.id);
+            for (const auto &out : proof->output_nodes) output_aliases[{stage.id,out.first}]=out.second;
             expanded.stages.insert(expanded.stages.end(),proof->expanded.begin(),proof->expanded.end());
             if (result) result->stages.emplace(stage.id,proof);
             continue;
         }
         auto proof = std::make_shared<ExecutionPlanValidation::Stage>();
-        proof->original = stage;
+        proof->original = stage; new_proofs.push_back(proof);
         for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant) {
             const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
             const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
@@ -231,11 +235,19 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
             }
             const auto &region = *cached->second;
             for (size_t n = 0; n < region.nodes.size(); ++n) {
-                const auto &node = region.nodes[n]; const bool root = n + 1 == region.nodes.size();
+                const auto &node = region.nodes[n];
+                const auto root_node=region.outputs.empty()?region.nodes.size():region.outputs.front().node;
+                const bool root = n+1==root_node;
+                std::optional<uint32_t> output_port;
+                if (region.outputs.empty()) { if(root)output_port=0; }
+                else for (const auto &out : region.outputs) if(out.node==n+1) output_port=out.port;
                 auto identity = identities.find(node.identity);
                 if (identity == identities.end()) {
                     require(next < UINT32_MAX, "region proof identity exhausted");
-                    identity = identities.emplace(node.identity, root ? stage.id : next++).first;
+                    uint32_t selected = root ? stage.id : next++;
+                    if (!root && output_port && previous && previous->output_nodes.count(*output_port))
+                        selected=previous->output_nodes.at(*output_port);
+                    identity = identities.emplace(node.identity,selected).first;
                 }
                 auto &computation = computations[node.identity];
                 computation.id = identity->second;
@@ -268,15 +280,38 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
                     }
                     part.input_ports.push_back(std::move(input));
                 }
-                part.output_ports = root ? task.output_ports : std::vector<TaskOutputPort>{{0,OutputLayout::Single,1,0,0}};
+                part.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                if (output_port) {
+                    const auto out=std::find_if(task.output_ports.begin(),task.output_ports.end(),
+                        [&](const auto &value){return value.port==*output_port;});
+                    require(out!=task.output_ports.end(),"region output contract missing");
+                    part.output_ports={*out}; part.output_ports.front().port=0;
+                    const auto alias=output_aliases.emplace(std::make_pair(stage.id,*output_port),computation.id);
+                    require(alias.second || alias.first->second==computation.id,"region variants change output computation identity");
+                    proof->output_nodes.emplace(*output_port,computation.id);
+                    computation.exchanges.clear();
+                    for (auto exchange : stage.exchanges) if(exchange.port==*output_port) {
+                        exchange.port=0; computation.exchanges.push_back(std::move(exchange));
+                    }
+                    if (root) computation.table_output=stage.table_output;
+                }
                 computation.tasks.push_back(std::move(part));
-                if (root) { computation.exchanges = stage.exchanges; computation.table_output = stage.table_output; }
             }
         }
         for (auto &entry : computations) expanded.stages.push_back(std::move(entry.second));
         proof->expanded.assign(expanded.stages.begin()+begin,expanded.stages.end());
         if (result) require(result->stages.emplace(stage.id,std::move(proof)).second,"duplicate region Stage");
     }
+    const auto rebind_outputs = [&](std::vector<PlanStage> &stages) {
+        for (auto &stage : stages) for (auto &task : stage.tasks) for (auto &input : task.inputs) {
+            if (!input.producer) continue;
+            auto &ref=*input.producer;
+            const auto found=output_aliases.find({ref.stage_id,ref.port});
+            if (found!=output_aliases.end()) { ref.stage_id=found->second; ref.port=0; }
+        }
+    };
+    rebind_outputs(expanded.stages);
+    for (auto &proof : new_proofs) rebind_outputs(proof->expanded);
     return expanded;
 }
 ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &plan) {

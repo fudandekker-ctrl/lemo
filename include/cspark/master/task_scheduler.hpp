@@ -65,6 +65,8 @@ public:
     bool supports_task_locked(const TaskSpec &spec) const;
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
+    // Fence selections and retire in-flight work for superseded Stage rounds.
+    void retire_stages(const std::set<uint32_t> &stages);
     void abandon(bool cancelled);
     // Cleanup remains available after cancellation/retirement. Coordinator owns
     // retries and reports confirmation to the authoritative resource ledger.

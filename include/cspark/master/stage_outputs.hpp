@@ -23,6 +23,7 @@ public:
     std::vector<uint32_t> missing(uint32_t stage) const;
     void commit(uint32_t stage, uint64_t stage_round = 0);
     bool invalidate(const TaskIdentity &identity);
+    std::vector<TaskIdentity> stage_identities(uint32_t stage) const;
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
     std::vector<SelectedStageOutput> completed(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const { return tracker_.materialization(stage); }

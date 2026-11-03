@@ -76,24 +76,43 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     check_path(spec.output_directory);
     require(spec.inputs.size() <= max_entries && spec.input_ports.size() == fragment->sources.size(),
         "native fragment input count mismatch");
-    require(spec.output_ports.size() == 1 && spec.output_ports[0].port == 0, "native fragment requires one output port");
-    const auto &output = spec.output_ports[0];
-    require(output.partition == 0, "native output partition must be zero");
-    if (output.layout == OutputLayout::Single)
-        require(output.buckets == 1 && output.key_fields.empty(), "invalid native Single output");
-    else {
-        require(fragment->format_version >= 2 && (output.layout == OutputLayout::Hash || (output.layout==OutputLayout::Range && fragment->range && fragment->range->role==NativeRangeRole::Route && output.buckets==fragment->range->buckets)) &&
-            output.buckets && output.buckets <= 4096, "unsupported native Hash output");
-        for (auto id : output.hash_fields())
-            require(std::any_of(fragment->output_schema.begin(), fragment->output_schema.end(),
+    require(!spec.output_ports.empty() && spec.output_ports.size() <= 128, "native output count");
+    std::set<uint32_t> output_ports;
+    const auto region = is_native_region(*fragment) ? decode_native_region(*fragment) : NativeTaskRegion{};
+    require(spec.output_ports.size() == (region.outputs.empty() ? 1 : region.outputs.size()), "native output coverage");
+    for (const auto &output : spec.output_ports) {
+        require(output_ports.insert(output.port).second, "duplicate native output port");
+        const NativeTaskFragment *leaf_ptr=fragment;
+        if (!region.nodes.empty()) {
+            const auto found=std::find_if(region.outputs.begin(),region.outputs.end(),
+                [&](const auto &value){return value.port==output.port;});
+            require(region.outputs.empty()?output.port==0:found!=region.outputs.end(),"unknown native output port");
+            leaf_ptr=&region.nodes.at(region.outputs.empty()?region.nodes.size()-1:found->node-1).fragment;
+        } else require(!output.port,"unknown native output port");
+        const auto &leaf=*leaf_ptr;
+        require(output.partition == 0, "native output partition must be zero");
+        if (output.layout == OutputLayout::Single)
+            require(output.buckets == 1 && output.key_fields.empty(), "invalid native Single output");
+        else {
+            require(leaf.format_version >= 2 && (output.layout == OutputLayout::Hash ||
+                (output.layout == OutputLayout::Range && leaf.range && leaf.range->role == NativeRangeRole::Route &&
+                 output.buckets == leaf.range->buckets)) && output.buckets && output.buckets <= 4096,
+                "unsupported native partitioned output");
+            for (auto id : output.hash_fields()) require(std::any_of(leaf.output_schema.begin(),leaf.output_schema.end(),
                 [&](const auto &f) { return f.id == id; }), "invalid native Hash key");
+        }
+        if (leaf.range) {
+            const auto &range = *leaf.range;
+            if (range.role == NativeRangeRole::Route) require(output.layout == OutputLayout::Range &&
+                output.buckets == range.buckets && output.single_key() == leaf.output_schema[range.bucket_column].id,
+                "native Range Route output layout");
+            else require(output.layout == OutputLayout::Single, "native Range Sort/Bounds output layout");
+        }
     }
-    if(fragment->range){const auto &range=*fragment->range;
-        if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.single_key()==fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
-        else require(output.layout==OutputLayout::Single,"native Range Sort/Bounds output layout");}
+    const auto &output = spec.output_ports.front();
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
-        require(table.port==output.port && output.layout==OutputLayout::Single &&
+        require(spec.output_ports.size()==1 && table.port==output.port && output.layout==OutputLayout::Single &&
             table.schema.size()==fragment->output_schema.size(),"invalid native table output layout/width");
         for(size_t i=0;i<table.schema.size();++i)
             require(table.schema[i].id<=INT32_MAX && table.schema[i].type==fragment->output_schema[i].type,
@@ -522,8 +541,8 @@ bool is_native_region(const NativeTaskFragment &fragment) { return fragment.form
 NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     require(is_native_region(fragment), "not a native execution region");
     std::istringstream in(fragment.payload);
-    field(in, "CSPARK_REGION"); const auto version=number(in,2);
-    require(version==1 || version==2,"unsupported region version");
+    field(in, "CSPARK_REGION"); const auto version=number(in,3);
+    require(version>=1 && version<=3,"unsupported region version");
     const auto count = number(in, 128); require(count >= 1, "region requires a computation");
     NativeTaskRegion result;
     std::set<uint32_t> used_nodes, used_external, identities;
@@ -532,7 +551,7 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
         // Check the nested version before invoking the recursive public decoder.
         std::istringstream header(encoded); field(header, "native_fragment");
         const auto leaf_format=number(header,30);require(leaf_format>=1 && leaf_format!=26,"nested region is forbidden");
-        require(!shared || n < count, "region root cannot be a shared reference");
+        require(version==3 || !shared || n < count, "region root cannot be a shared reference");
         NativeExecutionRegionNode node; node.shared=shared; node.identity = identity; require(identity && identities.insert(identity).second, "region computation identity missing or repeated"); node.fragment = decode_native_task_fragment(encoded);
         field(in, "inputs"); const auto inputs = number(in, 128);
         require(inputs == node.fragment.sources.size(), "region node input count");
@@ -563,24 +582,50 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
         }
         result.nodes.push_back(std::move(node));
     }
+    if (version >= 3) {
+        field(in,"outputs"); const auto outputs = number(in,128); require(outputs, "region requires outputs");
+        std::set<uint32_t> ports, roots;
+        for (uint32_t i=0;i<outputs;++i) {
+            const auto port=number(in,127), node=number(in,count);
+            require(node && ports.insert(port).second && roots.insert(node).second,"duplicate/invalid region output");
+            require(used_nodes.insert(node).second || result.nodes.at(node-1).shared,
+                "region output repeats a computation without native sharing");
+            result.outputs.push_back({static_cast<uint32_t>(port),static_cast<uint32_t>(node)});
+        }
+        require(result.outputs.front().port == 0, "region requires output zero first");
+    } else used_nodes.insert(count);
     end(in);
-    require(used_nodes.size() + 1 == count && used_external.size() == fragment.sources.size(), "region has unreachable computations or inputs");
-    require(result.nodes.back().fragment.output_schema == fragment.output_schema, "region envelope differs from root output");
+    require(used_nodes.size() == count && used_external.size() == fragment.sources.size(), "region has unreachable computations or inputs");
+    const auto root = result.outputs.empty() ? count : result.outputs.front().node;
+    require(result.nodes.at(root-1).fragment.output_schema == fragment.output_schema, "region envelope differs from root output");
     return result;
 }
 NativeTaskFragment make_native_region(NativeTaskRegion region, std::vector<NativeTaskSource> sources) {
     require(!region.nodes.empty() && region.nodes.size() <= 128, "region computation count");
     NativeTaskFragment result;
     result.format_version = 26; result.engine_version = "v2.0.0"; result.build_id = native_fragment_build_id;
-    result.sources = std::move(sources); result.output_schema = region.nodes.back().fragment.output_schema;
-    std::ostringstream out; out << "CSPARK_REGION 2 " << region.nodes.size() << '\n';
+    result.sources = std::move(sources); result.output_schema = region.nodes.at(region.outputs.empty()?region.nodes.size()-1:region.outputs.front().node-1).fragment.output_schema;
+    std::ostringstream out; out << "CSPARK_REGION " << (region.outputs.empty()?2:3) << ' ' << region.nodes.size() << '\n';
     for (const auto &node : region.nodes) {
         require(!is_native_region(node.fragment), "nested region is forbidden");
         out << "node " << node.identity << ' ' << node.shared << ' ' << std::quoted(encode_native_task_fragment(node.fragment)) << '\n';
         out << "inputs " << node.inputs.size() << '\n';
         for (const auto &input : node.inputs) out << input.port << ' ' << input.node << ' ' << input.external << ' ' << bool(input.read_group) << ' ' << input.read_group.value_or(0) << '\n';
     }
+    if (!region.outputs.empty()) {
+        out << "outputs " << region.outputs.size() << '\n';
+        for (const auto &output : region.outputs) out << output.port << ' ' << output.node << '\n';
+    }
     result.payload = out.str(); validate_native_task_fragment(result); return result;
+}
+
+NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, uint32_t port) {
+    if (!is_native_region(fragment)) { require(!port,"unknown native output port"); return fragment; }
+    const auto region=decode_native_region(fragment);
+    if (region.outputs.empty()) { require(!port,"unknown native output port"); return region.nodes.back().fragment; }
+    const auto found=std::find_if(region.outputs.begin(),region.outputs.end(),[&](const auto &out){return out.port==port;});
+    require(found!=region.outputs.end(),"unknown native region output port");
+    return region.nodes.at(found->node-1).fragment;
 }
 
 uint32_t native_task_protocol(const NativeTaskFragment &fragment) {

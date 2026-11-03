@@ -627,7 +627,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             validate_task_spec(request.spec);
             require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
                 "current Worker requires complete Broadcast object descriptors");
-            require(request.spec.output_ports.size() == 1, "task execution requires one output port");
+            require(!request.spec.output_ports.empty() && request.spec.output_ports.size()<=128, "task output port limit");
             auto canonical = encode_remote_task(request);
             const auto key = remote_task_key(request.spec.identity);
             {

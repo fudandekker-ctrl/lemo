@@ -90,6 +90,15 @@ void StageOutputTracker::commit(uint32_t id, uint64_t stage_round) {
     });
 }
 
+std::vector<TaskIdentity> StageOutputTracker::stage_identities(uint32_t stage) const {
+    std::vector<TaskIdentity> result;
+    for (const auto &task : tracker_.stage_definition(stage).tasks)
+        if (const auto *selected = tracker_.selected(stage, task.id)) result.push_back(selected->local.identity);
+    for (const auto &entry : pending_)
+        if (entry.second.local.identity.stage_id == stage) result.push_back(entry.second.local.identity);
+    return result;
+}
+
 bool StageOutputTracker::invalidate(const TaskIdentity &identity) {
     const auto key = remote_task_key(identity);
     const auto pending = pending_.find(key);

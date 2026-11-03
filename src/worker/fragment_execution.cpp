@@ -19,13 +19,36 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     PartitionWriteMode mode, std::vector<std::string> *hashes,
     std::shared_ptr<ShuffleTaskInputs> runtime_inputs) {
     executor.check_stopped();
-    auto writer = std::make_shared<DuckDBShuffleWriter>(executor, table_output ? table_output->schema : task_native_fragment(spec)->output_schema, port,
-        temporary, committed, table_output.has_value(), table_output ? PartitionWriteMode::Immediate : mode);
-    executor.set_stop_handler([hdfs, writer, runtime_inputs] {
+    const auto &fragment=*task_native_fragment(spec);
+    const bool sinks=is_native_region(fragment) && !decode_native_region(fragment).outputs.empty();
+    std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
+    std::map<uint32_t,NativeTaskFragment> leaves;
+    for (const auto &output : spec.output_ports) {
+        auto leaf=native_output_fragment(fragment,output.port);
+        writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
+            table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
+            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode));
+        leaves.emplace(output.port,std::move(leaf));
+    }
+    executor.set_stop_handler([hdfs,writers,runtime_inputs] {
         if(runtime_inputs)runtime_inputs->request_stop();
-        if (hdfs) hdfs->request_stop();
-        writer->request_stop();
+        if(hdfs)hdfs->request_stop();
+        for (const auto &entry : writers) entry.second->request_stop();
     });
+    const auto append = [&](uint32_t output, duckdb::DataChunk &native) {
+        executor.check_stopped();
+        const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
+        const auto chunk=reinterpret_cast<duckdb_data_chunk>(&native);
+        if(leaf.range && leaf.range->role==NativeRangeRole::Route) { writer.append_range(chunk,*leaf.range); return; }
+        if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());})) {
+            try {validate_chunk(chunk,leaf.output_schema);} catch(const std::exception &error) {
+                throw std::runtime_error("Shuffle output "+std::to_string(output)+": "+error.what());
+            } writer.append(chunk); return;
+        }
+        auto wire=encode_native_boundary(native);
+        const auto handle=reinterpret_cast<duckdb_data_chunk>(wire.get());
+        validate_chunk(handle,leaf.output_schema); writer.append(handle);
+    };
     struct WriterRegistration {
         DuckDBExecutor &executor;
         std::shared_ptr<HdfsRangeBridge> hdfs;
@@ -35,35 +58,32 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     } writer_registration{executor, hdfs};
     std::vector<NativeFileInput> inputs;
     for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
-    const auto native_schema = decode_duckdb_schema(task_native_fragment(spec)->output_schema);
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writer,runtime_inputs,&executor](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&spec,sinks](duckdb::Connection &connection) {
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
             const auto systems=fs.ListSubSystems();
             if(std::find(systems.begin(),systems.end(),"cspark_shuffle_inputs")==systems.end())
                 fs.RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
         });
-        auto root = restore_native_task(connection, fragment, inputs);
+        NativeTaskOutputFactory outputs;
+        if(sinks) outputs=[&](uint32_t output,const auto &types) {
+            auto writer=writers.at(output);
+            if(std::any_of(types.begin(),types.end(),native_value_codec_type))
+                writer->set_file_metadata({{native_boundary_metadata_key,native_boundary_metadata(
+                    std::vector<duckdb::LogicalType>(types.begin(),types.end()))}});
+            return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
+        };
+        auto root = restore_native_task(connection,fragment,inputs,outputs);
         root->ResolveOperatorTypes();
-        if (std::any_of(root->types.begin(), root->types.end(), [](const auto &type) { return native_value_codec_type(type); }))
-            writer->set_file_metadata({{native_boundary_metadata_key,
+        if (!sinks && std::any_of(root->types.begin(), root->types.end(), [](const auto &type) { return native_value_codec_type(type); }))
+            writers.at(spec.output_ports.front().port)->set_file_metadata({{native_boundary_metadata_key,
                 native_boundary_metadata(std::vector<duckdb::LogicalType>(root->types.begin(), root->types.end()))}});
         return root;
 
     }};
     try {executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
-        auto &native=*reinterpret_cast<duckdb::DataChunk *>(chunk);
-        if(task_native_fragment(spec)->range && task_native_fragment(spec)->range->role==NativeRangeRole::Route) {
-            writer->append_range(chunk,*task_native_fragment(spec)->range);return true;
-        }
-        if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());})) {
-            validate_chunk(chunk,native_schema);writer->append(chunk);return true;
-        }
-        auto wire=encode_native_boundary(native);
-        const auto handle=reinterpret_cast<duckdb_data_chunk>(wire.get());
-        validate_chunk(handle, native_schema);
-        writer->append(handle);
+        if(!sinks)append(port.port,*reinterpret_cast<duckdb::DataChunk *>(chunk));
         return true;
     });} catch(...) {
         executor.check_stopped();
@@ -74,6 +94,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         throw;
     }
     executor.check_stopped();
-    return writer->finish(hashes);
+    std::vector<OutputFile> result;
+    for(const auto &output : spec.output_ports) {
+        executor.check_stopped();
+        auto files=writers.at(output.port)->finish(hashes);
+        result.insert(result.end(),std::make_move_iterator(files.begin()),std::make_move_iterator(files.end()));
+    }
+    return result;
 }
 } // namespace cspark::worker_detail
