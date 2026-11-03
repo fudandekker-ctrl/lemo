@@ -1,3 +1,5 @@
+#include "shuffle_inputs.hpp"
+#include <cstring>
 #include "cspark/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
 #include "cspark/transport/client.hpp"
@@ -308,6 +310,24 @@ std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &sou
         throw ShuffleFetchFailure(input,error.what());
     }
 }
+namespace {
+void fetch_memory(const ShuffleReadRequest &request,ShuffleReadBudget &budget,const std::function<void()> &check) {
+    const auto download=[&](const Endpoint &owner,const std::string &key) {
+        auto permit=budget.reserve_read(owner,check);uint64_t position=0;FingerprintStream hash;
+        RpcClient(owner,3000).read_artifact(key,request.source.bytes,[&](const char *data,size_t bytes) {
+            if(position>request.memory->bytes || bytes>request.memory->bytes-position)throw NetworkError("Shuffle memory input size differs");
+            std::memcpy(request.memory->memory.get()+position,data,bytes);hash.append(data,bytes);position+=bytes;
+        },check);
+        const auto actual=hash.finish();check();
+        if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
+            throw NetworkError("Shuffle input digest differs from selected output");
+    };
+    try {
+        try {download(request.source.owner,request.source.key);}
+        catch(const NetworkError &) {check();if(request.source.fallback_key.empty())throw;download(request.source.fallback,request.source.fallback_key);}
+    } catch(const NetworkError &error) {check();throw ShuffleFetchFailure(request.input,error.what());}
+}
+}
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
     const std::function<void()> &check_cancelled, const std::function<void(uint32_t, uint64_t, bool)> &finished) const {
     std::atomic<size_t> next{0};
@@ -327,7 +347,8 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
                     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
                 };
                 try {
-                    auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);
+                    if(request.memory)fetch_memory(request,budget,check);
+                    else {auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);}
                 }
                 catch (...) { finished(request.input, elapsed(), false); throw; }
                 finished(request.input, elapsed(), true);

@@ -113,3 +113,7 @@ Worker 使用有界并行下载准备完整输入，摘要校验通过后再创�
 `CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 独立控制 Worker 编码适配，启动时固定，默认 `immediate`，空值/未知值拒绝启动。`partitioned` 先在共享 DuckDB 实例的受管列集合中缓冲多桶 Hash/Range 数据，按原内存/临时磁盘预算 spill，结束后逐桶按批次编码最终 Parquet；Single、单桶和表输出沿原路径。与存储选择正交，例如 `partitioned` + `direct` 不做事后容器复制。此选项仍需按数据形状测量，可能增加内存复制、spill IO 和小行组；不自动切换，也不保证加速。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。
 
 Worker 连续心跳失败达到 `CSPARK_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。
+
+Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`CSPARK_SHUFFLE_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `CSPARK_SHUFFLE_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
+
+`CSPARK_SHUFFLE_LOCAL_READ` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。

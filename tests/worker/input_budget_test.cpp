@@ -1,6 +1,9 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
+#include "../../src/worker/shuffle_inputs.hpp"
+#include <cstring>
+#include <fstream>
 #include "../../src/worker/cancellation_marks.hpp"
 #include "../../src/common/runtime_sessions.hpp"
 #include <atomic>
@@ -18,6 +21,39 @@ int main() {
     try {
         std::filesystem::create_directories(directory);
         ShuffleReadBudget budget(100, 1);
+        {
+            using namespace worker_detail;
+            auto store=std::make_shared<ShuffleInputStore>(8,"memory-budget");
+            auto block=store->allocate(6);require(bool(block) && store->used()==6,"memory input was not reserved");
+            require(!store->allocate(3) && !store->allocate(9),"Worker memory quota admitted excess buffers");
+            std::memcpy(block->memory.get(),"abcdef",6);
+            auto inputs=std::make_shared<ShuffleTaskInputs>(store);inputs->add(0,block);
+            const auto path=inputs->location(0);auto fs=shuffle_input_file_system(store);
+            auto handle=fs->OpenFile(path,duckdb::FileFlags::FILE_FLAGS_READ);
+            char tail[3];handle->Read(tail,3,3);require(std::string(tail,3)=="def","memory random read changed bytes");
+            bool rejected=false;try {handle->Read(tail,3,5);}catch(const std::exception &){rejected=true;}
+            require(rejected,"memory read crossed block boundary");
+            block.reset();inputs.reset();require(!fs->FileExists(path) && store->used()==6,"routing or readers lost memory ownership");
+            handle.reset();require(store->used()==0 && bool(store->allocate(8)),"last reader did not return memory quota");
+            ShuffleInputStore disabled(0,"disabled");require(!disabled.allocate(1),"disabled memory tier did not select disk fallback");
+        }
+        {
+            namespace fs=std::filesystem;
+            const auto file=directory/"segment.bin";{std::ofstream out(file);out<<"xxABCyy";}
+            NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"local-artifacts");
+            server.publish_segment("selected",file,2,3);
+            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact),"local output missing");
+            auto store=std::make_shared<worker_detail::ShuffleInputStore>(0,"local-segment");
+            auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=3;block->local=std::move(*artifact);artifact.reset();
+            auto inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(store);inputs->add(0,block);
+            auto adapter=worker_detail::shuffle_input_file_system(store);
+            auto handle=adapter->OpenFile(inputs->location(0),duckdb::FileFlags::FILE_FLAGS_READ);
+            char bytes[2];handle->Read(bytes,2,1);require(std::string(bytes,2)=="BC","local segment read exposed container bytes");
+            require(!server.erase_artifacts("selected") && !server.acquire_local_artifact("selected",3),"local reader did not fence artifact deletion");
+            inputs.reset();block.reset();require(!server.erase_artifacts("selected"),"active local handle lost its lease");
+            handle.reset();require(server.erase_artifacts("selected"),"local handle close did not drain artifact lease");
+        }
+
         {
             namespace fs=std::filesystem;
             const auto base=directory/"sessions";

@@ -7,6 +7,7 @@
 #include <memory>
 
 namespace cspark {
+namespace worker_detail {struct ShuffleInputBlock;}
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
@@ -61,6 +62,7 @@ struct ShuffleReadRequest {
     RemoteFile source;
     std::filesystem::path destination;
     std::string expected_sha256 = {};
+    std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
 };
 struct BroadcastInputLease {
     std::filesystem::path path;

@@ -4,6 +4,7 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "staging_cleanup.hpp"
+#include "shuffle_inputs.hpp"
 #include "cancellation_marks.hpp"
 #include "resource_publication.hpp"
 #include "../common/runtime_sessions.hpp"
@@ -45,6 +46,14 @@ PartitionWriteMode shuffle_write_mode() {
     if (mode == "immediate") return PartitionWriteMode::Immediate;
     if (mode == "partitioned") return PartitionWriteMode::Buffered;
     throw std::invalid_argument("Shuffle buffering must be immediate or partitioned");
+}
+bool local_shuffle_reads_enabled() {
+    const auto value=std::getenv("CSPARK_SHUFFLE_LOCAL_READ");
+    return !value || integer(value,1)!=0;
+}
+uint64_t shuffle_memory_limit() {
+    const auto value=std::getenv("CSPARK_SHUFFLE_MEMORY_BYTES");
+    return value ? integer(value,INT64_MAX) : 256ULL*1024*1024;
 }
 uint64_t broadcast_cache_limit() {
     const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
@@ -271,7 +280,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
     }
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
+    const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
+    std::shared_ptr<worker_detail::ShuffleInputStore> shuffle_inputs;
     std::condition_variable task_ready;
     std::deque<std::shared_ptr<Entry>> queue;
     std::map<std::string, std::shared_ptr<Entry>> entries;
@@ -314,6 +325,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 stable_worker_id.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid persistent Worker identity");
         }
         reap_runtime_sessions(root,"session-"+session);
+        shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(shuffle_memory_limit(),session);
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
         fs::create_directory(session_root / "results");
@@ -1136,7 +1148,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             intervals.path = session_root / "execution-traces" / (remote_task_key(intervals.identity) + ".intervals");
         }
         AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
-        auto check_cancel = [&] {
+        auto check_cancel = [this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled || stopping) throw Cancelled();
         };
@@ -1148,9 +1160,57 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         spec.output_directory = folder / "output";
         std::set<uint32_t> cached_inputs;
         std::vector<BroadcastInputLease> broadcast_leases;
+        auto runtime_inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(shuffle_inputs);
+        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> memory_inputs;
+        const std::weak_ptr<worker_detail::ShuffleTaskInputs> weak_inputs=runtime_inputs;
+        const auto check_input=[weak_inputs] {
+            const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
+        };
+        for(size_t i=0;i<entry->request.files.size();++i) {
+            check_cancel();
+            const auto index=static_cast<uint32_t>(i);const auto &input=spec.inputs[i];
+            const auto &source=entry->request.files[i];
+            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput)continue;
+            const auto digest=entry->request.input_sha256.find(index);
+            require(digest!=entry->request.input_sha256.end(),"selected Shuffle input lacks digest");
+            if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
+                const auto began=std::chrono::steady_clock::now();
+                try {
+                    auto local=transport.acquire_local_artifact(source.key,source.bytes);
+                    if(local) {
+                        auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;
+                        block->local=std::move(*local);block->check_cancelled=check_input;
+                        block->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        const auto actual=fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel);
+                        if(actual.bytes!=source.bytes || actual.sha256!=digest->second)
+                            throw FetchFailure(index,"local Shuffle input digest differs from selected output");
+                        runtime_inputs->add(index,block);cached_inputs.insert(index);
+                        measurement.value.exchange_fetch_ns+=elapsed_ns(began);measurement.value.exchange_bytes+=source.bytes;
+                        continue;
+                    }
+                } catch(const Cancelled &) {throw;}
+                catch(const std::bad_alloc &) {throw;}
+                catch(const std::exception &error) {
+                    check_cancel();if(source.fallback_key.empty())throw FetchFailure(index,error.what());
+                }
+                // Preserve the same selected block's fallback contract on a miss.
+            } else if(source.owner.str()!=transport.endpoint().str()) {
+                auto block=shuffle_inputs->allocate(source.bytes);if(!block)continue;
+                block->check_cancelled=check_input;
+                block->read_failed=[weak_inputs,index](const std::string &message) {
+                    if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                };
+                runtime_inputs->add(index,block);
+                memory_inputs.emplace(index,std::move(block));cached_inputs.insert(index);
+            }
+        }
+
         {
             PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             for (const auto &binding : entry->request.broadcast_inputs) {
+                if(cached_inputs.count(binding.first))continue;
                 const auto start = std::chrono::steady_clock::now();
                 const auto &source = entry->request.files[binding.first];
                 auto lease = broadcast_cache->acquire(spec.identity.query_id,
@@ -1183,8 +1243,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->request.files.size(); ++i) {
             check_cancel();
-            if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
+            if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
             const auto digest = entry->request.input_sha256.find(static_cast<uint32_t>(i));
+            const auto memory=memory_inputs.find(static_cast<uint32_t>(i));
+            if(memory!=memory_inputs.end()) {
+                reads.push_back({static_cast<uint32_t>(i),entry->request.files[i],{},digest->second,memory->second});continue;
+            }
+            if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
             spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
             reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], spec.inputs[i].path,
                 digest == entry->request.input_sha256.end() ? std::string{} : digest->second});
@@ -1223,7 +1288,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<std::string> written_hashes;
         {
             PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
-            node->execute(spec, *executor, write_mode, &written_hashes);
+            node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs);
         }
         auto result = accept_result(spec);
         std::vector<MaterializedShuffleBlock> blocks;

@@ -91,6 +91,15 @@
 
 验收应分别增长 M、R 和并发查询数，测量计划建立、派发、Stage 完成、AQE 修订及查询清理的对象数量、分配字节和峰值内存；同时覆盖完整输入域、空桶、选中 Attempt、generation、摘要校验、FetchFailed、取消与释放，保留现有状态权威和正确性约束。该项没有隐含实施授权或排期。
 
+## 写入数据交接待办
+
+以下两项按当前决定暂缓实现，分别由存储接入和事务层负责，不扩展本轮代码清理范围。
+
+- [ ] **第三方存储接入后调整写入数据路径。** 当前内部表 INSERT 由 Worker 生成 Parquet，Coordinator 的 `prepare_result_files/download_result_file/finish_table` 将选中输出下载到 Master，再交给 `InternalTransaction` 发布到 warehouse。后续结合第三方存储，使 Worker 向事务认可的存储写入，Master 只交接选中文件元信息；当前保持现有行为，不单独建设另一套临时传输机制。
+- [ ] **事务层补齐未完成写入的数据接管及收尾。** `InternalTransaction::prepare` 持久化 operation 与临时源路径，`seal_locked` 才发布事务拥有的数据文件。两者之间崩溃，或 seal 仅完成部分文件后失败，临时源可能随查询/旧会话清理消失，使 prepared 操作不能继续完成。后续由事务层明确接管时点、恢复所需数据所有权及无法继续时的确认/放弃/回收责任；不通过无限保留计算会话解决，也不能将提交结果未知直接当作可回滚。已提交数据仍按原持久回执和引用保护，未确认本项造成已提交数据损坏。
+
+源码依据：[Coordinator](../../src/master/query/coordinator.cpp)、[INSERT 组合](../../src/cli/cluster.cpp)、[内部事务](../../src/transaction/internal.cpp)。以上是静态时序核对，未运行故障测试；不代表第三方存储直写或事务自动收尾已实现。
+
 ## 剩余清理项
 
 | 项目 | 处理条件与优先级 |

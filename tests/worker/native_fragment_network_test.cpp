@@ -54,9 +54,9 @@ struct Worker {
     fs::path root;
     Endpoint endpoint;
     std::string incarnation;
-    Worker(const fs::path &executable,fs::path directory):root(std::move(directory)) {
+    Worker(const fs::path &executable,fs::path directory,uint64_t memory_bytes=8*1024*1024):root(std::move(directory)) {
         fs::create_directories(root);
-        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string()};
+        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string(),std::to_string(memory_bytes)};
         std::vector<char *> argv;for(auto &argument:arguments)argv.push_back(argument.data());argv.push_back(nullptr);
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,(root/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -218,7 +218,14 @@ void run(const fs::path &executable,const fs::path &root) {
     require(produced_hashes.size()==produced.outputs.size() && produced.outputs.size()==1,
         "selected native producer metadata coverage mismatch");
     consume.input_sha256.emplace(0,produced_hashes[0]);
+    auto local_consume=consume;local_consume.spec.identity.stage_id=29;
+    const auto before_local=left.stats().files_sent;
+    left.submit(first.incarnation,local_consume);auto local_result=success(first,local_consume);
+    require(left.stats().files_sent==before_local,"same-Worker Shuffle input went through artifact Download");
     right.submit(second.incarnation,consume);auto consumed=success(second,consume);
+    require(local_result.outputs[0].rows==consumed.outputs[0].rows,"local and remote Shuffle row counts differ");
+    const auto local_file=root/"local-result.parquet";
+    left.download(key(local_result),local_result.outputs[0].bytes,local_file);
     auto wrong=consumed;wrong.identity.attempt_id++;
     rejects([&]{validate_result_layout(consume.spec,wrong);});
     const auto downloaded=root/"result.parquet";
@@ -229,6 +236,24 @@ void run(const fs::path &executable,const fs::path &root) {
     require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) "
         "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
         "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"cross-Worker bag/schema result mismatch");
+    require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(local_file.string())+
+        ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
+        sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
+        "local and remote memory Shuffle inputs changed row values");
+    {
+        Worker disk_worker(executable,root/"disk-input",0);NetworkClient disk(disk_worker.endpoint,1000);
+        auto disk_consume=consume;disk_consume.spec.identity.stage_id=28;
+        disk.submit(disk_worker.incarnation,disk_consume);auto disk_result=success(disk_worker,disk_consume);
+        const auto path=root/"disk-result.parquet";disk.download(key(disk_result),disk_result.outputs[0].bytes,path);
+        require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(path.string())+
+            ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
+            sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(path.string())+"))) differences")==0,
+            "disk fallback changed Shuffle rows");
+        const auto close_deadline=std::chrono::steady_clock::now()+5s;
+        while(!disk.close_query(disk_worker.incarnation,"native-network")) {
+            require(std::chrono::steady_clock::now()<close_deadline,"disk fallback query did not drain");std::this_thread::sleep_for(10ms);
+        }
+    }
     require(right.timings().exchange_bytes>=file.bytes && left.timings().source_bytes==0,
         "storage scan used master input transport or Exchange bypassed accounting");
 
@@ -318,9 +343,10 @@ void run(const fs::path &executable,const fs::path &root) {
 }
 } // namespace
 int main(int argc,char **argv) {
-    if(argc==3 && std::string(argv[1])=="--worker-buffered") {
+    if(argc==4 && std::string(argv[1])=="--worker-buffered") {
         try {
             require(setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
+            require(setenv("CSPARK_SHUFFLE_MEMORY_BYTES",argv[3],1)==0,"cannot configure Shuffle input memory");
             fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
             {std::ofstream ready(root/"ready");ready<<server.endpoint().str()<<' '<<server.incarnation()<<'\n';}
             server.wait();return 0;

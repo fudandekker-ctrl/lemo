@@ -1,0 +1,127 @@
+#include "shuffle_inputs.hpp"
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+namespace cspark::worker_detail {
+ShuffleInputStore::ShuffleInputStore(uint64_t capacity,std::string identity):budget_(std::make_shared<Budget>()),
+    prefix_("cspark-shuffle://"+identity+"/") {budget_->capacity=capacity;}
+std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::allocate(uint64_t bytes) {
+    if(bytes>std::numeric_limits<size_t>::max() || bytes>INT64_MAX)return {};
+    struct Reservation {
+        std::shared_ptr<Budget> budget;uint64_t bytes=0;bool admitted=false;
+        ~Reservation(){if(admitted){std::lock_guard<std::mutex> lock(budget->mutex);budget->used-=bytes;}}
+    };
+    auto reservation=std::make_shared<Reservation>();reservation->budget=budget_;reservation->bytes=bytes;
+    {
+        std::lock_guard<std::mutex> lock(budget_->mutex);
+        if(!budget_->capacity || bytes>budget_->capacity-budget_->used)return {};
+        budget_->used+=bytes;reservation->admitted=true;
+    }
+    try {
+        auto block=std::make_shared<ShuffleInputBlock>();block->bytes=bytes;block->memory_lease=reservation;
+        block->memory=std::make_unique<char[]>(static_cast<size_t>(bytes));return block;
+    } catch(const std::bad_alloc &) {return {};}
+}
+uint64_t ShuffleInputStore::used() const {std::lock_guard<std::mutex> lock(budget_->mutex);return budget_->used;}
+std::string ShuffleInputStore::register_block(const std::shared_ptr<ShuffleInputBlock> &block) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(next_==UINT64_MAX)throw std::runtime_error("Shuffle input identity exhausted");
+    auto path=prefix_+std::to_string(++next_)+".parquet";blocks_.emplace(path,block);return path;
+}
+void ShuffleInputStore::erase(const std::string &path) {std::lock_guard<std::mutex> lock(mutex_);blocks_.erase(path);}
+std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::find(const std::string &path) {
+    std::lock_guard<std::mutex> lock(mutex_);auto found=blocks_.find(path);
+    return found==blocks_.end() ? nullptr : found->second.lock();
+}
+ShuffleTaskInputs::~ShuffleTaskInputs() {for(const auto &input:inputs)store->erase(input.second.first);}
+void ShuffleTaskInputs::add(uint32_t input,const std::shared_ptr<ShuffleInputBlock> &block) {
+    if(inputs.count(input))throw std::invalid_argument("duplicate Shuffle input binding");
+    const auto path=store->register_block(block);
+    try {inputs.emplace(input,std::make_pair(path,block));}catch(...){store->erase(path);throw;}
+}
+void ShuffleTaskInputs::record_failure(uint32_t input,const std::string &message) {
+    std::lock_guard<std::mutex> lock(failure_mutex_);if(!failure_)failure_=std::make_pair(input,message.substr(0,4096));
+}
+std::optional<std::pair<uint32_t,std::string>> ShuffleTaskInputs::failure() const {
+    std::lock_guard<std::mutex> lock(failure_mutex_);return failure_;
+}
+namespace {
+class InputFileSystem final : public duckdb::FileSystem {
+    struct Handle final : duckdb::FileHandle {
+        std::shared_ptr<ShuffleInputBlock> block;
+        duckdb::unique_ptr<duckdb::FileHandle> file;
+        uint64_t position=0;
+        Handle(InputFileSystem &fs,const std::string &path,duckdb::FileOpenFlags flags,
+            std::shared_ptr<ShuffleInputBlock> value):FileHandle(fs,path,flags),block(std::move(value)) {}
+        void Close() override {file.reset();block.reset();}
+    };
+    std::shared_ptr<ShuffleInputStore> store_;
+    duckdb::unique_ptr<duckdb::FileSystem> local_=CreateLocal();
+public:
+    explicit InputFileSystem(std::shared_ptr<ShuffleInputStore> store):store_(std::move(store)) {}
+    std::string GetName() const override {return "cspark_shuffle_inputs";}
+    bool CanHandleFile(const std::string &path) override {return path.rfind(store_->prefix(),0)==0;}
+    bool IsLocalFileSystem() const override {return true;}
+    bool CanSeek() override {return true;}
+    duckdb::unique_ptr<duckdb::FileHandle> OpenFile(const std::string &path,duckdb::FileOpenFlags flags,
+        duckdb::optional_ptr<duckdb::FileOpener> opener=nullptr) override {
+        if(!flags.OpenForReading() || flags.OpenForWriting())throw std::invalid_argument("Shuffle inputs are read-only");
+        auto block=store_->find(path);if(!block)throw std::runtime_error("Shuffle input registration expired");
+        if(block->check_cancelled)block->check_cancelled();
+        auto handle=duckdb::make_uniq<Handle>(*this,path,flags,std::move(block));
+        if(!handle->block->memory)try {
+            handle->file=local_->OpenFile(handle->block->local.file.string(),duckdb::FileFlags::FILE_FLAGS_READ,opener);
+        } catch(const std::bad_alloc &) {throw;}
+        catch(const std::exception &error) {if(handle->block->read_failed)handle->block->read_failed(error.what());throw;}
+        return std::move(handle);
+    }
+    void Read(duckdb::FileHandle &file,void *buffer,int64_t bytes,duckdb::idx_t offset) override {
+        auto &handle=file.Cast<Handle>();auto &block=*handle.block;
+        try {
+            if(block.check_cancelled)block.check_cancelled();
+            if(bytes<0 || offset>block.bytes || static_cast<uint64_t>(bytes)>block.bytes-offset)
+                throw std::runtime_error("Shuffle input read outside selected block");
+            if(block.memory) {if(bytes)std::memcpy(buffer,block.memory.get()+offset,static_cast<size_t>(bytes));}
+            else local_->Read(*handle.file,buffer,bytes,block.local.offset+offset);
+        } catch(const Cancelled &) {throw;}
+        catch(const std::bad_alloc &) {throw;}
+        catch(const std::exception &error) {if(block.read_failed)block.read_failed(error.what());throw;}
+
+    }
+    int64_t Read(duckdb::FileHandle &file,void *buffer,int64_t bytes) override {
+        auto &handle=file.Cast<Handle>();
+        if(bytes<0)throw std::runtime_error("negative Shuffle input read");
+        const auto count=std::min<uint64_t>(bytes,handle.block->bytes-handle.position);
+        Read(file,buffer,static_cast<int64_t>(count),handle.position);handle.position+=count;return static_cast<int64_t>(count);
+    }
+    int64_t GetFileSize(duckdb::FileHandle &file) override {return static_cast<int64_t>(file.Cast<Handle>().block->bytes);}
+    duckdb::timestamp_t GetLastModifiedTime(duckdb::FileHandle &) override {return duckdb::timestamp_t(0);}
+    duckdb::FileType GetFileType(duckdb::FileHandle &) override {return duckdb::FileType::FILE_TYPE_REGULAR;}
+    bool OnDiskFile(duckdb::FileHandle &file) override {return !file.Cast<Handle>().block->memory;}
+    void Seek(duckdb::FileHandle &file,duckdb::idx_t offset) override {
+        auto &handle=file.Cast<Handle>();if(offset>handle.block->bytes)throw std::runtime_error("Shuffle seek outside block");handle.position=offset;
+    }
+    duckdb::idx_t SeekPosition(duckdb::FileHandle &file) override {return file.Cast<Handle>().position;}
+    bool FileExists(const std::string &path,duckdb::optional_ptr<duckdb::FileOpener> =nullptr) override {return bool(store_->find(path));}
+    duckdb::vector<duckdb::OpenFileInfo> Glob(const std::string &path,duckdb::FileOpener * =nullptr) override {
+        if(!store_->find(path))return {};return {duckdb::OpenFileInfo(path)};
+    }
+    duckdb::FileMetadata Stats(duckdb::FileHandle &file) override {
+        duckdb::FileMetadata metadata;metadata.file_size=GetFileSize(file);metadata.file_type=duckdb::FileType::FILE_TYPE_REGULAR;
+        metadata.last_modification_time=duckdb::timestamp_t(0);metadata.version_tag=file.GetPath();return metadata;
+    }
+    duckdb::optional<duckdb::FileMetadata> GetStatsIfExists(const duckdb::OpenFileInfo &file,
+        duckdb::optional_ptr<duckdb::FileOpener> =nullptr) override {
+        auto block=store_->find(file.path);if(!block)return duckdb::optional<duckdb::FileMetadata>();
+        duckdb::FileMetadata metadata;metadata.file_size=static_cast<int64_t>(block->bytes);
+        metadata.file_type=duckdb::FileType::FILE_TYPE_REGULAR;metadata.last_modification_time=duckdb::timestamp_t(0);metadata.version_tag=file.path;
+        return metadata;
+    }
+};
+}
+duckdb::unique_ptr<duckdb::FileSystem> shuffle_input_file_system(std::shared_ptr<ShuffleInputStore> store) {
+    return duckdb::make_uniq<InputFileSystem>(std::move(store));
+}
+}

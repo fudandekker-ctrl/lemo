@@ -16,7 +16,8 @@ public:
     std::shared_ptr<DuckDBExecutor> open_task();
     std::shared_ptr<ResultCursor> open_result(const std::string &file, const ResultDescriptor &descriptor,
         uint64_t bytes, const std::string &sha256);
-    void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr);
+    void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr,
+        std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs = {});
     WorkerResourceConfig configuration() const;
     void configure(const WorkerResourceConfig &resources);
     static WorkerResourceConfig environment_configuration();
