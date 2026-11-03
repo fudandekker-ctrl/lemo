@@ -124,7 +124,7 @@ struct RpcHandle {
 struct Context {std::vector<std::string> bindings;};
 std::atomic<unsigned> active_sessions{0};
 struct Session {
-    ClusterClient client;StatementPlan statement;NativeQuery &plan;std::string principal,id=token(),cursor=token();
+    ClusterClient client;StatementPlan statement;NativeQuery &plan;std::string principal,id,operation=token(),cursor=token();
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
@@ -204,14 +204,17 @@ struct Session {
         auto phase=std::chrono::steady_clock::now();
         refresh();
         refresh_ns=elapsed(phase);intervals.record("refresh",phase);phase=std::chrono::steady_clock::now();
-        call([&]{if(statement.insert_target)client.submit_write(id,partitions,principal,statement);
-            else client.submit_plan(id,partitions,principal,plan,true);});
+        if(stopping)throw GatewayError("57014","query cancelled");
+        // Submission is not replayed: a lost response has an unknown outcome.
+        const auto assigned=statement.insert_target?client.submit_write(operation,partitions,principal,statement):
+            client.submit_plan(partitions,principal,plan,true);
+        {std::lock_guard<std::mutex> lock(mutex);id=assigned;}
         submit_ns=elapsed(phase);intervals.record("submit",phase);phase=std::chrono::steady_clock::now();
         for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
         query_wait_ns=elapsed(phase);intervals.record("query_wait",phase);
         if(statement.insert_target){
             auto result=call([&]{return client.write_result(id);});
-            require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
+            require(result.operation==operation && result.table_id==statement.insert_target->snapshot->table_id &&
                     result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
         }
@@ -242,8 +245,9 @@ struct Session {
         }
     }
     void cleanup() noexcept {
-        // Always fence the request, even when Submit's response was lost. Every
-        // cleanup RPC is bounded; failed cleanup is covered by the remote lease.
+        // A lost Submit response leaves no known query handle. Its consumer
+        // lease owns cleanup; never submit again or invent a cancellation ID.
+        if(id.empty())return;
         try{client.cancel_query(id);}catch(...){}
         if(opened)try{client.close_result(id,cursor);}catch(...){}
         for(int i=0;i<3;++i)try{client.release_query(id);break;}catch(...){}
@@ -252,7 +256,7 @@ struct Session {
         const auto started=std::chrono::steady_clock::now();
         CsparkPgError result{};
         if(guard(&result,[&]()->void *{
-            try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+id+"; "+e.what());throw;}
+            try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+operation+"; "+e.what());throw;}
             return this;
         })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
         const auto cleanup_started=std::chrono::steady_clock::now();
@@ -260,7 +264,7 @@ struct Session {
         intervals.record("session",started);
         if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
             try {
-                const auto directory=std::filesystem::path(sink)/id;
+                const auto directory=std::filesystem::path(sink)/(id.empty()?operation:id);
                 std::filesystem::create_directories(directory);
                 std::ofstream out(directory/"gateway-timings.json");
                 out << "{\"version\":1,\"session_ns\":" << elapsed(started)
@@ -325,7 +329,7 @@ void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
 void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
 int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}return s.ready?1:0;}
 uint64_t cspark_pg_session_affected(const void *p){return p?static_cast<const cspark::Session *>(p)->affected:0;}
-const char *cspark_pg_session_id(const void *p){return p?static_cast<const cspark::Session *>(p)->id.c_str():nullptr;}
+const char *cspark_pg_session_operation(const void *p){return p?static_cast<const cspark::Session *>(p)->operation.c_str():nullptr;}
 uint32_t cspark_pg_session_rows(const void *p){return p?static_cast<const cspark::Session *>(p)->batch.rows.size():0;}
 int cspark_pg_session_end(const void *p){return p && static_cast<const cspark::Session *>(p)->batch.end;}
 int cspark_pg_session_cell(const void *p,uint32_t row,uint32_t col,const char **value,uint32_t *bytes){

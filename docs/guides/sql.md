@@ -12,7 +12,7 @@ psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, 
 
 ## CLI 与解释计划
 
-业务 SQL 通过 PG frontend 提交到常驻 master；用 SQL `EXPLAIN` 取得 master 规划结果。已编译的 NativeQuery 也可通过 `cluster-submit MASTER ID --native-query FILE --principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
+业务 SQL 通过 PG frontend 提交到常驻 master；用 SQL `EXPLAIN` 取得 master 规划结果。已编译的 NativeQuery 也可通过 `cluster-submit MASTER --native-query FILE --principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
 
 已移除本地 `sql`、`explain`、`insert`、`run-aggregate`、`run-join`、`aggregate`、`self-test`、`cluster`/`cluster-join` 和直接指定 Worker 的表查询命令。Worker 使用 `join-worker MASTER BIND ROOT` 注册；客户端不能直派任务。表目录与提交状态的管理命令不代表 SQL 执行入口。
 

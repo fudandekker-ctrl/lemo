@@ -485,7 +485,7 @@ def main():
             saved,partitions,policy=native_request(options);address,directory=policy_master(policy,execute=True)
             output=run([binary,'cluster-sql',address,job,'--native-query',saved,'--principal',getpass.getuser(),
                         '--partitions',str(partitions)])
-            identity=next(line.split('request_id=',1)[1] for line in output.splitlines() if 'accepted request_id=' in line)
+            identity=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
             execution=next(directory.glob('session-*/'+identity))
             for name in ('aqe-diagnostics.json','stage-statistics.txt'):
                 if (execution/name).is_file():shutil.copy2(execution/name,job/name)

@@ -10,8 +10,8 @@
 |---|---|---|
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
-| SubmitPlan / SubmitCursorPlan | request_id、partitions、principal、NativeQuery | accepted |
-| SubmitWritePlan | request_id、partitions、principal、输入 NativeQuery、目标 SourceBinding | accepted |
+| SubmitPlan / SubmitCursorPlan | submission_version=1、partitions、principal、NativeQuery | QuerySubmission.query_id |
+| SubmitWritePlan | submission_version=1、operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding | QuerySubmission.query_id |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | QueryArtifact | request_id | state、detail、key、bytes、sha256 |
@@ -20,7 +20,9 @@
 
 集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
-请求身份绑定规范化计划、principal、partitions 和交付方式。同内容重发确认原请求，不重新解析来源或执行；更换 SQL/Plan/写入/游标方式、参数或身份拒绝。释放身份不能重新执行。CancelQuery 对尚未知的 ID 保存取消围栏；迟到提交只绑定该身份并进入 cancelled。
+查询 ID 由 master 以本次服务启动身份和内部递增编号生成，只表达唯一身份，不参与执行或完成顺序。每次提交创建新查询；提交不携带查询 ID，也不自动重放。提交回复丢失时执行结果未知，客户端主动重做属于新查询；未取得 ID 的查询由消费租约回收。后续 request_id 字段均指返回的查询 ID。取消只作用于已登记查询；释放成功或租约清理完成后移除登记，未知、已释放或已过期 ID 明确拒绝，不保存历史取消/释放集合。写入 operation_id 由客户端在提交前生成，独立于查询 ID，事务层继续负责提交确认和幂等；提交未知不能盲目以新 operation_id 重写。
+
+提交请求的旧字段号 1 保留不用；服务端要求 submission_version=1，拒绝旧提交载荷后才允许登记和执行。客户端、master 和 PG 网关须使用匹配协议。
 
 NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代查询和来源的独立校验。
 
@@ -470,7 +472,7 @@ Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保�
 
 Observe 返回 observed_at_ms 和最多最近 16 个活跃、16 个已释放查询的结构化记录：身份、state/phase、创建/开始/完成时间、诊断、实际计划、Attempt events、Coordinator timings、Stage statistics、Worker timings。计划/events 各限 32 KiB，timings/statistics 各 8 KiB，Worker timings 32 KiB；只作观测，不授权结果复用、调度或完整审计。
 
-Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、不 acquire 快照、不续租。Diagnostics 返回既有只读诊断内容。PG request-id 仍使用 backend PID 与随机数；控制台通过原生 PG 连接关联实际请求，不另行提交业务查询。
+Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、不 acquire 快照、不续租。Diagnostics 返回既有只读诊断内容。PG 的写入 operation ID 和结果 cursor ID 使用 backend PID 与随机数，查询 ID 取自 master 提交回复；控制台通过原生 PG 连接关联实际请求，不另行提交业务查询。
 
 ## PG 私有函数权限元数据（Portal ABI 2）
 

@@ -8,7 +8,7 @@
 
 | 交接 | 实际源码入口与观察 |
 |---|---|
-| frontend 执行准备 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 先请求 read_context、匹配 Schema/固定快照，再按同一身份提交；PG 描述和运行句柄边界见[frontend 参考](frontend.md) |
+| frontend 执行准备 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh/execute` 先请求 read_context、匹配 Schema/固定快照，再单次提交并取得 master 查询 ID；PG 描述和运行句柄边界见[frontend 参考](frontend.md) |
 | 来源与提交组合 | [cluster.cpp](../../src/cli/cluster.cpp) 的 `resolve/authorize/lower` 及 QueryService 构造回调解析来源、编译计划、注入内部表 `publish`；[query_service.hpp](../../include/cspark/master/query_service.hpp) 定义三类解析回调和 PreparedClusterWrite |
 | 关系到任务 | [sql_execution.cpp](../../src/cli/sql_execution.cpp) 组合 NativeQuery→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生模板由 native_planning 编码，master 拥有合同准备和展开 |
 | 请求与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 的提交分支核对规范请求，`cancel_execution/execute_query/release` 区分取消裁决、publication、执行结果、消费与清理；拒绝身份复用的标记不提供重启接管 |
@@ -253,7 +253,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 ## 常驻 PG 内部表写入
 
-`plan/statement.*` 是查询侧公共逻辑 Statement（输入 NativeQuery 与单一可选 SourceBinding INSERT 目标），`protocol/write_result.*` 是提交结果编码；二者属于 frontend-only 构建闭包，不依赖 DuckDB 或角色实现。`pg/plan_adapter.c` 保存 SELECT 输入与目标权限，`runtime.c` 运行无行描述的写 Portal，`pg_gateway.cpp` 刷新输入/目标上下文、复用同身份提交并等待提交回执。
+`plan/statement.*` 是查询侧公共逻辑 Statement（输入 NativeQuery 与单一可选 SourceBinding INSERT 目标），`protocol/write_result.*` 是提交结果编码；二者属于 frontend-only 构建闭包，不依赖 DuckDB 或角色实现。`pg/plan_adapter.c` 保存 SELECT 输入与目标权限，`runtime.c` 运行无行描述的写 Portal，`pg_gateway.cpp` 刷新输入/目标上下文、传入独立 operation ID、单次提交并等待事务回执。
 
 master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。`append_internal_table_sink` 由常驻 master 的入口组合层使用。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
 
@@ -341,7 +341,7 @@ Describe、Explain 和 Fetch 使用 protobuf 错误字段及 `ResultFetchError`�
 
 ### 查询提交与执行
 
-ClusterQueryService 接收 NativeQuery，INSERT 使用 SourceBinding 目标。CLI 的 cluster-submit/cluster-sql 要求 `--native-query` 和 `--principal`；业务 SQL 的解析、权限及绑定由常驻 PG 完成。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
+ClusterQueryService 接收 NativeQuery 并分配服务端查询 ID，INSERT 使用 SourceBinding 目标和独立 operation ID。CLI 的 cluster-submit/cluster-sql 要求 `--native-query` 和 `--principal`；业务 SQL 的解析、权限及绑定由常驻 PG 完成。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
 
 LogicalPlan 保存全局来源描述；查询结果 Schema 由根 NativeQueryBlock 拥有。查询载荷由 native_query_version 与 composition 版本校验；native_analysis_only 禁止分析模板进入执行，PlanHandle 直接读取其查询的分析标志。
 

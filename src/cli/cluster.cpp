@@ -270,13 +270,14 @@ bool run_cluster_cli(int argc,char **argv) {
         } else if(command=="cluster-release"){client.release_query(argv[3]);std::cout<<"released\n";}
         else std::cout<<(client.cancel_query(argv[3])?"accepted":"terminal")<<'\n';
     } else if (command=="cluster-status") {
-        require(argc==4,"cluster-status COORDINATOR REQUEST_ID"); auto value=status(coordinator,argv[3]);std::cout<<"CSPARK_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
+        require(argc==4,"cluster-status COORDINATOR QUERY_ID"); auto value=status(coordinator,argv[3]);std::cout<<"CSPARK_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
     } else if (command=="cluster-result") {
-        require(argc==5,"cluster-result COORDINATOR REQUEST_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
+        require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
-        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID --native-query FILE --principal ROLE [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
+        const int first_option=command=="cluster-sql"?4:3;
+        require(argc>=first_option+4 && (argc-first_option)%2==0,"cluster-submit COORDINATOR --native-query FILE --principal ROLE [--partitions N]; cluster-sql COORDINATOR NEW_JOB --native-query FILE --principal ROLE");
         std::string principal; fs::path bound_path; uint32_t partitions=2;
-        for (int i=4;i<argc;i+=2) {
+        for (int i=first_option;i<argc;i+=2) {
             const std::string key=argv[i],value=argv[i+1];
             if(key=="--native-query" && bound_path.empty()) bound_path=value;
             else if(key=="--principal" && principal.empty()) principal=value;
@@ -288,15 +289,13 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!bound_path.empty() && !principal.empty(),"native query and principal required");
         const auto query=cspark::read_native_query(bound_path);
         fs::path destination;
-        std::string id=argv[3];
         if (command=="cluster-sql") {
             const auto job=fs::absolute(argv[3]); require(fs::create_directory(job),"job directory already exists");
             destination=job/"result.parquet";
-            id="cli-"+std::to_string(::getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         }
         cspark::ClusterClient client(coordinator,3000);
-        client.submit_plan(id,partitions,principal,query);
-        std::cout<<"accepted request_id="<<id<<std::endl;
+        const auto id=client.submit_plan(partitions,principal,query);
+        std::cout<<"accepted query_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {
                 const auto current=status(coordinator,id);

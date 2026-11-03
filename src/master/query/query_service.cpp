@@ -35,7 +35,7 @@ using namespace cluster_protocol;
 namespace fs = std::filesystem;
 struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct Request {
-        std::string id, principal, cursor;
+        std::string id, principal, cursor, operation;
         uint32_t partitions=0;
         std::optional<NativeQuery> plan;
         std::optional<SourceBinding> target;
@@ -44,7 +44,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         uint64_t sequence=0;
     };
     struct Response {
-        std::string state;
+        std::string state, id;
         wire::ReadContextResponse context;
         wire::QueryStatus status;
         wire::QueryArtifact artifact;
@@ -90,7 +90,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::vector<ResultRenewal> result_renewals;
         std::set<std::pair<std::chrono::steady_clock::time_point,size_t>> renewal_due;
         std::map<size_t,std::shared_future<std::string>> renewing;
-        std::string plan_wire, principal;
+        std::string principal, operation;
         QueryPhase phase=QueryPhase::Admission;
         Schema result_schema;
         std::string cursor_id;
@@ -136,8 +136,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     uint64_t result_reserved=0; // guarded by mutex, returned only after deletion
     std::thread sweeper;
     std::ofstream scheduling_events;
-    // Service-lifetime identity fences; all access is guarded by mutex.
-    std::set<std::string> released_ids, cancelled_ids;
+    const std::string query_namespace=token();
+    uint64_t next_query_id=0; // guarded by mutex; never reused in this service
     FifoTaskQueue scheduling_queue;
     std::mutex mutex;
     std::mutex failure_diagnostics_mutex; // advisory archive only; never the scheduler lock
@@ -372,7 +372,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         guard.unlock();
         wire::QueryObservation observed;
         try {
-            {std::lock_guard<std::mutex> lock(mutex); released_ids.insert(snapshot.id); cancelled_ids.erase(snapshot.id);}
             // Diagnostics are advisory and cannot prevent payload cleanup.
             try {observed=observation(snapshot);} catch (...) {}
             retain_failure_diagnostics(snapshot);
@@ -505,36 +504,28 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const bool partitioned=command=="submit_cursor_plan";
             require(!writing || bool(write_resolver),"write submission unavailable");
             require(bool(plan_resolver),"plan submission unavailable");
-            const auto id=call.id; identity(id);
+            if(writing)identity(call.operation);
             const auto partitions=call.partitions; require(partitions>0 && partitions<=10000,"invalid partitions");
-            std::string wire,principal;
+            std::string principal;
             std::optional<NativeQuery> plan; std::optional<SourceBinding> target;
             {
                 principal=call.principal;require(!principal.empty() && principal.size()<=256,"invalid frontend principal");
                 require(call.plan.has_value(),"missing query plan");plan=call.plan;validate_native_query(*plan);
                 require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
+                // Preserve owned-value validation and size limits without retaining replay payloads.
                 if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
-                    wire=encode_statement(StatementPlan{*plan,target});}
-                else wire=encode_native_query(*plan);
+                    (void)encode_statement(StatementPlan{*plan,target});}
+                else (void)encode_native_query(*plan);
             }
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
-            const auto found=queries.find(id);
-            if (found!=queries.end()) {
-                auto &q=*found->second;
-                require(bool(q.insert_target)==writing && q.partitioned_result==partitioned && q.plan_wire==wire && q.principal==principal &&
-                    q.partitions==partitions,"request ID reused with different query");
-                renew(q);
-            } else {
-                require(!released_ids.count(id),"query ID was released");
-                require(!fs::exists(root/id),"request ID conflicts with an existing service path");
-                require(queue.size()<64 && queries.size()<1024,"query registry full");
-                auto q=std::make_shared<Query>(); q->id=id;q->partitions=partitions;
-                q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);q->plan_wire=std::move(wire);q->principal=std::move(principal);
-                renew(*q);
-                if(cancelled_ids.count(id)) {q->cancel_accepted=true;q->state="cancelled";}
-                else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
-                queries.emplace(id,q);wake.notify_all();
-            }
+            require(queue.size()<64 && queries.size()<1024,"query registry full");
+            require(next_query_id<UINT64_MAX,"query identity exhausted");
+            const auto id="q-"+query_namespace+"-"+std::to_string(++next_query_id);
+            auto q=std::make_shared<Query>();q->id=id;q->partitions=partitions;
+            q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);
+            q->principal=std::move(principal);q->operation=call.operation;
+            renew(*q);q->ticket=scheduling_queue.admit(id);queue.push_back(q);
+            queries.emplace(id,q);wake.notify_all();response.id=id;
             response.state="accepted";return response;
         }
         if(command=="write_result") {
@@ -636,12 +627,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(!guard.try_lock())throw WorkerBusy("query status registry busy; retry the same query");
         } else guard.lock();
         const auto found=queries.find(id);
-        if(command=="cancel" && found==queries.end()) {
-            if(released_ids.count(id)){response.state="terminal";return response;}
-            cancelled_ids.insert(id);{response.state="accepted";return response;}
-        }
-        if (command=="release" && found==queries.end() && released_ids.count(id)) {response.state="released";return response;}
-        require(found!=queries.end(),"unknown query"); auto &q=*found->second;
+        require(found!=queries.end(),"unknown query (released or expired)"); auto &q=*found->second;
         if(command=="status" || command=="query_status")renew(q);
         if (command=="release") {
             require(q.state=="succeeded" || q.state=="failed" || q.state=="cancelled", "query is not terminal");
@@ -657,27 +643,30 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         response.artifact.set_bytes(q.bytes);response.artifact.set_sha256(q.sha256);return response;
     }
     grpc::ServerUnaryReactor *SubmitPlan(grpc::CallbackServerContext *context,
-        const wire::SubmitPlanRequest *request, wire::Ack *response) override {
+        const wire::SubmitPlanRequest *request, wire::QuerySubmission *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            Request call;call.id=request->request_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
-            const auto value=handle("submit_plan",call);response->set_state(value.state);
+            require(request->submission_version()==1,"unsupported query submission version");
+            Request call;call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
+            const auto value=handle("submit_plan",call);response->set_query_id(value.id);
         },false);
     }
     grpc::ServerUnaryReactor *SubmitCursorPlan(grpc::CallbackServerContext *context,
-        const wire::SubmitPlanRequest *request, wire::Ack *response) override {
+        const wire::SubmitPlanRequest *request, wire::QuerySubmission *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            Request call;call.id=request->request_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
-            const auto value=handle("submit_cursor_plan",call);response->set_state(value.state);
+            require(request->submission_version()==1,"unsupported query submission version");
+            Request call;call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
+            const auto value=handle("submit_cursor_plan",call);response->set_query_id(value.id);
         },false);
     }
     grpc::ServerUnaryReactor *SubmitWritePlan(grpc::CallbackServerContext *context,
-        const wire::SubmitWritePlanRequest *request, wire::Ack *response) override {
+        const wire::SubmitWritePlanRequest *request, wire::QuerySubmission *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            Request call;call.id=request->request_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->query());call.target=protobuf::from_wire(request->target());
-            const auto value=handle("submit_write_plan",call);response->set_state(value.state);
+            require(request->submission_version()==1,"unsupported query submission version");
+            Request call;call.operation=request->operation_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->query());call.target=protobuf::from_wire(request->target());
+            const auto value=handle("submit_write_plan",call);response->set_query_id(value.id);
         },false);
     }
     template<class Reply,class Action>
@@ -929,7 +918,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto elapsed_ns=[](auto start) {return std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-start).count();};
             std::optional<PreparedClusterWrite> writing;
-            if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
+            if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation);require(bool(writing->publish),"missing write publication callback");}
             const auto compiled=writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal);
             const auto &plan=compiled;
             {
@@ -961,7 +950,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 // No Query mutex held across the native transaction RPC. Once
                 // publication begins, cancel/lease/shutdown cannot claim rollback.
                 auto result=writing->publish(selected,execution->query_id());
-                require(result.operation==q->id && result.table_id==q->insert_target->snapshot->table_id &&
+                require(result.operation==q->operation && result.table_id==q->insert_target->snapshot->table_id &&
                         result.revision>q->insert_target->snapshot->catalog_revision,"write confirmation mismatch");
                 encode_write_result(result);
                 std::lock_guard<std::mutex> guard(mutex);

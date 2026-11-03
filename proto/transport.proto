@@ -49,8 +49,9 @@ service Worker {
   rpc ReleaseResults(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
 }
 
-message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; }
-message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; }
+message SubmitPlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; uint32 submission_version = 6; }
+message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; }
+message QuerySubmission { string query_id = 1; }
 message QueryId { string request_id = 1; }
 // Independent saved/analysis codecs remain bounded values, never command dispatch.
 message NativeDescribeRequest { string principal = 1; bytes analysis = 2; }
@@ -88,9 +89,9 @@ message MembersResponse { repeated ClusterMember members = 1; }
 service Cluster {
   rpc DescribeNative(.cspark.wire.NativeDescribeRequest) returns (.cspark.wire.NativeDescribeResponse);
   rpc ExplainPlan(.cspark.wire.PlanExplanationRequest) returns (.cspark.wire.PlanExplanationResponse);
-  rpc SubmitPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.Ack);
-  rpc SubmitCursorPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.Ack);
-  rpc SubmitWritePlan(.cspark.wire.SubmitWritePlanRequest) returns (.cspark.wire.Ack);
+  rpc SubmitPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.QuerySubmission);
+  rpc SubmitCursorPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.QuerySubmission);
+  rpc SubmitWritePlan(.cspark.wire.SubmitWritePlanRequest) returns (.cspark.wire.QuerySubmission);
   rpc QueryStatus(.cspark.wire.QueryId) returns (.cspark.wire.QueryStatus);
   rpc QueryArtifact(.cspark.wire.QueryId) returns (.cspark.wire.QueryArtifact);
   rpc CancelQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);

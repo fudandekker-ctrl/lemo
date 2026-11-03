@@ -69,13 +69,14 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/cspark cluster-submit 127.0.0.1:19090 example-001 --native-query query.native --principal reader
-./build/cspark cluster-status 127.0.0.1:19090 example-001
-./build/cspark cluster-result 127.0.0.1:19090 example-001 runs/result-001.parquet
-./build/cspark cluster-release 127.0.0.1:19090 example-001
+./build/cspark cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
+# 将输出 accepted query_id= 后面的值设为 QUERY_ID
+./build/cspark cluster-status 127.0.0.1:19090 "$QUERY_ID"
+./build/cspark cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
+./build/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
-cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。相同 request ID、NativeQuery、principal、分区数和提交方式重放幂等，不同内容拒绝。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
+cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。每次提交由 master 分配新查询 ID；首次提交回复丢失不自动重发，主动重做属于新查询。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
 
 ## 优化开关使用手册
 
@@ -104,7 +105,7 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 ```sh
 ./build/cspark cluster-diagnostics 127.0.0.1:19090
-./build/cspark cluster-release 127.0.0.1:19090 example-001
+./build/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
 `diagnostics` 返回 FIFO 接纳序号、TaskSet pending 总数、累计派发数和等待状态（`no_ready_tasks` / `waiting_capacity`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 任务自进入 pending 至预留成功的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
@@ -162,4 +163,4 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
-调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
+调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。

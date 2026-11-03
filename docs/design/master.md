@@ -156,7 +156,7 @@ Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由
 
 | 所有者 | 状态与裁决 |
 |---|---|
-| QueryService | 请求身份和幂等、对外查询登记、消费租约、结果游标及释放；组装共享资源、FIFO 和 master 全局任务调度宿主，不决定 Stage 推进 |
+| QueryService | 查询身份分配、对外查询登记、消费租约、结果游标及释放；组装共享资源、FIFO 和 master 全局任务调度宿主，不决定 Stage 推进 |
 | Coordinator | 单次执行上下文、固定输入、取消/发布围栏、Worker 输出元信息验收与最终文件交付、表交接、最终结果与清理；通过明确接口服务 DAG，不决定缺失任务和 Stage 完成 |
 | DAGScheduler | 依赖就绪、缺失任务选择、Stage 提交及完成/失败、FetchFailed 和最终输出丢失后的必要重算；在同一 Stage 记录上分配轮次、校验及转移状态 |
 | 输出管理 | 已由调度器选中的完整 Attempt、有效分区、位置、物化 generation 和统计；提供缺失任务及可用性事实，不自行调度或另选 Attempt |
@@ -394,6 +394,6 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 
 执行中的计划和 AQE 版本由不可变内存快照持有，身份摘要由快照在内存计算和缓存。Coordinator 不写入 `execution.plan` 或 `plan.txt`；诊断由 QueryService 内存观测及 EXPLAIN 返回，仅由明确要求导出的客户端保存。计划合同见[执行计划协议](../reference/protocols/execution-plan.md)。产品事件日志、运行统计及数据输出保持各自用途。
 
-取消先于提交的标记与已释放查询身份由服务内存集合维护，受查询注册表互斥锁保护；取消抑制迟到提交、释放重试幂等及旧身份不可重用保持。集合仅属于当前服务实例，不提供跨重启恢复；不再为它们创建 `.cancelled-ids` 或 `.released-ids`。身份集合仍随服务实例保留，尚未提供有界身份回收策略。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。Worker 身份/资源持久化、Shuffle/结果和表数据保持。
+查询 ID 在提交接纳时由 master 分配，包含本次服务启动身份和内部递增编号；分配与查询登记受同一注册表互斥锁保护，计数不回绕，编号不承担执行顺序。每次提交创建新查询，客户端不重放结果未知的提交。状态、取消、结果读取和释放只访问现有登记；释放及租约回收完成后移除查询对象，未知 ID 明确拒绝，无需历史身份集合。客户端未收到提交回复时，已接纳查询继续服从消费租约。写入 operation ID 由客户端预先分配并独立传入 transaction 回调，查询 ID 不替代持久事务身份。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。
 
-本项对照 Spark 4.0.1 的 `DAGScheduler.scala`（`jobIdToActiveJob`、`stageIdToStage`、`cancelledJobGroups`）与 `DAGSchedulerSuite.scala` 的共享 Stage 取消和 `assertDataStructuresEmpty` 检查，采用活跃控制状态由进程内对象持有的原则。本项目的取消/释放身份围栏仍保留到服务实例退出；没有照搬 Spark 有界取消组集合，因为提前遗忘查询身份会改变现有重试合同。未迁移上游调度机制，未执行 Spark 测试。
+机制核对固定 Spark 4.0.1 的 [SQLExecution.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SQLExecution.scala) 中 nextExecutionId、executionIdToQueryExecution 和 finally 移除，以及 [SQLExecutionSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/SQLExecutionSuite.scala) 的并发执行和按 executionId 取得活跃查询场景。采用服务端分配身份、活跃对象拥有执行引用及结束后移除的原则；cspark 增加启动身份以隔离重启，查询对象保留到原消费租约/显式释放结束，写入保持独立 transaction 权威，不引入 Spark JVM/线程上下文。未运行本项目或上游测试。

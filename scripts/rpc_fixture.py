@@ -7,9 +7,33 @@ import re
 import shlex
 import subprocess
 import time
+import threading
 import grpc
 from grpc_transport import channel, call as typed_call, _messages
 import importlib
+
+# Labels belong only to fixture notation; production IDs come from Submit.
+_QUERY_LABELS = {}
+_QUERY_LABELS_LOCK = threading.Lock()
+
+def _endpoint(connection):
+    target = connection if isinstance(connection, str) else connection._channel.target().decode()
+    return target.removeprefix('dns:///')
+
+def bind_query(connection, label, identity):
+    with _QUERY_LABELS_LOCK:
+        _QUERY_LABELS[(_endpoint(connection), label)] = identity
+
+def query_id(connection, label):
+    with _QUERY_LABELS_LOCK:
+        return _QUERY_LABELS.get((_endpoint(connection), label), label)
+
+def label_text(connection, text):
+    with _QUERY_LABELS_LOCK:
+        pairs = [(identity, label) for (endpoint, label), identity in _QUERY_LABELS.items() if endpoint == _endpoint(connection)]
+    for identity, label in sorted(pairs, key=lambda pair: len(pair[0]), reverse=True):
+        text = text.replace(identity, label)
+    return text
 
 @dataclass
 class Reply:
@@ -123,23 +147,23 @@ def call(connection, command, body='', timeout=5):
                     method='DrainWorker';request=m.DrainWorkerRequest(worker_id=t.text(),enabled=verb=='drain');format_response=lambda r:r.state
                 elif verb in ('submit_plan','submit_cursor_plan','submit_write_plan'):
                     assert t.number()==1
-                    args=dict(request_id=t.text(),partitions=t.number(),principal=t.text());text=t.text()
-                    if verb=='submit_write_plan':method='SubmitWritePlan';request=convert('decode-statement',text,m.SubmitWritePlanRequest);request.request_id=args['request_id'];request.partitions=args['partitions'];request.principal=args['principal']
+                    label=t.text();args=dict(partitions=t.number(),principal=t.text(),submission_version=1);text=t.text()
+                    if verb=='submit_write_plan':method='SubmitWritePlan';request=convert('decode-statement',text,m.SubmitWritePlanRequest);request.operation_id=label;request.submission_version=1;request.partitions=args['partitions'];request.principal=args['principal']
                     else:method='SubmitCursorPlan' if verb=='submit_cursor_plan' else 'SubmitPlan';request=m.SubmitPlanRequest(**args,plan=convert('decode-plan',text,v.NativeQuery))
-                    format_response=lambda r:r.state
+                    format_response=lambda r:(bind_query(connection,label,r.query_id) or 'accepted')
                 elif verb=='read_context':
                     assert t.number()==1;principal=t.text();names=[t.text() for _ in range(t.number())]
                     method='ReadContext';request=m.ReadContextRequest(principal=principal,sources=names)
                     format_response=lambda r:'CSPARK_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(convert('encode-source-binding',x.SerializeToString())) for x in r.bindings)
                 elif verb in ('status','query_status','cancel','release','write_result'):
                     if verb=='write_result':assert t.number()==1
-                    method={'status':'QueryArtifact','query_status':'QueryStatus','cancel':'CancelQuery','release':'ReleaseQuery','write_result':'WriteResult'}[verb];request=m.QueryId(request_id=t.text())
+                    method={'status':'QueryArtifact','query_status':'QueryStatus','cancel':'CancelQuery','release':'ReleaseQuery','write_result':'WriteResult'}[verb];request=m.QueryId(request_id=query_id(connection,t.text()))
                     if verb=='status':format_response=lambda r:'CSPARK_QUERY 1 %s %s %s %s %s' % (r.state,quote(r.detail),quote(r.key),r.bytes,quote(r.sha256))
                     elif verb=='query_status':format_response=lambda r:MessageToJson(r,preserving_proto_field_name=True)
                     elif verb=='write_result':format_response=lambda r:'CSPARK_WRITE_RESULT 1 %s %s %s %s %s' % (quote(r.operation),quote(r.table_id),quote(r.metadata),r.rows,r.revision)
                     else:format_response=lambda r:r.state
                 elif verb in ('open_result','fetch_batch','close_result'):
-                    version=t.number();args=dict(request_id=t.text(),cursor_id=t.text())
+                    version=t.number();args=dict(request_id=query_id(connection,t.text()),cursor_id=t.text())
                     if verb=='open_result':
                         assert version==1;method='OpenResult';request=m.OpenResultRequest(**args,limits=m.ResultLimits(rows=t.number(),bytes=t.number()))
                         format_response=lambda r:MessageToJson(r,preserving_proto_field_name=True)
@@ -151,7 +175,7 @@ def call(connection, command, body='', timeout=5):
                             t.end();until=time.monotonic()+timeout
                             while True:
                                 response=typed_call(connection,service,method,request,timeout)
-                                if not response.HasField('pending'):return Reply(0,format_response(response).encode())
+                                if not response.HasField('pending'):return Reply(0,label_text(connection,format_response(response)).encode())
                                 if time.monotonic()>=until:raise TimeoutError('fixture fetch deadline')
                                 time.sleep(.005)
                 else:raise ValueError('unsupported fixture cluster verb '+verb)
@@ -249,7 +273,9 @@ def call(connection, command, body='', timeout=5):
                 else:raise ValueError('unsupported fixture worker command '+str(command))
                 if command!=2:t.end()
         response=typed_call(connection,service,method,request,timeout)
-        return Reply(0,format_response(response).encode())
+        result=format_response(response)
+        if service=='Cluster':result=label_text(connection,result)
+        return Reply(0,result.encode())
     except grpc.RpcError as error:
         if error.code() in (grpc.StatusCode.UNAVAILABLE,grpc.StatusCode.DEADLINE_EXCEEDED,grpc.StatusCode.CANCELLED):raise
         detail=error.details()

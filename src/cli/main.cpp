@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
                       << "  cspark internal-resume|internal-status|internal-abort|internal-reclaim ENDPOINT WAREHOUSE OPERATION\n"
                       << "  cspark coordinator-serve HOST:PORT ROOT [OPTIONS]\n"
                       << "  cspark join-worker MASTER HOST:PORT ROOT [OPTIONS]\n"
-                      << "  cspark cluster-submit MASTER ID --native-query FILE --principal ROLE\n";
+                      << "  cspark cluster-submit MASTER --native-query FILE --principal ROLE\n";
             return 2;
         }
         return 0;

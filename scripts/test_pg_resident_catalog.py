@@ -116,17 +116,17 @@ def main():
         with proxy.lock:proxy.callback=lambda:commit('advance',1,second_uri)
         assert query('EXECUTE fixed')==[['30']]
         assert query('EXECUTE fixed')==[['99']]
-        # Lost Submit response retries exactly one owned identity and plan.
-        mark=proxy.arm('submit_cursor_plan');assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
-        submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==2 and submits[0][1]==submits[1][1],submits
+        # A lost Submit response has an unknown outcome and is never replayed.
+        mark=proxy.arm('submit_cursor_plan');_,errors,_,_=client.query('SELECT SUM(amount) AS total FROM business.lake')
+        assert errors and errors[0]['C']=='08006',errors
+        submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==1,submits
+        assert not proxy.matching(mark,'query_status') and not proxy.matching(mark,'cancel') and not proxy.matching(mark,'release')
+        empty_registry()
+        # An explicit retry is a new query and can complete normally.
+        assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
         # Lost Fetch response retries the same cursor/sequence, never skips rows.
         mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
         batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'fixture-pending')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
-        # Both Submit responses lost: PG reports unknown connection outcome and
-        # cleanup fences that same ID, then the remote lease removes any residue.
-        mark=proxy.arm('submit_cursor_plan',2);_,errors,_,_=client.query('SELECT COUNT(*) AS n FROM business.lake')
-        assert errors and errors[0]['C']=='08006',errors;empty_registry();assert query('SELECT 1')==[['1']]
-        submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==2 and submits[0][1]==submits[1][1]
         # Cancel while Submit has been accepted but its reply is still unknown.
         accepted=threading.Event();release=threading.Event()
         def hold_response():accepted.set();assert release.wait(3)
@@ -163,7 +163,7 @@ def main():
         assert errors and errors[0]['C']=='XX000',errors;empty_registry()
         query('SET cspark.batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
         empty_registry();assert not proxy.errors,proxy.errors
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'submit_and_fetch_response_replay':True,'unknown_submit_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'fetch_response_replay':True,'unknown_submit_not_replayed_and_lease_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG real Catalog fixed context/head race, stable IDs, cached snapshot/schema policy and Submit/Fetch response loss',root)
     finally:
         body_ok = sys.exc_info()[0] is None
