@@ -2,6 +2,7 @@
 
 #include <duckdb.hpp>
 #include <duckdb/parser/query_node.hpp>
+#include <duckdb/function/table_function.hpp>
 #include <duckdb/parser/sql_statement.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 #include <cstdint>
@@ -38,8 +39,17 @@ struct NativeFragmentLayout {
 };
 NativeFragmentLayout native_fragment_layout(duckdb::Connection &, const std::string &payload);
 void inherit_native_fragment_inputs(duckdb::Connection &from, duckdb::Connection &to);
-using NativeInputBatch = std::function<duckdb::unique_ptr<duckdb::DataChunk>()>;
-using NativeInputFactory = std::function<NativeInputBatch(duckdb::ClientContext &,const std::vector<uint64_t> &)>;
+// Direct source adapter: native scan states stay in the caller's pipeline.
+struct NativeInputScan {
+    virtual ~NativeInputScan() = default;
+    virtual duckdb::unique_ptr<duckdb::GlobalTableFunctionState> init_global(
+        duckdb::ClientContext &,duckdb::TableFunctionInitInput &) = 0;
+    virtual duckdb::unique_ptr<duckdb::LocalTableFunctionState> init_local(
+        duckdb::ExecutionContext &,duckdb::TableFunctionInitInput &,duckdb::GlobalTableFunctionState *) = 0;
+    virtual void scan(duckdb::ClientContext &,duckdb::TableFunctionInput &,duckdb::DataChunk &) = 0;
+};
+using NativeInputFactory = std::function<std::shared_ptr<NativeInputScan>(duckdb::ClientContext &,uint64_t)>;
+
 void register_native_fragment_input(duckdb::Connection &, const NativeFragmentSource &,
     NativeInputFactory factory);
 

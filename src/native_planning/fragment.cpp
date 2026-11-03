@@ -99,10 +99,13 @@ const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_
 struct SourceData : d::FunctionData {
     explicit SourceData(NativeFragmentSource source_p) : source(std::move(source_p)) {}
     NativeFragmentSource source;
-    d::unique_ptr<d::FunctionData> Copy() const override { return d::make_uniq<SourceData>(source); }
+    uint64_t slice=UINT64_MAX;
+    d::unique_ptr<d::FunctionData> Copy() const override {
+        auto result=d::make_uniq<SourceData>(source);result->slice=slice;return result;
+    }
     bool Equals(const d::FunctionData &other) const override {
         const auto &rhs = other.Cast<SourceData>().source;
-        return source.port == rhs.port && source.identity == rhs.identity && source.names == rhs.names &&
+        return slice == other.Cast<SourceData>().slice && source.port == rhs.port && source.identity == rhs.identity && source.names == rhs.names &&
             same_types(source.types, rhs.types);
     }
 };
@@ -111,38 +114,34 @@ d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFu
     const auto &source = registered_source(context, input.info->Cast<SourceInfo>().port);
     types.assign(source.types.begin(), source.types.end());
     for (const auto &name : source.names) names.emplace_back(name);
-    return d::make_uniq<SourceData>(source);
+    auto result=d::make_uniq<SourceData>(source);
+    if(!input.inputs.empty())result->slice=d::BigIntValue::Get(input.inputs[0]);
+    return result;
 }
 struct InputGlobal : d::GlobalTableFunctionState {
-    NativeInputBatch next;
-    d::idx_t threads=1;
-    d::idx_t MaxThreads() const override {return threads;}
+    std::shared_ptr<NativeInputScan> scan;
+    d::unique_ptr<d::GlobalTableFunctionState> native;
+    d::idx_t MaxThreads() const override {return native?native->MaxThreads():1;}
 };
-struct InputLocal : d::LocalTableFunctionState {
-    d::vector<d::column_t> columns;
-    d::unique_ptr<d::DataChunk> batch;
-};
+struct InputLocal : d::LocalTableFunctionState { d::unique_ptr<d::LocalTableFunctionState> native; };
 d::unique_ptr<d::GlobalTableFunctionState> init_input(d::ClientContext &context,d::TableFunctionInitInput &input) {
     auto state=context.registered_state->Get<SourceState>("cspark_native_sources_v1");
-    const auto port=input.bind_data->Cast<SourceData>().source.port;
-    require(state && state->readers.count(port),"native fragment source must be replaced before execution");
-    auto result=d::make_uniq<InputGlobal>();result->next=state->readers.at(port)(context,std::vector<uint64_t>(input.column_ids.begin(),input.column_ids.end()));
-    result->threads=context.db->NumberOfThreads();return result;
+    const auto &binding=input.bind_data->Cast<SourceData>();
+    require(state && state->readers.count(binding.source.port),"native fragment source must be replaced before execution");
+    auto result=d::make_uniq<InputGlobal>();result->scan=state->readers.at(binding.source.port)(context,binding.slice);
+    result->native=result->scan->init_global(context,input);return result;
 }
-d::unique_ptr<d::LocalTableFunctionState> init_input_local(d::ExecutionContext &,d::TableFunctionInitInput &input,d::GlobalTableFunctionState *) {
-    auto result=d::make_uniq<InputLocal>();result->columns=input.column_ids;return result;
+d::unique_ptr<d::LocalTableFunctionState> init_input_local(d::ExecutionContext &context,d::TableFunctionInitInput &input,d::GlobalTableFunctionState *global) {
+    auto &state=global->Cast<InputGlobal>();
+    auto result=d::make_uniq<InputLocal>();result->native=state.scan->init_local(context,input,state.native.get());return result;
 }
 void execute_source(d::ClientContext &context, d::TableFunctionInput &input, d::DataChunk &output) {
     context.InterruptCheck();
-    auto &local=input.local_state->Cast<InputLocal>();
-    local.batch=input.global_state->Cast<InputGlobal>().next();
+    auto &global=input.global_state->Cast<InputGlobal>();
+    d::TableFunctionInput native(input.bind_data,input.local_state->Cast<InputLocal>().native.get(),global.native.get());
+    native.results_execution_mode=input.results_execution_mode;native.interrupt_state=input.interrupt_state;
+    global.scan->scan(context,native,output);input.async_result=std::move(native.async_result);
     context.InterruptCheck();
-    if(!local.batch || !local.batch->size())return;
-    for(size_t i=0;i<local.columns.size();++i) {
-        require(i<local.batch->ColumnCount(),"native input projection outside layout");
-        output.data[i].Reference(local.batch->data[i]);
-    }
-    output.SetChildCardinality(local.batch->size());
 }
 d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, const d::FunctionData *data) {
     auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
@@ -161,6 +160,7 @@ void serialize_source(d::Serializer &serializer, const d::optional_ptr<d::Functi
     serializer.WriteProperty(101, "identity", source.identity);
     serializer.WriteProperty(102, "names", d::vector<d::string>(source.names.begin(), source.names.end()));
     serializer.WriteProperty(103, "types", d::vector<d::LogicalType>(source.types.begin(), source.types.end()));
+    serializer.WriteProperty(104,"slice",data->Cast<SourceData>().slice);
 }
 d::unique_ptr<d::FunctionData> deserialize_source(d::Deserializer &deserializer, d::BoundTableFunction &function) {
     NativeFragmentSource source;
@@ -172,7 +172,9 @@ d::unique_ptr<d::FunctionData> deserialize_source(d::Deserializer &deserializer,
     validate_source(source);
     require(source.port == function.function_info->Cast<SourceInfo>().port, "native source function port mismatch");
     check_source(source, registered_source(deserializer.Get<d::ClientContext &>(), source.port));
-    return d::make_uniq<SourceData>(std::move(source));
+    auto result=d::make_uniq<SourceData>(std::move(source));
+    result->slice=deserializer.ReadPropertyWithExplicitDefault<uint64_t>(104,"slice",UINT64_MAX);
+    return result;
 }
 
 const d::Expression &range_operand(const d::Expression &expression) {
@@ -527,9 +529,16 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
             d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
         function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
         function.projection_pushdown = true;
+        function.filter_pushdown = source.port>=1024;
+        function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
+            const auto &types=data.Cast<SourceData>().source.types;
+            return column<types.size() && !native_value_codec_type(types[column]);
+        };
         function.cardinality = source_cardinality;
         function.serialize = serialize_source; function.deserialize = deserialize_source;
-        d::CreateTableFunctionInfo info(std::move(function));
+        d::TableFunctionSet functions(function.name);functions.AddFunction(function);
+        function.GetSignature()=d::FunctionSignature(d::vector<d::LogicalType>{d::LogicalType::BIGINT},function.GetSignature().GetReturnType());functions.AddFunction(std::move(function));
+        d::CreateTableFunctionInfo info(std::move(functions));
         info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
         d::Catalog::GetSystemCatalog(*connection.context).CreateTableFunction(*connection.context, info);
         auto &entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,
