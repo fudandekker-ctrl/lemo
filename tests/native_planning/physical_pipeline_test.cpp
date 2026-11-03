@@ -1,6 +1,8 @@
 #include "cspark/common/async_log.hpp"
 #include <regex>
 #include "cspark/optimizer/physical.hpp"
+#include "cspark/common/planning_trace.hpp"
+#include <sstream>
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
@@ -72,6 +74,27 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     const auto local = compile_native_query(scan,tables,3,options);
     check(local.stages.size() == 1 && local.stages.front().exchanges.empty() &&
         is_native_region(*local.stages.front().native_fragment), "Source/Project must execute in one default Stage");
+    {
+        auto multiple=tables;
+        multiple.at("l").files.resize(4,multiple.at("l").files.front());
+        const char *old=std::getenv("CSPARK_QUERY_TRACE");
+        const std::optional<std::string> saved=old ? std::optional<std::string>(old) : std::nullopt;
+        setenv("CSPARK_QUERY_TRACE","1",1);
+        WallIntervals intervals;
+        CompiledQuery shared= [&] {
+            PlanningTraceContext context(intervals);
+            return compile_native_query(scan,multiple,3,options);
+        }();
+        if(saved)setenv("CSPARK_QUERY_TRACE",saved->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
+        check(shared.stages.size()==1 && shared.stages[0].tasks.size()==4 && shared.stages[0].native_variants.empty(),
+            "identical computation changed per-file Task bindings");
+        std::ostringstream measured;intervals.write_json(measured);
+        const auto trace=measured.str();const std::string phase="planning.region_materialize";
+        const auto first=trace.find(phase);
+        check(first!=std::string::npos && trace.find(phase,first+phase.size())==std::string::npos,
+            "Region computation was rebuilt for each partition");
+        validate_plan(shared);
+    }
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
     const auto sorted = compile_native_query(scan,tables,3,options);

@@ -1,6 +1,7 @@
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "cspark/common/wall_intervals.hpp"
+#include "cspark/common/planning_trace.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include <algorithm>
 #include "../selected_output_fixture.hpp"
@@ -126,6 +127,11 @@ int main() {
             unsetenv("CSPARK_QUERY_TRACE");
             Timing disabled; disabled.observe(Timing::TaskPrepare, 1);
             check(!disabled.enabled() && disabled.now()==0 && !WallIntervals().enabled());
+            WallIntervals disabled_wall;
+            {PlanningTraceContext context(disabled_wall);
+                check(!PlanningTraceContext::current());
+                check(trace_planning_call("disabled",[]{return 7;})==7);
+            }
             setenv("CSPARK_QUERY_TRACE", "0", 1);
             check(!cspark_query_trace_enabled());
             setenv("CSPARK_QUERY_TRACE", "", 1);
@@ -134,6 +140,20 @@ int main() {
             WallIntervals wall;const auto start=WallIntervals::Clock::now();wall.record("test",start);
             std::ostringstream out;wall.write_json(out);
             check(wall.enabled() && out.str().find("[\"test\",")!=std::string::npos && out.str().find("\"dropped_spans\":0")!=std::string::npos);
+            int callbacks=0;
+            {
+                PlanningTraceContext context(wall);
+                check(trace_planning_call("planning.return",[&]{++callbacks;return 11;})==11);
+                rejects([&]{trace_planning_call("planning.throw",[]{throw std::runtime_error("expected");});});
+                {PlanningTraceContext hidden(disabled_wall);check(!PlanningTraceContext::current());}
+                check(PlanningTraceContext::current()==&wall);
+            }
+            check(!PlanningTraceContext::current() && callbacks==1);
+            trace_planning_call("planning.outside",[]{});
+            std::ostringstream phases;wall.write_json(phases);
+            check(phases.str().find("planning.return")!=std::string::npos &&
+                  phases.str().find("planning.throw")!=std::string::npos &&
+                  phases.str().find("planning.outside")==std::string::npos);
             Timing control;control.observe(Timing::TaskPrepare,1);std::ostringstream trace;
             control.write_intervals(trace,0,control.now());check(trace.str().find("\"epoch_ns\":")!=std::string::npos);
             unsetenv("CSPARK_QUERY_TRACE");

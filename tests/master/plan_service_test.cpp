@@ -38,9 +38,11 @@ void rejects(const std::function<void()> &action) {
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
     try {
-        setenv("CSPARK_QUERY_TRACE","1",1);
-        setenv("CSPARK_QUERY_TRACE_DIR",(root/"query-traces").c_str(),1);
-        fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
+        fs::create_directories(root);
+        const auto trace=root/"query-trace";
+        check(::setenv("CSPARK_QUERY_TRACE","1",1)==0 &&
+            ::setenv("CSPARK_QUERY_TRACE_DIR",trace.c_str(),1)==0,"cannot enable private query diagnostics");
+        test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.
@@ -275,7 +277,7 @@ int main() {
         check(failure.state=="failed" && failure.sqlstate=="XX000" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
         const auto archive=root/"master"/"logs"/"failures";
         auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
-        const auto original_aqe=read_file(root/"query-traces"/client.query_id("worker-failure")/"aqe-diagnostics.json");
+        const auto original_aqe=read_file(trace/client.query_id("worker-failure")/"aqe-diagnostics.json");
         check(!original_aqe.empty(),"controlled execution failure lacks AQE snapshot");
         check(call("release \"worker-failure\"")=="released" && !fs::exists(session/client.query_id("worker-failure")),"failed query payload not released");
         const auto record=read_file(archive/client.query_id("worker-failure")/"failure.txt");
@@ -291,8 +293,8 @@ int main() {
             check(await_terminal(id).state=="failed","planning fixture did not fail");
             if(i==0) {
                 fs::create_directories(session/client.query_id(id));
-                fs::create_directories(root/"query-traces"/client.query_id(id));
-                std::ofstream oversized(root/"query-traces"/client.query_id(id)/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
+                fs::create_directories(trace/client.query_id(id));
+                std::ofstream oversized(trace/client.query_id(id)/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
                 std::ofstream events(session/client.query_id(id)/"events.log");events<<std::string(40000,'e');events.close();
             }
             check(call("release "+quote(id))=="released","planning failure release");

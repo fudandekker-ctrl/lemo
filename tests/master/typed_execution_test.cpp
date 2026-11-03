@@ -264,7 +264,8 @@ int main() {
             test::RegisteredCoordinator coordinator(job,{isolated.endpoint()});
             fs::create_directories(job/"execution.plan");
             fs::create_directories(job/"plan.txt");
-            equivalent(db,coordinator.execute(native_plan),a,b,r);
+            const auto definition=make_plan_snapshot(native_plan,coordinator.query_id());
+            equivalent(db,coordinator.execute_result(definition,{},QueryResultDelivery::LocalFile).artifact,a,b,r);
             require(fs::is_directory(job/"execution.plan") && fs::is_directory(job/"plan.txt"),
                 "execution depended on local diagnostic plan paths");
         }
@@ -278,6 +279,21 @@ int main() {
             require(first.get()==second.get() && concurrent->sha256()==
                 fingerprint_bytes(encode_plan(native_plan,concurrent->query())).sha256,
                 "concurrent access changed the immutable plan identity");
+            require(describe_plan(*base)==describe_plan(native_plan),"shared description changed plan text");
+            const auto compute=base->task_base(native_plan.stages[0].id,0);
+            auto first_binding=compute->bind(native_plan.stages[0].tasks[0],
+                {base->query(),native_plan.stages[0].id,0,0},"/first");
+            auto second_binding=compute->bind(native_plan.stages[0].tasks[1],
+                {base->query(),native_plan.stages[0].id,1,0},"/second");
+            require(first_binding.computation_base==second_binding.computation_base &&
+                !first_binding.native_fragment,"read-only consumers copied the computation");
+            second_binding.inputs[0].uri="file:///replacement";
+            require(first_binding.inputs[0].uri!=second_binding.inputs[0].uri,"Task bindings share mutable state");
+            auto caller=native_plan;
+            const auto isolated=make_plan_snapshot(caller,"caller-isolation");
+            caller.stages[0].native_fragment->payload[0]^=1;
+            require(isolated->plan().stages[0].native_fragment->payload==native_plan.stages[0].native_fragment->payload,
+                "snapshot aliases caller-mutable computation");
             const auto *digest_address=&base->sha256();
             require(&base->sha256()==digest_address,"immutable plan identity was not retained");
             require(make_plan_snapshot(native_plan,"different-query")->sha256()!=base->sha256(),
@@ -295,6 +311,15 @@ int main() {
             changed.stages[0].tasks[0].inputs[0].uri += ".replacement";
             const auto revised = make_plan_snapshot(changed,"validation-reuse",base);
             validate_plan(revised->plan());
+            require(revised->task_base(native_plan.stages[0].id,0)==compute,
+                "Task binding revision rebuilt identical computation");
+            auto altered=changed;
+            auto &fragment=*altered.stages[0].native_fragment;
+            fragment.payload[0]^=1; // leaf payload is opaque until Worker restore.
+            const auto replacement=make_plan_snapshot(altered,"validation-reuse",revised);
+            require(replacement->task_base(native_plan.stages[0].id,0)!=compute &&
+                task_native_fragment(first_binding)->payload==native_plan.stages[0].native_fragment->payload,
+                "new computation changed an in-flight immutable base");
             require(revised->validation_reuse().reused_stages == 1 &&
                 revised->validation_reuse().checked_stages == 3,
                 "Stage proof invalidation did not follow the upstream closure");
@@ -308,6 +333,13 @@ int main() {
         }
 
         {
+            test::RegisteredCoordinator coordinator(root/"wrong-definition",{server.endpoint()});
+            bool refused=false;
+            try { (void)coordinator.execute_result(make_plan_snapshot(native_plan,"foreign-query"),{},QueryResultDelivery::LocalFile); }
+            catch (const std::exception &) { refused=true; }
+            require(refused && coordinator.attempts().empty(),"foreign immutable definition reached dispatch");
+        }
+        {
             auto writing = native_plan;
             const auto result = std::find_if(writing.stages.begin(), writing.stages.end(),
                 [&](const auto &stage) { return stage.id == writing.result_stage; });
@@ -315,7 +347,7 @@ int main() {
             plan_table_output(writing, stage_output_schema(*result, writing.result_port));
             const auto job = root / "table-memory-handoff";
             cspark::test::RegisteredCoordinator coordinator(job, {server.endpoint()});
-            const auto selected = coordinator.execute_table(writing);
+            const auto selected = coordinator.execute_table(make_plan_snapshot(std::move(writing),coordinator.query_id()));
             require(!selected.empty(), "memory table handoff lost outputs");
             for (const auto &manifest : selected) {
                 require(is_table_output(manifest) && manifest.outputs.size() == 1,

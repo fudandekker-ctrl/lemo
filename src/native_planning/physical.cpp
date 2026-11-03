@@ -1,3 +1,4 @@
+#include "cspark/common/planning_trace.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -291,9 +292,12 @@ struct NativePlanningSession::Impl {
         return slots;
     }
     NativeTaskFragment materialize(const std::shared_ptr<TaskProgram> &program) {
-        auto body = copy_program(*program);
+        PlanningTraceScope materialize_trace("planning.fragment_materialize");
+        auto body = trace_planning_call("planning.fragment_copy",[&]{return copy_program(*program);});
+        PlanningTraceScope connection_trace("planning.fragment_connection");
         d::Connection encoding(*database);
         register_native_state_functions(encoding);
+        connection_trace.stop();
         const auto forwarded = wire_projection(*program);
         if (forwarded) {
             // A carrier projection preserves the existing envelope verbatim.
@@ -371,6 +375,7 @@ struct NativePlanningSession::Impl {
         }
         body.types = body.root->types;
         NativeFragment fragment;
+        PlanningTraceScope serialize_trace("planning.fragment_serialize");
         if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
@@ -2300,6 +2305,7 @@ NativePhysicalBuild::NativePhysicalBuild(std::unique_ptr<NativePlanningSession> 
         "native session and owned physical plan identities differ");
 }
 p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, const p::FragmentRequest &request) {
+    PlanningTraceScope encode_trace("planning.native_encode");
     auto &state = owner.state();
     std::lock_guard<std::mutex> guard(state.copy_mutex);
     auto result=state.encode(request);
@@ -2309,17 +2315,22 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
-    validate_native_query(query);
+    trace_planning_call("planning.query_validate",[&]{validate_native_query(query);});
     if (query.native_query_version < 9)
         unavailable("owned scoped native Query is required; no historical adapter");
-    auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
+    auto session = trace_planning_call("planning.database_init",[&]{return std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));});
     auto &state = session->state();
+    PlanningTraceScope sources_trace("planning.source_bind");
     const auto sources = native_query_detail::bind_sources(*state.connection, query, fixed, binding_options(options));
     for (const auto &source : sources) state.import_source(source, fixed.at(source.identity));
+    sources_trace.stop();
+    PlanningTraceScope ast_trace("planning.query_tree");
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = native_query_detail::build_query(*state.connection, query);
+    ast_trace.stop();
     state.logical = plan_native_query(*state.connection, std::move(statement));
     if (state.independent_grouping_sets) {
+        PlanningTraceScope grouping_trace("planning.grouping_sets_rewrite");
         state.connection->context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*state.connection->context);
             d::LogicalPlanStatement rebound(std::move(state.logical.root));
@@ -2342,7 +2353,7 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     grouping(*state.logical.root);
     // A rewritten cascade is already an ordinary CTE/aggregate/Union graph.
     if (!root_block.grouping_sets.empty() && native_grouping_sets) state.closed_grouping = root_block;
-    auto plan = state.finish(&root_block.output_schema);
+    auto plan = trace_planning_call("planning.physical_build",[&]{return state.finish(&root_block.output_schema);});
     return {std::move(session), std::move(plan)};
 }
 } // namespace cspark

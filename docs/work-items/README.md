@@ -193,6 +193,8 @@
 - [旧版来源绑定减少逐列 Schema 重查](framework-legacy-binding.md)
 - [Stage 完成职责：移除逐 Stage 全计划重查](framework-materialization-commit.md)
 - [五条 SQL：Portal 准备复用 adapter 已生成对象](framework-portal-prepare.md)
+- [执行定义的只读共享与修改边界](execution-object-sharing.md)
+
 - [来源 RPC 完成通知与剩余框架耗时](framework-source-rpc-latency.md)
 - [五条 SQL trace：统计收尾批量校验](framework-statistics-optimization.md)
 - [Q14 / Q64 SQL 框架墙钟分解](q14-q64-framework-breakdown.md)

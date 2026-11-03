@@ -1,4 +1,5 @@
 #include "cspark/common/log_record.hpp"
+#include "cspark/common/planning_trace.hpp"
 #include "cspark/transport/server.hpp"
 #include "../../protocol/worker_wire.hpp"
 #include "../../plan/query_wire.hpp"
@@ -84,7 +85,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::string renewal_error;
     };
     struct PlanDescription {
-        explicit PlanDescription(const ExecutionPlan &plan) : description(describe_plan(plan).substr(0,32768)) {}
+        explicit PlanDescription(const ExecutionPlanSnapshot &plan) : description(describe_plan(plan).substr(0,32768)) {}
         std::string text() const { return description; }
         const std::string description;
     };
@@ -1058,9 +1059,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto elapsed_ns=[](auto start) {return std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-start).count();};
             std::optional<PreparedClusterWrite> writing;
-            if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation);require(bool(writing->publish),"missing write publication callback");}
-            const auto compiled=writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal);
-            const auto &plan=compiled;
+            auto compiled=[&] {
+                PlanningTraceContext trace_context(intervals);
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation);require(bool(writing->publish),"missing write publication callback");}
+                return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal);
+            }();
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 if(q->cancel_accepted || stopping){q->state="cancelled";finish_execution(*q);return;}
@@ -1072,9 +1075,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler,root/".query-logs");
             initialization_ns=elapsed_ns(initialization_started);
             intervals.record("initialization",initialization_started);active_phase=nullptr;
+            const auto snapshot_started=std::chrono::steady_clock::now();
+            active_phase="plan_snapshot";phase_started=snapshot_started;
+            auto definition=make_plan_snapshot(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id());
+            const auto &plan=definition->plan();
+            intervals.record("plan_snapshot",snapshot_started);active_phase=nullptr;
             const auto description_started=std::chrono::steady_clock::now();
             active_phase="plan_description";phase_started=description_started;
-            auto description=std::make_shared<const PlanDescription>(plan);
+            auto description=std::make_shared<const PlanDescription>(*definition);
             intervals.record("plan_description",description_started);active_phase=nullptr;
             bool cancel_after_install=false;
             {
@@ -1085,7 +1093,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(cancel_after_install)execution->request_cancel();
             if(writing) {
                 active_phase="execution";phase_started=std::chrono::steady_clock::now();
-                auto selected=execution->execute_table(plan);
+                auto selected=execution->execute_table(definition);
                 intervals.record("execution",phase_started);
                 active_phase="result_publication";phase_started=std::chrono::steady_clock::now();
                 {
@@ -1113,7 +1121,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
             const auto execution_started=std::chrono::steady_clock::now();
             active_phase="execution";phase_started=execution_started;
-            auto delivered = execution->execute_result(plan, q->partitioned_result ?
+            auto delivered = execution->execute_result(definition, compiled.adaptive, q->partitioned_result ?
                 QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
             intervals.record("execution",execution_started);active_phase=nullptr;
             active_phase="result_publication";phase_started=std::chrono::steady_clock::now();
