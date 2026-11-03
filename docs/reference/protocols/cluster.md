@@ -94,7 +94,7 @@ Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务按需结果分
 
 未接通的 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 已移除，传入时按未知 Coordinator 选项拒绝。旧独立扫描规划 helper 及其配置已删除，固定范围协议继续保留，其适用范围见[扫描规划](../scan-planning.md)。不从实时 Worker 数动态重规划，也不宣称按字节或行组自动分区已在生产入口接通。
 
-Worker 的查询关闭围栏保存在当前 `session-<incarnation>/closed-queries/` 下，以编码查询身份命名的空文件表示，不在常驻内存中累积历史查询集合；内存集合只跟踪仍待任务或缓存清理的查询，排空后移除。关闭在原有互斥边界内先建立标记，再取消和清理任务；写入失败返回错误，调用方可重试。同一 incarnation 内重复关闭幂等，任务清理后仍拒绝该查询的所有迟到 Submit。标记不按 TTL 删除，每个历史查询保留一条磁盘目录项；它们不是重启恢复状态，新 incarnation 先拒绝旧 RPC，再使用自己的空围栏目录，旧 session 保留既有清理规则。
+Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记，保留 120 秒、每 10 秒回收过期记录；已在执行或等待文件清理的查询另由原 closing_queries/资源持有者管理。CloseQuery 在状态锁内先标记，再取消并组织清理；重复关闭幂等并刷新短期窗口。CancelTask 对未知 Attempt 返回 accepted，表示已保存取消意图，不证明曾执行或已经终止；Status 仍按实际 Attempt 登记返回。匹配 Submit 登记 cancelled 终态且不运行；已终态取消不改写结果。未知终止的预留仍由 master 原账本保守持有。该机制不提供永久历史 ID 围栏，旧进程和旧注册请求继续由 incarnation/registration 校验拒绝。
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 
@@ -102,7 +102,7 @@ Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`Retai
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
-Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后发布 result-remote.txt，不下载最终 payload，也不创建 result-data。当前执行不写 execution.context，也不据旧查询目录接续计算；清单 CSPARK_REMOTE_RESULT 1 最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布和取消沿用原 Publishing fence/receipt；发布不确定时保留远端引用与暂存清单，发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底。
+Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `CSPARK_AQE_TELEMETRY_DIR` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 

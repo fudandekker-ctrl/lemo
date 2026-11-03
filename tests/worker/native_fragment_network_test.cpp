@@ -253,6 +253,12 @@ void run(const fs::path &executable,const fs::path &root) {
     const auto replayed=right.status(second.incarnation,bad.spec.identity);
     require(replayed.state=="failed" && replayed.executions==1 && replayed.detail==failed.detail,
         "cleanup lost terminal error or restarted a delayed duplicate");
+    // Resource diagnostics can fail independently of output/storage writes.
+    auto diagnostic_failure=produce;diagnostic_failure.spec.identity.stage_id=30;
+    fs::create_directories(session_root/"tasks"/remote_task_key(diagnostic_failure.spec.identity)/"resources.txt");
+    right.submit(second.incarnation,diagnostic_failure);
+    const auto diagnostic_result=success(second,diagnostic_failure);
+    require(!diagnostic_result.outputs.empty(),"resource diagnostic failure prevented Task publication");
     auto retry=produce;retry.spec.identity.stage_id=2;retry.spec.identity.attempt_id=1;
     right.submit(second.incarnation,retry);success(second,retry);
     auto schema_failure=produce;schema_failure.spec.identity.stage_id=7;
@@ -274,6 +280,15 @@ void run(const fs::path &executable,const fs::path &root) {
     empty.spec.inputs={TaskInput{{},0,{},true}};empty.spec.input_ports={{1,{0}}};empty.files={RemoteFile{}};
     right.submit(second.incarnation,empty);
     require(success(second,empty).outputs[0].rows==0,"native empty input produced a row");
+
+    // Like Spark killMarks, cancellation arriving before launch must survive
+    // until the matching Attempt is admitted, without running its computation.
+    auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
+    require(right.cancel(second.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
+    right.submit(second.incarnation,pre_cancelled);
+    const auto cancelled_before_launch=await(second,pre_cancelled.spec.identity);
+    require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
+        "cancel-before-launch executed or published the Attempt");
 
     // Same port, different source identities, same shared Worker database and concurrent task connections.
     auto another_source=source("other-source@19");
@@ -298,6 +313,7 @@ void run(const fs::path &executable,const fs::path &root) {
         "native query did not close/drain");
     rejects([&]{left.submit(first.incarnation,produce);});
     rejects([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");});
+    rejects([&]{right.submit(second.incarnation,produce);});
     std::cout<<"PASS two native Worker processes, exchange files, deduplication, failure/retry, connection isolation and cancel\n";
 }
 } // namespace

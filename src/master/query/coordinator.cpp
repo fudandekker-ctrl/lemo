@@ -55,13 +55,15 @@ struct NetworkCoordinator::Impl {
     NetworkOptions options;
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
     std::ofstream events;
+    bool events_unavailable = false;
     bool used = false;
     std::atomic<bool> cancelled{false};
     std::mutex terminal_mutex;
     DispatchFence dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool table_mode = false;
-    bool remote_result = false;
+    bool remote_result = false, remote_result_published = false;
+    FileFingerprint remote_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
     std::mutex capability_mutex;
     std::map<std::pair<std::string,std::string>,uint32_t> result_capabilities;
@@ -78,6 +80,12 @@ struct NetworkCoordinator::Impl {
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - start).count());
+    }
+
+    void report_events_unavailable() noexcept {
+        if(events_unavailable)return;
+        events_unavailable=true;
+        try {std::cerr << "Query event log unavailable: " << job << '\n';}catch(...) {}
     }
 
     struct ProcessCpu {
@@ -178,8 +186,9 @@ struct NetworkCoordinator::Impl {
               options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000, "invalid workers/retry/timeout settings");
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
-        events.open(job / "events.log", std::ios::out);
-        check(bool(events), "cannot create event log");
+        try {events.open(job / "events.log", std::ios::out);}
+        catch(...) {report_events_unavailable();}
+        if(!events)report_events_unavailable();
         NetworkSchedulingCallbacks callbacks;
         callbacks.check_cancelled = [this] { check_cancelled(); };
         callbacks.submit_fenced = [this](const std::function<void()> &submit) {
@@ -257,25 +266,27 @@ struct NetworkCoordinator::Impl {
         uint64_t started_ms=0, finished_ms=0, duration_ns=0;
     };
     std::map<std::pair<std::string,uint64_t>,AttemptClock> attempt_clocks;
-    void record(const RemoteAttempt &attempt) {
-        const auto &state = attempt.state;
-        const auto &detail = attempt.detail;
-        auto &clock=attempt_clocks[{task_name(attempt.identity),attempt.stage_round}];
-        const auto wall_ms=[] {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());};
-        if(state=="running" && !clock.started) {clock.started=std::chrono::steady_clock::now();clock.started_ms=wall_ms();}
-        if(clock.started && !clock.finished_ms && (state=="selected" || state=="failed" || state=="lost" ||
-            state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
-            clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
-        }
-        events << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
-               << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round;
-        if(clock.started)events << " started_ms=" << clock.started_ms;
-        if(clock.finished_ms)events << " finished_ms=" << clock.finished_ms << " duration_ns=" << clock.duration_ns;
-        events << std::endl;
-        check(bool(events), "cannot write event log");
-        std::cout << "network " << task_name(attempt.identity) << " worker=" << attempt.worker.str()
-                  << " state=" << state << (detail.empty() ? "" : " detail=" + detail) << std::endl;
+    void record(const RemoteAttempt &attempt) noexcept {
+        try {
+            const auto &state = attempt.state;
+            const auto &detail = attempt.detail;
+            auto &clock=attempt_clocks[{task_name(attempt.identity),attempt.stage_round}];
+            const auto wall_ms=[] {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());};
+            if(state=="running" && !clock.started) {clock.started=std::chrono::steady_clock::now();clock.started_ms=wall_ms();}
+            if(clock.started && !clock.finished_ms && (state=="selected" || state=="failed" || state=="lost" ||
+                state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
+                clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
+            }
+            events << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
+                   << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round;
+            if(clock.started)events << " started_ms=" << clock.started_ms;
+            if(clock.finished_ms)events << " finished_ms=" << clock.finished_ms << " duration_ns=" << clock.duration_ns;
+            events << std::endl;
+            if(!events)report_events_unavailable();
+            std::cout << "network " << task_name(attempt.identity) << " worker=" << attempt.worker.str()
+                      << " state=" << state << (detail.empty() ? "" : " detail=" + detail) << std::endl;
+        } catch(...) {report_events_unavailable();}
     }
 
     void collect_attempt_timing(const RemoteAttempt &attempt,const SchedulingWorker &worker) noexcept {
@@ -593,7 +604,7 @@ struct NetworkCoordinator::Impl {
             // A prepared publication may already be durable; never revoke its
             // references on uncertain publication. Unpublished holds are garbage.
             try {
-                if(remote_result && !fs::exists(job/"result-remote.txt")) {
+                if(remote_result && !remote_result_published) {
                     std::set<std::pair<std::string,std::string>> released;
                     for(const auto &file:remote_result_files) {
                         if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
@@ -602,8 +613,6 @@ struct NetworkCoordinator::Impl {
                     }
                 }
             } catch (const std::exception &error) {
-                // An unreadable publication marker cannot authorize
-                // revoking uncertain result holds or skip Worker shutdown.
                 log << "remote result cleanup unconfirmed " << std::quoted(error.what()) << '\n';
             }
             const auto workers = task_scheduler->cleanup_workers();
@@ -637,7 +646,7 @@ struct NetworkCoordinator::Impl {
                 final_executor.reset();
             }
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet", "result-remote.tmp"}) {
+            for (const auto &name : {"mirror", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
                 std::error_code error;
                 fs::remove_all(job / name, error);
                 log << "local " << name << ' ' << (error ? "unconfirmed" : "removed")
@@ -767,9 +776,23 @@ struct NetworkCoordinator::Impl {
                 << std::quoted(file.key) << ' ' << file.bytes << ' ' << std::quoted(file.sha256) << '\n';
         }
         const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
-        const auto staged=job/"result-remote.tmp";
-        {std::ofstream out(staged);out<<text;out.close();check(bool(out),"cannot stage remote result");}
-        return publish_result(staged, job / "result-remote.txt");
+        auto receipt=fingerprint_bytes(text);
+        {
+            std::lock_guard<std::mutex> lock(terminal_mutex);
+            check_cancelled();
+            remote_result_receipt=std::move(receipt);
+            remote_result_published=true;terminal=true;
+        }
+        // Explicit diagnostics cannot decide publication or prevent handoff.
+        if(const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");sink && *sink) {
+            try {
+                const auto directory=fs::path(sink)/job.filename();fs::create_directories(directory);
+                std::ofstream out(directory/"result-remote.txt");out<<text;out.close();
+                if(!out)std::cerr<<"Remote result diagnostics unavailable: "<<job<<'\n';
+            } catch(...) {try {std::cerr<<"Remote result diagnostics unavailable: "<<job<<'\n';}catch(...) {}}
+        }
+        return {};
+
     }
     fs::path finish(const std::vector<fs::path> &files, bool ordered) {
         check_cancelled();
@@ -846,8 +869,9 @@ DeliveredQueryResult NetworkCoordinator::execute_result(const ExecutionPlan &pla
     check(!impl_->table_mode, "query delivery cannot publish a table handoff");
     impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
     auto artifact = run(plan);
-    if (impl_->remote_result) check(!impl_->remote_result_files.empty(), "remote execution did not publish its files");
-    return {std::move(artifact), std::move(impl_->remote_result_files)};
+    if (impl_->remote_result) check(impl_->remote_result_published && !impl_->remote_result_files.empty(), "remote execution did not publish its files");
+    auto receipt=impl_->remote_result?impl_->remote_result_receipt:fingerprint_local_file(artifact);
+    return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256)};
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
     impl_->physical_plan=plan.adaptive;

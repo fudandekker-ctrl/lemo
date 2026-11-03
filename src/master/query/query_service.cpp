@@ -188,7 +188,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
             cleanup_pool=std::make_unique<AsyncWorkPool>(2,64);
-            scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
+            try {scheduling_events.open(root/"scheduling.log");}catch(...) {}
+            if(!scheduling_events)try {std::cerr<<"Scheduling diagnostics unavailable: "<<root<<'\n';}catch(...) {}
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
                 ServerOptions{32768,1024,12});
             server->add_service(this);
@@ -1011,7 +1012,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             for(const auto &owner:owners) {
                 renewal_due.emplace(renew_at,renewals.size());renewals.push_back({owner.second,owner.first.second});
             }
-            auto fingerprint=fingerprint_local_file(result);
             auto result_key="result-"+token();
             if(!q->partitioned_result)server->publish(result_key,result);
             std::lock_guard<std::mutex> guard(mutex);
@@ -1022,7 +1022,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->renewal_due=std::move(renewal_due);
             // Even an expired consumer keeps the publication identity so its
             // ordinary release can revoke the artifact before deleting files.
-            q->key=std::move(result_key);q->bytes=fingerprint.bytes;q->sha256=std::move(fingerprint.sha256);
+            q->key=std::move(result_key);q->bytes=delivered.bytes;q->sha256=std::move(delivered.sha256);
             q->result_schema=std::move(result_schema);q->state="succeeded";
             finish_execution(*q);
         } catch (const std::exception &e) {

@@ -40,16 +40,9 @@ struct RemoteFile {
     InputOrigin origin = InputOrigin::Unknown;
 };
 
-struct RemoteTableWrite {
-    Endpoint catalog;
-    std::string request_id;
-    std::string uri;
-};
 struct RemoteTask {
     TaskSpec spec;
     std::vector<RemoteFile> files;
-    // Historical request.remote recovery only; new task submission rejects this payload.
-    std::optional<RemoteTableWrite> publication;
     std::string registration = {};
     // Broadcast input index -> digest of the currently selected immutable block.
     std::map<uint32_t, std::string> broadcast_inputs = {};

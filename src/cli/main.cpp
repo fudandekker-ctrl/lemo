@@ -96,28 +96,6 @@ int main(int argc, char **argv) {
                       << ",\"exchange_bytes\":" << timings.exchange_bytes << ",\"unknown_bytes\":" << timings.unknown_bytes
                       << ",\"process_user_ns\":" << timings.process_user_ns << ",\"process_system_ns\":" << timings.process_system_ns
                       << ",\"process_cpu_available\":" << (timings.process_cpu_available ? "true" : "false") << "}\n";
-        } else if ((argc == 8 && (std::string(argv[1]) == "release-publication" || std::string(argv[1]) == "reconcile-publication")) ||
-                   (argc == 9 && (std::string(argv[1]) == "release-previous-publication" || std::string(argv[1]) == "reconcile-previous-publication"))) {
-            const auto index = [](const char *argument) {
-                const std::string token(argument); uint32_t value = 0;
-                const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
-                if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size())
-                    throw std::invalid_argument("publication identity requires unsigned 32-bit indices");
-                return value;
-            };
-            const int shift = argc == 9 ? 1 : 0;
-            const cspark::TaskIdentity identity{argv[4 + shift], index(argv[5 + shift]), index(argv[6 + shift]), index(argv[7 + shift])};
-            cspark::remote_task_key(identity);
-            cspark::NetworkClient worker(cspark::Endpoint::parse(argv[2]), 300000);
-            const bool recovering = std::string(argv[1]).rfind("reconcile-", 0) == 0;
-            if (recovering) {
-                if (shift) worker.reconcile_previous_publication(argv[3], argv[4], identity);
-                else worker.reconcile_publication(argv[3], identity);
-            } else {
-                if (shift) worker.release_previous_publication(argv[3], argv[4], identity);
-                else worker.release_publication(argv[3], identity);
-            }
-            std::cout << (recovering ? "reconciled publication=" : "released publication=") << cspark::remote_task_key(identity) << '\n';
         } else if (argc == 4 && std::string(argv[1]) == "reclaim-s3-request") {
             cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
             const auto result = cspark::reclaim_s3_request(catalog, argv[3]);
@@ -178,12 +156,8 @@ int main(int argc, char **argv) {
                       << "  cspark reclaim-local CATALOG REQUEST_ID WRITE_DIRECTORY\n"
                       << "  cspark catalog-export CATALOG TABLE STORAGE EXTENSIONS SOURCE_NAME\n"
                       << "  cspark catalog-backfill-references CATALOG TABLE REVISION EXTENSIONS\n"
-                      << "  cspark release-previous-publication WORKER CURRENT_INCARNATION PREVIOUS_INCARNATION QUERY STAGE TASK ATTEMPT\n"
                       << "  cspark worker-resources HOST:PORT [REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYTES SPILL_BYTES|default PARTIAL_0_OR_1]\n"
                       << "  cspark worker-stats HOST:PORT\n"
-                      << "  cspark reconcile-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT\n"
-                      << "  cspark reconcile-previous-publication WORKER CURRENT_INCARNATION PREVIOUS_INCARNATION QUERY STAGE TASK ATTEMPT\n"
-                      << "  cspark release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT\n"
                       << "  cspark reclaim-s3-request CATALOG REQUEST_ID\n"
                       << "  cspark reclaim-s3 CATALOG REQUEST_ID RECOVERY_DIRECTORY S3_PREFIX\n"
                       << "  cspark resume-write CATALOG WRITE_DIRECTORY EXTENSIONS\n"

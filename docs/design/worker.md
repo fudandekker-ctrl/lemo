@@ -49,7 +49,7 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 普通任务归属于 worker_id/incarnation/registration；endpoint 仅为位置。WorkerRegistration 在同一 incarnation 内从 Worker 分配单调的本地注册请求序号，唯一在途注册 future 关联该序号；安装回复时核对当前请求，迟到或冲突回复拒绝，同序号同 token 幂等。该序号不替代 master 的 registration 权威，不提供 master 重启后的接管。
 
-安装新 token 与 Submit 接纳共用 Worker 锁：先改变当前 token，再登记所有其他 registration 的普通任务及查询缓存清理责任。旧 queued 任务撤队，running 任务请求停止，terminal 任务也需回收；清理期间本地拒绝新接纳，正常 inventory/心跳继续。不能用 CloseQuery 实现注册清理，因为它会永久拒绝同 incarnation 内同 Query 的合法新 Attempt。
+安装新 token 与 Submit 接纳共用 Worker 锁：先改变当前 token，再登记所有其他 registration 的普通任务及查询缓存清理责任。旧 queued 任务撤队，running 任务请求停止，terminal 任务也需回收；清理期间本地拒绝新接纳，正常 inventory/心跳继续。不能用 CloseQuery 实现注册清理，因为它会暂时拒绝同 incarnation 内同 Query 的合法新 Attempt。
 
 既有 Worker 后台维护线程周期重试 registration 清理：active 任务保留至线程退出，metadata_readers 和文件发送未排空时保留任务目录；先撤销普通 artifact 的新读取，再确认删除并释放暂存持有，最后删除 Attempt 条目和旧状态通知。旧任务全部退出后释放相应查询输入缓存；此时新任务尚未接纳，没有新旧缓存所有者交错。删除失败保留条目和清理集合，不声明 ready；重复重入合并既有责任，不重置遗漏它们。退休标记随 Attempt 保留；本地注册循环重启后即使重新取得相同活跃 token，也不能复活已撤销条目。
 
@@ -69,6 +69,12 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 - Worker 在取消围栏内登记全部 artifact 并设置 succeeded；完成线程随后仍需退出连接、输入清理并清除 active。成功状态不证明本地占用已归还，也不证明 master 已选中或业务表已提交。
 - 队列中取消移除待执行工作；运行中取消标记 Attempt、停止相关连接/I/O 并等待退出。terminal 之后的 CancelTask 不回退成功；Query 关闭和独立结果租约分别管理文件保留。
 - FetchFailure、NetworkError 和其他异常在服务执行线程分别映射为 fetch_failed、lost、failed；已标取消时报告 cancelled。该本地分类不代替 master 的重试、依赖修复和最终查询裁决。
+
+查询关闭与 Task 提前取消使用 Worker 进程内的短期取消标记；master 退役 TaskSet 并排空本地派发 future 后组织取消和关闭，旧 incarnation/registration 的请求仍由既有注册围栏拒绝。未知 Task 的取消先保存其精确 Attempt 身份，匹配 Submit 到达时登记 cancelled 终态但不执行；接纳后由原 Attempt 去重记录持有，不再保留待匹配标记。已终态任务的取消不改变原成功或失败事实。
+
+标记保留 120 秒，维护线程每 10 秒清理过期记录。该窗口适配两次发送及最长 60 秒 RPC 的现行范围，不承诺任意延迟后的永久身份拒绝。尚未排空的查询继续由 closing_queries 和原文件/额度所有者持有，标记到期不能提前释放在用资源；没有新增查询登记 RPC 或取消记录持久化。
+
+机制核对固定 Spark 4.0.1 的 [Executor.killTask/launchTask/killMarks](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[TaskSetManager.resourceOffer/suspend/maybeFinishTaskSet](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala)、[CoarseGrainedExecutorBackend.onDisconnected](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)，以及 [ExecutorSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 的 SPARK-15963 运行期间取消场景。采用停止派发、短期内存取消标记及完整任务身份；Spark 的标记 TTL/扫描周期为 10 秒，cspark 保留共享 Worker 和原注册代次隔离，按本项目 RPC 范围扩大保留期，不复制失联即退出整个 executor 的进程策略。未运行本项目及上游测试，未将该上游用例当作 TTL 或跨网络乱序验收。
 
 #### Attempt 的本地执行与退出
 
@@ -136,6 +142,8 @@ flowchart TD
 机制核对固定 Spark 4.0.1 的 [BlockManagerStorageEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)、[BlockManager.removeBlock](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManager.scala) 及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的移除与重复移除场景：沿用撤销可见性、等待读者、独立执行慢删除的边界。cspark 保留已有维护线程及受信任本地目录，使用串行清理资格，不复制 Spark 线程池/块管理器；删除失败继续保留额度是原有本地合同，未运行上游测试。短状态交接及查询关闭 marker 的持久围栏仍按原职责执行，不声明所有文件系统操作或取消退出均有固定时延。
 
 失败与取消的 Attempt 在执行线程、Writer 和辅助工作退出后，由既有维护线程撤销普通下载入口、等待读者并回收整个私有任务目录；成功 Attempt 只回收输入，正常输出仍服从查询关闭及独立结果租约。线程退出即释放 executor 和请求中的计算/输入对象；终态、原始错误、身份和精确请求回执保留至原去重生命周期结束，迟到重复提交不能重新执行。无效结果元数据在读者排空后释放。
+
+任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
 
 执行错误写入 session 的 `attempt-errors.log`，位于任务目录之外；低层析构删除失败写入进程日志。目录删除失败保留清理责任及尚未归还的暂存额度，由维护线程重试；任务目录和独立结果的首次失败及恢复分别记录，广播缓存首次失败记入进程日志，重复失败不逐周期刷日志。关闭中的查询、注册退役、失败广播加载及独立结果租约均沿各自所有者重试，确认物理删除后才归还额度。进程正常停止排空执行和传输后再尝试一次私有任务回收；诊断不是恢复账本，不承诺崩溃后自动清理旧 session。独立调用 execute_task 的调用方仍负责其目录生命周期。
 

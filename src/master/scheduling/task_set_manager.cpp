@@ -44,7 +44,6 @@ void validate_memory_selection(const RemoteTask &request, const ResultManifest &
     check(result.identity == request.spec.identity, "selection identity/operation mismatch");
     validate_result_layout(request.spec, result);
     const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
-    check(!request.publication, "retired table publication cannot be selected");
     check(hashes.size() == result.outputs.size(), "missing output hashes");
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         const auto &file = result.outputs[i];

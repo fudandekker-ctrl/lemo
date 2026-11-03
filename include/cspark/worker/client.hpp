@@ -38,16 +38,8 @@ public:
     std::future<RemoteStatus> retire_async(const std::string &incarnation, const TaskIdentity &id,
         bool fetch_status, std::function<void()> completed);
     bool cancel(const std::string &incarnation, const TaskIdentity &id);
-    // Requires closed/drained query and a server-verified durable publication.
-    void release_publication(const std::string &incarnation, const TaskIdentity &id);
-    // New Worker holding the exclusive root lock may clean a prior locked session.
-    void release_previous_publication(const std::string &incarnation,
-        const std::string &previous_incarnation, const TaskIdentity &id);
-    void reconcile_publication(const std::string &incarnation, const TaskIdentity &id);
-    void reconcile_previous_publication(const std::string &incarnation,
-        const std::string &previous_incarnation, const TaskIdentity &id);
     // Fence all future submissions for this query in this worker incarnation.
-    // True means ephemeral attempts/files are reclaimed; publication recovery copies remain.
+    // True means ephemeral attempts/files are reclaimed.
     // False means execution is still unwinding; repeat to confirm cleanup.
     bool close_query(const std::string &incarnation, const std::string &query_id);
     // Worker hashes its local output; no artifact bytes cross this RPC.

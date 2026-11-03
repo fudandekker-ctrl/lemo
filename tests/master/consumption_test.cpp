@@ -209,15 +209,15 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     fs::path session;for(const auto &entry:fs::directory_iterator(root/"master"))
         if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
     if(permanent) {
-        check(status.state=="failed" && worker.submissions()==1 && !fs::exists(session/client.query_id("recover")/"result-remote.txt"),
+        check(status.state=="failed" && worker.submissions()==1 && !fs::exists(test::remote_result_directory(client.query_id("recover"))/"result-remote.txt"),
             "permanent result retention error recomputed or published");
         call("release \"recover\"");return;
     }
     check(status.state=="succeeded",status.message.c_str());
     check(worker.submissions()==2,"retention loss did not resubmit exactly one task attempt");
-    std::ifstream marker(session/client.query_id("recover")/"result-remote.txt");std::string magic,query;unsigned version=0;
+    std::ifstream marker(test::remote_result_directory(client.query_id("recover"))/"result-remote.txt");std::string magic,query;unsigned version=0;
     check(bool(marker>>magic>>version>>std::quoted(query)),"retention recovery marker");
-    const auto files=read_remote_result(session/client.query_id("recover"),query);
+    const auto files=read_remote_result(test::remote_result_directory(client.query_id("recover")),query);
     check(files.size()==1 && files[0].identity.attempt_id==1,"retention recovery published the old attempt");
     call("open_result 1 \"recover\" \"rows\" 20 4096");
     const auto batch=test_rpc::result_batch(call("fetch_batch 1 \"recover\" \"rows\" 0"),{20,4096});
@@ -384,7 +384,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
 int main(){
     auto root=fs::temp_directory_path()/("cspark-consumption-"+std::to_string(getpid()));
     try {
-        fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
+        fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, i::BIGINT AS amount FROM range(20) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolved{0};
@@ -451,10 +451,10 @@ int main(){
         check(!fs::exists(session/".released-ids") && !fs::exists(session/".cancelled-ids"),"query lifecycle wrote control markers");
         check(call("submit_cursor_plan 1 \"remote-abandon\" 2 \"reader\" "+quote(wire))=="accepted","remote abandon submit");
         terminal("remote-abandon");
-        std::ifstream remote_marker(session/client.query_id("remote-abandon")/"result-remote.txt");
+        std::ifstream remote_marker(test::remote_result_directory(client.query_id("remote-abandon"))/"result-remote.txt");
         std::string remote_magic,remote_query;unsigned remote_version=0;
         check(bool(remote_marker>>remote_magic>>remote_version>>std::quoted(remote_query)),"remote abandon marker");
-        const auto abandoned=read_remote_result(session/client.query_id("remote-abandon"),remote_query);
+        const auto abandoned=read_remote_result(test::remote_result_directory(client.query_id("remote-abandon")),remote_query);
         call("open_result 1 \"remote-abandon\" \"remote\" 2 512");call("fetch_batch 1 \"remote-abandon\" \"remote\" 0");
         const auto remote_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(call("diagnostics").find("\"remote-abandon\"")!=std::string::npos) {

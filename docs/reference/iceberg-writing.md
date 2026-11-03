@@ -117,17 +117,11 @@ QueryService 直接消费 `execute_table` 返回的 owned `ResultManifest` 集�
 
 `CSPARK_APPEND_FILES` / `CSPARK_OVERWRITE_FILES` 日志保存完整有序的源路径、行数、字节与摘要；已完成生成的恢复只核对保留输出，不再导入源文件。`CSPARK_APPEND_PUBLISHED` / `CSPARK_OVERWRITE_PUBLISHED` 保存 URI、行数、字节和 SHA-256，恢复检查同一请求对原对象的归属、持久回执及真实 Parquet 内容。
 
-原四个 S3 append/overwrite 提交 API、`NetworkCoordinator::execute_table_remote`、远端选中清单读取器及 Worker 新任务上传回调均已删除。新 SubmitTask 明确拒绝历史 `publication` 载荷。历史 `request.remote` 解码仅供回收使用；`reconcile-publication`、`release-publication` 及 previous-session 变体继续核对注册代、独占目录归属、Catalog 状态、回执和远端对象，不重新执行任务。
-
-有效测试直接验证存储条件 PUT、摘要、未知结果、取消与回执协调；Worker 回收测试构造历史制品后调用同一生产生命周期接口。它们不维护旧 SQL 写入或提交入口。本轮只完成静态核对与测试代码迁移，未编译或执行测试。
-
 ## 未生成操作日志时显式放弃
 
 `cspark reclaim-s3-request CATALOG REQUEST_ID` 仅依赖 Catalog 的持久写入状态、预留和回执，适用于 Worker 已上传、Coordinator 尚未生成 operation.txt 的失败。它显式将请求置为 Aborted，再取得无历史快照/在途写入引用的永久孤儿冻结清单，核验远端大小/SHA 并条件删除；需要完整的历史引用索引。未知请求、已提交请求和非 S3 预留拒绝处理。
 
 此命令以整个请求为单位放弃，不要求目录或 prefix；若请求已拥有远端操作日志，该日志也可作为无引用的已确认对象被回收。旧 reclaim-s3 则保留日志。没有回执的对象即使实际存在也保留，不根据前缀扫描或猜测所有权；请求记录和预留不会删除，重启后重复回收返回 already_absent。失败后请求可能已 Aborted，不能恢复为可提交状态。在途上传、未确认对象及副本释放仍按原身份单独核对，见[恢复指南](../guides/recovery.md)。
-
-历史操作经原生状态核对后，若仍需释放原 Worker 副本，可依据保留的历史任务身份与 request.remote 调用 `release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT`。仅适用于原 Worker 仍存活、查询已关闭且提交和远端内容核验通过的情况；该命令不会关闭查询。旧进程副本使用 release-previous-publication，要求重启前后均使用独占目录锁版本，详见网络协议说明。
 
 ### 查询失败与原生提交核对
 

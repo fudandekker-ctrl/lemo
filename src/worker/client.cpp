@@ -31,12 +31,7 @@ wire::ResultLeaseRequest lease_request(const std::string &incarnation, const std
     auto request=session_request<wire::ResultLeaseRequest>(incarnation);
     request.set_key(key); request.set_query_id(query); request.set_lease_ms(lease_ms); return request;
 }
-wire::PublicationRequest publication_request(const std::string &incarnation, const std::string &previous,
-    const TaskIdentity &identity) {
-    require(previous.empty() || (valid_key(previous) && previous!=incarnation),"invalid previous incarnation");
-    auto request=session_request<wire::PublicationRequest>(incarnation);
-    request.set_previous_incarnation(previous); *request.mutable_identity()=protobuf::to_wire(identity); return request;
-}
+
 }
 NetworkClient::NetworkClient(Endpoint endpoint, int timeout_ms) : RpcClient(std::move(endpoint), timeout_ms) {}
 WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
@@ -133,18 +128,6 @@ bool NetworkClient::release_result(const std::string &incarnation, const std::st
 bool NetworkClient::release_results(const std::string &incarnation, const std::string &key) {
     const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,"",key,0),&wire::Worker::Stub::ReleaseResults, RpcClass::Lifecycle).state();
     require(result=="released" || result=="draining","invalid release acknowledgement"); return result=="released";
-}
-void NetworkClient::release_publication(const std::string &incarnation, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,"",id),&wire::Worker::Stub::ReleasePublication, RpcClass::Lifecycle).state()=="released","invalid publication acknowledgement");
-}
-void NetworkClient::release_previous_publication(const std::string &incarnation, const std::string &previous, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,previous,id),&wire::Worker::Stub::ReleasePublication, RpcClass::Lifecycle).state()=="released","invalid publication acknowledgement");
-}
-void NetworkClient::reconcile_publication(const std::string &incarnation, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,"",id),&wire::Worker::Stub::ReconcilePublication).state()=="reconciled","invalid publication acknowledgement");
-}
-void NetworkClient::reconcile_previous_publication(const std::string &incarnation, const std::string &previous, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,previous,id),&wire::Worker::Stub::ReconcilePublication).state()=="reconciled","invalid publication acknowledgement");
 }
 
 namespace {

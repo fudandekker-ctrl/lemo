@@ -28,7 +28,7 @@
 - 实际实例线程数变化报告 draining，停止新接纳，等已接收任务退出后对同一实例执行 SET；等待时状态查询、心跳和取消保持可用，不强行杀任务。DuckDB 2.0.0 增减线程均会 join 旧线程，不能在管理锁中等待长查询退出。
 - shared 槽位数量在线调整；降容不取消已有 Attempt，活动数暂时可以高于新槽位数，期间不超额接纳。后台执行调用线程按已配置槽位增长，退休槽位不再取新任务。
 - 多参数 SET 不构成原子事务；失败时尝试恢复实例设置。确认恢复成功报告 failed 并保留旧 revision；无法确认恢复则 unavailable，停止接纳，不能伪报回滚成功。在线更新期间暂缓新接纳，既有任务继续执行。新 effective/revision 先作为独立候选快照保存，全部保存步骤成功后才对外发布；保存失败及实例回滚期间继续报告旧版本和更新中状态，避免心跳先看到新版本再倒退。
-- 请求及应用状态保存在 Worker root 的 `resources.state`，历史请求/生效配置分别保留 `resource-request-*.state`、`resource-revision-*.state`。同 ID 同内容可重试；ID 冲突、过期 revision、并行更新与未知模式明确拒绝。接受过管理更新后，持久配置优先于启动环境；未接受过管理更新则重启读取环境配置。重启时无在途本地执行，恢复持久 pending 目标并重新核对实例。
+- 请求及应用状态保存在 Worker root 的 `resources.state`，历史请求的幂等回执保留在 `resource-request-*.state`。同 ID 同内容可重试；ID 冲突、过期 revision、并行更新与未知模式明确拒绝。接受过管理更新后，持久配置优先于启动环境；未接受过管理更新则重启读取环境配置。重启时无在途本地执行，恢复持久 pending 目标并重新核对实例。
 
 实现归属：`WorkerNode` 管理实例组织及 SET/恢复；`DuckDBInstance` 管理单实例实际设置；`WorkerServer` 管理异步更新、持久回执、接纳围栏及 Attempt 版本。master `ClusterRegistry` 依据类型化 WorkerInventory 的资源版本接受合法容量变化，保留 incarnation/registration 与预留账本。更新中成员标记 updating，停止新的全局预留，已有工作和输出仍有效。历史 inventory 本地文本格式的兼容读取不构成网络能力协商；当前内部网络使用匹配构建的 gRPC，不能宣称混合版本滚动兼容。
 

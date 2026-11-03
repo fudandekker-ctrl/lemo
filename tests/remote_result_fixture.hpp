@@ -5,8 +5,29 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <cstdlib>
+#include <optional>
 
 namespace cspark::test {
+// Tests opt into the existing diagnostic sink; result ownership remains live.
+class ScopedRemoteDiagnostics {
+public:
+    explicit ScopedRemoteDiagnostics(const std::filesystem::path &root) {
+        if(const auto value=std::getenv("CSPARK_AQE_TELEMETRY_DIR"))previous_=value;
+        if(::setenv("CSPARK_AQE_TELEMETRY_DIR",root.c_str(),1)!=0)throw std::runtime_error("cannot enable result diagnostics");
+    }
+    ~ScopedRemoteDiagnostics() {
+        if(previous_)::setenv("CSPARK_AQE_TELEMETRY_DIR",previous_->c_str(),1);
+        else ::unsetenv("CSPARK_AQE_TELEMETRY_DIR");
+    }
+private:
+    std::optional<std::string> previous_;
+};
+inline std::filesystem::path remote_result_directory(const std::string &id) {
+    const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+    if(!sink || !*sink)throw std::runtime_error("remote result diagnostics not enabled");
+    return std::filesystem::path(sink)/id;
+}
 // Inspect the diagnostic marker in tests. Production consumes the selected
 // RemoteResultFile values returned by the live Coordinator.
 inline std::vector<RemoteResultFile> read_remote_result(const std::filesystem::path &directory, const std::string &query) {

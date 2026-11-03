@@ -1,6 +1,7 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
+#include "../../src/worker/cancellation_marks.hpp"
 #include <atomic>
 #include <filesystem>
 #include <future>
@@ -16,6 +17,24 @@ int main() {
     try {
         std::filesystem::create_directories(directory);
         ShuffleReadBudget budget(100, 1);
+    {
+        worker_detail::CancellationMarks marks;
+        using Clock=worker_detail::CancellationMarks::Clock;
+        const auto start=Clock::time_point{};
+        const auto lifetime=worker_detail::CancellationMarks::retention;
+        marks.remember("cancel-before-launch",start);
+        require(marks.contains("cancel-before-launch",start+lifetime/2),"early cancellation mark disappeared");
+        require(!marks.contains("another-attempt",start),"cancellation crossed Attempt identity");
+        marks.remember("cancel-before-launch",start+lifetime/2);
+        marks.reap(start+lifetime);
+        require(marks.contains("cancel-before-launch",start+lifetime),"repeated cancellation did not refresh retention");
+        marks.reap(start+lifetime*2);
+        require(!marks.contains("cancel-before-launch",start+lifetime*2),"cancellation history did not expire");
+        marks.remember("consumed",start);
+        marks.forget("consumed");
+        require(!marks.contains("consumed",start),"admitted cancellation retained its pending mark");
+    }
+
     {
         std::mutex state,serial;
         std::promise<void> entered,finish;auto released=finish.get_future().share();

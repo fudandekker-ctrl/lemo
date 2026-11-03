@@ -37,7 +37,7 @@ void rejects(const std::function<void()> &action) {
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
     try {
-        fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
+        fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.
@@ -161,12 +161,12 @@ int main() {
             if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         check(!session.empty(),"missing Coordinator session namespace");
         const auto remote_refs_for=[&](const std::string &id) {
-            std::ifstream marker(session/client.query_id(id)/"result-remote.txt");std::string magic,query;unsigned version=0;
+            std::ifstream marker(test::remote_result_directory(client.query_id(id))/"result-remote.txt");std::string magic,query;unsigned version=0;
             check(bool(marker>>magic>>version>>std::quoted(query)) && magic=="CSPARK_REMOTE_RESULT" && version==1,"remote result marker header");
-            return read_remote_result(session/client.query_id(id),query);
+            return read_remote_result(test::remote_result_directory(client.query_id(id)),query);
         };
         check(remote_refs_for("partitioned").size()==2,"partitioned fixture did not retain both remote outputs");
-        check(resolutions==3 && fs::exists(session/client.query_id("partitioned")/"result-remote.txt") &&
+        check(resolutions==3 && fs::exists(test::remote_result_directory(client.query_id("partitioned"))/"result-remote.txt") &&
             !fs::exists(session/client.query_id("partitioned")/"result-fetch") && !fs::exists(session/client.query_id("partitioned")/"final-input") &&
             !fs::exists(session/client.query_id("partitioned")/"result.parquet") && !fs::exists(session/client.query_id("partitioned")/"spill"),"partitioned query merged output");
         check(!fs::exists(session/client.query_id("partitioned")/"result-data"),"remote result created local payloads before consumption");

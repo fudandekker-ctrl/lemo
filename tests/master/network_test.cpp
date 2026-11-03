@@ -393,12 +393,23 @@ void run_lifecycle(const fs::path &root) {
         const auto output=query.execute(plan);
         check(scalar(db,"SELECT amount FROM read_parquet("+cspark::sql_string(output.string())+")")==2,
             "participant cleanup changed query output");
-        unsigned fenced=0;
-        for(const auto &worker_root:{directory/"first",directory/"second"}) {
-            for(const auto &entry:fs::recursive_directory_iterator(worker_root))
-                if(entry.is_regular_file() && entry.path().parent_path().filename()=="closed-queries")++fenced;
+        std::set<std::string> participants;
+        for(const auto &attempt:query.attempts())participants.insert(attempt.worker.str());
+        check(participants.size()==1,"one-task query used multiple Workers");
+        const auto late=simple_task(query.query_id(),file);
+        for(auto *worker:{&first,&second}) {
+            cspark::NetworkClient client(worker->endpoint());
+            if(participants.count(worker->endpoint().str()))
+                rejects([&]{client.submit(worker->incarnation(),late);},"late submission to closed participant");
+            else {
+                client.submit(worker->incarnation(),late);
+                const auto deadline=std::chrono::steady_clock::now()+5s;
+                while(!client.close_query(worker->incarnation(),late.spec.identity.query_id)) {
+                    check(std::chrono::steady_clock::now()<deadline,"unused Worker test cleanup deadline");
+                    std::this_thread::sleep_for(5ms);
+                }
+            }
         }
-        check(fenced==1,"query closed an unused Worker or failed to close its participant");
     }
     // Exercise both RPC and task waiters, including stop immediately after
     // thread creation and after a completed request. CTest bounds any hang.

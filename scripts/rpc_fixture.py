@@ -266,10 +266,6 @@ def call(connection, command, body='', timeout=5):
                         if action.endswith('query'):request.query_id=t.text()
                         else:request.key=t.text()
                     format_response=lambda r:r.state
-                elif command in (10,11,12,13):
-                    method='ReleasePublication' if command in (10,11) else 'ReconcilePublication';request=m.PublicationRequest(**args)
-                    if command in (11,13):request.previous_incarnation=t.text()
-                    query,key=t.text(),t.text();request.identity.CopyFrom(identity(key));assert request.identity.query_id==query;format_response=lambda r:r.state
                 else:raise ValueError('unsupported fixture worker command '+str(command))
                 if command!=2:t.end()
         response=typed_call(connection,service,method,request,timeout)

@@ -21,8 +21,11 @@ enum class QueryResultDelivery { LocalFile, RemotePartitions };
 // delivery owns the published file. Remote consumers renew/release Worker leases.
 // Neither form authorizes table commit.
 struct DeliveredQueryResult {
-    std::filesystem::path artifact;
+    std::filesystem::path artifact; // Local delivery only.
     std::vector<RemoteResultFile> remote_files;
+    // Local payload fingerprint, or deterministic in-memory remote metadata fingerprint.
+    uint64_t bytes = 0;
+    std::string sha256;
 };
 class NetworkCoordinator {
 public:
