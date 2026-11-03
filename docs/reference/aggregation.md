@@ -49,6 +49,23 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 标量状态 I/O 的源码依据为固定 DuckDB v2.0.0（源码包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `count.cpp::GetCountStateType`、`vector.cpp::Vector::Reinterpret`、`parquet_extension.cpp` 的 `kv_metadata` 绑定，以及 `test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`。采用原生列缓冲区引用和 Parquet footer 元数据，保留既有任务失败、取消、输出指纹及选中 Attempt 发布合同。对比 Spark v3.5.2 的 `Count.scala`（LongType buffer）与 `UnsafeRowSerializer.scala`（已有行字节传输），仅采用避免逐状态通用对象编码的原则，不移植 JVM 布局或聚合实现。native-4 的正确性与性能须由对应构建的运行报告确认；此前 native-3 的正确性与性能数据不能作为 native-4 的验证结论。
 
+<a id="native-io-performance-audit"></a>
+## 原生 I/O 与计算适配的性能核对
+
+本节按源码核对现有适配成本，不是新的性能测量。遵循[单机 engine 边界](../design/README.md#single-engine-execution-boundary)；保留正确性检查不等于允许无限增加逐行开销。
+
+| 路径 | 当前事实 | 边界与后续方向 |
+|---|---|---|
+| `state.cpp::encode_native_boundary/decode_boundary` 的固定标量状态 | 按底层列类型传输，引用 Vector；没有逐状态 BinarySerializer | 保持此路径，文件级完整状态/构建签名不可省略 |
+| 同一适配器的复杂聚合状态、HUGEINT/UHUGEINT、规范 STRUCT 回退 | 仍逐值构造单值 Vector、BinarySerializer/Deserializer 和 BLOB；STRUCT 还逐值取 Value 规范 NULL 子字段。它们位于 I/O，成本并未消除 | 优先研究无损的原生列布局或批次传输；不得直接把 HUGEINT 写为 Parquet 默认 DOUBLE，不得破坏 STRUCT 等值共同定位、NULL、函数身份和生命周期。尚未实现替换 |
+| `range.cpp::execute_bucket` | Range 路由自定义标量函数仍在 DuckDB pipeline 内逐行 GetValue；文本/UUID 路径还存在字符串转换。`range_sort` 默认关闭 | 它拥有分布式分桶语义，但现有执行位置和逐值适配属于待整改路径。优先评估输出路由边界上的批次实现；必须保留完整 min/max 域、同值同桶、NULL/降序和顺序合同，不在本次删除 |
+| `query.cpp::count_compat_arguments` 的 `struct_pack` | DuckDB 原生 STRUCT 构造，用于多参数 DISTINCT 的联合去重及 NULL 语义；不是 BLOB 传输 codec | 不按名称当作 transport pack 删除；只有证明等价语义并有性能证据后才替换 |
+| `fragment.cpp` 的计划载荷、`exchange_reuse.cpp` 的签名编码 | 编译/交接层序列化计划或表达式身份，不是逐数据行 pack/unpack | 与数据热路径区分；缓存和共享仍须保留绑定、来源和版本围栏 |
+
+当前生产源码没有注册 `cspark_native_state_pack_v1/unpack_v1` 或 `cspark_native_value_pack_v1/unpack_v1`；测试中的旧函数拒绝断言不代表生产仍存在这些函数。普通 Parquet 写出、Shuffle 文件打包与 PG 结果编码属于各自实际交接边界，不能仅因出现 encode/decode 就移除，也不能借此把编码塞回原生计算图。
+
+本次只完成上述路径的静态核对，未测量每条剩余适配的独占 CPU 成本，未审计 DuckDB 全部原生内部函数；不据此声称所有逐行开销已经消除。复杂状态回退及 Range 路由是明确的后续性能工作，默认部分聚合的低压缩率退避与 CBO 仍按前节保留为后续设计。
+
 ## FILTER、去重及权限
 
 FILTER 保留组域，只将满足谓词的行计入聚合；参数表达式的求值由固定 DuckDB 决定，被过滤行中的可失败参数仍可能报错。多参数 DISTINCT 按完整参数向量去重，REGR_AVGX/AVGY 保留 PG 整对 DISTINCT 域。窗口 FILTER 由同一原生内核执行，不要求前端转换为 CASE；窗口 DISTINCT 的准入仍按[能力矩阵](../development/capabilities.md)核对。窗口与帧边界见[SQL 转换契约](sql-foundations.md#window-filter-case)。
