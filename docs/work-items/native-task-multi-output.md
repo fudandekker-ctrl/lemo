@@ -21,3 +21,11 @@
 多输出区域先覆盖相同生产分区到消费者 Task 的可证明窄依赖映射。跨真正 Exchange 的计算不能直接合并；禁止形成因全局 Bounds/广播回流导致的阶段环。Range 的全局边界统计前只传局部 min/max；跨该 Shuffle 屏障必须重读的同一份数据属于 Range Shuffle 的缓冲/回放需求，不用重算易变表达式代替。
 
 验证应覆盖随机值双读、嵌套共享、不同输出 Schema/桶域、多输出端口文本与 Protobuf 往返和能力拒绝、任一输出失败与取消无部分可见、输入失效后整个 Attempt 重试，以及原生未消费和实际消费的错误。运行记录通过 runner 报告交付；未运行上游测试，不从源码阅读推断生产正确性。
+
+## 共享 Union 的非 Shuffle 文件复现与闭合
+
+固定两个文件分区，`WITH c AS MATERIALIZED (SELECT k,v FROM source) SELECT * FROM c UNION ALL SELECT * FROM c` 的展开原有两个无 Exchange Stage：共享生产者 2 个 Task，联合结果 4 个 Task。普通区域要求每个生产分区只有一个最终 Task owner，Union 重编号使两个引用落到不同 owner；多输出 pass 又不能合并该结果域，因此保留普通中间 Parquet。
+
+RDD 现在只在各分支能证明来自同一个 SharedBoundary、所有窄边保持同一分区域、且不穿过 Exchange 时选择逐分区 Union；验证器独立重算该证明。原来源的两个分区各执行一个原生 Union/CTE 区域，保留重复分支的袋次数及独立引用，未合并为单机完整查询。普通不同来源的 Union 仍按分支重编号，未知、跨 Shuffle 或域不一致不套用此证明。Native UnionLocal 的窄读取须逐 Task 核对对应父分区与完整任务域。没有跨 Task 共享缓存或逐行适配。
+
+实际核对 Spark v4.0.1 `UnionRDD.scala::getPartitions/getDependencies/compute`、`PartitionerAwareUnionRDD.scala::getPartitions/compute` 和 `RDDSuite.scala` 的 Union 选择、无 partitioner 拒绝、分区内拼接及重复分支断言。采用对应父分区在同一任务内拼接；本项目使用共享祖先和精确分区域证明，不伪造 Spark partitioner 或新增 Hash 保证。局部共享、错误与取消继续采用上述固定 DuckDB 原生 CTE 生命周期。未运行上游测试。

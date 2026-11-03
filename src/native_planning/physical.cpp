@@ -1620,10 +1620,19 @@ struct NativePlanningSession::Impl {
             require(!request.union_phase,"Union phase attached to another computation"); return;
         }
         require(request.union_phase && request.selected_node && request.selected_node->kind() == request.kind &&
-            request.selected_node->id() == request.node.id && request.inputs.size() == 1 && request.node.regions.empty(),
+            request.selected_node->id() == request.node.id && request.inputs.size() == (*request.union_phase==p::UnionFragmentPhase::PartitionLocal?request.selected_node->inputs().size():1) && request.node.regions.empty(),
             "Union computation requires an explicit selected phase");
-        const auto &input = request.inputs.front();
         const auto &selected = *request.selected_node;
+        if(*request.union_phase==p::UnionFragmentPhase::PartitionLocal) {
+            for(size_t i=0;i<request.inputs.size();++i) require(
+                request.inputs[i].port==selected.inputs()[i].port &&
+                request.inputs[i].producer==selected.inputs()[i].producer &&
+                same_columns(request.inputs[i].columns,selected.inputs()[i].columns) &&
+                same_slots(request.inputs[i].bindings,selected.inputs()[i].bindings),"local Union input differs");
+            require(same_columns(request.node.outputs[0].columns,selected.outputs()[0].columns),"local Union output differs");
+            return;
+        }
+        const auto &input = request.inputs.front();
         require(request.node.outputs[0].dataset == selected.outputs()[0].dataset &&
             same_columns(request.node.outputs[0].columns,selected.outputs()[0].columns),"Union output differs from selected computation");
         const auto branch = std::find_if(selected.inputs().begin(),selected.inputs().end(),
@@ -1849,7 +1858,7 @@ struct NativePlanningSession::Impl {
                 "SourceId references another region proxy");
             result.fragment.sources = {found->proxy}; result.ports = {{0, found->proxy.port}};
         } else {
-            require(request.inputs.size() == (request.kind == p::PhysicalNodeKind::UnionAll ? 1 : request.node.inputs.size()), "fragment input dimensions");
+            require(request.inputs.size() == (request.kind == p::PhysicalNodeKind::UnionAll && request.union_phase!=p::UnionFragmentPhase::PartitionLocal ? 1 : request.node.inputs.size()), "fragment input dimensions");
             std::vector<NativeTaskSource> inputs;
             for (size_t side = 0; side < request.inputs.size(); ++side) {
                 const auto &input = request.inputs[side];
@@ -1979,13 +1988,24 @@ struct NativePlanningSession::Impl {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
                 d::vector<d::ColumnBinding> materialized_bindings;
-                if (body.root) {
+                const bool local_union=request.kind==p::PhysicalNodeKind::UnionAll && request.union_phase==p::UnionFragmentPhase::PartitionLocal;
+                if(local_union) {
+                    d::vector<d::unique_ptr<d::LogicalOperator>> children;
+                    for(auto &query:proxy_queries) {
+                        auto child=d::Binder::CreateBinder(*connection->context,binder.get());
+                        auto bound=child->Bind(*query);children.push_back(std::move(bound.plan));
+                    }
+                    body.root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),request.output_schema.size(),
+                        std::move(children),d::LogicalOperatorType::LOGICAL_UNION,true);
+                    body.root->ResolveOperatorTypes();
+                }
+                if (!local_union && body.root) {
                     d::LogicalPlanStatement statement(std::move(body.root));
                     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement)); body.root = std::move(bound.plan);
                     require(body.root->children.size() == inputs.size(), "fragment root child arity differs");
                     materialized_bindings = body.root->GetColumnBindings();
                 }
-                for (size_t side = 0; side < inputs.size(); ++side) {
+                for (size_t side = 0; !local_union && side < inputs.size(); ++side) {
                     const auto &input = request.inputs[side];
                     auto &query = proxy_queries[side];
                     auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());

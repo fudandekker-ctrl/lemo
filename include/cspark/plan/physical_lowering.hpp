@@ -26,7 +26,7 @@ struct PhysicalBroadcastPorts {
 };
 // One selected region per request in the first lowering implementation. This
 // is an encoding request, never an invitation to choose a new physical plan.
-enum class UnionFragmentPhase { BranchProjection, Concatenate };
+enum class UnionFragmentPhase { BranchProjection, Concatenate, PartitionLocal };
 struct FragmentRequest {
     bool hash_lineage = false;
     bool partition_pairs = false;

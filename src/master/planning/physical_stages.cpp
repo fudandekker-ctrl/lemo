@@ -200,6 +200,28 @@ struct ComputationContext : VisitContext {
         const auto ref = OutputRef{node.id(), node.outputs().front().port};
         const auto &rdd = partitioned.output(ref);
         auto requested = request(node);
+        if(!rdd.concatenated_inputs) {
+            requested.union_phase=UnionFragmentPhase::PartitionLocal;
+            requested.node.regions.clear();public_result(requested,ref);
+            PhysicalComputation stage;stage.id=next_computation++;
+            std::vector<FragmentPortBinding> ports;register_computation(stage,requested,ports);
+            PhysicalStageOutput output;output.rdd=rdd.id;output.stage=stage.id;
+            for(auto partition:rdd.partitions) {
+                ComputationPartition task;task.id=partition;
+                for(const auto &port:ports) {
+                    const auto branch=std::find_if(node.inputs().begin(),node.inputs().end(),
+                        [&](const auto &value){return value.port==port.physical_port;});
+                    require(branch!=node.inputs().end(),"partition-local Union branch missing");
+                    input(task,port.native_port,result.outputs.at(branch->producer),partition);
+                }
+                task.output_ports={{0,OutputLayout::Single,1,0,0}};
+                output.partitions[partition]={{stage.id,task.id,0,0}};
+                stage.partitions.push_back(std::move(task));
+            }
+            result.outputs.emplace(ref,std::move(output));
+            result.traces.push_back({node.id(),stage.id,{},ports,UnionFragmentPhase::PartitionLocal});
+            result.computations.push_back(std::move(stage));return;
+        }
         // Normalize each branch occurrence with its own source schema and slot
         // mapping. The final Union stage can then expose one result-stage domain.
         const auto &columns = node.outputs().front().columns;

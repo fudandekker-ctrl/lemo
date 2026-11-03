@@ -36,6 +36,7 @@
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/native_plan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
@@ -144,6 +145,82 @@ void verify_execution_region_planning(const TableCatalog &tables) {
         check(rejected, "native compiler changed its selected output or port contract");
     }
 }
+NativeQuery shared_union_fixture(const TableCatalog &tables, unsigned mode=0) {
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    if(mode==1)test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"v",cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})}});
+    if(mode>=2)test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"v",arithmetic_expression(ExpressionKind::Add,
+        test::query_column(query,1,"v"),integer_expression(INT64_MAX))}});
+    query.native_blocks.front().materialized=true;
+    NativeQueryBlock branch;branch.inputs={{0,1,"s",query.native_blocks.front().output_schema}};
+    branch.joins={{1,0,0,NativeJoinKind::Inner,{}}};branch.join_root=1;
+    branch.output_schema=query.native_blocks.front().output_schema;
+    for(const auto &field:branch.output_schema)branch.projections.push_back({field.name,bind_column(1,"s",branch.output_schema,field.name)});
+    query.native_blocks.push_back(branch);query.native_blocks.push_back(branch);
+    NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=2;combined.right=3;
+    combined.output_schema=branch.output_schema;query.native_blocks.push_back(combined);query.native_root=4;
+    if(mode==3) {
+        NativeQueryBlock limited=branch;limited.inputs.front().query=4;limited.has_slice=true;limited.limit=0;
+        query.native_blocks.push_back(limited);query.native_root=5;
+    }
+    return query;
+}
+void verify_shared_union_execution(const TableCatalog &tables,const fs::path &root,
+        WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    for(unsigned mode:{0u,1u,2u,3u}) {
+        auto query=shared_union_fixture(tables,mode);auto plan=compile_native_query(query,tables,3);
+        if(mode==1) {
+            // Inject a native volatile producer into this compiled topology.
+            // NativeQuery's public scalar whitelist need not grow for a fixture.
+            duckdb::DuckDB database(nullptr);duckdb::Connection compiler(database);size_t changed=0;
+            for(auto &stage:plan.stages) {
+                const auto rewrite=[&](NativeTaskFragment &fragment) {
+                    auto region=decode_native_region(fragment);
+                    for(auto &node:region.nodes) if(node.fragment.sources.size()==1 && node.fragment.sources[0].schema.size()==2 && node.fragment.output_schema.size()==2 &&
+                        node.fragment.output_schema[1].type.kind==TypeKind::Double &&
+                        node.fragment.sources[0].schema[1].type.kind==TypeKind::BigInt) {
+                        const auto &source=node.fragment.sources[0];register_native_fragment_source(compiler,native_source_definition(source));
+                        auto body=plan_native_query(compiler,test::state_codec_contracts::parse(compiler,
+                            "SELECT "+sql_identifier(source.schema[0].name)+" AS "+sql_identifier(node.fragment.output_schema[0].name)+
+                            ",random() AS "+sql_identifier(node.fragment.output_schema[1].name)+" FROM "+native_source_function(source.port)+"()"));
+                        node.fragment=native_task_fragment(serialize_native_fragment(compiler,body),node.fragment.sources,node.fragment.output_schema);++changed;
+                    }
+                    fragment=make_native_region(std::move(region),fragment.sources);
+                };
+                rewrite(*stage.native_fragment);for(auto &variant:stage.native_variants)rewrite(variant);
+            }
+            check(changed==1,"shared Union volatile fixture did not identify one producer");validate_plan(plan);
+        }
+        if(mode<2)check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "shared Union retained an ordinary intermediate file");
+        test::RegisteredCoordinator coordinator(root/("shared-union-"+std::to_string(mode)),{first.endpoint(),second.endpoint()});
+        bool failed=false;
+        try {
+            const auto output=coordinator.execute(plan);
+            check(mode!=2,"consumed shared Union suppressed producer overflow");
+            const auto scan="read_parquet("+sql_string(output.string())+")";
+            check(db.query("SELECT * FROM "+scan).rows==(mode==3?0u:14u),"shared Union changed bag multiplicity");
+            if(mode==1)check(db.query("SELECT v FROM "+scan+" GROUP BY v HAVING count(*)<>2").rows==0,
+                "shared Union evaluated random() separately in each branch");
+        } catch(const std::exception &error) {
+            if(mode!=2)throw;
+            const std::string message=error.what();check(message.find("Overflow")!=std::string::npos || message.find("overflow")!=std::string::npos,
+                "shared Union returned an unrelated failure");failed=true;
+        }
+        check(failed==(mode==2),"shared Union changed demand/error semantics");
+        if(mode==0) {
+            DuckDBExecutor cancelled((root/"shared-union-cancel").string());size_t batches=0;bool stopped=false;
+            const auto fragment=*plan.stages.front().native_fragment;
+            check(fragment.sources.size()==1,"shared Union cancellation source domain changed");
+            DuckDBPlan native{[&](duckdb::Connection &connection) {
+                return restore_native_task(connection,fragment,{{fragment.sources.front().port,
+                    {tables.at("l").files.front().string()},false,{}}});
+            }};
+            try {cancelled.query(native,[&](duckdb_data_chunk) {++batches;cancelled.request_stop();return true;});}
+            catch(const Cancelled &) {stopped=true;}
+            check(stopped && batches==1,"shared Union ignored cancellation during output consumption");
+        }
+    }
+}
 void verify_default_execution_regions(const TableCatalog &tables) {
     verify_execution_region_planning(tables);
     auto scan = test::scan_query_fixture("l",tables.at("l"));
@@ -175,6 +252,15 @@ void verify_default_execution_regions(const TableCatalog &tables) {
         check(std::count_if(graph.nodes.begin(),graph.nodes.end(),[](const auto &node){return node.shared;})==1,
             "shared boundary did not retain one native producer");
         validate_plan(plan);
+    }
+    {
+        auto shared=shared_union_fixture(tables);
+        const auto plan=compile_native_query(shared,tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "shared terminal Union retained non-Shuffle files or repeated producer partitions");
+        const auto graph=decode_native_region(*plan.stages.front().native_fragment);
+        check(std::any_of(graph.nodes.begin(),graph.nodes.end(),[](const auto &node){return node.shared;}),
+            "shared terminal Union lost native single evaluation");
     }
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
@@ -2528,11 +2614,12 @@ int main(int argc,char **argv) {
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,left,right);
-        else { verify_shared_region_execution(root); scenarios = make_pipeline_basic_scenarios(tables,left); }
+        else { verify_default_execution_regions(tables); verify_shared_region_execution(root); scenarios = make_pipeline_basic_scenarios(tables,left); }
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
+            if(pipeline_group=="execution")verify_shared_union_execution(tables,root,first,second,db);
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);

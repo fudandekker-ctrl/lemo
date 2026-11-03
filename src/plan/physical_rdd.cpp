@@ -87,6 +87,36 @@ void validate_source_partitions(const FixedSource &source, const std::vector<Phy
     }
 }
 
+bool shared_union_partition_domain(const PreparedPhysicalPlan &prepared, const PhysicalRDDGraph &graph,
+        const PhysicalNode &node) {
+    if (node.kind()!=PhysicalNodeKind::UnionAll || node.inputs().size()<2) return false;
+    const auto anchor=[&](const auto &self, OutputRef ref, size_t depth)->std::optional<OutputRef> {
+        if(depth>128)return {};
+        const auto &current=prepared.plan().node(ref.node);
+        if(current.kind()==PhysicalNodeKind::SharedBoundary)return ref;
+        if(current.kind()==PhysicalNodeKind::Exchange || current.inputs().empty())return {};
+        const auto &rdd=graph.rdds.at(graph.outputs.at(ref));
+        if(rdd.concatenated_inputs)return {};
+        std::optional<OutputRef> common;
+        for(const auto &input:current.inputs()) {
+            const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
+            if(parent.partitions!=rdd.partitions)return {};
+            const auto value=self(self,input.producer,depth+1);
+            if(!value || (common && !(*common==*value)))return {};
+            common=value;
+        }
+        return common;
+    };
+    std::optional<OutputRef> common;std::vector<uint32_t> domain;
+    for(const auto &input:node.inputs()) {
+        const auto value=anchor(anchor,input.producer,0);
+        const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
+        if(!value || (common && (!(*common==*value) || domain!=parent.partitions)))return false;
+        common=value;domain=parent.partitions;
+    }
+    return bool(common);
+}
+
 std::vector<PhysicalPartitionRead> physical_partition_reads(
         const PhysicalRDDGraph &graph, RddId child_id, uint32_t port, uint32_t partition) {
     const auto &child = graph.rdds.at(child_id);
@@ -141,7 +171,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         const auto &rdd = entry.second;
         require(bool(rdd.id) && rdd.id == entry.first && graph.outputs.at(rdd.output) == rdd.id, "RDD/output identity mismatch");
         const auto &node = plan.node(rdd.output.node);
-        require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll),
+        require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll && !shared_union_partition_domain(prepared,graph,node)),
             "concatenated domain marker differs from physical kind");
         const auto &output = plan.output(rdd.output);
         if (node.kind() == PhysicalNodeKind::RangeRoute) {
@@ -216,7 +246,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                     "non-Exchange node introduced a wide dependency");
                 if (replicated) {
                     require(parent.partitions == std::vector<uint32_t>{0}, "Broadcast build domain is incomplete");
-                } else if (node.kind() == PhysicalNodeKind::UnionAll) {
+                } else if (node.kind() == PhysicalNodeKind::UnionAll && rdd.concatenated_inputs) {
                     size_t count = 0;
                     for (const auto &branch : rdd.inputs) count += graph.rdds.at(branch.parent).partitions.size();
                     require(count && count <= 10000, "Union partition count limit");

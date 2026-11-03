@@ -338,6 +338,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
     }
 
     std::map<uint32_t, const PlanStage *> stages;
+    std::map<std::pair<uint32_t,uint32_t>,bool> local_union_domains;
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
     uint64_t total_blocks = 0, total_inputs = 0;
@@ -622,8 +623,20 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 }
                 if (contract.scope == NativePartitionScope::UnionLocal) {
                     require(task.input_ports.size() == plan_native_fragment(stage, task).sources.size() &&
-                        std::all_of(task.input_ports.begin(), task.input_ports.end(), [](const auto &port) {
-                            return port.kind == PartitionReadKind::Source && !port.read_group;
+                        std::all_of(task.input_ports.begin(), task.input_ports.end(), [&](const auto &port) {
+                            if(port.kind==PartitionReadKind::Source)return !port.read_group;
+                            if(port.kind!=PartitionReadKind::Narrow || port.exchange || port.read_group || port.inputs.size()!=1)return false;
+                            const auto &input=task.inputs.at(port.inputs.front());
+                            if(!input.producer || input.producer->task_id!=task.id || input.producer->partition)return false;
+                            const auto &parent=*stages.at(input.producer->stage_id);
+                            const auto key=std::make_pair(stage.id,parent.id);
+                            auto known=local_union_domains.find(key);
+                            if(known==local_union_domains.end()) {
+                                const bool same=parent.tasks.size()==stage.tasks.size() && std::all_of(stage.tasks.begin(),stage.tasks.end(),
+                                    [&](const auto &part){return tasks.count(std::make_pair(parent.id,part.id))!=0;});
+                                known=local_union_domains.emplace(key,same).first;
+                            }
+                            return known->second;
                         }), "Union local requires independent source reads");
                     continue;
                 }
@@ -777,7 +790,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = complete_partition_reads(stage,task);
-                const bool row_narrow = (contract.scope == NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
+                const bool row_narrow = (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
