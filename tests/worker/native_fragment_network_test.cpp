@@ -315,6 +315,45 @@ void run(const fs::path &executable,const fs::path &root) {
     require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
         "cancel-before-launch executed or published the Attempt");
 
+    // Completed receipts must not exhaust execution admission. Pre-cancelled
+    // tasks exercise the real replay/status paths without executing thousands
+    // of DuckDB queries or retaining thousands of output files.
+    auto receipt=produce;receipt.spec.identity.query_id="receipt-lifecycle";
+    receipt.spec.identity.stage_id=0;
+    for (uint32_t task_id=0;task_id<4097;++task_id) {
+        receipt.spec.identity.task_id=task_id;
+        require(right.cancel(second.incarnation,receipt.spec.identity),"receipt cancellation was dropped");
+        right.submit(second.incarnation,receipt);
+    }
+    const auto idle_deadline=std::chrono::steady_clock::now()+5s;
+    while (!right.inventory(second.incarnation).active_attempts.empty()) {
+        require(std::chrono::steady_clock::now()<idle_deadline,"terminal receipts retained running Attempts");
+        std::this_thread::sleep_for(5ms);
+    }
+    receipt.spec.identity.task_id=0;
+    right.submit(second.incarnation,receipt);
+    const auto old_receipt=right.status(second.incarnation,receipt.spec.identity);
+    require(old_receipt.state=="cancelled" && old_receipt.executions==0 && !old_receipt.result,
+        "artifact cleanup lost replay receipt or restarted an old Attempt");
+    auto changed_receipt=receipt;changed_receipt.spec.output_directory=root/"changed-receipt";
+    rejects([&]{right.submit(second.incarnation,changed_receipt);});
+    right.submit(second.incarnation,consume);
+    const auto old_success=right.status(second.incarnation,consume.spec.identity);
+    require(old_success.state=="succeeded" && old_success.executions==1 && old_success.result &&
+        right.output_hashes(second.incarnation,consumed).size()==consumed.outputs.size(),
+        "execution retirement lost successful replay or retained output");
+    // This new computation must still be admitted while >4096 receipts exist.
+    auto fresh=produce;fresh.spec.identity.query_id="receipt-lifecycle";
+    fresh.spec.identity.stage_id=1;
+    right.submit(second.incarnation,fresh);success(second,fresh);
+    const auto receipt_close_deadline=std::chrono::steady_clock::now()+5s;
+    while (!right.close_query(second.incarnation,"receipt-lifecycle")) {
+        require(std::chrono::steady_clock::now()<receipt_close_deadline,"receipt query did not drain");
+        std::this_thread::sleep_for(10ms);
+    }
+    rejects([&]{right.status(second.incarnation,receipt.spec.identity);});
+    rejects([&]{right.submit(second.incarnation,receipt);});
+
     // Same port, different source identities, same shared Worker database and concurrent task connections.
     auto another_source=source("other-source@19");
     auto other=compile("SELECT k,v,unused FROM cspark_fragment_input_1()",{another_source},columns());

@@ -141,7 +141,17 @@ flowchart TD
 
 机制核对固定 Spark 4.0.1 的 [BlockManagerStorageEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)、[BlockManager.removeBlock](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManager.scala) 及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的移除与重复移除场景：沿用撤销可见性、等待读者、独立执行慢删除的边界。cspark 保留已有维护线程及受信任本地目录，使用串行清理资格，不复制 Spark 线程池/块管理器；删除失败继续保留额度是原有本地合同，未运行上游测试。短状态交接及查询关闭 marker 的持久围栏仍按原职责执行，不声明所有文件系统操作或取消退出均有固定时延。
 
-失败与取消的 Attempt 在执行线程、Writer 和辅助工作退出后，由既有维护线程撤销普通下载入口、等待读者并回收整个私有任务目录；成功 Attempt 只回收输入，正常输出仍服从查询关闭及独立结果租约。线程退出即释放 executor 和请求中的计算/输入对象；终态、原始错误、身份和精确请求回执保留至原去重生命周期结束，迟到重复提交不能重新执行。无效结果元数据在读者排空后释放。
+Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 的选择权威不变：
+
+| 对象 | 持有内容 | 退出条件 |
+|---|---|---|
+| `RunningAttempt` | 完整任务请求、执行连接与 active 状态；`running_attempts` 只登记已排队/正在退出的计算 | 执行线程、Writer 和辅助工作退出后释放；排队取消直接释放。接纳只按该登记与执行槽位判断，终态回执和输出不占运行名额 |
+| `AttemptReceipt` | 身份、注册代次、canonical、状态/错误及诊断；终态重放仍比较完整请求并返回原状态 | 查询关闭或注册退役时删除；不因计算或无效文件已清理而丢掉去重凭据，回执数量不参与运行准入 |
+| `AttemptArtifacts` | 输入暂存额度、成功 manifest/块索引、元信息读者和文件删除重试状态 | 成功任务先清理输入，输出保留到查询关闭；失败/取消在读者排空后清理整个私有目录，删除成功后释放文件清理对象。删除失败继续保留该对象和额度，由维护线程重试 |
+
+独立结果租约仍持有自己的文件/游标，查询关闭不撤销已交付结果。计算退出、文件清理和回执删除分别推进；无效结果元数据在读者排空后释放，原始错误写入普通日志并在回执中保持到原去重生命周期结束。canonical 保持原精确重放语义，没有改为摘要或按时间淘汰历史回执；去掉累计条数上限不代表进程内存有硬隔离，回执仍受实际查询生命周期约束。
+
+对照 Spark v4.0.1 的 [Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)（launchTask、TaskRunner.run 的 finally 删除 runningTasks）、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala) 的 LaunchTask，以及 [ContextCleaner.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/ContextCleaner.scala) 的独立 Shuffle 清理，采用运行登记随任务退出、输出独立保留的生命周期。静态阅读 [ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 的 runningTasks/心跳与成功结果断言；未运行上游或本项目测试。cspark 保留现有请求应答式 Submit、查询级精确去重回执、查状态和显式查询关闭，不引入 JVM 弱引用清理，也不声明复刻 Spark 全套派发或清理协议。
 
 任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
 
