@@ -23,6 +23,7 @@ const Rule &rule_for(NativeOptimizerRule value) {
 }
 void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string &name,bool enabled) {
     if(name=="distributed-grouping-sets"){options.rules[NativeOptimizerRule::DistributedGroupingSets]=enabled;return;}
+    if(name=="closed-input-pushdown"){options.rules[NativeOptimizerRule::ClosedInputPushdown]=enabled;return;}
     if(name=="window-group-limit"){options.rules[NativeOptimizerRule::WindowGroupLimit]=enabled;return;}
     for(const auto &rule:rules)if(name==rule.name){options.rules[rule.rule]=enabled;return;}
     throw std::invalid_argument("unknown native optimizer rule: "+name);
@@ -30,7 +31,8 @@ void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string
 void apply_native_optimizer_options(duckdb::DBConfig &config,const NativeOptimizerOptions &options) {
     duckdb::set<duckdb::OptimizerType> disabled;
     for(const auto &[rule,enabled]:options.rules) {
-        if(rule==NativeOptimizerRule::WindowGroupLimit || rule==NativeOptimizerRule::DistributedGroupingSets)continue; // Distributed LP→PP rule, not a kernel optimizer.
+        if(rule==NativeOptimizerRule::WindowGroupLimit || rule==NativeOptimizerRule::DistributedGroupingSets ||
+            rule==NativeOptimizerRule::ClosedInputPushdown)continue; // Distributed LP→PP rule, not a kernel optimizer.
         const auto kernel=rule_for(rule).kernel;
         if(!enabled)disabled.insert(kernel);
     }
