@@ -157,7 +157,7 @@ d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     // Parquet path is a reversible 16-byte column, unlike HUGEINT -> DOUBLE.
     // This is only an I/O view: no UUID cast/function enters the native plan.
     if (type.id() == d::LogicalTypeId::HUGEINT && type.IsComplete() &&
-        type.InternalType() == d::LogicalType::UUID.InternalType())
+        type.InternalType() == d::LogicalType(d::LogicalType::UUID).InternalType())
         return d::LogicalType::UUID;
     if (unsigned_wide_boundary(type)) return d::LogicalType::UUID;
     if (type.id() == d::LogicalTypeId::STRUCT) {
