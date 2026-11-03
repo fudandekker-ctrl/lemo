@@ -74,7 +74,7 @@ NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_nested_loop_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
-NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
+NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin, bool retain_hash_lineage = false);
 NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t probe,
     const std::vector<uint32_t> &builds);
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);

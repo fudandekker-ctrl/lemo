@@ -319,13 +319,18 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
         !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"partition pairs require clean Hash Join");
     require(fragment.output_lineage.size()<=10000 && (fragment.format_version==21)==!fragment.output_lineage.empty(),"native lineage requires format21");
     if(fragment.format_version==21) {
-        require(fragment.partitioning.scope==NativePartitionScope::RowLocal || fragment.partitioning.scope==NativePartitionScope::HashJoin,
+        require(fragment.partitioning.scope==NativePartitionScope::RowLocal || fragment.partitioning.scope==NativePartitionScope::HashJoin ||
+            fragment.partitioning.scope==NativePartitionScope::BroadcastJoin,
             "native lineage scope");
         require(!fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.values && !fragment.subqueries && !fragment.generators && !fragment.topn && !fragment.range &&
             !fragment.window_frames && !fragment.window_values && !fragment.window_ranges,"native lineage mixed graph");
         std::set<uint32_t> outputs;
         for(const auto &lineage:fragment.output_lineage) {
+            if (fragment.partitioning.scope==NativePartitionScope::BroadcastJoin)
+                require(fragment.partitioning.broadcast &&
+                    lineage.source.port==fragment.partitioning.broadcast->probe_port,
+                    "broadcast lineage must retain the probe side");
             const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
             require(source!=fragment.sources.end(),"native lineage source missing");
             const auto input=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &f){return f.id==lineage.source.field;});
@@ -466,7 +471,7 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     if(fragment.format_version==20)require(!fragment.join_keys && !fragment.topn && !fragment.range && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.window_ranges && !fragment.window_values && !fragment.set_operations && !fragment.any_join && !fragment.window && !fragment.window_frames && !fragment.composition && !fragment.state_codec, "non-equi Join requires clean graph");
     require((partition.scope==NativePartitionScope::BroadcastJoin || partition.scope==NativePartitionScope::PartitionedNestedLoopJoin)==bool(partition.broadcast),"native Broadcast identity/scope mismatch");
     if(partition.broadcast) {
-        require(((fragment.format_version==17 && fragment.join_keys) || fragment.format_version==20) && !fragment.topn && fragment.sources.size()==2 &&
+        require((((fragment.format_version==17 || fragment.format_version==21) && fragment.join_keys) || fragment.format_version==20) && !fragment.topn && fragment.sources.size()==2 &&
             partition.broadcast->build_port && partition.broadcast->probe_port && partition.broadcast->build_port!=partition.broadcast->probe_port,
             "invalid native Broadcast Join identity");
         for(const auto port:{partition.broadcast->build_port,partition.broadcast->probe_port})

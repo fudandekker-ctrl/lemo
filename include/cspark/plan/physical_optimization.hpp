@@ -10,6 +10,7 @@ class PhysicalPlan;
 struct HashPartitioningReusePlan {
     PlanIdentity identity;
     SessionId session;
+    // Outputs eligible for Exchange omission; never controls property derivation.
     std::set<OutputRef> retained_outputs;
     std::set<NodeId> consumers;
 };

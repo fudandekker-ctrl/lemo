@@ -160,6 +160,88 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
         }
     }
 }
+// Two distributed joins separated by a broadcast: the original probe layout
+// must remain usable without relying on a build-key equivalence expansion.
+void verify_broadcast_hash_retention(TableCatalog tables, const fs::path &root,
+    WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
+    tables.at("l").statistics.reset(); tables.at("r").statistics.reset();
+    tables.emplace("s",discover_parquet_table(tables.at("l").files));
+    // With build-left and the same equality key DuckDB projects the build
+    // key instead of the probe key for ordinary equality (not NULL-safe equality).
+    // That needs the deferred equality expansion.
+    struct Scenario { bool build_left, unrelated_key; };
+    for(bool null_safe:{false,true})for(const auto scenario:
+        std::vector<Scenario>{{false,false},{true,false},{true,true}}) {
+        const auto build_left=scenario.build_left;
+        const bool retains_probe_key=!build_left || scenario.unrelated_key || null_safe;
+        auto query=test::join_query_fixture(tables,"l","r",NativeJoinKind::Inner,null_safe);
+        for(uint32_t source:{3,4}) {
+            const std::string name=source==3?"s":"r";
+            TableDefinition definition({},tables.at(name).schema); definition.snapshot=tables.at(name).snapshot;
+            query.relational->relations.push_back({source,name,source==3?"s":"t",definition});
+            auto &block=query.native_blocks.front();
+            block.inputs.push_back({source,0,source==3?"s":"t",definition.schema});
+            const auto parent=block.join_root;
+            block.joins.push_back({source,0,0,NativeJoinKind::Inner,{}});
+            const auto leaf=static_cast<uint32_t>(block.joins.size());
+            block.joins.push_back({0,source==3 && build_left?leaf:parent,source==3 && build_left?parent:leaf,
+                NativeJoinKind::Inner,test::join_key_fixture(
+                test::query_column(query,1,source==3 && scenario.unrelated_key?"v":"k"),
+                test::query_column(query,source,source==3 && scenario.unrelated_key?"v":"k"),null_safe)});
+            block.join_root=static_cast<uint32_t>(block.joins.size());
+        }
+        test::query_outputs(query,{{"k",test::query_column(query,1,"k")},
+            {"v",test::query_column(query,1,"v")}});
+        size_t baseline=0;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options; options.reuse_hash_partitioning=enabled; options.exchange_reuse=false;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            size_t hashes=0,broadcasts=0;
+            for(const auto &stage:plan.stages)for(const auto &exchange:stage.exchanges) {
+                hashes+=exchange.kind==ExchangeKind::Hash;
+                broadcasts+=exchange.kind==ExchangeKind::Broadcast;
+            }
+            check(broadcasts==1,"retention fixture did not select exactly one broadcast");
+            if(!enabled)baseline=hashes;
+            else check(hashes+(retains_probe_key?1:0)==baseline,
+                "broadcast key visibility removed the wrong number of downstream Shuffles");
+            if(enabled && retains_probe_key) {
+                auto missing=expand_native_execution_regions_for_validation(plan); bool removed=false;
+                for(auto &stage:missing.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin &&
+                    !stage.native_fragment->output_lineage.empty()) {
+                    stage.native_fragment->output_lineage.clear(); stage.native_fragment->format_version=17;
+                    removed=true;break;
+                }
+                bool rejected=false;try{validate_plan(missing);}catch(const std::exception &){rejected=true;}
+                check(removed && rejected,"downstream Hash accepted missing broadcast lineage");
+                auto forged=expand_native_execution_regions_for_validation(plan); bool changed=false;
+                for(auto &stage:forged.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin &&
+                    !stage.native_fragment->output_lineage.empty()) {
+                    stage.native_fragment->output_lineage[0].source.port=
+                        stage.native_fragment->partitioning.broadcast->build_port;
+                    changed=true;break;
+                }
+                rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+                check(changed && rejected,"broadcast lineage borrowed the replicated build layout");
+            }
+            const auto name=std::string("broadcast-retention-")+std::to_string(null_safe)+std::to_string(build_left)+std::to_string(scenario.unrelated_key)+std::to_string(enabled);
+            test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+            const auto persisted=decode_plan(encode_plan(plan,name),name);
+            const auto output=coordinator.execute(persisted);
+            const auto right="read_parquet("+sql_string(tables.at("r").files.front().string())+")";
+            const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
+            auto expected=rows(db,"SELECT l.k,l.v FROM "+left+" l JOIN "+right+" r ON l.k"+equality+
+                "r.k JOIN "+left+" s ON "+(scenario.unrelated_key?"l.v":"l.k")+equality+
+                (scenario.unrelated_key?"s.v":"s.k")+" JOIN "+right+" t ON l.k"+equality+"t.k");
+            check(!expected.empty(),"broadcast retention oracle fixture produced no matching rows");
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+            std::sort(expected.begin(),expected.end());std::sort(actual.begin(),actual.end());
+            check(actual==expected,"broadcast Hash retention changed NULL or duplicate row semantics");
+        }
+    }
+}
 void verify_narrow_map_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset(); tables.at("r").statistics = TableStatistics{4,240};

@@ -377,7 +377,7 @@ struct NativePlanningSession::Impl {
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
-            serialize_native_broadcast_fragment(encoding, body, *program->broadcast);
+            serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);
         else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
         else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
         else fragment = serialize_native_fragment(encoding, body);

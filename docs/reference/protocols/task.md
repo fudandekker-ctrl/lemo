@@ -452,7 +452,9 @@ Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope�
 
 ## 格式21：直接输出列来源与 Task30
 
-在可利用 Hash 属性的 Filter/Project 和 Inner Join 片段中，`output_lineage` 按输出字段记录直接输入 `(port, field)`，只保留类型不变的直接列；不是对任意表达式或外连接的等价声明。格式21要求非空、唯一且类型匹配的来源，保存文本及 Protobuf 字段22携带相同内容。Task校验沿 Narrow 来源追到真实 HashExchange，对照键和逐任务桶归属；Worker恢复原生树后重新推导来源并精确核验。缺失/伪造证明、错误桶归属或降为Task29均拒绝。格式21最低Task30，旧格式的最低能力保持不变。开关边界见[优化器合同](../optimizer-framework.md#已有单键-hash-分区利用)。
+在可利用 Hash 属性的 Filter/Project、Inner Hash Join 和 Inner Broadcast Join 片段中，`output_lineage` 按输出字段记录直接输入 `(port, field)`，只保留类型不变的直接列；不是对任意表达式或外连接的等价声明。格式21要求非空、唯一且类型匹配的来源，保存文本及 Protobuf 字段22携带相同内容。Task校验沿 Narrow 来源追到真实 HashExchange，对照键和逐任务桶归属；Worker恢复原生树后重新推导来源并精确核验。缺失/伪造证明、错误桶归属或降为Task29均拒绝。格式21最低Task30，旧格式的最低能力保持不变。开关边界见[优化器合同](../optimizer-framework.md#已有单键-hash-分区利用)。
+
+广播的格式21只允许记录 probe 端口的直接列，禁止借用 build 侧分布；Worker 重证实际原生 Inner Join 的列来源，后续 Hash 消费者沿真实 probe 读取追溯原桶。格式字段和 Task30 最低能力不变，旧实现不能据相同格式编号推断已支持广播血缘，部署仍须匹配固定原生构建。
 
 ## 格式22：窄依赖 Map 与 Task31
 
