@@ -204,11 +204,10 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     const std::array<unsigned,8> order{{0,1,0,1,1,0,0,1}};
     for (size_t sample = 0; sample < order.size(); ++sample) {
         const auto mode = order[sample]; const auto name = mode ? "shuffle" : "auto";
-        const auto id = "audit-"+std::to_string(sample);
-        const auto job = master_session / id;
         wait_idle();
         const auto before = total_timings(); const auto start = Clock::now();
-        client.submit_plan(id,3,name,query);
+        const auto id = client.submit_plan(3,name,query);
+        const auto job = master_session / id;
         const auto deadline = Clock::now()+std::chrono::milliseconds(execution_options.task_timeout_ms);
         while (true) {
             const auto status = client.query_status(id);

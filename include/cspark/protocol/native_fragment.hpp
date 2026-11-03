@@ -109,7 +109,7 @@ struct NativeTaskFragment {
     bool partition_pairs = false; // Complete Cartesian block-pair domain for ordinary Inner Join.
     bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict terminal min/max range proof.
-    std::vector<NativeOutputLineage> output_lineage; // Format21: direct retained columns only.
+    std::vector<NativeOutputLineage> output_lineage; // Format21/28: direct retained columns; 28 also carries a codec.
 };
 // Exact owned-value equality; this does not establish protocol validity.
 inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {

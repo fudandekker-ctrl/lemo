@@ -423,7 +423,7 @@ def main():
                 elif key=='--shared-table':
                     name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
                 else:
-                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'),key
+                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning'),key
                     policy.extend([key,str(value)])
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
@@ -434,7 +434,7 @@ def main():
                 # Source and authorization configuration is shared; every replay
                 # starts from production policy defaults, then its explicit options.
                 arguments=list(master_args[:4]);arguments[3]=directory
-                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe'}
+                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning'}
                 for option,value in zip(master_args[4::2],master_args[5::2]):
                     if option not in policy_keys:arguments.extend([option,value])
                 arguments.extend(policy)
@@ -5751,6 +5751,18 @@ print(json.dumps(result))
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
+            if args.case=='aggregate-filter':
+                sql=distinct_queries[1]
+                saved=root/'codec-lineage-query.bound'
+                saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+                for reuse in ['on','off']:
+                    job=root/('codec-lineage-'+reuse)
+                    output=execute_native(job,['--native-query',saved,'--partitions','3',
+                        '--reuse-hash-partitioning',reuse])
+                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                    actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                    assert actual==expected,(reuse,actual,expected)
             assert len(query('SELECT STDDEV_SAMP(DISTINCT id) FROM business.items'))==1
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':distinct_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_empty_duplicates':True},indent=2)+'\n')
             print('PASS '+args.case+' complete groups, mixed domains, NULL/empty/error guards, Join/HAVING/ROLLUP',flush=True)
