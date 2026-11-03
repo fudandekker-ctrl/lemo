@@ -136,25 +136,19 @@ Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍
 HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE 聚合重新推导
 作用域，不能用普通最终标量聚合冒充局部状态。
 
-STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），发送和接收端均由真实聚合组键/输入来源证明完整域；显式 Partial/Merge/Final 才沿 PartialAggregate 作用域执行。该语义修正与新值 codec 同属 native-2 构建，未新增 Task 字段或优化规则。
+STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），两端由真实聚合组键/输入来源证明完整域；显式 Partial/Final 才允许局部状态，Final 原生片段内合并并计算最终值。
 
-公共 Schema 的状态列为 BLOB，组键仍保留原类型。状态值以
-`CSPARK_STATE_1:`、固定 `native_fragment_build_id` 和分隔符开头，之后为 DuckDB
-BinarySerializer 编码的状态类型签名及值。单状态序列化体上限 8 MiB；解码核对版本/构建、
-大小、类型签名、值类型和完整消费，拒绝 NULL 信封、尾随字节和错配函数/类型。
-NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
+`cspark-native-4` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，对其他状态及准入的 HUGEINT/UHUGEINT、规范 STRUCT 使用 BLOB；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。输入适配采用固定 DuckDB Arrow scan 的共享流/线程局部批次机制：共享游标只串行取批次，解码与后续原生计算不持有游标锁。这里读取的是已暂存文件，不复制 Arrow ABI 或引入第二份输出选择权威。
 
-内部 HUGEINT/UHUGEINT 另用 `cspark_native_value_pack_v1/unpack_v1`、`CSPARK_VALUE_1:` 和相同的完整类型/值序列化校验；PP 标为 NativeValue，不冒充 AggregateState 或公共 BLOB。沿已有 codec 片段标记和字段传输，原生构建身份升为 `cspark-native-2`；native-1 Worker 在执行前因 build 不符拒绝。它不开放公共宽整数/PG 映射。对固定宽整数类型，规范信封相等当且仅当原生值相等（含有类型 NULL），可用现有 BLOB Hash 保证等值分组共同定位；消费端仍恢复原生值比较，不宣称 Hash 数值等同原生整数 Hash，亦不允许按信封字节排序。
+固定标量状态的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-4`，旧 Worker、native-3 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
 
-LP→PP 对 DuckDB 已生成的状态也使用同一信封。PP 的 AggregateState 角色、完整原生类型签名和聚合 Spec 随冻结模板/Stage 请求校验；不把状态视为可比较的业务 BLOB，不允许状态作为分区/排序键或公共结果。纯 Exchange/SharedRead 保持信封，普通计算输入恢复原生类型、输出再封装；纯导出沿现有 PartialAggregate，混合状态与标量输出仍遵循原分组完整域。此交接不新增 Task wire 字段；已有支持状态 codec 的格式/作用域继续校验真实图，其他能力组合不因此自动开放。
+其他聚合状态的信封以 `CSPARK_STATE_2:`、固定 `native_fragment_build_id` 和分隔符开头，后接固定 DuckDB BinarySerializer 的完整类型及单值 Vector 数据；私有业务值使用 `CSPARK_VALUE_2:`。列类型描述按批次准备；读取端缓存已经核验的完整类型前缀，避免逐行重建类型。单信封序列化体上限 8 MiB，校验引擎/构建、大小、函数/参数/类型和完整消费；缺失 BLOB、错配、损坏及尾随字节均拒绝。有类型 NULL 与缺失信封分开，NULL STRUCT 与全 NULL 字段的 STRUCT 分开。
 
-状态是 DuckDB 导出的逻辑值，包含结构体时仍序列化其值，不复制进程内状态布局或指针。
-类型别名和状态参数按固定 DuckDB 绑定恢复；仅在已匹配引擎/构建的内部编译片段之间使用，
-不承诺跨 DuckDB 版本的持久状态兼容。Worker 还核对格式 3 标记与图中的 codec 使用一致，
-不能将状态图降为普通格式 2。实现与验证见
-[分段聚合记录](../../work-items/pg-native-partial-aggregate.md)。
+PP 的 AggregateState/NativeValue 角色及状态签名继续随冻结模板和 Stage 校验；状态不得作为业务分区/排序键或公共结果。规范私有值的相等信封保持等值共同定位，消费端恢复原生比较；不宣称字节 Hash 等于原生 Hash，也不按信封排序。纯传递片段同样遵守输入输出适配，不再依赖计算图中的 codec 剥离逻辑。
 
-### Task v10 Join 分布复用的完整聚合
+不新增 Task 外层字段或改变 Attempt/Shuffle 布局；旧 Worker 因固定 build 身份不符拒绝 native-4 片段。格式 3 的状态能力标记现在与真实图的原生私有输入/输出类型核对，不能降为普通格式 2。状态只用于匹配引擎/构建的临时交接，不承诺跨 DuckDB 版本持久兼容；无进程指针或聚合器内存布局复制。源码依据为固定 DuckDB v2.0.0 的 Vector::Serialize/Deserialize、ArrowTableFunction 的全局/局部扫描状态，以及状态导出/计数/SUM/溢出测试；本项目保留 BLOB 文件布局以覆盖普通 Parquet 会转为 DOUBLE 的完整 HUGEINT 值域，不改 DuckDB 单机计算。
+
+## Task v10 Join 分布复用的完整聚合
 
 原生格式 4 沿用格式 2 字段布局，不含状态 codec，仅用于 HashJoinAggregate(5)。
 格式 4 的该作用域使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过

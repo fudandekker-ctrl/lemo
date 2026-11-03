@@ -82,7 +82,7 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 
 优化参数配置在 `coordinator-serve`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
-- `--state-aggregates on|off`：默认 `off`，独立选择已有受限的 Partial／Merge／Final 聚合状态执行链；仅接受回调及状态类型受支持的聚合，不支持时明确拒绝；默认关闭时沿既有完整分组执行。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
+- `--state-aggregates on|off`：默认 `on`，为具有合法状态回调及类型的聚合选择 Partial／Merge／Final；不支持拆分的聚合保留原完整分组路径。显式 `off` 关闭可选拆分，必要分布准备及校验仍执行。不按压缩率或成本选择，性能自动退避与 CBO 尚未实现。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
 - 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
 - `--exchange-reuse on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--reuse-hash-partitioning on|off`：默认 `on`，沿 Filter、直接列 Project、Inner Join 利用已有单键 Hash 分区，省略已满足要求的 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。

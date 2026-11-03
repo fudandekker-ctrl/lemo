@@ -22,8 +22,36 @@ void check_columns(const Columns &columns) {
         require(column.type.IsComplete(), "invalid/incomplete value type");
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
-        if (column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue)
-            require(column.type.id() == duckdb::LogicalTypeId::BLOB, "aggregate state wire type must be BLOB");
+        if (column.role == ValueRole::NativeValue)
+            require(column.type.id() == duckdb::LogicalTypeId::BLOB, "private value wire type must be BLOB");
+        if (column.role == ValueRole::AggregateState) {
+            // Physical columns describe storage, not DuckDB's state alias. The
+            // frozen native signature separately proves the exact state type.
+            bool scalar = false;
+            switch (column.type.id()) {
+            case duckdb::LogicalTypeId::BOOLEAN:
+            case duckdb::LogicalTypeId::TINYINT:
+            case duckdb::LogicalTypeId::SMALLINT:
+            case duckdb::LogicalTypeId::INTEGER:
+            case duckdb::LogicalTypeId::BIGINT:
+            case duckdb::LogicalTypeId::UTINYINT:
+            case duckdb::LogicalTypeId::USMALLINT:
+            case duckdb::LogicalTypeId::UINTEGER:
+            case duckdb::LogicalTypeId::UBIGINT:
+            case duckdb::LogicalTypeId::FLOAT:
+            case duckdb::LogicalTypeId::DOUBLE:
+            case duckdb::LogicalTypeId::DECIMAL:
+            case duckdb::LogicalTypeId::DATE:
+            case duckdb::LogicalTypeId::TIME:
+            case duckdb::LogicalTypeId::TIMESTAMP:
+            case duckdb::LogicalTypeId::TIMESTAMP_TZ:
+            case duckdb::LogicalTypeId::UUID:
+            case duckdb::LogicalTypeId::BLOB: scalar = true; break;
+            default: break;
+            }
+            require(scalar && !column.type.HasAlias() && !column.type.HasExtensionInfo(),
+                "aggregate state wire type must be a supported scalar or BLOB");
+        }
     }
 }
 const InputPort &input_port(const NodeDescription &node, uint32_t port) {

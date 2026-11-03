@@ -1,5 +1,5 @@
-// Included inside NativePlanningSession::Impl. State transport remains the
-// existing versioned BLOB envelope; the physical graph owns every phase.
+// Included inside NativePlanningSession::Impl. State transport uses native
+// scalar columns or lossless envelopes; the physical graph owns every phase.
 bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
     if (aggregate.expressions.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1)
         return false;
@@ -27,8 +27,19 @@ bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
     }
     return true;
 }
+// Closure families may own several aggregates. Keep their existing conservative
+// construction if any aggregate cannot use the selected state representation.
+bool state_aggregate_subtree_eligible(const d::LogicalOperator &op) {
+    if (op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+        !state_aggregate_eligible(op.Cast<d::LogicalAggregate>())) return false;
+    for (const auto &child : op.children)
+        if (!state_aggregate_subtree_eligible(*child)) return false;
+    return true;
+}
 NativeRegionInput state_input(p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
-    require(next_proxy && next_proxy <= 128, "state region proxy port exhausted");
+    // Query-wide proxy identities are normalized to bounded Task-local ports
+    // during encoding, just like ordinary native regions.
+    require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "state region proxy identity exhausted");
     NativeTaskSource source{next_proxy++, "physical-state-input-" + std::to_string(session.value) + "-" +
         std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
     auto proxy = native_source_definition(source);
@@ -78,25 +89,25 @@ d::unique_ptr<d::ParsedExpression> state_function(const char *name,
     return d::make_uniq<d::FunctionExpression>(d::Identifier(name), std::move(arguments));
 }
 NativeLogicalPlan state_consumer(const NativeRegionInput &input, size_t groups,
-        const d::vector<d::LogicalType> &state_types, bool merge) {
+        const d::vector<d::LogicalType> &state_types) {
     auto query = d::make_uniq<d::SelectNode>();
     // TableFunction may bind its columns, so construct it before entering the
     // context transaction used by the explicit Binder below.
     query->from_table = connection->TableFunction(native_source_function(input.proxy.port))->GetTableRef();
     for (size_t i = 0; i < groups; ++i) {
         query->select_list.push_back(state_column(input.proxy.names[i]));
-        if (merge) query->groups.group_expressions.push_back(state_column(input.proxy.names[i]));
+        query->groups.group_expressions.push_back(state_column(input.proxy.names[i]));
     }
     for (size_t i = 0; i < state_types.size(); ++i) {
         require(input.proxy.types[groups + i].EqualsIncludingCollation(state_types[i]),
             "aggregate phase input state type differs");
         auto expression = state_column(input.proxy.names[groups + i]);
-        if (merge) {
+        {
             d::vector<d::unique_ptr<d::ParsedExpression>> combine;
             combine.push_back(std::move(expression));
             expression = state_function("combine_aggr", std::move(combine));
         }
-        if (!merge) {
+        {
             d::vector<d::unique_ptr<d::ParsedExpression>> consume;
             consume.push_back(std::move(expression));
             expression = state_function("finalize", std::move(consume));
@@ -124,7 +135,7 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     const size_t groups = aggregate.groups.size();
     auto child_path = path; child_path.push_back(0);
     const auto parent = build(*op.children.front(), draft, std::move(child_path));
-    register_native_state_functions(*connection);
+
     auto partial_input = state_input(parent, draft);
     auto proxy_query = connection->TableFunction(native_source_function(partial_input.proxy.port))->GetQueryNode();
     NativeLogicalPlan partial;
@@ -168,13 +179,14 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     }
     for (size_t i = 0; i < state_types.size(); ++i) {
         p::PhysicalColumn column{allocate_id<p::ValueId>(next_value), "__state_" + std::to_string(i),
-            d::LogicalType::BLOB, false, p::ValueRole::AggregateState, comparison(state_types[i])};
+            native_boundary_storage_type(state_types[i]),
+            native_boundary_storage_type(state_types[i]) != d::LogicalType::BLOB, p::ValueRole::AggregateState, comparison(state_types[i])};
         state_columns.push_back(column);
         const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
         d::vector<d::LogicalType> arguments;
         for (const auto &argument : call.GetChildren()) arguments.push_back(argument->GetReturnType());
         partial_spec.states.push_back({"v2.0.0",call.Function().GetName().GetIdentifierName() + ":" + state_types[i].ToString(),
-            std::string("CSPARK_STATE_1:") + native_fragment_build_id, std::vector<d::LogicalType>(arguments.begin(), arguments.end()), {column}});
+            std::string("CSPARK_NATIVE_IO_1:") + native_fragment_build_id, std::vector<d::LogicalType>(arguments.begin(), arguments.end()), {column}});
     }
     auto partial_description = state_description(parent,state_columns,p::ConsumptionDomain::PerPartition,draft);
     partial_spec.computation = partial_description.regions.front();
@@ -185,30 +197,10 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
     regions.at(partial_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::PartialAggregate;
     auto partial_node = std::make_unique<p::PartialAggregateNode>(partial_description,partial_spec);
     freeze_computation(*partial_node); draft.add_node(std::move(partial_node));
-    auto merge_input = state_input(partial_ref,draft);
-    auto merge = state_consumer(merge_input,groups,state_types,true);
-    auto merge_description = state_description(partial_ref,state_columns,
-        groups ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete,draft);
-    auto merge_spec = partial_spec; merge_spec.groups.clear(); merge_spec.computation = merge_description.regions.front();
-    for (size_t i = 0; i < groups; ++i)
-        merge_spec.groups.push_back({partial_ref,static_cast<uint32_t>(i),state_columns[i].value});
-    if (groups) {
-        p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};
-        for (size_t i = 0; i < groups; ++i) {
-            contract.key_types.push_back(state_columns[i].type);
-            contract.comparisons.push_back(state_columns[i].comparison);
-        }
-        merge_spec.hash = std::move(contract);
-    }
-    const p::OutputRef merge_ref{merge_description.id,0};
-    const auto merge_bindings = merge.root->GetColumnBindings();
-    remember_state(merge_description,std::move(merge),std::move(merge_input),merge_bindings);
-    regions.at(merge_description.regions.front().region).info.state_signatures = merge_spec.states;
-    regions.at(merge_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::MergeAggregate;
-    auto merge_node = std::make_unique<p::MergeAggregateNode>(merge_description,merge_spec);
-    freeze_computation(*merge_node); draft.add_node(std::move(merge_node));
-    auto final_input = state_input(merge_ref,draft);
-    auto final = state_consumer(final_input,groups,state_types,false);
+    // Final consumes the complete group domain and lets DuckDB combine and
+    // finalize in one native pipeline. No intermediate state output/Exchange.
+    auto final_input = state_input(partial_ref,draft);
+    auto final = state_consumer(final_input,groups,state_types);
     require(final.root->types == op.types, "final state phase changed original aggregate types");
     p::Columns final_columns;
     for (size_t i = 0; i < groups; ++i) final_columns.push_back(state_columns[i]);
@@ -216,14 +208,22 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
         const auto name = aggregate.expressions[i-groups]->Cast<d::BoundAggregateExpression>()
             .Function().GetName().GetIdentifierName();
         final_columns.push_back({allocate_id<p::ValueId>(next_value),"__aggregate_" + std::to_string(i-groups),
-            native_value_codec_type(final_types[i]) ? d::LogicalType::BLOB : final_types[i],
+            native_boundary_storage_type(final_types[i]),
             name != "count" && name != "count_star", boundary_role(final_types[i]), comparison(op.types[i])});
     }
-    auto final_description = state_description(merge_ref,std::move(final_columns),
+    auto final_description = state_description(partial_ref,std::move(final_columns),
         groups ? p::ConsumptionDomain::CoPartitioned : p::ConsumptionDomain::Complete,draft);
-    auto final_spec = merge_spec; final_spec.groups.clear(); final_spec.computation = final_description.regions.front();
+    auto final_spec = partial_spec; final_spec.groups.clear(); final_spec.computation = final_description.regions.front();
     for (size_t i = 0; i < groups; ++i)
-        final_spec.groups.push_back({merge_ref,static_cast<uint32_t>(i),state_columns[i].value});
+        final_spec.groups.push_back({partial_ref,static_cast<uint32_t>(i),state_columns[i].value});
+    if (groups) {
+        p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};
+        for (size_t i = 0; i < groups; ++i) {
+            contract.key_types.push_back(state_columns[i].type);
+            contract.comparisons.push_back(state_columns[i].comparison);
+        }
+        final_spec.hash = std::move(contract);
+    }
     remember_state(final_description,std::move(final),std::move(final_input),op.GetColumnBindings());
     regions.at(final_description.regions.front().region).info.state_signatures = final_spec.states;
     regions.at(final_description.regions.front().region).info.aggregate_phase = p::PhysicalNodeKind::FinalAggregate;

@@ -65,11 +65,13 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         events=diagnostic['events'];rule='coalesce'
         choices=[e for e in events if e['phase']=='candidate' and e['outcome']=='selected' and e['rule']==rule]
         assert choices,diagnostic
-        original_tasks={};stage=None
+        original_tasks={};output_buckets={};stage=None
         # Parse only top-level plan records; quoted LocalPlans contain SQL.
         for line in original_text.splitlines():
             if line.startswith('stage '):stage=int(line.split()[1]);original_tasks[stage]=0
             elif line.startswith('task '):original_tasks[stage]+=1
+            elif line.startswith('output_port '):
+                fields=shlex.split(line);output_buckets[stage]=int(fields[fields.index('buckets')+1])
         effective_tasks={};effective_selected={};stage=None
         for line in (evidence/'stage-statistics.txt').read_text().splitlines():
             if line.startswith('stage '):
@@ -88,7 +90,14 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
             for snapshot in choice_snapshots:
                 producer=snapshot['source_stage']
                 assert snapshot['generation']>0 and snapshot['blocks']>0,snapshot
-                assert effective_tasks[producer]==original_tasks[producer],(original_tasks,effective_tasks)
+                if effective_tasks[producer]!=original_tasks[producer]:
+                    # A Merge can be a consumer in one revision and the frozen
+                    # producer of a later Final revision. Its earlier reduction
+                    # must already have been installed, never caused by this choice.
+                    assert any(e['stage']==producer and e['phase']=='activation' and
+                               e['outcome']=='completed' for e in before),diagnostic
+                    assert effective_tasks[producer]<original_tasks[producer],(original_tasks,effective_tasks)
+                assert snapshot['blocks']==effective_tasks[producer]*output_buckets[producer],snapshot
             assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
 
         proof_hashes={name:hashlib.sha256((evidence/name).read_bytes()).hexdigest()

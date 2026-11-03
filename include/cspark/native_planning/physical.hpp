@@ -14,7 +14,7 @@ struct PhysicalBuildOptions {
     NativeOptimizerOptions optimizer;
     physical::WindowGroupLimitSelector window_group_limit_selector; // Empty: no optional local pruning.
     bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
-    bool state_aggregates = false; // Explicit phase construction; no optimizer rule.
+    bool state_aggregates = true; // Select supported Partial/Merge/Final; otherwise keep complete aggregation.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 enum class NativeBindingDirection { Input, Output };

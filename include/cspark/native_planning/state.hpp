@@ -2,17 +2,31 @@
 #include "cspark/native_planning/fragment.hpp"
 
 namespace cspark {
-inline constexpr const char *native_state_pack = "cspark_native_state_pack_v1";
-inline constexpr const char *native_state_unpack = "cspark_native_state_unpack_v1";
-inline constexpr const char *native_value_pack = "cspark_native_value_pack_v1";
-inline constexpr const char *native_value_unpack = "cspark_native_value_unpack_v1";
-// Private lossless envelopes: aggregate states, wide integers and recursively
-// canonical STRUCTs; excludes floating/collated fields and other nested types.
+// Private native boundaries: scalar state columns or lossless envelopes for
+// complex states, wide integers and recursively canonical STRUCTs.
 bool native_value_codec_type(const duckdb::LogicalType &type);
+// Only proven, lossless scalar state layouts use their underlying column type.
+duckdb::LogicalType native_boundary_storage_type(const duckdb::LogicalType &type);
+inline constexpr const char *native_boundary_metadata_key = "cspark.native_io.v1";
+std::string native_boundary_metadata(const std::vector<duckdb::LogicalType> &types);
+// Verifies full types (function/arguments included) and build once per file.
+class NativeBoundaryDecoder {
+public:
+    NativeBoundaryDecoder(const std::vector<duckdb::LogicalType> &types,
+        const std::vector<uint64_t> &columns, const std::vector<std::string> &file_metadata);
+    duckdb::unique_ptr<duckdb::DataChunk> decode(duckdb::DataChunk &input) const;
+private:
+    std::vector<duckdb::LogicalType> types_;
+    bool verified_ = false;
+};
 std::string native_value_type_identity(const duckdb::LogicalType &type);
 // Full serialized type identity; display names omit aggregate function/type parameters.
 std::string native_state_type_identity(const duckdb::LogicalType &type);
-void register_native_state_functions(duckdb::Connection &connection);
+// Task I/O adapters; never registered as DuckDB computation functions.
+duckdb::unique_ptr<duckdb::DataChunk> encode_native_boundary(duckdb::DataChunk &input);
+// Envelope-only helper; scalar states require the verified file decoder.
+duckdb::unique_ptr<duckdb::DataChunk> decode_native_boundary(duckdb::DataChunk &input,
+    const std::vector<duckdb::LogicalType> &types);
 bool native_partial_aggregate(duckdb::LogicalOperator &op);
 bool native_state_fragment(duckdb::LogicalOperator &op);
 }

@@ -10,6 +10,7 @@
 #include "cspark/protocol/native_fragment.hpp"
 #include <optional>
 #include <memory>
+#include <functional>
 
 namespace cspark {
 // Compile-time input contract, not a table location or an execution snapshot resolver.
@@ -23,9 +24,22 @@ struct NativeFragmentSource {
 std::string native_source_function(uint32_t port);
 // Register the fixed contract per connection; immutable functions may share a database.
 // Optional row estimates belong to this connection, not a fragment source wire field.
-// Missing estimates remain unknown. The proxy cannot execute.
+// Missing estimates remain unknown. A proxy executes only after Task I/O binding.
 void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source,
     std::optional<uint64_t> estimated_rows = {});
+
+// Fixed-build native I/O layout is serialized once with the opaque payload.
+struct NativeFragmentLayout {
+    std::vector<NativeFragmentSource> sources;
+    std::vector<duckdb::LogicalType> outputs;
+    std::string plan;
+};
+NativeFragmentLayout native_fragment_layout(duckdb::Connection &, const std::string &payload);
+void inherit_native_fragment_inputs(duckdb::Connection &from, duckdb::Connection &to);
+using NativeInputBatch = std::function<duckdb::unique_ptr<duckdb::DataChunk>()>;
+using NativeInputFactory = std::function<NativeInputBatch(duckdb::ClientContext &,const std::vector<uint64_t> &)>;
+void register_native_fragment_input(duckdb::Connection &, const NativeFragmentSource &,
+    NativeInputFactory factory);
 
 // Owned native objects remain tied to the caller's planning context until serialized.
 struct NativeLogicalPlan {

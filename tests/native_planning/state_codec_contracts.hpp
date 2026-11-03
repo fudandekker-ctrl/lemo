@@ -11,6 +11,12 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/common/types/data_chunk.hpp>
 #include <functional>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <algorithm>
+#include "cspark/native_planning/task.hpp"
+#include "cspark/duckdb/types.hpp"
 
 namespace cspark::test::state_codec_contracts {
 namespace d=duckdb;
@@ -75,41 +81,43 @@ inline void setup(d::Connection &connection) {
 struct PackedState {
     std::string bytes;
     d::LogicalType type;
+    d::Value scalar;
+    std::string metadata;
 };
 inline PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
-    const auto tail=" FROM cspark_fragment_input_1()"+filter;
-    auto exported=cspark::plan_native_query(connection,parse(connection,"SELECT "+call+" EXPORT_STATE"+tail));
-    auto packed=cspark::plan_native_query(connection,parse(connection,
-        "SELECT cspark_native_state_pack_v1("+call+" EXPORT_STATE)"+tail));
-    const auto fragment=cspark::serialize_native_fragment(connection,packed);
-    require(fragment.state_codec,"packed aggregate did not record state codec");
-    bool any_input=false;
-    for(const auto &entry:cspark::native_distribution_requirements(*packed.root,5))
-        for(const auto &child:entry.children)any_input=any_input || child.kind==cspark::NativeDistributionKind::Any;
-    require(any_input,"partial aggregate unexpectedly requires complete group input");
+    auto exported=cspark::plan_native_query(connection,parse(connection,
+        "SELECT "+call+" EXPORT_STATE FROM cspark_fragment_input_1()"+filter));
+    const auto fragment=cspark::serialize_native_fragment(connection,exported);
+    require(fragment.state_codec,"native state output did not record I/O capability");
     auto root=cspark::restore_native_fragment(connection,fragment,bind_inputs(connection));
     auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
     require(!result->HasError(),result->HasError()?result->GetError():"state producer failed");
     auto chunk=result->Fetch();require(chunk && chunk->size()==1,"state producer cardinality");
-    const auto value=chunk->GetValue(0,0);require(!value.IsNull(),"state envelope was NULL");
-    return {d::StringValue::Get(value),exported.types[0]};
+    auto wire=cspark::encode_native_boundary(*chunk);
+    const auto value = wire->GetValue(0,0);
+    const auto storage = cspark::native_boundary_storage_type(exported.types[0]);
+    return {storage == d::LogicalType::BLOB ? d::StringValue::Get(value) : std::string(),
+        exported.types[0], value, cspark::native_boundary_metadata({exported.types[0]})};
 }
-inline NativeFragment decode_state(d::Connection &connection,const PackedState &state) {
+inline Rows decode_state(d::Connection &connection,const PackedState &state) {
+    const auto storage = cspark::native_boundary_storage_type(state.type);
+    const auto metadata = state.metadata.empty() ? cspark::native_boundary_metadata({state.type}) : state.metadata;
+    cspark::NativeBoundaryDecoder decoder({state.type}, {0}, {metadata});
+    d::DataChunk wire;wire.Initialize(d::Allocator::DefaultAllocator(),{storage});
+    wire.SetCardinality(1);
+    wire.SetValue(0,0,storage == d::LogicalType::BLOB ? d::Value::BLOB_RAW(state.bytes) : state.scalar);
+    auto decoded=decoder.decode(wire);
+    auto value=decoded->GetValue(0,0);
+    if(!state.type.IsAggregateState())return {{value.IsNull()?"<NULL>":value.ToString()}};
     auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
-    args.push_back(d::ConstantExpression::FromValue(d::Value::BLOB_RAW(state.bytes)));
-    args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(state.type)));
-    auto unpack=d::make_uniq<d::FunctionExpression>(d::Identifier(state.type.IsAggregateState()?cspark::native_state_unpack:cspark::native_value_unpack),std::move(args));
-    if(state.type.IsAggregateState()) {
-        d::vector<d::unique_ptr<d::ParsedExpression>> finalize;finalize.push_back(std::move(unpack));
-        node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(finalize)));
-    } else node->select_list.push_back(std::move(unpack));
+    args.push_back(d::ConstantExpression::FromValue(value));
+    node->select_list.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("finalize"),std::move(args)));
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
-    auto plan=cspark::plan_native_query(connection,std::move(statement));
-    return cspark::serialize_native_fragment(connection,plan);
+    auto result=connection.Query(std::move(statement));return collect(*result);
 }
 inline void aggregate_state_contracts() {
-    std::vector<NativeFragment> values,invalid;
+    std::vector<PackedState> values,invalid;
     {
         d::DuckDB database(nullptr);d::Connection owner(database);setup(owner);
         cspark::register_native_fragment_source(owner,source_a());
@@ -120,32 +128,169 @@ inline void aggregate_state_contracts() {
             "different aggregate states share a PP identity");
         require(cspark::native_state_type_identity(average.type)==cspark::native_state_type_identity(pack_state(owner,"avg(v)").type),
             "same aggregate state changed its PP identity");
-        values.push_back(decode_state(owner,average));values.push_back(decode_state(owner,count));
-        values.push_back(decode_state(owner,pack_state(owner,"avg(v)"," WHERE false")));
-        values.push_back(decode_state(owner,pack_state(owner,"count(v)"," WHERE false")));
-        auto wrong=average;wrong.type=count.type;invalid.push_back(decode_state(owner,wrong));
-        wrong=average;wrong.bytes[0]='X';invalid.push_back(decode_state(owner,wrong));
-        wrong=average;wrong.bytes.resize(wrong.bytes.size()/2);invalid.push_back(decode_state(owner,wrong));
-        wrong=average;wrong.bytes+="trailing";invalid.push_back(decode_state(owner,wrong));
-    } // All producer connections, chunks, bind data and instances are gone.
+        require(cspark::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
+            "scalar count state still uses a BLOB envelope");
+        require(count.bytes.empty() && count.scalar.type() == d::LogicalType::BIGINT,
+            "scalar state performed per-value serialization");
+        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {std::string()}); }, "metadata");
+        auto missing_file = cspark::NativeBoundaryDecoder({count.type}, {0}, {});
+        d::DataChunk raw; raw.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT});
+        raw.SetCardinality(1); raw.SetValue(0, 0, d::Value::BIGINT(4));
+        fails([&] { (void)missing_file.decode(raw); }, "no verified file");
+        fails([&] { (void)cspark::decode_native_boundary(raw, {count.type}); }, "verified file metadata");
+        // Dictionary selection, NULL and constant buffers cross the scalar
+        // boundary without converting values to strings or one-row vectors.
+        d::DataChunk numbers; numbers.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT});
+        numbers.SetChildCardinality(8);
+        for (d::idx_t row = 0; row < 8; ++row)
+            numbers.SetValue(0, row, row ? d::Value::BIGINT(int64_t(row)) : d::Value(d::LogicalType::BIGINT));
+        d::DataChunk states; states.InitializeEmpty({count.type}); states.SetChildCardinality(8);
+        states.data[0].Reinterpret(numbers.data[0]);
+        d::SelectionVector selected(3); selected.set_index(0,7); selected.set_index(1,0); selected.set_index(2,4);
+        states.Slice(selected,3);
+        auto scalar_wire = cspark::encode_native_boundary(states);
+        cspark::NativeBoundaryDecoder scalar_decoder({count.type}, {0}, {count.metadata});
+        auto scalar_values = scalar_decoder.decode(*scalar_wire);
+        require(scalar_values->GetValue(0,0).GetValue<int64_t>() == 7 && scalar_values->GetValue(0,1).IsNull() &&
+            scalar_values->GetValue(0,2).GetValue<int64_t>() == 4, "scalar dictionary/NULL state changed");
+        d::DataChunk constant; constant.InitializeEmpty({count.type}); constant.SetChildCardinality(16);
+        d::Vector constant_numbers(d::Value::BIGINT(9), d::count_t(16));
+        constant.data[0].Reinterpret(constant_numbers);
+        auto constant_wire = cspark::encode_native_boundary(constant);
+        auto constant_values = scalar_decoder.decode(*constant_wire);
+        require(constant_values->GetValue(0,15).GetValue<int64_t>() == 9, "scalar constant state changed");
+        const auto count_star = pack_state(owner, "count(*)");
+        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {count_star.metadata}); }, "function/type mismatch");
+        auto wrong_build = count.metadata;
+        const auto build = wrong_build.find(cspark::native_fragment_build_id);
+        require(build != std::string::npos, "fixture metadata has no build");
+        wrong_build[build] ^= 1;
+        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {wrong_build}); }, "build mismatch");
+        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {count.metadata, count_star.metadata}); }, "function/type mismatch");
+        values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false")};
+        auto wrong=average;wrong.type=count.type;invalid.push_back(wrong);
+        wrong=average;wrong.bytes[0]='X';invalid.push_back(wrong);
+        wrong=average;wrong.bytes.resize(wrong.bytes.size()/2);invalid.push_back(wrong);
+        wrong=average;wrong.bytes+="trailing";invalid.push_back(wrong);
+        auto exported=cspark::plan_native_query(owner,parse(owner,"SELECT avg(v) EXPORT_STATE FROM cspark_fragment_input_1()"));
+        auto downgraded=cspark::serialize_native_fragment(owner,exported);downgraded.state_codec=false;
+        fails([&]{run(owner,downgraded,bind_inputs(owner));},"state format mismatch");
+        // The former SQL computation functions must no longer exist.
+        require(owner.Query("SELECT cspark_native_state_pack_v1(1)")->HasError(),"legacy scalar codec still registered");
+    }
     d::DuckDB database(nullptr);d::Connection receiver(database);
     const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}}};
-    for(size_t i=0;i<values.size();++i)require(run(receiver,values[i],{})==expected[i],"cross-instance aggregate state changed value/empty semantics");
-    fails([&]{run(receiver,invalid[0],{});},"function/type mismatch");
-    fails([&]{run(receiver,invalid[1],{});},"envelope version/build/size mismatch");
-    fails([&]{run(receiver,invalid[2],{});},"");
-    fails([&]{run(receiver,invalid[3],{});},"trailing native aggregate state bytes");
-    auto downgraded=values[0];downgraded.state_codec=false;
-    fails([&]{run(receiver,downgraded,{});},"state format mismatch");
-    require(run(receiver,values[0],{})==expected[0],"state rejection poisoned receiver");
+    for(size_t i=0;i<values.size();++i)require(decode_state(receiver,values[i])==expected[i],"cross-instance state changed value/empty semantics");
+    fails([&]{decode_state(receiver,invalid[0]);},"function/type mismatch");
+    fails([&]{decode_state(receiver,invalid[1]);},"envelope version/build/size mismatch");
+    fails([&]{decode_state(receiver,invalid[2]);},"");
+    fails([&]{decode_state(receiver,invalid[3]);},"trailing native aggregate state bytes");
+    require(decode_state(receiver,values[0])==expected[0],"state rejection poisoned receiver");
 }
-inline void wide_integer_contracts() {
-    std::vector<NativeFragment> fragments;
-    std::vector<std::string> expected;
+// Keep footer/type metadata valid while making the page payload unreadable.
+// This must fail during execution, rather than turn a failed Fetch into EOF.
+inline void file_read_error_contracts(const std::filesystem::path &directory) {
+    d::DuckDB database(nullptr); d::Connection producer(database);
+    setup(producer); cspark::register_native_fragment_source(producer,source_a());
+    const auto count=pack_state(producer,"count(v)");
+    for(const auto &type:std::vector<d::LogicalType>{count.type,d::LogicalType::HUGEINT}) {
+        const auto stem=type.IsAggregateState()?"scalar-state":"wide-value";
+        const auto good=directory/(std::string(stem)+"-good.parquet");
+        const auto bad=directory/(std::string(stem)+"-bad.parquet");
+        std::vector<d::Value> wire_values{count.scalar,d::Value::BIGINT(5)};
+        if(!type.IsAggregateState()) {
+            auto values=producer.Query("SELECT 9007199254740993::HUGEINT+i AS v FROM range(2) t(i)");
+            auto chunk=values->Fetch(); auto wire=cspark::encode_native_boundary(*chunk);
+            wire_values={wire->GetValue(0,0),wire->GetValue(0,1)};
+        }
+        const auto metadata=d::Value::BLOB_RAW(cspark::native_boundary_metadata({type})).ToSQLString();
+        const auto storage=cspark::native_boundary_storage_type(type).ToString();
+        execute(producer,"COPY (SELECT CAST("+wire_values[0].ToSQLString()+" AS "+storage+") AS v UNION ALL SELECT CAST("+
+            wire_values[1].ToSQLString()+" AS "+storage+")) TO "+d::Value(good.string()).ToSQLString()+
+            " (FORMAT PARQUET, KV_METADATA { '"+cspark::native_boundary_metadata_key+"': "+metadata+" })");
+        std::ifstream input(good,std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+        require(bytes.size()>12,"invalid Parquet fixture");
+        uint32_t footer=0;
+        for(size_t i=0;i<4;++i)footer|=uint32_t(static_cast<unsigned char>(bytes[bytes.size()-8+i]))<<(8*i);
+        require(footer<bytes.size()-12,"invalid Parquet footer size");
+        std::fill(bytes.begin()+4,bytes.end()-8-footer,'\0');
+        { std::ofstream output(bad,std::ios::binary); output.write(bytes.data(),bytes.size()); }
+        // Footer inspection succeeds even though the data pages cannot be read.
+        execute(producer,"SELECT * FROM parquet_kv_metadata("+d::Value(bad.string()).ToSQLString()+")");
+        d::Connection receiver(database);
+        cspark::NativeFragmentSource source{1,"private-input@fixed",{"v"},{type}};
+        cspark::register_native_fragment_source(receiver,source);
+        auto body=cspark::plan_native_query(receiver,parse(receiver,"SELECT v FROM cspark_fragment_input_1()"));
+        const auto native=cspark::serialize_native_fragment(receiver,body);
+        const cspark::Schema schema{{1,"v",cspark::encode_duckdb_type(cspark::native_boundary_storage_type(type)),true}};
+        const auto fragment=cspark::native_task_fragment(native,{{1,source.identity,schema}},schema);
+        const auto run=[&](const std::filesystem::path &file, bool expect_error) {
+            // Each task owns a connection and a fixed input-reader registration.
+            d::Connection task(database);
+            auto root=cspark::restore_native_task(task,fragment,{{1,{file.string()},false,{}}});
+            auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            if(expect_error) {
+                if(!result->HasError())while(auto chunk=result->Fetch()) { if(!chunk->size())break; }
+                require(result->HasError(),"corrupt private input was accepted as EOF");
+            } else {
+                const Rows expected=type.IsAggregateState()?Rows{{"4"},{"5"}}:
+                    Rows{{"9007199254740993"},{"9007199254740994"}};
+                require(collect(*result)==expected,"clean private input changed values after read failure");
+            }
+        };
+        run(good,false);
+        run(bad,true);
+        run(good,false);
+    }
+}
+inline void vector_batch_contracts() {
+    std::vector<d::unique_ptr<d::DataChunk>> batches;
+    std::vector<Rows> expected;
+    std::vector<d::LogicalType> types;
     {
         d::DuckDB database(nullptr);d::Connection owner(database);
-        cspark::register_native_state_functions(owner);
-        execute(owner,"PRAGMA disable_optimizer");
+        auto result=owner.Query("SELECT CASE WHEN i%7=0 THEN NULL ELSE i::HUGEINT*9007199254740993 END x, "
+            "struct_pack(k := i::BIGINT, nested := CASE WHEN i%3=0 THEN NULL ELSE struct_pack(v := i::BIGINT) END) y "
+            "FROM range(5000) t(i)");
+        require(!result->HasError(),"vector batch fixture failed");
+        while(auto chunk=result->Fetch()) {
+            if(!chunk->size())break;
+            d::SelectionVector selected(chunk->size());
+            const auto count=(chunk->size()+1)/2;
+            for(d::idx_t row=0;row<count;++row)selected.set_index(row,chunk->size()-1-row*2);
+            chunk->Slice(selected,count);
+            Rows rows;
+            for(d::idx_t row=0;row<chunk->size();++row) {
+                std::vector<std::string> values;
+                for(d::idx_t col=0;col<chunk->ColumnCount();++col) {
+                    const auto value=chunk->GetValue(col,row);values.push_back(value.IsNull()?"<NULL>":value.ToString());
+                }
+                rows.push_back(std::move(values));
+            }
+            expected.push_back(std::move(rows));
+            types.clear();for(const auto &column:chunk->data)types.push_back(column.GetType());
+            batches.push_back(cspark::encode_native_boundary(*chunk));
+        }
+    }
+    require(batches.size()>1,"I/O test did not cross native batches");
+    for(size_t batch=0;batch<batches.size();++batch) {
+        auto decoded=cspark::decode_native_boundary(*batches[batch],types);Rows actual;
+        for(d::idx_t row=0;row<decoded->size();++row) {
+            std::vector<std::string> values;
+            for(d::idx_t col=0;col<decoded->ColumnCount();++col) {
+                const auto value=decoded->GetValue(col,row);values.push_back(value.IsNull()?"<NULL>":value.ToString());
+            }
+            actual.push_back(std::move(values));
+        }
+        require(actual==expected[batch],"dictionary/null/nested Vector changed across Task I/O");
+    }
+}
+inline void wide_integer_contracts() {
+    vector_batch_contracts();
+    std::vector<PackedState> values;std::vector<std::string> expected;
+    {
+        d::DuckDB database(nullptr);d::Connection owner(database);
         for(bool unsigned_value:{false,true}) {
             const d::LogicalType type=unsigned_value?d::LogicalType::UHUGEINT:d::LogicalType::HUGEINT;
             const std::vector<std::string> numbers=unsigned_value?
@@ -154,56 +299,40 @@ inline void wide_integer_contracts() {
                     "-170141183460469231731687303715884105728","9007199254740993","NULL"};
             for(const auto &number:numbers) {
                 const auto literal=number=="NULL"?"NULL":"'"+number+"'";
-                const auto expression="cspark_native_value_pack_v1(CAST("+literal+" AS "+type.ToString()+"))";
-                auto result=owner.Query("SELECT "+expression+","+expression);
-                require(!result->HasError(),"wide integer pack failed");
-                auto chunk=result->Fetch();
-                require(chunk->GetValue(0,0)==chunk->GetValue(1,0),"equal wide values have different canonical Hash bytes");
-                PackedState value{d::StringValue::Get(chunk->GetValue(0,0)),type};
-                fragments.push_back(decode_state(owner,value));
-                expected.push_back(number=="NULL"?"<NULL>":number);
+                auto result=owner.Query("SELECT CAST("+literal+" AS "+type.ToString()+") x, CAST("+literal+" AS "+type.ToString()+") y");
+                require(!result->HasError(),"wide integer fixture failed");auto chunk=result->Fetch();
+                auto wire=cspark::encode_native_boundary(*chunk);
+                require(wire->GetValue(0,0)==wire->GetValue(1,0),"equal wide values have different canonical Hash bytes");
+                values.push_back({d::StringValue::Get(wire->GetValue(0,0)),type});expected.push_back(number=="NULL"?"<NULL>":number);
             }
         }
     }
     d::DuckDB database(nullptr);d::Connection receiver(database);
-    for(size_t i=0;i<expected.size();++i)
-        require(run(receiver,fragments[i],{})==Rows{{expected[i]}},
-            "wide integer lost precision, sign or NULL across native instances");
-    auto bad=fragments[0];bad.state_codec=false;
-    fails([&]{run(receiver,bad,{});},"state format mismatch");
+    for(size_t i=0;i<expected.size();++i)require(decode_state(receiver,values[i])==Rows{{expected[i]}},"wide integer lost precision/sign/NULL");
 }
-
 inline void struct_value_contracts() {
-    std::vector<NativeFragment> fragments;
-    std::vector<Rows> expected;
+    std::vector<PackedState> values;std::vector<Rows> expected;
     {
-        d::DuckDB database(nullptr); d::Connection owner(database);
-        cspark::register_native_state_functions(owner);
+        d::DuckDB database(nullptr);d::Connection owner(database);
         const std::vector<std::string> expressions{
             "struct_pack(k := 9007199254740993::BIGINT, v := NULL::BIGINT)",
-            "struct_pack(k := NULL::BIGINT, v := NULL::BIGINT)",
-            "NULL::STRUCT(k BIGINT, v BIGINT)",
+            "struct_pack(k := NULL::BIGINT, v := NULL::BIGINT)","NULL::STRUCT(k BIGINT, v BIGINT)",
             "struct_pack(k := struct_pack(s := 'x', n := 12.30::DECIMAL(8,2)), v := true)"};
         std::vector<std::string> bytes;
-        for (const auto &expression : expressions) {
-            auto result = owner.Query("SELECT " + expression + ", cspark_native_value_pack_v1(" + expression +
-                "), cspark_native_value_pack_v1(" + expression + ")");
-            require(!result->HasError(), result->HasError() ? result->GetError() : "STRUCT pack failed");
-            auto chunk = result->Fetch();
-            require(chunk->GetValue(1,0) == chunk->GetValue(2,0), "equal STRUCT keys have different Hash bytes");
-            expected.push_back({{chunk->GetValue(0,0).IsNull() ? "<NULL>" : chunk->GetValue(0,0).ToString()}});
-            bytes.push_back(d::StringValue::Get(chunk->GetValue(1,0)));
-            fragments.push_back(decode_state(owner, {bytes.back(), chunk->GetValue(0,0).type()}));
+        for(const auto &expression:expressions) {
+            auto result=owner.Query("SELECT "+expression+" x,"+expression+" y");auto chunk=result->Fetch();
+            auto wire=cspark::encode_native_boundary(*chunk);
+            require(wire->GetValue(0,0)==wire->GetValue(1,0),"equal STRUCT keys have different Hash bytes");
+            expected.push_back({{chunk->GetValue(0,0).IsNull()?"<NULL>":chunk->GetValue(0,0).ToString()}});
+            bytes.push_back(d::StringValue::Get(wire->GetValue(0,0)));values.push_back({bytes.back(),chunk->data[0].GetType()});
         }
-        require(bytes[1] != bytes[2], "NULL STRUCT collapsed into a STRUCT of NULL fields");
-        for (const auto &expression : {"struct_pack(x := 0.0::DOUBLE)", "struct_pack(x := [1,2])"}) {
-            auto result = owner.Query(std::string("SELECT cspark_native_value_pack_v1(") + expression + ")");
-            require(result->HasError(), "unproven STRUCT equality encoding was accepted");
+        require(bytes[1]!=bytes[2],"NULL STRUCT collapsed into STRUCT of NULLs");
+        for(const auto &expression:{"struct_pack(x := 0.0::DOUBLE)","struct_pack(x := [1,2])"}) {
+            auto result=owner.Query(std::string("SELECT ")+expression);auto chunk=result->Fetch();
+            require(!cspark::native_value_codec_type(chunk->data[0].GetType()),"unproven STRUCT equality encoding accepted");
         }
     }
-    d::DuckDB database(nullptr); d::Connection receiver(database);
-    for (size_t i = 0; i < fragments.size(); ++i)
-        require(run(receiver, fragments[i], {}) == expected[i], "STRUCT value changed across native instances");
+    d::DuckDB database(nullptr);d::Connection receiver(database);
+    for(size_t i=0;i<values.size();++i)require(decode_state(receiver,values[i])==expected[i],"STRUCT changed across instances");
 }
-
 }

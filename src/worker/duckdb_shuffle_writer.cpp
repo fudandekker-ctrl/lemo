@@ -28,6 +28,7 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
     }
     writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range,mode,std::move(keys));
 }
+void DuckDBShuffleWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { writer_->set_file_metadata(metadata); }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
 std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes) {
     const auto written = writer_->finish();

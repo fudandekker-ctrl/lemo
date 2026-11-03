@@ -15,6 +15,7 @@ struct NativeFileInput {
     std::vector<std::string> locations;
     bool empty = false;
     std::vector<std::optional<ParquetReadRange>> ranges = {}; // Empty means whole files.
+    uint32_t native_port = 0; // Task-local external input identity; never serialized.
 };
 // Staged file/empty inputs only; no SQL generation or resolution of latest sources.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
