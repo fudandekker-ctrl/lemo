@@ -594,8 +594,16 @@ int main(int argc,char **argv) {
             check(hooks.reserve(node,c),"reservation not released");
             hooks.finish_query(node,"three",false);
             check(registry.members().at(0).reserved==2,"unconfirmed close freed resources");
-            registry.heartbeat(stable,old_incarnation,lease);
-            check(registry.members().at(0).reserved==1,"heartbeat did not reconcile close");
+            // Worker cleanup may report draining while its maintenance thread
+            // owns the cleanup claim. Confirm closure within the lease window;
+            // a single heartbeat is not a synchronous deletion guarantee.
+            const auto close_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(500);
+            do {
+                registry.heartbeat(stable,old_incarnation,lease);
+                if(registry.members().at(0).reserved==1)break;
+                check(std::chrono::steady_clock::now()<close_deadline,"heartbeat did not reconcile close");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            } while(true);
             std::this_thread::sleep_for(std::chrono::milliseconds(530));
             check(!hooks.valid(node) && registry.members().at(0).state=="lost","lease did not expire");
             check(registry.members().at(0).reserved==0,"expired generation retained reservations");

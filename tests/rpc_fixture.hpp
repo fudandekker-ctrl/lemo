@@ -167,14 +167,6 @@ class WorkerFixture : public wire::Worker::CallbackService {
         if(result.status)throw std::invalid_argument(result.body);return result.body;
     }
 public:
-    std::function<wire::ResultBatch(const wire::ReadResultRequest &)> read_result;
-    std::function<void(const wire::CloseWorkerResultRequest &)> close_result;
-    grpc::ServerUnaryReactor *ReadResult(grpc::CallbackServerContext *c,const wire::ReadResultRequest *q,wire::FetchBatchResponse *r) override {
-        return dispatch(c,[=]{wire_text::require(bool(read_result),"fixture result reader missing");r->set_sequence(q->sequence());*r->mutable_batch()=read_result(*q);});
-    }
-    grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *c,const wire::CloseWorkerResultRequest *q,wire::Ack *r) override {
-        return dispatch(c,[=]{if(close_result)close_result(*q);r->set_state("closed");});
-    }
     WorkerFixture(NetworkServer &server,std::function<RpcResponse(uint8_t,const std::string &)> handler):server_(server),handler_(std::move(handler)){server.add_service(this);}
     ~WorkerFixture(){server_.stop();server_.join();}
     grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *c,const wire::WorkerSession *q,wire::WorkerInventory *r) override {
