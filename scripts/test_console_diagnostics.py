@@ -10,7 +10,7 @@ from types import SimpleNamespace as Record
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools/console'))
 from diagnostics import attempts,parse_plan
-from resident import Catalog,Tokens,process_info
+from resident import Catalog,process_info
 from server import Console
 
 

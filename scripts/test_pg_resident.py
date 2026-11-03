@@ -4719,7 +4719,7 @@ print(json.dumps(result))
             assert not rows and errors and errors[0]['C']=='42804',(rows,errors)
             for form in forms:
                 rows,errors,_,_=client.query('SELECT (mod(1,id-id)=0) '+form+' AS result FROM business.items')
-                assert errors and not rows and 'division by zero' in errors[0]['M'],(form,rows,errors)
+                assert errors and not rows and 'division by zero' in errors[0]['M'].lower(),(form,rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             query('SET ROLE cspark_reader');query('PREPARE truth_acl AS SELECT active IS TRUE AS t FROM business.items WHERE id=1');query('RESET ROLE')
             query('REVOKE EXECUTE ON FUNCTION pg_catalog.booleq(boolean,boolean) FROM PUBLIC');query('SET ROLE cspark_reader')
