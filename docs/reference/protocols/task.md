@@ -138,17 +138,19 @@ HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE �
 
 STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），两端由真实聚合组键/输入来源证明完整域；显式 Partial/Final 才允许局部状态，Final 原生片段内合并并计算最终值。
 
-`cspark-native-5` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，顶层 HUGEINT（包括该底层类型的状态）使用内部 UUID 固定 16 字节载体，对其他状态及准入的 UHUGEINT、规范 STRUCT 使用 BLOB；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。输入适配采用固定 DuckDB Arrow scan 的共享流/线程局部批次机制：共享游标只串行取批次，解码与后续原生计算不持有游标锁。这里读取的是已暂存文件，不复制 Arrow ABI 或引入第二份输出选择权威。
+`cspark-native-7` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，顶层 HUGEINT/UHUGEINT（包括该底层类型的状态）使用内部 UUID 固定 16 字节载体，对可映射 STRUCT 递归使用原生嵌套列，对其他不支持状态及 STRUCT 使用 BLOB；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。输入适配采用固定 DuckDB Arrow scan 的共享流/线程局部批次机制：共享游标只串行取批次，解码与后续原生计算不持有游标锁。这里读取的是已暂存文件，不复制 Arrow ABI 或引入第二份输出选择权威。
 
 HUGEINT 的 UUID 只作为内部存储载体，不生成 UUID 业务表达式；计算图继续使用 HUGEINT。普通 UUID 文件必须经过完整原生类型校验，不能仅凭相同物理列类型冒充该载体。NULL 沿列 validity 传递；其 Hash 合同使用实际 UUID 存储类型保证同值同桶，不宣称与旧 BLOB Hash 相同，不提供排序证明。
 
-固定标量状态的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-5`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
+UHUGEINT 的 UINT128 与 UUID 的 INT128 对象类型不同，因此只在 Task I/O 局部引用上展平后整批复制固定宽度对象表示和 validity，不进行数值 cast 或逐值序列化。完整真实类型仍由 footer 校验，HUGEINT、UHUGEINT、业务 UUID 不能互相冒充。
+
+固定标量状态及 HUGEINT 的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-7`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
 
 其他聚合状态的信封以 `CSPARK_STATE_2:`、固定 `native_fragment_build_id` 和分隔符开头，后接固定 DuckDB BinarySerializer 的完整类型及单值 Vector 数据；私有业务值使用 `CSPARK_VALUE_2:`。列类型描述按批次准备；读取端缓存已经核验的完整类型前缀，避免逐行重建类型。单信封序列化体上限 8 MiB，校验引擎/构建、大小、函数/参数/类型和完整消费；缺失 BLOB、错配、损坏及尾随字节均拒绝。有类型 NULL 与缺失信封分开，NULL STRUCT 与全 NULL 字段的 STRUCT 分开。
 
 PP 的 AggregateState/NativeValue 角色及状态签名继续随冻结模板和 Stage 校验；状态不得作为业务分区/排序键或公共结果。规范私有值的相等载体/信封保持等值共同定位，消费端恢复原生比较；不宣称字节 Hash 等于原生 Hash，也不按信封排序。纯传递片段同样遵守输入输出适配，不再依赖计算图中的 codec 剥离逻辑。
 
-不新增 Task 外层字段或改变 Attempt/Shuffle 布局；旧 Worker 因固定 build 身份不符拒绝 native-5 片段。格式 3 的状态能力标记现在与真实图的原生私有输入/输出类型核对，不能降为普通格式 2。状态只用于匹配引擎/构建的临时交接，不承诺跨 DuckDB 版本持久兼容；无进程指针或聚合器内存布局复制。源码依据为固定 DuckDB v2.0.0 的 Vector::Serialize/Deserialize、ArrowTableFunction 的全局/局部扫描状态，以及状态导出/计数/SUM/溢出测试；本项目对顶层 HUGEINT 引用 UUID 列缓冲区，经现有固定 16 字节 Parquet 路径无损交接，避免 HUGEINT 默认转 DOUBLE；UHUGEINT 和复杂类型仍保留 BLOB 回退，不改 DuckDB 单机计算。
+不新增 Task 外层字段或改变 Attempt/Shuffle 布局；旧 Worker 因固定 build 身份不符拒绝 native-7 片段。格式 3 的状态能力标记现在与真实图的原生私有输入/输出类型核对，不能降为普通格式 2。状态只用于匹配引擎/构建的临时交接，不承诺跨 DuckDB 版本持久兼容；无进程指针或聚合器内存布局复制。源码依据为固定 DuckDB v2.0.0 的 Vector::Serialize/Deserialize、ArrowTableFunction 的全局/局部扫描状态，以及状态导出/计数/SUM/溢出测试；本项目对顶层 HUGEINT 引用 UUID 列缓冲区，经现有固定 16 字节 Parquet 路径无损交接，避免 HUGEINT 默认转 DOUBLE；UHUGEINT 在 Task I/O 以批量对象表示复制交接 UUID 固定列，不支持的复杂类型仍保留 BLOB 回退，不改 DuckDB 单机计算。
 
 ## Task v10 Join 分布复用的完整聚合
 
@@ -538,3 +540,14 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 新增 scope17 `HashSet`：要求 composition、set_operations、双来源双键，左右键类型和 Hash 语义一致，各自对应同一元组位置。允许既有内部值 codec 作为非路由载荷；不允许窗口、Join、子查询、生成器、TopN、Range 或 output_lineage。格式30 的另一路径是带 state_codec 的单来源 HashDistinct，不允许 set_operations；无 codec 的普通 HashDistinct 继续使用格式7。
 
 编码核对不可变 PP 的模式、ALL、键及桶数；Worker 根据真实树重新推导来源字段和分布合同。完整元组比较、NULL 等价及 ALL 重复次数仍由 DuckDB 原生算子负责。Task 验证双侧共同桶域、每桶唯一消费和完整生产者块覆盖。格式30 最低 Task40，区域按最高内层能力提升；旧 Worker39、旧格式伪装、新格式缺少必要 feature 均拒绝。格式29及更旧能力门禁保持。重试、取消和发布沿用既有 Task 生命周期。
+
+<a id="task41-internal-struct"></a>
+## Task41：内部 STRUCT 存储列
+
+内部 `DataType::InternalStruct` 的序号为 19，标量 `TypeKind::Last` 仍为 UBigInt，公共 SQL/PG 编码器和 `validate_schema` 不开放它；Task I/O 使用 `encode_duckdb_storage_type` 与 `validate_storage_schema`。每个内部 STRUCT 保存有序字段名及递归子类型，不改变顶层列数。树深度最多 32、节点最多 10000，不接纳空 STRUCT、重复字段名、非法参数或非标量叶子。实际无损映射和完整原生身份由 native_planning 另行证明。
+
+文本 Schema 在内部 STRUCT 的 kind/precision/scale 后增加子字段数量及递归的 quoted-name/kind/precision/scale；标量文本保持原样。Protobuf DataType 增加 child_names(4) 和 children(5)，两者必须等长。完整树参与类型相等、Broadcast 版本摘要与 Exchange 复用签名，不能仅比较顶层 kind。标量协议仍沿用原能力；包含嵌套存储的片段及区域至少要求 Task41，Worker40 在派发前不具备资格。固定 native 构建升级为 `cspark-native-7`，拒绝旧文件与旧执行片段。Remote9 外层保持，嵌入 Task41 提供门禁。
+
+每层 STRUCT 的父 NULL 独立保留，DuckDB 原生 Parquet definition levels 负责写读；I/O 适配不注入表达式或接管聚合。路由前把父 NULL 下的后代有效位规范为 NULL；容器独立，必要叶子复制通过原生向量操作完成，避免修改借用缓冲区。旧 BLOB 分桶证明不适用于新嵌套列，完整比较域仍绑定真实原生类型与固定构建。空 STRUCT、不支持叶子或超限类型树整体回退；不能把实际 STRUCT 文件伪装为 BLOB Schema。
+
+本轮仅实现及静态核对，未编译、运行测试或性能基准。实现来源与验证缺口见[工作项](../../work-items/native-state-io-columnar.md)。

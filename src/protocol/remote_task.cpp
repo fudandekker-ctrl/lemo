@@ -35,7 +35,7 @@ std::string broadcast_version(const RemoteTask &task, const BroadcastObject &obj
     out << " schema " << object.schema.size();
     for (const auto &field : object.schema)
         out << ' ' << field.id << ' ' << std::quoted(field.name) << ' ' << static_cast<unsigned>(field.type.kind)
-            << ' ' << field.type.precision << ' ' << field.type.scale << ' ' << field.nullable;
+            << ' ' << field.type.precision << ' ' << field.type.scale << storage_type_suffix(field.type) << ' ' << field.nullable;
     out << " blocks " << object.blocks.size();
     for (const auto &block : object.blocks) {
         require(block.input < task.files.size() && task.input_sha256.count(block.input), "broadcast block lacks selected proof");
@@ -78,7 +78,7 @@ void validate_remote_envelope(const RemoteTask &task) {
         require(object.id.size()==64 && object.id.find_first_not_of("0123456789abcdef")==std::string::npos && object.version.size()==64 && object.blocks.size()<=10000,
             "invalid broadcast object identity");
         require(ports.insert(object.port).second, "duplicate broadcast port");
-        validate_schema(object.schema);
+        validate_storage_schema(object.schema);
         std::vector<uint32_t> indices;
         for (const auto &block : object.blocks) {
             require(block.producer.query_id==task.spec.identity.query_id && valid_key(block.incarnation),
@@ -156,7 +156,7 @@ std::string encode_remote_task(const RemoteTask &task) {
         for(const auto &object:task.broadcasts) {
             out << std::quoted(object.id) << ' ' << std::quoted(object.version) << ' ' << object.port << ' ' << object.schema.size() << '\n';
             for(const auto &f:object.schema)out << f.id << ' ' << std::quoted(f.name) << ' ' << unsigned(f.type.kind)
-                << ' ' << f.type.precision << ' ' << f.type.scale << ' ' << f.nullable << '\n';
+                << ' ' << f.type.precision << ' ' << f.type.scale << storage_type_suffix(f.type) << ' ' << f.nullable << '\n';
             out << object.blocks.size() << '\n';
             for(const auto &b:object.blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
                 << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
@@ -241,8 +241,8 @@ RemoteTask decode_remote_task(const std::string &text) {
         for(uint64_t i=0;i<count;++i) {
             BroadcastObject object;object.id=quoted(in);object.version=quoted(in);object.port=number(UINT32_MAX);
             for(uint64_t n=number(10000);n;--n) {
-                ColumnField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<TypeKind>(number(unsigned(TypeKind::Last)));
-                f.type.precision=number(38);f.type.scale=number(38);f.nullable=number(1);object.schema.push_back(std::move(f));
+                ColumnField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<TypeKind>(number(unsigned(TypeKind::InternalStruct)));
+                f.type.precision=number(38);f.type.scale=number(38);read_storage_type_suffix(in,f.type);f.nullable=number(1);object.schema.push_back(std::move(f));
             }
             for(uint64_t n=number(10000);n;--n) {
                 BroadcastBlock b;b.input=number(UINT32_MAX);b.producer.query_id=quoted(in);b.producer.stage_id=number(UINT32_MAX);

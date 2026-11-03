@@ -252,6 +252,28 @@ int main() {
                     "Task38 text/protobuf roundtrip changed codec lineage");
                 auto old=task_wire;old.replace(0,std::string("CSPARK_TASK 38").size(),"CSPARK_TASK 37");
                 rejects([&]{(void)decode_task_spec(old);});
+                DataType inner{TypeKind::InternalStruct};
+                inner.child_names = {"value"}; inner.children = {{TypeKind::UBigInt}};
+                DataType nested{TypeKind::InternalStruct};
+                nested.child_names = {"a\"b", "inner"}; nested.children = {{TypeKind::Uuid}, inner};
+                auto stored = codec;
+                stored.output_schema.front().type = nested;
+                stored.sources.front().schema.front().type = nested;
+                codec_task.native_fragment = stored;
+                const auto nested_wire = encode_task_spec(codec_task);
+                require(nested_wire.rfind("CSPARK_TASK 41\n",0)==0 &&
+                    !task_protocol_compatible(codec_task,40) && task_protocol_compatible(codec_task,41),
+                    "STRUCT storage lost Task41 capability fence");
+                require(encode_task_spec(decode_task_spec(nested_wire)) == nested_wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(codec_task))) == nested_wire,
+                    "nested storage text/protobuf identity changed");
+                check_fragment_size(stored);
+                auto old_storage = nested_wire;
+                old_storage.replace(0,std::string("CSPARK_TASK 41").size(),"CSPARK_TASK 40");
+                rejects([&]{(void)decode_task_spec(old_storage);});
+                rejects([&]{validate_schema(stored.output_schema);});
+                auto invalid_storage = stored; invalid_storage.output_schema.front().type.child_names.pop_back();
+                rejects([&]{(void)encode_native_task_fragment(invalid_storage);});
             }
 
             {
