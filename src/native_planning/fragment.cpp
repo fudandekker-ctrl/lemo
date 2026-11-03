@@ -1,3 +1,4 @@
+#include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
@@ -417,13 +418,13 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     const std::map<uint32_t, const NativeFragmentInput *> &inputs, std::set<uint32_t> &used,
-    d::ColumnBindingReplacer &replacer) {
+    d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references) {
     if (op->type != d::LogicalOperatorType::LOGICAL_GET) {
-        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer);
+        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references);
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
-    if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer);return;}
+    if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references);return;}
     require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
@@ -434,8 +435,10 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
     d::BoundStatement bound;
     if (input.logical) {
-        d::LogicalOperatorDeepCopy copy(*child_binder, nullptr);
-        bound.plan = copy.DeepCopy(input.logical->root);
+        auto copied = copy_native_logical_plan(*child_binder, *input.logical);
+        require(shared_references || copied.shared_references.empty(), "shared input outside execution region");
+        if (shared_references) shared_references->insert(copied.shared_references.begin(), copied.shared_references.end());
+        bound.plan = std::move(copied.root);
         bound.types = input.logical->types;
         bound.names = input.logical->names;
     } else {
@@ -472,14 +475,15 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
 // The incoming tree is already owned: seed indices without deserializing its
 // old proxies in this connection, then bind only the replacement queries.
 void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
-    const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types) {
+    const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
+    std::map<d::TableIndex,uint32_t> *shared_references = nullptr) {
     auto binder = d::Binder::CreateBinder(*connection.context);
     d::LogicalPlanStatement statement(std::move(root));
     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
     root = std::move(bound.plan);
     d::ColumnBindingReplacer replacer;
     std::set<uint32_t> used;
-    replace_sources(root, *binder, by_port, used, replacer);
+    replace_sources(root, *binder, by_port, used, replacer, shared_references);
     require(used.size() == by_port.size(), "unused native fragment input");
     replacer.VisitOperator(*root);
     root->ResolveOperatorTypes();
@@ -604,6 +608,32 @@ NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std:
     return result;
 }
 
+NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan &source) {
+    NativeLogicalPlan result;
+    d::LogicalOperatorDeepCopy copy(binder, nullptr);
+    result.root = copy.DeepCopy(source.root);
+    result.names = source.names; result.types = source.types;
+    if (source.shared_references.empty()) return result;
+    // DeepCopy remaps relation indexes and may restore projection maps with
+    // projections. Native CTERef occurrences retain traversal order.
+    const auto references = [](d::LogicalOperator &root) {
+        std::vector<d::LogicalCTERef *> refs;
+        const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == d::LogicalOperatorType::LOGICAL_CTE_REF) refs.push_back(&op.Cast<d::LogicalCTERef>());
+            for (auto &child : op.children) self(self,*child);
+        };
+        visit(visit,root); return refs;
+    };
+    const auto before = references(*source.root), after = references(*result.root);
+    require(before.size() == after.size(), "native shared copy changed reference count");
+    for (size_t i = 0; i < before.size(); ++i) {
+        const auto found = source.shared_references.find(before[i]->table_index);
+        if (found != source.shared_references.end())
+            result.shared_references.emplace(after[i]->table_index, found->second);
+    }
+    require(result.shared_references.size() == source.shared_references.size(), "native shared copy lost reference");
+    return result;
+}
 NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement) {
     check_version();
 
@@ -1367,7 +1397,8 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
 }
 
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
-    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
+    std::map<d::TableIndex,uint32_t> *shared_references) {
     check_version();
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
@@ -1478,7 +1509,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.output_lineage==retained_lineage(*root,retained_port),
                 "native output lineage differs from actual computation");
         }
-        rebind_owned_sources(connection, root, by_port, fragment.types);
+        rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);
     });
     return root;
 }

@@ -1,3 +1,6 @@
+#include <duckdb/planner/operator/logical_cteref.hpp>
+#include <duckdb/planner/operator/logical_materialized_cte.hpp>
+#include <duckdb/planner/planner.hpp>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/state.hpp"
 #include "row_domains.hpp"
@@ -283,13 +286,15 @@ struct RegionConnections : d::ClientContextState {
 };
 using RegionPlans = std::map<uint32_t, std::shared_ptr<NativeLogicalPlan>>;
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &, const NativeTaskFragment &,
-    const std::vector<NativeFileInput> &, const RegionPlans &, bool);
+    const std::vector<NativeFileInput> &, const RegionPlans &, bool,
+    std::map<d::TableIndex,uint32_t> * = nullptr);
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata) {
     const auto region = decode_native_region(fragment);
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("cspark_execution_region_connections_v1");
     lifetime->connections.clear();
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
+    std::map<uint32_t,std::shared_ptr<NativeLogicalPlan>> definitions;
     for (const auto &node : region.nodes) {
         lifetime->connections.push_back(d::make_uniq<d::Connection>(*connection.context->db));
         auto &local = *lifetime->connections.back();
@@ -320,21 +325,71 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
             }
         }
         auto plan = std::make_shared<NativeLogicalPlan>();
-        plan->root = restore_task_node(local, node.fragment, external, internal, metadata);
+        plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
         plan->types = plan->root->types;
         for (const auto &field : node.fragment.output_schema) plan->names.emplace_back(field.name);
+        if (node.shared) {
+            const auto token = static_cast<uint32_t>(plans.size()+1);
+            definitions.emplace(token, plan);
+            auto reference = std::make_shared<NativeLogicalPlan>();
+            reference->types = plan->types; reference->names = plan->names;
+            reference->root = d::make_uniq<d::LogicalCTERef>(d::TableIndex(0), d::TableIndex(0),
+                reference->types, reference->names);
+            reference->root->ResolveOperatorTypes();
+            reference->shared_references.emplace(d::TableIndex(0), token);
+            plan = std::move(reference);
+        }
         plans.push_back(std::move(plan));
     }
     // The local optimizer must retain the selected Join associations throughout
     // the region, just as it already does for a selected broadcast Map tree.
     auto root = std::move(plans.back()->root);
+    // Producer copies may rebind registered source proxies in this context.
+    inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
+    if (!definitions.empty()) connection.context->RunFunctionInTransaction([&] {
+        auto binder = d::Binder::CreateBinder(*connection.context);
+        // Seed the final tree before copying producers into this one index space.
+        d::LogicalPlanStatement statement(std::move(root));
+        auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+        root = std::move(bound.plan);
+        std::map<uint32_t,NativeLogicalPlan> producers;
+        std::map<uint32_t,d::TableIndex> owners;
+        for (auto &entry : definitions) {
+            producers.emplace(entry.first, copy_native_logical_plan(*binder, *entry.second));
+            owners.emplace(entry.first, binder->GenerateTableIndex());
+        }
+        const auto bind_references = [&](d::LogicalOperator &tree, const std::map<d::TableIndex,uint32_t> &references) {
+            size_t found = 0;
+            const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
+                if (op.type == d::LogicalOperatorType::LOGICAL_CTE_REF) {
+                    auto &ref = op.Cast<d::LogicalCTERef>();
+                    const auto entry = references.find(ref.table_index);
+                    if (entry != references.end()) { ref.cte_index = owners.at(entry->second); ++found; }
+                }
+                for (auto &child : op.children) self(self, *child);
+            };
+            visit(visit,tree);
+            if (found != references.size()) throw std::invalid_argument("region shared reference lost");
+        };
+        bind_references(*root, plans.back()->shared_references);
+        for (auto &entry : producers) bind_references(*entry.second.root, entry.second.shared_references);
+        // Topological nesting gives each producer exactly one owner, including
+        // producers that themselves consume an earlier shared computation.
+        for (auto entry = producers.rbegin(); entry != producers.rend(); ++entry) {
+            auto &producer = entry->second;
+            root = d::make_uniq<d::LogicalMaterializedCTE>(d::Identifier("cspark_shared_" + std::to_string(entry->first)),
+                owners.at(entry->first), producer.types.size(), std::move(producer.root), std::move(root),
+                d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+        }
+        root->ResolveOperatorTypes();
+        d::Planner::VerifyPlan(*connection.context, root);
+    });
     std::vector<std::pair<const d::LogicalOperator *,size_t>> pending{{root.get(),1}};
     while (!pending.empty()) {
         const auto item = pending.back(); pending.pop_back();
         if (item.second > 1024) throw std::invalid_argument("native execution region depth limit");
         for (const auto &child : item.first->children) pending.emplace_back(child.get(),item.second + 1);
     }
-    inherit_native_fragment_inputs(*lifetime->connections.back(),connection);
     lower_map_joins(root); return root;
 }
 } // namespace
@@ -490,7 +545,7 @@ struct FileReader {
 };
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const RegionPlans &internal, bool metadata) {
+    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references) {
     validate_native_task_fragment(fragment);
     if (is_native_region(fragment)) return restore_execution_region(connection, fragment, inputs, metadata);
     std::vector<NativeFragmentInput> bindings;
@@ -530,8 +585,10 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         bindings.push_back({std::move(definition), std::move(query)});
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");
-    auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings);
-    if (fragment.partitioning.scope == NativePartitionScope::MapPipeline) lower_map_joins(root);
+    auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
+    // Region composition still needs copyable native logical operators. Lower
+    // selected Joins once, after all CTE owners and consumers are assembled.
+    if (!shared_references && fragment.partitioning.scope == NativePartitionScope::MapPipeline) lower_map_joins(root);
     return root;
 }
 } // namespace

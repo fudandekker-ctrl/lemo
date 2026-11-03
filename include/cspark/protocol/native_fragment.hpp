@@ -80,7 +80,7 @@ inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b
         a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys;
 }
 inline constexpr const char *native_fragment_build_id =
-    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-8";
+    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-9";
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;
@@ -140,6 +140,7 @@ struct NativeExecutionRegionNode {
     uint32_t identity = 0; // Compile-time computation identity, never a runtime Stage.
     NativeTaskFragment fragment;
     std::vector<NativeExecutionRegionInput> inputs;
+    bool shared = false; // One native CTE producer; never copy its evaluation.
 };
 struct NativeTaskRegion {
     std::vector<NativeExecutionRegionNode> nodes;

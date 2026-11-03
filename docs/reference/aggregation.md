@@ -53,7 +53,7 @@ UHUGEINT 在 Task I/O 也使用 UUID 固定列载体，但 UINT128 与 UUID 的 
 
 HUGEINT 的固定宽度路径实际读取了固定 DuckDB v2.0.0 的 `column_writer.cpp`（UUID 使用 `StandardColumnWriter<hugeint_t, ...>`）、`writer/parquet_write_operators.hpp::ParquetUUIDOperator`、`reader/uuid_column_reader.hpp::UUIDValueConversion` 和 `uuid.cpp::BaseUUID::ToBlob/FromBlob`：16 字节写读的字节序与最高位变换互逆，覆盖完整 128 位。还核对 `Vector::Reinterpret` 的同尺寸检查与 dictionary 处理，以及 `test/sql/copy/parquet/writer/parquet_write_uuid.test` 的 NULL、重复、最高位边界和全 1 值、`test/parquet/delta_encoding/delta_byte_array_uuid.test` 的固定长度列读取。采用现有列 I/O 和 Vector 引用，未修改 DuckDB 源码或聚合内核，未运行上游测试。可无损映射的均值/求和 STRUCT 状态现递归使用原生嵌套列。UHUGEINT 路径另核对 `hugeint.hpp`、`uhugeint.hpp` 的字段布局及 `vector.cpp::Flatten`、`flat_vector.cpp::StandardVectorBuffer::Flatten/FlattenSliceInternal`、`validity_mask.hpp::Copy`。采用公开向量展平与有效位复制；跨 UINT128/INT128 的整批对象表示复制是本项目 I/O 适配，上游未找到直接 UHUGEINT→UUID 的零拷贝示例。编译期约束平凡可复制、标准布局、16 字节和字段偏移，避免类型别名访问。
 
-UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定完整原生类型与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识为 `cspark-native-8`，禁止混用 native-4/native-5/native-6/native-7 的旧构建文件、布局和执行片段。
+UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定完整原生类型与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识为 `cspark-native-9`，禁止混用 native-4/native-5/native-6/native-7/native-8 的旧构建文件、布局和执行片段。
 
 <a id="native-io-performance-audit"></a>
 ## 原生 I/O 与计算适配的性能核对

@@ -6,7 +6,7 @@
 
 Range 路由位于 `DuckDBShuffleWriter::append_range`：DuckDB 原生图仅投影数据列和 Broadcast 的低/高边界列。Writer 借用数据向量，调用 `range.cpp::route_native_range_batch` 生成一个 BIGINT 分区批次，消费后不再持有借用指针。Shuffle 存储为数据加桶列；边界两列不落盘。桶字段由 Shuffle 路由合同拥有，不在计算图伪造桶表达式或绑定。不存在私有范围桶标量函数或注册入口。
 
-编译与 Worker 恢复严格核对上述原生输出、存储输出、边界来源、键类型与列序；既有 Stage 校验继续证明 Bounds/Route 同 bag、完整唯一 Broadcast、桶数/方向/NULL 一致以及下游每桶完整覆盖。终端结果按桶序及已选文件交付，不以 RPC 完成顺序代替行序。固定构建 `cspark-native-8` 拒绝旧片段/文件混用，图格式19及 Task 字段不变。协议的宽度适配见 [Task Range](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
+编译与 Worker 恢复严格核对上述原生输出、存储输出、边界来源、键类型与列序；既有 Stage 校验继续证明 Bounds/Route 同 bag、完整唯一 Broadcast、桶数/方向/NULL 一致以及下游每桶完整覆盖。终端结果按桶序及已选文件交付，不以 RPC 完成顺序代替行序。固定构建 `cspark-native-9` 拒绝旧片段/文件混用，图格式19及 Task 字段不变。协议的宽度适配见 [Task Range](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
 
 ## 批次算法与成本
 

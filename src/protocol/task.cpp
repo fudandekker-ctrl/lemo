@@ -522,16 +522,18 @@ bool is_native_region(const NativeTaskFragment &fragment) { return fragment.form
 NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     require(is_native_region(fragment), "not a native execution region");
     std::istringstream in(fragment.payload);
-    field(in, "CSPARK_REGION"); require(number(in, 1) == 1, "unsupported region version");
+    field(in, "CSPARK_REGION"); const auto version=number(in,2);
+    require(version==1 || version==2,"unsupported region version");
     const auto count = number(in, 128); require(count >= 1, "region requires a computation");
     NativeTaskRegion result;
     std::set<uint32_t> used_nodes, used_external, identities;
     for (uint32_t n = 1; n <= count; ++n) {
-        field(in, "node"); const auto identity = number(in, UINT32_MAX); const auto encoded = quoted(in);
+        field(in, "node"); const auto identity = number(in, UINT32_MAX); const bool shared=version>=2?bool(number(in,1)):false; const auto encoded = quoted(in);
         // Check the nested version before invoking the recursive public decoder.
         std::istringstream header(encoded); field(header, "native_fragment");
         const auto leaf_format=number(header,30);require(leaf_format>=1 && leaf_format!=26,"nested region is forbidden");
-        NativeExecutionRegionNode node; node.identity = identity; require(identity && identities.insert(identity).second, "region computation identity missing or repeated"); node.fragment = decode_native_task_fragment(encoded);
+        require(!shared || n < count, "region root cannot be a shared reference");
+        NativeExecutionRegionNode node; node.shared=shared; node.identity = identity; require(identity && identities.insert(identity).second, "region computation identity missing or repeated"); node.fragment = decode_native_task_fragment(encoded);
         field(in, "inputs"); const auto inputs = number(in, 128);
         require(inputs == node.fragment.sources.size(), "region node input count");
         std::set<uint32_t> ports;
@@ -549,7 +551,8 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
             if (input.node) {
                 require(result.nodes.at(input.node - 1).fragment.output_schema == source->schema,
                     "region internal schema differs");
-                require(used_nodes.insert(input.node).second, "region cannot duplicate an internal evaluation");
+                require(used_nodes.insert(input.node).second || result.nodes.at(input.node-1).shared,
+                    "region cannot duplicate an internal evaluation without native sharing");
             } else {
                 const auto external = std::find_if(fragment.sources.begin(), fragment.sources.end(),
                     [&](const auto &value) { return value.port == input.external; });
@@ -570,10 +573,10 @@ NativeTaskFragment make_native_region(NativeTaskRegion region, std::vector<Nativ
     NativeTaskFragment result;
     result.format_version = 26; result.engine_version = "v2.0.0"; result.build_id = native_fragment_build_id;
     result.sources = std::move(sources); result.output_schema = region.nodes.back().fragment.output_schema;
-    std::ostringstream out; out << "CSPARK_REGION 1 " << region.nodes.size() << '\n';
+    std::ostringstream out; out << "CSPARK_REGION 2 " << region.nodes.size() << '\n';
     for (const auto &node : region.nodes) {
         require(!is_native_region(node.fragment), "nested region is forbidden");
-        out << "node " << node.identity << ' ' << std::quoted(encode_native_task_fragment(node.fragment)) << '\n';
+        out << "node " << node.identity << ' ' << node.shared << ' ' << std::quoted(encode_native_task_fragment(node.fragment)) << '\n';
         out << "inputs " << node.inputs.size() << '\n';
         for (const auto &input : node.inputs) out << input.port << ' ' << input.node << ' ' << input.external << ' ' << bool(input.read_group) << ' ' << input.read_group.value_or(0) << '\n';
     }
