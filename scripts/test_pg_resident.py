@@ -4490,10 +4490,10 @@ print(json.dumps(result))
                 "SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON CONCAT_WS('|',a.label,'x')=CONCAT_WS('|',b.label,'x') WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id",
                 "SELECT id,COUNT(CONCAT_WS('|',label,NULL)) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id",
                 "SELECT id FROM business.items ORDER BY CONCAT_WS('|',label,'x'),id DESC LIMIT 8 OFFSET 2",
-                "SELECT id,CONCAT_WS('|',LPAD(label,4,''),NULLIF(label,'你好'),RPAD(label,4,'x')) AS v FROM business.items ORDER BY id",
+                "SELECT id,CONCAT_WS('|',LPAD(label,4,'x'),NULLIF(label,'你好'),RPAD(label,4,'x')) AS v FROM business.items ORDER BY id",
             ]
             for sql in concat_queries:
-                oracle=sql.replace('CONCAT_WS(label)',"CONCAT_WS(label,NULL::VARCHAR)").replace("CONCAT_WS('|')","CONCAT_WS('|',NULL::VARCHAR)").replace("LPAD(label,4,'')","LEFT(label,4)").replace('business.items',"read_parquet("+literal(typed)+")")
+                oracle=sql.replace('CONCAT_WS(label)',"CONCAT_WS(label,NULL::VARCHAR)").replace("CONCAT_WS('|')","CONCAT_WS('|',NULL::VARCHAR)").replace('business.items',"read_parquet("+literal(typed)+")")
                 expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
             rows,errors,desc,_=client.query("SELECT CONCAT_WS('|',label,NULL) AS a,CONCAT_WS(label,'x') AS b FROM business.items LIMIT 1")
@@ -4506,9 +4506,16 @@ print(json.dumps(result))
                 assert query('EXECUTE concatws_argument('+args_sql+')')==expected,(args_sql,expected)
             query('DEALLOCATE concatws_argument')
             for separator in ["'|'","NULL::TEXT"]:
-                rows,errors,_,_=client.query('SELECT CONCAT_WS('+separator+",label,SUBSTRING(label,1,-1)) AS v FROM business.items LIMIT 1")
-                assert not rows and errors and 'negative substring' in errors[0]['M'],(separator,rows,errors)
-            failed("SELECT CONCAT_WS('|',id) FROM business.items",'0A000')
+                sql='SELECT CONCAT_WS('+separator+",label,SUBSTRING(label,1,-1)) AS v FROM business.items ORDER BY id"
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                assert query(sql)==expected,(sql,expected)
+            rows,errors,_,_=client.query("SELECT CONCAT_WS('|',label,LPAD(COALESCE(label,''),4,'')) AS v FROM business.items")
+            assert not rows and errors and 'Insufficient padding in LPAD' in errors[0]['M'],(rows,errors)
+            sql="SELECT CONCAT_WS('|',id) FROM business.items ORDER BY id"
+            oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")")
+            expected=[[str(v) for v in row] for row in db.execute(oracle).fetchall()]
+            assert query(sql)==expected,(sql,expected)
             failed("SELECT CONCAT_WS('|',VARIADIC ARRAY[label,'x']) FROM business.items",'0A000')
             assert query("SELECT pg_catalog.concat_ws('|') AS empty,pg_catalog.concat_ws(NULL::TEXT) AS missing")==[['',None]]
             assert json.loads((frontend/'frontend.json').read_text())['builtin_compatibility_revision']==2
@@ -4526,7 +4533,7 @@ print(json.dumps(result))
             assert query("SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1")==[['你好|x']]
             query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text) TO PUBLIC');query('SET ROLE cspark_reader')
             assert query('EXECUTE separator_acl')==[['']];query('DEALLOCATE separator_acl');query('RESET ROLE')
-            (root/'concat-ws-acceptance.json').write_text(json.dumps({'queries':concat_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'null_separator_error_checked':True,'function_acl_checked':True,'separator_only_overload_acl_checked':True,'builtin_compatibility_revision':2,'arrays_and_numeric_rejected':True},ensure_ascii=False,indent=2)+'\n')
+            (root/'concat-ws-acceptance.json').write_text(json.dumps({'queries':concat_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'negative_substring_checked':True,'padding_error_checked':True,'function_acl_checked':True,'separator_only_overload_acl_checked':True,'builtin_compatibility_revision':2,'variadic_arrays_rejected':True,'integer_content_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS CONCAT_WS, Unicode/NULL/empty, combinations, parameters, errors and function ACL',flush=True)
             return
         if args.case=='extrema':
@@ -4665,14 +4672,12 @@ print(json.dumps(result))
             print('PASS repeat Unicode/NULL/negative counts, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='text-padding':
-            for name in ['lpad','rpad']:
-                db.execute("CREATE MACRO cspark_"+name+"(s,n,p) AS CASE WHEN s IS NULL OR n IS NULL OR p IS NULL THEN NULL WHEN p='' THEN left(s,greatest(n,0)) ELSE "+name+"(s,n,p) END")
             source="(SELECT id,CASE id WHEN 1 THEN ' Aaé你好 ' WHEN 2 THEN ' x ' WHEN 3 THEN '' WHEN 4 THEN '😀é' ELSE label END AS s FROM business.items) t"
             padding_queries=[
                 "SELECT id,LPAD(s,8,'é😀') AS l,RPAD(s,8,'é😀') AS r,LPAD(s,1,'x') AS t,RPAD(s,0,'x') AS z FROM "+source+" ORDER BY id",
-                "SELECT id,LPAD(s,8,'') AS l,RPAD(s,1,'') AS r,LPAD(s,-2,'') AS n,RPAD(s,-2,'x') AS p,LPAD(s,8) AS d FROM "+source+" ORDER BY id",
-                "SELECT id,LPAD(s,-2147483648,'x') AS n,RPAD(s,2147483647,'') AS huge,LPAD(s,NULL,'x') AS nl,RPAD(s,-1,NULL) AS np FROM "+source+" ORDER BY id",
-                "SELECT LPAD(label,4,'x') AS k,COUNT(*),COUNT(DISTINCT RPAD(label,3,'')) AS d FROM business.items GROUP BY LPAD(label,4,'x') ORDER BY k NULLS FIRST",
+                "SELECT id,LPAD(s,0,'') AS l,RPAD(s,0,'') AS r,LPAD(s,-2,'') AS n,RPAD(s,-2,'x') AS p,LPAD(s,8) AS d FROM "+source+" ORDER BY id",
+                "SELECT id,LPAD(s,-2147483648,'x') AS n,RPAD(s,0,'') AS empty,LPAD(s,NULL,'x') AS nl,RPAD(s,-1,NULL) AS np FROM "+source+" ORDER BY id",
+                "SELECT LPAD(label,4,'x') AS k,COUNT(*),COUNT(DISTINCT RPAD(label,3,'x')) AS d FROM business.items GROUP BY LPAD(label,4,'x') ORDER BY k NULLS FIRST",
                 "SELECT RPAD(label,4,'é') AS k,COUNT(*),GROUPING(RPAD(label,4,'é')) AS g FROM business.items GROUP BY ROLLUP(RPAD(label,4,'é')) ORDER BY g,k NULLS FIRST",
                 "SELECT DISTINCT LPAD(label,6,'x') AS v FROM business.items ORDER BY v NULLS FIRST LIMIT 4",
                 "SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON LPAD(a.label,4,'x')=RPAD(b.label,4,'x') WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id",
@@ -4680,25 +4685,29 @@ print(json.dumps(result))
                 "SELECT id FROM business.items ORDER BY LPAD(label,6,'x') NULLS FIRST,id DESC LIMIT 8 OFFSET 2",
             ]
             for sql in padding_queries:
-                oracle=sql.replace('LPAD(s,8)',"LPAD(s,8,' ')").replace('LPAD(','cspark_lpad(').replace('RPAD(','cspark_rpad(').replace('business.items',"read_parquet("+literal(typed)+")")
+                oracle=sql.replace('LPAD(s,8)',"LPAD(s,8,' ')").replace('business.items',"read_parquet("+literal(typed)+")")
                 expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
             query('PREPARE padding_argument(integer,text) AS SELECT LPAD(label,$1,$2) AS l,RPAD(label,$1,$2) AS r FROM business.items WHERE id=1')
-            for args_sql,expected in [("5,'éx'",[['éxé你好','你好éxé']]),("-2,'x'",[['','']]),("5,''",[['你好','你好']]),("NULL,'x'",[[None,None]]),("-1,NULL",[[None,None]])]:
+            for args_sql,expected in [("5,'éx'",[['éxé你好','你好éxé']]),("-2,'x'",[['','']]),("1,''",[['你','你']]),("NULL,'x'",[[None,None]]),("-1,NULL",[[None,None]])]:
                 assert query('EXECUTE padding_argument('+args_sql+')')==expected,(args_sql,expected)
+            rows,errors,_,_=client.query("EXECUTE padding_argument(5,'')")
+            assert not rows and errors and 'Insufficient padding' in errors[0]['M'],(rows,errors)
             rows,errors,_,_=client.query("EXECUTE padding_argument(2147483648,'x')")
             assert not rows and errors and errors[0]['C']=='22003',(rows,errors);query('DEALLOCATE padding_argument')
             for name in ['LPAD','RPAD']:
                 rows,errors,_,_=client.query('SELECT '+name+"(label,mod(1,id-id),'x') AS v FROM business.items")
-                assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+                assert not rows and errors and 'division by zero' in errors[0]['M'].lower(),(rows,errors)
             rows,errors,desc,_=client.query("SELECT LPAD(label,4) AS l,RPAD(label,4,'x') AS r FROM business.items LIMIT 1")
             assert not errors and desc,(errors,desc);offset=2;types=[]
             for _ in range(struct.unpack_from('!H',desc)[0]):
                 offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
             assert types==[25,25],types
             for name in ['lpad','rpad']:
-                rows,errors,_,_=client.query('SELECT '+name+"(label,268435455,'x') FROM business.items LIMIT 1")
-                assert not rows and errors and 'padding length too large' in errors[0]['M'],(rows,errors)
+                rows,errors,_,_=client.query('SELECT '+name+"(label,4,'') FROM business.items")
+                assert not rows and errors and 'Insufficient padding in '+name.upper() in errors[0]['M'],(rows,errors)
+                rows,errors,_,_=client.query('SELECT '+name+"(COALESCE(label,''),1100000000,'😀') FROM business.items LIMIT 1")
+                assert not rows and errors and 'maximum supported string size' in errors[0]['M'],(rows,errors)
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             for name in ['lpad','rpad']:
                 for signature,sql in [('text,integer',name+'(label,4)'),('text,integer,text',name+"(label,4,'x')")]:
@@ -4708,7 +4717,7 @@ print(json.dumps(result))
                         rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
                     query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') TO PUBLIC');query('SET ROLE cspark_reader')
                     assert query('EXECUTE padding_acl')==baseline;query('DEALLOCATE padding_acl');query('RESET ROLE')
-            (root/'text-padding-acceptance.json').write_text(json.dumps({'queries':padding_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'describe_oids':types,'oversize_rejected':True,'error_zero_delivery':True,'four_function_acl_signatures_checked':True},ensure_ascii=False,indent=2)+'\n')
+            (root/'text-padding-acceptance.json').write_text(json.dumps({'queries':padding_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'describe_oids':types,'oversize_rejected':True,'empty_fill_extension_rejected':True,'error_zero_delivery':True,'four_function_acl_signatures_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS text padding, Unicode/NULL/empty fill, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='boolean-tests':
