@@ -73,7 +73,7 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/range.cpp src/native_planning/physical.cpp src/native_planning/exchange_reuse.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/physical.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
@@ -95,7 +95,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_result cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
 cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
-  src/master/planning/physical_adaptive.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
+  src/master/planning/physical_adaptive.cpp src/master/planning/adaptive_compilation.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
   src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/dag_scheduler.cpp
@@ -498,7 +498,7 @@ if(BUILD_TESTING)
   set_tests_properties(pg_gateway_status_retry PROPERTIES TIMEOUT 30)
   set_tests_properties(pg_gateway PROPERTIES TIMEOUT 30)
 
-  add_executable(native_physical_contract_test tests/plan/physical_contract_test.cpp)
+  add_executable(native_physical_contract_test tests/plan/physical_contract_test.cpp tests/master/adaptive_compilation_test.cpp)
   target_link_libraries(native_physical_contract_test PRIVATE cspark_master_planning)
   add_test(NAME native_physical_contract COMMAND native_physical_contract_test)
   set_tests_properties(native_physical_contract PROPERTIES TIMEOUT 30)

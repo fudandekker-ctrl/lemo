@@ -8,6 +8,7 @@
 namespace cspark {
 
 struct PhysicalBuildOptions {
+    std::shared_ptr<NativePlanningRuntime> runtime;
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     NativeOptimizerOptions optimizer;
@@ -88,6 +89,10 @@ struct NativePhysicalBuild {
 };
 physical::EncodedPhysicalFragment encode_native_region(
     NativePlanningSession &, const physical::FragmentRequest &);
+// Inspect native eligibility and retain the native envelope/session for later
+// encoding. Matching this capability to a Stage belongs to master planning.
+std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragment(
+    std::shared_ptr<NativePlanningSession>, const NativeTaskFragment &);
 // Query-local proof only. No graph rewrite, persisted cache, or output authority.
 struct ExchangeReuseOptions {
     bool enabled = true;

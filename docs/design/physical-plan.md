@@ -6,6 +6,22 @@
 
 Stage组装借用本轮未变的执行定义，按需构造独立结果，不整体复制计划/Stage/Task后再清空成员。窄链Region按同一原始图内的计算节点、variant和完整端口/node/external/read-group映射识别，在第一次出现时构造编码；同形Task仅建立各自输入、分区和输出绑定。仍保留编码内容等价去重及组装前后完整图校验，不以地址、Task ID、SQL或相同Stage ID跨修订复用。可变DuckDB逻辑树在输入/投影/列绑定改写前保留独立副本。对象交接与上游依据见[共享边界](../work-items/execution-object-sharing.md)。
 
+### 固定来源的直接查询节点
+
+来源解析继续核对固定 Schema、快照和文件/对象/空输入互斥；物理到逻辑列布局继续检查维度、唯一映射、类型及 NULL 性。连接级来源注册表持有物理合同和行数估计，连接级编译元信息只持有逻辑投影映射。查询 builder 直接构造 `TableFunctionRef`，固定限定到 `system.main` 的既有私有来源函数；外包 `SelectNode/SubqueryRef`，无布局时保持 `SELECT *`，有布局时按逻辑列序生成带明确内部来源别名的投影。外层 occurrence 继续使用原 block/input 别名和列别名，不创建临时视图，不复用可变 parsed/bound 子树。注册或构造节点不提前调用 Binder，正式关系绑定和完整校验保留；失败不发布执行图，重复端口注册及未注册来源仍拒绝。分析与执行共用该实现，不增加分析专用类型规则。
+
+依据项目固定 DuckDB **v2.0.0** 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）：`TableFunctionRelation::InitializeColumns`、`ProjectionRelation`/`CreateViewRelation`/`ViewRelation` 构造及 `Relation::CreateView` 会预绑定或进入元数据 DDL；采用其 parsed 表函数、投影和子查询节点表示，沿原 Binder 完成类型/作用域解析。已读 `bind_table_function.cpp`、`bind_subqueryref.cpp`、`bind_basetableref.cpp` 的别名、VIEW_BINDER 隔离与相关引用检查，以及 `table_view_alias.test`、`test_view_alias.test`、`test_correlated_subquery_cte.test` 的正反例。新内部投影不包含用户表达式/CTE，函数与内部列显式限定；现有用户词法树和物化 CTE 边界不变，不把普通子查询宣称为通用视图替代。未执行上游测试。此步不改变实例创建/销毁、`CreateEmpty`、实例池、协议或跨请求缓存。
+
+### Master 共享规划实例
+
+master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时交给类型分析与正式规划。每次请求仍创建独立 Connection、事务、来源/投影注册状态、类型观察收集器和可变查询树；物理规划会话保留 runtime 所有权直到片段编码及其保留的自适应上下文释放。服务停止接纳并排空既有请求后才释放共享实例，不使用进程全局实例或实例池；独立编译 API 未注入 runtime 时保留自己的实例。
+
+实例保留完整 DuckDB 初始化及原有外部访问/扩展自动安装和加载限制，不采用 `CreateEmpty`。固定 DuckDB v2.0.0 `Optimizer::OptimizerDisabled` 从 `DBConfig` 读取实例级 disabled optimizers，`DisabledOptimizersSetting` 只实现全局设置；因此 master 继续使用启动时固定的优化器配置，请求先核对经既有 IN/GroupingSets 默认处理后的有效规则集，差异明确拒绝，绝不临时改共享配置再恢复。分布式规则仍由请求规划选项控制；不声称支持同一实例内不同的内核优化器配置。
+
+类型观察函数仅共享固定回调定义，收集器由 Binder 的当前 ClientContext 查找；函数定义不持有请求对象。私有函数注册继续串行并核对已有定义，来源端口相同不意味着 Schema/统计相同，实际合同仍从当前连接读取。普通分析/绑定失败由 `RunFunctionInTransactionInternal` 回滚并销毁请求连接，其他请求不受连接中观察和来源状态影响；实例整体失效时后续请求明确失败，不自动创建替代实例。取消隔离沿原有请求/Connection 边界，不增加跨请求 Interrupt。
+
+已读同一固定源码包的 `database.cpp`、`client_context.cpp`、`client_data.cpp`、`connection_manager.cpp`、`transaction_context.cpp`、`meta_transaction.cpp`，以及 `test_concurrent_schema_creation.test`、`drop_create_rollback.test`、`concurrent_catalog_usage.test` 的并发/回滚场景；采用实例共享、连接/事务及绑定状态独立的机制。未迁移上游服务管理器或更改 DuckDB 内核；未执行上游测试，运行验证以本轮最终制品报告为准。
+
 ## 1. 目标与范围
 
 分布式 PhysicalPlan 位于 DuckDB LogicalPlan 与 RDD/Stage/Task 之间，集中拥有物理策略、输入要求、输出保证和 Exchange 决策。RDD 具体化分区和依赖，Stage/Task 展开固定工作，Worker 内 DuckDB 决定局部物理实现。生产采用统一链路，不以第二套关系规划或直接 Stage 构造作为后备。

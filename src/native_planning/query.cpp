@@ -18,6 +18,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_context_state.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/common/enums/optimizer_type.hpp>
@@ -34,6 +35,7 @@
 #include <duckdb/parser/result_modifier.hpp>
 #include <duckdb/parser/tableref/joinref.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
+#include <duckdb/parser/expression/star_expression.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/expression/comparison_expression.hpp>
 #include <duckdb/parser/expression/conjunction_expression.hpp>
@@ -592,7 +594,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                         values->values.push_back(std::move(entries));
                     }
                     ref=std::move(values);
-                } else if(input.source)ref=native_query_detail::logical_source(connection,input.source)->GetTableRef();
+                } else if(input.source)ref=native_query_detail::logical_source(connection,input.source);
                 else if(query.native_blocks.at(input.query-1).materialized) {
                     auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.query)));ref=std::move(table);
                 } else {
@@ -800,10 +802,33 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
 }
 namespace native_query_detail {
 namespace {
-std::string logical_source_name(uint32_t port) {return "__cspark_logical_source_"+std::to_string(port);}
+// Compile-only projection metadata. Fixed source types/identity/statistics stay
+// in the existing connection-local native source registry, not a catalog view.
+struct QuerySourceState : d::ClientContextState {
+    using Projection = std::vector<std::pair<std::string,std::string>>;
+    std::map<uint32_t,Projection> projections;
+};
+constexpr const char *query_sources_key = "cspark_native_query_sources_v1";
 }
-d::shared_ptr<d::Relation> logical_source(d::Connection &connection,uint32_t port) {
-    return connection.View(d::Identifier(logical_source_name(port)));
+d::unique_ptr<d::TableRef> logical_source(d::Connection &connection,uint32_t port) {
+    const auto sources=connection.context->registered_state->Get<QuerySourceState>(query_sources_key);
+    require(sources && sources->projections.count(port),"native query source not registered");
+    const auto &projection=sources->projections.at(port);
+    const auto input_alias=d::Identifier("__cspark_source_input_"+std::to_string(port));
+    auto function=d::make_uniq<d::FunctionExpression>(d::Identifier(native_source_function(port)),
+        d::vector<d::unique_ptr<d::ParsedExpression>>{});
+    function->SetQualifiedName(d::QualifiedName("system","main",d::Identifier(native_source_function(port))));
+    auto input=d::make_uniq<d::TableFunctionRef>();input->function=std::move(function);input->alias=input_alias;
+    auto select=d::make_uniq<d::SelectNode>();select->from_table=std::move(input);
+    if(projection.empty())select->select_list.push_back(d::make_uniq<d::StarExpression>());
+    else for(const auto &column:projection) {
+        // Qualify internal columns: a missing physical column must never bind
+        // to an enclosing query's same-named column.
+        auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(column.first),input_alias);
+        value->SetAlias(d::Identifier(column.second));select->select_list.push_back(std::move(value));
+    }
+    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(select);
+    return d::make_uniq<d::SubqueryRef>(std::move(statement));
 }
 NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logical,const TableDefinition &fixed,const NativePlanningOptions &options) {
     auto physical=logical;
@@ -826,17 +851,13 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         require(!fixed.empty_source || fixed.statistics->rows == 0, "empty native source has nonzero row statistics");
         estimated_rows = fixed.statistics->rows;
     }
+    QuerySourceState::Projection projection;
+    if(layout)for(size_t index=0;index<logical.schema.size();++index)
+        projection.emplace_back(physical.schema[layout->logical_to_physical[index]].name,logical.schema[index].name);
+    auto sources=connection.context->registered_state->GetOrCreate<QuerySourceState>(query_sources_key);
+    require(!sources->projections.count(physical.port),"native query source already registered");
     register_native_fragment_source(connection,native_source_definition(physical),estimated_rows);
-    auto relation=connection.TableFunction(native_source_function(physical.port));
-    if(layout) {
-        d::vector<d::unique_ptr<d::ParsedExpression>> expressions;d::vector<std::string> aliases;
-        for(size_t index=0;index<logical.schema.size();++index) {
-            expressions.push_back(d::make_uniq<d::ColumnRefExpression>(d::Identifier(physical.schema[layout->logical_to_physical[index]].name)));
-            aliases.emplace_back(logical.schema[index].name);
-        }
-        relation=relation->Project(std::move(expressions),std::move(aliases));
-    }
-    relation->CreateView(d::Identifier(logical_source_name(physical.port)),false,true);
+    sources->projections.emplace(physical.port,std::move(projection));
     return physical;
 }
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}
