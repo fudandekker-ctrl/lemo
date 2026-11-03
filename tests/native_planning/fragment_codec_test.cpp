@@ -421,14 +421,14 @@ void join_key_capability_contracts() {
 }
 void set_partition_contracts() {
     using namespace cspark;
-    d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);register_native_state_functions(owner);
+    d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);
     const Schema fields{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}};
     NativeTaskSource left{1,"set-left",fields},right{2,"set-right",fields};
     register_native_fragment_source(owner,native_source_definition(left));
     register_native_fragment_source(owner,native_source_definition(right));
     for(const auto &operation:{"EXCEPT","EXCEPT ALL","INTERSECT","INTERSECT ALL"}) for(bool codec:{false,true}) {
         d::Parser parser(*owner.context);
-        const std::string projection=codec?"k,cspark_native_value_pack_v1(CAST(v AS HUGEINT)) AS v":"k,v";
+        const std::string projection=codec?"k,CAST(v AS HUGEINT) AS v":"k,v";
         parser.ParseQuery("SELECT "+projection+" FROM "+native_source_function(1)+"() "+operation+" SELECT "+projection+" FROM "+native_source_function(2)+"()");
         auto plan=plan_native_query(owner,std::move(parser.statements[0]));
         // Binding DISTINCT set operations introduces an outer deduplication.
@@ -439,7 +439,9 @@ void set_partition_contracts() {
         }
         plan.types=plan.root->types;
         const auto fragment=serialize_native_fragment(owner,plan);
-        auto schema=native_intermediate_schema(plan.types);schema[0].name="k";schema[1].name="v";
+        auto wire_types=plan.types;
+        for(auto &type:wire_types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(wire_types);schema[0].name="k";schema[1].name="v";
         auto task=native_task_fragment(fragment,{left,right},schema);
         require(task.format_version==30 && task.partitioning.scope==NativePartitionScope::HashSet,
             "Set operation lost its two-sided distribution proof");
@@ -450,10 +452,12 @@ void set_partition_contracts() {
         fails([&]{validate_native_task_fragment(old);},"HashSet requires format30");
     }
     d::Parser parser(*owner.context);
-    parser.ParseQuery("SELECT DISTINCT k,cspark_native_value_pack_v1(CAST(v AS HUGEINT)) AS v FROM "+native_source_function(1)+"()");
+    parser.ParseQuery("SELECT DISTINCT k,CAST(v AS HUGEINT) AS v FROM "+native_source_function(1)+"()");
     auto distinct=plan_native_query(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,distinct);
-    auto schema=native_intermediate_schema(distinct.types);schema[0].name="k";schema[1].name="v";
+    auto wire_types=distinct.types;
+    for(auto &type:wire_types)type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(wire_types);schema[0].name="k";schema[1].name="v";
     const auto task=native_task_fragment(fragment,{left},schema);
     require(task.format_version==30 && task.state_codec && task.partitioning.scope==NativePartitionScope::HashDistinct,
         "codec Distinct lost its complete tuple proof");
