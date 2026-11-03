@@ -2,7 +2,7 @@
 
 本文维护不可覆盖文件发布、格式元数据构建及旧 Catalog 操作的恢复/回收合同。旧 S3/Iceberg 计算与提交原型已经退出，新的业务写入由[内部表入口](../guides/tables/internal.md)提交；独立 iceberg-cpp 服务见[Iceberg 指南](../guides/tables/iceberg.md)。本文保留的恢复接口不能创建或重新执行历史 SQL 写入。
 
-支持范围以各 API 的固定前提为准，不能把历史局部“尚未完成”解释为整个项目现状。早期实现选择、阶段结果和原始命令见[历史快照](../history/iceberg-writing-snapshot-2026-10-27.md)。
+支持范围以各 API 的固定前提为准。
 
 ## 中断、冲突与清理约束
 
@@ -99,15 +99,15 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 `NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前仅使用 TableOutput 声明表用途，详见[执行计划](protocols/execution-plan.md)。
 
-本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；旧远端发布计算入口已删除；历史文件仍按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
+本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；历史文件按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
 
-当前 QueryService 直接使用 `execute_table` 返回的选中 ResultManifest 集合交接提交；无调用方的旧目录恢复读取器 `read_table_outputs` 已删除，不再提供从 selected.txt 自动恢复查询或提交的公共入口。已有文件、选中标记与持久提交回执仍保留。
+QueryService 使用 `execute_table` 返回的选中 ResultManifest 集合交接提交。selected.txt 是文件交接标记，不能授权自动恢复查询或提交；持久提交回执按表事务合同核对。
 
-当前清单字段见[本地表交接清单](#本地表交接清单)；早期限制与故障反例保留在[历史交接说明](../history/iceberg-writing-snapshot-2026-10-27.md#选中-attempt-的文件交接)。
+清单字段见[本地表交接清单](#本地表交接清单)。
 
 ## 本地表交接清单
 
-当前 [finish_table](../../src/master/query/coordinator.cpp) 仍发布 `table-output/selected.txt`，格式为 `CSPARK_TABLE_OUTPUTS 2`。它是现有本地发布标记，旧公共读取器已退役。字段顺序如下（结构示意）：
+当前 [finish_table](../../src/master/query/coordinator.cpp) 仍发布 `table-output/selected.txt`，格式为 `CSPARK_TABLE_OUTPUTS 2`。它是本地发布标记。字段顺序如下（结构示意）：
 
 ```text
 CSPARK_TABLE_OUTPUTS 2
@@ -148,7 +148,7 @@ task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFES
 
 ### 查询失败与原生提交核对
 
-查询重启续跑及 `commit-recovered-insert` CLI 已退役，不能从旧 job 目录、`insert.context` 或 selected 文件恢复查询执行权威。旧命令及其当时的约束只保留在[历史快照](../history/iceberg-writing-snapshot-2026-10-27.md#insert-recovery-context)。
+查询不支持重启续跑；job 目录、上下文或 selected 文件不能授权恢复查询执行。
 
 表格式原生提交与查询生命周期分开：已有完整生成日志的写入仍按本页 `resume-write` 契约核对 Catalog 状态、已确认对象及原始请求；该入口不重建缺失 Task 输出，也不恢复旧查询。没有完整日志或提交结果未知时，保留证据并按对应写入状态核对，不能猜测已提交或自动重跑。查询失败处理见[指南](../guides/recovery.md)。
 

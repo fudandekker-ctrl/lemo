@@ -22,7 +22,7 @@
 
 请求身份绑定规范化计划、principal、partitions 和交付方式。同内容重发确认原请求，不重新解析来源或执行；更换 SQL/Plan/写入/游标方式、参数或身份拒绝。释放身份不能重新执行。CancelQuery 对尚未知的 ID 保存取消围栏；迟到提交只绑定该身份并进入 cancelled。
 
-NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代内嵌 LocalPlan 及必须降低的语义要求。
+NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代查询和来源的独立校验。
 
 ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可选固定 Catalog revision/metadata URI/snapshot；不携带 PG OID、物理文件或可授权 SQL。Submit 再次校验固定版本，不追随最新 head；多表逐表固定，不声明跨表原子 Catalog 快照。零来源字面/空关系不调用空 ReadContext，提交仍校验 principal。PG 的对象/函数权限仍归 PG；principal 是受信任 frontend 上下文，不是 RPC 的密码学认证。
 
@@ -474,38 +474,29 @@ Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、�
 
 ## PG 私有函数权限元数据（Portal ABI 2）
 
-Query/PlannedStmt保存转换前原始函数OID列表，PG负责分析期/规划期和每次Portal适配的EXECUTE权限检查。数值重绑定、聚合降低和缓存重用不能丢原始身份；未知身份/权限不足在远端会话启动前失败。该列表不进入本协议的BoundPlan字段，不授予Master处理PG权限的职责，LocalPlan v25/既有wire不因此变版。旧ABI安装/部署须保留并新目录升级，模块与PG补丁摘要/ABI必须一致。
+Query/PlannedStmt保存转换前原始函数OID列表，PG负责分析期/规划期和每次Portal适配的EXECUTE权限检查。数值重绑定、聚合降低和缓存重用不能丢原始身份；未知身份/权限不足在远端会话启动前失败。该列表不进入 NativeQuery，不授予 master 处理 PG 权限的职责。旧ABI安装/部署须保留并新目录升级，模块与PG补丁摘要/ABI必须一致。
 
-
-
-
-## 查询内共享根（BoundPlan v5）
-
-SubmitPlan和ReadContext外壳不变，v5计划只在v4关系图之后追加共享根ID元数据，格式见[公共计划](bound-plan.md#查询编码)。PG的CTE名称/层级、ctePlanId/cteParam与CTE_SUBLINK均在converter/adapter内结束，不进入master协议；每次引用通过普通Project保留独立字段身份。Master继续决定共享根的物理执行边界和各消费者分布，Worker仅执行原生LocalPlan。生产部署须使用支持v5的匹配master；旧接收端应拒绝未知计划版本，不做降级复制或SQL重生成。Portal核心ABI2及既有Task/ExecutionPlan协议不因此变版。
-
-
-零来源公共空关系：内嵌LocalPlan v35的有类型Empty图可没有来源绑定。Gateway不发送count=0的read_context（原请求/响应仍要求正来源数），直接提交已验证的类型化空图；Submit和master lower仍校验principal，PG原表/函数权限检查仍执行。INSERT的目标仍加入来源刷新集合，不因输入为空而省略目标绑定。
 
 
 
 ## BLOB结果单元格
 
-公共Schema的Blob类型（10，LocalPlan最低v41）在结果单元格中使用`\x`加小写十六进制表示原始字节；空BLOB为`\x`，NULL使用缺失标记。传输层仍走既有单元格编码/协商字节限制，不把原始NUL当作字符串结束。该表示只用于结果传输，Worker计算、比较/Hash和Parquet仍为原生BLOB。PG映射bytea/OID17，文本/二进制结果由PG原生协议生成。类型和大小边界见[BLOB接入](../../work-items/blob-type.md)。
+公共Schema的Blob类型（10）在结果单元格中使用`\x`加小写十六进制表示原始字节；空BLOB为`\x`，NULL使用缺失标记。传输层仍走既有单元格编码/协商字节限制，不把原始NUL当作字符串结束。该表示只用于结果传输，Worker计算、比较/Hash和Parquet仍为原生BLOB。PG映射bytea/OID17，文本/二进制结果由PG原生协议生成。类型和大小边界见[BLOB接入](../../work-items/blob-type.md)。
 
 
 
 ## TIMESTAMP结果单元格
 
-公共Timestamp（11，LocalPlan最低v42）固定微秒、无时区，结果单元格为ISO年月日及时间，按需保留最多六位小数；公元前年份用正年份并在完整时间后追加` BC`。正负无穷为`infinity`/`-infinity`，NULL仍使用缺失标记。PG以原生timestamp/OID1114输入并生成客户端文本/二进制结果，会话DateStyle只影响客户端显示。Worker、Shuffle、Parquet保留原生TIMESTAMP。PG与DuckDB可表示的有限时间范围不同，越界明确失败，不截断、饱和或转换为其他类型；见[TIMESTAMP接入](../../work-items/timestamp-type.md)。
+公共Timestamp（11）固定微秒、无时区，结果单元格为ISO年月日及时间，按需保留最多六位小数；公元前年份用正年份并在完整时间后追加` BC`。正负无穷为`infinity`/`-infinity`，NULL仍使用缺失标记。PG以原生timestamp/OID1114输入并生成客户端文本/二进制结果，会话DateStyle只影响客户端显示。Worker、Shuffle、Parquet保留原生TIMESTAMP。PG与DuckDB可表示的有限时间范围不同，越界明确失败，不截断、饱和或转换为其他类型；见[TIMESTAMP接入](../../work-items/timestamp-type.md)。
 
 
 
 ## TIME / TIMESTAMPTZ结果单元格
 
-Time（12）和TimestampTz（13）最低LocalPlan v43，固定微秒。TIME用HH:MM:SS及最多六位小数，保留24:00:00。TIMESTAMPTZ传输先按UTC微秒拆解为ISO日期时间，有限值显式追加`+00`，BC仍在完整时间末尾；无穷与NULL沿用TIMESTAMP表示，不读取Worker本地时区。PG原生输入构造UTC时间点，再按客户端所需文本/二进制格式及会话TimeZone输出。原始命名时区/输入偏移量不是类型值的一部分。范围与限制见[时间类型接入](../../work-items/temporal-types.md)。
+Time（12）和TimestampTz（13）固定微秒。TIME用HH:MM:SS及最多六位小数，保留24:00:00。TIMESTAMPTZ传输先按UTC微秒拆解为ISO日期时间，有限值显式追加`+00`，BC仍在完整时间末尾；无穷与NULL沿用TIMESTAMP表示，不读取Worker本地时区。PG原生输入构造UTC时间点，再按客户端所需文本/二进制格式及会话TimeZone输出。原始命名时区/输入偏移量不是类型值的一部分。范围与限制见[时间类型接入](../../work-items/temporal-types.md)。
 
 
 
 ## 窄/无符号整数来源
 
-LocalPlan v44新增TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBigInt（18），无precision/scale；元信息及原生中间结果保持原类型，整数结果单元格用精确十进制文本。PG绑定来源时分别映射OID21/21/23/20/1700，UBigInt外表必须NUMERIC(20,0)。转换器在原生Input后放入逐字段精确拓宽Project，再交给PG已绑定的较宽表达式；这不是重写来源Schema或用DOUBLE代替无符号整数。映射、参数/结果和范围见[整数接入](../../work-items/integer-types.md)。
+TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBigInt（18），无precision/scale；元信息及原生中间结果保持原类型，整数结果单元格用精确十进制文本。PG绑定来源时分别映射OID21/21/23/20/1700，UBigInt外表必须NUMERIC(20,0)。转换器在原生Input后放入逐字段精确拓宽Project，再交给PG已绑定的较宽表达式；这不是重写来源Schema或用DOUBLE代替无符号整数。映射、参数/结果和范围见[整数接入](../../work-items/integer-types.md)。

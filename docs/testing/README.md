@@ -73,20 +73,12 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ## 当前回归基线与待恢复入口（2026-11-02）
 
-停止继续拆分，先恢复现有入口；浮点复合键、补覆盖和提速继续后置。默认 `all` 注册 154 个入口（主工程 144、独立 metadata 2、辅助检查 8），不含显式远程专项和手动 case。全部依赖已完成准备。提交 `ac02bd3c` 的一次完整回归为 139 通过、15 失败，报告 `runs/test-runner/20261102T104356Z-f8de0357/report.json`；这不是最新 main 的通过声明。
-
-合并远端后的 `602e17c7` 对 9 个未后置失败入口复核，4 通过、5 失败，报告 `runs/test-runner/20261102T111428Z-e04f99e4/report.json`。`master_control`、`consumption`、`transport_rpc`、`s3_scan` 通过；不据一次通过声称之前所有超时/失联根因已修复。Console 的 Parquet field ID 和 source layout 的位置 wire ID 适配已修复，合并前复核通过，合并后远端新增场景未包含在这 9 项中。
-
-容量测试模拟 Worker 的 Task 协议从硬编码 29 改为当前 `WorkerInventory` 默认值，保留原负载、deadline 和调度断言。实际原生片段要求更高协议，旧声明导致无兼容 offer；生产调度兼容性门禁保持。修复后 `scheduler_scale` 完整通过（5.49 秒），报告 `runs/test-runner/20261102T111937Z-2c7f7b01/report.json`。
-
 | 仍未恢复的入口 | 原因证据与最小修复方向 |
 |---|---|
 | `pg_native_subqueries`、`pg_aggregate_demand` | 求值域被选中后，`evaluation_closure` 对 scalar 守卫、内部类型与排序的证明不能承接实际 LP，返回能力拒绝而非原生执行错误。需按通用求值域资格逐项补齐证明，保留原生窗口、排序和 scalar COUNT/FIRST/CASE/error 的位置，不能全局放开校验或针对 SQL 特判 |
 | `pg_expression_exists` | ROLLUP 外的相关 scalar 子查询产生多个来源 occurrence，当前 GroupingSets 闭合区域要求唯一完整输入，实际 collect 不能证明。需区分分组输入域与分组后相关计算，保留合成 NULL、相关身份和基数错误，不能简单删除单输入校验 |
 | `hdfs_bridge` | 原 cancel-task 子进程 10 秒超时重复复现。线程采样中主线程在 future 退出等待，执行线程在 restore_native_task 的 httpfs 范围读取中等待；桥接停止后的新连接处理是待核对嫌疑，尚未确认最终根因。应核对绑定阶段取消、HTTP 重试与监听 socket 生命周期，使在途及后续请求均有界退出，不以加长测试超时处理 |
 | `pg_native_query_counts` | 已记录并后置的浮点 STRUCT 复合键问题，未改断言、未在本次 9 项复核中重跑 |
-
-HDFS 诊断报告 `runs/test-runner/20261102T112048Z-972b4375/report.json`，同目录 `hdfs-cancel.sample.txt` 保留线程证据。SQL 静态核对已读取固定 DuckDB v2.0.0 的 `plan_subquery.cpp` scalar COUNT/FIRST/CASE/error 构造和 `test_uncorrelated_scalar_subquery.test` 基数错误反例；没有运行上游测试，也没有改生产规划、取消或恢复机制。上述修复方向仍是方案，不是已实现能力。
 
 此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
 
@@ -197,7 +189,7 @@ HDFS 诊断报告 `runs/test-runner/20261102T112048Z-972b4375/report.json`，同
 
 2026-10-31 进一步撤销旧文件的 extended/subquery/table-output/adaptive/skew/join/range/scan/generator 九个网络别名，它们调用已删除的直接 Stage 构造或已退出的策略注入，不能作为当前链路验收入口。算子结构和行袋按 `native_physical_pipeline` / `native_physical_contract`、`native_fragment_codec`、`task_protocol` 和对应 PG 专项选择；故障后端及注册 Worker 夹具统一经共享 TaskSchedulerImpl 创建查询；无状态推送传输的 membership-only 夹具显式使用已支持的状态轮询，resident service 夹具覆盖带确认的状态通知。现行 AQE coalesce 值合同归 `dataset`；未接入正常入口的旧 Join AQE inspector、变换器及 `native_adaptive` 专属测试已删除。移除旧激活测试不代表新 PP 已恢复完整 AQE 网络激活或全部旧故障矩阵；运行中重试与 FetchFailed 继续由 `scheduler_retry` / `network_concurrent_recovery` 的实际覆盖场景验证。
 
-旧 DatasetGraph/RDDGraph 编译测试已退出：`typed_execution` 直接使用固定 ExecutionPlan，保留多端口/独立桶数、读组缺失拒绝、深 DAG 重复子引用、共享生产者一次重算、表输出和结果行袋、广播读取、两文件读取、Union 空分支及现有 AQE 值变换执行。旧自动 Stage 融合数量/图模型展开断言删除；生产结构与分区映射继续由 `native_physical_contract` / `native_physical_pipeline` 维护。`dataset` 保留物化代际、输出追踪及 AQE 合同，未整项删除。生产执行图校验、Worker LocalPlan 及运行中 AQE 实现继续保留；旧扫描 helper 与其专属断言已删除，页脚统计与范围读取合同保留。
+`typed_execution` 使用固定 ExecutionPlan，核对端口/桶域、读组、共享生产者、表输出和结果、广播与文件读取、空分支及 AQE；生产结构与分区映射由 `native_physical_contract` / `native_physical_pipeline` 维护。`dataset` 核对物化代际、输出追踪及 AQE 合同。
 
 ### 层级、模块、专项与资源标签
 
@@ -315,12 +307,6 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `pg_native_query` / `pg_native_query_*` | E2E：基础查询/Explain、标量参数、Join、作用域/集合、窗口、聚合各自拥有原生交接断言 | 各自独立的 fixture 会话，原双 Worker/五分区与 180 秒超时保留；缓存撤权随 Prepared Statement 归属迁移，公共 oracle/Explain helper 不执行其他场景；见[入口说明](runner.md#resident-专项的夹具与公共检查) |
 | `pg_resident_protocol` | E2E：正式 PG 协议和故障生命周期 | `pg_resident_lifecycle.py` 拥有断言，调用方继续拥有进程/会话清理；连接替换同步到 query/failed helper |
 
-`master_control` 分组验证：`runs/test-runner/20261102T101059Z-4a14e99a/report.json` 中 callbacks 2.33 秒、status 4.23 秒、recovery 5.39 秒通过；默认 scheduling 在 `scheduling_cycle` 的原 1024 Task/256 candidate、函数内 3 秒上限报 `cycle did not finish`（入口 4.87 秒），不是环境准备或 CTest 30 秒超时。仅隔离该入口、保持同一代码/原数据/上限及 `--jobs 4` 复核，`runs/test-runner/20261102T101206Z-d6a6589f/report.json` 中 scheduling 完整通过（2.50 秒），其后的调度断言均执行；不能把首轮写成四项通过。一次耗时波动仍未定位，未证明并行负载是原因，不放宽上限或改变调度实现。本轮 runner 39 项、documentation 6 项通过；不重复未变的 PG/物理流水线/全仓，浮点问题、补覆盖和提速继续后置。分组只移动原函数调用与模式循环，函数体/故障强度/等待上限/断言保持，所有原场景默认注册恰好一份。
-
-控制面拆分合并远端物理优化器职责调整 `75d2fcc4` 后，报告 `runs/test-runner/20261102T101731Z-5d146895/report.json` 中四个控制面入口、模块边界和 documentation 均通过；这是合并制品的聚焦证据，不证明此前 3 秒波动已定位或修复，也不外推远端优化器全部行为。
-
-物理合同拆分验证：`runs/test-runner/20261102T102017Z-65dc42b5/report.json` 中 native_physical_contract（0.47 秒）、layout（0.50 秒）、distribution（0.48 秒）及相邻 physical_optimizer（0.75 秒）全部通过；runner 39 项、documentation 6 项通过。原十四个具名检查各归一组，闭合区域内联块仅改缩进，原断言/拒绝/回调不变；三组仍为 UT、30 秒、resource_1、plan。本批只改变测试路由和责任，远端已迁出的优化决策保持其独立所有者；未改变产品实现或重复 SQL/控制面/全仓回归，也不由此判定浮点、ROLLUP 或调度 3 秒波动已修复。
-
 `pg_native_query*` 的 E2E 只固定公开原生入口、编译/Explain/执行交接、精确结果与错误、Describe/缓存/权限/取消行为。移除固定 Stage 数/ID、片段 scope/protocol 编号和过时策略文案，也不把无 Gather 或共享 producer 数量当成所有合法优化配置的硬要求；这些内部合同由 `native_physical_contract`、`native_physical_pipeline`、`native_physical_reuse`、`native_physical_optimizations`、`native_fragment_codec`、`task_protocol` 及 Worker 合同按各自实际范围负责。取消场景从实际 Explain 读取 result-stage/task 身份后等待其真实派发，不用旧 Stage/task 编号推测。
 
 PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... stored_bytes=...` 或优化器描述文字；正式入口保留原 SQL 行袋、当前 native 计划及显式开关验证，分布证明、统计和合法广播侧由物理管线的合同与自适应组维护。生命周期组显式准备原来由 SQL 大包提供的 oracle orders 视图，不依赖另一测试先运行。
@@ -345,16 +331,12 @@ CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_wind
 
 resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DDL、连接/事务、Schema、权限与错误检查。辅助入口为统一脚本中的 `resident_binding`，先 `--list` 再按实际影响执行；它不是未注册的手动脚本，也不代表整个 SQL 专项通过。来源绑定时间与测试/查询总耗时分开，不把减少子进程数直接视作引擎性能收益。
 
-## 已退役查询入口的测试边界
+## 原生查询与故障夹具
 
-旧 PG 图适配、BoundPlan codec/优化/lowering 和两个兼容测试库已删除，不再保留第二套查询编译器供测试使用。当前 PG adapter、原生算子/分析和来源布局测试直接使用 NativeQuery/SourceBinding；原混合文件的原生格式往返/拒绝合同迁至 `native_query_contract`，Parquet footer 统计场景迁至扫描测试；服务消费与固定快照场景调用当前原生编译器。Dataset/RDD、物理 Stage、AQE、Shuffle 和生命周期场景构造现有合同值；只验证旧规划器、旧格式和旧规则诊断的专属注册随实现删除。迁移后的场景是否通过须以实际执行为准。
+PG adapter、原生算子/分析及来源布局测试使用 NativeQuery/SourceBinding。原生格式往返和拒绝合同归 `native_query_contract`；Parquet footer 统计归扫描测试；消费和固定快照场景调用生产原生编译器。计划说明与策略验证使用 master ExplainPlan、cluster-sql 和注册 Worker。SQL 解析由 PG 测试覆盖。
 
-测试专用 native_entry_fixture 与 raw SQL 准入器已删除。PG/native 计划说明、策略重放使用生产 master 的 ExplainPlan、cluster-sql 与注册 Worker；固定来源分区合同由现行物理计划测试覆盖，不提供独立的扫描策略测试入口。Join/扫描/AQE 组件测试直接构造 NativeQuery，不维护另一个 SQL 准入器。Worker 资源与故障 RPC 继续使用 worker_server_fixture，执行同一生产 Worker；它只提供故障宿主。控制台预置数据通过 metadata_seed_fixture，不再借用已移除的 metadata-sql。真实 HDFS/S3 的旧独立 CLI 脚本和旧单机 CLI 基准已删除；既有传输/provider 单元测试不替代真实服务验收。
+Worker 测试链接生产 `cspark_worker`。worker_server_fixture 提供资源与故障宿主，执行同一生产 Worker；资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景。协议拒绝用例核对无效载荷，CloseQuery/Ack 核对队列、期限与取消，AttemptTimings 核对计时。
 
-本轮只完成源码、协议、构建声明和文档调整，未编译或执行测试；需要对最终制品补充注册、模块边界、frontend-only、常驻 native 查询、Worker 注册/失联和 INSERT 的验证证据。
-
-旧 SQL Task 与 `cspark_legacy_worker_fixture` 已删除。有效场景改为构造现有 LocalPlan、端口和 TableOutput，并统一链接生产 `cspark_worker`；进程/网络测试宿主只保留故障注入，不含另一个计算实现。资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景，不能提交任意 SQL。只验证旧 SQL 字段或格式的成功用例随合同退役；旧载荷拒绝检查保留。仅为旧 SQL 产出的 profiling 文件与 Profile RPC 已删除；通用 RPC 队列、期限和取消场景改用现有 CloseQuery/Ack，AttemptTimings 统计场景保留。旧 INSERT 上下文及发布组合已删除；旧关系规划测试链已删除；原生 SQL 字符串参考解析器也已删除；只检验其准入白名单的专属用例随该模型退役，当前业务 SQL 的准入由 PG 测试维护。
-
-SQL compatibility 测试链已删除。cluster_service 与显式跨主机 scheduler 场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 沿生产协议续租。源 SQL 解析仅由 PG 测试覆盖。失效的 test_typed_recovery.py 不再保留；独立检查当前活查询的输出失效修复与 master 退出后查询失败，不能把旧磁盘恢复脚本视为当前能力。
+cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 使用生产协议续租。活查询输出失效修复与 master 退出后查询失败分别验证。控制台预置数据由 metadata_seed_fixture 准备；传输/provider 单元测试不替代真实 HDFS/S3 服务验收。
 
 原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `CSPARK_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。

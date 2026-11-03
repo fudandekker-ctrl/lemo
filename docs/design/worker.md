@@ -20,7 +20,7 @@ Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与
 
 Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 Task/Attempt、队列、输入下载、发布和清理，后者将固定原生片段恢复为 DuckDB 计划并连接批次 Writer。DuckDB 拥有局部优化、物理算子、向量化、内部线程调度、内存和 spill；Worker 不另建 SQL engine。
 
-目标是一个 Worker 只有一个长驻 DuckDB 实例，两种策略分别为 Task 固定份额与 DuckDB 原生共享。原生共享已实现并保持默认，并发任务使用独立连接。单实例固定份额尚未实现，另行设计；旧 `fixed` 多实例模式已退役，不能作为该目标已完成的证据，实际边界见[Worker 指南](../guides/deployment/worker.md)。SQL 内部并发、线程调度、内存管理、spill 和连接临时对象直接复用 DuckDB，不再自建一套 SQL 执行调度系统。
+目标是一个 Worker 只有一个长驻 DuckDB 实例，两种策略分别为 Task 固定份额与 DuckDB 原生共享。原生共享已实现并保持默认，并发任务使用独立连接。单实例固定份额尚未实现，另行设计；实际边界见[Worker 指南](../guides/deployment/worker.md)。SQL 内部并发、线程调度、内存管理、spill 和连接临时对象直接复用 DuckDB，不再自建一套 SQL 执行调度系统。
 
 实例资源配置在启动时初始化，之后按[配置更新边界](#配置更新与动态生效边界)的参数作用域及生效边界在线调整；spill 上限直接传给 DuckDB，不代表输入、候选输出和发布恢复文件的总磁盘配额。执行器保留原始错误诊断，并在 DuckDB API 提供时携带结构化错误类型；不根据错误文本推断类型，也不把一次可恢复 OOM 后的可用性推广为所有内部故障都能恢复。
 

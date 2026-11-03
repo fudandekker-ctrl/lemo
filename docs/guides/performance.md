@@ -34,7 +34,7 @@
 
 ## 调整资源和分区
 
-Worker 槽位决定可同时接纳的 Attempt，线程和内存是实例预算。默认 shared 模式下多个任务共享实例；增加槽位可能增加竞争。旧 fixed 多实例模式已退役。shared 不提供操作系统级 CPU/RSS 硬隔离。启动配置与版本化在线调整按[Worker 资源管理](deployment/worker.md#资源策略与在线管理)操作，先读取实际 revision，再提交配置。
+Worker 槽位决定可同时接纳的 Attempt，线程和内存是实例预算。默认 shared 模式下多个任务共享实例；增加槽位可能增加竞争。shared 不提供操作系统级 CPU/RSS 硬隔离。启动配置与版本化在线调整按[Worker 资源管理](deployment/worker.md#资源策略与在线管理)操作，先读取实际 revision，再提交配置。
 
 内存不足时先区分 DuckDB 计算预算、spill 空间、输入暂存和结果暂存；它们不是一个容量池。不要删除活动 spill 或查询目录来腾出空间。增加内存或 spill 之前，核对宿主机可用资源及其他实例占用。
 

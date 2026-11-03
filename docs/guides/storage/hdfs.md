@@ -1,6 +1,6 @@
 # HDFS 接入与配置
 
-本文维护当前读取配置、身份和资源约束。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。各阶段模拟反例和测试入口保留在[接入历史](../../history/hdfs-snapshot-2026-10-27.md)。HDFS 写入、认证、HA 和物理多机不由现有读取接口推导支持。
+本文维护当前读取配置、身份和资源约束。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。HDFS 写入、认证、HA 和物理多机不由现有读取接口推导支持。
 
 ## 原生 WebHDFS 读取基础层
 
@@ -39,7 +39,7 @@ Task URI、逻辑/物理计划校验和 execute_task 已接入 HDFS；Worker 调
 
 WebHdfsReader::request_stop() 可跨线程调用，永久停止该 reader 及其副本共享的请求状态。新的状态/范围请求在派发前抛出 Cancelled；在途请求通过 libcurl progress 回调中断，并在返回后再次检查取消状态。副本共享停止状态，因此不同查询应创建独立 reader，而不是复用已停止的实例。
 
-HdfsRangeBridge::request_stop() 同时停止接收、取消 reader 和内部元信息执行器、关闭当前客户端连接；析构先执行同样操作再回收服务线程。停止后不再接受文件注册。execute_task 将其注册到 DuckDBExecutor 的永久停止回调，LocalPlan 和原生片段执行期间同时保留 bridge 与输出 Writer 的停止处理，Writer 退出后恢复外层 bridge 回调；退出任务时同步注销回调后释放 bridge。停止发生在注册前也会立即停止新注册的资源。
+HdfsRangeBridge::request_stop() 同时停止接收、取消 reader 和内部元信息执行器、关闭当前客户端连接；析构先执行同样操作再回收服务线程。停止后不再接受文件注册。execute_task 将其注册到 DuckDBExecutor 的永久停止回调，原生片段执行期间同时保留 bridge 与输出 Writer 的停止处理，Writer 退出后恢复外层 bridge 回调；退出任务时同步注销回调后释放 bridge。停止发生在注册前也会立即停止新注册的资源。
 
 
 ## 任务执行配置

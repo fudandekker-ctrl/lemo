@@ -2,13 +2,13 @@
 
 本页维护正常 NativeQuery 入口的实现范围和限制。核对日期：2026-11-02；源码基线 `84bfeb06`。本次沿 PG adapter、原生 builder、物理准备/展开、任务协议和局部执行接点做静态核对，未运行引擎测试或上游测试。源码接通、测试场景存在和固定制品运行通过分别判断；文末历史证据不作为当前 HEAD 的重新验收。
 
-设计见[总体架构](../design/README.md)，计算语义与兼容例外见[SQL 语义](../reference/sql-semantics.md)和[类型差异](../reference/type-semantics-differences.md)。签名未列出、类型组合或作用域未通过现有门禁的形态不能由相似能力自动开放。详细参考中的旧 LocalPlan 版本和历史测试结论不再定义当前入口的支持范围。
+设计见[总体架构](../design/README.md)，计算语义与兼容例外见[SQL 语义](../reference/sql-semantics.md)和[类型差异](../reference/type-semantics-differences.md)。签名未列出、类型组合或作用域未通过现有门禁的形态不能由相似能力自动开放。
 
 ## 当前 NativeQuery 物理链的支持边界
 
-正常链路为 `PG Query → owned NativeQuery / SourceBinding → DuckDB Binder/Planner/Optimizer → PhysicalPlan → PhysicalRDD → Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。当前不使用 BoundPlan/LocalPlan 图或直接 Stage 编译作为生产后备。
+正常链路为 `PG Query → owned NativeQuery / SourceBinding → DuckDB Binder/Planner/Optimizer → PhysicalPlan → PhysicalRDD → Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。
 
-源码入口：[PG Query 接管](../../src/frontend/pg/plan_adapter.c)、[owned adapter](../../src/frontend/pg_adapter.cpp)、[原生查询构造](../../src/native_planning/query.cpp)、[统一编译组合](../../src/cli/sql_execution.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准，不沿用已退役 LocalPlan 的版本表。
+源码入口：[PG Query 接管](../../src/frontend/pg/plan_adapter.c)、[owned adapter](../../src/frontend/pg_adapter.cpp)、[原生查询构造](../../src/native_planning/query.cpp)、[统一编译组合](../../src/cli/sql_execution.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
 
 ### 物理实现与组合
 
@@ -53,7 +53,7 @@
 
 ## 支持范围与源码坐标
 
-固定依赖为 DuckDB 2.0.0、PostgreSQL 17.4；Spark 4.0.1 是分布式机制的源码参考。以下为当前名称/描述门禁，参数类型仍由 PG 接入、固定 Binder、公共边界与实际片段共同校验；不是任意重载或组合已验证的承诺。旧参考的 LocalPlan vXX、手写守卫与历史测试不能作为当前 NativeQuery 的执行机制。
+固定依赖为 DuckDB 2.0.0、PostgreSQL 17.4；Spark 4.0.1 是分布式机制的源码参考。以下为当前名称/描述门禁，参数类型仍由 PG 接入、固定 Binder、公共边界与实际片段共同校验；不是任意重载或组合已验证的承诺。
 
 ### 公共类型
 
@@ -79,7 +79,7 @@
 | 聚合 | count_star/count、sum/avg/min/max、stddev_samp/stddev_pop/var_samp/var_pop、covar_samp/covar_pop/corr、regr_avgx/regr_avgy、bool_and/bool_or | DISTINCT/FILTER 保留真实调用；聚合内 ORDER BY 仍受前端拒绝。EVERY 等 PG 别名以实际映射为准；不从函数名推断 partial 资格 |
 | COUNT 兼容 | count 2..100 参数、regr_count 双参数 | builder 保留整参数向量与成对非 NULL/元组 DISTINCT，不沿用旧手写多键 partial 的能力声明 |
 | 排名窗口 | row_number/rank/dense_rank/percent_rank/cume_dist | 同规格与完整域校验；frame-independent 不等于任意窗口组合通过 |
-| 取值与分桶窗口 | lag/lead、first_value/last_value/nth_value、ntile | 参数元数、返回类型与 FILTER 门禁明确；当前执行由原生 Window 负责，不继承旧 LocalPlan 的专用惰性求值或前缀状态机 |
+| 取值与分桶窗口 | lag/lead、first_value/last_value/nth_value、ntile | 参数元数、返回类型与 FILTER 门禁明确；当前执行由原生 Window 负责 |
 | 聚合窗口 | 已准入聚合与 FILTER、ROWS/RANGE/GROUPS、offset/exclusion 描述 | 仍须通过实际原生 frame/codec/中间类型门禁；窗口 DISTINCT、未证明的复杂需求域不由名称入口开放；不能由历史 PG 日历 RANGE 探针推断当前原生完全等价 |
 
 直接门禁：[scalar_contract](../../src/common/expression.cpp)、[native_scalar_contract](../../include/cspark/plan/native_scalar.hpp)、[aggregate/window contract](../../include/cspark/plan/native_aggregate.hpp)、[PG owned 表达式](../../src/frontend/pg/plan_adapter.c)、[原生表达式及查询 builder](../../src/native_planning/query.cpp)。这些入口未列出的一般函数和扩展明确拒绝；详细语义参考若仍描述历史机制，应以当前调用链核对后解释。
@@ -89,7 +89,7 @@
 
 HUGEINT/UHUGEINT 仅作为内部值角色，BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS、独立 TIMESTAMP_SEC/MS、LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM 未作为完整公共列类型开放。内部窗口偏移或 COUNT 元组中的类型不赋予公开列能力；CHAR 不作为独立 bpchar 开放。设计前提见[类型扩展约束](../design/types.md#4-类型扩展的表示约束)。
 
-仍受限的组合包括公开零列/重复名称、一般 NOT NULL 证明、动态/百分比 PP Limit、递归或相关物化 CTE、一般 LATERAL/跨 Task Apply、多列量化/行比较、多目标 SRF 与 ROWS FROM zip，以及未证明的可失败/易变消费者域。原生 Binder 去关联和闭合区域不等于一般分布式 Apply。源扫描的动态/存储侧过滤、虚拟/嵌套列及分区 provider 能力分别核对，不沿用已退役扫描策略的 CLI 声明。
+仍受限的组合包括公开零列/重复名称、一般 NOT NULL 证明、动态/百分比 PP Limit、递归或相关物化 CTE、一般 LATERAL/跨 Task Apply、多列量化/行比较、多目标 SRF 与 ROWS FROM zip，以及未证明的可失败/易变消费者域。原生 Binder 去关联和闭合区域不等于一般分布式 Apply。源扫描的动态/存储侧过滤、虚拟/嵌套列及分区 provider 能力分别核对。
 
 ### 原生 INSERT SELECT 接入
 

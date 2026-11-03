@@ -1,25 +1,31 @@
-# 优化器统计信息清单与缺失策略
+# 优化器统计信息与使用边界
 
-本页维护统计信息的含义、获取成本及使用规则。层次职责见[数据描述](../design/data-description.md#来源统计与中间关系估计)，来源操作见[扫描规划](scan-planning.md#显式来源列统计)，采集边界变更见[删除主动扫描记录](../work-items/remove-scan-statistics-20261029.md)，原采集策略证据见[工作项](../work-items/statistics-information-policy.md)。
+本页维护来源统计的单位、获取成本与实际消费者。层次职责见[数据描述](../design/data-description.md#来源统计与中间关系估计)，来源操作见[扫描规划](scan-planning.md#显式来源列统计)，策略见[广播选择合同](optimizer-framework.md#初始自动广播的选择合同)。
 
-旧自有关系估计器及其测试链已删除；本页的信息单位、来源采集与校验仍适用，涉及旧传播或成本模型的条目仅是规划信息需求，不表示当前原生规划已消费它们。
+## 来源信息
 
-## 信息清单
+`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义见[来源值](../../include/cspark/plan/logical.hpp)，页脚采集、合并及校验见[table.cpp](../../src/table/table.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
 
-| 指标 | 含义及默认获取 | 获取不到时 |
+| 指标 | 含义与获取 | 缺失或限制 |
 |---|---|---|
-| rows | 固定文件袋行数；本地 Parquet footer，保留重复文件重数 | 独立 rows_known=false；不是零行 |
-| stored bytes | 压缩存储字节；本地文件元数据，可按袋累加 | 独立 data_bytes_known=false；不是零字节 |
-| NULL count | 按字段 ID/类型绑定的 NULL 行数；各行组均有合法计数才累加 | not-in-metadata / incomplete-metadata；缺项不能当作 NULL0 |
-| min/max | 支持有符号整数、窄无符号整数及有限 DATE；完整行组覆盖的包含范围 | 缺失、非法、无限日期或不支持类型均未知；极值精确标记与包含范围分开 |
-| NDV | 不含 NULL 的全袋不同值数；仅单个完整列块的合法可选值，或空/全NULL→0、已知非NULL且单点范围→1 | 多文件/行组 NDV 不能相加；一般精确 NDV requires-scan |
-| 平均有效载荷宽度 | 非 NULL VARCHAR 的 UTF-8 / BLOB 字节平均值；默认未知 | requires-scan，不以压缩列块大小除行数代替 |
-| 定长字段宽度 | 规划类型模型，origin=type-model；不是实测内存 | 不支持类型不建立额外精确事实 |
-| logical bytes | 行数乘 NULL 标记和非NULL有效载荷的模型估计 | 变长宽度缺失时未知；已证明全NULL/空输入除外；溢出未知 |
-| 单列常见值频率 | 合法已有来源统计提供的有符号整数频率；每列最多16项，每来源最多16列，NULL另计 | 缺失保持未知，沿原NDV估计回退 |
-| 直方图、联合NDV、相关性、可合并sketch | 当前未实现 | 未知，不假装存在均匀实测分布 |
-| DuckDB Hash表内存、CPU/I/O成本 | 当前未实现 | 不能把压缩字节或有效载荷当作内存保证 |
-| AQE实际输出规模 | 既有有效 Attempt 输出的 rows/bytes | 沿现有输出验收和候选回退；不提供 Shuffle 列统计 |
+| rows | 固定文件袋行数；本地 Parquet footer，保留重复文件重数 | rows_known=false 表示未知，不是零行 |
+| stored bytes | 压缩存储字节；本地文件元数据，按袋累加 | data_bytes_known=false 表示未知，不是零字节 |
+| NULL count | 全部行组合法 NULL 计数的和 | 缺项不能当作零 |
+| min/max | 支持的整数及有限 DATE 的包含范围 | 缺失、非法或不支持类型保持未知；精确极值与包含范围分开 |
+| NDV | 不含 NULL 的全袋不同值数 | 多文件/行组 NDV 不能相加；仅接纳可证明完整的值或空/全 NULL、单点域推导 |
+| 平均有效载荷宽度 | 非 NULL VARCHAR 的 UTF-8 / BLOB 字节平均值 | 默认未知，不以压缩列块大小除行数代替 |
+| 单列常见值频率 | 已有来源统计提供的有符号整数精确频率；每列最多 16 项、每来源最多 16 列，NULL 另计 | 缺失保持未知，不主动扫描补齐 |
+
+## 实际消费者
+
+| 消费层 | 当前使用的信息 | 边界 |
+|---|---|---|
+| DuckDB 规划代理 | rows_known=true 的来源总行数 | 只提供 estimated cardinality，不提供分布或最大行数证明 |
+| 分布式 PhysicalPlan | 独立已知的 rows、stored bytes，以及匹配字段的 average_width | 按下节规则生成可选规模估计；不是 Hash 内存或网络流量保证 |
+| 自动广播 | 合法侧的可选规模 bytes | 未知侧不参与，关闭自动规则或没有合格候选时保持保守方案 |
+| AQE | 已验收、选中且代际有效的 Attempt 输出 rows/bytes | 不提供 Shuffle 列统计，不改变输出选择权威 |
+
+来源的 NDV、NULL、min/max、常见值等仍按来源合同保存和校验；当前原生桥接未将它们整体注册为 DuckDB 列统计，也未实现以这些指标为输入的通用关系选择率传播。直方图、联合 NDV、相关性和可合并 sketch 尚未实现。不能从统计字段存在推断 Filter 选择率、Join 中间 NDV、聚合组数或 CPU/I/O 成本已可估算。
 
 ## 原生物理计划的统计交接
 
@@ -31,7 +37,7 @@ Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnl
 
 估计随 clone、必要准备保留；替换物理节点会使既有估计失效，必须重新建立。插入的 Exchange/Sort 不自动获得来源估计。统计不参与分布满足证明，不传入 Worker 协议，也不向 DuckDB Binder 声称零行。自动广播选择按可选估计 bytes 逐侧生成候选；默认开启，未知侧不参与。选择规则、阈值、显式优先与未应用物理改写的边界统一见[选择合同](optimizer-framework.md#初始自动广播的选择合同)。
 
-源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；未运行上游测试，不表示完整统计估计器或自动广播执行转换已迁移。
+源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；该对照不表示实现了完整列分布估计器；实际广播转换由选择合同维护。
 
 ## 获取边界
 
@@ -41,21 +47,14 @@ Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnl
 
 每个可选指标独立保存来源（provided/parquet-footer/derived/type-model；兼容已有 full-scan 来源标签）和未知原因。rows_known 与 data_bytes_known 独立；兼容已有聚合初始化的默认 true 表示其数值已知，包括真实零。元信息非法、预算不足、未采集和不适用分别可辨；explain显示前四列的来源和原因。全NULL列没有均值/极值，不应伪造0平均宽度。
 
-## 信息不全时的使用顺序
+## 缺失信息的处理
 
-1. 先使用语义及有效事实建立证明，再使用点估计。exact、upper、estimated、unknown 分开；row_upper仅是证明的上界。
-2. 没有NDV仍可用范围证明域外相等/范围过滤为空、两侧域不相交。NULL安全Join还须检查NULL匹配，不能套普通Join空证明。
-3. 没有总行数仍可用精确NULL计数估计 IS NULL；NULL0可证明相应过滤为空/保留。AND只有部分条件已知时保留可证明子集上界，不冒充独立性点估计；OR缺项保留父上界。
-4. 点估计仅在相关输入存在时使用均匀范围/NDV及独立性假设；Join中间结果的NDV上界可在均匀max-NDV模型中作为假设，输出仅标estimated，不升级为精确计数或证明。这些是假设，不能证明某个值实际存在。非NULL比例不能拿上界计数当实测分母/分子。
-5. Project沿用直接字段事实；外连接先利用零匹配/空侧证明，再保守推导NULL扩展；单个直接分组字段可由精确NDV和NULL计数得到组数，即使输入总行数未知。
-6. 变长宽度缺失使logical bytes未知；CBO Join顺序和候选比较不把upper行数当点估计。缺信息、溢出或预算不足保留原方案/Hash。现行自动广播使用 PhysicalPlan 的 size-only 字节估算，准入与阈值见[选择合同](optimizer-framework.md#初始自动广播的选择合同)；旧 fixed-source auto-mapjoin 策略已删除。扫描打包对未知本地大小可探测文件系统，未知远端对象单独分区。
+已知零、精确计数、上界、模型估计和未知分别保存。Filter 不以未知选择率生成精确输出行数；row_upper 只表示上界。变量宽度默认值属于类型模型，不写回为来源实测值。缺输入、类型未覆盖或算术溢出按现有回退保留可用信息或保持未知，不用零填充。
 
-依赖顺序是来源身份/Schema → 各指标独立可用性 → 关系证明/估计 → CBO策略与顺序 → AQE实际输出反馈。统计只影响策略，不证明分布满足，也不改变公共计划协议、Catalog持久化或Attempt输出权威。不为补齐信息追加业务数据扫描，也不要求所有指标同时存在。
+统计只影响可选策略，不证明分布满足、完整输入域或文件保留。固定来源身份、Schema、版本及 Attempt/generation 核对独立执行；不为补齐统计追加业务数据扫描，也不要求所有指标同时存在。
 
-当前估计模型的代表查询误差与框架交接缺口见[实测记录](../work-items/optimizer-framework-audit.md)；统计信息齐全不代表均匀/独立性假设成立。
+## 原生规划的来源行数
 
-## 单列常见值估计
+[query.cpp](../../src/native_planning/query.cpp) 的 register_source 将固定来源 rows_known=true 的总行数交给当前连接的规划统计状态。[fragment.cpp](../../src/native_planning/fragment.cpp) 的 source_cardinality 返回只有 estimated cardinality 的 NodeStatistics；缺失或 rows_known=false 保持未知，已知零与未知区分。
 
-来源统计值和校验继续保留，旧 BoundPlan 的常见值选择率传播、关系估计器及专属测试已删除。当前原生规划器不继承旧模型的估计能力；内核统计和 master Join 策略按各自的实际输入使用这些信息。`NativeFragmentSource` 仍只描述 identity/names/types；普通来源注册现将固定 `TableDefinition.statistics` 中 `rows_known=true` 的总行数交给当前连接的规划统计状态，由 `source_cardinality` 返回只有 estimated cardinality 的 NodeStatistics，不升级为 max/分布证明。缺失或 `rows_known=false` 保持未知，已知零与未知区分；同连接相同端口的已知估计冲突拒绝，Schema 重注册不清除估计，不同连接隔离。未增加 Source/Task wire 字段，不主动读取业务数据或补采统计。内核逻辑计划原有的缓存估计并非运行输入或快照权威。
-
-本地常驻入口原已通过 `discover_parquet_table` 收集页脚行数并传入 fixed_sources；本轮修复的是注册规划代理时遗漏行数的交接。普通构造继续调用固定 DuckDB Planner::Optimize，不新增规则或 AQE。仅规划受控对照已确认：同一 owned Q64/Q72、Schema 和规则，只补总行数即消除原独立的人口属性/日期不等连接，原谓词附在等值 Join 上，过滤条件此前也已下压；它不代表所有查询仅总行数足够。来源统计触发 Q64 的原生 partial aggregate pushdown 后，LP→PP 通过通用状态 codec 和正常分布节点承接，不因内部状态强制 Single。行数交接改变既有优化形状后，Q14/Q17/Q29 又暴露 GroupingSets 根域和 HUGEINT 内部传输缺口；已沿正常 PP 及精确 codec 补齐。当前验证边界与逐查询证据见[物理计划](../design/physical-plan.md#内部宽整数与已展开-groupingsets)，不沿用旧制品的 96/99 或更早结果。历史算法依据见[单列常见值工作项](../work-items/common-value-statistics.md)，不作为当前运行证明。
+同连接相同端口的已知估计冲突拒绝；Schema 重注册不清除估计，不同连接隔离。该状态不增加 Source/Task wire 字段，不读取业务数据，不升级为 max/分布证明，也不成为快照权威。原生规划器由这些实际输入选择计划，内部状态与 GroupingSets 的承接合同见[物理计划](../design/physical-plan.md#内部宽整数与已展开-groupingsets)。

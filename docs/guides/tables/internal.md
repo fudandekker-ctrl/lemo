@@ -4,7 +4,7 @@
 
 ## 通过常驻 master 使用
 
-内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master，旧 internal-sql 与直接 Worker 派发已移除。
+内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
 
 ```sh
 ./build/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session

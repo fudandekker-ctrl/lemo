@@ -362,7 +362,7 @@ flowchart TD
 
 ### 3.1 与 Dataset/RDD 的关系
 
-演进现有 DatasetGraph，Dataset 继续表达输出关系和端口，DatasetOperator 演进为 PhysicalNode；新主链只使用原生区域引用，不要求为历史 LocalPlan 保留双载荷分支。详细合同采用 `PhysicalPlan` 作为唯一图名，直接演进/替换 DatasetGraph；不保留两个需手工同步的权威图。原生语义不降回旧 LocalPlan；历史 reader 不要求保留，可随旧路径一起删除。
+`PhysicalPlan` 是分布式物理图，PhysicalNode 表达物理算子，Dataset 表达输出关系和端口；计算使用原生区域引用。
 
 PhysicalPlan 在交给 RDD 前必须完成策略选择、Exchange 和语义所需排序。RDD 不是新的计划决策层，而是物理计划的分区具体化表示。Stage/Task 是展开产物，已有 `ExecutionPlan` 名称继续表示这一可执行任务图，不直接重命名为 PhysicalPlan 混淆两个层次。
 
@@ -711,7 +711,7 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 | 已有 Hash 分区利用 | 优化库按开关生成查询内节点/输出选择记录；plan 核对身份与准入，必要准备独立推导真实属性并满足要求；无选择记录采用保守准备 |
 | Exchange 复用 | 桥接分析计算等价；优化库选择代表；plan 强制验证来源/布局/字段/无环合同，Stage 展开重新验证 |
 | WindowGroupLimit | 桥接证明安全候选并提供查询内窗口编号、函数序号和上界；优化库按独立开关选择每窗口最小上界，桥接核对选择来自当次候选后构造区域，保留完整最终 Window/Filter |
-| 连续物理区域编译 | Stage 编译器按已选物理边界生成执行区域，不在 PP 搜索中猜测可融合性；不恢复已删除的事后 Stage 合并开关 |
+| 连续物理区域编译 | Stage 编译器按已选物理边界生成执行区域，不在 PP 搜索中猜测可融合性 |
 | AQE coalesce | 保留运行时修订入口；未来可复用选择组件，安装和输出权威仍归既有运行时 |
 | Range/聚合阶段 | 保留当前显式实现选择及状态合同；不把实现能力描述成自动成本搜索 |
 
@@ -744,7 +744,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。当前 main 已删除 raw SQL 编译入口，只有 NativeQuery 进入物理链。原 `compile_native_query` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
+`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 

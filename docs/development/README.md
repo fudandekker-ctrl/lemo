@@ -6,9 +6,9 @@
 
 | 领域 | 当前实现 | 边界与源码入口 |
 |---|---|---|
-| 计算主链路 | PG analyze/rewrite Query → owned NativeQuery/SourceBinding → 固定 DuckDB Binder/Planner/Optimizer → PhysicalPlan → PhysicalRDD → Stage/Task → Worker 原生片段 | [PG 接管](../../src/frontend/pg/plan_adapter.c)、[编译组合](../../src/cli/sql_execution.cpp)。BoundPlan/LocalPlan 图与直接 Stage 编译不再是生产后备；PG PlannedStmt 只作外部执行外壳 |
+| 计算主链路 | PG analyze/rewrite Query → owned NativeQuery/SourceBinding → 固定 DuckDB Binder/Planner/Optimizer → PhysicalPlan → PhysicalRDD → Stage/Task → Worker 原生片段 | [PG 接管](../../src/frontend/pg/plan_adapter.c)、[编译组合](../../src/cli/sql_execution.cpp)。PG PlannedStmt 只作外部执行外壳 |
 | adapter/master 职责 | adapter 保存词法作用域、字段身份、参数、显式兼容和消费阶段；master builder 构造 DuckDB QueryNode，绑定、去关联与普通关系优化由固定内核完成 | [owned adapter](../../src/frontend/pg_adapter.cpp)、[原生 builder](../../src/native_planning/query.cpp)。不是原来的手写关系降低器；不代表一般 LATERAL、递归或跨 Task Apply |
-| SQL 与类型 | 公共 Schema 保留 19 个 TypeKind；普通 Join、聚合、窗口、集合、共享 CTE、VALUES 与整数生成器有明确构造路径 | [类型定义](../../include/cspark/common/schema.hpp)、[物理构造](../../src/native_planning/physical.cpp)。函数/类型/布局/求值域仍分别准入，具体限制只由[矩阵](capabilities.md)维护；版本由当前协议维护，不再列旧 LocalPlan 最高版本 |
+| SQL 与类型 | 公共 Schema 保留 19 个 TypeKind；普通 Join、聚合、窗口、集合、共享 CTE、VALUES 与整数生成器有明确构造路径 | [类型定义](../../include/cspark/common/schema.hpp)、[物理构造](../../src/native_planning/physical.cpp)。函数/类型/布局/求值域仍分别准入，具体限制只由[矩阵](capabilities.md)维护；版本由当前协议维护 |
 | 关系优化与统计 | 使用固定 DuckDB 内核，来源已知行数传入 cardinality；物理规模保存独立的可选估计，不能用估计证明分布 | [内核规则映射](../../src/native_planning/optimizer.cpp)、[来源绑定](../../src/native_planning/query.cpp)、[物理规模](../../src/native_planning/physical.cpp)。旧手写 RBO/CBO、关系估计、DP Join 搜索和反馈模型不属于当前能力；未审计全部内核规则 |
 | 初始物理优化 | 自动广播、已有单键 Hash 沿用、已有 Hash/Broadcast Exchange 复用均已接入且可独立关闭；连续执行区域属于执行编译；必要准备与验证始终执行 | [独立选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[Stage 组合](../../src/master/planning/physical_stages.cpp)。不代表通用表达式/子图等价、复合分布沿用或跨查询缓存 |
 | 调度与 AQE | 共享调度与选中输出驱动依赖修复；Coordinator 使用当前有效物化对未启动的受控前沿执行 coalesce、动态广播与普通 Inner 热点拆分 | [Coordinator](../../src/master/query/coordinator.cpp)、[当前选择器](../../src/master/planning/dataset.cpp)。范围见[有界物理修订](../design/physical-plan.md#物化输入上的物理-join-修订)，保留输出 Exchange、逐规则开关及旧协议编号；不支持 master 重启接续或跨对象原子安装保证 |

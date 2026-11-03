@@ -6,7 +6,7 @@
 
 生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区；默认 `fixed_source_partitions` 为每个固定文件/对象出现次数生成一个完整读取分区，空来源保留一个有 Schema 的空分区。重复文件保留袋重数，运行中重试沿用固定输入身份。默认入口没有接入按字节打包或按行组拆分的自动策略，也不提供扫描大小、打开开销、最小分区数 CLI 配置。
 
-固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
+固定范围编码和 Worker 读取能力继续保留：原生片段范围沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
 
 按字节打包和行组拆分的旧独立 helper、配置与专属测试已删除。未来如接入自动扫描策略，应沿现有 `SourceSplitProvider` 实现，并独立验证完整覆盖与重复来源语义。此前实现与验收仅见[历史工作项](../work-items/native-source-scans.md)，不代表当前生产能力。
 
@@ -48,7 +48,7 @@ fixture 目录必须不存在。Python 只生成真实测试表，运行引擎�
 
 TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑层生成一个带 Schema 的空源任务；Worker 构造零行视图，无需 Coordinator 生成或传输空 Parquet。扫描与分组聚合返回零行，全局 COUNT 返回一行0、SUM返回一行NULL。Join 仍走已有两侧交换，空侧输出各分区的零行文件。
 
-快照为空也固定元信息与 Catalog 修订号，后续提交不能改变已绑定计划。无快照初始表使用内部 snapshot_id=0；有真实 snapshot 但已删除所有文件的表保留真实 ID。读取侧 empty 标记不携带路径、URI 或字节数，按对应输入契约校验；它与 LocalPlan v35 的无来源 Empty 叶是不同层次，不能把早期 ScanProject/HashProject 限制套到所有当前零输入关系图。
+快照为空也固定元信息与 Catalog 修订号，后续提交不能改变已绑定计划。无快照初始表使用内部 snapshot_id=0；有真实 snapshot 但已删除所有文件的表保留真实 ID。读取侧 empty 标记不携带路径、URI 或字节数，按对应输入契约校验；来源为空与无来源计算分别按来源绑定和原生片段合同校验。
 
 本地与 S3 集成测试均检查两个空状态，在1和4分区下对照扫描、全局COUNT/SUM、分组及Join。新建空表计划在Catalog更新为非空表后仍保持为空；明确缺失输入不能被当作空源。
 

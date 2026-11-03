@@ -1,6 +1,6 @@
 # P05：PostgreSQL 常驻 frontend 交付
 
-状态：完成，最终完整回归 49/49 通过。M02 已先完成并提交为 `5185fd0`，P05 实现验收基线为 `32de8d5`。未 push。标准设计仍唯一，参考文件的长期约束已归入[设计 3.1](../history/architecture-snapshot-2026-10-27.md#31-常驻-pg-frontend实现约束)。
+状态：完成，最终完整回归 49/49 通过。M02 已先完成并提交为 `5185fd0`，P05 实现验收基线为 `32de8d5`。未 push。现行前端职责见[前端设计](../design/frontend.md)。
 
 ## 实现结果
 

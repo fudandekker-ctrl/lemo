@@ -4,7 +4,7 @@
 #include "cspark/storage/hdfs_bridge.hpp"
 
 namespace cspark::worker_detail {
-// Fragment execution cannot inspect SQL, Join sides, or legacy partition rules.
+// Fragment execution uses the bound inputs and output contract.
 std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector<TaskInputBinding> &inputs,
     const TaskOutputPort &output, DuckDBExecutor &executor,
     const std::filesystem::path &temporary, const std::filesystem::path &committed,
