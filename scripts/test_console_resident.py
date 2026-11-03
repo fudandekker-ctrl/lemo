@@ -3,7 +3,6 @@
 import argparse
 import csv
 import getpass
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,7 @@ from urllib.request import Request, urlopen
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools/console'))
-from resident import PgLibrary,rpc,quote,observations
+from resident import PgLibrary,rpc,observations
 
 
 class Fixture:

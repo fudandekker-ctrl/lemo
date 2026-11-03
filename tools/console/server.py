@@ -15,7 +15,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from diagnostics import parse_plan, attempts
-from resident import Catalog, PgLibrary, PgError, rpc, quote, observations, members, source_catalogs, process_info
+from resident import Catalog, PgLibrary, observations, members, source_catalogs, process_info
 
 ROOT=Path(__file__).resolve().parents[2]
 WEB=Path(__file__).parent/'web'
