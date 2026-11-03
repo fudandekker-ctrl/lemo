@@ -2303,6 +2303,7 @@ int main(int argc,char **argv) {
             const std::string group=argc==3 ? argv[2] : "pipelines";
             if(group!="reuse" && group!="adaptive" && group!="adaptive-skew" && group!="pipelines")
                 throw std::invalid_argument("unknown optimization group");
+            ScopedAqeTestDiagnostics diagnostics(root);
             auto empty=TableDefinition({},schema);empty.empty_source=true;
             tables.emplace("empty",empty);
             const auto left="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";

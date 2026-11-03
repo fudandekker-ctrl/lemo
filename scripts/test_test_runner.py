@@ -17,10 +17,47 @@ from bootstrap_provenance import verify_receipt, write_receipt
 import run_tests as runner
 import test_environment as environment
 import bootstrap_grpc as grpc_bootstrap
+import check_module_boundaries as boundaries
 from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_module_boundaries_check_inc_and_both_project_include_styles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # Preserve the real ownership graph and inject violations into an
+            # isolated copy, never into another checkout or production source.
+            for name in ('src', 'include', 'cmake'):
+                shutil.copytree(runner.ROOT / name, root / name)
+            shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
+            for cmake in (runner.ROOT / 'services').rglob('CMakeLists.txt'):
+                target = root / cmake.relative_to(runner.ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cmake, target)
+            for suffix, include in [('.inc', '"cspark/worker/server.hpp"'),
+                                    ('.hpp', '<cspark/worker/server.hpp>'),
+                                    ('.inc', '<cspark/worker/server.hpp>')]:
+                source = root / ('src/common/forbidden' + suffix)
+                source.write_text('#include ' + include + '\n')
+                errors = io.StringIO()
+                with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                    self.assertEqual(boundaries.main(), 1)
+                self.assertIn('common must not include cspark/worker/server.hpp', errors.getvalue())
+                source.unlink()
+            source = root / 'src/common/allowed.inc'
+            source.write_text('#include <vector>\n#include <cspark/common/schema.hpp>\n')
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(boundaries.main(), 0)
+            # Engine-free frontend closure must follow private relative .inc
+            # edges too, not only public cspark/... header names.
+            query = root / 'include/cspark/plan/native_query.hpp'
+            query.write_text(query.read_text() + '\n#include "closure.inc"\n')
+            query.with_name('closure.inc').write_text('#include <duckdb.hpp>\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('frontend query contract reaches DuckDB types', errors.getvalue())
+
     def test_root_configuration_requires_managed_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

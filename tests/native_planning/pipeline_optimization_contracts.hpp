@@ -1,4 +1,26 @@
 // Included inside the physical pipeline fixture namespace.
+class ScopedAqeTestDiagnostics {
+public:
+    explicit ScopedAqeTestDiagnostics(const fs::path &root) {
+        for (size_t i = 0; i < names_.size(); ++i) {
+            if (const auto *value = std::getenv(names_[i])) saved_[i] = value;
+        }
+        setenv(names_[0], "1", 1);
+        // The production exporter appends each job's filename. Use this
+        // fixture's root so reads and exports share the same owned directory.
+        setenv(names_[1], root.string().c_str(), 1);
+    }
+    ~ScopedAqeTestDiagnostics() {
+        for (size_t i = 0; i < names_.size(); ++i) {
+            if (saved_[i]) setenv(names_[i], saved_[i]->c_str(), 1);
+            else unsetenv(names_[i]);
+        }
+    }
+private:
+    const std::array<const char *, 2> names_{{"CSPARK_QUERY_TRACE", "CSPARK_QUERY_TRACE_DIR"}};
+    std::array<std::optional<std::string>, 2> saved_;
+};
+
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset();tables.at("r").statistics.reset();
@@ -1020,17 +1042,23 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
             {"n",test::query_column(query,1,"n")},{"original_right",test::query_column(query,2,"k")},
             {"x",test::query_column(query,2,"x")}});
         const auto plan=compile_native_query(query,tables,3,options);
-        // Current PP only distributes direct column keys. Computed keys
-        // retain their complete Single domain in both requested strategies.
+        // Safe expression keys are materialized as hidden input columns by
+        // the current compiler, while public outputs keep original values.
         auto build=build_native_physical_query(query,tables);
-        bool single_join=false;
-        for(const auto &node:build.plan.plan().nodes())
-            single_join|=node.second->kind()==physical::PhysicalNodeKind::SingleJoin;
-        check(single_join,"computed key lost its complete Join domain");
-        for(const auto &stage:plan.stages)if(stage.native_fragment)
-            check(stage.native_fragment->partitioning.scope!=NativePartitionScope::BroadcastJoin &&
-                stage.native_fragment->partitioning.scope!=NativePartitionScope::HashJoin,
-                "computed key unexpectedly entered a direct-key distributed Join");
+        bool materialized_join=false;
+        for(const auto &node:build.plan.plan().nodes()) {
+            if(node.second->kind()!=physical::PhysicalNodeKind::HashPartitionedJoin)continue;
+            const auto &join=dynamic_cast<const physical::HashPartitionedJoinNode &>(*node.second);
+            check(join.parameters().keys.size()==1,"computed Join lost its equality key");
+            const auto &key=join.parameters().keys.front();
+            check(key.left.ordinal>=tables.at("l").schema.size() &&
+                  key.right.ordinal>=tables.at("r").schema.size(),
+                  "computed Join did not use hidden materialized keys");
+            materialized_join=true;
+        }
+        check(materialized_join,"safe computed Join lost its distributed key contract");
+        check(build.plan.plan().result().columns.size()==query.native_blocks.front().output_schema.size(),
+              "hidden Join keys escaped public output");
         test::RegisteredCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(automatic)),{first.endpoint(),second.endpoint()});
         const auto output=coordinator.execute(plan);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
@@ -1064,7 +1092,8 @@ void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &roo
         const auto result=coordinator.execute(execution);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");std::sort(actual.begin(),actual.end());
         check(actual==expected,"runtime physical Broadcast changed the result bag");
-        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        std::ifstream input(job/"aqe-diagnostics.json");check(input.is_open(),"missing runtime Broadcast diagnostics");
+        const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
         const bool selected=diagnostic.find("\"rule\":\"broadcast\"")!=std::string::npos;
         check(selected==(mode==2 || mode==4),"runtime Broadcast switch or activation lost");
         check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==(mode>=2),"runtime AQE revision was not installed");
@@ -1127,7 +1156,8 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
         const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
         check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(result.string())+")")==expected,"runtime skew changed NULL/Join/aggregate result");
-        std::ifstream input(job/"aqe-diagnostics.json");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
+        std::ifstream input(job/"aqe-diagnostics.json");check(input.is_open(),"missing runtime skew diagnostics");
+        const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
         check((diagnostic.find("\"rule\":\"skew\"")!=std::string::npos)==enabled,"real hot bucket did not select skew or ignored rule off");
         // Materialization events retain measured producer sizes even when a later
         // membership loss revokes an output after its consumer has fetched it.
