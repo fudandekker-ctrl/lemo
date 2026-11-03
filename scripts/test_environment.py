@@ -341,6 +341,8 @@ class Environment:
     def identity(self, features):
         paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg), 'grpc': str(self.grpc),
                  'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
+        if 'native' in features:
+            paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
         for feature, value in [('python', self.python), ('extensions', self.extensions),
                                ('hudi', self.hudi), ('oracle', self.oracle), ('metadata', self.metadata)]:
             if feature in features:
