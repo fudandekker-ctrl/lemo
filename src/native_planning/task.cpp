@@ -158,11 +158,17 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     NativeFragment result; result.format_version = 1; result.engine_version = fragment.engine_version;
     result.payload = fragment.payload;
     const auto layout=native_fragment_layout(connection,fragment.payload);
-    if(layout.outputs.size()!=fragment.output_schema.size())throw std::invalid_argument("native I/O output width mismatch");
-    for(size_t i=0;i<fragment.output_schema.size();++i) {
+    const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
+    const auto width=route?fragment.output_schema.size()-1:fragment.output_schema.size();
+    if(layout.outputs.size()!=(route?width+2:width))throw std::invalid_argument("native I/O output width mismatch");
+    for(size_t i=0;i<width;++i) {
         const auto &field=fragment.output_schema[i];
         if(!wire_type_matches(field.type,layout.outputs[i]))throw std::invalid_argument("native I/O output schema mismatch");
         result.names.push_back(field.name);result.types.push_back(layout.outputs[i]);
+    }
+    if(route) {
+        result.names.push_back("__range_low"); result.names.push_back("__range_high");
+        result.types.push_back(layout.outputs[width]); result.types.push_back(layout.outputs[width+1]);
     }
     if (fragment.format_version >= 2) {
         result.partitioning = fragment.partitioning;
@@ -260,8 +266,10 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec))) result.format_version=30;
     validate_native_task_fragment(result);
-    if(result.output_schema.size()!=fragment.types.size())throw std::invalid_argument("native task output schema differs from compiled signature");
-    for(size_t i=0;i<fragment.types.size();++i)
+    const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
+    const auto width=route?result.output_schema.size()-1:result.output_schema.size();
+    if(fragment.types.size()!=(route?width+2:width))throw std::invalid_argument("native task output schema differs from compiled signature");
+    for(size_t i=0;i<width;++i)
         if(result.output_schema[i].name!=fragment.names[i] || !wire_type_matches(result.output_schema[i].type,fragment.types[i]))
             throw std::invalid_argument("native task output schema differs from compiled signature");
     return result;
@@ -346,7 +354,10 @@ NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const Nativ
     }
     NativeLogicalPlan result;
     result.root=restore_native_fragment(connection,native_fragment(connection,fragment),inputs);
-    for(const auto &field:fragment.output_schema)result.names.emplace_back(field.name);
+    if(fragment.range && fragment.range->role==NativeRangeRole::Route) {
+        for(size_t i=0;i<fragment.range->bucket_column;++i)result.names.emplace_back(fragment.output_schema[i].name);
+        result.names.emplace_back("__range_low");result.names.emplace_back("__range_high");
+    } else for(const auto &field:fragment.output_schema)result.names.emplace_back(field.name);
     result.types=result.root->types;
     return result;
 }

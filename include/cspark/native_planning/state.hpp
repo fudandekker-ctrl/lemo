@@ -2,12 +2,11 @@
 #include "cspark/native_planning/fragment.hpp"
 
 namespace cspark {
-// Private native boundaries: scalar state columns or lossless envelopes for
-// unsupported complex states; supported STRUCTs use native nested columns.
+// Private Shuffle storage views of native columns; no per-value serde.
 bool native_value_codec_type(const duckdb::LogicalType &type);
 // Proven scalar states use their underlying type; HUGEINT/UHUGEINT use UUID
 // as a lossless 16-byte I/O carrier (reference/batch copy respectively).
-// Supported STRUCTs recursively use native nested columns; others stay enveloped.
+// Supported STRUCTs recursively use native nested columns; unsupported layouts throw.
 duckdb::LogicalType native_boundary_storage_type(const duckdb::LogicalType &type);
 inline constexpr const char *native_boundary_metadata_key = "cspark.native_io.v1";
 std::string native_boundary_metadata(const std::vector<duckdb::LogicalType> &types);
@@ -24,9 +23,9 @@ private:
 std::string native_value_type_identity(const duckdb::LogicalType &type);
 // Full serialized type identity; display names omit aggregate function/type parameters.
 std::string native_state_type_identity(const duckdb::LogicalType &type);
-// Task I/O adapters; never registered as DuckDB computation functions.
+// Shuffle column adapters; never registered as DuckDB computation functions.
 duckdb::unique_ptr<duckdb::DataChunk> encode_native_boundary(duckdb::DataChunk &input);
-// Envelope-only helper; direct scalar/128-bit/STRUCT columns require verified metadata.
+// Unverified input helper; private columns require verified metadata.
 duckdb::unique_ptr<duckdb::DataChunk> decode_native_boundary(duckdb::DataChunk &input,
     const std::vector<duckdb::LogicalType> &types);
 bool native_partial_aggregate(duckdb::LogicalOperator &op);

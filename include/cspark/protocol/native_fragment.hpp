@@ -71,7 +71,8 @@ struct NativeRangeContract {
     NativeRangeRole role = NativeRangeRole::Route;
     uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
     // Column positions (0-based), not public schema field IDs. Route keys refer
-    // to data input; its bucket_column refers to output. Sort uses data input.
+    // to data input; bucket_column is produced only by the Shuffle writer.
+    // Route native output is data + low/high; storage is data + bucket. Sort uses data input.
     std::vector<NativeTopNKey> keys;
 };
 inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b) {
@@ -79,7 +80,7 @@ inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b
         a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys;
 }
 inline constexpr const char *native_fragment_build_id =
-    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-7";
+    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-8";
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;

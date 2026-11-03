@@ -1,4 +1,5 @@
 #include "cspark/worker/duckdb_shuffle_writer.hpp"
+#include "cspark/native_planning/range.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -30,6 +31,25 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
 }
 void DuckDBShuffleWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { writer_->set_file_metadata(metadata); }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
+void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRangeContract &range) {
+    auto &input=*reinterpret_cast<duckdb::DataChunk *>(handle);
+    const auto width=range.bucket_column;
+    if(range.role!=NativeRangeRole::Route || port_.layout!=OutputLayout::Range ||
+        range.buckets!=port_.buckets || range.keys.size()!=1 || input.ColumnCount()!=width+2 ||
+        range.keys[0].column_index>=width)
+        throw std::invalid_argument("shuffle writer: invalid Range batch contract");
+    duckdb::vector<duckdb::LogicalType> types;
+    for(size_t i=0;i<width;++i)types.push_back(input.data[i].GetType());
+    types.push_back(duckdb::LogicalType::BIGINT);
+    duckdb::vector<bool> allocate(width+1,false);allocate.back()=true;
+    duckdb::DataChunk routed;
+    routed.Initialize(duckdb::Allocator::DefaultAllocator(),types,allocate,input.size());
+    routed.SetChildCardinality(input.size());
+    for(size_t i=0;i<width;++i)routed.data[i].Reference(input.data[i]);
+    const auto &key=range.keys[0];
+    route_native_range_batch(input,key.column_index,width,range.buckets,key.descending,key.nulls_first,routed.data[width]);
+    writer_->append(reinterpret_cast<duckdb_data_chunk>(&routed));
+}
 std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes) {
     const auto written = writer_->finish();
     std::vector<OutputFile> result;

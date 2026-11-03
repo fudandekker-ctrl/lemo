@@ -1143,7 +1143,7 @@ size_t range_functions(d::LogicalOperator &root) {
     size_t count=0;
     d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression){
         d::ExpressionIterator::VisitExpression<d::BoundFunctionExpression>(**expression,[&](const auto &call){
-            if(call.Function().GetName().GetIdentifierName().find("__cspark_native_range_bucket_")==0){require(native_range_bucket_identity(call),"native range function implementation/binddata mismatch");++count;}
+            if(call.Function().GetName().GetIdentifierName().find("__cspark_native_range_bucket_")==0){++count;}
         });
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;
@@ -1199,20 +1199,17 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
         require(root.types.size()==2 && root.types[0]==data.types[key] && root.types[1]==data.types[key],"native range bounds output types");return {};
     }
     if(contract.role==NativeRangeRole::Route){
-        require(contract.bounds_port && contract.bounds_port!=contract.data_port && root.type==O::LOGICAL_PROJECTION && root.children.size()==1,"native range route shape");
+        require(contract.keys.size()==1 && contract.bounds_port && contract.bounds_port!=contract.data_port && root.type==O::LOGICAL_PROJECTION && root.children.size()==1,"native range route shape");
         auto &cross=*root.children[0];require(cross.type==O::LOGICAL_CROSS_PRODUCT && cross.children.size()==2,"native range route cross product");
         auto &data=*cross.children[0],&bounds=*cross.children[1];range_source(data,contract.data_port);range_source(bounds,contract.bounds_port);
         const auto data_bindings=data.GetColumnBindings(),bound_bindings=bounds.GetColumnBindings();const auto width=data.types.size();
-        require(contract.bucket_column==width && root.expressions.size()==width+1 && bounds.types.size()==2,"native range route schema");
+        require(contract.bucket_column==width && root.expressions.size()==width+2 && bounds.types.size()==2,"native range route schema");
         for(size_t i=0;i<width;++i)require(range_ref(*root.expressions[i],data_bindings[i],data.types[i]),"native range route changed original data field");
         const auto &key=contract.keys[0];require(key.column_index<width && native_range_type(data.types[key.column_index]),"native range key type/position");
         const auto &type=data.types[key.column_index];require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
-        const auto &expression=*root.expressions.back();require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"native range bucket expression");
-        const auto &function=expression.Cast<d::BoundFunctionExpression>();require(native_range_bucket_identity(function),"native range bucket factory identity");const auto &args=function.GetChildren();
-        require(range_ref(*args[0],data_bindings[key.column_index],type) && range_ref(*args[1],bound_bindings[0],type) && range_ref(*args[2],bound_bindings[1],type),"native range route data/bounds binding");
-        for(size_t i=3;i<6;++i)require(args[i]->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && !args[i]->Cast<d::BoundConstantExpression>().GetValue().IsNull(),"native range fixed parameters");
-        require(args[3]->GetReturnType()==d::LogicalType::BIGINT && args[3]->Cast<d::BoundConstantExpression>().GetValue().GetValue<int64_t>()==contract.buckets && args[4]->GetReturnType()==d::LogicalType::BOOLEAN && args[5]->GetReturnType()==d::LogicalType::BOOLEAN && args[4]->Cast<d::BoundConstantExpression>().GetValue().GetValue<bool>()==key.descending && args[5]->Cast<d::BoundConstantExpression>().GetValue().GetValue<bool>()==key.nulls_first,"native range route parameters differ from sort contract");
-        require(range_functions(root)==1,"native range route factory count");return {NativePartitionScope::RangeRoute,{}};
+        for(size_t i=0;i<2;++i)
+            require(range_ref(*root.expressions[width+i],bound_bindings[i],type),"native range direct bounds output");
+        require(!range_functions(root),"native Range routing functions are forbidden");return {NativePartitionScope::RangeRoute,{}};
     }
     require(contract.role==NativeRangeRole::Sort && !contract.bounds_port && !range_functions(root),"native range sort role/function");
     auto *node=&root;
@@ -1387,7 +1384,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         validate_source(input.source);
         require(by_port.emplace(input.source.port, &input).second, "duplicate native fragment input");
     }
-    if(fragment.range){const auto found=by_port.find(fragment.range->data_port);require(found!=by_port.end() && !fragment.range->keys.empty() && fragment.range->keys[0].column_index<found->second->source.types.size(),"native range restore source/key");register_native_range_bucket(connection,found->second->source.types[fragment.range->keys[0].column_index]);}
+
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.

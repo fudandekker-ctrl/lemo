@@ -1,5 +1,5 @@
 // Included inside NativePlanningSession::Impl. State transport uses native
-// scalar columns or lossless envelopes; the physical graph owns every phase.
+// column batches at Shuffle boundaries; the physical graph owns every phase.
 bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
     if (aggregate.expressions.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1)
         return false;
@@ -24,6 +24,13 @@ bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
                 id != d::LogicalTypeId::TIME && id != d::LogicalTypeId::TIMESTAMP &&
                 id != d::LogicalTypeId::TIMESTAMP_TZ && id != d::LogicalTypeId::UUID) return false;
         }
+        // Capability selection happens before constructing partial phases. Only
+        // an unsupported column layout declines this optional optimization;
+        // native binding errors still propagate.
+        auto exported = d::ExportAggregateFunction::Bind(
+            d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(call.Copy()));
+        try { (void)native_boundary_storage_type(exported->GetReturnType()); }
+        catch (const UnsupportedTypeEncoding &) { return false; }
     }
     return true;
 }
@@ -164,8 +171,8 @@ std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::Dra
             state_types.push_back(expression->GetReturnType());
         }
         local->ResolveOperatorTypes();
-        // Aggregate phases exchange native state values inside a Task. The
-        // Task materialization adapter owns the transport envelope.
+        // Aggregate phases use native state vectors. Only the Shuffle
+        // boundary adapts their column storage; there is no row envelope.
         partial.root = std::move(local); partial.types = partial.root->types;
         for (size_t i = 0; i < partial.types.size(); ++i) partial.names.emplace_back("__physical_state_" + std::to_string(i));
         d::Planner::VerifyPlan(*connection->context, partial.root);

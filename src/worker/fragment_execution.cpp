@@ -54,6 +54,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     try {executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
         auto &native=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+        if(task_native_fragment(spec)->range && task_native_fragment(spec)->range->role==NativeRangeRole::Route) {
+            writer->append_range(chunk,*task_native_fragment(spec)->range);return true;
+        }
         if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());})) {
             validate_chunk(chunk,native_schema);writer->append(chunk);return true;
         }
