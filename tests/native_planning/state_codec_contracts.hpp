@@ -325,6 +325,7 @@ inline void wide_integer_contracts() {
                     "wide integer selected an unproved storage layout");
                 values.push_back({storage==d::LogicalType::BLOB?d::StringValue::Get(value):std::string(),
                     type,value,cspark::native_boundary_metadata({type})});
+
                 expected.push_back(number=="NULL"?"<NULL>":number);
             }
         }
@@ -346,7 +347,9 @@ inline void struct_value_contracts() {
             auto wire=cspark::encode_native_boundary(*chunk);
             require(wire->GetValue(0,0)==wire->GetValue(1,0),"equal STRUCT keys have different Hash bytes");
             expected.push_back({{chunk->GetValue(0,0).IsNull()?"<NULL>":chunk->GetValue(0,0).ToString()}});
-            bytes.push_back(d::StringValue::Get(wire->GetValue(0,0)));values.push_back({bytes.back(),chunk->data[0].GetType()});
+            bytes.push_back(d::StringValue::Get(wire->GetValue(0,0)));
+            const auto type=chunk->data[0].GetType();
+            values.push_back({bytes.back(),type,wire->GetValue(0,0),cspark::native_boundary_metadata({type})});
         }
         require(bytes[1]!=bytes[2],"NULL STRUCT collapsed into STRUCT of NULLs");
         for(const auto &expression:{"struct_pack(x := 0.0::DOUBLE)","struct_pack(x := [1,2])"}) {

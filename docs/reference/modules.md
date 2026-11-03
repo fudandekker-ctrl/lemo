@@ -185,6 +185,19 @@ cspark 可执行程序 ──────→ entry / worker
 
 CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 DuckDB；后端 cspark_plan 经 cspark_duckdb_types 复用类型值；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
+`PUBLIC` 只传播公共头实际需要的编译依赖，角色实现或编码适配所需依赖使用 `PRIVATE`。主要接口边界如下；静态库的私有依赖仍通过 CMake 的 link-only 机制参与最终链接，不表示删除运行依赖。
+
+| 构建库 | 公开编译依赖 | 私有实现依赖 |
+|---|---|---|
+| `cspark_query_protocol` | common | transport |
+| `cspark_query_plan` | query_protocol | transport、生成的 gRPC/Protobuf 编码 |
+| `cspark_frontend_runtime` | 公共 C ABI 不要求角色库 | cluster_client |
+| `cspark_entry` | master_planning、duckdb_planning | master、worker、transaction、metadata_client、physical_optimizer |
+| `cspark_master` | master_planning | result、worker_client、executor |
+| `cspark_worker` | worker_client、executor | result、storage、duckdb_planning、cluster_client |
+
+公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。共享 `include/` 根目录仅提供 `cspark/...` 路径，不充当子模块访问权限；源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
+
 生产 PG 模块与 cspark_frontend_runtime 负责前端接入。native_entry_options 传递物理构建选项，入口调用统一物理链的 compile_native_query；transaction/append.hpp 维护表提交接口。
 
 ## iceberg-cpp 独立构建
@@ -203,7 +216,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
 - 消费合并由 Coordinator 的 DAG 准备回调激活，AdaptivePlanState 在内存安装修订；原 execution.plan 仅作诊断保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前规划器复用冻结物理规格及原生区域，提供兼容输入组 coalesce、动态广播、热点分区配对及消费者引用展开；旧 Join inspector、旧 scope9/格式18等兼容路线仍删除并拒绝输入；普通 SQL 当前接入范围以[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)为准，内存保存有界决策链。新固定图不因 Join 后聚合额外切 Stage；任务专属片段未建立改写证明时保持原图，历史独立物化布局的 AQE 契约保留，具体适用条件见规划校验和[当前进展](../development/README.md)。
 - 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；内存决策分别核对两侧 generation/Attempt，不从旧回执重放查询。
-- 所有 Exchange 的选中输入证明由公共 Remote v8 携带索引/摘要，广播缓存资格独立表达；master 从 OutputTracker 派生，恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
+- 所有 Exchange 保留独立输入摘要；Remote9 的 BroadcastObject 由 Coordinator 从 OutputTracker 固定快照派生，protocol 拥有对象/版本及完整端口校验，恢复仍核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 拥有对象加载、内存/磁盘驻留、消费租约及 unpersist/destroy；shuffle_inputs 只提供共享字节预算与 Task 私有路由。WorkerServer/client 提供 incarnation 围栏下的对象生命周期 RPC，沿既有查询/注册围栏最终回收；通用 transport 不解释广播或输出权威。合同见[通用 Broadcast](../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 继续拥有固定计划。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，在唯一 Stage 记录中分配轮次并校验完成/失败/失效及 AQE 替换；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
