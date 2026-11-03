@@ -93,7 +93,7 @@ std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::s
     const std::string &key,const std::string &cursor,uint64_t sequence,const ResultDescriptor &descriptor) {
     auto request=session_request<wire::ReadResultRequest>(incarnation);
     request.set_key(key);request.set_cursor_id(cursor);request.set_sequence(sequence);
-    *request.mutable_descriptor()=protobuf::to_wire(descriptor);
+    *request.mutable_descriptor_()=protobuf::to_wire(descriptor);
     auto response=call_worker<wire::FetchBatchResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ReadResult);
     require(response.sequence()==sequence,"remote result response sequence differs");
     if(response.has_error()) {

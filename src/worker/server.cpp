@@ -930,11 +930,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"result request too large");
             require(request->incarnation()==session,"Worker incarnation changed");
             require(valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result cursor identity");
-            auto descriptor=protobuf::from_wire(request->descriptor());
+            auto descriptor=protobuf::from_wire(request->descriptor_());
             require(descriptor.token==request->key(),"result token differs");
             std::shared_ptr<ResultCursor> cursor;
             fs::path path;uint64_t bytes=0;std::string digest;
-            const auto canonical=request->descriptor().SerializeAsString();
+            const auto canonical=request->descriptor_().SerializeAsString();
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto found=retained_results.find(request->key());
