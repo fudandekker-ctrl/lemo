@@ -1230,7 +1230,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
     }
     const auto plan = cspark::test::native_shuffle_tasks(inputs,2);
     auto execution = std::async(std::launch::async,[&] {
-        try { coordinator.execute_remote_partitioned(plan); return 0; }
+        try { coordinator.execute_result(plan, QueryResultDelivery::RemotePartitions); return 0; }
         catch (const Cancelled &) { return 1; }
         catch (const WorkerCapabilityError &) { return 2; }
     });

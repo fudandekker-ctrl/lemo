@@ -102,7 +102,7 @@ Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`Retai
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
-Master 执行 API execute_remote_partitioned：身份投影查询保留选中的 Worker 结果后发布 result-remote.txt，不下载最终 payload，也不创建 result-data。当前执行不写 execution.context，也不据旧查询目录接续计算；清单 CSPARK_REMOTE_RESULT 1 最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布和取消沿用原 Publishing fence/receipt；发布不确定时保留远端引用与暂存清单，发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底。
+Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后发布 result-remote.txt，不下载最终 payload，也不创建 result-data。当前执行不写 execution.context，也不据旧查询目录接续计算；清单 CSPARK_REMOTE_RESULT 1 最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布和取消沿用原 Publishing fence/receipt；发布不确定时保留远端引用与暂存清单，发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 

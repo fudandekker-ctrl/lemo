@@ -18,7 +18,8 @@ struct RemoteResultFile {
 };
 enum class QueryResultDelivery { LocalFile, RemotePartitions };
 // Published query output. Remote references retain their Worker leases; local
-// delivery owns the published file. Neither form authorizes table commit.
+// delivery owns the published file. Remote consumers renew/release Worker leases.
+// Neither form authorizes table commit.
 struct DeliveredQueryResult {
     std::filesystem::path artifact;
     std::vector<RemoteResultFile> remote_files;
@@ -32,10 +33,6 @@ public:
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
     std::filesystem::path execute(const CompiledQuery &plan);
     std::filesystem::path execute(const ExecutionPlan &plan);
-    // Publishes only a selected-file manifest; Worker leases retain payloads.
-    // Consumer must renew/release those leases. No final payload is downloaded.
-    std::vector<RemoteResultFile> execute_remote_partitioned(const ExecutionPlan &plan);
-    std::vector<RemoteResultFile> execute_remote_partitioned(const CompiledQuery &plan);
     // Requires a table-output result stage. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.

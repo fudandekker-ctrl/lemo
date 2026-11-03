@@ -18,7 +18,6 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     if (hashes) hashes->clear();
     std::vector<std::string> written_hashes;
     validate_task_spec(spec);
-    if (spec.output_ports.size() != 1) throw std::invalid_argument("task execution requires one output port");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
         throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
