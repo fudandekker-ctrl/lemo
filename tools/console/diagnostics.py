@@ -26,7 +26,7 @@ def parse_plan(text):
     return stages
 
 
-def attempts(text, observed_at=None, task_timings=''):
+def attempts(text, observed_at=None):
     latest = {}
     for line in text.splitlines():
         try:
@@ -67,17 +67,5 @@ def attempts(text, observed_at=None, task_timings=''):
             latest[(row['master_session'],parts[0],parts[1],row['stage_round'])]=row
         except (ValueError,IndexError,KeyError,TypeError,AttributeError):
             pass
-    for line in task_timings.splitlines():
-        try:
-            p=shlex.split(line)
-            if len(p)!=11 or p[2:5]!=['CSPARK_ATTEMPT_TIMINGS','1','1']:continue
-            matches=[row for (session,query,task,stage_round),row in latest.items() if task==p[0] and stage_round==int(p[1])]
-            if len(matches)!=1:continue # Timing text is query-local; never merge ambiguous queries.
-            row=matches[0]
-            values=list(map(int,p[5:]))
-            if any(v<0 for v in values) or values[2]<sum(values[3:]):continue
-            row.update(started_at=values[0]/1000,finished_at=values[1]/1000,duration_ns=p[7],elapsed_seconds=values[2]/1e9,
-                       worker_timings={'input_ns':p[8],'compute_ns':p[9],'publication_ns':p[10]},clock_source='worker')
-        except (ValueError,IndexError):continue
-    for row in latest.values():row.setdefault('clock_source','master' if row['started_at'] else 'unknown')
+    for row in latest.values():row['clock_source']='master' if row['started_at'] else 'unknown'
     return list(latest.values())

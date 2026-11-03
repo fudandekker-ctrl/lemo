@@ -62,7 +62,7 @@ add_library(metadata_foundations
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
   ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
-  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp ../../src/transport/value_wire.cpp)
+  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp ../../src/transport/rpc_trace.cpp ../../src/transport/value_wire.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
 target_link_libraries(metadata_foundations PUBLIC cspark_grpc_wire Threads::Threads)

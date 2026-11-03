@@ -52,9 +52,16 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     publication_text.replace(flag,std::string("has_publication 0").size(),"has_publication 1");
     rejects([&]{(void)decode_remote_task(publication_text);});
     const auto canonical=encode_remote_task(request);
-    request.log_context={"observed-request",9,"master-session"};
+    request.log_context={"observed-request",9,"master-session","00-11111111111111111111111111111111-2222222222222222-01"};
     const auto diagnostic_snapshot=make_remote_task_snapshot(request);
     require(encode_remote_task(diagnostic_snapshot)==canonical,"diagnostic context changed canonical task replay");
+    require(diagnostic_snapshot.log_context.trace_parent==request.log_context.trace_parent,"local snapshot lost RPC context");
+    TaskStatusUpdate update{1,request.spec.identity,"succeeded",request.log_context.trace_parent};
+    const auto received=protobuf::from_wire(protobuf::to_wire(update));
+    require(received.trace_parent==update.trace_parent && received.identity==update.identity && received.state==update.state,
+        "Task notification lost RPC submission link");
+    update.trace_parent.clear();
+    require(protobuf::from_wire(protobuf::to_wire(update)).trace_parent.empty(),"legacy notification invented a trace");
     const auto wire_context=protobuf::to_wire(diagnostic_snapshot);
     const auto decoded_context=protobuf::from_wire(wire_context);
     require(decoded_context.log_context.request_id=="observed-request" && decoded_context.log_context.stage_round==9 && decoded_context.log_context.master_session=="master-session",

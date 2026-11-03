@@ -1,3 +1,6 @@
+#include "cspark/common/async_log.hpp"
+#include <map>
+#include <sstream>
 #include "../schema_fixture.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "../rpc_fixture.hpp"
@@ -33,10 +36,15 @@ int wait(void *session,CsparkPgError &error){
 #include "status_retry_contracts.hpp"
 int main(int argc,char **argv){
     const auto root=fs::temp_directory_path()/("cspark-pg-gateway-"+std::to_string(getpid()));
+    std::ostringstream trace;
+    struct Capture {
+        std::streambuf *previous;
+        explicit Capture(std::streambuf *buffer):previous(std::clog.rdbuf(buffer)) {}
+        ~Capture(){drain_logging();std::clog.rdbuf(previous);}
+    } capture(trace.rdbuf());
     try {
         fs::create_directories(root);
         setenv("CSPARK_QUERY_TRACE","1",1);
-        setenv("CSPARK_QUERY_TRACE_DIR",(root/"telemetry").c_str(),1);
         DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));const auto wire=encode_native_query(plan);
@@ -87,7 +95,7 @@ int main(int argc,char **argv){
                 "explanation admitted a Query");
             for(const auto &entry:fs::directory_iterator(root/"master")) {
                 if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)
-                    check(fs::file_size(root/"master"/"logs"/"scheduling.log")==0,"explanation admitted scheduling work");
+                    check(!fs::exists(root/"master"/"logs"/"scheduling.log") || fs::file_size(root/"master"/"logs"/"scheduling.log")==0,"explanation admitted scheduling work");
             }
             std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> malformed(
                 cspark_pg_explain_start(address.c_str(),"malformed","reader",2,&failure),cspark_pg_rpc_free);
@@ -131,25 +139,12 @@ int main(int argc,char **argv){
                 check(bytes>0 && cspark_pg_session_cell(session.get(),row,1,&value,&bytes)>=0,"missing result payload");++rows;}
             if(cspark_pg_session_end(session.get()))break;cspark_pg_session_next(session.get());}
         check(rows==1000 && resolved==1,"gateway result count/duplicate submission");session.reset();
-        unsigned retained=0;
-        for (const auto &entry:fs::directory_iterator(root/"telemetry")) {
-            if (!fs::exists(entry.path()/"task-timings.log")) continue;
-            check(fs::file_size(entry.path()/"task-timings.log")>0 &&
-                fs::file_size(entry.path()/"gateway-timings.json")>0 &&
-                fs::file_size(entry.path()/"query-service-timings.json")>0 &&
-                fs::file_size(entry.path()/"coordinator-timings.json")>0,
-                "release lost task/query/gateway diagnostics");
-            ++retained;
-        }
-        check(retained==1,"missing or duplicate retained execution");
         changed=true;Session stale(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(stale),error.message);
         check(wait(stale.get(),error)==-1 && !strcmp(error.sqlstate,"0A000") && resolved==1,"changed schema submitted stale plan");stale.reset();
         FixtureClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")==std::string::npos){check(std::chrono::steady_clock::now()<deadline,"session cleanup retained Query");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
         {
-            // An unavailable diagnostic sink cannot break Worker batch consumption.
-            {std::ofstream blocked(root/"blocked-sink");blocked << "file, not directory";}
-            setenv("CSPARK_QUERY_TRACE_DIR",(root/"blocked-sink").c_str(),1);
+            // Worker result batches remain streamed without Master staging.
             ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{},5000,
                 [&](const NativeQuery &p,uint32_t partitions,const std::string &){
                     return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
@@ -169,5 +164,27 @@ int main(int argc,char **argv){
         }
         std::cout<<"PASS async frontend C ABI to real master/Worker, bounded batches, idle-Portal heartbeat, source refresh/schema fence and cleanup\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
-    unsetenv("CSPARK_QUERY_TRACE_DIR");unsetenv("CSPARK_QUERY_TRACE");fs::remove_all(root);return 0;
+    drain_logging();
+    const auto field=[](const std::string &line,const std::string &name) {
+        const auto key="\""+name+"\":\"";
+        const auto begin=line.find(key);
+        if(begin==std::string::npos)return std::string{};
+        const auto first=begin+key.size(),end=line.find('"',first);
+        return end==std::string::npos?std::string{}:line.substr(first,end-first);
+    };
+    std::map<std::string,std::string> spans;
+    std::vector<std::string> links;
+    std::istringstream lines(trace.str());std::string line;
+    while(std::getline(lines,line)) {
+        if(field(line,"event")=="rpc_span")spans[field(line,"span_id")]=field(line,"trace_id");
+        if(field(line,"event")=="rpc_task_link" && field(line,"state")=="succeeded")links.push_back(line);
+    }
+    check(!links.empty(),"completed Task notification lost submission trace link");
+    for(const auto &link:links) {
+        check(spans.count(field(link,"span_id")) && spans.count(field(link,"linked_span_id")),"Task link references a missing RPC span");
+        check(spans.at(field(link,"linked_span_id"))==field(link,"linked_trace_id"),"Task notification linked the wrong submission trace");
+    }
+    for(const auto &entry:fs::recursive_directory_iterator(root))
+        check(entry.path().filename()!="execution-traces" && entry.path().filename()!="gateway-timings.json", "retired trace files reappeared");
+    unsetenv("CSPARK_QUERY_TRACE");fs::remove_all(root);return 0;
 }

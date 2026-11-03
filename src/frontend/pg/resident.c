@@ -3,150 +3,6 @@
 #include "internal.h"
 #include <time.h>
 #include <parser/parse_expr.h>
-/* Protocol-only observer: no PG allocation, errors, SQL text or execution state. */
-#include <storage/ipc.h>
-#include <sys/stat.h>
-#include <errno.h>
-#define TRACE_PENDING_LIMIT 1024
-#define TRACE_RECORD_LIMIT 100000
-struct ProtocolRequest {
-    bool used, done;
-    uint64 sequence, begin, dispatch_end;
-    int message;
-    uint64 sql_hash, error_at, drained_at;
-    char sqlstate[6];
-    const char *outcome;
-    char statement[513], portal[513];
-};
-static struct ProtocolRequest protocol_requests[TRACE_PENDING_LIMIT];
-static int protocol_active=-1, protocol_pid=0;
-static uint64 protocol_sequence=0, protocol_epoch=0, protocol_origin=0, protocol_nonce=0;
-static uint64 protocol_records=0, protocol_dropped=0;
-static FILE *protocol_file=NULL;
-static ProtocolTraceHook previous_protocol_hook=NULL;
-static uint64 protocol_now(void) {
-    struct timespec stamp;
-    if(clock_gettime(CLOCK_MONOTONIC,&stamp)!=0)return 0;
-    return protocol_epoch+((uint64)stamp.tv_sec*1000000000ULL+stamp.tv_nsec)-protocol_origin;
-}
-static void protocol_hex(char *out,const char *name) {
-    static const char digits[]="0123456789abcdef";size_t i;
-    if(!name){out[0]=0;return;}
-    for(i=0;i<256 && name[i];++i){unsigned char c=(unsigned char)name[i];out[i*2]=digits[c>>4];out[i*2+1]=digits[c&15];}
-    out[i*2]=0;if(i==256 && name[i])++protocol_dropped;
-}
-static bool protocol_writeable(void) {
-    if(!protocol_file)return false;
-    if(protocol_records++>=TRACE_RECORD_LIMIT){++protocol_dropped;return false;}
-    return true;
-}
-static void protocol_close_request(struct ProtocolRequest *r,uint64 now,const char *delivery) {
-    if(protocol_writeable())fprintf(protocol_file,
-        "{\"kind\":\"request\",\"backend\":\"%d-%llu\",\"request_id\":\"%d-%llu-%llu\",\"message\":%d,\"begin_ns\":%llu,\"dispatch_end_ns\":%llu,\"end_ns\":%llu,\"outcome\":\"%s\",\"delivery\":\"%s\",\"sqlstate\":\"%s\",\"sql_hash_fnv1a64\":\"%016llx\",\"statement\":\"%s\",\"portal\":\"%s\",\"dropped_events\":%llu}\n",
-        MyProcPid,(unsigned long long)protocol_nonce,MyProcPid,(unsigned long long)protocol_nonce,(unsigned long long)r->sequence,r->message,
-        (unsigned long long)r->begin,(unsigned long long)(r->dispatch_end?r->dispatch_end:now),(unsigned long long)now,r->outcome,delivery,r->sqlstate,(unsigned long long)r->sql_hash,r->statement,r->portal,(unsigned long long)protocol_dropped);
-    r->used=false;
-}
-static void protocol_exit(int code,Datum arg) {
-    int i;uint64 now=protocol_now();(void)arg;
-    if(!protocol_file)return;
-    for(i=0;i<TRACE_PENDING_LIMIT;++i)if(protocol_requests[i].used){
-        if(!protocol_requests[i].done && strcmp(protocol_requests[i].outcome,"succeeded")==0)protocol_requests[i].outcome=code?"terminated":"disconnected";
-        protocol_close_request(&protocol_requests[i],now,code?"process_exit":"disconnected");
-    }
-    fprintf(protocol_file,"{\"kind\":\"exit\",\"exit_code\":%d,\"requests_seen\":%llu,\"dropped_events\":%llu,\"end_ns\":%llu}\n",code,(unsigned long long)protocol_sequence,(unsigned long long)protocol_dropped,(unsigned long long)now);
-    fclose(protocol_file);protocol_file=NULL;
-}
-static bool protocol_open(void) {
-    const char *sink;char path[MAXPGPATH],folder[MAXPGPATH];size_t i;struct timespec mono,wall;
-    if(protocol_pid==MyProcPid)return protocol_file!=NULL;
-    protocol_pid=MyProcPid;
-    sink=cspark_query_trace_directory();if(!sink || !*sink)return false;
-    if(strlen(sink)>=sizeof(folder))return false;
-    strcpy(folder,sink);
-    for(i=1;folder[i];++i)if(folder[i]=='/'){folder[i]=0;(void)mkdir(folder,0700);folder[i]='/';}
-    (void)mkdir(folder,0700);
-    if(clock_gettime(CLOCK_MONOTONIC,&mono)!=0 || clock_gettime(CLOCK_REALTIME,&wall)!=0)return false;
-    protocol_origin=(uint64)mono.tv_sec*1000000000ULL+mono.tv_nsec;
-    protocol_epoch=(uint64)wall.tv_sec*1000000000ULL+wall.tv_nsec;protocol_nonce=protocol_epoch;
-    if(snprintf(path,sizeof(path),"%s/frontend-%d-%llu.jsonl",sink,MyProcPid,(unsigned long long)protocol_nonce)>=(int)sizeof(path))return false;
-    protocol_file=fopen(path,"w");if(!protocol_file)return false;
-    fprintf(protocol_file,"{\"kind\":\"backend\",\"version\":1,\"backend\":\"%d-%llu\",\"clock\":\"local_epoch_plus_monotonic\"}\n",MyProcPid,(unsigned long long)protocol_nonce);
-    return true;
-}
-static void protocol_event(const char *event,int message,const char *name,const char *parent) {
-    uint64 now;struct ProtocolRequest *r=NULL;int i;
-    if(previous_protocol_hook)previous_protocol_hook(event,message,name,parent);
-    if(strcmp(event,"exit")==0){if(protocol_pid==MyProcPid && protocol_file)protocol_exit(message,(Datum)0);return;}
-    if(!protocol_open())return;now=protocol_now();
-    if(strcmp(event,"receive")==0){
-        protocol_active=-1;++protocol_sequence;
-        for(i=0;i<TRACE_PENDING_LIMIT;++i)if(!protocol_requests[i].used){protocol_active=i;break;}
-        if(protocol_active<0){++protocol_dropped;return;}
-        r=&protocol_requests[protocol_active];memset(r,0,sizeof(*r));r->used=true;r->sequence=protocol_sequence;r->begin=now;r->message=message;r->outcome="succeeded";
-        if(protocol_writeable())fprintf(protocol_file,"{\"kind\":\"receive\",\"request_id\":\"%d-%llu-%llu\",\"begin_ns\":%llu}\n",MyProcPid,(unsigned long long)protocol_nonce,(unsigned long long)r->sequence,(unsigned long long)now);
-        if(message=='X'){r->outcome="terminated";r->done=true;r->dispatch_end=now;protocol_close_request(r,now,"no_response");}
-        fflush(protocol_file);return;
-    }
-    if(protocol_active>=0 && protocol_requests[protocol_active].used)r=&protocol_requests[protocol_active];
-    if(strcmp(event,"drain")==0 || strcmp(event,"transport_error")==0){
-        bool failed=strcmp(event,"transport_error")==0;
-        for(i=0;i<TRACE_PENDING_LIMIT;++i)if(protocol_requests[i].used){
-            protocol_requests[i].drained_at=now;
-            if(!(protocol_requests[i].done || failed))continue;
-            if(failed && !protocol_requests[i].done)protocol_requests[i].outcome="disconnected";
-            protocol_close_request(&protocol_requests[i],now,failed?"transport_error":"sent");
-        }
-        fflush(protocol_file);return;
-    }
-    if(!r)return;
-    if(strcmp(event,"sql")==0){
-        size_t count=0;r->sql_hash=14695981039346656037ULL;
-        if(name)while(count<1048576 && name[count]){r->sql_hash^=(unsigned char)name[count++];r->sql_hash*=1099511628211ULL;}
-        if(name && count==1048576 && name[count])++protocol_dropped;
-    } else if(strcmp(event,"parse")==0)protocol_hex(r->statement,name);
-    else if(strcmp(event,"bind")==0){protocol_hex(r->portal,name);protocol_hex(r->statement,parent);}
-    else if(strcmp(event,"execute")==0)protocol_hex(r->portal,name);
-    else if(strcmp(event,"dispatch_end")==0 || strcmp(event,"ignored")==0){
-        r->done=true;r->dispatch_end=now;
-        if(strcmp(event,"ignored")==0)r->outcome="ignored";
-        if((r->message=='H' && strcmp(r->outcome,"succeeded")==0) || strcmp(event,"ignored")==0)protocol_close_request(r,now,"no_response");
-        else if(r->message!='Q' && r->error_at && r->drained_at>=r->error_at)protocol_close_request(r,now,"sent");
-        protocol_active=-1;
-    } else if(strcmp(event,"error")==0){
-        unsigned int code=(unsigned int)message;
-        r->error_at=now;r->outcome=message==ERRCODE_QUERY_CANCELED?"cancelled":"failed";
-        for(i=0;i<5;++i){r->sqlstate[i]=(char)((code&0x3f)+'0');code>>=6;}r->sqlstate[5]=0;
-    }
-}
-void cspark_pg_trace_link(const void *session,const char *portal) {
-    char encoded[513];const char *id;struct ProtocolRequest *r;
-    if(!cspark_query_trace_enabled() || !session || !protocol_open() || protocol_active<0)return;
-    r=&protocol_requests[protocol_active];if(!r->used)return;
-    id=cspark_pg_session_operation(session);if(!id)return;protocol_hex(encoded,portal);
-    if(protocol_writeable())fprintf(protocol_file,"{\"kind\":\"link\",\"backend\":\"%d-%llu\",\"request_id\":\"%d-%llu-%llu\",\"operation_id\":\"%s\",\"portal\":\"%s\",\"at_ns\":%llu}\n",MyProcPid,(unsigned long long)protocol_nonce,MyProcPid,(unsigned long long)protocol_nonce,(unsigned long long)r->sequence,id,encoded,(unsigned long long)protocol_now());
-}
-void cspark_pg_trace_portal(const char *portal) {
-    char encoded[513];struct ProtocolRequest *r;
-    if(!cspark_query_trace_enabled() || !protocol_open() || protocol_active<0)return;
-    r=&protocol_requests[protocol_active];if(!r->used)return;protocol_hex(encoded,portal);
-    if(protocol_writeable())fprintf(protocol_file,"{\"kind\":\"portal\",\"backend\":\"%d-%llu\",\"request_id\":\"%d-%llu-%llu\",\"portal\":\"%s\",\"at_ns\":%llu}\n",MyProcPid,(unsigned long long)protocol_nonce,MyProcPid,(unsigned long long)protocol_nonce,(unsigned long long)r->sequence,encoded,(unsigned long long)protocol_now());
-}
-
-uint64 cspark_pg_phase_clock(void) {
-    const char *sink=cspark_query_trace_directory();struct timespec stamp;
-    if(!cspark_query_trace_enabled() || !sink || !*sink || clock_gettime(CLOCK_MONOTONIC,&stamp)!=0)return 0;
-    return (uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
-}
-void cspark_pg_phase_record(const char *phase,uint64 start) {
-    if(start){uint64 end=cspark_pg_phase_clock();if(end>=start){
-        struct timespec stamp;
-        if(cspark_query_trace_enabled() && clock_gettime(CLOCK_REALTIME,&stamp)==0){
-            uint64 wall=(uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
-            fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT " begin_unix_ns=" UINT64_FORMAT " end_unix_ns=" UINT64_FORMAT "\n",phase,end-start,wall-(end-start),wall);
-        }else fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT "\n",phase,end-start);
-    }}
-}
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_count_transition);
@@ -158,7 +14,7 @@ static planner_hook_type old_planner;
 static post_parse_analyze_hook_type old_analyze;
 static ProcessUtility_hook_type old_utility;
 char *cspark_master_endpoint=NULL;
-static char *last_write_operation=NULL;
+static char *last_write_operation=NULL,*last_query_id=NULL;
 int cspark_partition_count=2,cspark_batch_rows=256,cspark_batch_bytes=262144;
 void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("cspark: %s",message)));}
 void cspark_pg_abi_error(const CsparkPgError *e) {
@@ -224,8 +80,8 @@ void *cspark_pg_read_sources(const char **names,uint32_t count) {
     if(!rpc)cspark_pg_abi_error(&error);
     PG_TRY();{
         int state;const char *response=NULL;
-        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){uint64 wait_started=cspark_pg_phase_clock();
-            wait_source_rpc(rpc);cspark_pg_phase_record("source_rpc_wait",wait_started);}
+        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){
+            wait_source_rpc(rpc);}
 
         if(state<0)cspark_pg_abi_error(&error);
         context=cspark_pg_context(response,&error);if(!context)cspark_pg_abi_error(&error);
@@ -241,8 +97,8 @@ void *cspark_pg_describe_native(const CsparkPgQuery *query) {
         request=cspark_pg_adapt_native_analysis(query,&error);if(!request)cspark_pg_abi_error(&error);
         rpc=cspark_pg_describe_native_start(cspark_master_endpoint,GetUserNameFromId(GetUserId(),false),cspark_pg_plan_wire(request),&error);
         if(!rpc)cspark_pg_abi_error(&error);
-        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){uint64 wait_started=cspark_pg_phase_clock();
-            wait_source_rpc(rpc);cspark_pg_phase_record("native_describe_rpc_wait",wait_started);}
+        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){
+            wait_source_rpc(rpc);}
         if(state<0)cspark_pg_abi_error(&error);
         result=cspark_pg_native_analysis_result(response,&error);if(!result)cspark_pg_abi_error(&error);
     }PG_FINALLY();{
@@ -335,7 +191,7 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
     return cspark_pg_plan_business(query,text,options,params,old_planner);
 }
 void _PG_init(void){
-    if(cspark_query_trace_enabled()){previous_protocol_hook=pg_protocol_trace_hook;pg_protocol_trace_hook=protocol_event;}
+    DefineCustomStringVariable("cspark.last_query_id","Last confirmed master query identity",NULL,&last_query_id,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     external_preserve_explicit_casts=true;
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("cspark.last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);

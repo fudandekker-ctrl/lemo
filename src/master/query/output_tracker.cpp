@@ -6,14 +6,14 @@
 #include <stdexcept>
 
 namespace cspark {
-void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
+void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     if (!materializations_.plan_) throw std::invalid_argument("output tracker: query outputs released");
     for (auto id : stages) {
         if (ready(id)) throw std::invalid_argument("adaptive stage already complete");
         for (const auto &entry : latest_) if (entry.first.first == id)
             throw std::invalid_argument("adaptive stage has selected attempts");
     }
-    materializations_.replace_unstarted_tasks(plan, stages, telemetry, validated);
+    materializations_.replace_unstarted_tasks(plan, stages, validated);
 }
 namespace {
 void require(bool ok, const char *message) {

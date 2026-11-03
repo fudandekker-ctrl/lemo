@@ -1,3 +1,4 @@
+#include "cspark/result/cursor.hpp"
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
@@ -59,9 +60,27 @@ public:
 enum class TerminalRace { CancelFirst, PublishFirst, FailFirst, ExpireAfterPublish, WorkerCancelled };
 class TerminalWorker {
 public:
-    TerminalWorker(const fs::path &root, fs::path file, TerminalRace race, bool retention_fault=false, bool permanent_retention=false)
-        : file_(std::move(file)), race_(race), retention_fault_(retention_fault), permanent_retention_(permanent_retention), server_({"127.0.0.1",0},"127.0.0.1",root) {
+    TerminalWorker(const fs::path &root, fs::path file, TerminalRace race, bool retention_fault=false, bool permanent_retention=false, bool legacy=false)
+        : file_(std::move(file)), race_(race), retention_fault_(retention_fault), permanent_retention_(permanent_retention), legacy_(legacy), server_({"127.0.0.1",0},"127.0.0.1",root) {
         fixture_=std::make_unique<WorkerFixture>(server_,[this](uint8_t command,const std::string &payload) { return handle(command,payload); });
+        result_instance_=std::make_shared<DuckDBInstance>((root/"result-reader").string(),ExecutorResources{});
+        fixture_->read_result=[this](const wire::ReadResultRequest &request) {
+            std::shared_ptr<ResultCursor> reader;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                check(request.incarnation()==incarnation() && held_.count(request.key()),"fixture result lease unavailable");
+                auto &entry=result_readers_[{request.key(),request.cursor_id()}];
+                if(!entry)entry=std::make_shared<ResultCursor>(result_instance_,file_.string(),protobuf::from_wire(request.descriptor_()));
+                reader=entry;
+            }
+            return *reader->fetch_batch_shared(request.sequence());
+        };
+        fixture_->close_result=[this](const wire::CloseWorkerResultRequest &request) {
+            std::shared_ptr<ResultCursor> reader;
+            {std::lock_guard<std::mutex> lock(mutex_);auto found=result_readers_.find({request.key(),request.cursor_id()});
+                if(found!=result_readers_.end()){reader=std::move(found->second);result_readers_.erase(found);}}
+            if(reader)reader->close();
+        };
         server_.start();
     }
     ~TerminalWorker() { release();release_renewal(); }
@@ -104,10 +123,10 @@ private:
         // These fixtures vary result retention, not computation compatibility.
         const auto computation_protocols=" "+std::to_string(WorkerInventory{}.task_protocol)+" "+
             std::to_string(WorkerInventory{}.remote_protocol);
-        if(command==inventory_command && retention_fault_) {
+        if(command==inventory_command && !legacy_) {
             WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
             return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+                computation_protocols+" \"duckdb_hash_2_0_0\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 2"};
         }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
@@ -119,7 +138,7 @@ private:
             {std::lock_guard<std::mutex> lock(mutex_);result_=result;++submissions_;}
             server_.publish(key,file_);return {0,"accepted"};
         }
-        if(command==result_lease_command && retention_fault_) {
+        if(command==result_lease_command) {
             std::string verb;in>>verb;
             if(verb=="renew_query") {
                 std::unique_lock<std::mutex> lock(mutex_);renewal_entered_=true;wake_.notify_all();
@@ -139,7 +158,7 @@ private:
                 unsigned index=0;std::string digest,wire;in>>index>>std::quoted(digest)>>std::quoted(wire);
                 const auto manifest=decode_result_manifest(wire);
                 check(index==0 && result_ && encode_result_manifest(*result_)==wire,"retention fixture manifest mismatch");
-                if(!retention_failed_) {
+                if(retention_fault_ && !retention_failed_) {
                     retention_failed_=true;
                     return {static_cast<uint8_t>(permanent_retention_?1:2),"injected result retention failure"};
                 }
@@ -174,12 +193,13 @@ private:
             return {0,"closed"};
         }
         if(command==cancel_command)return {0,"accepted"};
-        if(command==attempt_timings_command)return {0,"CSPARK_ATTEMPT_TIMINGS 1 0"};
         throw std::runtime_error("unexpected terminal Worker RPC");
     }
+    std::shared_ptr<DuckDBInstance> result_instance_;
+    std::map<std::pair<std::string,std::string>,std::shared_ptr<ResultCursor>> result_readers_;
     fs::path file_;
     TerminalRace race_;
-    bool retention_fault_=false,retention_failed_=false,permanent_retention_=false;
+    bool retention_fault_=false,retention_failed_=false,permanent_retention_=false,legacy_=false;
     unsigned submissions_=0;
     std::map<std::string,std::string> held_;
     std::mutex mutex_;
@@ -230,7 +250,7 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
         [&](const NativeQuery &query,uint32_t,const std::string &) {
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
-    TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
+    TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst,false,false,true);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
     ConsumptionClient client(service.endpoint(),1000);
     const auto call=[&](const std::string &request){return client.service(cluster_request(request));};
@@ -284,7 +304,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     worker.release_renewal();
     // FIFO open is a deterministic slow diagnostic read. The reader remains
     // blocked until this scope opens its writer; status must progress first.
-    const auto events=session/client.query_id("renewing")/"coordinator-timings.json",saved=session/client.query_id("renewing")/"timings.saved";
+    const auto events=session/client.query_id("renewing")/"stage-statistics.txt",saved=session/client.query_id("renewing")/"statistics.saved";
     fs::rename(events,saved);check(::mkfifo(events.c_str(),0600)==0,"cannot create diagnostic gate");
     {
         struct ReadGate {

@@ -1,7 +1,6 @@
 #include "cspark/common/async_log.hpp"
 #include <regex>
 #include "cspark/optimizer/physical.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include <sstream>
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
@@ -77,22 +76,9 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     {
         auto multiple=tables;
         multiple.at("l").files.resize(4,multiple.at("l").files.front());
-        const char *old=std::getenv("CSPARK_QUERY_TRACE");
-        const std::optional<std::string> saved=old ? std::optional<std::string>(old) : std::nullopt;
-        setenv("CSPARK_QUERY_TRACE","1",1);
-        WallIntervals intervals;
-        CompiledQuery shared= [&] {
-            PlanningTraceContext context(intervals);
-            return compile_native_query(scan,multiple,3,options);
-        }();
-        if(saved)setenv("CSPARK_QUERY_TRACE",saved->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
+        CompiledQuery shared=compile_native_query(scan,multiple,3,options);
         check(shared.stages.size()==1 && shared.stages[0].tasks.size()==4 && shared.stages[0].native_variants.empty(),
             "identical computation changed per-file Task bindings");
-        std::ostringstream measured;intervals.write_json(measured);
-        const auto trace=measured.str();const std::string phase="planning.region_materialize";
-        const auto first=trace.find(phase);
-        check(first!=std::string::npos && trace.find(phase,first+phase.size())==std::string::npos,
-            "Region computation was rebuilt for each partition");
         validate_plan(shared);
     }
     scan.native_blocks[0].order = {{k,false,false}};
@@ -2340,8 +2326,6 @@ int main(int argc,char **argv) {
             tables.emplace("empty",empty);
             const auto left="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
             const auto right="read_parquet("+sql_string(r.string())+")";
-            std::optional<AdaptiveTraceConfiguration> trace_configuration;
-            if(group=="adaptive" || group=="adaptive-skew") trace_configuration.emplace(root);
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
                 WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

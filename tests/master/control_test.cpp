@@ -1603,7 +1603,6 @@ void scheduling_cycle(const fs::path &root) {
             std::cerr<<"cycle progress admitted="<<admitted<<" selected="<<selected
                 <<" reservations="<<reservations.size()<<" task_steps="<<stats.task_steps
                 <<" maximum_turn_steps="<<stats.maximum_turn_steps<<'\n';
-            query.control_timings()->write_json(std::cerr,0,query.control_timings()->now());
             std::cerr<<'\n';
             throw std::runtime_error("cycle did not finish");
         }

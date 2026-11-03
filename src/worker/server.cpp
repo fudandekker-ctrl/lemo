@@ -1,4 +1,4 @@
-#include "cspark/common/query_trace.h"
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
@@ -63,80 +63,6 @@ uint64_t broadcast_cache_limit() {
     const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
     return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
 }
-uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now() - start).count());
-}
-uint64_t wall_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
-// Optional local diagnostics: preserve real phase intervals, including fetch and execution
-// nesting, so parallel Worker elapsed time can be unioned rather than summed.
-struct AttemptIntervals {
-    struct Span { const char *phase; uint64_t begin, end; };
-    bool enabled = cspark_query_trace_enabled();
-    bool complete = true, include_attempt = true;
-    fs::path path;
-    TaskIdentity identity;
-    std::vector<Span> spans;
-    std::chrono::steady_clock::time_point origin = enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    uint64_t epoch = !enabled ? 0 : static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
-    uint64_t clock() const { return epoch + elapsed_ns(origin); }
-    void record(const char *phase, uint64_t begin, uint64_t end) noexcept {
-        if (!enabled) return;
-        try { if(spans.size()<100000) spans.push_back({phase,begin,end}); else complete=false; } catch (...) { complete=false; }
-    }
-    ~AttemptIntervals() {
-        if (!enabled) return;
-        if(include_attempt)record("attempt",epoch,clock());
-        try {
-            fs::create_directories(path.parent_path());
-            std::ofstream out(path);
-            out << "CSPARK_WORKER_INTERVALS 2 " << complete << ' ' << std::quoted(identity.query_id)
-                << ' ' << task_name(identity) << '\n';
-            for (const auto &span : spans) out << span.phase << ' ' << span.begin << ' ' << span.end << '\n';
-            out << "CSPARK_WORKER_END " << spans.size() << '\n';
-        } catch (...) { /* Missing/incomplete diagnostics never change task authority. */ }
-    }
-};
-struct PhaseTimer {
-    uint64_t &counter;
-    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    AttemptIntervals *intervals = nullptr;
-    const char *name = nullptr;
-    uint64_t begin = intervals && intervals->enabled ? intervals->clock() : 0;
-    ~PhaseTimer() {
-        counter += elapsed_ns(start);
-        if (begin) intervals->record(name,begin,intervals->clock());
-    }
-};
-struct AttemptMeasurement {
-    WorkerTimings &destination;
-    std::mutex &mutex;
-    WorkerTimings &attempt;
-    bool &ready;
-    uint64_t &finished_ms;
-    WorkerTimings value;
-    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    ~AttemptMeasurement() {
-        value.total_ns = elapsed_ns(start);
-        std::lock_guard<std::mutex> lock(mutex);
-        attempt=value;ready=true;finished_ms=wall_ms();
-        ++destination.completed_attempts;
-        destination.total_ns += value.total_ns;
-        destination.input_fetch_ns += value.input_fetch_ns;
-        destination.task_execute_ns += value.task_execute_ns;
-        destination.publication_ns += value.publication_ns;
-        destination.source_fetch_ns += value.source_fetch_ns;
-        destination.exchange_fetch_ns += value.exchange_fetch_ns;
-        destination.unknown_fetch_ns += value.unknown_fetch_ns;
-        destination.source_bytes += value.source_bytes;
-        destination.exchange_bytes += value.exchange_bytes;
-        destination.unknown_bytes += value.unknown_bytes;
-    }
-};
-
 Socket lock_worker_root(const fs::path &root) {
     fs::create_directories(root);
     Socket lock(::open((root / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
@@ -148,7 +74,7 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Timings, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, Resources, ResultLease };
     struct Request {
         std::string incarnation, lease_action, key, query, digest;
         TaskIdentity identity;
@@ -164,8 +90,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         WorkerCapacity capacity;
         WorkerInventory inventory;
         WorkerResourceStatus resources;
-        WorkerTimings timings;
-        wire::AttemptTimingsResponse attempt_timings;
         std::vector<std::string> hashes;
         RemoteStatus status;
     };
@@ -216,25 +140,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         uint64_t executions = 0;
         std::string detail;
         std::optional<uint32_t> failed_input;
-        WorkerTimings measurement;
-        bool measurement_ready=false, trace_queued_exported=false;
-        std::chrono::steady_clock::time_point trace_admitted{};
-        uint64_t started_ms=0, finished_ms=0, resource_revision=1;
+        std::string trace_parent;
+        uint64_t resource_revision=1;
     };
-    void trace_queued_cancelled(AttemptReceipt &entry) noexcept {
-        if(!cspark_query_trace_enabled() || entry.trace_queued_exported ||
-           entry.trace_admitted==std::chrono::steady_clock::time_point{})return;
-        entry.trace_queued_exported=true;
-        try {
-            AttemptIntervals trace;trace.include_attempt=false;
-            trace.identity=entry.identity;
-            trace.path=session_root/"execution-traces"/(remote_task_key(trace.identity)+".intervals");
-            const auto waited=std::chrono::duration_cast<std::chrono::nanoseconds>(trace.origin-entry.trace_admitted).count();
-            const auto end=trace.clock();
-            trace.record("queue",trace.epoch-waited,end);
-            trace.record("queued_cancelled",end,end);
-        }catch(...) {}
-    }
+
     fs::path root;
     const MaterializedShuffleMode output_mode = shuffle_storage_mode();
     const PartitionWriteMode write_mode = shuffle_write_mode();
@@ -328,7 +237,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     worker_detail::CancellationMarks closed_queries, cancelled_attempts;
     std::chrono::steady_clock::time_point next_mark_cleanup{};
     uint64_t total_executions = 0;
-    WorkerTimings timing_totals;
     // Acquire under mutex; all source-file reads finish before destruction.
     struct MetadataRead {
         Impl *owner;std::shared_ptr<AttemptReceipt> entry;
@@ -473,7 +381,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             closing_queries.count(entry.identity.query_id))return;
         require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.identity)]={registration,
-            {++next_observation_sequence,entry.identity,entry.state}};
+            {++next_observation_sequence,entry.identity,entry.state,entry.trace_parent}};
         if(task_status_callback)task_status_callback();
     }
     LogContext worker_context() const {
@@ -606,16 +514,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (status) throw std::invalid_argument(text);
             response.state = text;
         };
-        if (command == Operation::Timings) {
-            std::lock_guard<std::mutex> lock(mutex);
-            response.timings = timing_totals;
-            struct rusage usage{}; require(::getrusage(RUSAGE_SELF,&usage)==0,"cannot read Worker process CPU counters");
-            const auto cpu_ns=[](const timeval &value){return static_cast<uint64_t>(value.tv_sec)*1000000000ULL+static_cast<uint64_t>(value.tv_usec)*1000ULL;};
-            response.timings.process_user_ns = cpu_ns(usage.ru_utime);
-            response.timings.process_system_ns = cpu_ns(usage.ru_stime);
-            response.timings.process_cpu_available = true;
-            return response;
-        }
+
         if (call.incarnation != session) throw RpcStatusError({grpc::StatusCode::FAILED_PRECONDITION,"worker incarnation changed"});
         const auto rest = call.identity.query_id.empty() ? std::string{} : remote_task_key(call.identity);
         if (command == Operation::ResultLease) {
@@ -827,7 +726,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
                 if (entry.execution && entry.execution->executor) entry.execution->executor->request_stop();
                 if (entry.state == "queued") {
-                    entry.state = "cancelled";trace_queued_cancelled(entry);
+                    entry.state = "cancelled";
                     entry.artifacts->cleanup_pending = true;
                     release_execution(entry);
                 }
@@ -859,7 +758,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     const bool pre_cancelled=cancelled_attempts.contains(key);
                     if (!pre_cancelled && (!resources_ready() || running_attempts.size() >= execution_slots)) { reply(3, "worker execution capacity busy"); return response; }
                     auto entry = std::make_shared<AttemptReceipt>();
-                    if (cspark_query_trace_enabled()) entry->trace_admitted=std::chrono::steady_clock::now();
+                    entry->trace_parent=current_rpc_trace_parent();
                     entry->resource_revision=resource_status.revision;
                     entry->log_context=std::make_shared<const LogContext>(attempt_context(request));
                     entry->identity = request.spec.identity;
@@ -870,7 +769,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     entry->canonical = std::move(canonical);
                     if(pre_cancelled) {
                         entry->state="cancelled";entry->cancelled=true;entry->artifacts->cleanup_pending=true;
-                        trace_queued_cancelled(*entry);
+
                         release_execution(*entry);
                     }
                     receipts.emplace(key,entry);
@@ -906,7 +805,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
                 entry.state = "cancelled";entry.artifacts->cleanup_pending=true;
-                trace_queued_cancelled(entry);
+
                 release_execution(entry);
                 status_changed(entry);
                 retained_changed.notify_all();
@@ -914,15 +813,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             reply(0, "accepted"); return response;
         }
-        if(command==Operation::AttemptTimings) {
-            std::lock_guard<std::mutex> lock(mutex);
-            const auto found=receipts.find(rest);require(found!=receipts.end(),"unknown timing attempt");
-            const auto &entry=*found->second;const auto &t=entry.measurement;
-            auto &out=response.attempt_timings;
-            out.set_ready(entry.measurement_ready); out.set_started_ms(entry.started_ms); out.set_finished_ms(entry.finished_ms);
-            out.set_total_ns(t.total_ns); out.set_input_fetch_ns(t.input_fetch_ns); out.set_task_execute_ns(t.task_execute_ns); out.set_publication_ns(t.publication_ns);
-            return response;
-        }
+
         if (command == Operation::OutputMetadata) {
             try {
                 require(call.manifest.has_value(), "missing expected output");
@@ -1130,26 +1021,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             *response=protobuf::to_wire(value.resources);
         }, false);
     }
-    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *context,
-        const wire::Empty *request, wire::WorkerTimings *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
 
-
-            const auto value=handle(Operation::Timings,call);
-            *response=protobuf::to_wire(value.timings);
-        }, false);
-    }
-    grpc::ServerUnaryReactor *AttemptTimings(grpc::CallbackServerContext *context,
-        const wire::TaskRequest *request, wire::AttemptTimingsResponse *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
-            call.incarnation=request->incarnation();
-            call.identity=protobuf::from_wire(request->identity());
-            const auto value=handle(Operation::AttemptTimings,call);
-            *response=value.attempt_timings;
-        }, false);
-    }
     grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *context,
         const wire::OutputMetadataRequest *request, wire::OutputMetadataResponse *response) override {
         return transport.dispatch(context, [this,request,response] {
@@ -1212,16 +1084,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     }
 
     void execute(const std::shared_ptr<AttemptReceipt> &entry) {
-        AttemptIntervals intervals;
-        if (intervals.enabled) try {
-            intervals.identity = entry->identity;
-            intervals.path = session_root / "execution-traces" / (remote_task_key(intervals.identity) + ".intervals");
-            if (entry->trace_admitted != std::chrono::steady_clock::time_point{}) {
-                const auto waited=std::chrono::duration_cast<std::chrono::nanoseconds>(intervals.origin-entry->trace_admitted).count();
-                intervals.record("queue",intervals.epoch-waited,intervals.epoch);
-            }
-        }catch(...) {intervals.enabled=false;}
-        AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
+        RpcTraceContext trace_context(entry->trace_parent);
         auto check_cancel = [this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled || stopping) throw Cancelled();
@@ -1248,7 +1111,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto digest=entry->execution->request.input_sha256.find(index);
             require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
             if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
-                const auto began=std::chrono::steady_clock::now();
                 try {
                     auto local=transport.acquire_local_artifact(source.key,source.bytes);
                     if(local) {
@@ -1261,7 +1123,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         if(actual.bytes!=source.bytes || actual.sha256!=digest->second)
                             throw FetchFailure(index,"local Shuffle input digest differs from selected output");
                         runtime_inputs->add(index,block);cached_inputs.insert(index);
-                        measurement.value.exchange_fetch_ns+=elapsed_ns(began);measurement.value.exchange_bytes+=source.bytes;
                         continue;
                     }
                 } catch(const Cancelled &) {throw;}
@@ -1282,16 +1143,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
 
         {
-            PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             for (const auto &binding : entry->execution->request.broadcast_inputs) {
                 if(cached_inputs.count(binding.first))continue;
-                const auto start = std::chrono::steady_clock::now();
                 const auto &source = entry->execution->request.files[binding.first];
                 auto lease = broadcast_cache->acquire(spec.identity.query_id,
                     {binding.first, source, {}, binding.second}, read_budget, check_cancel, *entry->log_context);
                 if (!lease) continue;
-                measurement.value.exchange_fetch_ns += elapsed_ns(start);
-                measurement.value.exchange_bytes += source.bytes; // Logical consumption includes cache hits.
                 spec.inputs[binding.first].path = lease->path;
                 cached_inputs.insert(binding.first);
                 broadcast_leases.push_back(std::move(*lease));
@@ -1329,18 +1186,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
                 digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
         }
-        std::mutex measurements;
-        const auto finished = [&](uint32_t i, uint64_t elapsed, bool succeeded) {
-            std::lock_guard<std::mutex> lock(measurements);
-            const auto &file = entry->execution->request.files[i];
-            auto &fetch_ns = file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns;
-            auto &fetch_bytes = file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes;
-            fetch_ns += elapsed;
-            if (succeeded) fetch_bytes += file.bytes;
-        };
         {
-            PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
-            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, finished);
+            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, {});
         }
         auto executor = node->open_task();
         {
@@ -1362,13 +1209,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable",*entry->log_context);}
         std::vector<std::string> written_hashes;
         {
-            PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
             node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context);
         }
         auto result = accept_result(spec);
         std::vector<MaterializedShuffleBlock> blocks;
         {
-            PhaseTimer phase{measurement.value.publication_ns, std::chrono::steady_clock::now(), &intervals, "publication"};
             blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context);
         }
         {
@@ -1450,7 +1295,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     task_ready.wait(lock, [&] { return stopping || (i < execution_slots && !queue.empty()); });
                     if (stopping) return;
                     entry = queue.front(); queue.pop_front();
-                    entry->started_ms=wall_ms();entry->state = "running"; entry->execution->active = true; ++entry->executions; ++total_executions;
+                    entry->state = "running"; entry->execution->active = true; ++entry->executions; ++total_executions;
                     status_changed(*entry);
                 }
                 try { execute(entry); }
@@ -1500,7 +1345,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     if (entry.execution && entry.execution->executor) entry.execution->executor->request_stop();
                     if(entry.state=="queued") {
                         entry.state="cancelled";entry.artifacts->cleanup_pending=true;
-                        trace_queued_cancelled(entry);
+
                         release_execution(entry);
                     }
                 }
@@ -1554,8 +1399,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         entry.registration_retired=true;entry.cancelled=true;
         if (entry.execution && entry.execution->executor) entry.execution->executor->request_stop();
         if (entry.state=="queued") {
-            entry.state="cancelled";impl_->trace_queued_cancelled(entry);
-            entry.artifacts->cleanup_pending=true;
+            entry.state="cancelled";            entry.artifacts->cleanup_pending=true;
             impl_->release_execution(entry);
         }
     }

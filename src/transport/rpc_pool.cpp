@@ -1,3 +1,4 @@
+#include "cspark/transport/rpc_trace.hpp"
 #include "grpc_detail.hpp"
 #include "cspark/transport/client.hpp"
 
@@ -54,16 +55,12 @@ std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
     return permit;
 }
 void check_rpc_status(const grpc::Status &status) { check_status(status, true); }
-std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle, RpcLookupTrace *trace) {
+std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
     static std::mutex mutex;
     static std::map<std::string, Entry> channels;
-    const auto entered=std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(mutex);
-    const auto acquired=std::chrono::steady_clock::now();
-    if(trace)trace->lock_wait_ms=std::chrono::duration_cast<std::chrono::milliseconds>(acquired-entered).count();
     const auto key = endpoint.str() + (data ? "/data" : lifecycle ? "/lifecycle" : "/control");
     auto found = channels.find(key);
-    if(trace)trace->cache_hit=found!=channels.end()?1:0;
     if (found != channels.end()) {
         found->second.used = std::chrono::steady_clock::now();
         return found->second.channel;
@@ -73,10 +70,7 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
         auto oldest = std::min_element(channels.begin(), channels.end(), [](const auto &a, const auto &b) {
             return a.second.used < b.second.used;
         });
-        if(trace)trace->evicted_endpoint=oldest->first.substr(0,256);
-        const auto eviction_started=std::chrono::steady_clock::now();
-        channels.erase(oldest);
-        if(trace)trace->eviction_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-eviction_started).count();
+            channels.erase(oldest);
     }
     grpc::ChannelArguments arguments;
     arguments.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
@@ -86,17 +80,12 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
     arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
-    const auto create_started=std::chrono::steady_clock::now();
-    auto channel = grpc::CreateCustomChannel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments);
-    if(trace)trace->create_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-create_started).count();
+    auto channel = traced_channel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments);
     channels.emplace(key, Entry{channel, std::chrono::steady_clock::now()});
     return channel;
 }
-std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
-    return channel_for(endpoint, data, lifecycle, nullptr);
-}
-std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data, RpcLookupTrace *trace) {
-    return wire::Transport::NewStub(channel_for(endpoint, data, false, trace));
+std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data) {
+    return wire::Transport::NewStub(channel_for(endpoint, data, false));
 }
 void unary(const Endpoint &endpoint, int timeout_ms,
     const std::function<grpc::Status(std::shared_ptr<grpc::Channel>, grpc::ClientContext &)> &call, RpcClass kind) {

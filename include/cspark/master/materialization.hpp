@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/aqe_telemetry.hpp"
 
 #include "cspark/master/stage_statistics.hpp"
 #include <set>
@@ -65,7 +64,7 @@ class MaterializationState {
     void discard(uint32_t dataset);
     const Materialization *ready(uint32_t dataset) const;
     std::shared_ptr<const Materialization> snapshot(uint32_t dataset) const;
-    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
     // Uses only this owner's fixed plan; never revalidates the whole query graph.
     StageStatistics summarize_selected(uint32_t dataset, const MaterializedBlocks::Producers &selected) const;

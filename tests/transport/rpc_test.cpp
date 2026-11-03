@@ -1,3 +1,4 @@
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/async_log.hpp"
 #include "../rpc_fixture.hpp"
 #include "../../src/transport/grpc_detail.hpp"
@@ -36,6 +37,22 @@ void wait_for(const std::function<bool()> &predicate) {
         std::this_thread::sleep_for(1ms);
     }
 }
+class NotificationService : public wire::Cluster::CallbackService {
+    NetworkServer &server_;
+public:
+    explicit NotificationService(NetworkServer &server):server_(server){server.add_service(this);}
+    grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
+        const wire::TaskStatusUpdatesRequest *request,wire::Ack *response) override {
+        return server_.dispatch(context,[=] {
+            check(request->updates_size()==3,"notification batch changed");
+            for(const auto &update:request->updates()) {
+                const auto id=protobuf::from_wire(update.identity());
+                rpc_task_trace_link(update.trace_parent(),id.query_id,id.stage_id,id.task_id,id.attempt_id,update.state());
+            }
+            response->set_state("accepted");
+        },true);
+    }
+};
 class HeldService : public wire::Worker::CallbackService {
     struct Pending { grpc::ServerUnaryReactor *reactor; wire::Ack *response; };
     std::mutex mutex_;
@@ -232,8 +249,32 @@ int main(int argc,char **argv) {
                 }
                 return value;
             });
+        NotificationService notifications(*server);
         server->start();
         const auto endpoint = server->endpoint();
+        {
+            unsetenv("CSPARK_QUERY_TRACE");
+            check(new_rpc_trace_parent().empty(),"disabled trace allocated an identity");
+            const auto before=trace.str().size();
+            check(RpcClient(endpoint,3000).health()==server->incarnation(),"disabled tracing changed RPC");
+            drain_logging();check(trace.str().size()==before,"disabled RPC emitted trace");
+            setenv("CSPARK_QUERY_TRACE","1",1);
+            const auto parent=new_rpc_trace_parent();
+            check(valid_rpc_trace_parent(parent) && !valid_rpc_trace_parent("malformed"),"traceparent validation");
+            RpcTraceContext scope(parent);
+            check(RpcClient(endpoint,3000).health()==server->incarnation(),"traced health failed");
+        }
+        {
+            const auto first=new_rpc_trace_parent(),second=new_rpc_trace_parent();
+            RpcTraceContext context(first);
+            RpcTaskTraceLinks links({{first,"batch-query-a",1,2,0,"succeeded"},{second,"batch-query-b",3,4,1,"failed"}});
+            wire::TaskStatusUpdatesRequest request;
+            for(const auto &update:std::vector<TaskStatusUpdate>{{1,{"batch-query-a",1,2,0},"succeeded",first},
+                {2,{"batch-query-b",3,4,1},"failed",second},{3,{"legacy-query",0,0,0},"succeeded","invalid"}})
+                *request.add_updates()=protobuf::to_wire(update);
+            check(invoke_rpc<wire::Ack,wire::Cluster::Stub>(endpoint,3000,request,&wire::Cluster::Stub::TaskStatusUpdates).state()=="accepted",
+                "diagnostic context changed notification acceptance");
+        }
         check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
         configure_rpc_channel_cache(2);
         auto retained=transport_detail::channel_for(endpoint);
@@ -248,11 +289,12 @@ int main(int argc,char **argv) {
         bool invalid_capacity=false;
         try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
         check(invalid_capacity && rpc_channel_cache_capacity()==128,"invalid cache capacity changed configuration");
+        const auto before_serial = server->connection_stats().requests;
         const auto serial_started = std::chrono::steady_clock::now();
         std::cerr << "START 60000 serial RPCs\n";
         for (unsigned i = 0; i < 60000; ++i)
             check(FixtureClient(endpoint).health() == server->incarnation(), "health changed");
-        check(server->connection_stats().requests == 60001, "serial calls lost");
+        check(server->connection_stats().requests == before_serial+60000, "serial calls lost");
         std::cerr << "PASS 60000 serial RPCs ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - serial_started).count() << '\n';
         asynchronous_isolation(root, endpoint);
@@ -304,7 +346,7 @@ int main(int argc,char **argv) {
                 check(detail.find("endpoint=\""+endpoint.str()+"\"")!=std::string::npos &&
                     detail.find("key=\""+key+"\"")!=std::string::npos &&
                     detail.find("expected=200000 received=0 statuscode=5 watchdog_expired=0")!=std::string::npos &&
-                    detail.find("elapsed_ms=")!=std::string::npos && detail.find("peer=")!=std::string::npos &&
+                    detail.find("peer=")!=std::string::npos &&
                     detail.find("debug=")!=std::string::npos,"artifact failure lost route/status/progress context");
             }
             check(!fs::exists(root/(key+"-download")) && !fs::exists(root/(key+"-download.download")),
@@ -444,25 +486,44 @@ int main(int argc,char **argv) {
         check(FixtureClient(endpoint, 3000).health() == replacement.incarnation(), "channel failed to reconnect");
         replacement.stop(); replacement.join();
         drain_logging();
-        std::istringstream trace_lines(trace.str());std::string trace_line;unsigned trace_count=0,scoped_traces=0,unscoped_traces=0;
+        std::istringstream trace_lines(trace.str());std::string trace_line;
+        std::map<std::string,std::string> clients;
+        std::vector<std::pair<std::string,std::string>> servers;
+        std::set<std::string> server_ids;
+        bool deadline_seen=false,stream_seen=false,unobserved_seen=false;
+        std::vector<std::string> task_links;
+        const auto field=[](const std::string &line,const std::string &name) {
+            const auto key="\""+name+"\":\"";
+            const auto begin=line.find(key);
+            if(begin==std::string::npos)return std::string{};
+            const auto first=begin+key.size(),end=line.find('"',first);
+            return end==std::string::npos?std::string{}:line.substr(first,end-first);
+        };
         while(std::getline(trace_lines,trace_line)) {
-            check(!trace_line.empty() && trace_line.front()=='{' && trace_line.back()=='}',"artifact trace is not one JSON record");
-            check(trace_line.find("\"event\":\"artifact_stream_phase\"")!=std::string::npos &&
-                trace_line.find("\"level\":\"DEBUG\"")!=std::string::npos &&
-                trace_line.find("\"message\":")!=std::string::npos,"artifact trace lost common fields");
-            if(trace_line.find("\"key\":\"payload\"")!=std::string::npos) {
-                check(trace_line.find("\"request_id\":\"transport-request\"")!=std::string::npos &&
-                    trace_line.find("\"query_id\":\"transport-query\"")!=std::string::npos &&
-                    trace_line.find("\"stage_round\":7")!=std::string::npos,"artifact lost publisher context");
-                ++scoped_traces;
-            } else {
-                check(trace_line.find("request_id")==std::string::npos,"artifact stream leaked unrelated context");
-                ++unscoped_traces;
-            }
-            ++trace_count;
+            if(field(trace_line,"event")=="rpc_task_link")task_links.push_back(trace_line);
+            if(field(trace_line,"event")!="rpc_span")continue;
+            const auto identity=field(trace_line,"span_id"),trace_id=field(trace_line,"trace_id");
+            check(identity.size()==16 && trace_id.size()==32,"RPC trace identity malformed");
+            if(field(trace_line,"side")=="CLIENT")check(clients.emplace(identity,trace_id).second,"duplicate client terminal span");
+            else {servers.push_back({field(trace_line,"parent_span_id"),trace_id});server_ids.insert(identity);}
+            unobserved_seen|=trace_line.find("\"status_observed\":0")!=std::string::npos;
+            deadline_seen|=trace_line.find("\"grpc_status\":4")!=std::string::npos;
+            stream_seen|=field(trace_line,"method")=="/cspark.wire.Transport/Download";
         }
-        check(scoped_traces>0 && unscoped_traces>0,"scoped/unscoped artifact tracing not exercised");
-        check(trace_count>0,"artifact phase trace was not exercised");
+        unsigned paired=0;
+        for(const auto &server:servers)if(clients.count(server.first)) {
+            check(clients.at(server.first)==server.second,"RPC client/server trace mismatch");++paired;
+        }
+        std::set<std::string> linked_traces,linked_queries;
+        for(const auto &link:task_links) {
+            linked_traces.insert(field(link,"linked_trace_id"));linked_queries.insert(field(link,"query_id"));
+            const auto id=field(link,"span_id");
+            check(clients.count(id) || server_ids.count(id),
+                "batch notification link has no RPC context");
+        }
+        check(task_links.size()==4 && linked_traces.size()==2 && linked_queries==std::set<std::string>{"batch-query-a","batch-query-b"},
+            "batch notification merged different traces or accepted malformed context");
+        check(paired>0 && deadline_seen && stream_seen && unobserved_seen,"RPC trace missing pairing, deadline or stream lifecycle");
         fs::remove_all(root);
         std::cout << "PASS gRPC unary/concurrency/deadline/unknown-result/file-isolation/cancellation/restart\n";
         return 0;

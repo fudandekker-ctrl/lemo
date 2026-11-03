@@ -55,7 +55,6 @@ std::unique_ptr<cspark::FileIO> read_file_io(const std::string &storage, const f
     return std::make_unique<cspark::LocalFileIO>();
 }
 
-
 } // namespace
 
 int main(int argc, char **argv) {
@@ -84,19 +83,11 @@ int main(int argc, char **argv) {
             cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]), 3000);
             const auto incarnation = client.health();
             const auto stats = client.stats();
-            const auto timings = client.timings();
             if (client.health() != incarnation) throw std::runtime_error("Worker restarted during statistics read");
             std::cout << "{\"incarnation\":" << std::quoted(incarnation)
                       << ",\"files_sent\":" << stats.files_sent << ",\"bytes_sent\":" << stats.bytes_sent
                       << ",\"executions\":" << stats.executions
-                      << ",\"completed_attempts\":" << timings.completed_attempts << ",\"total_ns\":" << timings.total_ns
-                      << ",\"input_fetch_ns\":" << timings.input_fetch_ns << ",\"task_execute_ns\":" << timings.task_execute_ns
-                      << ",\"publication_ns\":" << timings.publication_ns
-                      << ",\"source_fetch_ns\":" << timings.source_fetch_ns << ",\"exchange_fetch_ns\":" << timings.exchange_fetch_ns
-                      << ",\"unknown_fetch_ns\":" << timings.unknown_fetch_ns << ",\"source_bytes\":" << timings.source_bytes
-                      << ",\"exchange_bytes\":" << timings.exchange_bytes << ",\"unknown_bytes\":" << timings.unknown_bytes
-                      << ",\"process_user_ns\":" << timings.process_user_ns << ",\"process_system_ns\":" << timings.process_system_ns
-                      << ",\"process_cpu_available\":" << (timings.process_cpu_available ? "true" : "false") << "}\n";
+                      << "}\n";
         } else if (argc == 4 && std::string(argv[1]) == "reclaim-s3-request") {
             cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
             const auto result = cspark::reclaim_s3_request(catalog, argv[3]);

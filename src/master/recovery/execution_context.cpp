@@ -2,7 +2,6 @@
 #include "cspark/master/planning.hpp"
 #include <iomanip>
 #include <sstream>
-#include "cspark/master/control_timings.hpp"
 
 namespace cspark {
 namespace {
@@ -32,8 +31,7 @@ template<class Writer> void revision_header(Writer &out, const AdaptiveResultPla
         for (const auto &id : binding.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
     }
 }
-uint64_t revision_size(const AdaptiveResultPlan &decision, AqeTelemetry *telemetry) {
-    AqeTelemetry::Scope payload_size(telemetry, AqeTelemetry::RecordPayloadEncode);
+uint64_t revision_size(const AdaptiveResultPlan &decision) {
     WireSizeCounter counter; revision_header(counter, decision);
     counter << decision.snapshot->wire_size().quoted() << '\n';
     return counter.size().bytes;
@@ -50,20 +48,16 @@ AdaptivePlanState::AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot
 std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const ExecutionPlan &current,
     uint32_t stage, const Materialization &source, const Materialization *secondary,
     const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
-    const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
-    AqeTelemetry *telemetry, ControlTimings *control) {
-    std::optional<ControlTimings::Scope> selection_timer;
-    if(control)selection_timer.emplace(*control,ControlTimings::AqeDecision);
+    const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit) {
     if(revisions_>=64)return {};
     const auto proof=validated_plan();
     const auto revision=revisions_;
     const auto source_evidence=materialization_evidence(source);
     const auto secondary_evidence=secondary?materialization_evidence(*secondary):std::string{};
     require(proof.matches(current,source.statistics.query_id),"adaptive current plan differs from live state");
-    AqeTelemetry::Scope candidate_timer(telemetry,AqeTelemetry::RecordCandidate);
     auto decision=physical && secondary ? replan_physical_stage(*physical,current,stage,source,*secondary,options,&proof) : std::nullopt;
     if(!decision)decision=select_adaptive_plan(current,stage,source,secondary,options,diagnostic,&proof);
-    candidate_timer.stop();
+
     if(!decision)return {};
     require(decision->snapshot && decision->snapshot->query()==query_, "missing candidate snapshot");
     AdaptivePlanRevision candidate{decision->snapshot, decision->revised_stages, decision->rule};
@@ -72,11 +66,9 @@ std::optional<AdaptivePlanRevision> AdaptivePlanState::select_and_append(const E
         source_evidence==materialization_evidence(source) &&
         secondary_evidence==(secondary?materialization_evidence(*secondary):std::string{}),
         "adaptive input changed during admission");
-    if(selection_timer)selection_timer->stop();
-    std::optional<ControlTimings::Scope> record_timer;
-    if(control)record_timer.emplace(*control,ControlTimings::AqeRecord);
+
     require(decision->query_id==query_ && decision->original_plan_sha256==original_sha256_,"adaptive source identity differs");
-    const auto payload_size=revision_size(*decision,telemetry);
+    const auto payload_size=revision_size(*decision);
     if(payload_size>adaptive_file_limit || payload_size>adaptive_total_limit-bytes_) {
         if(diagnostic)diagnostic->coalesce_reason="revision-budget";
         return {};

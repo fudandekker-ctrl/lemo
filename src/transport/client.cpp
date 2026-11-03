@@ -25,7 +25,6 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
     const std::function<void()> &check_cancelled) {
     if (check_cancelled) check_cancelled();
     require(valid_key(key), "invalid artifact key");
-    const auto started=std::chrono::steady_clock::now();
     grpc::ClientContext context;
     context.set_wait_for_ready(true);
     // A large artifact has an idle-progress timeout, not a short whole-file
@@ -58,26 +57,16 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
             changed.notify_one(); thread.join();
         }
     } progress(context, timeout_ms_);
-    const auto phase_ms=[&]{return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();};
-    RpcLookupTrace lookup;
-    const auto stub_begin_ms=phase_ms();
-    auto stub = stub_for(endpoint_, true, &lookup);
-    const auto stub_ready_ms=phase_ms();
-    int64_t call_begin_ms=-1,reader_ready_ms=-1,first_read_complete_ms=-1,first_data_ms=-1;
+    auto stub = stub_for(endpoint_, true);
     wire::ArtifactRequest request;
     request.set_key(key); request.set_expected_bytes(bytes);
     try {
-        call_begin_ms=phase_ms();
         auto reader = stub->Download(&context, request);
-        reader_ready_ms=phase_ms();
         wire::ArtifactChunk chunk;
         uint64_t remaining = bytes;
-        bool first_read=true;
         while (true) {
             const bool received=reader->Read(&chunk);
-            if(first_read){first_read_complete_ms=phase_ms();first_read=false;}
             if(!received)break;
-            if(first_data_ms<0)first_data_ms=phase_ms();
             progress.received();
             if (check_cancelled) check_cancelled();
             require(!chunk.data().empty() && chunk.data().size() <= 65536 && chunk.data().size() <= remaining,
@@ -95,13 +84,6 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
                 <<" key="<<std::quoted(key)<<" expected="<<bytes<<" received="<<(bytes-remaining)
                 <<" statuscode="<<static_cast<int>(status.error_code())
                 <<" watchdog_expired="<<(progress.expired.load()?1:0)
-                <<" stub_begin_ms="<<stub_begin_ms<<" stub_ready_ms="<<stub_ready_ms
-                <<" cache_hit="<<lookup.cache_hit<<" cache_lock_ms="<<lookup.lock_wait_ms
-                <<" cache_eviction_ms="<<lookup.eviction_ms<<" channel_create_ms="<<lookup.create_ms
-                <<" evicted_endpoint="<<std::quoted(lookup.evicted_endpoint)
-                <<" call_begin_ms="<<call_begin_ms<<" reader_ready_ms="<<reader_ready_ms
-                <<" first_read_complete_ms="<<first_read_complete_ms<<" first_data_ms="<<first_data_ms
-                <<" elapsed_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()
                 <<" peer="<<std::quoted(context.peer())<<" debug="<<std::quoted(debug)<<']';
             // Reuse the same status classifier; callbacks and local file errors
             // continue through the original catch/cleanup without translation.

@@ -113,7 +113,7 @@ void reader_contract(const std::filesystem::path &directory) {
         lease.reset();
         std::vector<ShuffleReadRequest> verified{{31,mirrored,directory/"verified-batch",expected}};
         unsigned successes=0;
-        reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input,uint64_t,bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
+        reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input, bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
         require(successes==1 && fingerprint_local_file(verified[0].destination).sha256==expected,"verified batch did not recover mirror");
         mirrored.fallback_key="corrupt";bool rejected=false;
         try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},&single_owner,expected);}
@@ -155,22 +155,22 @@ void reader_contract(const std::filesystem::path &directory) {
     for (uint32_t i = 0; i < 6; ++i) requests.push_back({i, file, directory/("prefetch-"+std::to_string(i))});
     std::mutex completion_mutex;
     std::set<uint32_t> completed;
-    reader.fetch_many(requests, budget, []{}, [&](uint32_t input, uint64_t, bool succeeded) {
+    reader.fetch_many(requests, budget, []{}, [&](uint32_t input, bool succeeded) {
         if (succeeded) { std::lock_guard<std::mutex> lock(completion_mutex); completed.insert(input); }
     });
     require(completed.size() == requests.size(), "prefetch lost a completed logical input");
     file.key = "missing";
     failed = false;
-    try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, uint64_t, bool){}); }
+    try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, bool){}); }
     catch (const ShuffleFetchFailure &error) { failed = error.input == 17; }
     require(failed, "prefetch lost FetchFailed input identity");
     file.key = "block";
     const auto digest = fingerprint_local_file(source).sha256;
-    reader.fetch_many({{19, file, directory/"digest-good", digest}}, budget, []{}, [](uint32_t, uint64_t, bool){});
+    reader.fetch_many({{19, file, directory/"digest-good", digest}}, budget, []{}, [](uint32_t, bool){});
     failed = false; bool accepted = false;
     try {
         reader.fetch_many({{20, file, directory/"digest-bad", std::string(64, 'a')}}, budget, []{},
-            [&](uint32_t, uint64_t, bool success) { accepted |= success; });
+            [&](uint32_t, bool success) { accepted |= success; });
     } catch (const ShuffleFetchFailure &error) { failed = error.input == 20; }
     require(failed && !accepted, "broadcast digest mismatch was counted as a successful input");
     {
@@ -250,7 +250,7 @@ void reader_contract(const std::filesystem::path &directory) {
         try {
             reader.fetch_many({{23, hashed, destination, fingerprint_local_file(large).sha256}}, budget, [&] {
                 if (std::filesystem::exists(destination) && ++validation_checks == 4) throw Cancelled();
-            }, [&](uint32_t, uint64_t, bool success) { success_reported |= success; });
+            }, [&](uint32_t, bool success) { success_reported |= success; });
         } catch (const Cancelled &) { hash_cancelled = true; }
         require(hash_cancelled && !success_reported && validation_checks == 4,
             "Shuffle checksum ignored mid-stream cancellation or reported success");
@@ -272,17 +272,7 @@ void reader_contract(const std::filesystem::path &directory) {
     require(cancelled && !std::filesystem::exists(interrupted) &&
         !std::filesystem::exists(interrupted.string()+".download"), "cancelled partial transfer leaked a file");
 }
-class TimingReply final : public cspark::wire::Worker::CallbackService {
-    cspark::NetworkServer &server_;
-public:
-    cspark::wire::WorkerTimings value;
-    explicit TimingReply(cspark::NetworkServer &server) : server_(server) { server_.add_service(this); }
-    ~TimingReply() { server_.stop(); server_.join(); }
-    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *context,
-        const cspark::wire::Empty *, cspark::wire::WorkerTimings *reply) override {
-        return server_.dispatch(context,[this,reply] { *reply=value; });
-    }
-};
+
 void shuffle_contract(const std::filesystem::path &directory) {
     using namespace cspark;
     namespace fs = std::filesystem;
@@ -290,20 +280,7 @@ void shuffle_contract(const std::filesystem::path &directory) {
     DuckDBExecutor executor(instance);
     reader_contract(directory);
     normal_shuffle_digest_contract(executor,directory);
-        // Current typed Worker RPC: parallel classified sums may exceed wall
-        // time, but remain bounded by the production client's four-reader limit.
-        for (unsigned scenario=0;scenario<4;++scenario) {
-            NetworkServer timings({"127.0.0.1",0},"127.0.0.1",directory/("timings-"+std::to_string(scenario)));
-            TimingReply reply(timings);
-            reply.value.set_completed_attempts(1); reply.value.set_total_ns(10);
-            reply.value.set_input_fetch_ns(2); reply.value.set_task_execute_ns(8);
-            reply.value.set_source_fetch_ns(scenario==1 ? 41 : 30);
-            if(scenario==2)reply.value.set_publication_ns(1);
-            if(scenario==3)reply.value.set_unknown_fetch_ns(11);
-            timings.start();bool accepted=false;
-            try { NetworkClient(timings.endpoint()).timings(); accepted=true; } catch(const std::exception &) {}
-            require(accepted==(scenario==0),"parallel fetch timing bounds validation");
-        }
+
 }
 
 }

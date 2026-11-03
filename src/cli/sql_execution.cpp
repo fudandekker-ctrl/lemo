@@ -1,4 +1,3 @@
-#include "cspark/common/planning_trace.hpp"
 #include "cspark/optimizer/physical.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/native_planning/physical.hpp"
@@ -31,25 +30,23 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     case JoinStrategy::BroadcastRight: optimizer.join_policy = physical::JoinSelectionPolicy::BroadcastRight; break;
     default: throw physical::InvalidPhysicalPlan("unknown Join selection policy");
     }
-    auto draft = trace_planning_call("planning.physical_optimize",[&]{return physical::optimize_physical_plan(std::move(build.plan), optimizer);});
+    auto draft = physical::optimize_physical_plan(std::move(build.plan), optimizer);
     physical::PhysicalPreparationOptions preparation;
-    preparation.hash_reuse = trace_planning_call("planning.hash_reuse_select",[&]{return physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);});
-    auto prepared = trace_planning_call("planning.physical_prepare",[&]{return physical::prepare_physical_plan(std::move(draft), preparation);});
-    auto partitioned = trace_planning_call("planning.partition_lower",[&]{return physical::lower_physical_partitions(prepared);});
+    preparation.hash_reuse = physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);
+    auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
+    auto partitioned = physical::lower_physical_partitions(prepared);
     ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
-    const auto reuse = trace_planning_call("planning.exchange_reuse_analyze",[&]{return analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options);});
+    const auto reuse = analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options);
     const auto verify = [&](const physical::PreparedPhysicalPlan &actual,
                             const physical::PartitionedPhysicalPlan &partitions, const ExchangeReuseAnalysis &proof) {
-        return trace_planning_call("planning.exchange_reuse_verify",[&]{return verify_native_exchange_reuse(*build.session,actual,partitions,proof,reuse_options);});
+        return verify_native_exchange_reuse(*build.session,actual,partitions,proof,reuse_options);
     };
-    const auto selected = trace_planning_call("planning.exchange_reuse_select",[&]{return physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);});
+    const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     std::map<physical::NodeId, physical::FragmentRequest> requests;
-    PlanningTraceScope stage_trace("planning.stage_lower");
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
         [&](const physical::FragmentRequest &request) { requests.insert_or_assign(request.node.id,request); return encode_native_region(*build.session, request); },
         physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
-    stage_trace.stop();
-    PlanningTraceScope aqe_trace("planning.aqe_templates");
+
     lowered.execution.strategy_reason += reuse.enabled ?
         " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
             " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
@@ -97,7 +94,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         if(region)envelopes.emplace(request->node.id,std::make_pair(std::move(program),stage.native_fragment->sources));
     }
     context->encode = [session,envelopes=std::move(envelopes)](const physical::FragmentRequest &request) {
-        auto encoded=trace_planning_call("planning.aqe_encode",[&]{return encode_native_region(*session,request);});
+        auto encoded=encode_native_region(*session,request);
         const auto envelope=envelopes.find(request.node.id);
         if(envelope!=envelopes.end()) {
             auto program=envelope->second.first;
@@ -117,7 +114,6 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         validate_native_task_fragment(encoded.fragment);return encoded;
     };
     for(auto it=context->regions.begin();it!=context->regions.end();) {
-        PlanningTraceScope check_trace("planning.aqe_template_check");
         const auto encoded=context->encode(it->second.request);
         if(!same_native_task_fragment(encoded.fragment,it->second.original))it=context->regions.erase(it);else ++it;
     }

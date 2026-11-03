@@ -38,33 +38,8 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         statistics=(job/'stage-statistics.txt').read_text()
         first_stage=next(shlex.split(line) for line in statistics.splitlines() if line.startswith('stage '))
         original_hash=first_stage[first_stage.index('plan_sha256')+1]
-        diagnostic=json.loads((job/'aqe-diagnostics.json').read_text())
-        assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
-        events=diagnostic['events'];rule='coalesce'
-        # Current coalesce accepts both unary aggregate and binary Join read groups.
-        # Both must prove their input snapshots, installation order and task reduction.
-        activated=[i for i,e in enumerate(events) if e['phase']=='activation' and e['outcome']=='completed']
-        assert activated and any(e['phase']=='candidate' and e['rule']==rule and e['outcome']=='selected' for e in events),diagnostic
-        assert not any(e['phase'] in ('publication','writer-install') for e in events),diagnostic
-        snapshots=[]
-        for index in activated:
-            event=events[index];scope=lambda e:e['stage']==event['stage'] and e['revision']==event['revision']
-            selected=[e for e in events[:index] if scope(e) and e['phase']=='candidate' and e['rule']==rule and e['outcome']=='selected']
-            inputs=[e for e in events[:index] if scope(e) and e['phase']=='input-snapshot' and e['outcome']=='observed']
-            assert selected and len(inputs)==(2 if join else 1) and all(e['source_stage'] is not None and e['generation']>0 and e['blocks']>0 for e in inputs),diagnostic
-            previous=-1
-            for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
-                completed=[i for i,e in enumerate(events[:index]) if scope(e) and e['phase']==phase and e['outcome']=='completed']
-                assert len(completed)==1 and previous<completed[0],(phase,diagnostic)
-                previous=completed[0]
-            snapshots.extend(inputs)
         evidence=root/label;shutil.copytree(job,evidence)
         (evidence/'observed-plan.txt').write_text(original_text)
-        diagnostic=json.loads((evidence/'aqe-diagnostics.json').read_text())
-        assert diagnostic['advisory'] and diagnostic['version']==1 and diagnostic['omitted']==0,diagnostic
-        events=diagnostic['events'];rule='coalesce'
-        choices=[e for e in events if e['phase']=='candidate' and e['outcome']=='selected' and e['rule']==rule]
-        assert choices,diagnostic
         original_tasks={};stage=None
         # Parse only top-level plan records; quoted LocalPlans contain SQL.
         for line in original_text.splitlines():
@@ -76,23 +51,11 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
                 stage=int(line.split()[1]);effective_tasks[stage]=0;effective_selected[stage]=[]
             elif line.startswith('selected '):
                 effective_tasks[stage]+=1;effective_selected[stage].append(tuple(map(int,line.split()[1:])))
-        for choice in choices:
-            consumer=choice['stage'];revision=choice['revision']
-            choice_activated=[i for i,e in enumerate(events) if e['stage']==consumer and e['revision']==revision and e['phase']=='activation' and e['outcome']=='completed']
-            assert len(choice_activated)==1,diagnostic
-            before=events[:choice_activated[0]]
-            for phase in ('proof-validation','output-install','stage-install','coordinator-install'):
-                assert any(e['stage']==consumer and e['revision']==revision and e['phase']==phase and e['outcome']=='completed' for e in before),(phase,diagnostic)
-            choice_snapshots=[e for e in before if e['stage']==consumer and e['revision']==revision and e['phase']=='input-snapshot']
-            assert len(choice_snapshots)==(2 if join else 1),choice_snapshots
-            for snapshot in choice_snapshots:
-                producer=snapshot['source_stage']
-                assert snapshot['generation']>0 and snapshot['blocks']>0,snapshot
-                assert effective_tasks[producer]==original_tasks[producer],(original_tasks,effective_tasks)
-            assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
-
+        reduced=[stage for stage,count in effective_tasks.items() if count<original_tasks[stage]]
+        assert reduced,(original_tasks,effective_tasks)
+        assert all(count<=original_tasks[stage] for stage,count in effective_tasks.items()),(original_tasks,effective_tasks)
         proof_hashes={name:hashlib.sha256((evidence/name).read_bytes()).hexdigest()
-                      for name in ('observed-plan.txt','aqe-diagnostics.json')}
+                      for name in ('observed-plan.txt','stage-statistics.txt')}
         client.socket.sendall(execute_aqe(0)+packet(b'H'))
         aqe_rest,errors,_,kind=client.read_until(b's')
         assert not errors and kind==b'C',(errors,kind)
@@ -113,8 +76,8 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
             'sql':aqe_sql,'rows':len(aqe_expected),'partitions':3,'original_sha256':original_hash,
             'selected':effective_selected,'original_tasks':original_tasks,'effective_tasks':effective_tasks,
             'advisory_sha256':proof_hashes,'workers':[worker_endpoint,peer_endpoint],'evidence':str(evidence),
-            'activation': [events[i] for i in activated], 'input_snapshots':snapshots,
+            'reduced_stages':reduced,
             'unsupported_resume':str(replay),
-            'verification_scope':'live Portal rows, candidate/input/proof/install/activation diagnostics; no disk attempt replay authority'},indent=2)+'\n')
+            'verification_scope':'live Portal rows and selected Task-domain reduction; no internal phase attribution or disk replay authority'},indent=2)+'\n')
     check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
     check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)

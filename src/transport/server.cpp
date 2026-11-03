@@ -1,3 +1,4 @@
+#include "cspark/transport/rpc_trace.hpp"
 #include "cspark/common/query_trace.h"
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
@@ -112,7 +113,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         std::function<void()> work,bool lifecycle_work=false) {
         auto *reactor = context->DefaultReactor();
         auto &pool = lifecycle_work ? lifecycle : controls;
-        if (stopping || !pool.submit([this, context, reactor, work = std::move(work)] {
+        if (stopping || !pool.submit([this, context, reactor, work = std::move(work), trace = server_rpc_trace_parent(context)] {
+            RpcTraceContext trace_context(trace);
             ++active;
             grpc::Status status;
             if (context->IsCancelled()) status = {grpc::StatusCode::CANCELLED, "request cancelled before dispatch"};
@@ -156,30 +158,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         wire::ArtifactChunk chunk;
         bool held = false;
         std::atomic<bool> cancelled{false};
-        bool trace=false;
-        std::shared_ptr<const LogContext> log_context;
-        void trace_phase(const char *phase) const noexcept {
-            if(!trace)return;
-            capture_log([&] {
-                LogRecord record("transport", "artifact_server", "DEBUG", "artifact_stream_phase");
-                if(log_context)record.context(*log_context);
-                if(!log_context || log_context->incarnation.empty())record.field("incarnation", owner.session);
-                record.field("message", "").field("phase", phase).field("endpoint", owner.address.str())
-                    .field("key", key.substr(0,128)).field("server_incarnation", owner.session)
-                    .field("steady_ms", static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count()));
-                emit_log(std::clog, std::move(record));
-            });
-        }
         FileStream(Impl &server, const wire::ArtifactRequest &request)
             : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
-            trace=cspark_query_trace_enabled();
-            if(trace) {
-                std::lock_guard<std::mutex> lock(owner.mutex);
-                const auto found=owner.objects.find(key);
-                if(found!=owner.objects.end())log_context=found->second.log_context;
-            }
-            trace_phase("entry");
             if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});
                 return;
@@ -191,7 +171,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "file dispatch queue full"});
         }
         void next(bool initial) {
-            if(initial)trace_phase("first_dispatch");
+
             try {
                 if (cancelled || owner.stopping) {
                     Finish({grpc::StatusCode::CANCELLED, "artifact transfer cancelled"}); return;
@@ -257,6 +237,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     void start() {
         require(!stopping && !server, "server already started or stopped");
         grpc::ServerBuilder builder;
+        install_rpc_trace(builder);
         builder.SetMaxReceiveMessageSize(static_cast<int>(metadata_limit + 1024));
         builder.SetMaxSendMessageSize(static_cast<int>(metadata_limit + 1024));
         // Each advertised endpoint identifies exactly one live incarnation.

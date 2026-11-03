@@ -149,7 +149,7 @@ void external_cluster_contract(const fs::path &diagnostics) {
         require(hosts.insert(worker.host).second,"external Workers must be on distinct hosts");
         NetworkClient client(worker,3000); const auto session=client.health();
         require(client.inventory(session).active_attempts.empty(),"external Worker already has active attempts");
-        sessions.push_back(session); before_bytes+=client.timings().exchange_bytes;
+        sessions.push_back(session); before_bytes+=client.stats().bytes_sent;
     }
     require(fs::create_directory(root),"external fixture exists");
     DuckDBExecutor executor((root/"spill").string());
@@ -196,15 +196,15 @@ void external_cluster_contract(const fs::path &diagnostics) {
         NetworkClient client(workers[i],3000);
         require(client.health()==sessions[i],"external Worker restarted");
         require(client.inventory(sessions[i]).active_attempts.empty(),"external query retained active attempts");
-        after_bytes+=client.timings().exchange_bytes;
+        after_bytes+=client.stats().bytes_sent;
     }
     require(after_bytes>before_bytes,"external queries transferred no Shuffle data");
     std::ofstream summary(diagnostics/"cluster-summary.json");
     summary<<"{\"hosts\":3,\"queries\":2,\"selected_attempts\":"<<selected
-        <<",\"exchange_bytes\":"<<after_bytes-before_bytes<<"}\n";
+        <<",\"transport_bytes\":"<<after_bytes-before_bytes<<"}\n";
     require(bool(summary),"cannot save external acceptance summary");
     summary.close();fs::remove_all(root);
-    std::cout<<"PASS external three-host Shuffle exchange_bytes="<<after_bytes-before_bytes<<std::endl;
+    std::cout<<"PASS external three-host Shuffle transport_bytes="<<after_bytes-before_bytes<<std::endl;
 }
 // Exercise the same fixed Join DAG locally when no external deployment is configured.
 void native_join_contract(const fs::path &root) {

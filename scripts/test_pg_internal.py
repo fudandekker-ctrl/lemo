@@ -275,6 +275,7 @@ def main():
             client.read_until(b'Z')
             query(insert)
             assert client.tags == ['INSERT 0 3'], client.tags
+            assert query('SHOW cspark.last_query_id')[0][0].startswith('q-')
             assert head() == revision + 1 and oracle() == source_bag
             assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
             # Re-executing a prepared statement is a new operation; same Portal Execute is not.
@@ -288,8 +289,16 @@ def main():
             for command in ['submit_write_plan', 'write_result']:
                 master_proxy.drops[command] = 1
                 before = head()
-                query(insert)
-                assert client.tags == ['INSERT 0 3'] and head() == before + 1
+                if command=='submit_write_plan':
+                    failed(insert,'08007')
+                    deadline=time.monotonic()+20
+                    while head()==before:
+                        assert time.monotonic()<deadline,'unknown submission never reached its original commit'
+                        time.sleep(.02)
+                else:
+                    query(insert)
+                    assert client.tags == ['INSERT 0 3']
+                assert head() == before + 1
                 expected += source_bag
                 assert oracle() == expected
             native_proxy.dropped = False
@@ -367,8 +376,7 @@ def main():
                             for ep in (worker_endpoint, second_endpoint)}
             for ep, counters in worker_stats.items():
                 assert all(counters[key] > 0 for key in
-                           ('completed_attempts', 'exchange_bytes', 'bytes_sent')), (ep, counters)
-                assert counters['source_bytes'] == 0 and counters['source_fetch_ns'] == 0, (ep, counters)
+                           ('executions', 'bytes_sent')), (ep, counters)
             # Query cleanup and the latest heartbeat inventory are independent.
             # Require both Workers to converge, rather than treating a stale
             # activity snapshot as an immediate resource leak.

@@ -96,11 +96,11 @@ public:
         const std::string &expected_sha256 = {}) const;
     // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
     // All readers join before returning/throwing; first failure retains input ID.
-    // finished(index, elapsed_ns, succeeded) can run concurrently; caller
+    // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
         const std::function<void()> &check_cancelled,
-        const std::function<void(uint32_t, uint64_t, bool)> &finished) const;
+        const std::function<void(uint32_t, bool)> &finished) const;
 
 };
 } // namespace cspark

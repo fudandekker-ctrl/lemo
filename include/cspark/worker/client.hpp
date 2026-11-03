@@ -23,8 +23,6 @@ class NetworkClient : public RpcClient {
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe);
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
-    WorkerTimings timings();
-    WorkerAttemptTimings attempt_timings(const std::string &incarnation, const TaskIdentity &id);
     WorkerCapacity capacity(const std::string &incarnation);
     WorkerInventory inventory(const std::string &incarnation);
     WorkerResourceStatus resources(const std::string &incarnation);

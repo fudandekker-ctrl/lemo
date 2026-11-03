@@ -22,7 +22,7 @@
 - runner 在实际 SQL 请求之外读取独占 Worker 的前后计数器、保留 compile 诊断的 BoundPlan。
   每次使用新集群；对照相同 Worker incarnation、attempt 数量和时间总和，显式报告缺采。
 
-`python3 scripts/summarize_query_cycles.py RUN` 生成 `query-cycles.json/md`。
+历史文件汇总工具（已移除） 生成 `query-cycles.json/md`。
 Worker execute 是所有任务的墙钟累计，不是纯算子 CPU。任务开始/结束时间的区间并集包含取数/
 等待/执行等，毫秒精度、system clock，仅本次单机场景可作近似；不是跨机时钟协议或 DAG 关键路径。
 request 减 Gateway session 仍包括 PG/adapter、helper 构造解码及其他边界，不能全部命名为 PG planning。

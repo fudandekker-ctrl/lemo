@@ -399,6 +399,7 @@ wire::TaskStatusUpdate to_wire(const TaskStatusUpdate &value) {
     result.set_sequence(value.sequence);
     *result.mutable_identity() = to_wire(value.identity);
     result.set_state(value.state);
+    result.set_trace_parent(value.trace_parent);
     return result;
 }
 TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value) {
@@ -406,42 +407,8 @@ TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value) {
     decoded.sequence = value.sequence();
     decoded.identity = from_wire(value.identity());
     decoded.state = value.state();
+    if (value.trace_parent().size()==55) decoded.trace_parent=value.trace_parent();
     return decoded;
 }
-wire::WorkerTimings to_wire(const WorkerTimings &value) {
-    wire::WorkerTimings result;
-    result.set_completed_attempts(value.completed_attempts);
-    result.set_total_ns(value.total_ns);
-    result.set_input_fetch_ns(value.input_fetch_ns);
-    result.set_task_execute_ns(value.task_execute_ns);
-    result.set_publication_ns(value.publication_ns);
-    result.set_source_fetch_ns(value.source_fetch_ns);
-    result.set_exchange_fetch_ns(value.exchange_fetch_ns);
-    result.set_unknown_fetch_ns(value.unknown_fetch_ns);
-    result.set_source_bytes(value.source_bytes);
-    result.set_exchange_bytes(value.exchange_bytes);
-    result.set_unknown_bytes(value.unknown_bytes);
-    result.set_process_user_ns(value.process_user_ns);
-    result.set_process_system_ns(value.process_system_ns);
-    result.set_process_cpu_available(value.process_cpu_available);
-    return result;
-}
-WorkerTimings from_wire(const wire::WorkerTimings &value) {
-    WorkerTimings decoded{};
-    decoded.completed_attempts = value.completed_attempts();
-    decoded.total_ns = value.total_ns();
-    decoded.input_fetch_ns = value.input_fetch_ns();
-    decoded.task_execute_ns = value.task_execute_ns();
-    decoded.publication_ns = value.publication_ns();
-    decoded.source_fetch_ns = value.source_fetch_ns();
-    decoded.exchange_fetch_ns = value.exchange_fetch_ns();
-    decoded.unknown_fetch_ns = value.unknown_fetch_ns();
-    decoded.source_bytes = value.source_bytes();
-    decoded.exchange_bytes = value.exchange_bytes();
-    decoded.unknown_bytes = value.unknown_bytes();
-    decoded.process_user_ns = value.process_user_ns();
-    decoded.process_system_ns = value.process_system_ns();
-    decoded.process_cpu_available = value.process_cpu_available();
-    return decoded;
-}
+
 } // namespace cspark::protobuf

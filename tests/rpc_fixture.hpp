@@ -107,7 +107,7 @@ public:
             in.end();auto value=client.observe();out<<"CSPARK_OBSERVATIONS 2 "<<value.observed_at_ms()<<' '<<value.queries_size();
             for(const auto &q:value.queries())out<<'\n'<<test_rpc::quote(q.id())<<' '<<test_rpc::quote(q.state())<<' '<<test_rpc::quote(q.phase())<<' '
                 <<q.created_ms()<<' '<<q.started_ms()<<' '<<q.finished_ms()<<' '<<test_rpc::quote(q.detail())<<' '<<test_rpc::quote(q.execution_plan())<<' '
-                <<test_rpc::quote(q.events())<<' '<<test_rpc::quote(q.coordinator_timings())<<' '<<test_rpc::quote(q.stage_statistics())<<' '<<test_rpc::quote(q.task_timings());return label_text(out.str());
+                <<test_rpc::quote(q.events())<<' '<<test_rpc::quote(std::string{})<<' '<<test_rpc::quote(q.stage_statistics())<<' '<<test_rpc::quote(std::string{});return label_text(out.str());
         }
         if(command=="sources") {
             in.end();auto value=client.sources();out<<"CSPARK_SOURCES 1 "<<value.sources_size();
@@ -167,6 +167,14 @@ class WorkerFixture : public wire::Worker::CallbackService {
         if(result.status)throw std::invalid_argument(result.body);return result.body;
     }
 public:
+    std::function<wire::ResultBatch(const wire::ReadResultRequest &)> read_result;
+    std::function<void(const wire::CloseWorkerResultRequest &)> close_result;
+    grpc::ServerUnaryReactor *ReadResult(grpc::CallbackServerContext *c,const wire::ReadResultRequest *q,wire::FetchBatchResponse *r) override {
+        return dispatch(c,[=]{wire_text::require(bool(read_result),"fixture result reader missing");r->set_sequence(q->sequence());*r->mutable_batch()=read_result(*q);});
+    }
+    grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *c,const wire::CloseWorkerResultRequest *q,wire::Ack *r) override {
+        return dispatch(c,[=]{if(close_result)close_result(*q);r->set_state("closed");});
+    }
     WorkerFixture(NetworkServer &server,std::function<RpcResponse(uint8_t,const std::string &)> handler):server_(server),handler_(std::move(handler)){server.add_service(this);}
     ~WorkerFixture(){server_.stop();server_.join();}
     grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *c,const wire::WorkerSession *q,wire::WorkerInventory *r) override {
@@ -199,49 +207,6 @@ public:
         return dispatch(c,[=]{std::ostringstream out;out<<"hold "<<q->lease_ms()<<' '<<q->output()<<' '<<test_rpc::quote(q->sha256())<<' '<<test_rpc::quote(encode_result_manifest(protobuf::from_wire(q->result())));r->set_state(call(worker_rpc::result_lease_command,q->incarnation(),out.str()));});
     }
 
-static WorkerTimings timings_value(const std::string &reply) {
-    std::istringstream in(reply);
-    std::string magic, version, count, total, fetch, execute, publish;
-    wire_text::require(bool(in >> magic >> version >> count >> total >> fetch >> execute >> publish) &&
-        magic == "CSPARK_WORKER_TIMINGS" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "bad timings response");
-    WorkerTimings result{wire_text::integer(count, UINT64_MAX), wire_text::integer(total, UINT64_MAX), wire_text::integer(fetch, UINT64_MAX),
-        wire_text::integer(execute, UINT64_MAX), wire_text::integer(publish, UINT64_MAX)};
-    if (version == "2" || version == "3" || version == "4" || version == "5") {
-        std::string source_ns, exchange_ns, unknown_ns, source_bytes, exchange_bytes, unknown_bytes;
-        wire_text::require(bool(in >> source_ns >> exchange_ns >> unknown_ns >> source_bytes >> exchange_bytes >> unknown_bytes), "missing classified timings");
-        result.source_fetch_ns = wire_text::integer(source_ns, UINT64_MAX); result.exchange_fetch_ns = wire_text::integer(exchange_ns, UINT64_MAX);
-        result.unknown_fetch_ns = wire_text::integer(unknown_ns, UINT64_MAX); result.source_bytes = wire_text::integer(source_bytes, UINT64_MAX);
-        result.exchange_bytes = wire_text::integer(exchange_bytes, UINT64_MAX); result.unknown_bytes = wire_text::integer(unknown_bytes, UINT64_MAX);
-    } else result.unknown_fetch_ns = result.input_fetch_ns;
-    if (version == "3" || version == "4" || version == "5") {
-        std::string user, system;
-        wire_text::require(bool(in >> user >> system), "missing process CPU counters");
-        result.process_user_ns = wire_text::integer(user, UINT64_MAX);
-        result.process_system_ns = wire_text::integer(system, UINT64_MAX);
-        result.process_cpu_available = true;
-    }
-    wire_text::finish(in);
-    // v5 also permits downloads hidden behind execution. Outer phases remain
-    // disjoint; classified counters are elapsed sums from at most four readers.
-    const auto fetch_wall = version == "5" ? result.input_fetch_ns +
-        std::min(result.task_execute_ns, UINT64_MAX - result.input_fetch_ns) : result.input_fetch_ns;
-    const auto fetch_limit = (version == "4" || version == "5") ?
-        (fetch_wall > UINT64_MAX/4 ? UINT64_MAX : fetch_wall*4) : fetch_wall;
-    wire_text::require(result.source_fetch_ns <= fetch_limit && result.exchange_fetch_ns <= fetch_limit - result.source_fetch_ns &&
-        result.unknown_fetch_ns <= fetch_limit - result.source_fetch_ns - result.exchange_fetch_ns, "invalid classified fetch timings");
-    wire_text::require(result.input_fetch_ns <= result.total_ns && result.task_execute_ns <= result.total_ns - result.input_fetch_ns &&
-        result.publication_ns <= result.total_ns - result.input_fetch_ns - result.task_execute_ns, "overlapping timing totals");
-    return result;
-}
-    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *c,const wire::Empty *,wire::WorkerTimings *r) override {
-        return dispatch(c,[=]{auto response=handler_(worker_rpc::timings_command,"");if(response.status)throw std::invalid_argument(response.body);*r=protobuf::to_wire(timings_value(response.body));});
-    }
-    grpc::ServerUnaryReactor *AttemptTimings(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::AttemptTimingsResponse *r) override {
-        return dispatch(c,[=]{std::istringstream in(call(worker_rpc::attempt_timings_command,q->incarnation(),remote_task_key(protobuf::from_wire(q->identity()))));
-            std::string magic;unsigned version;bool ready;wire_text::require(bool(in>>magic>>version>>ready) && magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"fixture timings");r->set_ready(ready);
-            uint64_t start=0,end=0,total=0,fetch=0,execute=0,publish=0;in>>start>>end>>total>>fetch>>execute>>publish;
-            r->set_started_ms(start);r->set_finished_ms(end);r->set_total_ns(total);r->set_input_fetch_ns(fetch);r->set_task_execute_ns(execute);r->set_publication_ns(publish);});
-    }
     grpc::ServerUnaryReactor *RenewResult(grpc::CallbackServerContext *c,const wire::ResultLeaseRequest *q,wire::Ack *r) override {
         return dispatch(c,[=]{std::ostringstream out;out<<"renew ";out<<q->lease_ms()<<' ';out<<test_rpc::quote(q->key());r->set_state(call(worker_rpc::result_lease_command,q->incarnation(),out.str()));});
     }

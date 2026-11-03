@@ -46,20 +46,19 @@ std::map<uint32_t, std::set<uint32_t>> DAGScheduler::replacement_tasks(
     return replacements;
 }
 void DAGScheduler::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
-    const std::function<void()> &install_outputs, AqeTelemetry *telemetry) {
+    const std::function<void()> &install_outputs) {
     require(bool(install_outputs), "missing adaptive output installation");
-    AqeTelemetry::Scope lifecycle(telemetry, AqeTelemetry::LifecycleUpdate);
     auto replacements = replacement_tasks(plan, stages);
-    lifecycle.stop();
+
     install_outputs();
     // All stage IDs and domains were checked above. The callback cannot dispatch
     // work or change DAG facts; commit the prepared sets without rebuilding them.
     for (auto &entry : replacements) stages_.at(entry.first).tasks.swap(entry.second);
 }
 void DAGScheduler::replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSnapshot> plan,
-    const std::vector<uint32_t> &stages, const std::function<void()> &install_outputs, AqeTelemetry *telemetry) {
+    const std::vector<uint32_t> &stages, const std::function<void()> &install_outputs) {
     require(bool(plan), "missing adaptive plan snapshot");
-    replace_unstarted_tasks(plan->plan(), stages, install_outputs, telemetry);
+    replace_unstarted_tasks(plan->plan(), stages, install_outputs);
     // All fallible preparation/output installation completed. Retain this exact
     // version before exposing its borrowed definitions to subsequent dispatch.
     plan_snapshot_ = std::move(plan);
@@ -189,23 +188,23 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
         for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
     }
     for (const auto &event : events) {
-        auto completion_timer = scheduler.control_timings()->measure(ControlTimings::ResultApply);
+
         auto &stage = stages_.at(event.execution.stage_id);
         if (!stage.task_set || stage.state != State::Running || *stage.task_set != event.task_set ||
             stage.round != event.execution.round) continue; // old Stage Attempt
         stage.task_set.reset();
         if (event.kind == TaskSetEventKind::Completed) {
             {
-                auto timer = scheduler.control_timings()->measure(ControlTimings::ResultCollect);
+
                 outputs_.collect(event.execution.stage_id, event.results);
             }
             if (outputs_.missing(event.execution.stage_id).empty()) {
                 {
-                    auto timer = scheduler.control_timings()->measure(ControlTimings::ResultCommit);
+
                     outputs_.commit(event.execution.stage_id,event.execution.round);
                 }
                 {
-                    auto timer = scheduler.control_timings()->measure(ControlTimings::ResultLifecycle);
+
                     // A complete selected downstream remains valid after an upstream loss.
                     set_state(event.execution.stage_id,State::Completed);
                 }

@@ -1,5 +1,4 @@
 #include "cspark/cli/sql_execution.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include "../../src/native_planning/query_internal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/view_catalog_entry.hpp>
@@ -44,11 +43,6 @@ NativeQuery owned(const Schema &schema){
 
 void direct_source_contracts(const TableCatalog &fixed,const NativeQuery &query,const NativePlanningOptions &options) {
     namespace d=duckdb;
-    const char *old=std::getenv("CSPARK_QUERY_TRACE");
-    const auto saved=old ? std::optional<std::string>(old) : std::nullopt;
-    check(setenv("CSPARK_QUERY_TRACE","1",1)==0,"enable source binding trace");
-    auto restore=trace_finally([&] {if(saved)setenv("CSPARK_QUERY_TRACE",saved->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");});
-    WallIntervals intervals;PlanningTraceContext trace(intervals);
     d::DuckDB database(nullptr);d::Connection connection(database),separate(database);
     rejects([&]{(void)native_query_detail::build_query(separate,query);});
     // A failed layout validation must not publish a partial source mapping.
@@ -68,18 +62,11 @@ void direct_source_contracts(const TableCatalog &fixed,const NativeQuery &query,
             d::QualifiedName("temp","main","__cspark_logical_source_1"),d::OnEntryNotFound::RETURN_NULL);
         check(!view,"source registration created a temporary view");
     });
-    std::ostringstream before;intervals.write_json(before);
-    check(before.str().find("planning.source_proxy_bind")==std::string::npos,
-        "source registration/AST construction bound the source eagerly");
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(first);
     const auto bound=plan_native_query(connection,std::move(statement));
     check(bound.names.size()==2 && bound.names[0]==d::Identifier("label") && bound.names[1]==d::Identifier("n") &&
         bound.types[0]==d::LogicalType::VARCHAR && bound.types[1]==d::LogicalType::BIGINT,
         "direct source projection changed output names/order/types");
-    std::ostringstream after;intervals.write_json(after);const auto measured=after.str();
-    const std::string phase="planning.source_proxy_bind";const auto pos=measured.find(phase);
-    check(pos!=std::string::npos && measured.find(phase,pos+phase.size())==std::string::npos,
-        "single source was not bound exactly once by the formal planner");
     // The immutable function definition may be shared, but its contract and
     // logical projection are owned by each connection.
     const Schema other_schema{{1,"other",{TypeKind::Double},true}};

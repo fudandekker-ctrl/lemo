@@ -1,5 +1,4 @@
 #include "cspark/plan/physical_lowering.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include <algorithm>
 #include <set>
 #include <tuple>

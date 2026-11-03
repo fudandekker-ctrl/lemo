@@ -132,7 +132,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `CSPARK_TPCDS_DATASET` 可只读复用已有、摘要与 SF 0.01 均匹配的数据目录；`CSPARK_TPCDS_QUERY_IDS=4,5,18` 可限定开发轮次，报告只声明所选查询。
 
-`CSPARK_TPCDS_TELEMETRY=1` 启用既有计时与 Worker 计数采集，并在逐查询执行前保存 `qNN-explain.json`（含 EXPLAIN 错误）及前端 owned 计划。EXPLAIN 成功只证明计划生成；查询失败或取消时，完整 Coordinator 计时可能未导出，需同时检查保留的 master 查询目录中的 `events.log`、`task-timings.log` 和 `materializations.log`。此选项不调整超时、AQE 或查询文本。
+`CSPARK_TPCDS_TELEMETRY=1` 启用 RPC 边界日志与 Worker 传输计数快照，并在逐查询执行前保存 EXPLAIN 与前端 owned 计划。EXPLAIN 成功只证明计划生成；失败或取消时核对 master 的 `events.log`、`materializations.log` 与 RPC 终态，不再读取内部计时文件。此选项不调整超时、AQE 或查询文本。
 
 需要确认长查询能否完整返回时，可显式指定 `CSPARK_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS=120`（21..3600 秒）进行延长等待的诊断；SQL statement、Task 和 admission 的诊断等待预算均显式设为该值，默认单条仍为 20 秒且 Task 默认不变，runner 的外层期限不变。报告以 `run_purpose=extended_timeout_diagnostic` 和实际 `statement_timeout_seconds` 标记，完整结果对照可用于功能判断，不能据此宣称通过 20 秒基线或性能验收。
 
