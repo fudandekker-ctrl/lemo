@@ -66,9 +66,11 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     const auto *fragment = task_native_fragment(spec);
     check_identity(spec.identity);
     for (const auto &port : spec.output_ports)
-        require(port.key_fields.empty() || (port.layout == OutputLayout::Hash && !port.key_field &&
-            port.key_fields.size() >= 2 && port.key_fields.size() <= max_entries), "invalid composite Hash representation");
-    require(fragment != nullptr, "native task fragment required; LocalPlan is retired");
+        require(port.key_fields.size()<=max_entries &&
+            (port.layout==OutputLayout::Hash ? !port.key_fields.empty() :
+             port.layout==OutputLayout::Range ? port.key_fields.size()==1 : port.key_fields.empty()),
+            "invalid output keys");
+    require(fragment != nullptr, "native task fragment required");
     if (!spec.computation_base && (!validated || !same_native_task_fragment(*validated,*fragment)))
         validate_native_task_fragment(*fragment);
     check_path(spec.output_directory);
@@ -78,7 +80,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     const auto &output = spec.output_ports[0];
     require(output.partition == 0, "native output partition must be zero");
     if (output.layout == OutputLayout::Single)
-        require(output.buckets == 1 && !output.key_field && output.key_fields.empty(), "invalid native Single output");
+        require(output.buckets == 1 && output.key_fields.empty(), "invalid native Single output");
     else {
         require(fragment->format_version >= 2 && (output.layout == OutputLayout::Hash || (output.layout==OutputLayout::Range && fragment->range && fragment->range->role==NativeRangeRole::Route && output.buckets==fragment->range->buckets)) &&
             output.buckets && output.buckets <= 4096, "unsupported native Hash output");
@@ -87,7 +89,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
                 [&](const auto &f) { return f.id == id; }), "invalid native Hash key");
     }
     if(fragment->range){const auto &range=*fragment->range;
-        if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.key_field==fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
+        if(range.role==NativeRangeRole::Route)require(output.layout==OutputLayout::Range && output.buckets==range.buckets && output.single_key()==fragment->output_schema[range.bucket_column].id,"native Range Route output layout");
         else require(output.layout==OutputLayout::Single,"native Range Sort/Bounds output layout");}
     if(spec.table_output) {
         const auto &table=*spec.table_output;validate_schema(table.schema);
@@ -317,13 +319,18 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
         !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,"partition pairs require clean Hash Join");
     require(fragment.output_lineage.size()<=10000 && (fragment.format_version==21)==!fragment.output_lineage.empty(),"native lineage requires format21");
     if(fragment.format_version==21) {
-        require(fragment.partitioning.scope==NativePartitionScope::RowLocal || fragment.partitioning.scope==NativePartitionScope::HashJoin,
+        require(fragment.partitioning.scope==NativePartitionScope::RowLocal || fragment.partitioning.scope==NativePartitionScope::HashJoin ||
+            fragment.partitioning.scope==NativePartitionScope::BroadcastJoin,
             "native lineage scope");
         require(!fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.values && !fragment.subqueries && !fragment.generators && !fragment.topn && !fragment.range &&
             !fragment.window_frames && !fragment.window_values && !fragment.window_ranges,"native lineage mixed graph");
         std::set<uint32_t> outputs;
         for(const auto &lineage:fragment.output_lineage) {
+            if (fragment.partitioning.scope==NativePartitionScope::BroadcastJoin)
+                require(fragment.partitioning.broadcast &&
+                    lineage.source.port==fragment.partitioning.broadcast->probe_port,
+                    "broadcast lineage must retain the probe side");
             const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
             require(source!=fragment.sources.end(),"native lineage source missing");
             const auto input=std::find_if(source->schema.begin(),source->schema.end(),[&](const auto &f){return f.id==lineage.source.field;});
@@ -464,7 +471,7 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     if(fragment.format_version==20)require(!fragment.join_keys && !fragment.topn && !fragment.range && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.window_ranges && !fragment.window_values && !fragment.set_operations && !fragment.any_join && !fragment.window && !fragment.window_frames && !fragment.composition && !fragment.state_codec, "non-equi Join requires clean graph");
     require((partition.scope==NativePartitionScope::BroadcastJoin || partition.scope==NativePartitionScope::PartitionedNestedLoopJoin)==bool(partition.broadcast),"native Broadcast identity/scope mismatch");
     if(partition.broadcast) {
-        require(((fragment.format_version==17 && fragment.join_keys) || fragment.format_version==20) && !fragment.topn && fragment.sources.size()==2 &&
+        require((((fragment.format_version==17 || fragment.format_version==21) && fragment.join_keys) || fragment.format_version==20) && !fragment.topn && fragment.sources.size()==2 &&
             partition.broadcast->build_port && partition.broadcast->probe_port && partition.broadcast->build_port!=partition.broadcast->probe_port,
             "invalid native Broadcast Join identity");
         for(const auto port:{partition.broadcast->build_port,partition.broadcast->probe_port})
@@ -600,7 +607,7 @@ uint32_t required_task_protocol(const TaskSpec &spec) {
     const auto protocol = spec.computation_base ? spec.computation_base->required_protocol() :
         (fragment ? native_task_protocol(*fragment) : 0u);
     if (std::any_of(spec.output_ports.begin(), spec.output_ports.end(),
-            [](const auto &port) { return !port.key_fields.empty(); })) return std::max(34u,protocol);
+            [](const auto &port) { return port.key_fields.size()>1; })) return std::max(34u,protocol);
     if(fragment) {
         uint32_t required=protocol;
         if(spec.table_output)required=std::max(23u,required);
@@ -640,11 +647,8 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     out << "output_ports " << spec.output_ports.size() << '\n';
     for (const auto &port : spec.output_ports) {
         out << "port " << port.port << ' ' << unsigned(port.layout)
-            << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field;
-        if (required_task_protocol(spec) >= 34) {
-            out << ' ' << port.key_fields.size();
-            for (auto key : port.key_fields) out << ' ' << key;
-        }
+            << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_fields.size();
+        for (auto key : port.key_fields) out << ' ' << key;
         out << '\n';
     }
     out << "inputs " << spec.inputs.size() << '\n';
@@ -700,11 +704,9 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         for (uint64_t i = 0; i < count; ++i) {
             field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
             port.layout = static_cast<OutputLayout>(number(in, 2)); port.buckets = number(in, max_entries);
-            port.partition = number(in, UINT32_MAX); port.key_field = number(in, UINT32_MAX);
-            if (version >= 34) {
-                const auto keys = number(in, max_entries);
-                for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
-            }
+            port.partition = number(in, UINT32_MAX);
+            const auto keys = number(in, max_entries);
+            for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
             spec.output_ports.push_back(port);
         }
     }

@@ -75,7 +75,7 @@ void metadata_table_info(std::ostream &, const MetadataTableInfo &);
 MetadataTableInfo metadata_table_info(std::istream &);
 struct MetadataRead {
     MetadataTable table;
-    std::string read_id, table_id, metadata;
+    std::string transaction_id, table_id, metadata;
     int64_t snapshot = 0, revision = 0;
     int32_t schema_id = 0;
     Schema schema;
@@ -133,8 +133,9 @@ class MetadataClient {
     MetadataTableInfo describe_table(const MetadataTable &);
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
-    MetadataRead acquire(const MetadataTable &, const std::string &read_id, int64_t revision = 0);
-    void release(const MetadataTable &, const std::string &read_id);
+    MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0);
+    void commit_read_transaction(const MetadataTable &, const std::string &transaction_id);
+    void abort_read_transaction(const MetadataTable &, const std::string &transaction_id);
     void begin(const MetadataWrite &);
     void seal(const MetadataWrite &, const std::vector<MetadataFile> &);
     MetadataRead commit(const MetadataWrite &);

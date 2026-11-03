@@ -23,16 +23,18 @@ std::string ClusterClient::explain_plan(const std::string &principal,uint32_t pa
     auto result=response.description();
     wire_text::require(result.size()<=512*1024,"plan explanation response too large");return result;
 }
-void ClusterClient::submit_plan(const std::string &id,uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor) {
-    validate_native_query(plan);wire::SubmitPlanRequest request;request.set_request_id(id);request.set_partitions(partitions);
+std::string ClusterClient::submit_plan(uint32_t partitions,const std::string &principal,const NativeQuery &plan,bool cursor) {
+    validate_native_query(plan);wire::SubmitPlanRequest request;request.set_submission_version(1);request.set_partitions(partitions);
     request.set_principal(principal);*request.mutable_plan()=protobuf::to_wire(plan);
-    accepted(call<wire::Ack>(request,cursor?&wire::Cluster::Stub::SubmitCursorPlan:&wire::Cluster::Stub::SubmitPlan),"accepted");
+    const auto response=call<wire::QuerySubmission>(request,cursor?&wire::Cluster::Stub::SubmitCursorPlan:&wire::Cluster::Stub::SubmitPlan);
+    wire_text::require(!response.query_id().empty(),"missing server query ID");return response.query_id();
 }
-void ClusterClient::submit_write(const std::string &id,uint32_t partitions,const std::string &principal,const StatementPlan &plan) {
+std::string ClusterClient::submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan) {
     wire_text::require(plan.insert_target.has_value(),"missing write target");
-    wire::SubmitWritePlanRequest request;request.set_request_id(id);request.set_partitions(partitions);request.set_principal(principal);
+    wire::SubmitWritePlanRequest request;request.set_submission_version(1);request.set_operation_id(operation);request.set_partitions(partitions);request.set_principal(principal);
     *request.mutable_query()=protobuf::to_wire(plan.query);*request.mutable_target()=protobuf::to_wire(*plan.insert_target);
-    accepted(call<wire::Ack>(request,&wire::Cluster::Stub::SubmitWritePlan),"accepted");
+    const auto response=call<wire::QuerySubmission>(request,&wire::Cluster::Stub::SubmitWritePlan);
+    wire_text::require(!response.query_id().empty(),"missing server query ID");return response.query_id();
 }
 QueryStatus ClusterClient::query_status(const std::string &id) {
     auto value=protobuf::from_wire(call<wire::QueryStatus>(query_id(id),&wire::Cluster::Stub::QueryStatus));

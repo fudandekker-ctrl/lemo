@@ -6,13 +6,13 @@
 
 生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区；默认 `fixed_source_partitions` 为每个固定文件/对象出现次数生成一个完整读取分区，空来源保留一个有 Schema 的空分区。重复文件保留袋重数，运行中重试沿用固定输入身份。默认入口没有接入按字节打包或按行组拆分的自动策略，也不提供扫描大小、打开开销、最小分区数 CLI 配置。
 
-固定范围编码和 Worker 读取能力继续保留：范围进入 ExecutionPlan v5；独立 LocalPlan 沿 Task v3，原生片段沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
+固定范围编码和 Worker 读取能力继续保留：原生片段范围沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
 
 按字节打包和行组拆分的旧独立 helper、配置与专属测试已删除。未来如接入自动扫描策略，应沿现有 `SourceSplitProvider` 实现，并独立验证完整覆盖与重复来源语义。此前实现与验收仅见[历史工作项](../work-items/native-source-scans.md)，不代表当前生产能力。
 
 ## 来源快照固定
 
-`ScanPlanner::pin(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者通过固定 DuckDB 的匹配扩展读取 Iceberg v2 JSON、Avro manifest list 和 manifest。当前内核为 2.0.0；扩展版本与摘要以 bootstrap 清单为准，旧 `1c0c4c60` 只属于 1.4.3 的历史取证，不作为当前安装标识。
+`ScanPlanner::plan(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者通过固定 DuckDB 的匹配扩展读取 Iceberg v2 JSON、Avro manifest list 和 manifest。当前内核为 2.0.0；扩展版本与摘要以 bootstrap 清单为准，旧 `1c0c4c60` 只属于 1.4.3 的历史取证，不作为当前安装标识。
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
@@ -48,7 +48,7 @@ fixture 目录必须不存在。Python 只生成真实测试表，运行引擎�
 
 TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑层生成一个带 Schema 的空源任务；Worker 构造零行视图，无需 Coordinator 生成或传输空 Parquet。扫描与分组聚合返回零行，全局 COUNT 返回一行0、SUM返回一行NULL。Join 仍走已有两侧交换，空侧输出各分区的零行文件。
 
-快照为空也固定元信息与 Catalog 修订号，后续提交不能改变已绑定计划。无快照初始表使用内部 snapshot_id=0；有真实 snapshot 但已删除所有文件的表保留真实 ID。读取侧 empty 标记不携带路径、URI 或字节数，按对应输入契约校验；它与 LocalPlan v35 的无来源 Empty 叶是不同层次，不能把早期 ScanProject/HashProject 限制套到所有当前零输入关系图。
+快照为空也固定元信息与 Catalog 修订号，后续提交不能改变已绑定计划。无快照初始表使用内部 snapshot_id=0；有真实 snapshot 但已删除所有文件的表保留真实 ID。读取侧 empty 标记不携带路径、URI 或字节数，按对应输入契约校验；来源为空与无来源计算分别按来源绑定和原生片段合同校验。
 
 本地与 S3 集成测试均检查两个空状态，在1和4分区下对照扫描、全局COUNT/SUM、分组及Join。新建空表计划在Catalog更新为非空表后仍保持为空；明确缺失输入不能被当作空源。
 
@@ -81,15 +81,15 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 |---|---|
 | PG 绑定 | [plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 的 `get_bindings` 对无缓存来源去重后调用 `cspark_pg_read_sources`，随后验证映射；有缓存种子则复核描述。[resident.c](../../src/frontend/pg/resident.c) 的来源读取和映射 DDL 也使用 read_context，本地 Context 最后释放 |
 | 执行刷新 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../src/cli/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
-| 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含 read_id 或释放能力 |
-| 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::pin` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
-| 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 acquire_read，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，按 Catalog/read_id 幂等确认，release 标记 released，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
-| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供显式 acquire/release 管理调用；不再包含查询执行的 Release 守卫，不能据管理接口存在推导 resident 自动释放 |
-| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 绑定描述使用无 pin 的 table-describe；类型推导按绑定 URI 使用 DescribeTableVersion；执行规划的来源适配按固定 revision acquire 并生成 read_id，返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口不承接读取保护；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
+| 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/cspark/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
+| 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
+| 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 begin_read_transaction，后 describe/PlanFiles；[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 持久写 ice_reads，以 Catalog/transaction ID 记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
+| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；执行入口的事务自动收尾尚未接入 |
+| resident 退出 | [cluster.cpp](../../src/cli/cluster.cpp) 绑定描述使用无 pin 的 table-describe；类型推导按绑定 URI 使用 DescribeTableVersion；执行规划的来源适配按固定 revision 开始只读事务并生成 transaction ID，返回 TableDefinition 时仅保留版本/Schema/文件。Query 解析接口不承接读取保护；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Context 析构与 Session 清理不释放它。该路径保守保留，与现有指南一致 |
 
-服务在 pin 登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记 pin。read_context 现仅取描述；执行规划重复或重试 acquire 时仍可能再次分配身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
+服务在读取事务登记后仍可能因不支持的布局/delete files 或文件扫描失败而无法返回描述；传输丢回复同样可能留下已登记事务。read_context 现仅取描述；执行规划重复或重试开始事务时仍可能再次分配事务身份，当前没有端到端的获取去重与失败回收合同。这里确认的是持有保留及其原因，不是数据错误或已测得的泄漏速率；保留量、存储增长和取消时序尚未测量。
 
-已阅读 [iceberg_store_test.cpp](../../tests/catalog/iceberg_store_test.cpp) 的重启后固定 pin、幂等 release 及已释放身份拒绝断言，以及 [metadata_runtime_test.cpp](../../tests/catalog/metadata_runtime_test.cpp) 的 describe 不建 pin 和 acquire/release 场景。它们不证明 resident 在绑定失败、丢回复、取消或停服时自动释放。未审计 Hudi cleaner、任意远程 Catalog 保留机制、全部 FileIO 生命周期或固定上游的快照过期实现；本次没有迁移或修改这些机制。
+已阅读 [iceberg_store_test.cpp](../../tests/catalog/iceberg_store_test.cpp) 的事务重启后固定版本、终态重放、保护隔离和原子回滚断言，以及 [metadata_runtime_test.cpp](../../tests/catalog/metadata_runtime_test.cpp) 的描述不创建事务和事务生命周期场景。它们不证明 resident 在绑定失败、丢回复、取消或停服时自动释放。未审计 Hudi cleaner、任意远程 Catalog 保留机制、全部 FileIO 生命周期或固定上游的快照过期实现；本次没有迁移或修改这些机制。
 
 ### 描述与读取保护的机制依据
 

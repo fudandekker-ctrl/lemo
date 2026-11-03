@@ -10,13 +10,13 @@ int main(int argc, char **argv) {
         if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) throw std::invalid_argument("invalid rows");
         cspark::MetadataClient client(cspark::Endpoint::parse(argv[1]));
         const cspark::MetadataTable table{"local", "default", "orders"};
-        const auto read = client.acquire(table, "console-seed");
+        const auto read = client.begin_read_transaction(table, "console-seed");
         cspark::MetadataWrite write{table, "seed", "seed", read.table_id, read.metadata, false, read.schema_id, read.schema};
         const auto path = std::filesystem::absolute(argv[2]);
         const auto hash = cspark::fingerprint_local_file(path);
         client.begin(write);
         client.seal(write, {{"seed", 0, 0, 0, path.string(), rows, hash.bytes, hash.sha256}});
-        client.commit(write); client.release(table, read.read_id);
+        client.commit(write); client.commit_read_transaction(table, read.transaction_id);
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

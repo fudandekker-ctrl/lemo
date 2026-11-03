@@ -44,11 +44,9 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 控制阶段由 `include/cspark/master/control_timings.hpp` 定义，覆盖 AQE、准备/派发、结果完成三组及嵌套细项。`coverage_ns` 是 Stage 窗口的八个互斥覆盖桶，位 1/2/4 对应三组；并发重叠进入组合桶，不能把各累计阶段直接相加。桶 0 包含 Worker 工作、等待和未覆盖工作，不等于“纯框架开销”。`dropped_spans` 非零时不能宣称完整归因。
 
-### 遗留字段名与当前实际动作
+### 控制阶段计时
 
-字段保留不表示旧机制仍在运行。普通 TaskSet 路径的 `task_request_save` 当前对应 RemoteTask 编解码及不可变内存快照；`result_checkpoint` 对应内存请求和选中结果校验。它们不是保存 `.remote/.selected` 文件或 fsync 的证明。
-
-`checkpoint_read/write/file_sync/directory_sync` 等名字仍可出现在稳定计时枚举中；是否有调用须按当前正常路径的计数和源码判断，不能从字段存在推导磁盘开销。保留在源码中的历史恢复工具也不代表已进入当前查询执行链。
+`task_request_save` 计量 RemoteTask 编解码及不可变内存快照；`result_checkpoint` 计量内存请求和选中结果校验。磁盘和同步开销须按实际调用核对，不能由字段名称推断。
 
 <a id="aqe-activation-trace-and-metrics"></a>
 ## AQE 观测与内存修订
@@ -81,9 +79,7 @@ PG 17.4 当前 Portal engine ABI 2 的回调晚于协议入口。先复用既有
 
 ### 当前 record 阶段的含义
 
-正常 Coordinator 使用 `AdaptivePlanState`，候选经图、生产者和物化证明核验后，在内存编码/独立解码并安装。`record_proofs` / `ProofValidation` 计量当前候选的内存校验及编码，不再计量历史 Manifest 复制；父子计时仍不能相加。`record_plan_encode` 等阶段可能仍测量编码和校验，但没有旧持久修订链、落盘后接管或 fsync 的前提。
-
-旧 `record_write/publish/previous_digest` 等字段即使仍在 telemetry 名称表中，也不表示正常路径会写磁盘修订。分析时先看有效调用和实际调用点，不能套用旧 AdaptivePlanWriter 的磁盘阶段解释当前内存状态。诊断从来不能授权恢复；master 退出后未完成查询失败。
+Coordinator 使用 `AdaptivePlanState` 生成并接纳候选；快照核验图、物化来源与容量合同，安装时核对基版本与允许修改的 Stage。`record_proofs` / `ProofValidation` 观察证明处理，`record_candidate` 观察候选生成，`record_payload_encode` 观察修订容量计数。父子计时不能相加。诊断不授权恢复；master 退出后未完成查询失败。
 
 ### 开关对照
 
@@ -97,7 +93,7 @@ on/off 使用相同制品、数据、拓扑和 telemetry 配置；同时比较�
 
 观测边界是服务端收到完整协议请求到响应写出、失败或连接退出。PG 作为整体阶段，不拆内部 Parse/Bind 耗时；保留协议请求、Prepared Statement、Portal 与分布式 Query 的关联。首次 Execute 和后续 Portal 消费分别保留请求边界，不把两次请求之间的客户端停顿算成计算时间；`response_pending` 可能包含等待 Flush/Sync，不是 CPU 时间。结束表示服务端传输完成，不表示客户端已收到；强杀、磁盘失败或记录上限可能丢失观测，必须报告 incomplete。
 
-统一查看入口是 `python3 scripts/summarize_query_trace.py TRACE_ROOT --workers WORKER_ROOT ...`，也可输入单个 Query 目录，生成可加载到 Chrome/Perfetto 的 `query-trace.json`。根目录输出同时包含仅在 PG 内处理的请求（例如解析错误）、各 Query 和去重后的协议区间。汇总检查丢失区间、文件结束标记、Worker Attempt 和身份；异常文件显式报告，不以零耗时补齐。查询目录使用请求 ID，Worker 使用执行 ID，由 QueryService 的稳定执行身份及事件日志关联。
+统一查看入口是 `python3 scripts/summarize_query_trace.py TRACE_ROOT --workers WORKER_ROOT ...`，也可输入单个 Query 目录，生成可加载到 Chrome/Perfetto 的 `query-trace.json`。根目录输出同时包含仅在 PG 内处理的请求（例如解析错误）、各 Query 和去重后的协议区间。汇总检查丢失区间、文件结束标记、Worker Attempt 和身份；异常文件显式报告，不以零耗时补齐。查询目录使用 master 分配的 Query ID，Worker 使用执行 ID，由 QueryService 的稳定执行身份及事件日志关联。PG 在提交前只记录 Gateway 的稳定 operation 身份，由 Gateway 导出的 operation→Query 映射串起链路；不会让 PG 线程读取辅助线程正在修改的 Query ID。旧记录仍可按请求 ID 直接关联。
 
 Gateway 在异常展开时保留 refresh、submit、query_wait、open、fetch_rpc 已消耗的时间，并记录是否尝试提交、提交是否得到确认。QueryService 和 Coordinator 从成功、失败、取消出口独立导出，不依赖客户端稍后成功 release；未进入的后续阶段明确标注。Worker 保留 admission queue、执行和 publication，排队取消以独立终态标记结束；文件无完整结束标记时不能宣称完整。Attempt counter RPC 可能在取消时缺失，原始 Worker 生命周期区间仍必须核对，不能把缺失的 Worker 证据视为零开销。
 
@@ -145,7 +141,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 `consolidation_copy_bytes` 是合并循环实际复制的 payload 字节；Consolidated 为一份输出大小，Direct 为零，不代表缓存、Parquet spill、文件系统或网络的总 IO。`physical_output_files` 只统计生产端最终数据文件，排除 manifest、来源和消费者暂存文件。夹具及测量保留在输出打印的私有临时目录，失败样本同样保留；它们不是默认冷缓存样本，也不验证真实多机及容量。比较结果需连同固定源码/制品、主机负载、原始样本和注册报告一起解释；两轮样本只作诊断，不产生稳定百分比收益结论。
 
-三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和三台 Worker 以相同绝对路径挂载的 `CSPARK_TEST_SHUFFLE_SHARED_ROOT`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景仅执行原生重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。 旧 LocalPlan 值型部分和聚合场景已删除，不再保留其三机两阶段、3＋6 Task 的特定验收；聚合结果与 NULL／空输入、原生聚合状态由 `typed_execution` 和 `native_physical_pipeline` 的当前路径检查，不将这些本地证据解释为该旧三机拓扑仍受验收。
+三机部署验收可复用同一个 `shuffle_materialization` 注册入口，设置 `CSPARK_TEST_SHUFFLE_WORKERS=host1:port,host2:port,host3:port` 和三台 Worker 以相同绝对路径挂载的 `CSPARK_TEST_SHUFFLE_SHARED_ROOT`，仍通过 `run_tests.py --tests shuffle_materialization` 执行。参数只接受三个不同主机上的专用空闲 Worker；未设置时保留原本机对照。附加场景仅执行原生重复/NULL Join 和空输入 Join，与单机 DuckDB 做完整行袋比较，要求三机均参与、无重试、有 Exchange 字节且结束后无活跃 Attempt，并保留 `external-cluster/cluster-summary.json`。先分别启动 immediate、partitioned 的同资源 Worker 组，再按组运行；这是一轮部署正确性验收，不是吞吐或稳定性能排名。
 
 ## 调度控制面规模 fixture
 
@@ -158,3 +154,15 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 单独设置`CSPARK_SCHEDULER_SCALE_DIAGNOSTIC=1`时，只运行一组10000任务/8查询，用保持原裁决语义的hook包装计数placement调用和TaskSet placement墙钟时间；逐Task前序证明已移除，不再输出前序身份计数。该额外诊断组与普通3轮成绩分别报告，不混用带计量和未计量的时间。
 
 此fixture使用兼容Worker的状态读取路径，不包含主动状态通知批处理、PG规划、DAG多Stage、结果文件验收或物理万节点。它能帮助识别任务积压、多Query的TaskSet资源供给、同步RPC及有界工作池的控制面成本；不能外推为业务SQL吞吐或集群容量。共享机器上的资源上限也不提供CPU独占，必须随结果记录背景负载。
+
+## 已有分区下的初始 Join 选择对照
+
+`native_join_choice_audit` 是受控诊断入口，通过统一 runner 先 `--list`、再 `--prepare-only` 和执行同名 `--tests`。它使用现有常驻 master 服务和真实 WorkerRegistration 默认注册循环（默认 60 秒成员租约），不是短租约故障夹具；单机双 Worker、三桶和固定生成的实际 Parquet 来源；既有布局来自前置真实 Hash Join，不假设文件天然分桶。固定 LP 连接顺序及 build/probe 顺序，启用 Hash 分区利用，关闭 AQE 和 Exchange 复用；两组只切换 Auto 与强制 Shuffle，保留默认广播阈值。
+
+四表链为 `(大表 l JOIN 大表 r) JOIN 小表 s JOIN 大表 t`，保留最终输入字段，避免列裁剪把大来源意外变成小候选。实际页脚大小必须满足大小侧前提，否则诊断失败；不通过伪造来源统计、修改超时或缩小原有测试获得通过。结果逐轮与独立 DuckDB oracle 比较，耗时不设胜负断言。
+
+来源准备、编译和执行分别计量；两组预先编译，常驻服务仅交付同一已选计划，执行计时从提交到结果下载，包含同样的服务/调度/消费开销。先各执行一次预热，再按 Auto/Shuffle、Shuffle/Auto、Auto/Shuffle 记录三组样本，不清 page cache，不称为冷盘。每轮读取 Worker 计数前先等待本夹具的任务退出，另保留 Coordinator Attempt 历史及 FetchFailed/失败数量，发现补算仍保留整轮，不把它当作无故障的纯策略时延。Worker 报告资源配置、逻辑来源/Exchange 读取量和完成 Attempt 数；逻辑字节包含缓存命中，不能作为网络带宽结果。没有进程 RSS 采样或多机环境时，不推导内存安全、物理网络代价或普遍性能结论。
+
+另以同一真实压缩来源只切换 `data_bytes_known`，做完整页脚统计与仅行数统计的规划对照，不执行这组反事实统计查询。估计口径归[统计参考](../reference/optimizer-statistics.md#广播判断的字节口径)。
+
+成功后在当前 checkout 的 `runs/join-choice-audit/` 保留小型 `report.json`、来源行数/大小/摘要、逐节点估计/选择、两组编码计划、oracle SQL、owned Query、原始样本、逐轮事件日志和 Coordinator 计时；生成数据及 Worker 临时目录按夹具退出清理。证据目录以进程及单调时钟区分，不覆盖已有记录；失败时保留现场，不将半份报告当作通过。runner 的通过只证明条件/结果断言成立，性能结论需读取原始样本并考虑回环、缓存和背景负载。

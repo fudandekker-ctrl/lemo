@@ -13,6 +13,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  native_join_choice_audit
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types

@@ -123,8 +123,8 @@ void cspark_pg_trace_link(const void *session,const char *portal) {
     char encoded[513];const char *id;struct ProtocolRequest *r;
     if(!cspark_query_trace_enabled() || !session || !protocol_open() || protocol_active<0)return;
     r=&protocol_requests[protocol_active];if(!r->used)return;
-    id=cspark_pg_session_id(session);if(!id)return;protocol_hex(encoded,portal);
-    if(protocol_writeable())fprintf(protocol_file,"{\"kind\":\"link\",\"backend\":\"%d-%llu\",\"request_id\":\"%d-%llu-%llu\",\"query_id\":\"%s\",\"portal\":\"%s\",\"at_ns\":%llu}\n",MyProcPid,(unsigned long long)protocol_nonce,MyProcPid,(unsigned long long)protocol_nonce,(unsigned long long)r->sequence,id,encoded,(unsigned long long)protocol_now());
+    id=cspark_pg_session_operation(session);if(!id)return;protocol_hex(encoded,portal);
+    if(protocol_writeable())fprintf(protocol_file,"{\"kind\":\"link\",\"backend\":\"%d-%llu\",\"request_id\":\"%d-%llu-%llu\",\"operation_id\":\"%s\",\"portal\":\"%s\",\"at_ns\":%llu}\n",MyProcPid,(unsigned long long)protocol_nonce,MyProcPid,(unsigned long long)protocol_nonce,(unsigned long long)r->sequence,id,encoded,(unsigned long long)protocol_now());
 }
 void cspark_pg_trace_portal(const char *portal) {
     char encoded[513];struct ProtocolRequest *r;

@@ -39,7 +39,7 @@
 
 跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
 
-旧 `--sql-compat`、`SubmitSql` 和 `cluster-submit/cluster-sql --sql` 已删除。业务 SQL 经 PG 提交；显式已编译输入只接受 NativeQuery 和 principal。
+业务 SQL 经 PG 提交；显式已编译输入只接受 NativeQuery 和 principal。
 
 ## 部署验收与停止顺序
 
@@ -69,24 +69,25 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/cspark cluster-submit 127.0.0.1:19090 example-001 --native-query query.native --principal reader
-./build/cspark cluster-status 127.0.0.1:19090 example-001
-./build/cspark cluster-result 127.0.0.1:19090 example-001 runs/result-001.parquet
-./build/cspark cluster-release 127.0.0.1:19090 example-001
+./build/cspark cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
+# 将输出 accepted query_id= 后面的值设为 QUERY_ID
+./build/cspark cluster-status 127.0.0.1:19090 "$QUERY_ID"
+./build/cspark cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
+./build/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
-cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。相同 request ID、NativeQuery、principal、分区数和提交方式重放幂等，不同内容拒绝。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
+cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。每次提交由 master 分配新查询 ID；首次提交回复丢失不自动重发，主动重做属于新查询。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
 
 ## 优化开关使用手册
 
 优化参数配置在 `coordinator-serve`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
 - `--state-aggregates on|off`：默认 `off`，独立选择已有受限的 Partial／Merge／Final 聚合状态执行链；仅接受回调及状态类型受支持的聚合，不支持时明确拒绝；默认关闭时沿既有完整分组执行。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
-- 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关；旧 `--narrow-pipeline` 已删除。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
+- 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
 - `--exchange-reuse on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--reuse-hash-partitioning on|off`：默认 `on`，沿 Filter、直接列 Project、Inner Join 利用已有单键 Hash 分区，省略已满足要求的 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
 - `--auto-broadcast on|off`：初始自动广播候选选择，默认 `on`；`--auto-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，无合格统计则保留 Hash。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
-- `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
+- `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - `--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。
 - 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
@@ -104,7 +105,7 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 ```sh
 ./build/cspark cluster-diagnostics 127.0.0.1:19090
-./build/cspark cluster-release 127.0.0.1:19090 example-001
+./build/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
 `diagnostics` 返回 FIFO 接纳序号、TaskSet pending 总数、累计派发数和等待状态（`no_ready_tasks` / `waiting_capacity`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 任务自进入 pending 至预留成功的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
@@ -160,6 +161,6 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 ### 所有 Worker 均有本地副本
 
-常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。旧 `--table` 已删除，不提供 master 文件分发；所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
+常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
-调试固定计划也可使用 `cluster-submit ENDPOINT REQUEST_ID --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
+调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。

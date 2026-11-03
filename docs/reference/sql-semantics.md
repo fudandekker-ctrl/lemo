@@ -11,7 +11,7 @@
 
 等值 Join 保留原键和残余谓词，NULL 安全等值使用 NOT DISTINCT 语义。安全计算键与扩宽 CAST 可以通过私有 Project 准备，整个谓词仍须通过可失败求值门禁；不能为路由提前执行会失败的输入。
 
-外连接仅在 NULL 扩宽侧改变可空性；Semi/Anti 只输出保留侧，重复行遵循袋语义。历史 DuckDB 1.4.3 的等值加残余 Semi/Anti 曾有独立重复行反例；现已删除的历史 LocalPlan 执行曾采用存在标记/行身份适配，见[反例及修正](../work-items/shuffle-distribution.md)。默认原生路径采用固定 DuckDB 2.0.0 的实际 Semi/Anti 图与对应完整输入域；不能从历史反例推定新内核缺陷，也不能把历史模拟节点描述为新 Analyzer 的实现。
+外连接仅在 NULL 扩宽侧改变可空性；Semi/Anti 只输出保留侧，重复行遵循袋语义。原生路径采用固定 DuckDB 2.0.0 的 Semi/Anti 图与对应完整输入域。
 
 Mark/IN/NOT IN 保留右侧全局空/NULL 域与 SQL 三值逻辑；非等值外连接仍须完整匹配域。USING/NATURAL 沿 PG 合并列和列序，FULL 合并键保留 COALESCE。
 

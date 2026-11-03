@@ -28,10 +28,6 @@ using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementP
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;
-    // Current-service on-demand result partitions, including in-flight downloads.
-    // Released after the cursor drops/deletes each partition. Metadata, Worker
-    // retained payloads, spill and merged result files have separate ownership.
-    uint64_t result_staging_bytes = 8ULL * 1024 * 1024 * 1024;
     // Per-owner renewal cadence, below the fixed one-hour Worker result hold.
     int result_renew_ms = 600000;
 };

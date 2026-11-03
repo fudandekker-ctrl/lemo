@@ -1,5 +1,7 @@
 #include "cspark/worker/task_execution.hpp"
 #include "task_computation.hpp"
+#include "shuffle_inputs.hpp"
+#include "staging_cleanup.hpp"
 #include <algorithm>
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/storage.hpp"
@@ -14,15 +16,17 @@
 
 namespace cspark {
 namespace fs = std::filesystem;
-void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes) {
+void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs) {
     if (hashes) hashes->clear();
     std::vector<std::string> written_hashes;
     validate_task_spec(spec);
-    if (spec.output_ports.size() != 1) throw std::invalid_argument("task execution requires one output port");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
         throw std::runtime_error("Parquet range protocol requires DuckDB v2.0.0");
-    for (const auto &input : spec.inputs) {
+    for (size_t index=0;index<spec.inputs.size();++index) {
+        const auto &input=spec.inputs[index];
+        if(runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index)))continue;
         if (input.uri.rfind("file://", 0) == 0 && !fs::is_regular_file(input.uri.substr(7)))
             throw std::runtime_error("shared local input missing: " + input.uri.substr(7));
         if (!input.uri.empty() || input.empty) continue;
@@ -42,8 +46,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         bool published = false;
         ~IncompleteOutput() {
             if (!published) {
-                std::error_code ignored;
-                fs::remove_all(path, ignored);
+                const auto error=worker_detail::remove_private_files(path);
+                if (error) worker_detail::log_cleanup_error(path,error);
             }
         }
     } incomplete{temporary};
@@ -76,8 +80,15 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 temporary / "hdfs-spill");
             executor.set_stop_handler([hdfs] { hdfs->request_stop(); });
         }
+        if(runtime_inputs)executor.set_stop_handler([hdfs,runtime_inputs] {
+            runtime_inputs->request_stop();if(hdfs)hdfs->request_stop();
+        });
         std::vector<std::string> locations;
-        for (const auto &input : spec.inputs) {
+        for (size_t index=0;index<spec.inputs.size();++index) {
+            const auto &input=spec.inputs[index];
+            if(runtime_inputs && runtime_inputs->contains(static_cast<uint32_t>(index))) {
+                locations.push_back(runtime_inputs->location(static_cast<uint32_t>(index)));continue;
+            }
             locations.push_back(input.uri.rfind("hdfs://", 0) == 0 ? hdfs->location(input.uri) :
                 (input.uri.rfind("file://", 0) == 0 ? input.uri.substr(7) :
                 (input.uri.empty() ? input.path.string() : input.uri)));
@@ -95,7 +106,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             bindings.push_back(std::move(binding));
         }
         manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
-            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes);
+            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs);
         if (hdfs) {
             const auto stats = hdfs->stats();
             std::cout << task_name(spec.identity) << " hdfs status_requests=" << stats.status_requests

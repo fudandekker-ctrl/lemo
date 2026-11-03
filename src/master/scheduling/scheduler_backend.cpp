@@ -72,35 +72,11 @@ std::vector<size_t> NetworkSchedulerBackend::reclaim_retired(const std::set<size
     nodes_.resize(next);
     return remap;
 }
-void NetworkSchedulerBackend::submit(size_t index, const RemoteTask &task) {
-    const auto &node = nodes_.at(index);
-    NetworkClient(node.endpoint, timeout_ms_).submit(node.incarnation, task);
-}
-RemoteStatus NetworkSchedulerBackend::status(size_t index, const TaskIdentity &identity) {
-    const auto &node = nodes_.at(index);
-    return NetworkClient(node.endpoint, timeout_ms_).status(node.incarnation, identity);
-}
-void NetworkSchedulerBackend::cancel(size_t index, const TaskIdentity &identity) {
-    const auto &node = nodes_.at(index);
-    NetworkClient(node.endpoint, timeout_ms_).cancel(node.incarnation, identity);
-}
 bool NetworkSchedulerBackend::close_query(size_t index, const std::string &query) {
     return close_query(nodes_.at(index).descriptor(), query);
 }
 bool NetworkSchedulerBackend::close_query(const SchedulingWorker &worker, const std::string &query) {
     return NetworkClient(worker.endpoint, timeout_ms_).close_query(worker.incarnation, query);
-}
-std::function<void()> NetworkSchedulerBackend::send(size_t index, RemoteTask task) {
-    const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
-    return [node, timeout, task = std::move(task)] { NetworkClient(node.endpoint, timeout).submit(node.incarnation, task); };
-}
-std::function<RemoteStatus()> NetworkSchedulerBackend::fetch_status(size_t index, TaskIdentity identity) {
-    const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
-    return [node, timeout, identity = std::move(identity)] { return NetworkClient(node.endpoint, timeout).status(node.incarnation, identity); };
-}
-std::function<void()> NetworkSchedulerBackend::send_cancel(size_t index, TaskIdentity identity) {
-    const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
-    return [node, timeout, identity = std::move(identity)] { NetworkClient(node.endpoint, timeout).cancel(node.incarnation, identity); };
 }
 std::future<int> NetworkSchedulerBackend::submit_async(size_t index, const RemoteTask &task,
     std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {

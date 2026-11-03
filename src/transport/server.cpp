@@ -333,6 +333,23 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
     }
     return drained;
 }
+std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes) {
+    require(valid_key(key),"invalid local artifact key");
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto found=impl_->objects.find(key);
+    if(impl_->stopping || found==impl_->objects.end() || found->second.retiring)return {};
+    const auto &object=found->second;
+    const auto size=object.bytes ? *object.bytes : fs::file_size(object.file);
+    require(size==expected_bytes,"local artifact size differs");
+    // Allocate before incrementing readers; destruction only releases an admitted lease.
+    struct Lease {
+        Impl *owner;std::string key;bool admitted=false;
+        ~Lease(){if(admitted)owner->release_reader(key);}
+    };
+    auto lease=std::make_shared<Lease>();lease->owner=impl_.get();lease->key=key;
+    LocalArtifact result{object.file,object.offset,size,lease};
+    ++found->second.readers;lease->admitted=true;return result;
+}
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {
     impl_->artifact_drained = std::move(handler);
 }

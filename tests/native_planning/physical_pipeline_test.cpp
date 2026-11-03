@@ -517,7 +517,7 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
             tuple=tuple || exchange.key_fields.size()==query.native_blocks[0].groups.size();
         check(tuple,"composite grouping was lowered to a scalar Shuffle");
         const auto wire=encode_plan(lowered.execution,"composite-grouping");
-        check(wire.rfind("CSPARK_EXECUTION_PLAN 17\n",0)==0 &&
+        check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0 &&
             encode_plan(decode_plan(wire,"composite-grouping"),"composite-grouping")==wire,
             "execution plan lost ordered composite Shuffle fields");
         auto forged=lowered.execution;
@@ -2186,11 +2186,12 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 #include "pipeline_mapping_execution.hpp"
 #include "pipeline_errors_execution.hpp"
 #include "window_limit_contracts.hpp"
+#include "join_choice_audit.hpp"
 
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
         std::string(argv[1])=="--optimizations-only")) && !(argc==3 && (std::string(argv[1])=="--optimization-group" ||
-            std::string(argv[1])=="--pipeline-group"))) {
+            std::string(argv[1])=="--pipeline-group" || std::string(argv[1])=="--join-choice-audit"))) {
         std::cerr<<"unknown physical pipeline scenario\n";return 1;
     }
     if (const auto *audit = std::getenv("CSPARK_NATIVE_OPTIMIZER_AUDIT")) {
@@ -2208,6 +2209,15 @@ int main(int argc,char **argv) {
     try {
         check(fs::create_directory(root), "fixture directory already exists");
         DuckDBExecutor db((root / "oracle").string());
+        if(argc==3 && std::string(argv[1])=="--join-choice-audit") {
+            {
+                WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
+                WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
+                first.start(); second.start();
+                audit_join_choices(db,root,first,second,fs::path(argv[2]));
+            }
+            fs::remove_all(root); return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--window-group-limit") {
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
@@ -2242,6 +2252,7 @@ int main(int argc,char **argv) {
                 if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
+                    verify_broadcast_hash_retention(tables,root,first,second,db,left);
                 } else if(group=="adaptive-skew") {
                     verify_runtime_skew(root,first,second,db);
                 } else if(group=="adaptive") {

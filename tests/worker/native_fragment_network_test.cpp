@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -53,9 +54,9 @@ struct Worker {
     fs::path root;
     Endpoint endpoint;
     std::string incarnation;
-    Worker(const fs::path &executable,fs::path directory):root(std::move(directory)) {
+    Worker(const fs::path &executable,fs::path directory,uint64_t memory_bytes=8*1024*1024):root(std::move(directory)) {
         fs::create_directories(root);
-        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string()};
+        std::vector<std::string> arguments{executable.string(),"--worker-buffered",root.string(),std::to_string(memory_bytes)};
         std::vector<char *> argv;for(auto &argument:arguments)argv.push_back(argument.data());argv.push_back(nullptr);
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions,STDOUT_FILENO,(root/"worker.log").c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -217,7 +218,14 @@ void run(const fs::path &executable,const fs::path &root) {
     require(produced_hashes.size()==produced.outputs.size() && produced.outputs.size()==1,
         "selected native producer metadata coverage mismatch");
     consume.input_sha256.emplace(0,produced_hashes[0]);
+    auto local_consume=consume;local_consume.spec.identity.stage_id=29;
+    const auto before_local=left.stats().files_sent;
+    left.submit(first.incarnation,local_consume);auto local_result=success(first,local_consume);
+    require(left.stats().files_sent==before_local,"same-Worker Shuffle input went through artifact Download");
     right.submit(second.incarnation,consume);auto consumed=success(second,consume);
+    require(local_result.outputs[0].rows==consumed.outputs[0].rows,"local and remote Shuffle row counts differ");
+    const auto local_file=root/"local-result.parquet";
+    left.download(key(local_result),local_result.outputs[0].bytes,local_file);
     auto wrong=consumed;wrong.identity.attempt_id++;
     rejects([&]{validate_result_layout(consume.spec,wrong);});
     const auto downloaded=root/"result.parquet";
@@ -228,6 +236,24 @@ void run(const fs::path &executable,const fs::path &root) {
     require(scalar(oracle,"WITH expected AS ("+expected+"),actual AS (SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) "
         "SELECT count(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
         "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences")==0,"cross-Worker bag/schema result mismatch");
+    require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(local_file.string())+
+        ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
+        sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
+        "local and remote memory Shuffle inputs changed row values");
+    {
+        Worker disk_worker(executable,root/"disk-input",0);NetworkClient disk(disk_worker.endpoint,1000);
+        auto disk_consume=consume;disk_consume.spec.identity.stage_id=28;
+        disk.submit(disk_worker.incarnation,disk_consume);auto disk_result=success(disk_worker,disk_consume);
+        const auto path=root/"disk-result.parquet";disk.download(key(disk_result),disk_result.outputs[0].bytes,path);
+        require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(path.string())+
+            ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
+            sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(path.string())+"))) differences")==0,
+            "disk fallback changed Shuffle rows");
+        const auto close_deadline=std::chrono::steady_clock::now()+5s;
+        while(!disk.close_query(disk_worker.incarnation,"native-network")) {
+            require(std::chrono::steady_clock::now()<close_deadline,"disk fallback query did not drain");std::this_thread::sleep_for(10ms);
+        }
+    }
     require(right.timings().exchange_bytes>=file.bytes && left.timings().source_bytes==0,
         "storage scan used master input transport or Exchange bypassed accounting");
 
@@ -236,6 +262,28 @@ void run(const fs::path &executable,const fs::path &root) {
     right.submit(second.incarnation,bad);auto failed=await(second,bad.spec.identity);
     require(failed.state=="failed" && !failed.result,"bad native payload published a result");
     rejects([&]{right.download(remote_task_key(bad.spec.identity)+"-port-0-part-0",1,root/"bad-result");});
+    const auto failed_key=remote_task_key(bad.spec.identity);
+    const auto session_root=second.root/("session-"+second.incarnation);
+    const auto cleanup_deadline=std::chrono::steady_clock::now()+5s;
+    std::string diagnostics;
+    do {
+        std::ifstream log(second.root/"logs"/"worker.log");
+        diagnostics.assign(std::istreambuf_iterator<char>(log),std::istreambuf_iterator<char>());
+        if(!fs::exists(session_root/"tasks"/failed_key) && diagnostics.find(failed_key)!=std::string::npos)break;
+        std::this_thread::sleep_for(10ms);
+    } while(std::chrono::steady_clock::now()<cleanup_deadline);
+    require(!fs::exists(session_root/"tasks"/failed_key) && diagnostics.find(failed_key)!=std::string::npos,
+        "failed Attempt retained private files or lost error diagnostics before query close");
+    right.submit(second.incarnation,bad);
+    const auto replayed=right.status(second.incarnation,bad.spec.identity);
+    require(replayed.state=="failed" && replayed.executions==1 && replayed.detail==failed.detail,
+        "cleanup lost terminal error or restarted a delayed duplicate");
+    // Resource diagnostics can fail independently of output/storage writes.
+    auto diagnostic_failure=produce;diagnostic_failure.spec.identity.stage_id=30;
+    fs::create_directories(session_root/"tasks"/remote_task_key(diagnostic_failure.spec.identity)/"resources.txt");
+    right.submit(second.incarnation,diagnostic_failure);
+    const auto diagnostic_result=success(second,diagnostic_failure);
+    require(!diagnostic_result.outputs.empty(),"resource diagnostic failure prevented Task publication");
     auto retry=produce;retry.spec.identity.stage_id=2;retry.spec.identity.attempt_id=1;
     right.submit(second.incarnation,retry);success(second,retry);
     auto schema_failure=produce;schema_failure.spec.identity.stage_id=7;
@@ -257,6 +305,15 @@ void run(const fs::path &executable,const fs::path &root) {
     empty.spec.inputs={TaskInput{{},0,{},true}};empty.spec.input_ports={{1,{0}}};empty.files={RemoteFile{}};
     right.submit(second.incarnation,empty);
     require(success(second,empty).outputs[0].rows==0,"native empty input produced a row");
+
+    // Like Spark killMarks, cancellation arriving before launch must survive
+    // until the matching Attempt is admitted, without running its computation.
+    auto pre_cancelled=produce;pre_cancelled.spec.identity.stage_id=31;
+    require(right.cancel(second.incarnation,pre_cancelled.spec.identity),"early Task cancellation was dropped");
+    right.submit(second.incarnation,pre_cancelled);
+    const auto cancelled_before_launch=await(second,pre_cancelled.spec.identity);
+    require(cancelled_before_launch.state=="cancelled" && cancelled_before_launch.executions==0 && !cancelled_before_launch.result,
+        "cancel-before-launch executed or published the Attempt");
 
     // Same port, different source identities, same shared Worker database and concurrent task connections.
     auto another_source=source("other-source@19");
@@ -281,13 +338,15 @@ void run(const fs::path &executable,const fs::path &root) {
         "native query did not close/drain");
     rejects([&]{left.submit(first.incarnation,produce);});
     rejects([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");});
+    rejects([&]{right.submit(second.incarnation,produce);});
     std::cout<<"PASS two native Worker processes, exchange files, deduplication, failure/retry, connection isolation and cancel\n";
 }
 } // namespace
 int main(int argc,char **argv) {
-    if(argc==3 && std::string(argv[1])=="--worker-buffered") {
+    if(argc==4 && std::string(argv[1])=="--worker-buffered") {
         try {
             require(setenv("CSPARK_SHUFFLE_BUFFERING","partitioned",1)==0,"cannot configure native Worker buffered Shuffle");
+            require(setenv("CSPARK_SHUFFLE_MEMORY_BYTES",argv[3],1)==0,"cannot configure Shuffle input memory");
             fs::path root=argv[2];WorkerServer server({"127.0.0.1",0},"127.0.0.1",root);server.start();
             {std::ofstream ready(root/"ready");ready<<server.endpoint().str()<<' '<<server.incarnation()<<'\n';}
             server.wait();return 0;

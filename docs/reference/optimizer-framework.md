@@ -4,7 +4,7 @@
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
 
-必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/physical-plan.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；现有计划与 AQE 证据使用 `execution.plan` 和 `aqe-diagnostics.json`，不提供预计与实际逻辑节点的自动关联。
+必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/physical-plan.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；当前计划通过内存观测接口或 EXPLAIN 查看，AQE 证据使用既有 `aqe-diagnostics.json`，不依赖服务端计划文件，不提供预计与实际逻辑节点的自动关联。
 ## 独立 PP 优化模块
 
 `cspark_physical_optimizer` 的公开入口为 `optimizer/physical.hpp`，只链接 `cspark_plan`。`src/optimizer/broadcast.cpp` 拥有 `select_broadcast_join` 和 `optimize_physical_plan`；`src/optimizer/exchange_reuse.cpp` 拥有 `select_physical_exchange_reuse`；`hash_partitioning.cpp` 和 `window_group_limit.cpp` 分别拥有 Hash 利用与局部排名选择。保留 `cspark::physical` 名字空间、原选择顺序、大小阈值、开关、诊断及拒绝行为，不增加总开关或动态插件 ABI。
@@ -43,11 +43,11 @@ Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接
 
 ## 已有单键 Hash 分区利用
 
-`NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。组合层调用 `select_hash_partitioning_reuse`，将带 PlanIdentity/SessionId 的输出与消费者选择记录放入 `PhysicalPreparationOptions::hash_reuse`；准备层先验证身份/准入，再从实际输入推导保证。直接调用底层 prepare 而不提供记录时采用保守准备，不隐式调用优化器。关闭时 PartitionLocal / HashPartitionedJoin 不公布新增 Hash 属性和候选，恢复保守准备；真实 HashExchange 的事实与必要检查保持生效。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
+`NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。组合层调用 `select_hash_partitioning_reuse`，将带 PlanIdentity/SessionId 的输出与消费者选择记录放入 `PhysicalPreparationOptions::hash_reuse`；准备层先验证身份/准入，再从实际输入推导保证。直接调用底层 prepare 而不提供记录时采用保守准备，不隐式调用优化器。开关不改变任何算子的属性推导；关闭时对计算输出保留保守 Exchange，真实 HashExchange 的事实与必要检查保持生效。选择输出只表示可省略 Exchange 的范围，并不授予属性。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
 
-从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project 和 Inner HashJoin 传播。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
+从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project、Inner HashJoin 和 Inner BroadcastJoin 的 probe 传播。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
 
-实际省略 Exchange 的依赖链上，本地/Inner Join 片段携带格式21直接输出列来源证明，Task最低能力30；保存格式和 Protobuf 均保留它。Task校验沿来源和实际 Shuffle 读取追踪桶归属，Worker从原生树重新推导列来源，拒绝伪造字段、计算列或不支持算子的传播。关闭此优化不生成该附加证明；普通末端 Join 和旧任务最低能力不变。已有 AQE inspector 在恢复核验后保守拒绝带此证明的上游片段，不新增对省略 Shuffle 链的运行期改选。不新增 Stage 融合、中间结果等价复用、排序保证、Outer/Broadcast/非等值 Join 输出传播、聚合、Union、复合键、外部分桶或 AQE 桶域适配。
+实际省略 Exchange 的依赖链上，本地/Inner Join 片段携带格式21直接输出列来源证明，Task最低能力30；保存格式和 Protobuf 均保留它。Task校验沿来源和实际 Shuffle 读取追踪桶归属，Worker从原生树重新推导列来源，拒绝伪造字段、计算列或不支持算子的传播。关闭此优化不生成该附加证明；普通末端 Join 和旧任务最低能力不变。已有 AQE inspector 在恢复核验后保守拒绝带此证明的上游片段，不新增对省略 Shuffle 链的运行期改选。不新增 Stage 融合、中间结果等价复用、排序保证、Outer/非等值 Join 输出复用、build 等价键扩展、聚合、Union、复合键、外部分桶或 AQE 桶域适配。属性事实、证明与策略边界详见[PP 职责对照](../design/physical-plan.md#pp-职责与-spark-对照审视)。
 
 迁移依据为旧提交 `9f56c573` 的真实 HashExchange → Filter/直接 Project/Inner Join 证明，以及 Spark **v4.0.1** 的 [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[partitioning.scala](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)、[AliasAwareOutputExpression](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala)、[ShuffledJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledJoin.scala) 和 [PlannerSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala)。采用先满足后补交换、保留直接列和 Inner 两侧候选机制；沿本项目 owned ValueId、固定桶数及 DuckDB Hash/比较语义适配，不迁移 Spark JVM 对象、一般表达式别名枚举、桶数重选或旧 Stage 融合。未运行上游测试，也未迁移上游全部分区优化。
 
@@ -101,3 +101,15 @@ Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接
 分布式规划默认关闭节点内 `in-clause` 优化，将 IN/NOT IN 保留为原生表达式执行，避免常量列表变成 MARK/CHUNK_GET 后扩大完整子查询域；不是把 MARK 当作 INNER Join 或丢弃 NULL 语义。显式 `in-clause=on` 可恢复原有节点内改写，原完整子查询封闭与标量基数守卫继续生效。仅分布式规划连接采用这些默认值，独立 DuckDB oracle 和任务局部配置不改动。`grouping-sets` 控制原生内核规则；启用分布式展开时由后者优先保留集合，关闭分布式展开后才沿内核配置处理。
 
 源码依据：实际读取固定 DuckDB v2.0.0 `grouping_sets_optimizer.cpp::TryExpandGroupingSets/TryRewriteGroupingSets`、`aggregate_rewrite_helper.hpp`、`in_clause_rewriter.cpp`，以及 `grouping_sets_optimizer.test` 的开关、NULL、重复/空集合场景。显式分支展开适配其原算法；不复制级联 state CTE。另读取 Spark commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Analyzer.scala::constructExpand/constructAggregate`、`DataFrameAggregateSuite`，Doris `3.0.3-rc01` 的 `NormalizeRepeat::normalizeRepeat` 与 `NormalizeRepeatTest` 的 NULL 保留断言。采用分组输入与合成键分离、出现次数及 NULL 保留语义；此实现是共享输入后的独立聚合分支，并非 Spark Expand 或 Doris Repeat 算子的移植。空输入由各分支普通全局聚合负责，聚合失败、取消、重试和物化仍沿既有路径。未执行上游测试，未验证远端性能。
+
+### 有限求值域的安全输入前置
+
+`closed-input-pushdown` 默认开启：有限求值闭合域内，仅 Filter/Projection 候选可沿既有普通 PP 提前物化；整个候选子树须通过 `closed_input(..., false)` 的类型、ColumnBinding、CTE 所有权及非易变、不会抛错证明。证明不继承父级 LIMIT 的完整输入假设。可能抛错的 CAST、聚合最终化、标量基数守卫及 LIMIT 留在原闭合域；不开启聚合状态传输或共享等价中间结果。关闭此开关保留原来仅来源/既有共享输入外置的有限域计划，仍执行完整的分布准备和校验。
+
+源码参照为固定 DuckDB v2.0.0 的 `src/optimizer/pushdown/pushdown_projection.cpp`：检查易变性及 `CanThrow`，保留求值屏障并按 ColumnBinding 精确重绑；同时阅读 `test/sql/filter/test_throwing_filter_pushdown.test` 中已过滤坏值、有限读取与真正到达坏值的反例。cspark 适配的是已有物理域的安全输入切分，不复制内核过滤改写，也不改变任务调度、恢复或内核算子。未执行上述上游测试。
+
+## 计划派生结果的复用
+
+AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTaskBase`。只有片段全部字段和表写动作相同时才沿用基版本；任务输入、范围、输出布局及 Worker 能力仍逐 Task 检查。候选被拒不改变当前基底，安装成功后沿用已接纳的基底；在途 Task 保持原计算版本。原生规划保留 lowering 前后两份实际不同图的校验，移除仅追加策略说明后的第三次整图校验；AQE Join envelope 保存已解析的 owned 区域，每次候选修改独立副本，片段判等直接比较全部字段，外部 codec 校验不变。
+
+实现参照 Spark v4.0.1 `QueryStageExec.newReuseInstance` 对物化结果和错误引用的复用、`AdaptiveSparkPlanExec` 对当前/候选内存计划的比较及安装，以及 `AdaptiveQueryExecSuite` 的 Exchange reuse 与 AQE 开关结果对照。cspark 复用的是任务计算基底，不新增 Exchange 等价复用规则；保留自己的协议能力接纳、图校验、generation/Attempt 围栏及恢复权威，未运行上游测试。

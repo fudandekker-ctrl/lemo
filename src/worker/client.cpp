@@ -1,6 +1,8 @@
 #include "cspark/worker/client.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
+#include "../protocol/result_wire.hpp"
 
 namespace cspark {
 using namespace transport_detail;
@@ -30,12 +32,7 @@ wire::ResultLeaseRequest lease_request(const std::string &incarnation, const std
     auto request=session_request<wire::ResultLeaseRequest>(incarnation);
     request.set_key(key); request.set_query_id(query); request.set_lease_ms(lease_ms); return request;
 }
-wire::PublicationRequest publication_request(const std::string &incarnation, const std::string &previous,
-    const TaskIdentity &identity) {
-    require(previous.empty() || (valid_key(previous) && previous!=incarnation),"invalid previous incarnation");
-    auto request=session_request<wire::PublicationRequest>(incarnation);
-    request.set_previous_incarnation(previous); *request.mutable_identity()=protobuf::to_wire(identity); return request;
-}
+
 }
 NetworkClient::NetworkClient(Endpoint endpoint, int timeout_ms) : RpcClient(std::move(endpoint), timeout_ms) {}
 WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
@@ -92,6 +89,29 @@ std::vector<std::string> NetworkClient::output_hashes(const std::string &incarna
     for (const auto &hash:result.sha256())require(hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid output digest");
     return {result.sha256().begin(),result.sha256().end()};
 }
+std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::string &incarnation,
+    const std::string &key,const std::string &cursor,uint64_t sequence,const ResultDescriptor &descriptor) {
+    auto request=session_request<wire::ReadResultRequest>(incarnation);
+    request.set_key(key);request.set_cursor_id(cursor);request.set_sequence(sequence);
+    *request.mutable_descriptor()=protobuf::to_wire(descriptor);
+    auto response=call_worker<wire::FetchBatchResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ReadResult);
+    require(response.sequence()==sequence,"remote result response sequence differs");
+    if(response.has_error()) {
+        require(response.error().sqlstate().size()==5 && response.error().sqlstate().find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==std::string::npos &&
+            response.error().message().size()<=4096 && response.error().message().find('\0')==std::string::npos,"invalid Worker result error");
+        throw ResultFetchError(response.error().sqlstate(),response.error().message());
+    }
+    require(response.has_batch(),"missing remote result batch");
+    (void)protobuf::from_wire(response.batch(),descriptor.limits);
+    return std::make_shared<const wire::ResultBatch>(std::move(*response.mutable_batch()));
+}
+void NetworkClient::close_result(const std::string &incarnation,const std::string &key,const std::string &cursor) {
+    auto request=session_request<wire::CloseWorkerResultRequest>(incarnation);
+    request.set_key(key);request.set_cursor_id(cursor);
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::CloseResult,RpcClass::Lifecycle).state()=="closed",
+        "invalid result cursor close reply");
+}
+
 WorkerAttemptTimings NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
     const auto t=call_worker<wire::AttemptTimingsResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::AttemptTimings);
     return {t.ready(), t.started_ms(), t.finished_ms(), t.total_ns(),
@@ -133,18 +153,6 @@ bool NetworkClient::release_results(const std::string &incarnation, const std::s
     const auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,lease_request(incarnation,"",key,0),&wire::Worker::Stub::ReleaseResults, RpcClass::Lifecycle).state();
     require(result=="released" || result=="draining","invalid release acknowledgement"); return result=="released";
 }
-void NetworkClient::release_publication(const std::string &incarnation, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,"",id),&wire::Worker::Stub::ReleasePublication, RpcClass::Lifecycle).state()=="released","invalid publication acknowledgement");
-}
-void NetworkClient::release_previous_publication(const std::string &incarnation, const std::string &previous, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,previous,id),&wire::Worker::Stub::ReleasePublication, RpcClass::Lifecycle).state()=="released","invalid publication acknowledgement");
-}
-void NetworkClient::reconcile_publication(const std::string &incarnation, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,"",id),&wire::Worker::Stub::ReconcilePublication).state()=="reconciled","invalid publication acknowledgement");
-}
-void NetworkClient::reconcile_previous_publication(const std::string &incarnation, const std::string &previous, const TaskIdentity &id) {
-    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,publication_request(incarnation,previous,id),&wire::Worker::Stub::ReconcilePublication).state()=="reconciled","invalid publication acknowledgement");
-}
 
 namespace {
 std::exception_ptr worker_error(std::exception_ptr error) {
@@ -173,11 +181,13 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     std::function<std::shared_ptr<void>()> acquire;
     WorkerReply<int> reply;
     unsigned attempts = 0;
+    bool submission_unknown = false;
     std::optional<TaskSpec> native_spec;
-    void fail(std::exception_ptr error) {
+    void fail(std::exception_ptr error, bool sent = false) {
         try { std::rethrow_exception(worker_error(error)); }
-        catch (const WorkerBusy &) { reply.finish(1); }
+        catch (const WorkerBusy &) { reply.finish(submission_unknown ? 2 : 1); }
         catch (const NetworkError &) {
+            submission_unknown |= sent;
             if (attempts < 2) start();
             else reply.finish(2);
         } catch (...) { reply.finish(0, std::current_exception()); }
@@ -214,18 +224,20 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         std::shared_ptr<void> lease;
         try {
             lease = acquire();
-            if (!lease) { reply.finish(1); return; }
+            if (!lease) { reply.finish(submission_unknown ? 2 : 1); return; }
             invoke_rpc_async<wire::Ack, wire::Worker::Stub>(endpoint, timeout, request,
                 [](auto &stub, auto *context, auto *request, auto *response, auto done) {
                     stub.async()->SubmitTask(context, request, response, std::move(done));
                 }, [self = shared_from_this(), lease](wire::Ack ack, std::exception_ptr error) mutable {
                     lease.reset();
-                    if (error) { self->fail(error); return; }
+                    if (error) { self->fail(error, true); return; }
                     try { require(ack.state() == "accepted", "invalid submit acknowledgement"); }
                     catch (...) { self->reply.finish(0, std::current_exception()); return; }
                     self->reply.finish(0);
                 });
-        } catch (...) { lease.reset(); fail(std::current_exception()); }
+        } catch (const Cancelled &) {
+            lease.reset(); reply.finish(submission_unknown ? 2 : 1);
+        } catch (...) { lease.reset(); fail(std::current_exception(), true); }
     }
 };
 void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest request,

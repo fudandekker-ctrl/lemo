@@ -220,7 +220,7 @@ def parser():
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
-    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture'], default=[],
+    result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')

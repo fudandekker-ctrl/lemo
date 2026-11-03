@@ -160,6 +160,88 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
         }
     }
 }
+// Two distributed joins separated by a broadcast: the original probe layout
+// must remain usable without relying on a build-key equivalence expansion.
+void verify_broadcast_hash_retention(TableCatalog tables, const fs::path &root,
+    WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
+    tables.at("l").statistics.reset(); tables.at("r").statistics.reset();
+    tables.emplace("s",discover_parquet_table(tables.at("l").files));
+    // With build-left and the same equality key DuckDB projects the build
+    // key instead of the probe key for ordinary equality (not NULL-safe equality).
+    // That needs the deferred equality expansion.
+    struct Scenario { bool build_left, unrelated_key; };
+    for(bool null_safe:{false,true})for(const auto scenario:
+        std::vector<Scenario>{{false,false},{true,false},{true,true}}) {
+        const auto build_left=scenario.build_left;
+        const bool retains_probe_key=!build_left || scenario.unrelated_key || null_safe;
+        auto query=test::join_query_fixture(tables,"l","r",NativeJoinKind::Inner,null_safe);
+        for(uint32_t source:{3,4}) {
+            const std::string name=source==3?"s":"r";
+            TableDefinition definition({},tables.at(name).schema); definition.snapshot=tables.at(name).snapshot;
+            query.relational->relations.push_back({source,name,source==3?"s":"t",definition});
+            auto &block=query.native_blocks.front();
+            block.inputs.push_back({source,0,source==3?"s":"t",definition.schema});
+            const auto parent=block.join_root;
+            block.joins.push_back({source,0,0,NativeJoinKind::Inner,{}});
+            const auto leaf=static_cast<uint32_t>(block.joins.size());
+            block.joins.push_back({0,source==3 && build_left?leaf:parent,source==3 && build_left?parent:leaf,
+                NativeJoinKind::Inner,test::join_key_fixture(
+                test::query_column(query,1,source==3 && scenario.unrelated_key?"v":"k"),
+                test::query_column(query,source,source==3 && scenario.unrelated_key?"v":"k"),null_safe)});
+            block.join_root=static_cast<uint32_t>(block.joins.size());
+        }
+        test::query_outputs(query,{{"k",test::query_column(query,1,"k")},
+            {"v",test::query_column(query,1,"v")}});
+        size_t baseline=0;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options; options.reuse_hash_partitioning=enabled; options.exchange_reuse=false;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            size_t hashes=0,broadcasts=0;
+            for(const auto &stage:plan.stages)for(const auto &exchange:stage.exchanges) {
+                hashes+=exchange.kind==ExchangeKind::Hash;
+                broadcasts+=exchange.kind==ExchangeKind::Broadcast;
+            }
+            check(broadcasts==1,"retention fixture did not select exactly one broadcast");
+            if(!enabled)baseline=hashes;
+            else check(hashes+(retains_probe_key?1:0)==baseline,
+                "broadcast key visibility removed the wrong number of downstream Shuffles");
+            if(enabled && retains_probe_key) {
+                auto missing=expand_native_execution_regions_for_validation(plan); bool removed=false;
+                for(auto &stage:missing.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin &&
+                    !stage.native_fragment->output_lineage.empty()) {
+                    stage.native_fragment->output_lineage.clear(); stage.native_fragment->format_version=17;
+                    removed=true;break;
+                }
+                bool rejected=false;try{validate_plan(missing);}catch(const std::exception &){rejected=true;}
+                check(removed && rejected,"downstream Hash accepted missing broadcast lineage");
+                auto forged=expand_native_execution_regions_for_validation(plan); bool changed=false;
+                for(auto &stage:forged.stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::BroadcastJoin &&
+                    !stage.native_fragment->output_lineage.empty()) {
+                    stage.native_fragment->output_lineage[0].source.port=
+                        stage.native_fragment->partitioning.broadcast->build_port;
+                    changed=true;break;
+                }
+                rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+                check(changed && rejected,"broadcast lineage borrowed the replicated build layout");
+            }
+            const auto name=std::string("broadcast-retention-")+std::to_string(null_safe)+std::to_string(build_left)+std::to_string(scenario.unrelated_key)+std::to_string(enabled);
+            test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+            const auto persisted=decode_plan(encode_plan(plan,name),name);
+            const auto output=coordinator.execute(persisted);
+            const auto right="read_parquet("+sql_string(tables.at("r").files.front().string())+")";
+            const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
+            auto expected=rows(db,"SELECT l.k,l.v FROM "+left+" l JOIN "+right+" r ON l.k"+equality+
+                "r.k JOIN "+left+" s ON "+(scenario.unrelated_key?"l.v":"l.k")+equality+
+                (scenario.unrelated_key?"s.v":"s.k")+" JOIN "+right+" t ON l.k"+equality+"t.k");
+            check(!expected.empty(),"broadcast retention oracle fixture produced no matching rows");
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+            std::sort(expected.begin(),expected.end());std::sort(actual.begin(),actual.end());
+            check(actual==expected,"broadcast Hash retention changed NULL or duplicate row semantics");
+        }
+    }
+}
 void verify_narrow_map_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset(); tables.at("r").statistics = TableStatistics{4,240};
@@ -259,7 +341,7 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
         }
         const std::string id = "union-pipeline";
         const auto wire = encode_plan(plan,id);
-        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 15\n",0)==0,"Union missing versioned Task computations");
+        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0)==0,"Union missing versioned Task computations");
         plan = decode_plan(wire,id);
         if (enabled) {
             auto sparse = plan; sparse.stages.back().tasks.front().partition_id = UINT32_MAX;
@@ -650,14 +732,14 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 16\n",0) == 0 &&
+    check(wire.rfind("CSPARK_EXECUTION_PLAN 18\n",0) == 0 &&
         same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
-    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 13\n",0) == 0,
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 18\n",0) == 0,
         "disabled compilation changed the original plan encoding version");
     // Compare lowering with exactly the same selected physical graph/session.
     // Off must differ only by the absent optional AQE descriptors.
@@ -723,6 +805,10 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     const auto snapshot=make_plan_snapshot(plan,"coalesce-contract");
     check(snapshot->wire()==wire && same_adaptive_plan(snapshot->plan(),plan),
         "owned snapshot changed wire/graph contracts");
+    validate_output_action(*snapshot,false);
+    bool wrong_action=false;
+    try { validate_output_action(*snapshot,true); } catch(const std::exception &) { wrong_action=true; }
+    check(wrong_action,"validated snapshot bypassed output action checks");
     const auto reused_snapshot = make_plan_snapshot(plan,"coalesce-contract",snapshot);
     check(reused_snapshot->validation_reuse().reused_stages > 0 &&
         reused_snapshot->validation_reuse().checked_stages == 0 && reused_snapshot->wire() == wire,
@@ -863,18 +949,17 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     try {(void)runtime.select_and_append(modified,sink->id,view,nullptr,rules,&choice,nullptr,{});}
     catch(const std::exception &){rejected=true;}
     check(rejected,"single-pass revision accepted changed current state");
-    const auto validated = [&] {
-        AdaptivePlanState accepted(plan,"coalesce-contract");
-        check(accepted.append(plan,view,*decision),"physical revision failed live proof validation");
-        return accepted.validated_plan();
-    }();
+    const auto validated = runtime.validated_plan();
     OutputTracker installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
     ++changed.shuffle_reads.front().id;
     rejected=false;
-    try { AdaptivePlanState state(plan,"coalesce-contract"); state.append(plan,view,forged); } catch(const std::exception &) { rejected=true; }
+    try {
+        OutputTracker target(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+        target.replace_unstarted_tasks(forged.plan,forged.revised_stages,nullptr,&validated);
+    } catch(const std::exception &) { rejected=true; }
     check(rejected,"adaptive proof accepted a different physical node");
     auto expected=rows(db,"SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k");
     std::sort(expected.begin(),expected.end());
@@ -1099,8 +1184,6 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         try {(void)decode_task_spec(downgraded);}catch(const std::exception &){downgrade_rejected=true;}
         check(downgrade_rejected,"region accepted downgraded partition pair capability");
         check(encode_plan(decode_plan(encode_plan(decision->plan,"partition-pair-proof"),"partition-pair-proof"),"partition-pair-proof")==encode_plan(decision->plan,"partition-pair-proof"),"pair plan codec mismatch");
-        AdaptivePlanState state(program,"partition-pair-proof");
-        check(state.append(program,inputs[0],*decision,&inputs[1],nullptr,program.adaptive.get(),&rules),"physical candidate canonical proof rejected");
         AdaptivePlanState runtime_state(program,"partition-pair-proof");
         auto generated=runtime_state.select_and_append(program,id,inputs[0],&inputs[1],rules,nullptr,
             program.adaptive.get(),[](const AdaptivePlanRevision &){return true;});
@@ -1108,7 +1191,11 @@ void verify_partition_pair_proofs(TableCatalog tables) {
 
         auto forged=*decision;auto &changed=*std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==id;});
         changed.native_fragment->payload.push_back('x');bool rejected=false;
-        try {AdaptivePlanState invalid(program,"partition-pair-proof");invalid.append(program,inputs[0],forged,&inputs[1],nullptr,program.adaptive.get(),&rules);}catch(const std::exception &){rejected=true;}
+        try {
+            OutputTracker target(program,"partition-pair-proof",digest);
+            const auto proof=runtime_state.validated_plan();
+            target.replace_unstarted_tasks(forged.plan,forged.revised_stages,nullptr,&proof);
+        } catch(const std::exception &){rejected=true;}
         check(rejected,"physical proof allowed arbitrary computation changes");
         auto corrupt=decision->plan;auto &broken=*std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &s){return s.id==id;});
         auto duplicate=broken.tasks.front();duplicate.id=1000;broken.tasks.push_back(duplicate);rejected=false;

@@ -13,6 +13,9 @@
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <thread>
+#include <algorithm>
+#include <mutex>
+#include <map>
 namespace cspark {
 inline std::string cluster_request(const std::string &body) { return "CSPARK_CLUSTER 1 " + body; }
 namespace cluster_protocol {
@@ -80,15 +83,31 @@ inline std::string echo(const RpcClient &client,const std::string &text) {
 class FixtureClient : public RpcClient {
 public:
     using RpcClient::RpcClient;
+    // Human-readable fixture labels never cross the submission protocol.
+    inline static std::mutex labels_mutex_;
+    inline static std::map<std::pair<std::string,std::string>,std::string> labels_;
+    std::string query_id(const std::string &label) const {
+        std::lock_guard<std::mutex> lock(labels_mutex_);
+        const auto found=labels_.find({endpoint_.str(),label});return found==labels_.end()?label:found->second;
+    }
+    std::string label_text(std::string text) const {
+        std::lock_guard<std::mutex> lock(labels_mutex_);
+        std::vector<std::pair<std::string,std::string>> replacements;
+        for(const auto &item:labels_)if(item.first.first==endpoint_.str())replacements.emplace_back(item.second,item.first.second);
+        std::sort(replacements.begin(),replacements.end(),[](const auto &a,const auto &b){return a.first.size()>b.first.size();});
+        for(const auto &item:replacements)for(size_t pos=0;(pos=text.find(item.first,pos))!=std::string::npos;pos+=item.second.size())
+            text.replace(pos,item.first.size(),item.second);
+        return text;
+    }
     std::string service(const std::string &text) {
         if(text.rfind("CSPARK_CLUSTER ",0)!=0)return test_rpc::echo(*this,text);
         cluster_protocol::Reader in(text);const auto command=in.word();ClusterClient client(endpoint_,timeout_ms_);std::ostringstream out;
-        if(command=="diagnostics"){in.end();return client.diagnostics();}
+        if(command=="diagnostics"){in.end();return label_text(client.diagnostics());}
         if(command=="observe") {
             in.end();auto value=client.observe();out<<"CSPARK_OBSERVATIONS 2 "<<value.observed_at_ms()<<' '<<value.queries_size();
             for(const auto &q:value.queries())out<<'\n'<<test_rpc::quote(q.id())<<' '<<test_rpc::quote(q.state())<<' '<<test_rpc::quote(q.phase())<<' '
                 <<q.created_ms()<<' '<<q.started_ms()<<' '<<q.finished_ms()<<' '<<test_rpc::quote(q.detail())<<' '<<test_rpc::quote(q.execution_plan())<<' '
-                <<test_rpc::quote(q.events())<<' '<<test_rpc::quote(q.coordinator_timings())<<' '<<test_rpc::quote(q.stage_statistics())<<' '<<test_rpc::quote(q.task_timings());return out.str();
+                <<test_rpc::quote(q.events())<<' '<<test_rpc::quote(q.coordinator_timings())<<' '<<test_rpc::quote(q.stage_statistics())<<' '<<test_rpc::quote(q.task_timings());return label_text(out.str());
         }
         if(command=="sources") {
             in.end();auto value=client.sources();out<<"CSPARK_SOURCES 1 "<<value.sources_size();
@@ -107,13 +126,14 @@ public:
         if(command=="submit_plan" || command=="submit_cursor_plan" || command=="submit_write_plan") {
             wire_text::require(in.number(1)==1,"fixture submit version");
             auto id=in.text(80);auto partitions=in.number(10000);auto principal=in.text(256);auto plan=in.text(512*1024);in.end();
-            if(command=="submit_write_plan")client.submit_write(id,partitions,principal,decode_statement(plan));
-            else client.submit_plan(id,partitions,principal,decode_native_query(plan),command=="submit_cursor_plan");
+            const auto assigned=command=="submit_write_plan"?client.submit_write(id,partitions,principal,decode_statement(plan)):
+                client.submit_plan(partitions,principal,decode_native_query(plan),command=="submit_cursor_plan");
+            {std::lock_guard<std::mutex> lock(labels_mutex_);labels_[{endpoint_.str(),id}]=assigned;}
             return "accepted";
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
             const auto version=in.number(command=="fetch_batch"?2:1);wire_text::require(version>=1,"fixture result version");
-            const auto id=in.text(80),cursor=in.text(80);
+            const auto id=query_id(in.text(80)),cursor=in.text(80);
             if(command=="open_result") {
                 ResultLimits limits{in.number(1024),in.number(1024*1024)};in.end();auto result=client.open_result(id,cursor,limits);return protobuf::to_wire(result).SerializeAsString();
             }
@@ -126,13 +146,13 @@ public:
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
             catch(const ResultFetchError &error){wire::FetchBatchResponse value;value.mutable_error()->set_sqlstate(error.sqlstate);value.mutable_error()->set_message(error.what());return value.SerializeAsString();}
         }
-        if(command=="write_result"){wire_text::require(in.number(1)==1,"fixture write result version");auto id=in.text(80);in.end();return encode_write_result(client.write_result(id));}
+        if(command=="write_result"){wire_text::require(in.number(1)==1,"fixture write result version");auto id=in.text(80);in.end();return encode_write_result(client.write_result(query_id(id)));}
         if(command=="status" || command=="query_status" || command=="cancel" || command=="release") {
             auto id=in.text(80);in.end();
-            if(command=="query_status")return protobuf::to_wire(client.query_status(id)).SerializeAsString();
-            if(command=="cancel")return client.cancel_query(id)?"accepted":"terminal";
-            if(command=="release"){client.release_query(id);return "released";}
-            const auto r=client.query_artifact(id);out<<"CSPARK_QUERY 1 "<<r.state()<<' '<<std::quoted(r.detail())<<' '<<std::quoted(r.key())<<' '<<r.bytes()<<' '<<std::quoted(r.sha256());return out.str();
+            if(command=="query_status"){auto value=client.query_status(query_id(id));value.id=id;return protobuf::to_wire(value).SerializeAsString();}
+            if(command=="cancel")return client.cancel_query(query_id(id))?"accepted":"terminal";
+            if(command=="release"){client.release_query(query_id(id));return "released";}
+            const auto r=client.query_artifact(query_id(id));out<<"CSPARK_QUERY 1 "<<r.state()<<' '<<std::quoted(r.detail())<<' '<<std::quoted(r.key())<<' '<<r.bytes()<<' '<<std::quoted(r.sha256());return out.str();
         }
         throw std::invalid_argument("unsupported fixture cluster command: "+command);
     }

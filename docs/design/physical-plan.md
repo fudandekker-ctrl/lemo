@@ -362,7 +362,7 @@ flowchart TD
 
 ### 3.1 与 Dataset/RDD 的关系
 
-演进现有 DatasetGraph，Dataset 继续表达输出关系和端口，DatasetOperator 演进为 PhysicalNode；新主链只使用原生区域引用，不要求为历史 LocalPlan 保留双载荷分支。详细合同采用 `PhysicalPlan` 作为唯一图名，直接演进/替换 DatasetGraph；不保留两个需手工同步的权威图。原生语义不降回旧 LocalPlan；历史 reader 不要求保留，可随旧路径一起删除。
+`PhysicalPlan` 是分布式物理图，PhysicalNode 表达物理算子，Dataset 表达输出关系和端口；计算使用原生区域引用。
 
 PhysicalPlan 在交给 RDD 前必须完成策略选择、Exchange 和语义所需排序。RDD 不是新的计划决策层，而是物理计划的分区具体化表示。Stage/Task 是展开产物，已有 `ExecutionPlan` 名称继续表示这一可执行任务图，不直接重命名为 PhysicalPlan 混淆两个层次。
 
@@ -711,11 +711,30 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 | 已有 Hash 分区利用 | 优化库按开关生成查询内节点/输出选择记录；plan 核对身份与准入，必要准备独立推导真实属性并满足要求；无选择记录采用保守准备 |
 | Exchange 复用 | 桥接分析计算等价；优化库选择代表；plan 强制验证来源/布局/字段/无环合同，Stage 展开重新验证 |
 | WindowGroupLimit | 桥接证明安全候选并提供查询内窗口编号、函数序号和上界；优化库按独立开关选择每窗口最小上界，桥接核对选择来自当次候选后构造区域，保留完整最终 Window/Filter |
-| 连续物理区域编译 | Stage 编译器按已选物理边界生成执行区域，不在 PP 搜索中猜测可融合性；不恢复已删除的事后 Stage 合并开关 |
+| 连续物理区域编译 | Stage 编译器按已选物理边界生成执行区域，不在 PP 搜索中猜测可融合性 |
 | AQE coalesce | 保留运行时修订入口；未来可复用选择组件，安装和输出权威仍归既有运行时 |
 | Range/聚合阶段 | 保留当前显式实现选择及状态合同；不把实现能力描述成自动成本搜索 |
 
-Hash 复用选择记录只准入已有 PartitionLocal / Inner HashJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId；它不携带可直接信任的分区保证。必要准备验证记录范围后，从真实节点及子输入重新推导属性；未知、不兼容和未选消费者仍补 Exchange，SharedBoundary/SharedRead 保留原有传播围栏。已有 Exchange 的真实布局不因缺失选择记录而消失。选中记录不能扩展复合键、Outer/Broadcast 输出传播或 AQE 桶域适配。
+Hash 复用选择记录准入已有 PartitionLocal / Inner HashJoin / Inner BroadcastJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
+
+Inner BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码现有格式21的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Inner Join、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。Outer/Semi/Anti 的 Hash 传播、复合键和 AQE 桶域适配仍未扩展。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
+
+### PP 职责与 Spark 对照审视
+
+本节记录 main `d15a4c1f` 同步后的静态审视及本次修正范围；不是全仓或全部算子的执行验收。节点接口已有 `required_inputs()` / `derive_output_properties()`，委派统一 Visitor 是 C++ 组织方式，不是缺失算子职责。plan 拥有输入要求、输出事实及兼容判断；独立优化器选择实现和 Exchange 省略范围；prepare 统一满足要求；RDD/Stage 只展开已选计算、读取及原生证明，不再次选择 Join 策略。
+
+| 检查项 | 对照结论及当前边界 |
+|---|---|
+| 输入分布/排序与输出属性 | Spark 算子分别声明要求及输出事实；本项目已具备对应接口，保留 Visitor，不做类层次重写 |
+| Hash 复用开关 | 原 prepare 按选择清空部分输出 Hash，并在 shared 边界隐藏事实；本次改为属性始终推导，独立策略资格控制是否保留额外 Exchange |
+| 广播连接 | Spark 保留 streamed 属性，并可扩展 Inner 等值键；本次只接普通单键 Inner probe 属性及端到端证明，不实现等值扩展 |
+| Filter/Project 与 Shared | 已有直接 ValueId/类型/比较语义校验及共享槽位重绑；共享证明边界和备选键完整重映射仍单独处理 |
+| Hash Join | 当前只连接单键布局，Inner 可保留两侧已有键；Outer 等传播较 Spark 保守，不凭连接名增加证明 |
+| Sort / Limit / TopN | 当前全局实现沿 Single 或显式 Range 路径；局部 Sort 尚未普遍传递 Hash。这是后续属性/原生证明核对项，不在本次顺带扩展 |
+| Aggregate / Window | 聚合阶段由 bridge 选择并冻结，prepare 满足分布；Window 当前要求完整 Single 域，Spark 可按窗口键聚集执行。后者涉及新增分布式执行能力，不能当漏传属性直接修改 |
+| 本地执行与 Stage | Spark 算子含本地执行实现；本项目 DuckDB 执行原生片段，PP 描述分布式合同，另有原生树/读取证明。保留这项架构差异，不迁入 JVM/codegen 或自建 Hash 表 |
+
+本次实际对照 Spark **v4.0.1** 的 [SparkPlan](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala)、[BroadcastHashJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[QueryExecution](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala)、`SparkStrategies.Aggregation/JoinSelection`、`BaseAggregateExec`、`WindowExecBase`；测试阅读 `BroadcastJoinSuite` 的 HashPartitioning/PartitioningCollection、后续 Join 无 Shuffle 与关闭广播对照、扩展数量限制。采用属性事实与输入要求分离、统一分布准备及 probe 属性保留；保留独立复用开关、普通单键证明、文件 Exchange 和 DuckDB 局部执行差异。上游测试未运行，其他算子测试未据此宣称已迁移。普通失败和重试仍使用既有 Stage/Attempt、完整广播读取及输出选择，不修改恢复权威。 原生列来源另对照固定 DuckDB v2.0.0 的 `LogicalJoin::GetColumnBindings`、`LogicalProjection::GetColumnBindings` 和 `RemoveUnusedColumns` 的 Inner 普通等值 RHS→LHS 直接列替换（不适用于 NULL-safe 比较），沿现有输入绑定和直接列证明接通，不以输出列名推断来源；未运行 DuckDB 上游测试。
 
 Window 候选服务和选择器通过 plan 值合同交接；候选编号只在本次同步调用有效，不是持久身份。桥接保留表达式安全、Window 规格、直接键、投影绑定及 codec 证明，优化器不解释原生表达式。选择器只能返回已提供候选，每窗口至多一项；虚构窗口/函数/上界或重复选择报合同错误，无选择器不插入局部候选。生产组合层显式连接选择器并保留现有默认开启和最小上界首次命中语义，不新增 row_number 优先、统计收益门槛或 TopK 回退。选中局部候选仍需 Task/Worker 按真实树验证，线协议和完整域不变。
 
@@ -744,7 +763,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。当前 main 已删除 raw SQL 编译入口，只有 NativeQuery 进入物理链。原 `compile_native_query` 若保留名字，只能作为新链组合入口，不再在桥接内直接 lower Stage。
+`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回 owned NativeTaskFragment 的回调。入口组合层在 `src/cli/sql_execution.cpp` 组织 build（含窗口选择回调）→物理选择/Hash记录→prepare→partition→复用选择→stage，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 

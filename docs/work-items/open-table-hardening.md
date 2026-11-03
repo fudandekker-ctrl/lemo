@@ -34,7 +34,7 @@
 3. master 只选择完整 Attempt；连接器持久化并校验原生 write stats，完成 finalize/commit；不能仅汇总路径。
 4. 一个 Worker 在写中退出、重复执行、迟到结果和提交响应丢失时，原生 Spark 读取无丢失/重复。
 
-现有 `RemoteTableWrite` 与 publisher 回调绑定 Catalog 预留文件发布，不能直接当作 Hudi Writer 任务协议。该片需要独立的格式写入任务交接，尚未改动公共协议或 Worker 服务，不从本次直接读取和恢复测试外推分布式写入。
+该片需要独立的格式写入任务交接，尚未实现对应公共协议或 Worker 服务，不从直接读取和恢复测试外推分布式写入。
 
 ## 最终验证与提交
 

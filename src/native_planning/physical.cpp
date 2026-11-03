@@ -377,7 +377,7 @@ struct NativePlanningSession::Impl {
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
-            serialize_native_broadcast_fragment(encoding, body, *program->broadcast);
+            serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);
         else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
         else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
         else fragment = serialize_native_fragment(encoding, body);
@@ -406,6 +406,7 @@ struct NativePlanningSession::Impl {
     bool range_sort = false;
     bool state_aggregates = false;
     bool independent_grouping_sets = true;
+    bool closed_input_pushdown = true;
     std::optional<NativeQueryBlock> closed_grouping;
     d::vector<d::ColumnBinding> closed_grouping_outputs;
     bool building_closed_grouping = false;
@@ -425,6 +426,8 @@ struct NativePlanningSession::Impl {
         // Node-local IN->MARK conversion can close an entire distributed join
         // subtree. Keep native IN evaluation unless explicitly requested.
         kernel_options.rules.emplace(NativeOptimizerRule::InClause, false);
+        const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
+        closed_input_pushdown = closed_input == options.optimizer.rules.end() || closed_input->second;
         const auto grouping = options.optimizer.rules.find(NativeOptimizerRule::DistributedGroupingSets);
         independent_grouping_sets = grouping == options.optimizer.rules.end() || grouping->second;
         if (independent_grouping_sets) kernel_options.rules[NativeOptimizerRule::GroupingSets] = false;

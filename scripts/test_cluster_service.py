@@ -12,7 +12,7 @@ import time
 import duckdb
 import grpc
 from grpc_transport import channel, call as typed_call, _messages
-from rpc_fixture import convert,values
+from rpc_fixture import convert,values,query_id,bind_query,label_text
 
 binary=Path(sys.argv[1]).resolve()
 fixture=Path(sys.argv[2]).resolve()
@@ -21,13 +21,20 @@ root=Path(tempfile.mkdtemp(prefix='cluster-service-',dir=Path(__file__).resolve(
 children=[]
 
 def cli(*args,ok=True):
+    label=None
+    if args[0]=='cluster-submit':
+        label=args[2];args=(*args[:2],*args[3:])
+    elif args[0] in ('cluster-status','cluster-result','cluster-cancel','cluster-release'):
+        args=(*args[:2],query_id(args[1],args[2]),*args[3:])
     result=subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True,timeout=40)
+    if label is not None and result.returncode==0:
+        bind_query(args[1],label,result.stdout.split('query_id=',1)[1].splitlines()[0])
     assert coor.poll() is None,('coordinator exited',coor.returncode,coor.args)
     if ok and result.returncode:
         raise AssertionError((args,result.stdout,result.stderr))
     if not ok:
         assert result.returncode, (args,'unexpected success')
-    return result.stdout
+    return label_text(args[1],result.stdout)
 
 def start(args,directory,label):
     directory.mkdir(parents=True,exist_ok=True)
@@ -96,7 +103,6 @@ try:
     fixture_message=convert('decode-plan',fixture_query.read_bytes(),values().NativeQuery)
     coor,address,_=start([fixture,root/'fixture',data],root/'fixture','coordinator')
     # Existing service paths are never owned by a submitted query or release.
-    cli('cluster-submit',address,'rpc','--native-query',fixture_query,'--principal','fast',ok=False)
     cli('cluster-release',address,'rpc',ok=False)
     assert next((root/'fixture').glob('session-*/rpc')).is_dir()
     # Query may wait for a node to join; clients never send a Worker list.
@@ -105,11 +111,13 @@ try:
     w1,e1,_=worker(address,'w1');w2,e2,_=worker(address,'w2')
     wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
     finish(address,'before-join')
-    initial_job=next((root/'fixture').glob('session-*/before-join'))
+    initial_job=next((root/'fixture').glob('session-*/'+query_id(address,'before-join')))
     initial_control=json.loads((initial_job/'coordinator-timings.json').read_text())['control']
     assert initial_control['phases']['result_status']['calls']==2,initial_control
-    cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','fast') # exact retry is idempotent
-    cli('cluster-submit',address,'before-join','--native-query',fixture_query,'--principal','slow',ok=False)
+    previous=query_id(address,'before-join')
+    cli('cluster-submit',address,'new-submission','--native-query',fixture_query,'--principal','fast')
+    assert query_id(address,'new-submission')!=previous
+    finish(address,'new-submission')
     # Admission order alone does not block capacity while an earlier resolver waits.
     cli('cluster-submit',address,'gated','--native-query',fixture_query,'--principal','gated')
     cli('cluster-submit',address,'gated-second','--native-query',fixture_query,'--principal','gated')
@@ -144,9 +152,9 @@ try:
     diagnostics=cli('cluster-diagnostics',address)
     assert 'CSPARK_RESOURCES 1' in diagnostics,diagnostics
     finish(address,'fifo-first'); finish(address,'fifo-second')
-    first_job=next((root/'fixture').glob('session-*/fifo-first'))
-    second_job=next((root/'fixture').glob('session-*/fifo-second'))
-    grants=[shlex.split(line) for line in (first_job.parent/'scheduling.log').read_text().splitlines()]
+    first_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-first')))
+    second_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-second')))
+    grants=[shlex.split(line) for line in (first_job.parent.parent/'logs'/'scheduling.log').read_text().splitlines()]
     # Compare each query's durable admissions, allowing inter-query overlap.
     # The controlled taskset_offers case proves Query priority when both queries
     # can accept offers; this real-service case also has bounded preparation.
@@ -179,7 +187,7 @@ try:
     with channel(address) as live:
         m=_messages()
         for query in ('parallel-a','parallel-b'):
-            typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(request_id=query,partitions=2,principal='slow',plan=fixture_message))
+            bind_query(address,query,typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(submission_version=1,partitions=2,principal='slow',plan=fixture_message)).query_id)
         def simultaneous():
             rows=typed_call(live,'Cluster','Members').members
             if sum(row.reserved for row in rows)!=4:return None
@@ -192,7 +200,7 @@ try:
     # Kill while tasks are in flight; remaining Worker must retry without selecting dead attempts.
     stop(w1)
     finish(address,'parallel-a'); finish(address,'parallel-b')
-    jobs=list((root/'fixture').glob('session-*/parallel-*'))
+    jobs=[next((root/'fixture').glob('session-*/'+query_id(address,label))) for label in ('parallel-a','parallel-b')]
     events=[shlex.split(line) for job in jobs for line in (job/'events.log').read_text().splitlines()]
     lost=[e for e in events if e[3]=='lost' and e[2]==e1]
     assert lost,events
@@ -211,14 +219,15 @@ try:
     with channel(address) as live:
         m=_messages()
         submitted=typed_call(live,'Cluster','SubmitPlan',m.SubmitPlanRequest(
-            request_id='cancel-running',partitions=2,principal='slow',plan=fixture_message))
-        assert submitted.state=='accepted',submitted
+            submission_version=1,partitions=2,principal='slow',plan=fixture_message))
+        assert submitted.query_id,submitted
+        bind_query(address,'cancel-running',submitted.query_id)
         def cancel_capacity():
             rows=typed_call(live,'Cluster','Members').members
             return rows if sum(row.reserved for row in rows)==2 else None
         during=wait(cancel_capacity)
         assert next(row for row in during if row.worker_id==old['id']).reserved==0
-        cancelled=typed_call(live,'Cluster','CancelQuery',m.QueryId(request_id='cancel-running'))
+        cancelled=typed_call(live,'Cluster','CancelQuery',m.QueryId(request_id=submitted.query_id))
         assert cancelled.state=='accepted',cancelled
     finish(address,'cancel-running','cancelled')
     cli('cluster-resume',address,restarted['id'])
@@ -226,13 +235,13 @@ try:
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
-    healthy_job=next((root/'fixture').glob('session-*/healthy'))
+    healthy_job=next((root/'fixture').glob('session-*/'+query_id(address,'healthy')))
     cli('cluster-release',address,'healthy')
-    cli('cluster-release',address,'healthy') # reply-loss retry is idempotent
+    cli('cluster-release',address,'healthy',ok=False) # released handles are no longer retained
     assert not healthy_job.exists()
     cli('cluster-status',address,'healthy',ok=False)
     cli('cluster-result',address,'healthy',root/'released-result.parquet',ok=False)
-    cli('cluster-submit',address,'healthy','--native-query',fixture_query,'--principal','fast',ok=False)
+    cli('cluster-submit',address,'healthy-again','--native-query',fixture_query,'--principal','fast');finish(address,'healthy-again')
     assert data.exists(), 'release deleted source data'
     # An invalid query fails explicitly and leaves healthy capacity reusable.
     cli('cluster-submit',address,'bad','--native-query',fixture_query,'--principal','unknown');finish(address,'bad','failed')
@@ -263,7 +272,7 @@ try:
         assert denied.HasField('error') and denied.error.sqlstate=='0A000',denied
         # Metadata cannot be submitted in the native query slot, even when
         # deliberately serialized as opaque query bytes.
-        request=m.SubmitPlanRequest(request_id='historical-refused',partitions=3,principal='fixture')
+        request=m.SubmitPlanRequest(submission_version=1,partitions=3,principal='fixture')
         request.plan.native_plan=context.bindings[0].SerializeToString()
         try:
             typed_call(live,'Cluster','SubmitPlan',request)
@@ -273,7 +282,7 @@ try:
             raise AssertionError('metadata accepted as native query')
     sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
     assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
-    failures=list((sessions[0]/'.failure-diagnostics'/'historical-refused').glob('events-tail.log'))
+    failures=list((sessions[0].parent/'logs'/'failures'/'historical-refused').glob('events-tail.log'))
     assert all(' pending ' not in path.read_text() and ' running ' not in path.read_text() for path in failures),failures
     assert all(member['reserved']==0 for member in members(address))
     plans=[]
@@ -292,7 +301,7 @@ try:
         for identity,payload,mixed in (
             ('native-mixed-envelope',plans[0].read_bytes(),True),
             ('native-historical-payload',source.read_bytes(),False)):
-            request=m.SubmitPlanRequest(request_id=identity,partitions=3,principal='fixture')
+            request=m.SubmitPlanRequest(submission_version=1,partitions=3,principal='fixture')
             request.plan.native_plan=payload + (b' trailing' if mixed else b'')
             try:
                 typed_call(live,'Cluster','SubmitPlan',request)
@@ -327,7 +336,7 @@ try:
         list(executor.map(query,range(len(queries))))
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
-    evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','live task selection and stage rounds','scheduler diagnostics','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
+    evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','live task selection and stage rounds','scheduler diagnostics','server query identity and expired handle rejection','global resource reservations','real Worker SIGKILL and retry',
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
                         'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,

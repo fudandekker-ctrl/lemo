@@ -44,26 +44,7 @@ std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
         return selected;
     };
     if (hooks.place_offers) return validate(hooks.place_offers(offers, start, attempt));
-    if (hooks.place) {
-        auto candidates = offers.candidates();
-        for (auto &candidate : candidates)
-            candidate.available = candidate.available && (!eligibility || eligibility(candidate.worker));
-        return validate(hooks.place(candidates, start, attempt));
-    }
     return offers.reserve(start, attempt, hooks.reserve);
-}
-std::optional<size_t> reserve_worker(const std::vector<SchedulingCandidate> &candidates,
-    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks) {
-    if (hooks.place) return hooks.place(candidates, start, attempt);
-    if (candidates.empty()) return std::nullopt;
-    start %= candidates.size();
-    for (size_t offset = 0; offset < candidates.size(); ++offset) {
-        const auto index = (start + offset) % candidates.size();
-        const auto &candidate = candidates[index];
-        if (candidate.available && candidate.occupied < candidate.worker.slots &&
-            (!hooks.reserve || hooks.reserve(candidate.worker, attempt))) return index;
-    }
-    return std::nullopt;
 }
 
 void validate_task_set(const std::vector<TaskIdentity> &tasks) {

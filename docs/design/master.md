@@ -35,7 +35,7 @@ master 接收 NativeQuery 和查询上下文，使用固定 DuckDB 关系规划�
 
 输出跟踪包装层 `StageOutputTracker` 不单独持有执行计划；缺失 Task 和输入 lineage 的查询借用 `OutputTracker` 当前 Stage 定义，引用不跨 AQE 替换保存。该输出跟踪组合内的已校验计划由 `MaterializationState` 独立持有，`OutputTracker` 的输出布局验收与物化统计只读同一份定义。接纳时仍完整编解码以隔离调用方别名；AQE 替换核对运行时所有者签发的不可变版本证明及其基版本，独立调用则完整往返校验，并拒绝已选/已物化 Stage 和未声明字段变更。coalesce 只修订读取/任务域。物理 Join 修订须由保留的物理规格和原生区域重新生成，并对当前物化重算候选；只有该证明声明的 Stage 可替换计算片段，输出 Schema、Exchange 与未修改字段仍须保持。单纯持有 codec 证明不授权改变计算。未声明字段核验复用同一完整比较器：计划头、Stage 数量/顺序及未修改 Stage 直接比较，声明修改的 Stage 直接比较不允许修改的字段，不创建临时 Stage 副本。只有全部核验通过才安装新定义，外层不持有第二份权威定义。Coordinator 与 `AdaptivePlanState` 的执行/核验副本、选中输出与失效权威保持原分工。
 
-AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明接纳合并：复用仅由该所有者签发的已校验当前快照，规划模块只生成一次候选。Worker 能力谓词只接收共享不可变图的小型修订元信息副本，拒绝时不推进状态；接纳前再次核对当前计划、修订号及完整物化快照，防止回调期间输入改变。候选生成创建不可变 `ExecutionPlanSnapshot`：将已完成的候选自有值移动进版本对象，完整执行图校验一次，并直接核对 codec 字段/条目限制；长度计数与编码共用遍历，精确保留计划及修订文本转义后的容量限制，不生成候选计划或修订文本，也不反序列化全图。接纳复核 query、原计划摘要和物化后，直接共享已校验版本，不再保留可变候选图副本；初始计划摘要和显式导出仍编码，外部 codec 入口保持完整检查；原修订数/字节预算不变。物化统计重核使用匹配的私有当前快照，仍逐项验证选中 Attempt、输出布局及统计值，不再重新验证整个当前计划；安装复核匹配的私有证明、基版本、未启动状态、输出选择及允许修改字段，不重复全图校验。外部传入候选的 `append` 仍独立重算核验，未带证明的规划/安装入口仍完整校验。原生片段比较改为所有 owned 字段逐项相等，不通过序列化触发第二次递归校验；比较本身不授予合法性证明。
+AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明接纳合并：复用仅由该所有者签发的已校验当前快照，规划模块只生成一次候选。Worker 能力谓词只接收共享不可变图的小型修订元信息副本，拒绝时不推进状态；接纳前再次核对当前计划、修订号及完整物化快照，防止回调期间输入改变。候选生成创建不可变 `ExecutionPlanSnapshot`：将已完成的候选自有值移动进版本对象，完整执行图校验一次，并直接核对 codec 字段/条目限制；长度计数与编码共用遍历，精确保留计划及修订文本转义后的容量限制，不生成候选计划或修订文本，也不反序列化全图。接纳复核 query、原计划摘要和物化后，直接共享已校验版本，不再保留可变候选图副本；初始计划摘要和显式导出仍编码，外部 codec 入口保持完整检查；原修订数/字节预算不变。物化统计重核使用匹配的私有当前快照，仍逐项验证选中 Attempt、输出布局及统计值，不再重新验证整个当前计划；安装复核匹配的私有证明、基版本、未启动状态、输出选择及允许修改字段，不重复全图校验。未带证明的规划/安装入口仍完整校验。原生片段比较改为所有 owned 字段逐项相等，不通过序列化触发第二次递归校验；比较本身不授予合法性证明。
 
 对应源码实际核对 Spark v4.0.1 的 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 中物化完成后的重规划、候选比较、采用及失败回退，和 [CoalesceShufflePartitions.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) 的读取规格重写；测试核对 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 的合并与取消场景。采用一次候选生成、既有结果复用和串行采用的机制；保留 cspark 的完整图/字段/容量接纳、独立快照、物化 generation/Attempt 校验与未启动 Stage 围栏，不引入 JVM、重启恢复或原子回滚。未执行上游测试。 批量计划校验另核对 [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 `submitMissingTasks`：同一批任务共用序列化计算描述，序列化失败中止 Stage，各 Task 仍有独立反序列化对象；核对 [DAGSchedulerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的 `unserializable task`、普通失败及取消清理断言。cspark 仅借鉴公共计算与每任务绑定分开处理，采用单次调用内的 owned 值校验复用，未引入 Spark 广播任务二进制或跨查询缓存；上游不存在与本项目 NativeRegion 完全相同的 wire 校验 API。
 
@@ -156,7 +156,7 @@ Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由
 
 | 所有者 | 状态与裁决 |
 |---|---|
-| QueryService | 请求身份和幂等、对外查询登记、消费租约、结果游标及释放；组装共享资源、FIFO 和 master 全局任务调度宿主，不决定 Stage 推进 |
+| QueryService | 查询身份分配、对外查询登记、消费租约、结果游标及释放；组装共享资源、FIFO 和 master 全局任务调度宿主，不决定 Stage 推进 |
 | Coordinator | 单次执行上下文、固定输入、取消/发布围栏、Worker 输出元信息验收与最终文件交付、表交接、最终结果与清理；通过明确接口服务 DAG，不决定缺失任务和 Stage 完成 |
 | DAGScheduler | 依赖就绪、缺失任务选择、Stage 提交及完成/失败、FetchFailed 和最终输出丢失后的必要重算；在同一 Stage 记录上分配轮次、校验及转移状态 |
 | 输出管理 | 已由调度器选中的完整 Attempt、有效分区、位置、物化 generation 和统计；提供缺失任务及可用性事实，不自行调度或另选 Attempt |
@@ -207,7 +207,7 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 的执行终态分开。Coordinator 的取消接受与结果发布使用同一个串行裁决边界：取消先被接受则阻止成功发布；发布或失败先终结执行则拒绝后续取消。QueryService 必须使用取消返回值，不能因收到取消请求就改写执行结果。
 
-本地结果文件与远端分区游标保留两种交付合同，内部由 `execute_result` 返回统一的 `DeliveredQueryResult`（实际发布路径和远端租约引用），QueryService 不自行推测产物位置。Coordinator 对同一有序选中输出集合执行一次文件准备遍历；本地适配器下载并核对摘要，远端适配器保留 Worker 租约并在发布前确认续租。两者的最终输出不可用均交同一 DAG 失效/缺失补算循环处理，再从当前选中集合重新准备；未知 hold 回复仍登记待释放引用，补算前撤销本轮临时保留。两种读结果经同一终态锁内的取消检查和 rename 发布；本地合并顺序、远端 TTL/限额及发布后的消费失败边界保持原合同。表输出继续使用独立的事务交接意图与回执，不混入读结果发布。
+本地结果文件与远端分区游标保留两种交付合同，内部由 `execute_result` 返回统一的 `DeliveredQueryResult`（实际发布路径和远端租约引用），QueryService 不自行推测产物位置。Coordinator 对同一有序选中输出集合执行一次文件准备遍历；本地适配器下载并核对摘要，远端适配器保留 Worker 租约并在发布前确认续租。两者的最终输出不可用均交同一 DAG 失效/缺失补算循环处理，再从当前选中集合重新准备；未知 hold 回复仍登记待释放引用，补算前撤销本轮临时保留。两种读结果经同一终态锁内的取消检查发布：本地文件以 rename 交付，远端清单以内存终态和选中引用交付；本地合并顺序、远端 TTL/限额及发布后的消费失败边界保持原合同。表输出继续使用独立的事务交接意图与回执，不混入读结果发布。
 
 - 排队或规划期间尚未安装 Coordinator 时，QueryService 接受并保存取消；若仍需安装执行器，必须在执行前转交。已接受的取消不能重新进入派发。
 - 调用 Coordinator 的取消裁决时不持有 QueryService 登记锁，防止在途派发围栏拖住其他查询请求。内部表原生 publication 接纳前等待已开始的取消裁决完成；等待期间释放登记锁，进入 publication 后仍遵守不可宣称回滚的边界。
@@ -218,9 +218,11 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 
 QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 admission/planning/execution/publication/result。写入是否正在 publication 由运行状态和该阶段共同确定，不再保存独立的发布布尔副本；取消、租约回收及 publication 未知错误分类读取同一事实。读结果、写确认和执行异常共用结束记账入口，登记结束时间、撤销 FIFO 资格并移除执行器持有；消费租约、结果释放和已接受取消仍保持各自语义。
 
-结果文件摘要和 artifact 登记在 QueryService 全局登记锁外完成；执行器仍持有查询目录，完成后按原终态交接结果。消费已过期时仍保留 artifact 身份供普通清理撤销，不能留下无主下载入口。观测先在锁内复制有界状态快照，再锁外读取诊断文件；与释放并发时文件可以缺失，观测不延长查询或结果寿命。
+本地结果文件摘要和 artifact 登记在 QueryService 全局登记锁外完成；执行器仍持有查询目录，完成后按原终态交接结果。消费已过期时仍保留 artifact 身份供普通清理撤销，不能留下无主下载入口。观测先在锁内复制有界状态快照，再锁外读取诊断文件；与释放并发时文件可以缺失，观测不延长查询或结果寿命。
 
 消费扫描只识别期限、接纳后台工作和消费回执，不等待网络续租或游标退出。远端结果按 owner/incarnation 独立维护续租进度，使用有界续租池；过期取消、游标关闭及释放使用独立有界清理池。每查询至多一项过期清理、每 owner 至多一项续租；池满保留待办和原资源账本，后续扫描重试。服务关闭停止扫描后排空两个池，再销毁结果读取与传输所有者；有限池不构成任意饱和负载下的续租时限或公平保证。
+
+显式 release 已被接受但本地清理失败时，查询继续由消费扫描交给原清理池重试，不等待原消费期限。删除确认前保留查询及结果额度；清理错误单独写入进程日志，不能覆盖原执行错误。诊断留存、任务终态和物理回收是独立责任，日志不成为恢复权威。
 
 后台清理与关闭排空参照同一固定 Spark commit 的 `ContextCleaner.keepCleaning/stop` 和 `ContextCleanerSuite` 的显式/自动 Shuffle 清理断言：识别可清理对象与执行阻塞清理分开，停止时等待在途使用结束。这里按显式消费租约驱动，不采用 JVM 弱引用或 GC；按 owner 续租和独立有界池是对既有 cspark 结果保留协议的适配，不代表迁移 Spark 全套清理器或获得端到端时限保证。
 
@@ -308,7 +310,7 @@ flowchart LR
 
 例如候选下标0、1、2均可用，初次选择的请求下标0从0开始，请求下标1从1开始；下标1对应 Worker 满载时从2继续找。这里的 i 不是 task_id，也不是分区桶号。Backend 保留既有下标并追加新成员代次，候选顺序不等于每轮重新按负载排序；重试偏移也不等于历史失败节点排除。
 
-当前选择只利用可调度性与空槽，没有基于数据本地性、CPU/内存实时负载、网络距离或预计时长的评分，也没有 Spark 的本地性等待、资源画像匹配或推测执行。非默认嵌入式调用者可注入 place_offers/place，必须遵守成功返回即持有权威预留的合同；不能由扩展钩子的存在推断生产入口已有其他策略。
+当前选择只利用可调度性与空槽，没有基于数据本地性、CPU/内存实时负载、网络距离或预计时长的评分，也没有 Spark 的本地性等待、资源画像匹配或推测执行。非默认嵌入式调用者仅可注入 place_offers，消费同一 SchedulingOfferBatch，不保留单 Task 候选向量入口；成功返回即持有权威预留，不能由扩展钩子的存在推断生产入口已有其他策略。
 
 实现入口为 [全局宿主与候选映射](../../src/master/scheduling/task_scheduler.cpp)、[TaskSetManager](../../src/master/scheduling/task_set_manager.cpp)、[放置算法](../../src/master/scheduling/scheduling.cpp)、[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp)、[Registry](../../src/master/cluster/registry.cpp) 和 [Worker 接收](../../src/worker/server.cpp)。FifoTaskQueue 保存 ticket、摘要和诊断，顺序裁决在全局宿主；队列不持有工作定义或另一份资源权威。
 
@@ -336,7 +338,7 @@ AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/�
 
 正常查询的 CompiledQuery 在 ExecutionPlan 值之外保留冻结的 PreparedPhysicalPlan、可编码的原生区域、物理节点到 Stage 的映射及策略。规划上下文不编码进 Worker Task、输出管理快照或诊断计划；保留连接仅用于固定绑定的原生区域复制/编码，不重新发现来源或解析 SQL。Coordinator 执行结束释放其规划引用，实际输出和失效仍只归 OutputTracker。当前仅作有证明的物理 Join/读取修订，尚未实现通用逻辑重优化或任意 Stage 图替换。
 
-编译到执行的计划交接保留明确的快照边界：QueryService 将 PreparedClusterWrite 的计划移交到本次编译产物，发布回调单独保留；Coordinator、DAG、输出管理和 AQE 共享同一个不可变执行定义版本，各自的 Stage 状态、选中输出和 AQE 修订权威保持独立，派发保留完整 Attempt 的不可变规范请求。初始化直接复制调用方自有值并校验一次内存快照，角色共享该版本；AQE 初始化沿用版本引用，仅为原计划摘要执行编码；候选快照不再经文本往返。查询成功后的统计诊断读取输出管理当前有效物化统计，不再复制全部 Manifest、重验整图和重新汇总；统计仍标识最初接纳计划摘要，不能作为恢复或复用授权。
+编译到执行的计划交接保留明确的快照边界：QueryService 将 PreparedClusterWrite 的计划移交到本次编译产物，发布回调单独保留；Coordinator、DAG、输出管理和 AQE 共享同一个不可变执行定义版本，各自的 Stage 状态、选中输出和 AQE 修订权威保持独立，派发保留完整 Attempt 的不可变规范请求。初始化直接复制调用方自有值并校验一次内存快照，角色共享该版本；AQE 初始化沿用版本引用及该快照已缓存的原计划摘要；摘要首次在内存编码计算，不依赖本地计划文件；候选快照不再经文本往返。查询成功后的统计诊断读取输出管理当前有效物化统计，不再复制全部 Manifest、重验整图和重新汇总；统计仍标识最初接纳计划摘要，不能作为恢复或复用授权。
 
 ### AQE 激活、异常与独立快照契约
 
@@ -355,7 +357,9 @@ AQE 以已验收的生产者 generation、完整选中 Attempt、Schema/分布/�
 
 候选诊断记录实际 coalesce 决策，以及实际选中的动态 broadcast/skew 候选；不为未执行的规则输出固定空槽，不恢复旧稀疏抑制状态。初始自动广播选择与运行时广播规则有独立开关。
 
-计划、trace、统计和日志可以按观测配置导出，都是诊断材料，不是运行时或恢复权威。缺失诊断不能授权任何新执行或结果选择。当前实现及既有证据见[内存执行态工作项](../work-items/query-state-memory-only-20261028.md)。
+计划诊断从内存经观测接口或 EXPLAIN 返回，正常查询及开启诊断都不在服务端自动保存计划文件；用户要求保存时由客户端导出。trace、统计和日志的既有观测输出不承载运行时或恢复权威。缺失诊断不能授权任何新执行或结果选择。当前实现及既有证据见[内存执行态工作项](../work-items/query-state-memory-only-20261028.md)。
+
+Coordinator 的事件日志属于尽力诊断；创建、写入或诊断格式化失败仅报告日志不可用，不能改变 Attempt 选择、查询终态或资源清理。
 
 QueryService 在失败查询正常释放时尽力保留有界诊断，再继续原清理；诊断归档在服务状态锁外串行执行。归档失败不能阻止释放、替换原 SQL 错误或改变取消、Attempt 选择及发布围栏。摘要缺失不证明优化未发生，摘要存在也不证明远端资源已回收或写入未提交。文件内容、容量、位置及排查限制由[失败诊断留存指南](../guides/recovery.md#失败诊断留存)维护。
 
@@ -383,3 +387,27 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 ### 通知邮箱与退出等待的锁范围依据
 
 核对固定 Spark 4.0.1 的 [EventLoop.post/stop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 和 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的多线程投递、重复 stop：采用投递与消费分离、关闭后不再进入状态、等待事件线程/后台工作退出后销毁所有者。cspark 沿用现有调度控制线程与完整身份校验，新增的是有界合并邮箱及 Busy 重试，不引入 JVM 或上游无界队列；未运行上游测试，不扩大成员租约、未知预留或 Attempt 选择语义。
+
+调度 Backend 仅提供异步派发、状态读取和退休 future；测试阻塞门闩由测试适配器转成相同异步合同，不在生产 TaskSetManager 保留同步分支。派发持有 `acquire_dispatch` 返回的围栏租约直到响应退出，未知派发继续占用原预留。核对 Spark 4.0.1 的 [SchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/SchedulerBackend.scala)、[CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala) 的 StatusUpdate/KillTask 与 [Backend 测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/CoarseGrainedSchedulerBackendSuite.scala) 的忙闲容量场景；采用消息交接与状态回传，cspark 保留 C++ future、gRPC 回调及原有身份/预留核对，不移植 JVM RPC，也未运行上游测试。
+
+放置接口收敛核对固定 Spark 4.0.1 的 [TaskSchedulerImpl.resourceOffers](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 中共享 offers/availableCpus 和有序 TaskSet，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 zombie TaskSet、失效原因未定时不重派场景。沿用批量资源视图与状态围栏；cspark 保留既有下标环绕、能力过滤和 Registry 原子预留，不引入 Spark 的 locality/exclusion 策略，也未运行上游测试。
+
+### 查询控制状态与诊断导出
+
+执行中的计划和 AQE 版本由不可变内存快照持有，身份摘要由快照在内存计算和缓存。Coordinator 不写入 `execution.plan` 或 `plan.txt`；诊断由 QueryService 内存观测及 EXPLAIN 返回，仅由明确要求导出的客户端保存。计划合同见[执行计划协议](../reference/protocols/execution-plan.md)。产品事件日志、运行统计及数据输出保持各自用途。
+
+查询 ID 在提交接纳时由 master 分配，包含本次服务启动身份和内部递增编号；分配与查询登记受同一注册表互斥锁保护，计数不回绕，编号不承担执行顺序。每次提交创建新查询，客户端不重放结果未知的提交。状态、取消、结果读取和释放只访问现有登记；释放及租约回收完成后移除查询对象，未知 ID 明确拒绝，无需历史身份集合。客户端未收到提交回复时，已接纳查询继续服从消费租约。写入 operation ID 由客户端预先分配并独立传入 transaction 回调，查询 ID 不替代持久事务身份。表输出的选中清单通过内存对象交给事务层，master 不保存交接意图或回执；持久操作、文件归属和提交确认由 transaction/Catalog 拥有。
+
+机制核对固定 Spark 4.0.1 的 [SQLExecution.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SQLExecution.scala) 中 nextExecutionId、executionIdToQueryExecution 和 finally 移除，以及 [SQLExecutionSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/SQLExecutionSuite.scala) 的并发执行和按 executionId 取得活跃查询场景。采用服务端分配身份、活跃对象拥有执行引用及结束后移除的原则；cspark 增加启动身份以隔离重启，查询对象保留到原消费租约/显式释放结束，写入保持独立 transaction 权威，不引入 Spark JVM/线程上下文。未运行本项目或上游测试。
+
+### Stage 退役时的派发接纳核对
+
+退役先排空原 Attempt 的准备、发送及响应 future。未启动发送、或最终明确未接纳且没有更早未知发送的 Attempt，直接归还预留，不请求 Worker 取消或等待终态；已接纳及发送结果未知的 Attempt 保持取消/终态核对，终止未知继续保留预留。Worker 返回 NOT_FOUND 不能单独证明安全释放。异步提交结果 0/1/2 分别表示接纳、确定未接纳、结果未知；提交响应丢失后的 Busy、准入围栏关闭或本地未取得许可不能把未知改成确定未接纳。此区别按 Attempt/注册代持有，不把旧响应解释为新轮工作。
+
+对照固定 Spark 4.0.1 `TaskSetManager.scala` 的 `resourceOffer`、`removeRunningTask`、`executorLost` 与 `TaskSetManagerSuite.scala` 的 Task 启动/完成及资源 offer 检查，采用待启动与已运行生命周期分离、按完整任务身份归还占用的原则。本项目的 gRPC 接纳未知和预留核对是原有协议适配，不引入 Spark JVM Backend，也不改变未知终止的保守策略。未运行上游测试。
+
+### 结果读取与重启目录
+
+正常 PG 远端结果由 Worker 本地解码为有界批次，Master 只转发批次和维护消费者游标，不下载完整分区。`cspark_result` 拥有共用的 ResultCursor 批次、重放及取消适配，依赖 executor/protocol/transport，不依赖 Master 或 Worker；Worker 使用同一资源策略下的 DuckDB 实例，Master 的本地文件交付仅在被显式使用时创建本地读取实例。
+
+每次启动在取得根目录进程独占锁后回收旧的 `session-<32位十六进制身份>` 目录；当前会话、符号链接、非匹配目录、持久配置和日志不参与此回收。失败写日志并由现有维护线程每10秒重试；旧执行内存状态不恢复。该目录是运行临时数据，不是表数据仓库。应用日志位于根目录 `logs/`；scheduling.log 保留当前及一个约8MiB轮转文件，失败诊断全服务跨会话最多16份。

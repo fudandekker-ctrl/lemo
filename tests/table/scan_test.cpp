@@ -254,17 +254,17 @@ int main(int argc, char **argv) {
         std::unique_ptr<FileIO> io;
         if (remote) io = std::make_unique<S3FileIO>(argv[2]); else io = std::make_unique<LocalFileIO>();
         IcebergTableFormat format(argv[2]); ScanPlanner planner(catalog, format, *io);
-        const auto initial_scan = planner.pin("orders");
+        const auto initial_scan = planner.plan("orders");
         check(initial_scan.table_snapshot_id == 0 && initial_scan.table.empty_source, "new table should have no snapshot and empty source");
         check(initial_scan.table.statistics && initial_scan.table.statistics->rows == 0 && initial_scan.table.statistics->data_bytes == 0, "initial empty statistics missing");
         const auto initial_plan = scan_fixture(initial_scan.table);
         commit.request_id = "first"; commit.expected_revision = 1; commit.metadata_uri = first; catalog.commit(commit);
-        const auto old = planner.pin("orders");
+        const auto old = planner.plan("orders");
         check(old.table.files.size() + old.table.object_uris.size() == 1 && old.table_snapshot_id > 0, "first snapshot not planned");
         const auto old_plan = scan_fixture(old.table);
         check(old_plan.snapshots.size() == 1 && old_plan.snapshots[0].metadata_uri == first, "plan lost snapshot provenance");
         commit.request_id = "second"; commit.expected_revision = 2; commit.metadata_uri = second; catalog.commit(commit);
-        const auto current = planner.pin("orders");
+        const auto current = planner.plan("orders");
         check(current.table.files.size() + current.table.object_uris.size() == 2 && current.table_snapshot_id != old.table_snapshot_id, "latest snapshot not advanced");
         check(old.table.file_statistics.size() == old.table.files.size() + old.table.object_uris.size(), "fixed scan file metadata missing");
         check(current.table.file_statistics.size() == current.table.files.size() + current.table.object_uris.size(), "new scan file metadata missing");
@@ -272,7 +272,7 @@ int main(int argc, char **argv) {
             current.table.statistics->data_bytes > old.table.statistics->data_bytes, "snapshot statistics incorrect");
         const auto joined = scan_fixture(current.table, ScanShape::SelfJoin);
         check(joined.snapshots.size() == 2 && joined.snapshots[0].snapshot_id == joined.snapshots[1].snapshot_id, "self Join lost fixed snapshots");
-        check(planner.pin("orders", 2).table.files == old.table.files, "historical pin changed");
+        check(planner.plan("orders", 2).table.files == old.table.files, "historical pin changed");
         if (remote) {
             for (const auto &entry : std::vector<std::pair<std::string, std::string>>{{"second", second}, {"empty", empty}}) {
                 const auto refs = collect_iceberg_references(entry.second, id, argv[2], *io);
@@ -375,7 +375,7 @@ int main(int argc, char **argv) {
             rejects([&] { format.plan(mismatch, *io); }, "Parquet field ID mapping mismatch");
             rejects([&] { io->read_metadata("s3://bucket/unsupported"); }, "does not support remote URI");
         } else {
-            check(planner.pin("orders", 2).table.object_uris == old.table.object_uris, "old object list refreshed");
+            check(planner.plan("orders", 2).table.object_uris == old.table.object_uris, "old object list refreshed");
             RemoteTask request;
             request.spec = plan_task_spec(old_plan,old_plan.stages.front(),old_plan.stages.front().tasks.front(),
                 old_query.attempts()[0].identity,root/"audit-output");
@@ -394,8 +394,6 @@ int main(int argc, char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
             const auto audit_folder = root / "worker" / ("session-" + audit_session) / "tasks" / remote_task_key(request.spec.identity);
-            const auto spec = read_task_spec(audit_folder / "execution.task");
-            for (const auto &input : spec.inputs) check(!input.uri.empty() && input.path.empty(), "source was downloaded through coordinator");
             check(!fs::exists(audit_folder / "inputs") || fs::is_empty(audit_folder / "inputs"), "source data materialized in transfer directory");
             while (!audit_client.close_query(audit_session, request.spec.identity.query_id)) {
                 check(std::chrono::steady_clock::now() < audit_deadline, "direct read audit did not clean up");
@@ -478,8 +476,7 @@ int main(int argc, char **argv) {
             const auto busy_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             // The shared scheduler queues work before creating an Attempt.
             // Observe the blocked query, not an obsolete per-Attempt event.
-            const bool backpressured = c.wait_until(busy_deadline) == std::future_status::timeout &&
-                fs::is_regular_file(root / "capacity-wait/execution.plan");
+            const bool backpressured = c.wait_until(busy_deadline) == std::future_status::timeout;
             NetworkOptions short_wait; short_wait.max_attempts = 1; short_wait.admission_timeout_ms = 100;
             cspark::test::RegisteredCoordinator admission_failure(root / "capacity-timeout", {worker.endpoint()}, short_wait);
             bool admission_timed_out = false;

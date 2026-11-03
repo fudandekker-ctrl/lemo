@@ -77,7 +77,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema，master 再校验固定身份。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
 
-PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`cspark_pg_context_free` 不执行元信息 release；Session 清理的 cancel/close_result/release 也不携带来源 read_id。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
+PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`cspark_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
 
 绑定失败、断线或 backend 被杀不能作为来源持有已释放的证据；提交结果未知仍按原 Query 身份核对，不通过换请求刷新版本来继续同一次执行。PG 本地事务结束不承担内部/外部来源的文件回收职责。
 
@@ -160,7 +160,7 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 原生输入 SELECT 已接入相同写入链：输入保留实际计算签名，目标 Schema 独立映射，Worker以Task23表输出组合写出；当前实现及验证范围见[原生 INSERT SELECT](../work-items/native-insert-select.md)。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
 
-公共 StatementPlan 包含 NativeQuery 和可选单一 INSERT target。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，新的 PREPARE Execute 使用新操作身份。
+公共 StatementPlan 包含 NativeQuery 和可选单一 INSERT target。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。PG 预先生成独立写入 operation ID，提交后使用 master 返回的查询 ID 观察和取消；首次提交回复丢失不自动重发，仍保留 operation 供事务核对。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，新的 PREPARE Execute 使用新操作身份。
 
 内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。
 

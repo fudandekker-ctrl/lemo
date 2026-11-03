@@ -50,12 +50,6 @@ struct RemoteAttempt {
     uint64_t stage_round = 0;
 };
 
-// Preserve the existing rotating placement policy. A returned index owns a
-// successful resource reservation when hooks.reserve is present. No candidate
-// means wait for capacity; this function neither retries nor changes a Task.
-std::optional<size_t> reserve_worker(const std::vector<SchedulingCandidate> &candidates,
-    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks);
-
 // One Query control turn owns a shared offer array and an index of locally
 // available slots. This is an advisory view, never a second capacity ledger.
 using WorkerEligibility = std::function<bool(const SchedulingWorker &)>;
@@ -75,6 +69,9 @@ private:
     std::set<size_t> available_;
     WorkerEligibility eligibility_;
 };
+// Preserve the existing rotating placement policy. A returned index owns a
+// successful resource reservation when hooks.reserve is present. No candidate
+// means wait for capacity; this function neither retries nor changes a Task.
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
     size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks,
     WorkerEligibility eligibility = {});

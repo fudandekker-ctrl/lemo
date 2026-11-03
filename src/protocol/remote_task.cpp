@@ -30,7 +30,7 @@ void validate_task_status_updates(const std::vector<TaskStatusUpdate> &updates) 
 
 namespace {
 // TaskSpec is checked by its encoder/decoder. Validate only RemoteTask's own
-// envelope here; decoding must not serialize the checked LocalPlan again.
+// envelope here; decoding must not serialize the checked computation again.
 void validate_remote_envelope(const RemoteTask &task) {
     require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
     const auto key = remote_task_key(task.spec.identity);
@@ -66,13 +66,6 @@ void validate_remote_envelope(const RemoteTask &task) {
                 "invalid remote input");
         require(file.fallback_key.empty() || (valid_key(file.fallback_key) && file.fallback.port), "invalid fallback");
     }
-    if (task.publication) {
-        const auto &target = *task.publication;
-        require(is_table_output(task.spec), "publication requires table output");
-        require(target.catalog.port && !target.request_id.empty() && target.request_id.size() <= 16384 &&
-            target.request_id.find('\0') == std::string::npos, "invalid publication target");
-        Endpoint::parse(target.catalog.str()); validate_s3_uri(target.uri);
-    }
     if (!task.broadcast_inputs.empty() || !task.registration.empty())
         require(task.registration.empty() || valid_key(task.registration), "invalid cluster registration");
 }
@@ -84,8 +77,8 @@ std::string encode_remote_task(const RemoteTask &task) {
     const bool verified = !task.input_sha256.empty();
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
-    const bool objects = classified || task.publication.has_value() || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (task.publication ? 3 : (objects ? 2 : 1))))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
+    const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
+    out << "CSPARK_REMOTE " << (verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
@@ -96,12 +89,7 @@ std::string encode_remote_task(const RemoteTask &task) {
         out << std::quoted(file.owner.str()) << ' ' << std::quoted(file.key) << ' ' << file.bytes << ' '
             << std::quoted(file.fallback_key.empty() ? "" : file.fallback.str()) << ' ' << std::quoted(file.fallback_key) << '\n';
     }
-    if (classified) out << "has_publication " << (task.publication ? 1 : 0) << '\n';
-    if (task.publication) {
-        const auto &target = *task.publication;
-        out << "publication " << std::quoted(target.catalog.str()) << ' ' << std::quoted(target.request_id) << ' '
-            << std::quoted(target.uri) << '\n';
-    }
+    if (classified) out << "has_publication 0\n";
     if (verified || broadcast || !task.registration.empty())
         out << "registration " << std::quoted(task.registration) << '\n';
     if (broadcast && !verified) {
@@ -122,7 +110,7 @@ std::string encode_remote_task(const RemoteTask &task) {
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "7" || version == "8"), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || version == "8"), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");
@@ -153,16 +141,9 @@ RemoteTask decode_remote_task(const std::string &text) {
         if (!fallback.empty()) file.fallback = Endpoint::parse(fallback);
         task.files.push_back(std::move(file));
     }
-    bool has_publication = version == "3";
     if (version == "4" || version == "5" || version == "7" || version == "8") {
         std::string marker, flag; in >> marker >> flag;
-        require(marker == "has_publication" && (flag == "0" || flag == "1"), "invalid publication flag");
-        has_publication = flag == "1";
-    }
-    if (has_publication) {
-        std::string marker; in >> marker; require(marker == "publication", "missing publication target");
-        RemoteTableWrite target; target.catalog = Endpoint::parse(quoted(in));
-        target.request_id = quoted(in); target.uri = quoted(in); task.publication = std::move(target);
+        require(marker == "has_publication" && flag == "0", "retired or invalid publication flag");
     }
     if (version == "5" || version == "7" || version == "8") {
         std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
@@ -213,7 +194,6 @@ RemoteTask make_remote_task_snapshot(RemoteTask task) {
         file.owner = Endpoint::parse(file.owner.str());
         file.fallback = file.fallback_key.empty() ? Endpoint{} : Endpoint::parse(file.fallback.str());
     }
-    if (task.publication) task.publication->catalog = Endpoint::parse(task.publication->catalog.str());
     if (!task.input_sha256.empty()) {
         for (size_t i = 0; i < task.files.size(); ++i)
             require(task.files[i].origin != InputOrigin::ExchangeOutput ||

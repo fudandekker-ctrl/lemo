@@ -22,13 +22,16 @@ message QueryRequest { string incarnation = 1; string query_id = 2; }
 message SubmitTaskRequest { string incarnation = 1; RemoteTask task = 2; }
 message Ack { string state = 1; }
 message ConfigureResourcesRequest { string incarnation = 1; uint64 expected_revision = 2; string request_id = 3; WorkerResourceConfig config = 4; }
-message PublicationRequest { string incarnation = 1; string previous_incarnation = 2; TaskIdentity identity = 3; }
 message OutputMetadataRequest { string incarnation = 1; ResultManifest result = 2; }
 message OutputMetadataResponse { repeated string sha256 = 1; }
 message AttemptTimingsResponse { bool ready = 1; uint64 started_ms = 2; uint64 finished_ms = 3; uint64 total_ns = 4; uint64 input_fetch_ns = 5; uint64 task_execute_ns = 6; uint64 publication_ns = 7; }
 message RetainResultRequest { string incarnation = 1; ResultManifest result = 2; uint32 output = 3; string sha256 = 4; uint32 lease_ms = 5; }
 message ResultLeaseRequest { string incarnation = 1; string key = 2; string query_id = 3; uint32 lease_ms = 4; }
+message ReadResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; uint64 sequence = 4; ResultDescriptor descriptor = 5; }
+message CloseWorkerResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; }
 service Worker {
+  rpc ReadResult(.cspark.wire.ReadResultRequest) returns (.cspark.wire.FetchBatchResponse);
+  rpc CloseResult(.cspark.wire.CloseWorkerResultRequest) returns (.cspark.wire.Ack);
   rpc SubmitTask(.cspark.wire.SubmitTaskRequest) returns (.cspark.wire.Ack);
   rpc TaskStatus(.cspark.wire.TaskRequest) returns (.cspark.wire.RemoteStatus);
   rpc CancelTask(.cspark.wire.TaskRequest) returns (.cspark.wire.Ack);
@@ -40,8 +43,6 @@ service Worker {
   rpc Timings(.cspark.wire.Empty) returns (.cspark.wire.WorkerTimings);
   rpc AttemptTimings(.cspark.wire.TaskRequest) returns (.cspark.wire.AttemptTimingsResponse);
   rpc OutputMetadata(.cspark.wire.OutputMetadataRequest) returns (.cspark.wire.OutputMetadataResponse);
-  rpc ReleasePublication(.cspark.wire.PublicationRequest) returns (.cspark.wire.Ack);
-  rpc ReconcilePublication(.cspark.wire.PublicationRequest) returns (.cspark.wire.Ack);
   rpc RetainResult(.cspark.wire.RetainResultRequest) returns (.cspark.wire.Ack);
   rpc RenewResult(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
   rpc ReleaseResult(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
@@ -49,8 +50,9 @@ service Worker {
   rpc ReleaseResults(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
 }
 
-message SubmitPlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; }
-message SubmitWritePlanRequest { string request_id = 1; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; }
+message SubmitPlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery plan = 4; uint32 submission_version = 6; }
+message SubmitWritePlanRequest { reserved 1; reserved "request_id"; uint32 partitions = 2; string principal = 3; NativeQuery query = 4; SourceBinding target = 5; uint32 submission_version = 6; string operation_id = 7; }
+message QuerySubmission { string query_id = 1; }
 message QueryId { string request_id = 1; }
 // Independent saved/analysis codecs remain bounded values, never command dispatch.
 message NativeDescribeRequest { string principal = 1; bytes analysis = 2; }
@@ -88,9 +90,9 @@ message MembersResponse { repeated ClusterMember members = 1; }
 service Cluster {
   rpc DescribeNative(.cspark.wire.NativeDescribeRequest) returns (.cspark.wire.NativeDescribeResponse);
   rpc ExplainPlan(.cspark.wire.PlanExplanationRequest) returns (.cspark.wire.PlanExplanationResponse);
-  rpc SubmitPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.Ack);
-  rpc SubmitCursorPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.Ack);
-  rpc SubmitWritePlan(.cspark.wire.SubmitWritePlanRequest) returns (.cspark.wire.Ack);
+  rpc SubmitPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.QuerySubmission);
+  rpc SubmitCursorPlan(.cspark.wire.SubmitPlanRequest) returns (.cspark.wire.QuerySubmission);
+  rpc SubmitWritePlan(.cspark.wire.SubmitWritePlanRequest) returns (.cspark.wire.QuerySubmission);
   rpc QueryStatus(.cspark.wire.QueryId) returns (.cspark.wire.QueryStatus);
   rpc QueryArtifact(.cspark.wire.QueryId) returns (.cspark.wire.QueryArtifact);
   rpc CancelQuery(.cspark.wire.QueryId) returns (.cspark.wire.Ack);
@@ -218,7 +220,7 @@ message MetadataTableDescription {
 }
 message MetadataRead {
   MetadataTable table = 1;
-  string read_id = 2;
+  string transaction_id = 2;
   string table_id = 3;
   string metadata = 4;
   int64 snapshot = 5;
@@ -259,8 +261,8 @@ message MetadataNamespaceProperties { string operation = 1; string catalog = 2; 
 message MetadataAttachmentRequest { string operation = 1; string name = 2; string connector = 3; string root = 4; }
 message MetadataDetachRequest { string operation = 1; string name = 2; }
 message MetadataCreateRequest { MetadataTable table = 1; string operation = 2; repeated ColumnField schema = 3; }
-message MetadataAcquireRequest { MetadataTable table = 1; string read_id = 2; int64 revision = 3; }
-message MetadataReleaseRequest { MetadataTable table = 1; string read_id = 2; }
+message MetadataBeginReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; int64 revision = 3; }
+message MetadataReadTransactionRequest { MetadataTable table = 1; string transaction_id = 2; }
 message MetadataSealRequest { MetadataWrite write = 1; repeated MetadataFile files = 2; }
 message MetadataLayoutRequest { MetadataTable table = 1; string metadata_uri = 2; }
 message MetadataDescribeVersionRequest { MetadataTable table = 1; string metadata_uri = 2; }
@@ -284,8 +286,9 @@ service Metadata {
   rpc DetachCatalog(.cspark.wire.MetadataDetachRequest) returns (.cspark.wire.Empty);
   rpc RefreshCatalog(.cspark.wire.MetadataName) returns (.cspark.wire.Empty);
   rpc CreateTable(.cspark.wire.MetadataCreateRequest) returns (.cspark.wire.MetadataRead);
-  rpc AcquireRead(.cspark.wire.MetadataAcquireRequest) returns (.cspark.wire.MetadataRead);
-  rpc ReleaseRead(.cspark.wire.MetadataReleaseRequest) returns (.cspark.wire.Empty);
+  rpc BeginReadTransaction(.cspark.wire.MetadataBeginReadTransactionRequest) returns (.cspark.wire.MetadataRead);
+  rpc CommitReadTransaction(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
+  rpc AbortReadTransaction(.cspark.wire.MetadataReadTransactionRequest) returns (.cspark.wire.Empty);
   rpc BeginWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.Empty);
   rpc SealWrite(.cspark.wire.MetadataSealRequest) returns (.cspark.wire.Empty);
   rpc CommitWrite(.cspark.wire.MetadataWrite) returns (.cspark.wire.MetadataRead);

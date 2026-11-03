@@ -5,7 +5,14 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "staging_cleanup.hpp"
+#include "shuffle_inputs.hpp"
+#include "cancellation_marks.hpp"
 #include "resource_publication.hpp"
+#include "../common/runtime_sessions.hpp"
+#include "../common/runtime_log.hpp"
+#include "cspark/result/cursor.hpp"
+#include "../protocol/result_wire.hpp"
+#include <array>
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 
@@ -22,9 +29,7 @@ FileFingerprint fingerprint_output_block(const MaterializedShuffleBlock &block,
 // Wait outside the node/instance locks so status, heartbeat and cancellation
 // remain available while an existing PROCESS_ALL task finishes.
 bool resource_update_requires_drain(const WorkerResourceConfig &current,const WorkerResourceConfig &target) {
-    if(current.mode!=target.mode || (target.mode=="fixed" && current.slots!=target.slots))return true;
-    const auto divisor=target.mode=="fixed"?target.slots:1;
-    return current.threads/divisor!=target.threads/divisor;
+    return current.threads!=target.threads;
 }
 uint64_t shuffle_staging_limit() {
     const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
@@ -42,6 +47,14 @@ PartitionWriteMode shuffle_write_mode() {
     if (mode == "immediate") return PartitionWriteMode::Immediate;
     if (mode == "partitioned") return PartitionWriteMode::Buffered;
     throw std::invalid_argument("Shuffle buffering must be immediate or partitioned");
+}
+bool local_shuffle_reads_enabled() {
+    const auto value=std::getenv("CSPARK_SHUFFLE_LOCAL_READ");
+    return !value || integer(value,1)!=0;
+}
+uint64_t shuffle_memory_limit() {
+    const auto value=std::getenv("CSPARK_SHUFFLE_MEMORY_BYTES");
+    return value ? integer(value,INT64_MAX) : 256ULL*1024*1024;
 }
 uint64_t broadcast_cache_limit() {
     const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
@@ -132,9 +145,9 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, ReleasePublication, ReleasePrevious, ReconcilePublication, ReconcilePrevious, Timings, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Timings, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
     struct Request {
-        std::string incarnation, previous, lease_action, key, query, digest;
+        std::string incarnation, lease_action, key, query, digest;
         TaskIdentity identity;
         std::optional<RemoteTask> task;
         std::optional<ResultManifest> manifest;
@@ -165,7 +178,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:entries) if(item.second->active || item.second->state=="queued")value.active_attempts.push_back(item.first);
         value.resource_revision=resource_status.revision; value.resource_ready=resources_ready();
-        value.resource_config=resource_status.effective; value.result_lease_protocol=1; value.task_status_protocol=1;
+        value.resource_config=resource_status.effective; value.result_lease_protocol=2; value.task_status_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:entries)
@@ -179,6 +192,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         bool cancelled = false;
         bool registration_retired = false;
         bool active = false;
+        bool cleanup_pending = false, cleanup_reported = false, error_reported = false;
         uint32_t metadata_readers = 0;
         std::shared_ptr<DuckDBExecutor> executor;
         std::shared_ptr<void> staging_lease;
@@ -228,21 +242,21 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::thread resource_thread;
     std::string master_observed_request;
     std::unique_ptr<WorkerNode> node;
-    TableReleaseCheck release_check, reconcile;
-    std::mutex release_mutex;
     std::atomic<bool> stopping{false};
-    std::mutex mutex, cleanup_mutex;
+    std::mutex mutex, cleanup_mutex, error_log_mutex;
     struct RetainedResult {
         fs::path path;
         uint64_t bytes;
-        // A segment lease pins its whole container inode. Charge conservatively
-        // per lease, including when several leases happen to share that inode.
+        // Whole-file leases retain an inode by hard link; extracted segments
+        // own a standalone file. Charge every lease until deletion completes.
         uint64_t storage_bytes;
         std::string sha256;
         std::string manifest_sha256;
         std::string query;
         std::chrono::steady_clock::time_point deadline;
-        bool retiring = false;
+        bool retiring = false, cleanup_reported = false, publishing = true;
+        std::string cursor_id, cursor_descriptor;
+        std::shared_ptr<ResultCursor> cursor;
     };
     std::map<std::string, RetainedResult> retained_results;
     uint64_t retained_bytes = 0;
@@ -257,8 +271,18 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
         if(!cleanup)return false;
         const auto path=found->second.path;
+        auto cursor=found->second.cursor;
+        if(cursor)cleanup.run([&] {cursor->close();return true;});
         std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
-        if(error)return false;
+        if(error) {
+            if(!found->second.cleanup_reported) {
+                found->second.cleanup_reported=true;
+                cleanup.run([&] {log_error(key,"result_cleanup_failed",path.string()+": "+error.message());return true;});
+            }
+            return false;
+        }
+        if(found->second.cleanup_reported)
+            cleanup.run([&] {log_error(key,"result_cleanup_completed",path.string());return true;});
         retained_bytes-=found->second.storage_bytes;retained_results.erase(found);return true;
     }
     void reap_retained(std::unique_lock<std::mutex> &lock) {
@@ -273,12 +297,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
     }
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
+    const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
+    std::shared_ptr<worker_detail::ShuffleInputStore> shuffle_inputs;
     std::condition_variable task_ready;
     std::deque<std::shared_ptr<Entry>> queue;
     std::map<std::string, std::shared_ptr<Entry>> entries;
     // Only queries whose task/cache cleanup is still pending stay resident.
     std::set<std::string> closing_queries;
+    worker_detail::CancellationMarks closed_queries, cancelled_attempts;
+    std::chrono::steady_clock::time_point next_mark_cleanup{};
     uint64_t total_executions = 0;
     WorkerTimings timing_totals;
     // Acquire under mutex; all source-file reads finish before destruction.
@@ -295,12 +323,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     };
     std::vector<std::thread> execution_threads;
 
-    Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         TableReleaseCheck release, TableReleaseCheck recover)
+    Impl(Endpoint bind, const std::string &advertise, fs::path directory)
         : root(fs::absolute(directory).lexically_normal()), root_lock(lock_worker_root(root)),
           transport(bind, advertise, root),
-          session(transport.incarnation()),
-          release_check(std::move(release)), reconcile(std::move(recover)) {
+          session(transport.incarnation()) {
         {
             const auto identity = root / "worker.id";
             if (!fs::exists(identity)) {
@@ -315,15 +341,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(in.eof() && stable_worker_id.size() == 32 &&
                 stable_worker_id.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid persistent Worker identity");
         }
+        reap_runtime_sessions(root,"session-"+session);
+        shuffle_inputs=std::make_shared<worker_detail::ShuffleInputStore>(shuffle_memory_limit(),session);
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
         fs::create_directory(session_root / "results");
-        fs::create_directory(session_root / "closed-queries");
         broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit());
-        {
-            std::ofstream marker(session_root / "exclusive-root-v1");
-            marker << session << '\n'; marker.close(); require(bool(marker), "cannot mark locked Worker session");
-        }
         const auto saved = root / "resources.state";
         if (fs::exists(saved)) {
             require(fs::is_regular_file(fs::symlink_status(saved)) && fs::file_size(saved)<=65536, "invalid saved resource state");
@@ -359,19 +382,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         });
     }
 
-    // Exact incarnation-scoped fences live on disk, not in an ever-growing
-    // resident set. No TTL: a delayed Submit must remain rejected after reaping.
-    fs::path query_fence(const std::string &query) const {
-        return session_root / "closed-queries" / remote_task_key({query, 0, 0, 0});
-    }
+    // Query closure and task cancellation cover bounded transport races. Pending
+    // cleanup retains its own owner independently of the mark's expiration.
     bool query_closed(const std::string &query) const {
-        return fs::exists(query_fence(query));
-    }
-    void close_query_fence(const std::string &query) {
-        Socket marker(::open(query_fence(query).c_str(), O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600));
-        require(marker.fd >= 0, "cannot record closed query fence");
-        // No fsync/restart recovery: the next incarnation rejects old RPCs
-        // before consulting its own, initially empty fence directory.
+        return closing_queries.count(query) || closed_queries.contains(query);
     }
 
     bool resources_ready() const { return resource_status.state=="applied" || resource_status.state=="failed"; }
@@ -386,7 +400,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         };
         write(root/"resources.state");
         if(!status.request_id.empty())write(root/("resource-request-"+status.request_id+".state"));
-        if(status.state=="applied")write(root/("resource-revision-"+std::to_string(status.revision)+".state"));
         Socket directory(::open(root.c_str(),O_RDONLY|O_CLOEXEC));
         require(directory.fd>=0 && ::fsync(directory.fd)==0,"cannot sync resource directory");
     }
@@ -440,6 +453,70 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             {++next_observation_sequence,entry.request.spec.identity,entry.state}};
         if(task_status_callback)task_status_callback();
     }
+    void log_error(const std::string &key, const std::string &phase, const std::string &detail) noexcept {
+        try {
+            std::lock_guard<std::mutex> guard(error_log_mutex);
+            std::ostringstream out;
+            out << wall_ms() << ' ' << std::quoted(key) << ' ' << std::quoted(phase) << ' ' << std::quoted(detail) << '\n';
+            if(append_runtime_log(root/"logs"/"worker.log",out.str()))return;
+        } catch (...) {}
+        try {std::cerr << "Worker diagnostic log unavailable: " << key << ' ' << phase << ": " << detail << '\n';} catch (...) {}
+    }
+    // Keep identity/registration and the exact canonical replay receipt. Execution
+    // inputs and computation have no consumers once this Attempt has exited.
+    static void release_execution_payload(Entry &entry) {
+        RemoteTask receipt;
+        receipt.spec.identity=entry.request.spec.identity;
+        receipt.registration=entry.request.registration;
+        entry.request=std::move(receipt);
+    }
+    bool remove_attempt_files(const std::string &key, const std::shared_ptr<Entry> &entry,
+        bool whole_task, worker_detail::CleanupClaim &cleanup) {
+        if(entry->state!="succeeded" && !entry->error_reported) {
+            entry->error_reported=true;
+            const auto state=entry->state,detail=entry->detail;
+            cleanup.run([&] {log_error(key,state,detail);return true;});
+        }
+        release_execution_payload(*entry);
+        if(whole_task) {
+            entry->result.reset();
+            std::vector<MaterializedShuffleBlock>{}.swap(entry->output_blocks);
+        }
+        const auto folder=session_root/"tasks"/key;
+        const auto path=whole_task?folder:folder/"inputs";
+        const auto error=cleanup.run([&] {return worker_detail::remove_private_files(path);});
+        if(error) {
+            entry->cleanup_pending=true;
+            if(!entry->cleanup_reported) {
+                entry->cleanup_reported=true;
+                cleanup.run([&] {log_error(key,"cleanup_failed",path.string()+": "+error.message());return true;});
+            }
+            return false;
+        }
+        if(entry->cleanup_reported)
+            cleanup.run([&] {log_error(key,"cleanup_completed",path.string());return true;});
+        entry->staging_lease.reset();
+        entry->cleanup_pending=false;entry->cleanup_reported=false;
+        return true;
+    }
+    void reap_attempts(std::unique_lock<std::mutex> &lock) {
+        std::vector<std::string> keys;
+        for(const auto &item:entries)
+            if(!item.second->active && item.second->cleanup_pending)keys.push_back(item.first);
+        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+        if(!cleanup)return;
+        for(const auto &key:keys) {
+            const auto found=entries.find(key);if(found==entries.end())continue;
+            const auto entry=found->second;
+            if(entry->active || entry->metadata_readers)continue;
+            const bool whole=entry->state!="succeeded" || entry->cancelled || entry->registration_retired ||
+                closing_queries.count(entry->request.spec.identity.query_id);
+            if(whole && !transport.erase_artifacts(key+"-port-"))continue;
+            remove_attempt_files(key,entry,whole,cleanup);
+        }
+        cleanup.run([&] {return broadcast_cache->reap_failed();});
+    }
+
     // Caller holds state; the cleanup claim keeps identities resident while I/O
     // runs unlocked. Registration reconciliation still fences new submissions.
     void reap_registration(std::unique_lock<std::mutex> &lock) {
@@ -453,8 +530,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto it=entries.find(key);if(it==entries.end())continue;
             auto entry=it->second;
             if(entry->active || entry->metadata_readers)continue;
-            const auto path=session_root/"tasks"/key;
-            cleanup.run([&]{return fs::remove_all(path);});
+            if(!remove_attempt_files(key,entry,true,cleanup))continue;
             entry->staging_lease.reset();pending_status.erase(key);entries.erase(it);
         }
         const std::vector<std::string> queries(registration_cleanup_queries.begin(),registration_cleanup_queries.end());
@@ -479,8 +555,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto it=entries.find(key);if(it==entries.end())continue;
             auto entry=it->second;
             if(entry->active || entry->metadata_readers) {drained=false;continue;}
-            const auto path=session_root/"tasks"/key;
-            cleanup.run([&]{return fs::remove_all(path);});
+            if(!remove_attempt_files(key,entry,true,cleanup)) {drained=false;continue;}
             entry->staging_lease.reset();pending_status.erase(key);entries.erase(it);
         }
         const bool complete=drained && cleanup.run([&]{return broadcast_cache->release_query(query);});
@@ -572,7 +647,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 if(held!=retained_results.end()) {
                     require(held->second.bytes==file.bytes && held->second.sha256==digest &&
                         held->second.manifest_sha256==manifest_digest,"result lease identity conflict");
-                    if(held->second.retiring || std::chrono::steady_clock::now()>=held->second.deadline) {
+                    if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
                         reply(2,"result lease expired or retiring");return response;
                     }
                     held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
@@ -605,13 +680,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(held!=retained_results.end()) {
                 require(held->second.bytes==file.bytes && held->second.sha256==digest && held->second.manifest_sha256==manifest_digest,
                     "concurrent result lease identity conflict");
-                if(held->second.retiring || std::chrono::steady_clock::now()>=held->second.deadline) {
+                if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
                     reply(2,"concurrent result lease expired or retiring");return response;
                 }
                 held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
                 reply(0,key);return response;
             }
-            const auto storage_bytes = fs::file_size(source);
+            const auto storage_bytes = block.segmented ? file.bytes : fs::file_size(source);
             require(retained_results.size()<4096 && storage_bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
             const auto path=session_root/"results"/(key+".parquet");
             require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
@@ -620,9 +695,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             retained_bytes+=storage_bytes;
             bool linked=false;
             try {
-                fs::create_hard_link(source,path);linked=true;
-                if (block.segmented) transport.publish_segment(key,path,block.offset,block.bytes);
-                else transport.publish(key,path);
+                if(block.segmented) {
+                    worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+                    require(bool(cleanup),"result publication cleanup busy; retry");
+                    linked=true; // Own a partially written file on every failure path.
+                    cleanup.run([&] {
+                        std::ifstream input(source,std::ios::binary);input.seekg(block.offset);
+                        std::ofstream output(path,std::ios::binary|std::ios::trunc);
+                        require(bool(input) && bool(output),"cannot extract retained result segment");
+                        std::array<char,65536> buffer;uint64_t remaining=block.bytes;
+                        while(remaining) {
+                            {std::lock_guard<std::mutex> guard(mutex);if(stopping || entry->cancelled)throw Cancelled();}
+                            const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
+                            input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
+                            output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
+                        }
+                        output.close();require(bool(output),"cannot close retained segment");return true;
+                    });
+                    require(!retained_results.at(key).retiring && !entry->cancelled,"result retired during publication");
+                } else {fs::create_hard_link(source,path);linked=true;}
+                transport.publish(key,path);retained_results.at(key).publishing=false;
             } catch (...) {
                 if(linked)release_retained(key,lock);
                 else {retained_results.erase(key);retained_bytes-=storage_bytes;}
@@ -690,7 +782,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto query = call.query;
             remote_task_key({query, 0, 0, 0});
             std::unique_lock<std::mutex> lock(mutex);
-            close_query_fence(query);
+            closed_queries.remember(query);
             closing_queries.insert(query);
             for (auto &item : entries) {
                 auto &entry = *item.second;
@@ -706,55 +798,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             task_ready.notify_all();
             reply(0, reap_query(query,lock) ? "closed" : "draining"); return response;
         }
-        if (command == Operation::ReleasePublication || command == Operation::ReleasePrevious ||
-            command == Operation::ReconcilePublication || command == Operation::ReconcilePrevious) {
-            const bool recovering = command == Operation::ReconcilePublication || command == Operation::ReconcilePrevious;
-            require(recovering ? bool(reconcile) : bool(release_check), "publication lifecycle handler unavailable");
-            const bool previous = command == Operation::ReleasePrevious || command == Operation::ReconcilePrevious;
-            const auto target_session = previous ? call.previous : session;
-            require(valid_key(target_session) && (!previous || target_session != session), "invalid previous incarnation");
-            const auto query = call.identity.query_id, key = remote_task_key(call.identity);
-            remote_task_key({query, 0, 0, 0}); require(valid_key(key), "invalid release key");
-            std::lock_guard<std::mutex> release_lock(release_mutex);
-            const auto release_root = root / ("session-" + target_session);
-            if (previous) {
-                std::ifstream marker(release_root / "exclusive-root-v1");
-                std::string owner; marker >> owner;
-                require(owner == target_session && root_lock.fd >= 0, "previous session lacks exclusive-root provenance");
-            } else {
-                std::unique_lock<std::mutex> lock(mutex);
-                require(query_closed(query) && reap_query(query,lock), "query must be closed and drained");
-            }
-            const auto recovery = release_root / "publications" / key;
-            const auto garbage = release_root / "publications" / ("released-" + key);
-            require(!recovering || fs::exists(recovery), "publication recovery evidence missing");
-            if (fs::exists(recovery)) {
-                const auto request_path = recovery / "request.remote";
-                require(fs::file_size(request_path) <= 1048576, "publication request too large");
-                std::ifstream saved(request_path);
-                const std::string canonical((std::istreambuf_iterator<char>(saved)), {});
-                const auto task = decode_remote_task(canonical);
-                require(task.publication && task.spec.identity.query_id == query &&
-                    remote_task_key(task.spec.identity) == key, "publication release identity mismatch");
-                if (recovering) {
-                    reconcile(recovery / "data.parquet", *task.publication);
-                    reply(0, "reconciled"); return response;
-                }
-                release_check(recovery / "data.parquet", *task.publication);
-                require(!fs::exists(garbage), "publication release marker conflict");
-                fs::rename(recovery, garbage);
-            }
-            // Renamed directories were already authorized; retries finish partial deletion.
-            fs::remove_all(garbage);
-            reply(0, "released"); return response;
-        }
         if (command == Operation::Submit) {
             require(call.task.has_value(), "missing task");
             auto request = *call.task;
             validate_task_spec(request.spec);
             require(request.spec.output_ports.size() == 1, "task execution requires one output port");
             auto canonical = encode_remote_task(request);
-            require(!request.publication, "retired table publication task");
             const auto key = remote_task_key(request.spec.identity);
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -769,17 +818,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 } else {
                     uint32_t running = 0;
                     for (const auto &item : entries) running += item.second->active;
-                    if (!resources_ready() || running + queue.size() >= execution_slots) { reply(3, "worker execution capacity busy"); return response; }
+                    const bool pre_cancelled=cancelled_attempts.contains(key);
+                    if (!pre_cancelled && (!resources_ready() || running + queue.size() >= execution_slots)) { reply(3, "worker execution capacity busy"); return response; }
                     require(entries.size() < 4096, "worker attempt registry full; cleanup required");
                     auto entry = std::make_shared<Entry>();
                     if (cspark_query_trace_enabled()) entry->trace_admitted=std::chrono::steady_clock::now();
                     entry->resource_revision=resource_status.revision;
                     entry->request = std::move(request);
                     entry->canonical = std::move(canonical);
+                    if(pre_cancelled) {
+                        entry->state="cancelled";entry->cancelled=true;entry->cleanup_pending=true;
+                        trace_queued_cancelled(*entry);
+                        release_execution_payload(*entry);
+                    }
                     entries[key] = entry;
-                    queue.push_back(entry);
+                    if(pre_cancelled)cancelled_attempts.forget(key);
+                    if(!pre_cancelled)queue.push_back(entry);
                     status_changed(*entry);
-                    task_ready.notify_one();
+                    task_ready.notify_one();retained_changed.notify_all();
                 }
             }
             reply(0, "accepted");
@@ -788,7 +844,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         if (command == Operation::Cancel) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found = entries.find(rest);
-            if (found == entries.end()) throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"unknown task attempt"});
+            if (found == entries.end()) {
+                cancelled_attempts.remember(rest);reply(0,"accepted");return response;
+            }
             auto &entry = *found->second;
             if (entry.cancelled) { reply(0, "accepted"); return response; }
             if (entry.state != "queued" && entry.state != "running") { reply(0, "terminal"); return response; }
@@ -797,9 +855,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (entry.executor) entry.executor->request_stop();
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
-                entry.state = "cancelled";
+                entry.state = "cancelled";entry.cleanup_pending=true;
                 trace_queued_cancelled(entry);
+                release_execution_payload(entry);
                 status_changed(entry);
+                retained_changed.notify_all();
                 task_ready.notify_all();
             }
             reply(0, "accepted"); return response;
@@ -862,6 +922,80 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             return response;
         }
         throw std::runtime_error("unknown RPC command");
+    }
+
+    grpc::ServerUnaryReactor *ReadResult(grpc::CallbackServerContext *context,
+        const wire::ReadResultRequest *request,wire::FetchBatchResponse *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"result request too large");
+            require(request->incarnation()==session,"Worker incarnation changed");
+            require(valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result cursor identity");
+            auto descriptor=protobuf::from_wire(request->descriptor());
+            require(descriptor.token==request->key(),"result token differs");
+            std::shared_ptr<ResultCursor> cursor;
+            fs::path path;uint64_t bytes=0;std::string digest;
+            const auto canonical=request->descriptor().SerializeAsString();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found=retained_results.find(request->key());
+                if(stopping || found==retained_results.end() || found->second.retiring || found->second.publishing ||
+                    std::chrono::steady_clock::now()>=found->second.deadline)
+                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"result lease unavailable"});
+                auto &held=found->second;cursor=held.cursor;
+                if(!cursor) {
+                    require(request->sequence()==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
+                    path=held.path;bytes=held.bytes;digest=held.sha256;
+                } else require(held.cursor_id==request->cursor_id() && held.cursor_descriptor==canonical,"result cursor identity conflict");
+            }
+            if(!cursor) {
+                // Instance reconfiguration may wait for active work. Never wait
+                // on its mutex while owning Worker admission/cancellation state.
+                auto candidate=node->open_result(path.string(),descriptor,bytes,digest);
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found=retained_results.find(request->key());
+                if(stopping || found==retained_results.end() || found->second.retiring || found->second.publishing ||
+                    std::chrono::steady_clock::now()>=found->second.deadline)
+                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"result lease unavailable"});
+                auto &held=found->second;
+                if(!held.cursor) {
+                    require(held.cursor_id.empty(),"result cursor already closed");
+                    size_t readers=0;for(const auto &item:retained_results)if(item.second.cursor)++readers;
+                    if(readers>=64) {
+                        response->set_sequence(request->sequence());response->mutable_error()->set_sqlstate("54000");
+                        response->mutable_error()->set_message("Worker result reader capacity exhausted");return;
+                    }
+                    held.cursor_id=request->cursor_id();held.cursor_descriptor=canonical;held.cursor=std::move(candidate);
+                }
+                require(held.cursor_id==request->cursor_id() && held.cursor_descriptor==canonical,"result cursor identity conflict");
+                cursor=held.cursor;
+            }
+            response->set_sequence(request->sequence());
+            try {*response->mutable_batch()=*cursor->fetch_batch_shared(request->sequence());}
+            catch(const ResultFetchError &e) {response->mutable_error()->set_sqlstate(e.sqlstate);response->mutable_error()->set_message(e.what());}
+            catch(const Cancelled &e) {response->mutable_error()->set_sqlstate("57014");response->mutable_error()->set_message(e.what());}
+        },false);
+    }
+    grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
+        const wire::CloseWorkerResultRequest *request,wire::Ack *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->incarnation()==session && valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result close identity");
+            std::shared_ptr<ResultCursor> cursor;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto found=retained_results.find(request->key());
+                if(found!=retained_results.end()) {
+                    auto &held=found->second;
+                    if(held.cursor_id.empty())held.cursor_id=request->cursor_id();
+                    require(held.cursor_id==request->cursor_id(),"result cursor identity conflict");cursor=held.cursor;
+                }
+            }
+            if(cursor)cursor->close();
+            {
+                std::lock_guard<std::mutex> lock(mutex);auto found=retained_results.find(request->key());
+                if(found!=retained_results.end() && found->second.cursor==cursor)found->second.cursor.reset();
+            }
+            response->set_state("closed");
+        },true);
     }
 
     grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
@@ -976,26 +1110,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             for (const auto &hash:value.hashes)response->add_sha256(hash);
         }, false);
     }
-    grpc::ServerUnaryReactor *ReleasePublication(grpc::CallbackServerContext *context,
-        const wire::PublicationRequest *request, wire::Ack *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
-            call.incarnation=request->incarnation();
-            call.previous=request->previous_incarnation(); call.identity=protobuf::from_wire(request->identity());
-            const auto value=handle((call.previous.empty()?Operation::ReleasePublication:Operation::ReleasePrevious),call);
-            response->set_state(value.state);
-        }, true);
-    }
-    grpc::ServerUnaryReactor *ReconcilePublication(grpc::CallbackServerContext *context,
-        const wire::PublicationRequest *request, wire::Ack *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
-            call.incarnation=request->incarnation();
-            call.previous=request->previous_incarnation(); call.identity=protobuf::from_wire(request->identity());
-            const auto value=handle((call.previous.empty()?Operation::ReconcilePublication:Operation::ReconcilePrevious),call);
-            response->set_state(value.state);
-        }, true);
-    }
     grpc::ServerUnaryReactor *RetainResult(grpc::CallbackServerContext *context,
         const wire::RetainResultRequest *request, wire::Ack *response) override {
         return transport.dispatch(context, [this,request,response] {
@@ -1058,7 +1172,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
         }catch(...) {intervals.enabled=false;}
         AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
-        auto check_cancel = [&] {
+        auto check_cancel = [this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled || stopping) throw Cancelled();
         };
@@ -1070,9 +1184,57 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         spec.output_directory = folder / "output";
         std::set<uint32_t> cached_inputs;
         std::vector<BroadcastInputLease> broadcast_leases;
+        auto runtime_inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(shuffle_inputs);
+        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> memory_inputs;
+        const std::weak_ptr<worker_detail::ShuffleTaskInputs> weak_inputs=runtime_inputs;
+        const auto check_input=[weak_inputs] {
+            const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
+        };
+        for(size_t i=0;i<entry->request.files.size();++i) {
+            check_cancel();
+            const auto index=static_cast<uint32_t>(i);const auto &input=spec.inputs[i];
+            const auto &source=entry->request.files[i];
+            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput)continue;
+            const auto digest=entry->request.input_sha256.find(index);
+            require(digest!=entry->request.input_sha256.end(),"selected Shuffle input lacks digest");
+            if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
+                const auto began=std::chrono::steady_clock::now();
+                try {
+                    auto local=transport.acquire_local_artifact(source.key,source.bytes);
+                    if(local) {
+                        auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;
+                        block->local=std::move(*local);block->check_cancelled=check_input;
+                        block->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        const auto actual=fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel);
+                        if(actual.bytes!=source.bytes || actual.sha256!=digest->second)
+                            throw FetchFailure(index,"local Shuffle input digest differs from selected output");
+                        runtime_inputs->add(index,block);cached_inputs.insert(index);
+                        measurement.value.exchange_fetch_ns+=elapsed_ns(began);measurement.value.exchange_bytes+=source.bytes;
+                        continue;
+                    }
+                } catch(const Cancelled &) {throw;}
+                catch(const std::bad_alloc &) {throw;}
+                catch(const std::exception &error) {
+                    check_cancel();if(source.fallback_key.empty())throw FetchFailure(index,error.what());
+                }
+                // Preserve the same selected block's fallback contract on a miss.
+            } else if(source.owner.str()!=transport.endpoint().str()) {
+                auto block=shuffle_inputs->allocate(source.bytes);if(!block)continue;
+                block->check_cancelled=check_input;
+                block->read_failed=[weak_inputs,index](const std::string &message) {
+                    if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                };
+                runtime_inputs->add(index,block);
+                memory_inputs.emplace(index,std::move(block));cached_inputs.insert(index);
+            }
+        }
+
         {
             PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             for (const auto &binding : entry->request.broadcast_inputs) {
+                if(cached_inputs.count(binding.first))continue;
                 const auto start = std::chrono::steady_clock::now();
                 const auto &source = entry->request.files[binding.first];
                 auto lease = broadcast_cache->acquire(spec.identity.query_id,
@@ -1105,8 +1267,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->request.files.size(); ++i) {
             check_cancel();
-            if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
+            if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
             const auto digest = entry->request.input_sha256.find(static_cast<uint32_t>(i));
+            const auto memory=memory_inputs.find(static_cast<uint32_t>(i));
+            if(memory!=memory_inputs.end()) {
+                reads.push_back({static_cast<uint32_t>(i),entry->request.files[i],{},digest->second,memory->second});continue;
+            }
+            if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
             spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
             reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], spec.inputs[i].path,
                 digest == entry->request.input_sha256.end() ? std::string{} : digest->second});
@@ -1124,26 +1291,28 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, finished);
         }
-        write_task_spec(folder / "execution.task", spec);
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();
             entry->executor = executor;
         }
-        const auto task_resources = executor->resources();
-        // Settings are verified at creation/update; a per-task equality check races online SET.
-        std::ofstream resource_record(folder / "resources.txt");
-        resource_record << "resource_revision " << entry->resource_revision << "\nthreads " << task_resources.threads << "\nmemory_bytes "
-                        << task_resources.memory_bytes << "\n";
-        if (task_resources.max_temp_bytes)
-            resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
-        resource_record.close();
-        require(bool(resource_record), "cannot record task resource settings");
+        // Resource observations are advisory; their failure cannot fail a Task.
+        try {
+            const auto task_resources = executor->resources();
+            std::ofstream resource_record(folder / "resources.txt");
+            resource_record << "resource_revision " << entry->resource_revision << "\nthreads " << task_resources.threads << "\nmemory_bytes "
+                            << task_resources.memory_bytes << "\n";
+            if (task_resources.max_temp_bytes)
+                resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
+            resource_record.close();
+            if(!resource_record)log_error(key,"resource_diagnostics","cannot record task resource settings");
+        } catch(const std::exception &e) {log_error(key,"resource_diagnostics",e.what());}
+        catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable");}
         std::vector<std::string> written_hashes;
         {
             PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
-            node->execute(spec, *executor, write_mode, &written_hashes);
+            node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs);
         }
         auto result = accept_result(spec);
         std::vector<MaterializedShuffleBlock> blocks;
@@ -1176,8 +1345,27 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             while(!stopping) {
                 retained_changed.wait_for(lock,std::chrono::milliseconds(100));
                 if(!stopping) {
-                    try {reap_registration(lock);} catch (...) { /* Keep registration blocked; retry without starving result leases. */ }
-                    try {reap_retained(lock);} catch (...) { /* Retain ownership/quota and retry next cycle. */ }
+                    const auto maintain=[&](const char *phase, auto action) {
+                        try {action();}
+                        catch(const std::exception &e) {
+                            const std::string detail=e.what();
+                            lock.unlock();log_error("maintenance",phase,detail);lock.lock();
+                        } catch (...) {
+                            lock.unlock();log_error("maintenance",phase,"unknown cleanup error");lock.lock();
+                        }
+                    };
+                    const auto now=std::chrono::steady_clock::now();
+                    if(now>=next_mark_cleanup) {
+                        closed_queries.reap(now);cancelled_attempts.reap(now);
+                        next_mark_cleanup=now+std::chrono::seconds(10);
+                        lock.unlock();reap_runtime_sessions(root,"session-"+session);lock.lock();
+                    }
+                    maintain("registration_cleanup",[&] {reap_registration(lock);});
+                    maintain("attempt_cleanup",[&] {reap_attempts(lock);});
+                    const std::vector<std::string> closing(closing_queries.begin(),closing_queries.end());
+                    for(const auto &query:closing)
+                        maintain("query_cleanup",[&] {reap_query(query,lock);});
+                    maintain("result_cleanup",[&] {reap_retained(lock);});
                 }
             }
         });
@@ -1208,66 +1396,66 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     std::lock_guard<std::mutex> lock(mutex);
                     entry->state = entry->cancelled ? "cancelled" : "failed"; entry->detail = error.what();
                 }
-                // Disconnect the task before removing its private files; keep the Worker database.
-                // Keep the deduplication entry so a delayed submit cannot restart it.
-                bool remove_cancelled = false;
-                {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    entry->executor.reset();
-                    if (entry->cancelled) {
-                        const auto prefix = remote_task_key(entry->request.spec.identity) +
-                            "-port-";
-                        remove_cancelled = !entry->metadata_readers && transport.erase_artifacts(prefix);
-                    }
-                }
-                if (remove_cancelled) {
-                    worker_detail::remove_staged_files(
-                        session_root / "tasks" / remote_task_key(entry->request.spec.identity), entry->staging_lease);
-                }
+                // Execution and I/O have unwound. Maintenance owns deletion;
+                // failed deletion retains the Entry's staging quota for retry.
                 {
                     std::unique_lock<std::mutex> lock(mutex);
+                    if(entry->state!="succeeded" && !entry->error_reported) {
+                        entry->error_reported=true;
+                        const auto key=remote_task_key(entry->request.spec.identity);
+                        const auto state=entry->state,detail=entry->detail;
+                        lock.unlock();log_error(key,state,detail);lock.lock();
+                    }
+                    entry->executor.reset();
                     entry->active = false;
+                    entry->cleanup_pending = true;
+                    release_execution_payload(*entry);
                     status_changed(*entry);
                     task_ready.notify_all();
-                    const auto &query = entry->request.spec.identity.query_id;
-                    if (closing_queries.count(query)) {
-                        try { reap_query(query,lock); }
-                        catch (const fs::filesystem_error &error) {
-                            entry->detail = std::string("query cleanup failed: ") + error.what();
-                        }
-                    }
+                    retained_changed.notify_all();
                 }
             }
         });
     }
     ~Impl() {
+        std::vector<std::shared_ptr<ResultCursor>> result_readers;
         {
             // Serialize the predicate update with condition-variable waiters so
             // notification cannot fall between their check and wait registration.
             std::lock_guard<std::mutex> lock(mutex);
             stopping.store(true);
+            for(const auto &item:retained_results)if(item.second.cursor)result_readers.push_back(item.second.cursor);
             for (auto &item : entries) {
                 auto &entry = *item.second;
                 if (entry.active || entry.state == "queued") {
                     entry.cancelled = true;
                     if (entry.executor) entry.executor->request_stop();
-                    if(entry.state=="queued")trace_queued_cancelled(entry);
+                    if(entry.state=="queued") {
+                        entry.state="cancelled";entry.cleanup_pending=true;
+                        trace_queued_cancelled(entry);
+                        release_execution_payload(entry);
+                    }
                 }
             }
             queue.clear();
         }
         transport.stop();
+        for(auto &cursor:result_readers)try {cursor->close();}catch(...) {}
         retained_changed.notify_all();
         if(retained_reaper.joinable())retained_reaper.join();
         task_ready.notify_all();
         transport.join();
         if (resource_thread.joinable()) resource_thread.join();
         for (auto &thread : execution_threads) if (thread.joinable()) thread.join();
+        // No execution or transport reader remains. Make one final cleanup
+        // attempt; failures stay in diagnostics and are not claimed reclaimed.
+        try {std::unique_lock<std::mutex> lock(mutex);reap_attempts(lock);}
+        catch(const std::exception &e) {log_error("shutdown","cleanup_failed",e.what());}
+        catch(...) {log_error("shutdown","cleanup_failed","unknown cleanup error");}
     }
 };
-WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root,
-                           TableReleaseCheck release, TableReleaseCheck reconcile)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(release), std::move(reconcile))) {}
+WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root))) {}
 WorkerServer::~WorkerServer() = default;
 Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }

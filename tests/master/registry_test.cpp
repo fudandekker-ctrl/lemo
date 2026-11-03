@@ -13,6 +13,8 @@
 #include "../worker_commands_fixture.hpp"
 #include "../../src/worker/resource_publication.hpp"
 #include <fstream>
+#include <cstdlib>
+#include <optional>
 #include <filesystem>
 #include <iostream>
 #include <thread>
@@ -27,6 +29,14 @@ using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
 void reported_membership(const fs::path &root) {
+    const auto previous_failure_limit=std::getenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES");
+    const std::optional<std::string> previous_limit=previous_failure_limit ? std::optional<std::string>{previous_failure_limit} : std::nullopt;
+    struct RestoreLimit {
+        std::optional<std::string> previous;
+        ~RestoreLimit() {if(previous)setenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES",previous->c_str(),1);else unsetenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES");}
+    } restore_limit{previous_limit};
+    setenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES","2",1);
+
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
     ClusterRegistry registry(500,1000);
     std::atomic<unsigned> registrations{0},reports{0};
@@ -51,7 +61,14 @@ void reported_membership(const fs::path &root) {
         }
         check(registrations==1,"lost heartbeat ACK discarded a live registration");
         const auto original=registry.members().at(0).worker.registration;
-        outage=true;std::this_thread::sleep_for(std::chrono::milliseconds(800));outage=false;
+        outage=true;
+        const auto fenced=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!worker.inventory_value().installed_registration.empty()) {
+            check(std::chrono::steady_clock::now()<fenced,"Worker waited for Master recovery before retiring failed heartbeats");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        // The Master has not recovered and has not sent a reregister response.
+        outage=false;
         const auto recovered=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while (registrations<2 || registry.members().at(0).worker.registration==original) {
             check(std::chrono::steady_clock::now()<recovered,"membership did not recover from explicit expiry");
@@ -398,6 +415,13 @@ void registration_cleanup(const fs::path &root) {
     check(result.state=="succeeded" && result.result,"reentry fixture failed");
     const auto hashes=client.output_hashes(incarnation,*result.result);
     const auto retained=client.retain_result(incarnation,*result.result,0,hashes.at(0),60000);
+    const ResultDescriptor descriptor{retained,complete.spec.native_fragment->output_schema,{10,1024}};
+    const auto batch=client.read_result(incarnation,retained,"result-reader",0,descriptor);
+    check(batch->SerializeAsString()==client.read_result(incarnation,retained,"result-reader",0,descriptor)->SerializeAsString(),
+        "Worker result replay advanced the cursor");
+    rejects([&]{client.read_result(incarnation,retained,"conflicting-reader",0,descriptor);});
+    client.close_result(incarnation,retained,"result-reader");
+    rejects([&]{client.read_result(incarnation,retained,"result-reader",0,descriptor);});
     const auto folder=root/("session-"+incarnation)/"tasks"/remote_task_key(complete.spec.identity);
     fs::permissions(folder,fs::perms::owner_read|fs::perms::owner_exec);
     auto running=make_task(1,1000000000);client.submit(incarnation,running);
@@ -535,10 +559,10 @@ int main(int argc,char **argv) {
                 FifoTaskQueue fifo;
                 auto wrapped = fifo.scheduling(fifo.admit("offers"), hooks);
                 check(hooks.reserve(node,a) && hooks.reserve(node,b), "fixture occupied capacity");
-                const std::vector<SchedulingCandidate> stale{{node,true,0}};
-                check(!wrapped.place(stale,0,c), "stale offer bypassed authoritative capacity");
+                SchedulingOfferBatch stale({{node,true,0}});
+                check(!reserve_worker(stale,0,c,wrapped), "stale offer bypassed authoritative capacity");
                 hooks.release(node,a);
-                check(bool(wrapped.place(stale,0,c)), "released capacity not reusable");
+                check(bool(reserve_worker(stale,0,c,wrapped)), "released capacity not reusable");
                 hooks.release(node,c); hooks.release(node,b);
             }
             {
@@ -636,21 +660,21 @@ int main(int argc,char **argv) {
             auto members=registry.members();check(members.at(0).worker.registration==registration && members.at(0).worker.slots==3 && members.at(0).inventory.resource_revision==2,"resource update lost registration or capacity");
             auto hooks=registry.scheduling();auto candidate=hooks.discover().at(0);
             check(hooks.reserve(candidate,{"new-a",0,0,0}) && hooks.reserve(candidate,{"new-b",0,0,0}) && hooks.reserve(candidate,{"new-c",0,0,0}) && !hooks.reserve(candidate,{"new-d",0,0,0}),"updated capacity not enforced");
-            // The real registration loop observes the local admission fence before rebuilding.
+            // The real registration loop observes the local admission fence before changing the thread budget.
             NetworkServer coordinator({"127.0.0.1",0},"127.0.0.1",root/"resource-master");
             ClusterFixture rpc_coordinator(coordinator,[&](const std::string &request) {
                 std::string response;check(handle_membership_request(registry,request,response),"unhandled membership request");return response;
             });coordinator.start();
             WorkerRegistration membership(coordinator.endpoint(),worker,50);
-            config.mode="fixed";config.max_temp_bytes=64000000;
-            client.configure_resources(incarnation,2,"fixed-switch",config);
+            config.threads=4;config.max_temp_bytes=64000000;
+            client.configure_resources(incarnation,2,"thread-update",config);
             const auto finish=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             while(client.resources(incarnation).confirmed_revision!=3) {
                 check(std::chrono::steady_clock::now()<finish,"master resource confirmation deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
             check(worker.incarnation()==incarnation && registry.members().at(0).worker.registration==registration && registry.members().at(0).reserved==3,
-                "mode switch changed identity or freed unknown reservations");
+                "resource update changed identity or freed unknown reservations");
 
         }
         fs::remove_all(root); std::cout<<"PASS registry resources, drain, close reconciliation, lease fencing and persistent identity\n"; return 0;

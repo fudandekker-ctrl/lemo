@@ -1,6 +1,6 @@
 # P05：PostgreSQL 常驻 frontend 实施记录
 
-日期：2026-10-23。状态：完成；最终实现 `32de8d5`，完整回归 49/49 通过，交付见 [P05-result](P05-result.md)。起点为已完成并提交的 M02 `5185fd0`；未 push。用户参考 `/tmp/cspark-pg-frontend-design/DESIGN.md` 的长期约束已归入[标准设计 3.1](../history/architecture-snapshot-2026-10-27.md#31-常驻-pg-frontend实现约束)，本页仅记实现步骤与验证，不另立架构。
+日期：2026-10-23。状态：完成；最终实现 `32de8d5`，完整回归 49/49 通过，交付见 [P05-result](P05-result.md)。起点为已完成并提交的 M02 `5185fd0`；未 push。现行职责见[前端设计](../design/frontend.md)，本页仅记录当时的实现与验证。
 
 ## 用户目标与完成门
 

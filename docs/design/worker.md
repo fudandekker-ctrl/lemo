@@ -20,9 +20,9 @@ Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与
 
 Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 Task/Attempt、队列、输入下载、发布和清理，后者将固定原生片段恢复为 DuckDB 计划并连接批次 Writer。DuckDB 拥有局部优化、物理算子、向量化、内部线程调度、内存和 spill；Worker 不另建 SQL engine。
 
-目标是一个 Worker 只有一个长驻 DuckDB 实例，两种策略分别为 Task 固定份额与 DuckDB 原生共享。原生共享已实现并保持默认，并发任务使用独立连接。单实例固定份额尚未实现，另行设计；现有代码名为 `fixed` 的多实例模式属于历史实现，不能作为该目标已完成的证据，实际边界见[Worker 指南](../guides/deployment/worker.md)。SQL 内部并发、线程调度、内存管理、spill 和连接临时对象直接复用 DuckDB，不再自建一套 SQL 执行调度系统。
+目标是一个 Worker 只有一个长驻 DuckDB 实例，两种策略分别为 Task 固定份额与 DuckDB 原生共享。原生共享已实现并保持默认，并发任务使用独立连接。单实例固定份额尚未实现，另行设计；实际边界见[Worker 指南](../guides/deployment/worker.md)。SQL 内部并发、线程调度、内存管理、spill 和连接临时对象直接复用 DuckDB，不再自建一套 SQL 执行调度系统。
 
-实例资源配置在启动时初始化，之后按[配置更新边界](#配置更新与动态生效边界)的参数作用域及生效边界在线调整或重建；spill 上限直接传给 DuckDB，不代表输入、候选输出和发布恢复文件的总磁盘配额。执行器保留原始错误诊断，并在 DuckDB API 提供时携带结构化错误类型；不根据错误文本推断类型，也不把一次可恢复 OOM 后的可用性推广为所有内部故障都能恢复。
+实例资源配置在启动时初始化，之后按[配置更新边界](#配置更新与动态生效边界)的参数作用域及生效边界在线调整；spill 上限直接传给 DuckDB，不代表输入、候选输出和发布恢复文件的总磁盘配额。执行器保留原始错误诊断，并在 DuckDB API 提供时携带结构化错误类型；不根据错误文本推断类型，也不把一次可恢复 OOM 后的可用性推广为所有内部故障都能恢复。
 
 执行适配器将 Stage 计算片段转换为 DuckDB 可执行操作；一个物理 Task 可以使用多条语句。DuckDB 可优化片段内部，不改变全局分布契约。任务取消定位到目标连接，并停止该任务后续语句及成功发布；不能关闭整个共享实例。
 
@@ -49,7 +49,7 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 普通任务归属于 worker_id/incarnation/registration；endpoint 仅为位置。WorkerRegistration 在同一 incarnation 内从 Worker 分配单调的本地注册请求序号，唯一在途注册 future 关联该序号；安装回复时核对当前请求，迟到或冲突回复拒绝，同序号同 token 幂等。该序号不替代 master 的 registration 权威，不提供 master 重启后的接管。
 
-安装新 token 与 Submit 接纳共用 Worker 锁：先改变当前 token，再登记所有其他 registration 的普通任务及查询缓存清理责任。旧 queued 任务撤队，running 任务请求停止，terminal 任务也需回收；清理期间本地拒绝新接纳，正常 inventory/心跳继续。不能用 CloseQuery 实现注册清理，因为它会永久拒绝同 incarnation 内同 Query 的合法新 Attempt。
+安装新 token 与 Submit 接纳共用 Worker 锁：先改变当前 token，再登记所有其他 registration 的普通任务及查询缓存清理责任。旧 queued 任务撤队，running 任务请求停止，terminal 任务也需回收；清理期间本地拒绝新接纳，正常 inventory/心跳继续。不能用 CloseQuery 实现注册清理，因为它会暂时拒绝同 incarnation 内同 Query 的合法新 Attempt。
 
 既有 Worker 后台维护线程周期重试 registration 清理：active 任务保留至线程退出，metadata_readers 和文件发送未排空时保留任务目录；先撤销普通 artifact 的新读取，再确认删除并释放暂存持有，最后删除 Attempt 条目和旧状态通知。旧任务全部退出后释放相应查询输入缓存；此时新任务尚未接纳，没有新旧缓存所有者交错。删除失败保留条目和清理集合，不声明 ready；重复重入合并既有责任，不重置遗漏它们。退休标记随 Attempt 保留；本地注册循环重启后即使重新取得相同活跃 token，也不能复活已撤销条目。
 
@@ -69,6 +69,12 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 - Worker 在取消围栏内登记全部 artifact 并设置 succeeded；完成线程随后仍需退出连接、输入清理并清除 active。成功状态不证明本地占用已归还，也不证明 master 已选中或业务表已提交。
 - 队列中取消移除待执行工作；运行中取消标记 Attempt、停止相关连接/I/O 并等待退出。terminal 之后的 CancelTask 不回退成功；Query 关闭和独立结果租约分别管理文件保留。
 - FetchFailure、NetworkError 和其他异常在服务执行线程分别映射为 fetch_failed、lost、failed；已标取消时报告 cancelled。该本地分类不代替 master 的重试、依赖修复和最终查询裁决。
+
+查询关闭与 Task 提前取消使用 Worker 进程内的短期取消标记；master 退役 TaskSet 并排空本地派发 future 后组织取消和关闭，旧 incarnation/registration 的请求仍由既有注册围栏拒绝。未知 Task 的取消先保存其精确 Attempt 身份，匹配 Submit 到达时登记 cancelled 终态但不执行；接纳后由原 Attempt 去重记录持有，不再保留待匹配标记。已终态任务的取消不改变原成功或失败事实。
+
+标记保留 120 秒，维护线程每 10 秒清理过期记录。该窗口适配两次发送及最长 60 秒 RPC 的现行范围，不承诺任意延迟后的永久身份拒绝。尚未排空的查询继续由 closing_queries 和原文件/额度所有者持有，标记到期不能提前释放在用资源；没有新增查询登记 RPC 或取消记录持久化。
+
+机制核对固定 Spark 4.0.1 的 [Executor.killTask/launchTask/killMarks](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[TaskSetManager.resourceOffer/suspend/maybeFinishTaskSet](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala)、[CoarseGrainedExecutorBackend.onDisconnected](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)，以及 [ExecutorSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 的 SPARK-15963 运行期间取消场景。采用停止派发、短期内存取消标记及完整任务身份；Spark 的标记 TTL/扫描周期为 10 秒，cspark 保留共享 Worker 和原注册代次隔离，按本项目 RPC 范围扩大保留期，不复制失联即退出整个 executor 的进程策略。未运行本项目及上游测试，未将该上游用例当作 TTL 或跨网络乱序验收。
 
 #### Attempt 的本地执行与退出
 
@@ -105,14 +111,14 @@ flowchart TD
 | 组件与源码 | 持有的状态与交接 |
 |---|---|
 | [WorkerServer](../../src/worker/server.cpp) | Entry 保存规范请求、状态、取消、活动占用、连接及输入/输出持有；执行调用线程从本地队列取工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
-| [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；shared 使用同一实例，历史 fixed 使用槽位实例。它不重新选择分布式目标 |
+| [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；所有 Task 连接使用同一实例。它不重新选择分布式目标 |
 | [execute_task](../../src/worker/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
 | [execute_fragment](../../src/worker/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
 | [原生片段执行](../../src/worker/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
 | [DuckDBExecutor 原生入口](../../src/executor/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
 | [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或预计算 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
 
-正常原生片段主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 兼容执行与 materialize helper 仍有各自用途，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
+正常原生片段主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 查询接口仍用于配置和辅助读取；旧 computed 临时表物化仅保留在输出基准测试中，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
 
 任务只执行一个输出端口，可在该端口发布多个 Hash/Range 桶文件。输出数量和用途须通过当前 Task 协议校验。Shuffle 输入先取得整任务暂存额度，并完成文件下载及摘要校验，再绑定完整输入集合，保留重复文件、NULL 和跨文件计算语义。
 
@@ -125,7 +131,6 @@ flowchart TD
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
 | Writer 与外围资源缺少统一额度 | 多桶 Writer 持有桶状态及编码缓冲；候选输出、合并复制和 URI I/O 不全计入私有输入或 DuckDB spill 预算 | 高桶数、宽行/大字符串及合并模式下的 RSS、FD、磁盘峰值和取消回收；不能把实例内存设置当作进程硬隔离 |
-| 临时输出清理失败缺少显式反馈 | execute_task 的 IncompleteOutput 析构用 error_code 删除并忽略错误；与输入删除失败保留 staging_lease 的机制不同，临时候选可能留存至后续查询清理 | 删除失败注入、诊断与重试所有权；当前不承诺异常后物理目录必已删除 |
 | 成功与本地退出存在时间差 | succeeded 在 execute 内登记，InputCleanup、executor reset 与 active=false 随后执行；普通接纳按 active 和 queue 计数 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
 | 原生错误类型未贯通 | native_plan.cpp 构造 DuckDBQueryError 只传诊断及阶段，没有填可选 type；Worker 一般异常再保存为 failed/detail。SQL C API 分支的结构化类型不能推广到全部原生片段/RPC | 如需按类型诊断或恢复，应验证原生错误取值与端到端传递；当前不能按消息文本猜类型或重试 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
@@ -136,6 +141,12 @@ flowchart TD
 
 机制核对固定 Spark 4.0.1 的 [BlockManagerStorageEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)、[BlockManager.removeBlock](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManager.scala) 及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的移除与重复移除场景：沿用撤销可见性、等待读者、独立执行慢删除的边界。cspark 保留已有维护线程及受信任本地目录，使用串行清理资格，不复制 Spark 线程池/块管理器；删除失败继续保留额度是原有本地合同，未运行上游测试。短状态交接及查询关闭 marker 的持久围栏仍按原职责执行，不声明所有文件系统操作或取消退出均有固定时延。
 
+失败与取消的 Attempt 在执行线程、Writer 和辅助工作退出后，由既有维护线程撤销普通下载入口、等待读者并回收整个私有任务目录；成功 Attempt 只回收输入，正常输出仍服从查询关闭及独立结果租约。线程退出即释放 executor 和请求中的计算/输入对象；终态、原始错误、身份和精确请求回执保留至原去重生命周期结束，迟到重复提交不能重新执行。无效结果元数据在读者排空后释放。
+
+任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
+
+执行错误写入根目录的 `logs/worker.log`，与临时会话分开轮转；低层析构删除失败写入进程日志。目录删除失败保留清理责任及尚未归还的暂存额度，由维护线程重试；任务目录和独立结果的首次失败及恢复分别记录，广播缓存首次失败记入进程日志，重复失败不逐周期刷日志。关闭中的查询、注册退役、失败广播加载及独立结果租约均沿各自所有者重试，确认物理删除后才归还额度。进程正常停止排空执行和传输后再尝试一次私有任务回收；诊断不是恢复账本，重启取得根目录独占锁后回收旧临时 session，失败由维护线程重试。独立调用 execute_task 的调用方仍负责其目录生命周期。
+
 ### 跨层资源获取与等待关系
 
 下面描述当前物化执行路径的资源顺序，不是一笔跨 master/Worker/DuckDB 的原子预留。每项预算只由其所有者核算；既有数值和配置入口仍由[集群资源协议](../reference/protocols/cluster.md)及[Worker 指南](../guides/deployment/worker.md)维护。
@@ -144,12 +155,13 @@ flowchart TD
 |---|---|---|
 | master 准备/派发额度 | 当前 Query/TaskSet 身份 | 检查本查询管线额度后才尝试 Registry 预留；后台池满不阻塞控制线程，已取得的预留仍保留到重试排入或退出核对 |
 | Registry 槽位与 Worker 接纳 | 指定 Attempt/注册关系及 master 本地管线额度 | Worker 仍可因容量/配置拒绝；提交未知不能归还为“未执行”，同身份核对；成员代次失效的账本边界另见下文 |
-| 广播 payload 缓存 | Worker 已接纳 Attempt，可已持有其他输入副本 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
-| 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未缓存文件的完整声明字节；单任务超上限明确失败，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
+| 广播磁盘 payload 缓存 | 本地/内存输入选择后尚未满足的广播输入 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
+| Shuffle 输入内存 | 已接纳的 Worker Attempt | Worker 全局预留整个远端块；接收中和驻留缓冲都计账，额度不足直接转磁盘；实际缓冲销毁后归还。与 DuckDB 计算内存分别核算 |
+| 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未被本地借用、内存或广播缓存满足文件的完整声明字节；单任务超上限明确失败，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
 | 全局/每 owner 网络许可 | 对应缓存字节或私有暂存预算 | 两项并发条件在同一预算锁下满足后一起登记；等待某 owner 不先占全局许可。主地址失败释放后按备用 owner 重取 |
-| DuckDB 计算及输出连接 | Shuffle 输入已完整下载并持有整任务暂存预算；存储来源按固定 URI 直接读取 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
+| DuckDB 计算及输出连接 | Shuffle 输入已完整准备，分别持有本地读者、内存缓冲或磁盘暂存预算；存储来源按固定 URI 直接读取 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
 | 候选文件/合并容器/artifact | 输入、连接及 Writer 状态可部分重叠 | 当前没有覆盖全部候选文件与编码开销的统一节点磁盘/RSS 预留；Direct/Consolidated 的峰值分别核算，发布不自动归还全部输入或输出资源 |
-| master 结果消费暂存 | Worker 已建立的独立结果保留 | 每分区下载前按完整字节申请，不足直接报消费错误，不排队等待其他消费者；读者关闭并删除本地副本成功才归还 |
+| master 结果消费批次 | Worker 已建立的独立结果保留 | Worker 本地解码，Master 只转发有界批次，不下载完整分区；Worker 游标关闭/释放按原读者退出契约处理 |
 
 URI 直读、DuckDB/HDFS 适配自己的缓存及 I/O 不全经过私有文件暂存和 Shuffle 网络许可，不能从表内两项额度推导它们已被覆盖。文件系统剩余空间检查不是物理空间预留；多个服务或历史目录仍可能竞争同一磁盘。
 
@@ -210,7 +222,7 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 | 位置 | 已有行为与差距 |
 |---|---|
-| `WorkerNode::environment_configuration`、`instance_resources`、`create_instances`、`open_task`（`src/worker/worker.cpp`） | 启动可确定槽位和线程/内存/可选 spill 预算；shared 创建一个实例并共享预算，历史 fixed 按槽位切预算但创建多个实例，均不满足单实例固定份额 |
+| `WorkerNode::environment_configuration`、`instance_resources`、`open_task`（`src/worker/worker.cpp`） | 启动可确定槽位和线程/内存/可选 spill 预算；仅 shared 创建一个实例并共享预算，尚不提供单实例固定份额 |
 | `src/executor/native_plan.cpp`、`src/executor/output_writer.cpp` | 物化与输出辅助连接复用计算实例；已有实例归属不等于同一 Attempt 的独立额度计费 |
 | DuckDB `src/parallel/pipeline.cpp::Pipeline::TryGetMaxThreads`、`src/parallel/task_scheduler.cpp` | Pipeline 并行上限取实例调度线程数；已检查路径未提供 cspark Attempt 级固定并发份额 |
 | DuckDB `src/main/client_data.cpp`、`src/storage/temporary_memory_manager.cpp` | 连接可提供 operator_memory_limit，TemporaryMemoryManager 调整算子 reservation；这些不构成所有连接/分配共同受限的 Attempt 总额度 |
@@ -219,7 +231,7 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 上游版本由 `scripts/bootstrap_duckdb.py` 固定为 2.0.0；既有阅读使用的源码包 SHA-256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`，与脚本一致。未全面审计内存分配器、共享缓存、扩展、后台 I/O 和全部调度/失败路径，尚不能给出完整改造点或覆盖保证。DuckDB 内部接口、补丁和构建方案保持待设计，不在这里预定具体机制。
 
-多实例 fixed 的实现范围见[Worker 指南](../guides/deployment/worker.md)，不能证明单实例目标。实现前须讨论实例共享资源与 Task 私有资源的计费、线程与 spill 约束、失败隔离及在线调整机制，不预定 DuckDB 内部补丁。验证原则见[验证边界](#验证边界)。
+旧多实例 fixed 的退役与迁移见[Worker 指南](../guides/deployment/worker.md)，不能证明单实例目标。实现前须讨论实例共享资源与 Task 私有资源的计费、线程与 spill 约束、失败隔离及在线调整机制，不预定 DuckDB 内部补丁。验证原则见[验证边界](#验证边界)。
 
 ### DuckDB 原生共享策略
 
@@ -233,7 +245,7 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 ### 配置更新与动态生效边界
 
-配置更新分为参数在线更新、槽位容量调整和模式切换。DuckDB 支持 SET 的参数按其原生作用域与失败语义更新，不统一要求 drain、重建实例或重启 Worker。模式切换改变实例组织，须 drain 并重建 DuckDB 实例；可以在同一 Worker 进程完成，不以重启为前置。以下区分当前共享策略的生效边界与历史 fixed 实现；单实例固定份额的更新机制尚未设计。
+当前配置更新分为参数在线更新和槽位容量调整。DuckDB 支持 SET 的参数按其原生作用域与失败语义更新，不统一要求 drain、重建实例或重启 Worker。当前不支持模式切换；单实例固定份额的更新机制尚未设计。
 
 | 更新内容 | 生效方式 | 对运行中 Attempt 的边界 |
 |---|---|---|
@@ -251,13 +263,13 @@ DuckDB 2.0.0 的 `threads` SET 先记录请求线程数，清理路径再调用 
 
 更新请求须有目标 Worker、期望配置版本与幂等身份，串行校验并记录目标版本；过期请求拒绝，一个 Worker 首期只保留一个待完成请求。参数集采用有边界的契约，未知参数或不合法预算拒绝，不开放任意 SQL。配置与应用记录须持久化，响应丢失后按同一请求核对；请求目标、实例实际值、Worker 汇总值和 master 已确认值分别报告。
 
-共享模式的在线设置作用于现有实例，因此运行中的 Task 也可能受影响。Attempt 保留接纳时的配置版本用于追溯，同时记录执行期间适用的后续变更；不能把接纳版本当成终身独占资源保证。固定模式可对独立实例逐一 SET，闲置额度不借用的规则保持不变；改变总预算时须核对每槽位有效额度，固定模式不自动退化为共享。
+共享模式的在线设置作用于现有实例，因此运行中的 Task 也可能受影响。Attempt 保留接纳时的配置版本用于追溯，同时记录执行期间适用的后续变更；不能把接纳版本当成终身独占资源保证。
 
-多参数、多槽位更新不是 DuckDB 提供的原子事务。计划应先校验完整目标；总预算调整按先收缩、后扩张组织，扩张不得超过管理端授权目标总预算，缩额仅在所有目标实例达到要求后报告完成。部分 SET 成功、部分失败时优先恢复所有实例到上一完整配置，核对成功才报告失败并保留旧版；无法核对恢复则报告 unavailable 和最后确认配置，停止新接纳，不能把旧配置对象当作全局回滚。后续可扩展逐实例诊断，也不能在新旧实例并存期间重复占用整份预算。若需保证所有槽位额度一致，在恢复一致前暂停相关新接纳，不强行终止在途工作。
+多参数更新不是 DuckDB 提供的原子事务。应用前校验完整目标；部分 SET 成功、部分失败时恢复实例到上一完整配置，核对成功才报告失败并保留旧版；无法核对恢复则报告 unavailable 和最后确认配置，停止新接纳，不能把旧配置对象当作全局回滚。恢复一致前暂停新接纳，不强行终止在途工作。
 
 master 的 incarnation/registration 继续围栏成员与 Attempt；在线配置另用资源配置版本交接，不通过伪造 Worker 重启来更新容量。必须扩展当前 inventory/heartbeat 的资源版本契约及检查逻辑：同一 incarnation 的合法配置变更按期望版本核对，未授权跳变仍拒绝。master 按已确认的有效槽位准入；缩容与预留在同一账本边界协调，仍可能执行、正在取消或派发结果未知的 Attempt 不提前释放。参数 SET 不改 Task 工作定义、Attempt 身份或已有输出选择。
 
-模式切换先由 Worker 围栏新接纳，待 master 通过成员交接确认更新状态并停止新预留后，再达到实例重建边界；双方核对已预留、已接收、排队、运行、取消中和结果未知的 Attempt。已经接收的工作正常完成，master 在途派发与本地队列也纳入核对；不能只看运行线程为零。模式切换不接受与在线参数更新并行执行，重复提交同一 Attempt 仍核对原记录，不重新分配或中途迁移。
+线程预算变化由 Worker 围栏新接纳，待 master 通过成员交接确认更新状态并停止新预留后，再等待已接收工作排空并应用；核对排队、运行、取消中和结果未知的 Attempt，不能只看运行线程为零。当前只有 shared，不重建或迁移实例。
 
 所有相关计算与辅助连接、I/O、回调及实例拥有的对象退出后，才销毁旧实例并重建新实例组织，避免双倍预算；网络服务、Worker incarnation、已有输出文件和表发布恢复证据保留。实例无引用不代表输出文件无人引用，切换不能删除仍被下游消费的数据，不能把未确认发布当成功。若实现选择重启进程而非原地重建，还须额外满足网络输出继续可读或现有恢复契约，不能把进程重启当作模式切换的必要条件。
 
@@ -267,18 +279,18 @@ master 的 incarnation/registration 继续围栏成员与 Attempt；在线配置
 
 资源策略放在 Worker 内部，执行器继续只管理一个实例及其连接。策略接口按职责提供配置校验/规范化、实例组织、取得与释放 Attempt 执行租约、能力和生效配置报告；它不解释业务计划，不接管 SQL 算子调度，也不决定全局 Worker 选择。Task 计划不硬编码策略分支，frontend、表适配和 Shuffle 不按策略分别实现一套计算路径。
 
-扩展策略使用稳定标识与有边界的参数契约，显式声明支持的隔离等级、实例共享范围和参数生效边界。当前只注册原生共享与历史多实例 fixed 实现；单实例固定份额尚未注册，不预设插件动态装载或稳定 ABI，不开放任意 SET/SQL 注入配置。策略切换对计划及结果语义透明；不支持的模式或保证明确拒绝。
+扩展策略使用稳定标识与有边界的参数契约，显式声明支持的隔离等级、实例共享范围和参数生效边界。当前只注册原生共享实现；单实例固定份额尚未注册，不预设插件动态装载或稳定 ABI，不开放任意 SET/SQL 注入配置。策略切换对计划及结果语义透明；不支持的模式或保证明确拒绝。
 
 资源租约从本地接纳起关联完整 Attempt 身份、实例归属和接纳配置版本，实例在线更新按[配置更新边界](#配置更新与动态生效边界)记录后续生效版本。取消先定位该 Attempt 的计算及辅助连接/I/O，等待执行与回调退出，再释放槽位；取消已请求、客户端超时或派发响应丢失均不等于资源已释放。共享策略不关闭整个实例来取消单个 Task；固定配额也不在仍有辅助连接时复用或销毁槽位实例。失败、取消和正常完成均不得删除其他槽位或其他任务的 spill 和输出。
 
-实例全局初始化按所属实例管理。单实例固定份额目标中的 Task 私有资源与实例共享初始化必须区分；历史多实例 fixed 的初始化范围仅按其现有实现解释。单次 Task 结束不销毁长驻实例；可恢复 OOM 后是否可复用按错误及现有生命周期核对，fatal/internal 错误不能当作已与其他槽位完成硬故障隔离。
+实例全局初始化按所属实例管理。单实例固定份额目标中的 Task 私有资源与实例共享初始化必须区分。单次 Task 结束不销毁长驻实例；可恢复 OOM 后是否可复用按错误及现有生命周期核对，fatal/internal 错误不能当作已与其他槽位完成硬故障隔离。
 
 master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位，不依据待生效配置派发。资源报告需让 master 和运维区分 Worker 总预算、固定模式每槽位额度、原生共享实例额度及配置版本；旧 inventory 的线程/内存字段不能在不同模式下无说明地改换含义。不能识别新策略契约的成员不应被视为已具备相应能力。
 
 <a id="56-验证边界"></a>
 ### 验证边界
 
-单实例固定份额的未来验收必须证明同一实例内 Task 不借用空闲份额，并核对计算/辅助连接共同计费。现有历史 fixed 多实例验收不能替代该证据。共享与现有生命周期验收覆盖：计算和物化辅助连接归同一租约；原生共享中先到长查询、后到短查询及相反顺序；分段调度对后台线程可得性和吞吐的影响；先到查询持有内存时后到查询的完成、spill 或 OOM；取消一个 Attempt 后其他连接继续执行；参数在线更新影响在途 Task、线程实际收敛、内存/spill 降额失败及部分成功后的核对；槽位调整和模式切换与排队、取消、未知派发/发布和输出保留的竞态；实例重建或 master 配置确认失败不误报已生效。
+单实例固定份额的未来验收必须证明同一实例内 Task 不借用空闲份额，并核对计算/辅助连接共同计费。现有历史 fixed 多实例验收不能替代该证据。共享与现有生命周期验收覆盖：计算和物化辅助连接归同一租约；原生共享中先到长查询、后到短查询及相反顺序；分段调度对后台线程可得性和吞吐的影响；先到查询持有内存时后到查询的完成、spill 或 OOM；取消一个 Attempt 后其他连接继续执行；参数在线更新影响在途 Task、线程实际收敛、内存/spill 降额失败及部分成功后的核对；槽位调整与排队、取消、未知派发/发布和输出保留的竞态；配置应用或 master 配置确认失败不误报已生效。
 
 并行度、进程 CPU 时间、DuckDB 管理内存、进程峰值 RSS、spill 与外围磁盘分别观测。固定模式的额度隔离不能只检查 current_setting，原生共享的公平性不能只检查两条查询最终都结束；需观察后来任务的进展和等待。源码路径、配置读取成功、原型测试与平台/容量实测分别记录，不从机制存在推导严格无饥饿、RSS 硬限制或生产容量结论。
 
@@ -297,3 +309,19 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 ### 设计验证要求
 
 验证须观察同一 Worker 中的取消隔离、计算与辅助连接退出、完整桶发布、输入/输出失败清理以及资源不足后的实例可复用性。shared 的预算与进展、固定份额的实际执行约束、外围 I/O 与结果保留分别验证，不能只检查配置值或两条查询最终结束。测试入口由[测试规则](../testing/README.md)选择，历史制品结果不作为当前 engine 全链路通过声明。
+
+资源模型清理核对固定 DuckDB 2.0.0 的 [DatabaseInstance 初始化](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/database.cpp)、[Connection 生命周期](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/connection.cpp) 和 [配置测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_config.cpp)：沿用实例拥有调度/内存、连接持有实例的边界；cspark 保留既有参数失败恢复及持久回执，不新增 Task 配额，不声称运行上游测试。
+
+### Master 失联与会话回收
+
+注册成功后的心跳失败连续计数，成功响应清零；默认60次，`CSPARK_WORKER_HEARTBEAT_MAX_FAILURES` 可配置为1..100000。已注册心跳失败按心跳间隔抖动重试，达到阈值主动清空本地注册、停止接纳、取消旧任务并交给既有清理所有者回收普通输出，无需等待 Master 恢复或返回 reregister。旧任务和读者退出、文件删除及广播清理完成前保持 reconciling；失败保留责任重试。重新注册至少等待原成员租约窗口过去，避免同一 Master 将请求识别为旧注册的丢回复重试。已发布结果仍服从独立消费租约，注册变化不能立即破坏仍在消费的结果。
+
+依据 Spark v4.0.1 `Executor.reportHeartBeat` 的失败计数/成功清零/达到阈值退出，以及 `CoarseGrainedExecutorBackend.onDisconnected` 的 Driver 断连退出。cspark Worker 是常驻服务，适配为废止执行注册并自动重连，不退出进程；gRPC 无等价的 Driver 连接生命周期事件，主要使用有限截止心跳失败。心跳成功只证明该控制链路响应，不证明调度进度；这不是查询卡住检测。阅读了 `ExecutorSuite` 的心跳接收及 SPARK-34949 关闭时禁止重注册断言，未找到该 Suite 的失败阈值退出专测，未执行本项目或上游测试。
+
+Worker 重启时在持有 worker.lock 后回收旧生成会话目录，当前会话除外；配置、worker.id、日志和任何非会话目录不删除，不从旧文件恢复任务或重新发布输出。会话删除失败每10秒重试。此处采用 Spark `DiskBlockManager.doStop` 的临时数据由执行所有者回收原则；根目录独占锁下的重启扫描是 cspark 适配，不声称 Spark 具有相同扫描实现。核对了 `DiskBlockManagerSuite` 的临时目录构造、stop teardown 和块枚举断言。
+
+Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB轮转文件；日志失败只报告 stderr，不进入执行恢复或阻止回收。
+
+源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，cspark 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。
+
+同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0禁用；所有任务合计，超额直接写磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。

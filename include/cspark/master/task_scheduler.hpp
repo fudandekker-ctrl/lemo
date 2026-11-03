@@ -20,8 +20,8 @@ struct PreparedTaskResult {
 };
 struct NetworkSchedulingCallbacks {
     std::function<void()> check_cancelled;
-    // Admit an exact send before cancellation closes admission. Accepted
-    // cancellation must drain all admitted actions before returning.
+    // Selection fence when the nonblocking select_fenced hook is absent.
+    // Dispatch uses acquire_dispatch and retains its lease through the reply.
     std::function<void(const std::function<void()> &)> submit_fenced;
     // Async sends retain this lease until their response callback completes.
     std::function<std::shared_ptr<void>()> acquire_dispatch;

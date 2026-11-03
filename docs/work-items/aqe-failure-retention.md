@@ -22,7 +22,7 @@ Spark **4.0.1** commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，从官方源
 
 ## 实际实现
 
-`query_service.cpp::retain_failure_diagnostics` 在原状态锁外、删除目录前写 `.failure-diagnostics/<query-id>/`：
+`query_service.cpp::retain_failure_diagnostics` 在原状态锁外、删除目录前写 `logs/failures/<query-id>/`：
 
 - failure.txt：query/state/SQLSTATE/phase/创建开始完成时间、原错误最多4096字节。
 - AQE快照最多256KiB原字节复制；缺失/不可读/超大显式记录，不将截断JSON当合法快照。

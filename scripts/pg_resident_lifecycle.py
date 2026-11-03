@@ -238,9 +238,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:pq.PQclear(result)
     finally:pq.PQfinish(reader)
     empty_registry()
-    session_root=next((root/'master').glob('session-*'));before_dispatch=(session_root/'scheduling.log').read_bytes();before_ids=set((session_root/'.released-ids').iterdir())
+    session_root=next((root/'master').glob('session-*'));before_dispatch=(root/'master'/'logs'/'scheduling.log').read_bytes()
     explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Cspark Portal' in row[0] for row in explain)
-    empty_registry();assert (session_root/'scheduling.log').read_bytes()==before_dispatch and set((session_root/'.released-ids').iterdir())==before_ids
+    empty_registry();assert (root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
     analyzed=query('EXPLAIN ANALYZE SELECT COUNT(*) FROM business.orders')
     assert any('Cspark Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
     query('BEGIN READ ONLY; DECLARE forward_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')

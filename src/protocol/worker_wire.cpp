@@ -68,7 +68,6 @@ wire::TaskOutputPort to_wire(const TaskOutputPort &value) {
     result.set_layout(static_cast<wire::OutputLayoutValue>(value.layout));
     result.set_buckets(value.buckets);
     result.set_partition(value.partition);
-    result.set_key_field(value.key_field);
     for (auto key : value.key_fields) result.add_key_fields(key);
     return result;
 }
@@ -80,7 +79,8 @@ TaskOutputPort from_wire(const wire::TaskOutputPort &value) {
     decoded.layout = static_cast<OutputLayout>(value.layout());
     decoded.buckets = value.buckets();
     decoded.partition = value.partition();
-    decoded.key_field = value.key_field();
+    if(value.GetReflection()->GetUnknownFields(value).field_count())
+        throw std::invalid_argument("unknown TaskOutputPort field");
     decoded.key_fields.assign(value.key_fields().begin(), value.key_fields().end());
     return decoded;
 }
@@ -219,25 +219,10 @@ RemoteFile from_wire(const wire::RemoteFile &value) {
     decoded.origin = static_cast<InputOrigin>(value.origin());
     return decoded;
 }
-wire::RemoteTableWrite to_wire(const RemoteTableWrite &value) {
-    wire::RemoteTableWrite result;
-    *result.mutable_catalog() = to_wire(value.catalog);
-    result.set_request_id(value.request_id);
-    result.set_uri(value.uri);
-    return result;
-}
-RemoteTableWrite from_wire(const wire::RemoteTableWrite &value) {
-    RemoteTableWrite decoded{};
-    decoded.catalog = from_wire(value.catalog());
-    decoded.request_id = value.request_id();
-    decoded.uri = value.uri();
-    return decoded;
-}
 wire::RemoteTask to_wire(const RemoteTask &value) {
     wire::RemoteTask result;
     *result.mutable_spec() = to_wire(value.spec);
     for (const auto &item : value.files) *result.add_files() = to_wire(item);
-    if (value.publication) *result.mutable_publication() = to_wire(*value.publication);
     result.set_registration(value.registration);
     for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
@@ -247,11 +232,11 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
     RemoteTask decoded{};
     decoded.spec = from_wire(value.spec());
     for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
-    if (value.has_publication()) decoded.publication = from_wire(value.publication());
     decoded.registration = value.registration();
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);
     for (int i = 0; i < unknown.field_count(); ++i)
-        if (unknown.field(i).number() == 5) throw std::invalid_argument("retired native write payload");
+        if (unknown.field(i).number() == 3 || unknown.field(i).number() == 5)
+            throw std::invalid_argument("retired remote write payload");
     for (const auto &item : value.broadcast_inputs()) if (!decoded.broadcast_inputs.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     for (const auto &item : value.input_sha256()) if (!decoded.input_sha256.emplace(item.index(), item.sha256()).second) throw std::invalid_argument("duplicate input digest");
     return decoded;

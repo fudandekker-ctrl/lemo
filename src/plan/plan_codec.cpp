@@ -2,7 +2,6 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
 #include <algorithm>
-#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -85,22 +84,9 @@ static void write_fragment(WireSizeCounter &out, const NativeTaskFragment &fragm
     out << native_task_fragment_wire_size(fragment).quoted();
 }
 template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id) {
-    bool composite = false;
-    for (const auto &stage : plan.stages) {
-        for (const auto &exchange : stage.exchanges) composite |= !exchange.key_fields.empty();
-        for (const auto &task : stage.tasks) for (const auto &port : task.output_ports) composite |= !port.key_fields.empty();
-    }
-    bool native_variants = false;
-    for (const auto &stage : plan.stages) {
-        native_variants |= !stage.native_variants.empty();
-        for (const auto &task : stage.tasks) native_variants |= task.native_variant || task.partition_id.has_value();
-    }
-    const bool shuffle_reads = composite || std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return !stage.shuffle_reads.empty();});
-    native_variants |= shuffle_reads;
-    const bool physical_read = native_variants || std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &s) { return s.physical_read.has_value(); });
-    out << "CSPARK_EXECUTION_PLAN " << (composite ? 17 : shuffle_reads ? 16 : native_variants ? 15 : physical_read ? 14 : 13) << "\nquery " << wire_quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << 18 << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
-        << "\nresult " << plan.result_stage << ' ' << wire_quoted("SELECT * FROM input")
+        << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
     out << "result_port " << plan.result_port << '\n';
     for (const auto &s : plan.snapshots)
@@ -108,9 +94,8 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             << s.snapshot_id << ' ' << wire_quoted(s.metadata_uri) << '\n';
     out << "stages " << plan.stages.size() << '\n';
     for (const auto &s : plan.stages) {
-        out << "stage " << s.id << ' ' << "local_plan" << ' ' << wire_quoted(std::string{})
-            << ' ' << wire_quoted(std::string{}) << '\n';
-        if (physical_read) {
+        out << "stage " << s.id << '\n';
+        {
             out << "physical_read " << bool(s.physical_read);
             if (s.physical_read) {
                 const auto &read = *s.physical_read;
@@ -119,7 +104,7 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             }
             out << '\n';
         }
-        if (shuffle_reads) {
+        {
             out << "shuffle_reads " << s.shuffle_reads.size() << '\n';
             for (const auto &read : s.shuffle_reads) {
                 out << "shuffle_read " << read.id << ' ' << read.revision << ' ' << read.buckets << ' ' << read.inputs.size();
@@ -129,32 +114,28 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
                 out << '\n';
             }
         }
-        out << "explicit_read_sets 0 dataset_input none\n";
         out << "table_output " << bool(s.table_output) << '\n';
         if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); }
-        // Reserved empty fields preserve current typed-plan wire positions.
-        schema(out, {}); schema(out, {}); schema(out, {});
         {
             out << "native_plan "; write_fragment(out, *s.native_fragment); out << '\n';
-            if (native_variants) {
+            {
                 out << "native_variants " << s.native_variants.size() << '\n';
                 for (const auto &variant : s.native_variants) {
                     out << "native_variant "; write_fragment(out, variant); out << '\n';
                 }
             }
-            out << "local_plan " << wire_quoted(std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
+            out << "exchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) {
                 out << "exchange " << exchange.id << ' ' << exchange.port << ' '
-                    << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field;
-                if (composite) { out << ' ' << exchange.key_fields.size(); for (auto key : exchange.key_fields) out << ' ' << key; }
+                    << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_fields.size();
+                for (auto key : exchange.key_fields) out << ' ' << key;
                 out << '\n';
             }
         }
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
-            out << "task " << t.id << " 0 0 " << t.inputs.size() << '\n';
-            out << "task_plan " << wire_quoted(std::string{}) << '\n';
-            if (native_variants) out << "native_task_variant " << t.native_variant << ' ' << bool(t.partition_id)
+            out << "task " << t.id << ' ' << t.inputs.size() << '\n';
+            out << "native_task_variant " << t.native_variant << ' ' << bool(t.partition_id)
                 << ' ' << t.partition_id.value_or(0) << '\n';
             for (const auto &i : t.inputs) {
                 if (i.producer) {
@@ -179,8 +160,8 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
                 out << "output_ports " << t.output_ports.size() << '\n';
                 for (const auto &port : t.output_ports) {
                     out << "output_port " << port.port << ' ' << unsigned(port.layout)
-                        << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field;
-                    if (composite) { out << ' ' << port.key_fields.size(); for (auto key : port.key_fields) out << ' ' << key; }
+                        << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_fields.size();
+                    for (auto key : port.key_fields) out << ' ' << key;
                     out << '\n';
                 }
             }
@@ -236,7 +217,7 @@ static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::str
         count(stage.exchanges.size());
         for (const auto &exchange : stage.exchanges) {
             require(unsigned(exchange.kind) <= 3 && exchange.buckets <= max_entries, "exchange field limit");
-            // Composite-key vectors are counted only in v17; empty vectors add zero.
+            // v18 counts every output key list; empty lists add zero.
             count(exchange.key_fields.size());
         }
         count(stage.tasks.size());
@@ -274,6 +255,10 @@ std::string ExecutionPlanSnapshot::wire() const {
     write_plan(out, plan_, query_);
     return out.str();
 }
+const std::string &ExecutionPlanSnapshot::sha256() const {
+    std::call_once(digest_once_, [&] { digest_ = fingerprint_bytes(wire()).sha256; });
+    return digest_;
+}
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan plan, const std::string &query) {
     return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(std::move(plan),query));
 }
@@ -285,11 +270,11 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan pl
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(17); require(version >= 13, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(18); require(version == 18, "unsupported version; recompile saved plan");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
-    r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); require(r.quoted() == "SELECT * FROM input", "retired result SQL must be identity");
+    r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number());
     r.field("strategy"); plan.strategy_reason = r.quoted();
     r.field("snapshots"); const auto snapshots = r.count();
     r.field("result_port"); plan.result_port = r.number();
@@ -300,9 +285,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     }
     r.field("stages"); const auto stages = r.count();
     for (uint64_t i = 0; i < stages; ++i) {
-        r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); r.field("local_plan");
-        require(r.quoted().empty() && r.quoted().empty(), "retired SQL/key fields must be empty");
-        if (version >= 14) {
+        r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number());
+        {
             r.field("physical_read");
             if (r.number(1)) {
                 PhysicalCoalesceRead read;
@@ -312,7 +296,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 s.physical_read = std::move(read);
             }
         }
-        if (version >= 16) {
+        {
             r.field("shuffle_reads"); const auto count = r.count();
             for (uint64_t j = 0; j < count; ++j) {
                 r.field("shuffle_read"); PhysicalShuffleReadGroup read;
@@ -329,28 +313,22 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 s.shuffle_reads.push_back(std::move(read));
             }
         }
-        r.field("explicit_read_sets"); require(r.number(1) == 0, "retired read-set field");
-        r.field("dataset_input"); r.field("none");
         r.field("table_output");
         if (r.number(1)) { r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema(); s.table_output = std::move(table); }
-        for (unsigned reserved = 0; reserved < 3; ++reserved)
-            require(r.schema().empty(), "retired SQL-stage schema must be empty");
         r.field("native_plan"); const auto payload = r.quoted();
         if (!payload.empty()) s.native_fragment = decode_native_task_fragment(payload);
-        if (version >= 15) {
+        {
             r.field("native_variants"); const auto count = r.number(128);
             for (uint64_t j = 0; j < count; ++j) {
                 r.field("native_variant"); s.native_variants.push_back(decode_native_task_fragment(r.quoted()));
             }
         }
-        r.field("local_plan"); const auto fragment = r.quoted();
-        require(fragment.empty(), "retired LocalPlan Stage payload");
         require(s.native_fragment.has_value(), "native Stage fragment required");
         r.field("exchanges"); auto count = r.count();
         for (uint64_t j = 0; j < count; ++j) {
             r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
-            exchange.kind = static_cast<ExchangeKind>(r.number(3)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
-            if (version >= 17) {
+            exchange.kind = static_cast<ExchangeKind>(r.number(3)); exchange.buckets = r.number(max_entries);
+            {
                 const auto keys = r.count();
                 for (uint64_t k = 0; k < keys; ++k) exchange.key_fields.push_back(r.number());
             }
@@ -359,10 +337,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         r.field("tasks"); const auto tasks = r.count();
         for (uint64_t j = 0; j < tasks; ++j) {
             r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
-            require(r.number() == 0 && r.number() == 0, "retired task fields must be zero");
             const auto inputs = r.count();
-            r.field("task_plan");const auto fragment=r.quoted();require(fragment.empty(), "retired task LocalPlan payload");
-            if (version >= 15) {
+            {
                 r.field("native_task_variant"); t.native_variant = r.number(128);
                 const bool has_partition = r.number(1); const auto partition = r.number();
                 if (has_partition) t.partition_id = partition;
@@ -400,8 +376,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("output_port"); TaskOutputPort port; port.port = r.number();
                 port.layout = static_cast<OutputLayout>(r.number(2)); port.buckets = r.number(max_entries);
-                port.partition = r.number(); port.key_field = r.number();
-                if (version >= 17) {
+                port.partition = r.number();
+                {
                     const auto keys = r.count();
                     for (uint64_t m = 0; m < keys; ++m) port.key_fields.push_back(r.number());
                 }
@@ -414,14 +390,5 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     r.in >> std::ws; require(r.in.eof(), "trailing data");
     validate_plan(plan);
     return plan;
-}
-void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id) {
-    const auto text = encode_plan(plan, query_id);
-    const auto temporary = std::filesystem::path(path.string() + ".tmp");
-    // The coordinator exclusively owns this query directory; never reuse an old checkpoint.
-    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "checkpoint already exists");
-    { std::ofstream out(temporary, std::ios::binary); out << text; out.close(); require(bool(out), "cannot write checkpoint"); }
-    publish_local_file(temporary, path);
-    std::filesystem::remove(temporary);
 }
 } // namespace cspark

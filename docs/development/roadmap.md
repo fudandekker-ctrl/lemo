@@ -82,7 +82,7 @@
 
 | 位置 | 数量级与开销来源 |
 |---|---|
-| [消费计划展开](../../src/master/planning/physical_stages.cpp) | 旧 compute_graph 已退役；现行物理展开仍逐桶、逐生产者构造 `PlanInput/ProducerPartition`，消费输入引用可达 O(M×R)；执行计划的多份持有进一步放大容器和引用开销 |
+| [消费计划展开](../../src/master/planning/physical_stages.cpp) | 现行物理展开仍逐桶、逐生产者构造 `PlanInput/ProducerPartition`，消费输入引用可达 O(M×R)；执行计划的多份持有进一步放大容器和引用开销 |
 | [选中输出](../../include/cspark/master/output_tracker.hpp)与[物化状态](../../src/master/query/materialization.cpp) | 输出清单、远端位置、摘要及 `MaterializedBlock` 列表可达 O(M×R)，部分身份和文件描述重复保存 |
 | [任务派发](../../src/master/query/coordinator.cpp) | 将消费输入展开为 `TaskSpec.inputs` 和 `RemoteTask.files`，任务请求及 Attempt 快照再次持有相应描述 |
 | [统计汇总](../../src/master/query/stage_statistics.cpp) | 单输出端口的持久汇总约为 O(M+R)，但构建时输出路径去重集合可达 O(M×R)；不能把汇总大小当作构建峰值 |
@@ -91,29 +91,25 @@
 
 验收应分别增长 M、R 和并发查询数，测量计划建立、派发、Stage 完成、AQE 修订及查询清理的对象数量、分配字节和峰值内存；同时覆盖完整输入域、空桶、选中 Attempt、generation、摘要校验、FetchFailed、取消与释放，保留现有状态权威和正确性约束。该项没有隐含实施授权或排期。
 
-<a id="localplan-retirement"></a>
-## 历史计算路径清理与 LocalPlan 退役
+## 写入数据交接待办
 
-按本次用户决定直接删除 LocalPlan 的执行器、图类型、codec、master 专用分支和旧测试，不逐项迁移历史语义测试。普通任务统一使用 NativeTaskFragment；`common::Expression`、Schema、CalendarOffset、原生输入绑定和 Task/ExecutionPlan 的原生编码继续服务当前路径。此源码清理不宣称新增或恢复旧图专属计算能力；验证范围由本次实际测试结果说明。
+以下两项按当前决定暂缓实现，分别由存储接入和事务层负责，不扩展本轮代码清理范围。
 
-旧 Task v1～v5 不再解码；protobuf TaskSpec 原字段 5（local_plan）与既有退役字段 8 保留编号并明确拒绝，含新旧混合字段的请求也拒绝。执行计划的历史旧图槽只允许空值。操作码 9 及文本 `operation local_plan`继续用于现有原生任务的稳定格式和文件 key，不表示存在旧图执行分支。
+- [ ] **第三方存储接入后调整写入数据路径。** 当前内部表 INSERT 由 Worker 生成 Parquet，Coordinator 的 `prepare_result_files/download_result_file/finish_table` 将选中输出下载到 Master，再交给 `InternalTransaction` 发布到 warehouse。后续结合第三方存储，使 Worker 向事务认可的存储写入，Master 只交接选中文件元信息；当前保持现有行为，不单独建设另一套临时传输机制。
+- [ ] **事务层补齐未完成写入的数据接管及收尾。** `InternalTransaction::prepare` 持久化 operation 与临时源路径，`seal_locked` 才发布事务拥有的数据文件。两者之间崩溃，或 seal 仅完成部分文件后失败，临时源可能随查询/旧会话清理消失，使 prepared 操作不能继续完成。后续由事务层明确接管时点、恢复所需数据所有权及无法继续时的确认/放弃/回收责任；不通过无限保留计算会话解决，也不能将提交结果未知直接当作可回滚。已提交数据仍按原持久回执和引用保护，未确认本项造成已提交数据损坏。
 
-旧 LocalPlan 发布请求的 `request.remote` 读取会明确失败，不再通过完整旧图解码支持恢复；核对/释放失败发生在恢复目录重命名或删除之前，保留文件，不自动迁移或回收。不再承诺旧 Task v4 / LocalPlan v52 的回执恢复；其他 Catalog/表快照及原生请求的持久格式兼容独立维护。
+源码依据：[Coordinator](../../src/master/query/coordinator.cpp)、[INSERT 组合](../../src/cli/cluster.cpp)、[内部事务](../../src/transaction/internal.cpp)。以上是静态时序核对，未运行故障测试；不代表第三方存储直写或事务自动收尾已实现。
 
-原生 Task/ExecutionPlan 编码仍承担调度请求规范化和 AQE 独立快照；删除 LocalPlan 不删除活查询的身份、选中输出、原生分区证明及安装围栏。旧测试直接删除，新合同拒绝和已有原生测试保留；旧语义覆盖损失与当前原生能力须分别说明，不能把减少测试数当成能力证明。
-
-### 其他剩余清理项
+## 剩余清理项
 
 | 项目 | 处理条件与优先级 |
 |---|---|
 | 旧测试形状/诊断断言 | 与当前物理计划和实现核对后，按语义/结构不变量重写；保留错误检测能力。先补有效验收依据，优先于继续删除小接口 |
-| inventory 等测试文本适配、测试专用诊断格式函数 | 后续可逐项改用类型化 fixture；无真实消费者后删除。不与 LocalPlan 核心退役混成一个大改动 |
+| inventory 等测试文本适配、测试专用诊断格式函数 | 后续可逐项改用类型化 fixture；无真实消费者后删除 |
 | RemoteFile fallback/镜像字段 | Coordinator 外部来源与 Shuffle 已选输出构造均不生成 fallback；但 Remote codec、OutputTracker 内容身份及 ShuffleReader 缺失/摘要失败回退仍消费该字段，worker_execution 覆盖此行为。删除会取消现有输入副本读取合同，须先决定旧请求的拒绝或迁移方式，不作为无调用代码直接删 |
-| 内部表 v1 snapshot bridge、旧 Catalog 与 S3/Iceberg 回执 | 持久数据兼容与回收安全问题。Worker 发布核对/释放由 CLI → NetworkClient → WorkerServer → worker_host 回调继续提供；旧 LocalPlan request.remote 已不可解码，失败先于 rename/remove，原生历史请求仍可核对。新提交已拒绝 publication。Catalog/TM 回执恢复另有权威，未据此全面审计；删除前需明确存量、迁移和回退窗口 |
-| 固定操作码与文本占位 | C++ 单值 TaskOperation 和冗余 operation 字段已删除；保留 wire 操作码 9 与原文本拼写，继续在解码边界拒绝旧/非法操作，不为名称整洁改动稳定 wire/key |
+| 内部表 v1 snapshot bridge、旧 Catalog 与 S3/Iceberg 回执 | 持久数据兼容与回收安全问题。Catalog/TM 持久回执与恢复由事务层负责；删除前需明确存量、迁移和回退窗口，不能按运行时临时文件处理 |
+| 固定操作码与文本占位 | 保留 wire 操作码 9 与原文本拼写，继续在解码边界拒绝旧/非法操作，不为名称整洁改动稳定 wire/key |
 | 当前文档与历史结论重叠 | 随对应实现更新唯一责任文档，历史保留解释价值与证据；不能把未实施的上述方案写成已完成能力 |
-
-本次直接退役不增加上游算子或恢复机制，也不迁移已删除的旧语义。以后补能力时仍需读取对应固定上游源码与测试，并记录采用、差异和验证范围。
 
 ## 从路线图到交付
 

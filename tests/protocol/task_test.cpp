@@ -42,12 +42,15 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     };
     RemoteTask request; request.spec = seed;
     equivalent(request);
-    request.spec.table_output = TableOutput{0, seed.native_fragment->output_schema};
-    request.publication = RemoteTableWrite{{"localhost", 1234}, "request \"one\"", "s3://bucket/object"};
-    equivalent(request);
-    auto invalid_publication = request; invalid_publication.publication->request_id.push_back('\0');
-    rejected(invalid_publication);
-    request.publication.reset(); request.spec.table_output.reset();
+    auto retired=protobuf::to_wire(request);
+    retired.GetReflection()->MutableUnknownFields(&retired)->AddLengthDelimited(3,"retired publication");
+    rejects([&]{(void)protobuf::from_wire(retired);});
+    auto classified=request;classified.registration="registered";
+    auto publication_text=encode_remote_task(classified);
+    const auto flag=publication_text.find("has_publication 0");
+    require(flag!=std::string::npos,"missing reserved publication slot");
+    publication_text.replace(flag,std::string("has_publication 0").size(),"has_publication 1");
+    rejects([&]{(void)decode_remote_task(publication_text);});
     const TableDefinition source({root/"input.parquet"}, seed.native_fragment->output_schema);
     const auto query = test::scan_query_fixture("snapshot_input", source);
     request.spec.native_fragment = test::fixed_task_fragment(query, {{"snapshot_input", source}});
@@ -102,6 +105,12 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     auto replacement = make_task_computation_base(changed);
     require(replacement != first.spec.computation_base && first.spec.computation_base->fragment().payload == request.spec.native_fragment->payload,
         "new computation changed an in-flight base");
+    require(required_task_protocol(based.spec)==required_task_protocol(request.spec),
+        "shared computation changed admission capability requirements");
+    auto ranged=based.spec;ranged.inputs.front().range=ParquetReadRange{0,1};
+    auto ranged_value=request.spec;ranged_value.inputs.front().range=ranged.inputs.front().range;
+    require(required_task_protocol(ranged)==required_task_protocol(ranged_value),
+        "shared computation lost Task-local range capability");
     invalid = based; invalid.spec.native_fragment = *request.spec.native_fragment; rejected(invalid);
     invalid = based; invalid.spec.inputs.front().bytes++; rejected(invalid);
     invalid = based; invalid.spec.input_ports.front().inputs = {1}; rejected(invalid);
@@ -265,8 +274,27 @@ int main() {
         require(tuple_wire.find("native_task ")==std::string::npos, "retired computation switch returned");
         require(encode_task_spec(decode_task_spec(tuple_wire))==tuple_wire, "composite text roundtrip");
         require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(composite)))==tuple_wire, "composite protobuf roundtrip");
+        auto unknown_output=protobuf::to_wire(composite);
+        auto *unknown_port=unknown_output.mutable_output_ports(0);
+        unknown_port->GetReflection()->MutableUnknownFields(unknown_port)->AddVarint(5,key);
+        rejects([&]{(void)protobuf::from_wire(unknown_output);});
+        auto single_key=composite;single_key.output_ports.front().key_fields={key};
+        const auto single_wire=protobuf::to_wire(single_key);
+        require(single_wire.output_ports(0).key_fields_size()==1 &&
+            single_wire.output_ports(0).key_fields(0)==key,"single Hash key not carried as a list");
+        const auto single_text=encode_task_spec(single_key);
+        require(encode_task_spec(decode_task_spec(single_text))==single_text &&
+            encode_task_spec(protobuf::from_wire(single_wire))==single_text,"single Hash key roundtrip");
+        require(protobuf::to_wire(task).output_ports(0).key_fields_size()==0,"Single output carries keys");
+        for(const auto &port:std::vector<TaskOutputPort>{
+                {0,OutputLayout::Single,1,0,0}, {0,OutputLayout::Hash,3,0,key},
+                {0,OutputLayout::Hash,3,0,0,{key,key+1}}, {0,OutputLayout::Range,3,0,key}}) {
+            const auto encoded=protobuf::to_wire(port);
+            require(static_cast<size_t>(encoded.key_fields_size())==port.key_fields.size() &&
+                protobuf::from_wire(encoded).key_fields==port.key_fields,"output key list changed shape or order");
+        }
         require(!task_protocol_compatible(composite,33) && task_protocol_compatible(composite,34), "composite capability gate");
-        auto invalid = composite; invalid.output_ports.front().key_field=key;
+        auto invalid = composite; invalid.output_ports.front().key_fields.clear();
         rejects([&]{validate_task_spec(invalid);});
         invalid=composite;invalid.output_ports.front().key_fields={key,999};
         rejects([&]{validate_task_spec(invalid);});

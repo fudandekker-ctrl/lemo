@@ -179,7 +179,6 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                     physical::distribution_satisfies(children.at(required.port),required.distribution) &&
                     physical::ordering_satisfies(children.at(required.port).ordering,required.ordering),"runtime Broadcast input requirement changed");
                 (void)replacement.selected_node->derive_output_properties(children);
-                result.selected_node=replacement.selected_node;
                 result.rule=AdaptiveRule::Broadcast;
                 if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
             }
@@ -234,7 +233,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     if(!split)return {};
     auto replacement=request;replacement.partition_pairs=true;const auto encoded=context.encode(replacement);
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
-    updated.native_fragment=encoded.fragment;result.selected_node=request.selected_node;result.rule=AdaptiveRule::Skew;
+    updated.native_fragment=encoded.fragment;result.rule=AdaptiveRule::Skew;
     if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
 }
 } // namespace cspark

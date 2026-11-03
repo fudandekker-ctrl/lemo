@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
         auto writer = std::make_shared<SqliteStore>(database, "local", update);
         auto writable = unwrap(sql::SqlCatalog::Make(config, io, writer));
         prepare(*writer, update);
-        check(unwrap(writer->acquire_read("reader", "db", "t")) == first->metadata_location,
+        check(unwrap(writer->begin_read_transaction("reader", "db", "t")) == first->metadata_location,
               "read pin mismatch");
         auto loaded = unwrap(writable->LoadTable(id));
         auto properties = unwrap(loaded->NewUpdateProperties());
@@ -182,13 +182,39 @@ int main(int argc, char **argv) {
                                                              ra ? "head-a" : "head-b")) == 0,
               "table identity fence missing");
         check(!restarted.InsertTable("db", "unowned", "metadata"), "unbound commit accepted");
-        check(unwrap(restarted.acquire_read("reader", "db", "t")) == first->metadata_location,
+        check(unwrap(restarted.begin_read_transaction("reader", "db", "t")) == first->metadata_location,
               "fixed read silently refreshed");
         check(unwrap(restarted.is_pinned(first->metadata_location)), "read pin lost after restart");
-        ok(restarted.release_read("reader"));
-        ok(restarted.release_read("reader"));
-        check(!unwrap(restarted.is_pinned(first->metadata_location)), "released pin retained");
-        check(!restarted.acquire_read("reader", "db", "t"), "released identity reused");
+        check(sqlite3_open(database.c_str(), &fault) == SQLITE_OK, "open transaction fault database");
+        check(sqlite3_exec(fault,
+            "CREATE TRIGGER reject_read_begin BEFORE INSERT ON ice_read_transactions "
+            "BEGIN SELECT RAISE(ABORT,'read begin failure'); END", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "create read begin trigger");
+        check(!restarted.begin_read_transaction("failed-begin", "db", "t", 1), "transaction creation fault accepted");
+        check(sqlite3_exec(fault, "DROP TRIGGER reject_read_begin", nullptr, nullptr, nullptr) == SQLITE_OK,
+              "drop read begin trigger");
+        check(unwrap(restarted.begin_read_transaction("reader-2", "db", "t", 1)) == first->metadata_location,
+              "independent transaction did not fix requested revision");
+        check(!restarted.finish_read_transaction("reader", "db", "other", true),
+              "transaction committed against a different table");
+        ok(restarted.finish_read_transaction("reader", "db", "t", true));
+        ok(restarted.finish_read_transaction("reader", "db", "t", true));
+        check(unwrap(restarted.is_pinned(first->metadata_location)), "commit released another transaction's protection");
+        check(sqlite3_exec(fault,
+            "CREATE TRIGGER reject_read_end BEFORE UPDATE ON ice_read_transactions "
+            "BEGIN SELECT RAISE(ABORT,'read end failure'); END", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "create read end trigger");
+        check(!restarted.finish_read_transaction("reader-2", "db", "t", false), "transaction finish fault accepted");
+        check(unwrap(restarted.begin_read_transaction("reader-2", "db", "t", 1)) == first->metadata_location &&
+              unwrap(restarted.is_pinned(first->metadata_location)), "failed finish lost active transaction protection");
+        check(sqlite3_exec(fault, "DROP TRIGGER reject_read_end", nullptr, nullptr, nullptr) == SQLITE_OK,
+              "drop read end trigger");
+        sqlite3_close(fault);
+        ok(restarted.finish_read_transaction("reader-2", "db", "t", false));
+        ok(restarted.finish_read_transaction("reader-2", "db", "t", false));
+        check(!unwrap(restarted.is_pinned(first->metadata_location)), "finished transactions retained protection");
+        check(!restarted.finish_read_transaction("reader-2", "db", "t", true), "abort changed into commit");
+        check(!restarted.begin_read_transaction("reader", "db", "t"), "finished transaction identity reused");
         CommitContext cancelled{"cancelled", "cancelled-payload", "stable-table", "db", "t"};
         ok(restarted.begin_write(cancelled));
         ok(restarted.abort_write(cancelled));

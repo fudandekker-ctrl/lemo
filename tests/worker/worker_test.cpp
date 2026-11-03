@@ -153,33 +153,20 @@ int main() {
                 check(!entry.is_regular_file() || entry.file_size()==0,"disabled spill wrote data");
         }
         {
-            WorkerResourceConfig config{"fixed",2,2,32000000,0,false};
-            WorkerNode fixed(root/"fixed",config);
-            auto a=fixed.open_task(), b=fixed.open_task();
-            check(a->instance()!=b->instance(),"fixed slots shared an instance");
-            a->query("CREATE TABLE slot_marker AS SELECT 7::BIGINT AS value");
-            bool missing=false;
-            try { b->query("SELECT * FROM slot_marker"); } catch(const std::exception &) { missing=true; }
-            check(missing,"fixed catalogs crossed slots");
-            check(a->resources().threads==1 && b->resources().memory_bytes==16000000,"fixed quota was not divided");
-            b.reset();
-            check(a->resources().memory_bytes==16000000,"idle slot quota was borrowed");
-            auto replacement=fixed.open_task();
-            check(replacement->instance()!=a->instance(),"busy slot was reused");
-            bool exhausted=false;
-            try { fixed.open_task(); } catch(const std::exception &) { exhausted=true; }
-            check(exhausted,"fixed slot capacity exceeded");
-            bool failed=false;
-            try { a->query("SELECT i,repeat(md5(i::VARCHAR),2) payload FROM range(1000000) t(i) ORDER BY hash(i)"); }
-            catch(const DuckDBQueryError &) { failed=true; }
-            check(failed && scalar(*replacement,"SELECT 42::BIGINT")==42,"fixed quota failure affected another slot");
-            replacement.reset();a.reset();
-            config.mode="shared";fixed.configure(config);
-            auto shared_a=fixed.open_task(),shared_b=fixed.open_task();
-            check(shared_a->instance()==shared_b->instance(),"mode switch did not share instance");
+            WorkerResourceConfig config{"shared",2,2,32000000,0,false};
+            auto retired=config;retired.mode="fixed";
+            bool rejected_mode=false;
+            try {WorkerNode invalid(root/"retired-fixed",retired);}catch(const std::invalid_argument &){rejected_mode=true;}
+            check(rejected_mode,"retired fixed mode accepted");
+            WorkerNode shared(root/"online-shared",config);
+            rejected_mode=false;
+            try {shared.configure(retired);}catch(const std::invalid_argument &){rejected_mode=true;}
+            check(rejected_mode && shared.configuration()==config,"retired mode changed active configuration");
+            auto shared_a=shared.open_task(),shared_b=shared.open_task();
+            check(shared_a->instance()==shared_b->instance(),"task connections did not share instance");
             const auto identity=shared_a->instance();
             config.threads=3;config.memory_bytes=64000000;config.process_partial=true;
-            fixed.configure(config);
+            shared.configure(config);
             check(shared_a->instance()==identity && shared_a->query("SELECT 1 WHERE current_setting('threads')=3 AND current_setting('memory_limit')=format_bytes(64000000) AND current_setting('scheduler_process_partial')").rows==1,"online settings did not reach existing connections");
             // Hold a real pinned engine allocation: lowering the pool below it must fail.
             duckdb::BufferHandle pin;
@@ -192,33 +179,10 @@ int main() {
             shared_a->query(allocation);
             auto lower=config;lower.memory_bytes=4000000;
             bool rejected=false;
-            try { fixed.configure(lower); } catch(const std::exception &) { rejected=true; }
+            try { shared.configure(lower); } catch(const std::exception &) { rejected=true; }
             check(rejected && manager->GetMaxMemory()==64000000 && shared_a->query("SELECT 1 WHERE current_setting('memory_limit')=format_bytes(64000000)").rows==1,
                 "failed memory reduction left config and pool inconsistent");
 
-        }
-        {
-            const auto directory=root/"rebuild-retry";
-            WorkerResourceConfig target{"shared",2,2,32000000,0,false};
-            WorkerNode retry(directory,target);target.mode="fixed";
-            // Fail after the first slot was created; partial instances must not
-            // survive, and retrying an identical target must really rebuild.
-            for (unsigned generation=1;generation<=2;++generation) {
-                const auto blocker=directory/("resources-"+std::to_string(generation))/"slot-1";
-                fs::create_directories(blocker.parent_path());
-                {std::ofstream file(blocker);file<<"test-owned path conflict";check(bool(file),"cannot create rebuild fault");}
-                bool failed=false;
-                try {retry.configure(target);}catch(const fs::filesystem_error &){failed=true;}
-                check(failed,"same-target retry falsely succeeded without rebuilding instances");
-                failed=false;
-                try {retry.open_task();}catch(const std::runtime_error &){failed=true;}
-                check(failed,"failed rebuild exposed a partial instance set");
-                check(fs::is_regular_file(blocker),"rebuild removed an unrelated conflicting path");
-            }
-            retry.configure(target);
-            auto first=retry.open_task(),second=retry.open_task();
-            check(first->instance()!=second->instance() && scalar(*first,"SELECT 42::BIGINT")==42 &&
-                scalar(*second,"SELECT 43::BIGINT")==43,"same-target retry did not restore all fixed instances");
         }
         for (const bool restoration_fails : {false, true}) {
             const uint64_t spill_limit = 64ULL * 1024 * 1024;

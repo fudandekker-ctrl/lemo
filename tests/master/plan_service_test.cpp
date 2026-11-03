@@ -37,7 +37,7 @@ void rejects(const std::function<void()> &action) {
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
     try {
-        fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
+        fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.
@@ -70,7 +70,7 @@ int main() {
                 check(principal=="reader","unrecognized frontend principal");
                 const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?scan_files:std::vector<fs::path>{source};
                 return compile_native_query(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
-            },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
+            },QueryConsumptionOptions{120000,250},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<SourceBinding>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });
@@ -83,15 +83,19 @@ int main() {
         rejects([&]{call("read_context 1 \"other\" 1 \"orders\"");});
         rejects([&]{call("read_context 1 \"reader\" 2 \"orders\" \"orders\"");});
         rejects([&]{decode_read_context(encode_read_context(context)+" trailing");});
+        // A client from the old submission protocol must fail before admission.
+        ClusterClient typed(service.endpoint(),1000);
+        cspark::wire::SubmitPlanRequest obsolete;
+        obsolete.set_partitions(3);obsolete.set_principal("reader");
+        *obsolete.mutable_plan()=protobuf::to_wire(plan);
+        rejects([&]{typed.call<cspark::wire::QuerySubmission>(obsolete,&cspark::wire::Cluster::Stub::SubmitPlan);});
+        for(unsigned i=0;i<32;++i)rejects([&]{typed.cancel_query("unknown-"+std::to_string(i));});
+        check(resolutions==0,"invalid control requests admitted a query");
         const auto request="submit_plan 1 \"query\" 3 \"reader\" "+quote(wire);
-        check(call(request)=="accepted" && call(request)=="accepted","plan retry not idempotent");
+        check(call(request)=="accepted","plan submission");
         rejects([&]{call("submit \"query\" 3 \"SELECT 1\"");});
-        rejects([&]{call("submit_plan 1 \"query\" 3 \"other\" "+quote(wire));});
-        rejects([&]{call("submit_plan 1 \"query\" 2 \"reader\" "+quote(wire));});
         rejects([&]{call("submit_plan 2 \"bad\" 3 \"reader\" "+quote(wire));});
         rejects([&]{call("submit_plan 1 \"bad\" 3 \"reader\" \"malformed\"");});
-        auto changed=plan;changed.relational->relations[0].table="different";
-        rejects([&]{call("submit_plan 1 \"query\" 3 \"reader\" "+quote(encode_native_query(changed)));});
         std::string state,key,detail,sha;uint64_t bytes=0;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         do {
@@ -103,7 +107,7 @@ int main() {
             check(std::chrono::steady_clock::now()<deadline,"plan service deadline");
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         } while(true);
-        check(resolutions==1,"duplicate submit re-resolved the plan");
+        check(resolutions==1,"one submission resolved more than once");
         const auto structured=test_rpc::query_status(call("query_status \"query\""));
         check(structured.id=="query" && structured.state=="succeeded" && structured.phase=="result" && structured.sqlstate.empty(),"structured success");
         const auto result=root/"result.parquet";client.download(key,bytes,result);bool correct=false;
@@ -128,15 +132,22 @@ int main() {
         rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 2");});
         check(call("close_result 1 \"query\" \"cursor\"")=="closed" && call("close_result 1 \"query\" \"cursor\"")=="closed","idempotent close");
         rejects([&]{test_rpc::result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
-        check(call(request)=="accepted" && resolutions==1,"terminal replay created another query");
-        check(call("release \"query\"")=="released" && call("release \"query\"")=="released","query release not idempotent");
-        rejects([&]{call(request);});
+        const auto first_id=client.query_id("query");
+        check(call("release \"query\"")=="released","query release");
+        rejects([&]{call("release \"query\"");});
+        rejects([&]{call("status \"query\"");});
+        check(call(request)=="accepted" && client.query_id("query")!=first_id,"fresh submission reused a released query ID");
+        const auto duplicate_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(test_rpc::query_status(call("query_status \"query\"")).state!="succeeded") {
+            check(std::chrono::steady_clock::now()<duplicate_deadline,"fresh submission completion deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        call("release \"query\"");
         rejects([&]{call("status \"bad\"");});
-        check(resolutions==1,"invalid submissions reached plan resolver");
+        check(resolutions==2,"fresh submission did not resolve independently");
         auto scan_plan=test::scan_query_fixture("orders",TableDefinition({source},raw_schema()));
         const auto cursor_request="submit_cursor_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_native_query(scan_plan));
-        check(call(cursor_request)=="accepted" && call(cursor_request)=="accepted","partitioned submission replay");
-        rejects([&]{call("submit_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_native_query(scan_plan)));});
+        check(call(cursor_request)=="accepted","partitioned submission");
         const auto partitioned_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         for(;;) {
             const auto status=test_rpc::query_status(call("query_status \"partitioned\""));
@@ -150,15 +161,15 @@ int main() {
             if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         check(!session.empty(),"missing Coordinator session namespace");
         const auto remote_refs_for=[&](const std::string &id) {
-            std::ifstream marker(session/id/"result-remote.txt");std::string magic,query;unsigned version=0;
+            std::ifstream marker(test::remote_result_directory(client.query_id(id))/"result-remote.txt");std::string magic,query;unsigned version=0;
             check(bool(marker>>magic>>version>>std::quoted(query)) && magic=="CSPARK_REMOTE_RESULT" && version==1,"remote result marker header");
-            return read_remote_result(session/id,query);
+            return read_remote_result(test::remote_result_directory(client.query_id(id)),query);
         };
         check(remote_refs_for("partitioned").size()==2,"partitioned fixture did not retain both remote outputs");
-        check(resolutions==2 && fs::exists(session/"partitioned/result-remote.txt") &&
-            !fs::exists(session/"partitioned/result-fetch") && !fs::exists(session/"partitioned/final-input") &&
-            !fs::exists(session/"partitioned/result.parquet") && !fs::exists(session/"partitioned/spill"),"partitioned query merged output");
-        check(!fs::exists(session/"partitioned/result-data"),"remote result created local payloads before consumption");
+        check(resolutions==3 && fs::exists(test::remote_result_directory(client.query_id("partitioned"))/"result-remote.txt") &&
+            !fs::exists(session/client.query_id("partitioned")/"result-fetch") && !fs::exists(session/client.query_id("partitioned")/"final-input") &&
+            !fs::exists(session/client.query_id("partitioned")/"result.parquet") && !fs::exists(session/client.query_id("partitioned")/"spill"),"partitioned query merged output");
+        check(!fs::exists(session/client.query_id("partitioned")/"result-data"),"remote result created local payloads before consumption");
         const auto partitioned_descriptor=test_rpc::result_descriptor(call("open_result 1 \"partitioned\" \"rows\" 3 512"));
         uint64_t rows=0,nulls=0;int64_t sum=0;
         for(uint64_t sequence=0;;++sequence) {
@@ -169,10 +180,7 @@ int main() {
             if(batch.end)break;
         }
         check(rows==132 && nulls==33 && sum==726,"partitioned cursor lost or duplicated rows");
-        check(!fs::exists(session/"partitioned/result-fetch") &&
-            call("diagnostics").find("CSPARK_RESULT_STAGING 1 4096 0")!=std::string::npos,"EOF retained local partition capacity");
-        // Pause multiple cursors within their first partition to exercise the
-        // shared on-demand capacity. Execution success is independent of fetch failure.
+        check(!fs::exists(session/client.query_id("partitioned")/"result-fetch"),"result fetch wrote a Master partition");
         auto await_terminal=[&](const std::string &id) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             for(;;) {
@@ -182,39 +190,8 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         };
-        std::vector<std::string> retained;bool denied=false;
-        for(unsigned i=0;i<32;++i) {
-            const auto id="held-"+std::to_string(i);
-            check(call("submit_cursor_plan 1 "+quote(id)+" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","budget submit failed");
-            const auto status=await_terminal(id);
-            check(status.state=="succeeded","budget query execution failed unexpectedly");
-            call("open_result 1 "+quote(id)+" \"held\" 1 256");
-            try {test_rpc::result_batch(call("fetch_batch 1 "+quote(id)+" \"held\" 0"),{1,256});}
-            catch(const ResultFetchError &e) {
-                check(e.sqlstate=="54000" && std::string(e.what()).find("capacity exhausted")!=std::string::npos &&
-                    !fs::exists(session/id/"result-fetch"),"capacity rejection started a partition download");
-                check(test_rpc::query_status(call("query_status "+quote(id))).state=="succeeded","consumer failure changed execution success");
-                call("close_result 1 "+quote(id)+" \"held\"");
-                check(call("release "+quote(id))=="released","denied result release failed");denied=true;break;
-            }
-            retained.push_back(id);
-        }
-        check(denied && !retained.empty(),"paused result partitions bypassed shared capacity");
         check(call("close_result 1 \"partitioned\" \"rows\"")=="closed","partitioned cursor close");
-        check(call("release \"partitioned\"")=="released" && !fs::exists(session/"partitioned"),"partitioned release leaked payloads");
-        const auto freed=retained.back();retained.pop_back();
-        call("close_result 1 "+quote(freed)+" \"held\"");
-        check(call("release "+quote(freed))=="released","paused result did not release capacity");
-        check(call("submit_cursor_plan 1 \"after-release\" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","reuse submit failed");
-        check(await_terminal("after-release").state=="succeeded","reused query execution failed");
-        call("open_result 1 \"after-release\" \"held\" 1 256");
-        check(test_rpc::result_batch(call("fetch_batch 1 \"after-release\" \"held\" 0"),{1,256}).columns>0,"deleted partition did not return capacity");
-        call("close_result 1 \"after-release\" \"held\"");
-        check(call("release \"after-release\"")=="released","reused result release failed");
-        for(const auto &id:retained) {
-            call("close_result 1 "+quote(id)+" \"held\"");
-            check(call("release "+quote(id))=="released","held result release failed");
-        }
+        check(call("release \"partitioned\"")=="released","partitioned release failed");
         check(call("submit_cursor_plan 1 \"lost-result\" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","lost result submit");
         check(await_terminal("lost-result").state=="succeeded","lost result execution failed");
         const auto lost_refs=remote_refs_for("lost-result");check(lost_refs.size()==2,"lost result fixture partitions");
@@ -273,16 +250,16 @@ int main() {
         call("submit_plan 1 \"worker-failure\" 3 \"broken\" "+quote(wire));
         const auto failure=await_terminal("worker-failure");
         check(failure.state=="failed" && failure.sqlstate=="XX000" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
-        const auto archive=session/".failure-diagnostics";
+        const auto archive=root/"master"/"logs"/"failures";
         auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
-        const auto original_aqe=read_file(session/"worker-failure"/"aqe-diagnostics.json");
+        const auto original_aqe=read_file(session/client.query_id("worker-failure")/"aqe-diagnostics.json");
         check(!original_aqe.empty(),"controlled execution failure lacks AQE snapshot");
-        check(call("release \"worker-failure\"")=="released" && !fs::exists(session/"worker-failure"),"failed query payload not released");
-        const auto record=read_file(archive/"worker-failure"/"failure.txt");
-        check(record.find("query \"worker-failure\"")!=std::string::npos && record.find(quote(failure.message))!=std::string::npos &&
+        check(call("release \"worker-failure\"")=="released" && !fs::exists(session/client.query_id("worker-failure")),"failed query payload not released");
+        const auto record=read_file(archive/client.query_id("worker-failure")/"failure.txt");
+        check(record.find("query "+quote(client.query_id("worker-failure")))!=std::string::npos && record.find(quote(failure.message))!=std::string::npos &&
             record.find("sqlstate "+quote(failure.sqlstate))!=std::string::npos && record.find("aqe_snapshot retained")!=std::string::npos,"failure archive lost original error or snapshot status");
-        check(read_file(archive/"worker-failure"/"aqe-diagnostics.json")==original_aqe,"failure archive changed AQE snapshot");
-        check(!fs::exists(archive/"async-result"),"success archived as failure");
+        check(read_file(archive/client.query_id("worker-failure")/"aqe-diagnostics.json")==original_aqe,"failure archive changed AQE snapshot");
+        check(!fs::exists(archive/client.query_id("async-result")),"success archived as failure");
         // A planning failure has no AQE file; this is explicit rather than a
         // successful/empty adaptive execution claim. Old records are bounded.
         for(unsigned i=0;i<17;++i) {
@@ -290,23 +267,23 @@ int main() {
             call("submit_plan 1 "+quote(id)+" 3 \"reject\" "+quote(wire));
             check(await_terminal(id).state=="failed","planning fixture did not fail");
             if(i==0) {
-                fs::create_directories(session/id);
-                std::ofstream oversized(session/id/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
-                std::ofstream events(session/id/"events.log");events<<std::string(40000,'e');events.close();
+                fs::create_directories(session/client.query_id(id));
+                std::ofstream oversized(session/client.query_id(id)/"aqe-diagnostics.json");oversized<<std::string(256*1024+1,'x');oversized.close();
+                std::ofstream events(session/client.query_id(id)/"events.log");events<<std::string(40000,'e');events.close();
             }
             check(call("release "+quote(id))=="released","planning failure release");
-            if(i==0)check(read_file(archive/id/"failure.txt").find("aqe_snapshot oversized")!=std::string::npos &&
-                !fs::exists(archive/id/"aqe-diagnostics.json") && fs::file_size(archive/id/"events-tail.log")==32768,"failure archive byte budgets not enforced");
+            if(i==0)check(read_file(archive/client.query_id(id)/"failure.txt").find("aqe_snapshot oversized")!=std::string::npos &&
+                !fs::exists(archive/client.query_id(id)/"aqe-diagnostics.json") && fs::file_size(archive/client.query_id(id)/"events-tail.log")==32768,"failure archive byte budgets not enforced");
         }
         size_t records=0;for(const auto &entry:fs::directory_iterator(archive))if(entry.is_directory())++records;
-        check(records==16 && !fs::exists(archive/"worker-failure"),"failure archive retention exceeded 16 records");
-        check(read_file(archive/"planning-failure-16"/"failure.txt").find("aqe_snapshot missing")!=std::string::npos,"missing AQE snapshot not explicit");
+        check(records==16 && !fs::exists(archive/client.query_id("worker-failure")),"failure archive retention exceeded 16 records");
+        check(read_file(archive/client.query_id("planning-failure-16")/"failure.txt").find("aqe_snapshot missing")!=std::string::npos,"missing AQE snapshot not explicit");
         // Failure in advisory retention cannot stop release or change terminal status.
-        const auto saved_archive=session/"saved-failure-diagnostics";fs::rename(archive,saved_archive);
+        const auto saved_archive=session/client.query_id("saved-failure-diagnostics");fs::rename(archive,saved_archive);
         {std::ofstream blocker(archive);blocker<<"blocked diagnostic directory";}
         call("submit_plan 1 \"archive-unavailable\" 3 \"reject\" "+quote(wire));
         const auto before=await_terminal("archive-unavailable");
-        check(call("release \"archive-unavailable\"")=="released" && !fs::exists(session/"archive-unavailable"),"diagnostic write failure blocked payload release");
+        check(call("release \"archive-unavailable\"")=="released" && !fs::exists(session/client.query_id("archive-unavailable")),"diagnostic write failure blocked payload release");
         check(call("observe").find(quote(before.message))!=std::string::npos,"diagnostic failure replaced SQL error");
         fs::remove(archive);fs::rename(saved_archive,archive);
         // The lease sweeper uses the same release path without a client RPC.
@@ -314,20 +291,20 @@ int main() {
         {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{},5000,
                 [](const NativeQuery &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
-                QueryConsumptionOptions{100,10,4096});
+                QueryConsumptionOptions{100,10});
             FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));
             fs::path expired_session;for(const auto &entry:fs::directory_iterator(root/"expiring-master"))
                 if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)expired_session=entry.path();
-            expired_record=expired_session/".failure-diagnostics"/"expired-failure"/"failure.txt";
+            expired_record=root/"expiring-master"/"logs"/"failures"/expiring_client.query_id("expired-failure")/"failure.txt";
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-            while(!fs::exists(expired_record) || fs::exists(expired_session/"expired-failure")) {
+            while(!fs::exists(expired_record) || fs::exists(expired_session/expiring_client.query_id("expired-failure"))) {
                 check(std::chrono::steady_clock::now()<deadline,"expired failed query did not archive and clean up");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         }
         check(read_file(expired_record).find("expired failure fixture")!=std::string::npos,"failure diagnostics did not survive service shutdown");
-        std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
+        std::cout<<"PASS owned plan submission without SQL compiler, server query identity, fixed source execution and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;
 }

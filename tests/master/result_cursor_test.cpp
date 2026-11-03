@@ -1,4 +1,4 @@
-#include "cspark/master/result_cursor.hpp"
+#include "cspark/result/cursor.hpp"
 #include "../../src/protocol/result_wire.hpp"
 #include <filesystem>
 #include <functional>
@@ -108,6 +108,16 @@ int main() {
             check(typed);
         }
         check(failed_loads==1);empty_error.close();
+        {
+            unsigned fetches=0,closes=0;
+            ResultCursor remote(descriptor,[&](uint64_t sequence) {
+                ++fetches;ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor.schema.size();batch.end=true;
+                return std::make_shared<const wire::ResultBatch>(protobuf::to_wire(batch));
+            },[&]{++closes;});
+            const auto first=remote.fetch_batch_shared(0);
+            check(first==remote.fetch_batch_shared(0) && fetches==1 && first->end());
+            remote.close();remote.close();check(closes==1);
+        }
         ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
         rejects([&]{broken.fetch_batch_shared(0);});rejects([&]{broken.fetch_batch_shared(0);});broken.close();
         std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";

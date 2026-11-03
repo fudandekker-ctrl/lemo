@@ -1,9 +1,11 @@
 #pragma once
 #include "cspark/transport/client.hpp"
 #include "cspark/protocol/remote_task.hpp"
+#include "cspark/protocol/result_batch.hpp"
 #include <future>
 #include <memory>
 
+namespace cspark::wire { class ResultBatch; }
 namespace cspark {
 class WorkerCapabilityError : public std::runtime_error {
 public:
@@ -29,6 +31,8 @@ public:
     WorkerResourceStatus configure_resources(const std::string &incarnation, uint64_t expected_revision,
         const std::string &request_id, const WorkerResourceConfig &config);
     void submit(const std::string &incarnation, const RemoteTask &task);
+    // 0: accepted; 1: definitely not admitted (no earlier unknown send);
+    // 2: admission unknown. Later Busy/local fencing cannot erase uncertainty.
     std::future<int> submit_async(const std::string &incarnation, const RemoteTask &task,
         std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed);
     std::future<RemoteStatus> status_async(const std::string &incarnation, const TaskIdentity &id,
@@ -36,16 +40,8 @@ public:
     std::future<RemoteStatus> retire_async(const std::string &incarnation, const TaskIdentity &id,
         bool fetch_status, std::function<void()> completed);
     bool cancel(const std::string &incarnation, const TaskIdentity &id);
-    // Requires closed/drained query and a server-verified durable publication.
-    void release_publication(const std::string &incarnation, const TaskIdentity &id);
-    // New Worker holding the exclusive root lock may clean a prior locked session.
-    void release_previous_publication(const std::string &incarnation,
-        const std::string &previous_incarnation, const TaskIdentity &id);
-    void reconcile_publication(const std::string &incarnation, const TaskIdentity &id);
-    void reconcile_previous_publication(const std::string &incarnation,
-        const std::string &previous_incarnation, const TaskIdentity &id);
-    // Fence all future submissions for this query in this worker incarnation.
-    // True means ephemeral attempts/files are reclaimed; publication recovery copies remain.
+    // Stop query execution and retain a short-lived late-submission fence.
+    // True means ephemeral attempts/files are reclaimed.
     // False means execution is still unwinding; repeat to confirm cleanup.
     bool close_query(const std::string &incarnation, const std::string &query_id);
     // Worker hashes its local output; no artifact bytes cross this RPC.
@@ -58,6 +54,9 @@ public:
     void renew_results(const std::string &incarnation, const std::string &query, uint32_t lease_ms);
     bool release_result(const std::string &incarnation, const std::string &key);
     bool release_results(const std::string &incarnation, const std::string &query);
+    std::shared_ptr<const wire::ResultBatch> read_result(const std::string &incarnation, const std::string &key,
+        const std::string &cursor, uint64_t sequence, const ResultDescriptor &descriptor);
+    void close_result(const std::string &incarnation, const std::string &key, const std::string &cursor);
     RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);
 };
 

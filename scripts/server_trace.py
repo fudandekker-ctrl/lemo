@@ -5,6 +5,16 @@ from collections import defaultdict
 
 def load_server_trace(root):
     requests, received, links, events, findings = {}, set(), [], [], []
+    operation_queries={}
+    for path in root.glob('*/gateway-timings.json'):
+        try:
+            gateway=json.loads(path.read_text())
+            operation=gateway.get('operation_id');query=gateway.get('query_id') or path.parent.name
+            if operation:
+                if operation in operation_queries and operation_queries[operation]!=query:findings.append('inconsistent_operation_identity:'+operation)
+                operation_queries[operation]=query
+        except (ValueError,AttributeError,OSError):
+            findings.append('invalid_gateway_identity:'+path.parent.name)
     request_files, file_findings, finalized = {}, defaultdict(list), []
     for path in sorted(root.glob('frontend-*.jsonl')):
         file_received=set(); footer=None
@@ -34,7 +44,7 @@ def load_server_trace(root):
                         requests[identity]=row;request_files[identity]=path.name;events.append((row['begin_ns'],0,row))
                     elif kind in ('portal','link'):
                         if not all(isinstance(row[k],str) for k in ('backend','request_id','portal')):raise ValueError('link strings')
-                        if kind=='link' and not isinstance(row['query_id'],str):raise ValueError('query identity')
+                        if kind=='link' and not isinstance(row.get('operation_id',row.get('query_id')),str):raise ValueError('query identity')
                         if type(row['at_ns']) is not int:raise ValueError('link time')
                         events.append((row['at_ns'],1,row))
                     elif kind=='exit':footer=row
@@ -57,7 +67,8 @@ def load_server_trace(root):
         elif kind=='portal':
             if request not in portals.get(portal,set()):portals[portal]={request}
         elif kind=='link':
-            query=row['query_id'];associations[query].add(request)
+            operation=row.get('operation_id',row.get('query_id'))
+            query=operation_queries.get(operation,operation);associations[query].add(request)
             associations[query].update(portals.get(portal,set()));links.append(row)
     query_findings={}
     for query,ids in associations.items():

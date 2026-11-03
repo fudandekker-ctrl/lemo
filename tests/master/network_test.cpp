@@ -51,18 +51,19 @@ void rejects(const std::function<void()> &action, const std::string &message) {
     check(failed, "accepted " + message);
 }
 
-void verify_statistics(const fs::path &job, const cspark::test::RegisteredCoordinator &query) {
+void verify_statistics(const fs::path &job, const cspark::test::RegisteredCoordinator &query, const cspark::ExecutionPlan &plan) {
     std::ifstream input(job/"stage-statistics.txt");std::string line;
     check(bool(std::getline(input,line)) && line=="cspark_stage_statistics 1","missing live stage statistics");
     check(bool(std::getline(input,line)) && line=="validity published_query_only","statistics without successful publication");
-    const auto digest=cspark::fingerprint_local_file(job/"execution.plan").sha256;
+    const auto digest=cspark::make_plan_snapshot(plan,query.query_id())->sha256();
+    check(!fs::exists(job/"execution.plan") && !fs::exists(job/"plan.txt"),"query persisted a diagnostic plan");
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> selected,expected;
     uint32_t stage=0;
     while(std::getline(input,line)) {
         std::istringstream row(line);std::string kind;row>>kind;
         if(kind=="stage") {
             std::string key,id,hash;row>>stage>>key>>std::quoted(id)>>key>>hash;
-            check(id==query.query_id() && hash==digest,"statistics identity changed");
+            check(id==query.query_id() && hash.size()==64 && hash==digest,"statistics identity changed");
         } else if(kind=="selected") {
             uint32_t task,attempt;check(bool(row>>task>>attempt),"invalid selected statistics");
             check(selected.emplace(stage,task,attempt).second,"duplicate live selected task");
@@ -326,7 +327,7 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     std::map<uint32_t,size_t> attempts;
     for(const auto &attempt:query.attempts())++attempts[attempt.identity.stage_id];
     check(attempts[0]==2 && attempts[1]==2 && attempts[2]==1 && attempts[3]==1,"concurrent repair reran an unrelated branch");
-    verify_statistics(job,query);
+    verify_statistics(job,query,plan);
     fifo.close(ticket);
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
 }
@@ -392,12 +393,23 @@ void run_lifecycle(const fs::path &root) {
         const auto output=query.execute(plan);
         check(scalar(db,"SELECT amount FROM read_parquet("+cspark::sql_string(output.string())+")")==2,
             "participant cleanup changed query output");
-        unsigned fenced=0;
-        for(const auto &worker_root:{directory/"first",directory/"second"}) {
-            for(const auto &entry:fs::recursive_directory_iterator(worker_root))
-                if(entry.is_regular_file() && entry.path().parent_path().filename()=="closed-queries")++fenced;
+        std::set<std::string> participants;
+        for(const auto &attempt:query.attempts())participants.insert(attempt.worker.str());
+        check(participants.size()==1,"one-task query used multiple Workers");
+        const auto late=simple_task(query.query_id(),file);
+        for(auto *worker:{&first,&second}) {
+            cspark::NetworkClient client(worker->endpoint());
+            if(participants.count(worker->endpoint().str()))
+                rejects([&]{client.submit(worker->incarnation(),late);},"late submission to closed participant");
+            else {
+                client.submit(worker->incarnation(),late);
+                const auto deadline=std::chrono::steady_clock::now()+5s;
+                while(!client.close_query(worker->incarnation(),late.spec.identity.query_id)) {
+                    check(std::chrono::steady_clock::now()<deadline,"unused Worker test cleanup deadline");
+                    std::this_thread::sleep_for(5ms);
+                }
+            }
         }
-        check(fenced==1,"query closed an unused Worker or failed to close its participant");
     }
     // Exercise both RPC and task waiters, including stop immediately after
     // thread creation and after a completed request. CTest bounds any hang.

@@ -165,6 +165,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
     }
     std::map<OutputRef, OutputProperties> properties;
     std::vector<PropertyEvidence> evidence;
+    std::map<OutputRef, bool> hash_reuse_eligible;
     auto append = [&](PhysicalNodePtr node, const std::string &rule) {
         ChildProperties children; std::vector<OutputRef> parents;
         for (const auto &input : node->inputs()) {
@@ -177,25 +178,20 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
                 ordering_satisfies(children.at(r.port).ordering, r.ordering), "unsatisfied prepared input contract");
         }
         for (auto &output : node->derive_output_properties(children)) {
-            // Discard optional knowledge, never a required input contract or an actual Exchange fact.
-            if ((!options.hash_reuse || !options.hash_reuse->retained_outputs.count({node->id(), output.first})) &&
-                (node->kind() == PhysicalNodeKind::PartitionLocal ||
-                 node->kind() == PhysicalNodeKind::HashPartitionedJoin)) {
-                if (output.second.partitioning.kind == PartitioningKind::Hash)
-                    output.second.partitioning = {};
-                output.second.proven_alternatives.clear();
-            }
-            // The optional proof stops before shared materialization; its remapping is a separate rule.
-            if (node->kind() == PhysicalNodeKind::SharedBoundary || node->kind() == PhysicalNodeKind::SharedRead) {
-                const auto parent_kind=result.plan().node(node->inputs().front().producer.node).kind();
-                if (parent_kind==PhysicalNodeKind::PartitionLocal || parent_kind==PhysicalNodeKind::HashPartitionedJoin) {
-                    if(output.second.partitioning.kind==PartitioningKind::Hash)output.second.partitioning={};
-                    output.second.proven_alternatives.clear();
+            OutputRef ref{node->id(), output.first};
+            bool eligible = node->kind() == PhysicalNodeKind::Exchange;
+            if (options.hash_reuse && options.hash_reuse->retained_outputs.count(ref)) {
+                eligible = true;
+                for (const auto &input : node->inputs()) {
+                    if (node->kind() == PhysicalNodeKind::BroadcastJoin && input.port !=
+                        dynamic_cast<const BroadcastJoinNode &>(*node).parameters().probe_port) continue;
+                    eligible = eligible && hash_reuse_eligible.at(input.producer);
                 }
             }
-            OutputRef ref{node->id(), output.first};
+            hash_reuse_eligible.emplace(ref, eligible);
             const bool retained_hash = output.second.partitioning.kind == PartitioningKind::Hash &&
-                (node->kind() == PhysicalNodeKind::PartitionLocal || node->kind() == PhysicalNodeKind::HashPartitionedJoin);
+                (node->kind() == PhysicalNodeKind::PartitionLocal || node->kind() == PhysicalNodeKind::HashPartitionedJoin ||
+                 node->kind() == PhysicalNodeKind::BroadcastJoin);
             require(properties.emplace(ref, std::move(output.second)).second, "duplicate physical property");
             evidence.push_back({original.identity(), ref, retained_hash ? "RetainSingleKeyHash" : rule, parents});
         }
@@ -212,13 +208,14 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             {{0, DatasetId(next_dataset++), source.columns}}, {}, {{}, "physical requirement enforcement"}};
     };
     auto satisfy = [&](OutputRef producer, InputRequirement requirement, bool allow_hash_reuse = false) {
-        const auto kind=result.plan().node(producer.node).kind();
-        const bool optional_hash=properties.at(producer).partitioning.kind==PartitioningKind::Hash &&
-            (kind==PhysicalNodeKind::PartitionLocal || kind==PhysicalNodeKind::HashPartitionedJoin);
-        // This rule only removes Join-input exchanges. Aggregates and other
-        // clustered consumers retain their existing mandatory preparation.
-        const bool keep_exchange=optional_hash && !allow_hash_reuse &&
-            requirement.distribution.kind==DistributionKind::Clustered;
+        const auto &producer_node = result.plan().node(producer.node);
+        // Facts remain intact. The scoped optimization choice controls whether
+        // this consumer may omit a conservative Exchange across computation.
+        const bool computed_hash = properties.at(producer).partitioning.kind == PartitioningKind::Hash &&
+            producer_node.kind() != PhysicalNodeKind::Exchange;
+        const bool selected_output = hash_reuse_eligible.at(producer);
+        const bool keep_exchange = computed_hash && !(allow_hash_reuse && selected_output) &&
+            requirement.distribution.kind == DistributionKind::Clustered;
         if (keep_exchange || !distribution_satisfies(properties.at(producer), requirement.distribution)) {
             ExchangeSpec spec;
             const auto &r = requirement.distribution;

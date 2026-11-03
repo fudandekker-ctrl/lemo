@@ -10,6 +10,11 @@
 namespace grpc { class Service; class CallbackServerContext; class ServerUnaryReactor; }
 
 namespace cspark {
+struct LocalArtifact {
+    std::filesystem::path file;
+    uint64_t offset=0,bytes=0;
+    std::shared_ptr<void> hold; // Server must outlive this read lease.
+};
 struct ConnectionStats {
     uint64_t requests = 0;
     size_t active = 0, active_files = 0;
@@ -50,6 +55,7 @@ public:
     void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.
+    std::optional<LocalArtifact> acquire_local_artifact(const std::string &key,uint64_t expected_bytes);
     bool erase_artifacts(const std::string &prefix);
     // Installed before start(). Called outside the transport lock when the last
     // sender of a revoked key exits (success or failure). Cleanup may retry here.

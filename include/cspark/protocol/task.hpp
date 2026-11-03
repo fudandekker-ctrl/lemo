@@ -47,11 +47,13 @@ struct TaskOutputPort {
     OutputLayout layout = OutputLayout::Single;
     uint32_t buckets = 1;
     uint32_t partition = 0;
-    uint32_t key_field = 0;
-    // Composite Hash keys in evaluation order; scalar field remains the legacy
-    // single-key/Range representation. Exactly one representation is allowed.
     std::vector<uint32_t> key_fields = {};
-    std::vector<uint32_t> hash_fields() const { return key_fields.empty() ? std::vector<uint32_t>{key_field} : key_fields; }
+    TaskOutputPort() = default;
+    TaskOutputPort(uint32_t port, OutputLayout layout, uint32_t buckets, uint32_t partition, uint32_t key,
+        std::vector<uint32_t> keys = {}) : port(port), layout(layout), buckets(buckets), partition(partition),
+        key_fields(keys.empty() && key ? std::vector<uint32_t>{key} : std::move(keys)) {}
+    uint32_t single_key() const { return key_fields.size()==1 ? key_fields.front() : 0; }
+    const std::vector<uint32_t> &hash_fields() const { return key_fields; }
 };
 
 // Output intent is independent of computation. Absence means ordinary data,

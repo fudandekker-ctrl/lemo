@@ -22,8 +22,6 @@ wire::ResultManifest to_wire(const ResultManifest &value);
 ResultManifest from_wire(const wire::ResultManifest &value);
 wire::RemoteFile to_wire(const RemoteFile &value);
 RemoteFile from_wire(const wire::RemoteFile &value);
-wire::RemoteTableWrite to_wire(const RemoteTableWrite &value);
-RemoteTableWrite from_wire(const wire::RemoteTableWrite &value);
 wire::RemoteTask to_wire(const RemoteTask &value);
 RemoteTask from_wire(const wire::RemoteTask &value);
 wire::RemoteStatus to_wire(const RemoteStatus &value);

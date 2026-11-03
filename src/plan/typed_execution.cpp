@@ -61,7 +61,7 @@ void validate_partition_pairs(const ExecutionPlan &plan, const PlanStage &stage)
         const auto parent=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &p){return p.id==ref.stage_id;});
         require(parent!=plan.stages.end(),"missing partition pair producer");
         const auto ex=std::find_if(parent->exchanges.begin(),parent->exchanges.end(),[&](const auto &e){return e.id==port->exchange && e.port==ref.port;});
-        require(ex!=parent->exchanges.end() && ex->kind==ExchangeKind::Hash && ex->key_fields.empty() && ex->key_field==key.field &&
+        require(ex!=parent->exchanges.end() && ex->kind==ExchangeKind::Hash && ex->key_fields.size()==1 && ex->single_key()==key.field &&
             (!buckets || *buckets==ex->buckets),"partition pair Hash domain mismatch");buckets=ex->buckets;
         const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &p){return p.port==key.port;});
         require(source!=fragment.sources.end(),"missing partition pair Schema");
@@ -101,12 +101,18 @@ const Schema &table_output_schema(const PlanStage &stage) {
     require(is_table_output(stage), "not a table output stage");
     return stage.table_output->schema;
 }
-void validate_output_action(const ExecutionPlan &plan, bool table_files) {
-    validate_plan(plan);
+static void check_output_action(const ExecutionPlan &plan, bool table_files) {
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){ return s.id == plan.result_stage; });
     require(sink != plan.stages.end() && is_table_output(*sink) == table_files, "output action does not match plan");
     for (const auto &stage : plan.stages)
         require(!is_table_output(stage) || (table_files && stage.id == plan.result_stage), "nonterminal table output");
+}
+void validate_output_action(const ExecutionPlan &plan, bool table_files) {
+    validate_plan(plan);
+    check_output_action(plan,table_files);
+}
+void validate_output_action(const ExecutionPlanSnapshot &plan, bool table_files) {
+    check_output_action(plan.plan(),table_files);
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.native_fragment) { require(port == 0, "unknown native output port"); return stage.native_fragment->output_schema; }
@@ -354,11 +360,10 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         for (const auto &exchange : stage.exchanges) {
             stage_output_schema(stage, exchange.port);
             require(partitioned_exchange(exchange.kind) || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
-            require(exchange.key_fields.empty() || (exchange.kind == ExchangeKind::Hash && !exchange.key_field && exchange.key_fields.size() >= 2 && exchange.key_fields.size() <= 10000), "invalid composite exchange keys");
+            require(exchange.key_fields.size()<=10000 && (exchange.kind==ExchangeKind::Hash ? !exchange.key_fields.empty() : exchange.kind==ExchangeKind::Range ? exchange.key_fields.size()==1 : exchange.key_fields.empty()), "invalid composite exchange keys");
             require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
-            require(partitioned_exchange(exchange.kind) || (!exchange.key_field && exchange.key_fields.empty() && exchange.buckets == 1), "non-hash exchange layout");
+            require(partitioned_exchange(exchange.kind) || (!exchange.single_key() && exchange.key_fields.empty() && exchange.buckets == 1), "non-hash exchange layout");
         }
-        require(stage.native_fragment || stage.native_variants.empty(), "native variants require a native Stage");
         require(stage.native_variants.size() <= 128 && (stage.native_variants.empty() || !stage.physical_read),
             "variant Stage cannot use a single AQE read revision");
         for (const auto &variant : stage.native_variants) {
@@ -369,9 +374,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         TaskSpecValidator validator;
         for (const auto &task : stage.tasks) {
-            require(task.native_variant <= stage.native_variants.size() &&
-                (!task.native_variant || stage.native_fragment.has_value()), "unknown native Task variant");
-            require(!task.partition_id || stage.native_fragment.has_value(), "logical native partition on legacy Stage");
+            require(task.native_variant <= stage.native_variants.size(), "unknown native Task variant");
             validator.validate(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
@@ -379,7 +382,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 auto output = std::find_if(task.output_ports.begin(),task.output_ports.end(),[&](const auto &o) { return o.port == exchange.port; });
                 require(output != task.output_ports.end(), "exchange has no output contract");
                 if (partitioned_exchange(exchange.kind))
-                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_field == exchange.key_field && output->key_fields == exchange.key_fields, "exchange/task layout mismatch");
+                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_fields == exchange.key_fields, "exchange/task layout mismatch");
                 else require(output->layout == OutputLayout::Single && !output->partition, "broadcast/gather block layout mismatch");
             }
             for (const auto &output : task.output_ports)
@@ -477,7 +480,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
             if(port->kind==PartitionReadKind::Shuffle) {
                 const auto exchange=exchanges.find(port->exchange);
                 require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Hash &&
-                    exchange->second.second->key_fields.empty() && exchange->second.second->key_field==field,"native keyed operator hash key mismatch");
+                    exchange->second.second->key_fields.size()==1 && exchange->second.second->single_key()==field,"native keyed operator hash key mismatch");
                 NativeLayout result{exchange->second.second->buckets,{}};
                 for(auto index:port->inputs) {
                     const auto &ref=task.inputs.at(index).producer;
@@ -640,7 +643,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
             std::set<Block> actual;for(auto index:read.inputs){const auto &ref=*task.inputs[index].producer;require(actual.emplace(ref.task_id,ref.port,ref.partition).second,"native Range Bounds duplicate block");}
             require(actual==emitted(parent.first,parent.second),"native Range Bounds incomplete evaluated bag");
         }else if(range.role==NativeRangeRole::Route){
-            require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Range && stage.exchanges[0].buckets==range.buckets && stage.exchanges[0].key_field==fragment.output_schema[range.bucket_column].id,"native Range Route output exchange");
+            require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Range && stage.exchanges[0].buckets==range.buckets && stage.exchanges[0].single_key()==fragment.output_schema[range.bucket_column].id,"native Range Route output exchange");
             std::optional<std::pair<uint32_t,uint32_t>> evaluated,bounds_binding;std::set<Block> actual;
             for(const auto &task:stage.tasks){require(task.input_ports.size()==2,"native Range Route input arity");
                 const auto &data=range_read(task,range.data_port),&bounds=range_read(task,range.bounds_port);

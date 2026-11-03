@@ -30,7 +30,7 @@ Task17沿既有对象编码，`required_task_protocol`让client同时核验URI�
 
 网络新增8个场景，使用两个真实Worker与共享exact file URI，覆盖重复URI的bag次数、
 未列入同目录对象不读取、Hash/Gather/typedempty、missing URI无成功输出、selected输出丢失重算，
-并核对Worker execution.task保留URI且无source transfer暂存。未测真实S3/HDFS服务，不能推广为其互操作证明。
+并核对传输请求保留URI且无source transfer暂存。未测真实S3/HDFS服务，不能推广为其互操作证明。
 
 准备报告 `runs/test-runner/20261029T160536Z-dee603f4/report.json` 已编译/配置/注册通过。
 最终报告 `runs/test-runner/20261029T160630Z-dd7fdeb8/report.json`：7/7通过，77.58秒。

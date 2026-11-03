@@ -20,7 +20,8 @@ NetworkStats RpcClient::stats() {
     unary(endpoint_,timeout_ms_,[&](auto channel,auto &context){return wire::Transport::NewStub(channel)->Stats(&context,wire::Empty{},&response);});
     return {response.files_sent(),response.bytes_sent(),response.executions()};
 }
-void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path &destination,
+void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
+    const std::function<void(const char *,size_t)> &consume,
     const std::function<void()> &check_cancelled) {
     if (check_cancelled) check_cancelled();
     require(valid_key(key), "invalid artifact key");
@@ -65,10 +66,6 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
     int64_t call_begin_ms=-1,reader_ready_ms=-1,first_read_complete_ms=-1,first_data_ms=-1;
     wire::ArtifactRequest request;
     request.set_key(key); request.set_expected_bytes(bytes);
-    const fs::path temporary = destination.string() + ".download";
-    require(!fs::exists(destination), "download destination exists");
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    require(bool(out), "cannot create download destination");
     try {
         call_begin_ms=phase_ms();
         auto reader = stub->Download(&context, request);
@@ -85,8 +82,7 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
             if (check_cancelled) check_cancelled();
             require(!chunk.data().empty() && chunk.data().size() <= 65536 && chunk.data().size() <= remaining,
                     "invalid artifact chunk");
-            out.write(chunk.data().data(), static_cast<std::streamsize>(chunk.data().size()));
-            require(bool(out), "cannot write download");
+            consume(chunk.data().data(),chunk.data().size());
             remaining -= chunk.data().size();
         }
         const auto status=reader->Finish();
@@ -113,14 +109,28 @@ void RpcClient::download(const std::string &key, uint64_t bytes, const fs::path 
         }
         require(remaining == 0, "artifact size mismatch");
         if (check_cancelled) check_cancelled();
-        out.close();
-        require(bool(out), "cannot finish download");
-        fs::rename(temporary, destination);
+
     } catch (...) {
         context.TryCancel();
-        out.close();
-        fs::remove(temporary);
+
         throw;
+    }
+}
+
+void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &destination,
+    const std::function<void()> &check_cancelled) {
+    if(check_cancelled)check_cancelled();
+    const fs::path temporary=destination.string()+".download";
+    require(!fs::exists(destination),"download destination exists");
+    std::ofstream out(temporary,std::ios::binary|std::ios::trunc);
+    require(bool(out),"cannot create download destination");
+    try {
+        read_artifact(key,bytes,[&](const char *data,size_t size) {
+            out.write(data,static_cast<std::streamsize>(size));require(bool(out),"cannot write download");
+        },check_cancelled);
+        out.close();require(bool(out),"cannot finish download");fs::rename(temporary,destination);
+    } catch(...) {
+        out.close();std::error_code ignored;fs::remove(temporary,ignored);throw;
     }
 }
 

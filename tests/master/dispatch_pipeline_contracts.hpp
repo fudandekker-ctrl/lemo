@@ -42,7 +42,6 @@ public:
         for(unsigned i=0;i<10000;++i)
             nodes.push_back({{"logical-worker-"+std::to_string(i),1},"instance",true,1,"generation",true,false,false,37});
     }
-    bool asynchronous() const override {return true;}
     AsyncSubmitter submission(size_t index) override {
         const auto worker=nodes.at(index).descriptor();
         return [state=replies_,worker](const RemoteTask &task,auto acquire,auto done) {

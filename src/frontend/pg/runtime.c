@@ -119,11 +119,11 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
                 state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);
                 if(!state->session)cspark_pg_abi_error(&error);
                 cspark_pg_trace_link(state->session,portal->name);
-                SetConfigOption("cspark.last_write_operation",cspark_pg_session_id(state->session),PGC_INTERNAL,PGC_S_OVERRIDE);
+                SetConfigOption("cspark.last_write_operation",cspark_pg_session_operation(state->session),PGC_INTERNAL,PGC_S_OVERRIDE);
             }
             {
                 MemoryContext previous=CurrentMemoryContext;
-                const char *operation=pstrdup(cspark_pg_session_id(state->session));
+                const char *operation=pstrdup(cspark_pg_session_operation(state->session));
                 PG_TRY();{
                     int ready;while(!(ready=cspark_pg_session_poll(state->session,&error)))cspark_pg_wait_interrupt();
                     if(ready<0)cspark_pg_abi_error(&error);

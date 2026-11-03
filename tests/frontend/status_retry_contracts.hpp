@@ -1,7 +1,7 @@
 // Real gRPC faults, confined to the test endpoint. No master failure hooks.
 class StatusRetryService final : public wire::Cluster::Service {
 public:
-    enum class Mode { Recover, RemoteFailure, Cancel, Unavailable };
+    enum class Mode { Recover, RemoteFailure, Cancel, Unavailable, SubmitUnknown };
     StatusRetryService(SourceBinding binding, Schema schema, Mode mode)
         : binding_(std::move(binding)), schema_(std::move(schema)), mode_(mode) {
         grpc::ServerBuilder builder;int port=0;
@@ -16,8 +16,10 @@ public:
     grpc::Status ReadContext(grpc::ServerContext *,const wire::ReadContextRequest *,wire::ReadContextResponse *out) override {
         *out->add_bindings()=protobuf::to_wire(binding_);return grpc::Status::OK;
     }
-    grpc::Status SubmitCursorPlan(grpc::ServerContext *,const wire::SubmitPlanRequest *in,wire::Ack *out) override {
-        std::lock_guard<std::mutex> lock(identity_mutex_);++submissions;id_=in->request_id();out->set_state("accepted");return grpc::Status::OK;
+    grpc::Status SubmitCursorPlan(grpc::ServerContext *,const wire::SubmitPlanRequest *in,wire::QuerySubmission *out) override {
+        std::lock_guard<std::mutex> lock(identity_mutex_);++submissions;id_="q-status-fixture-"+std::to_string(submissions.load());out->set_query_id(id_);
+        if(mode_==Mode::SubmitUnknown)return {grpc::StatusCode::UNAVAILABLE,"submission response lost"};
+        return grpc::Status::OK;
     }
     grpc::Status QueryStatus(grpc::ServerContext *context,const wire::QueryId *in,wire::QueryStatus *out) override {
         std::string id;{std::lock_guard<std::mutex> lock(identity_mutex_);id=id_;}
@@ -54,12 +56,21 @@ private:
 void verify_status_retry(const NativeQuery &query,const fs::path &file) {
     const auto wire=encode_native_query(query);
     for(const auto mode:{StatusRetryService::Mode::Recover,StatusRetryService::Mode::RemoteFailure,
-                         StatusRetryService::Mode::Cancel,StatusRetryService::Mode::Unavailable}) {
+                         StatusRetryService::Mode::Cancel,StatusRetryService::Mode::Unavailable,StatusRetryService::Mode::SubmitUnknown}) {
         StatusRetryService fixture(source_binding("orders",TableDefinition({file},raw_schema())),statement_query_schema(query),mode);
         CsparkPgError error{};const auto endpoint=fixture.endpoint().str();
         Session session(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
         check(bool(session),error.message);
-        if(mode==StatusRetryService::Mode::Cancel) {
+        if(mode==StatusRetryService::Mode::SubmitUnknown) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            int state=0;while(!(state=cspark_pg_session_poll(session.get(),&error))) {
+                check(std::chrono::steady_clock::now()<deadline,"unknown submission deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            check(state==-1 && !strcmp(error.sqlstate,"08006"),"unknown submission reported success");
+            session.reset();
+            check(fixture.statuses==0 && fixture.cancels==0,"unknown submission invented a query handle");
+        } else if(mode==StatusRetryService::Mode::Cancel) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             while(fixture.statuses<3){check(std::chrono::steady_clock::now()<deadline,"retry cancellation gate");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
             check(fixture.cancels==0,"transient status failure cancelled query");

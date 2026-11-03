@@ -1,5 +1,5 @@
-#include "cspark/master/result_cursor.hpp"
-#include "../../protocol/result_wire.hpp"
+#include "cspark/result/cursor.hpp"
+#include "../protocol/result_wire.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/transport/endpoint.hpp"
 
@@ -10,6 +10,10 @@ ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector
     AcquireFile acquire, ReleaseFile release)
     : instance_(std::move(instance)),files_(std::move(files)),acquire_(std::move(acquire)),release_(std::move(release)),descriptor_(std::move(descriptor)) {
     wire_text::require(!files_.empty() && files_.size() <= 10000,"invalid result file count");
+    (void)protobuf::to_wire(descriptor_);
+}
+ResultCursor::ResultCursor(ResultDescriptor descriptor, FetchBatch fetch, std::function<void()> close)
+    : fetch_(std::move(fetch)),close_(std::move(close)),descriptor_(std::move(descriptor)) {
     (void)protobuf::to_wire(descriptor_);
 }
 ResultCursor::~ResultCursor() {
@@ -28,6 +32,14 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
     wire_text::require(sequence==next_ && !ended_,"cursor sequence gap/stale/EOF");
     if(!failure_state_.empty())throw ResultFetchError(failure_state_,failure_);
     try {
+        if(fetch_) {
+            auto response=fetch_(sequence);
+            wire_text::require(response && response->sequence()==sequence && response->columns()==descriptor_.schema.size(),"remote result batch identity differs");
+            (void)protobuf::from_wire(*response,descriptor_.limits);
+            if(stopping_)throw Cancelled();
+            wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
+            last_=std::move(response);++next_;ended_=last_->end();return last_;
+        }
         ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor_.schema.size();
         // Bound sequence/column/EOF and the enclosing typed fetch response.
         // Each row size is computed once; there is no repeated batch copying.
@@ -81,6 +93,7 @@ void ResultCursor::close() {
     std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.reset();
     // Cleanup failure retains owner accounting; query-directory cleanup retries.
     try {release_file();} catch (...) {}
+    if(!closed_ && close_)close_();
     closed_=true;
 }
 } // namespace cspark

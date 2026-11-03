@@ -197,18 +197,18 @@ def main():
             while not worker.call(3, key).startswith('running '):
                 assert time.monotonic() < deadline
                 time.sleep(.01)
-            # Switching modes waits for the active task, rather than killing it.
-            state = worker.configure(3, 'fixed-3', 'fixed', 2, 2, 128000000, 64000000, 0)
+            # A thread-budget update waits for the active task, rather than killing it.
+            state = worker.configure(3, 'threads-3', 'shared', 2, 2, 128000000, 64000000, 0)
             assert state[4] == 'draining', state
             assert worker.call(3, key).startswith('running ')
             worker.call(8, key)
             worker.wait(key, 'cancelled')
             worker.applied(4)
-            key = worker.submit('fixedoutput', 'constant')
+            key = worker.submit('sharedoutput', 'constant')
             worker.wait(key, 'succeeded')
             record = (worker.task_root(key) / 'resources.txt').read_text()
-            assert 'threads 1\n' in record and 'memory_bytes 64000000\n' in record, record
-            assert 'max_temp_bytes 32000000\n' in record, record
+            assert 'threads 2\n' in record and 'memory_bytes 128000000\n' in record, record
+            assert 'max_temp_bytes 64000000\n' in record, record
             output = worker.task_root(key) / 'output'
             files = {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}
             worker.configure(4, 'shared-4', 'shared', 3, 3, 128000000, 64000000, 1)
@@ -234,58 +234,57 @@ def main():
         finally:
             worker.stop()
         # Stop while a running task holds a drain boundary. Both in-place
-        # thread updates and instance rebuilds must resume the saved target.
-        for mode in ('shared', 'fixed'):
-            pending_root = root / ('pending-' + mode)
-            worker = Worker(executable, pending_root, '64000000', '2', '64000000')
+        # thread updates must resume the saved target.
+        mode = 'shared'
+        pending_root = root / ('pending-' + mode)
+        worker = Worker(executable, pending_root, '64000000', '2', '64000000')
+        try:
+            worker.ready()
+            previous_session = worker.session
+            key = worker.submit('pendingdrain',
+                'long')
+            deadline = time.monotonic() + 5
+            while not (worker.task_root(key) / 'resources.txt').exists():
+                assert time.monotonic() < deadline, 'task did not enter execution'
+                time.sleep(.01)
+            request = 'pending-' + mode
+            state = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
+            assert state[2:6] == ['1', '2', 'draining', request], state
+            assert worker.call(3, key).startswith('running ')
+            saved = shlex.split((pending_root / 'resources.state').read_text())
+            assert saved[2:6] == ['1', '2', 'draining', request], saved
+            target = saved[8]
+            worker.process.terminate()
+            assert worker.process.wait(timeout=5) == 0, 'pending update blocked graceful shutdown'
+            saved = shlex.split((pending_root / 'resources.state').read_text())
+            assert saved[2:6] == ['1', '2', 'draining', request], saved
+        finally:
+            worker.stop()
+        # Different environment budgets must not replace an accepted target.
+        worker = Worker(executable, pending_root, '32000000', '1', '32000000', existing=True)
+        try:
+            worker.ready()
+            state = worker.applied(2)
+            assert worker.session != previous_session, 'restart reused incarnation'
+            assert state[3:6] == ['2', 'applied', request], state
+            assert state[7] == state[8] == target, state
+            assert state[9] == '2', state
+            # The original request now has a completed durable receipt.
+            replay = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
+            assert replay[2:6] == ['2', '2', 'applied', request], replay
             try:
-                worker.ready()
-                previous_session = worker.session
-                key = worker.submit('pendingdrain',
-                    'long')
-                deadline = time.monotonic() + 5
-                while not (worker.task_root(key) / 'resources.txt').exists():
-                    assert time.monotonic() < deadline, 'task did not enter execution'
-                    time.sleep(.01)
-                request = 'pending-' + mode
-                state = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
-                assert state[2:6] == ['1', '2', 'draining', request], state
-                assert worker.call(3, key).startswith('running ')
-                saved = shlex.split((pending_root / 'resources.state').read_text())
-                assert saved[2:6] == ['1', '2', 'draining', request], saved
-                target = saved[8]
-                worker.process.terminate()
-                assert worker.process.wait(timeout=5) == 0, 'pending update blocked graceful shutdown'
-                saved = shlex.split((pending_root / 'resources.state').read_text())
-                assert saved[2:6] == ['1', '2', 'draining', request], saved
-            finally:
-                worker.stop()
-            # Different environment budgets must not replace an accepted target.
-            worker = Worker(executable, pending_root, '32000000', '1', '32000000', existing=True)
-            try:
-                worker.ready()
-                state = worker.applied(2)
-                assert worker.session != previous_session, 'restart reused incarnation'
-                assert state[3:6] == ['2', 'applied', request], state
-                assert state[7] == state[8] == target, state
-                assert state[9] == '2', state
-                # The original request now has a completed durable receipt.
-                replay = worker.configure(1, request, mode, 2, 4, 128000000, 96000000, 0)
-                assert replay[2:6] == ['2', '2', 'applied', request], replay
-                try:
-                    rpc(worker.endpoint, 3, quote(previous_session) + '\n' + key)
-                    raise RuntimeError('restarted Worker accepted an old incarnation')
-                except AssertionError as error:
-                    assert 'incarnation changed' in str(error), error
-                key = worker.submit('afterpending', 'constant')
-                worker.wait(key, 'succeeded')
-                record = (worker.task_root(key) / 'resources.txt').read_text()
-                instances = 2 if mode == 'fixed' else 1
-                assert record == (f'resource_revision 2\nthreads {4 // instances}\n'
-                                  f'memory_bytes {128000000 // instances}\n'
-                                  f'max_temp_bytes {96000000 // instances}\n'), record
-            finally:
-                worker.stop()
+                rpc(worker.endpoint, 3, quote(previous_session) + '\n' + key)
+                raise RuntimeError('restarted Worker accepted an old incarnation')
+            except AssertionError as error:
+                assert 'incarnation changed' in str(error), error
+            key = worker.submit('afterpending', 'constant')
+            worker.wait(key, 'succeeded')
+            record = (worker.task_root(key) / 'resources.txt').read_text()
+            assert record == ('resource_revision 2\nthreads 4\n'
+                              'memory_bytes 128000000\n'
+                              'max_temp_bytes 96000000\n'), record
+        finally:
+            worker.stop()
         worker = Worker(executable, root / 'low', '2000000', '1')
         try:
             worker.ready()
@@ -301,7 +300,7 @@ def main():
     print(json.dumps({'result': 'PASS', 'invalid_budgets': 16, 'concurrent_slots': 2,
                       'worker_threads': 5, 'worker_memory_bytes': 128000001,
                       'cancel_recovery': True, 'oom_no_publication': True,
-                      'draining_restart': ['shared', 'fixed']}))
+                      'draining_restart': ['shared']}))
 
 
 if __name__ == '__main__':

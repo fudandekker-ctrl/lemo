@@ -208,6 +208,37 @@ void reader_contract(const std::filesystem::path &directory) {
         other.reset(); after_release.reset();
         require(cache.release_query("another-query") && cache.release_query("full-query"), "broadcast leases were retained after use");
     }
+    {
+        const auto cache_root=directory/"broadcast-cleanup-retry";
+        const auto saved_root=directory/"broadcast-cleanup-saved";
+        BroadcastInputCache cache(cache_root,file.bytes);
+        const ShuffleReadRequest request{22,file,{},digest};
+        unsigned checks=0;
+        bool cancelled=false;
+        try {
+            cache.acquire("failed-cache-query",request,budget,[&] {
+                if(++checks==2) {
+                    // The entry exists now. Block its deletion independently of
+                    // user privileges, then restore access for maintenance.
+                    std::filesystem::rename(cache_root,saved_root);
+                    std::filesystem::create_symlink(cache_root.filename(),cache_root);
+                    throw Cancelled();
+                }
+            });
+        } catch(const Cancelled &) {cancelled=true;}
+        require(cancelled && !cache.reap_failed(),"failed cache deletion lost its retry owner");
+        require(!cache.acquire("other-cache-query",request,budget,[]{}),
+            "failed cache deletion prematurely returned capacity");
+        std::filesystem::remove(cache_root);
+        std::filesystem::rename(saved_root,cache_root);
+        require(cache.reap_failed(),"failed cache load did not reclaim after deletion recovered");
+        auto recovered=cache.acquire("other-cache-query",request,budget,[]{});
+        require(bool(recovered),"cache cleanup retry did not return capacity");
+        const auto payload=recovered->path;
+        require(cache.reap_failed() && std::filesystem::exists(payload),"failed-load sweep deleted valid cache data");
+        recovered.reset();
+        require(cache.release_query("other-cache-query"),"recovered cache retained its lease");
+    }
     const auto large = directory/"large-transfer";
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);

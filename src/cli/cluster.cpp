@@ -125,7 +125,6 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && member_lease_ms>=500 && member_lease_ms<=3600000,"member lease must be 500..3600000 ms");
             }
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
-            else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
                 require(option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for Worker-readable files");
@@ -158,12 +157,12 @@ bool run_cluster_cli(int argc,char **argv) {
                     const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri).table:client.describe_table(id);cspark::TableDefinition result;result.schema=description.schema;
                     result.snapshot=cspark::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
                 }
-                const auto read_id="resident-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-                auto read=client.acquire(id,read_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
+                const auto transaction_id="resident-tx-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+                auto read=client.begin_read_transaction(id,transaction_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
                 result.snapshot=cspark::SourceSnapshot{read.table_id,read.revision,read.metadata,read.snapshot};return result;
             }
             cspark::CatalogClient catalog(*catalog_endpoint);cspark::LocalFileIO io;cspark::IcebergTableFormat format(extensions);
-            return cspark::ScanPlanner(catalog,format,io).pin(remote->second,revision).table;
+            return cspark::ScanPlanner(catalog,format,io).plan(remote->second,revision).table;
         };
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
@@ -270,13 +269,14 @@ bool run_cluster_cli(int argc,char **argv) {
         } else if(command=="cluster-release"){client.release_query(argv[3]);std::cout<<"released\n";}
         else std::cout<<(client.cancel_query(argv[3])?"accepted":"terminal")<<'\n';
     } else if (command=="cluster-status") {
-        require(argc==4,"cluster-status COORDINATOR REQUEST_ID"); auto value=status(coordinator,argv[3]);std::cout<<"CSPARK_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
+        require(argc==4,"cluster-status COORDINATOR QUERY_ID"); auto value=status(coordinator,argv[3]);std::cout<<"CSPARK_QUERY 1 "<<value.state<<' '<<qtext(value.detail)<<' '<<qtext(value.key)<<' '<<value.bytes<<' '<<qtext(value.sha256)<<'\n';
     } else if (command=="cluster-result") {
-        require(argc==5,"cluster-result COORDINATOR REQUEST_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
+        require(argc==5,"cluster-result COORDINATOR QUERY_ID NEW_FILE"); download(coordinator,status(coordinator,argv[3]),argv[4]);
     } else if (command=="cluster-submit" || command=="cluster-sql") {
-        require(argc>=6 && (argc-4)%2==0,"cluster-submit COORDINATOR REQUEST_ID --native-query FILE --principal ROLE [--partitions N]; cluster-sql uses NEW_JOB instead of REQUEST_ID");
+        const int first_option=command=="cluster-sql"?4:3;
+        require(argc>=first_option+4 && (argc-first_option)%2==0,"cluster-submit COORDINATOR --native-query FILE --principal ROLE [--partitions N]; cluster-sql COORDINATOR NEW_JOB --native-query FILE --principal ROLE");
         std::string principal; fs::path bound_path; uint32_t partitions=2;
-        for (int i=4;i<argc;i+=2) {
+        for (int i=first_option;i<argc;i+=2) {
             const std::string key=argv[i],value=argv[i+1];
             if(key=="--native-query" && bound_path.empty()) bound_path=value;
             else if(key=="--principal" && principal.empty()) principal=value;
@@ -288,15 +288,13 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!bound_path.empty() && !principal.empty(),"native query and principal required");
         const auto query=cspark::read_native_query(bound_path);
         fs::path destination;
-        std::string id=argv[3];
         if (command=="cluster-sql") {
             const auto job=fs::absolute(argv[3]); require(fs::create_directory(job),"job directory already exists");
             destination=job/"result.parquet";
-            id="cli-"+std::to_string(::getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         }
         cspark::ClusterClient client(coordinator,3000);
-        client.submit_plan(id,partitions,principal,query);
-        std::cout<<"accepted request_id="<<id<<std::endl;
+        const auto id=client.submit_plan(partitions,principal,query);
+        std::cout<<"accepted query_id="<<id<<std::endl;
         if (command=="cluster-sql") {
             while (true) {
                 const auto current=status(coordinator,id);

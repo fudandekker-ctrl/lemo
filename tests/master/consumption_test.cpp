@@ -16,6 +16,8 @@
 #include "../worker_commands_fixture.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <condition_variable>
+#include <algorithm>
+#include <functional>
 #include <mutex>
 #include <atomic>
 #include <chrono>
@@ -67,9 +69,15 @@ public:
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
     unsigned submissions() {std::lock_guard<std::mutex> lock(mutex_);return submissions_;}
-    void wait_for_gate() {
+    void wait_for_gate(const std::function<void()> &keep_alive) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
         std::unique_lock<std::mutex> lock(mutex_);
-        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return entered_;}),"terminal Worker gate deadline");
+        while(!entered_) {
+            lock.unlock();keep_alive();lock.lock();
+            check(std::chrono::steady_clock::now()<deadline,"terminal Worker gate deadline");
+            wake_.wait_until(lock,std::min(deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(50)),
+                [&]{return entered_;});
+        }
     }
     void release() {
         std::lock_guard<std::mutex> lock(mutex_);released_=true;wake_.notify_all();
@@ -201,15 +209,15 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     fs::path session;for(const auto &entry:fs::directory_iterator(root/"master"))
         if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
     if(permanent) {
-        check(status.state=="failed" && worker.submissions()==1 && !fs::exists(session/"recover/result-remote.txt"),
+        check(status.state=="failed" && worker.submissions()==1 && !fs::exists(test::remote_result_directory(client.query_id("recover"))/"result-remote.txt"),
             "permanent result retention error recomputed or published");
         call("release \"recover\"");return;
     }
     check(status.state=="succeeded",status.message.c_str());
     check(worker.submissions()==2,"retention loss did not resubmit exactly one task attempt");
-    std::ifstream marker(session/"recover/result-remote.txt");std::string magic,query;unsigned version=0;
+    std::ifstream marker(test::remote_result_directory(client.query_id("recover"))/"result-remote.txt");std::string magic,query;unsigned version=0;
     check(bool(marker>>magic>>version>>std::quoted(query)),"retention recovery marker");
-    const auto files=read_remote_result(session/"recover",query);
+    const auto files=read_remote_result(test::remote_result_directory(client.query_id("recover")),query);
     check(files.size()==1 && files[0].identity.attempt_id==1,"retention recovery published the old attempt");
     call("open_result 1 \"recover\" \"rows\" 20 4096");
     const auto batch=test_rpc::result_batch(call("fetch_batch 1 \"recover\" \"rows\" 0"),{20,4096});
@@ -268,7 +276,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     check(!session.empty(),"maintenance test session missing");
     call("submit_plan 1 \"expired\" 1 \"fail\" "+quote(wire));
     deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-    while(!fs::exists(session/".released-ids"/"expired")) {
+    while(call("diagnostics").find("\"expired\"")!=std::string::npos) {
         check(test_rpc::query_status(call("query_status \"renewing\"")).state=="succeeded","blocked renewal changed execution state");
         check(std::chrono::steady_clock::now()<deadline,"slow renewal blocked another query's expiry cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -276,7 +284,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
     worker.release_renewal();
     // FIFO open is a deterministic slow diagnostic read. The reader remains
     // blocked until this scope opens its writer; status must progress first.
-    const auto events=session/"renewing"/"events.log",saved=session/"renewing"/"events.saved";
+    const auto events=session/client.query_id("renewing")/"events.log",saved=session/client.query_id("renewing")/"events.saved";
     fs::rename(events,saved);check(::mkfifo(events.c_str(),0600)==0,"cannot create diagnostic gate");
     {
         struct ReadGate {
@@ -309,17 +317,24 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
         ConsumptionClient client(service.endpoint(),2000);
-        auto call=[&](const std::string &body){return client.service(cluster_request(body));};
+        auto call=[&](const std::string &body){
+            try {return client.service(cluster_request(body));}
+            catch(const std::exception &e) {
+                throw std::runtime_error("terminal race "+std::to_string(static_cast<int>(race))+" "+body+": "+e.what());
+            }
+        };
         call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
         call("submit_plan 1 \"race\" 1 \"reader\" "+quote(wire));
         fs::path session;
         for(const auto &entry:fs::directory_iterator(directory/"master"))
             if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         if(race!=TerminalRace::WorkerCancelled) {
-            worker.wait_for_gate();
+            // Expiry is injected only after the handoff gate. Keep the consumer
+            // alive during planning/execution, including slow parallel runs.
+            worker.wait_for_gate([&]{call("query_status \"race\"");});
             check(test_rpc::query_status(call("query_status \"race\"")).state=="running","gate did not hold service handoff");
             if(race==TerminalRace::ExpireAfterPublish) {
-                check(fs::is_regular_file(session/"race/result.parquet"),"consumer expiry preceded publication");
+                check(fs::is_regular_file(session/client.query_id("race")/"result.parquet"),"consumer expiry preceded publication");
                 // Let the real consumption deadline pass while cleanup is held.
                 // The subsequent rejection proves expiry; timing alone is not evidence.
                 std::this_thread::sleep_for(std::chrono::milliseconds(650));
@@ -329,7 +344,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             } else {
                 const bool cancel_first=race==TerminalRace::CancelFirst;
                 if(race==TerminalRace::PublishFirst)
-                    check(fs::is_regular_file(session/"race/result.parquet"),"cleanup gate preceded publication");
+                    check(fs::is_regular_file(session/client.query_id("race")/"result.parquet"),"cleanup gate preceded publication");
                 check(call("cancel \"race\"")==(cancel_first?"accepted":"terminal"),"cancel ignored Coordinator terminal decision");
             }
             worker.release();
@@ -344,7 +359,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             }
             const auto observation=call("observe");
             check(observation.find("\"race\" \"succeeded\"")!=std::string::npos,"consumer expiry overwrote published success");
-            check(!fs::exists(session/"race"),"expired published result directory retained");
+            check(!fs::exists(session/client.query_id("race")),"expired published result directory retained");
         } else {
             for(;;) {
                 const auto status=test_rpc::query_status(call("query_status \"race\""));
@@ -360,7 +375,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
                 call("close_result 1 \"race\" \"cursor\"");
                 check(test_rpc::query_status(call("query_status \"race\"")).state=="succeeded","cursor close changed execution result");
             }
-            if(race==TerminalRace::CancelFirst)check(!fs::exists(session/"race/result.parquet"),"accepted cancel published result");
+            if(race==TerminalRace::CancelFirst)check(!fs::exists(session/client.query_id("race")/"result.parquet"),"accepted cancel published result");
             call("release \"race\"");
         }
     }
@@ -369,7 +384,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
 int main(){
     auto root=fs::temp_directory_path()/("cspark-consumption-"+std::to_string(getpid()));
     try {
-        fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
+        fs::create_directories(root);test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, i::BIGINT AS amount FROM range(20) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=test::scan_query_fixture("orders",TableDefinition({file},raw_schema()));
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolved{0};
@@ -395,41 +410,58 @@ int main(){
                 check(s.find(" failed ")==std::string::npos,s.c_str());check(std::chrono::steady_clock::now()<deadline,"completion deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));}
         };
-        check(call("cancel \"unknown\"")=="accepted","cancel before submit");
-        check(submit("unknown")=="accepted","late submit");
-        check(call("status \"unknown\"").find(" cancelled ")!=std::string::npos && resolved==0,"cancel tombstone did not fence submit");
-        check(test_rpc::query_status(call("query_status \"unknown\"")).sqlstate=="57014","cancel SQLSTATE");
-        check(call("release \"unknown\"")=="released","release pre-cancelled");
+        bool unknown_rejected=false;
+        try {call("cancel \"unknown\"");}catch(const std::exception &){unknown_rejected=true;}
+        check(unknown_rejected,"unknown cancellation created a historical fence");
+        check(submit("unknown")=="accepted","new submission");terminal("unknown");
+        check(call("release \"unknown\"")=="released","query release");
         submit("release-retry");terminal("release-retry");
         fs::path session;
         for(const auto &entry:fs::directory_iterator(root/"master"))
             if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         check(!session.empty(),"missing release retry namespace");
-        const auto marker=session/".released-ids"/"release-retry";
-        check(fs::create_directory(marker),"cannot inject release marker failure");
+        const auto saved_session=session.string()+"-cleanup-fixture";
+        fs::rename(session,saved_session);
+        // Block access through the parent without relying on user permissions.
+        fs::create_symlink(session.filename(),session);
         bool rejected=false;
         try {call("release \"release-retry\"");} catch(const std::exception &){rejected=true;}
-        check(rejected && fs::exists(session/"release-retry"/"result.parquet"),"failed release deleted retained result");
+        check(rejected && fs::exists(fs::path(saved_session)/client.query_id("release-retry")/"result.parquet"),"failed release deleted retained result");
         rejected=false;
         try {call("open_result 1 \"release-retry\" \"cursor\" 2 512");}
-        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos;}
+        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos ||
+            std::string(e.what()).find("lease expired")!=std::string::npos;}
         check(rejected,"failed release allowed a new consuming cursor");
-        check(fs::remove(marker),"cannot repair release marker path");
-        check(call("release \"release-retry\"")=="released" && !fs::exists(session/"release-retry"),"release cleanup did not retry");
-        check(call("release \"release-retry\"")=="released","release retry lost idempotency");
+        check(fs::remove(session),"cannot repair cleanup fixture path");
+        fs::rename(saved_session,session);
+        const auto release_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(fs::exists(session/client.query_id("release-retry"))) {
+            check(std::chrono::steady_clock::now()<release_deadline,"release cleanup did not retry autonomously");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        // Files may disappear just before the registry entry is erased.
+        const auto registry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(call("diagnostics").find("\"release-retry\"")!=std::string::npos) {
+            check(std::chrono::steady_clock::now()<registry_deadline,"release registry cleanup deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        bool released_rejected=false;
+        try {call("release \"release-retry\"");}catch(const std::exception &){released_rejected=true;}
+        check(released_rejected,"released ID was still retained");
+        check(!fs::exists(session/".released-ids") && !fs::exists(session/".cancelled-ids"),"query lifecycle wrote control markers");
         check(call("submit_cursor_plan 1 \"remote-abandon\" 2 \"reader\" "+quote(wire))=="accepted","remote abandon submit");
         terminal("remote-abandon");
-        std::ifstream remote_marker(session/"remote-abandon/result-remote.txt");
+        std::ifstream remote_marker(test::remote_result_directory(client.query_id("remote-abandon"))/"result-remote.txt");
         std::string remote_magic,remote_query;unsigned remote_version=0;
         check(bool(remote_marker>>remote_magic>>remote_version>>std::quoted(remote_query)),"remote abandon marker");
-        const auto abandoned=read_remote_result(session/"remote-abandon",remote_query);
+        const auto abandoned=read_remote_result(test::remote_result_directory(client.query_id("remote-abandon")),remote_query);
         call("open_result 1 \"remote-abandon\" \"remote\" 2 512");call("fetch_batch 1 \"remote-abandon\" \"remote\" 0");
         const auto remote_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(call("diagnostics").find("\"remote-abandon\"")!=std::string::npos) {
             check(std::chrono::steady_clock::now()<remote_deadline,"abandoned remote consumer retained");
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        check(!fs::exists(session/"remote-abandon"),"expired remote consumer retained Master files");
+        check(!fs::exists(session/client.query_id("remote-abandon")),"expired remote consumer retained Master files");
         rejected=false;
         try {RpcClient(abandoned.front().owner,1000).download(abandoned.front().key,abandoned.front().bytes,root/"expired-remote.parquet");}
         catch(const NetworkError &){rejected=true;}
@@ -443,9 +475,22 @@ int main(){
         auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while(call("diagnostics").find("\"alive\"")!=std::string::npos){
             check(call("observe").find("CSPARK_OBSERVATIONS 2")==0,"observation protocol");check(std::chrono::steady_clock::now()<deadline,"abandoned result retained");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
-        check(call("release \"alive\"")=="released","expired result not marked released");
-        rejected=false;try{submit("alive");}catch(const std::exception &){rejected=true;}check(rejected,"expired query re-executed");
+        rejected=false;try{call("release \"alive\"");}catch(const std::exception &){rejected=true;}
+        check(rejected,"expired query ID remained live");
+        const auto expired_id=client.query_id("alive");
+        submit("alive");terminal("alive");
+        check(client.query_id("alive")!=expired_id,"new submission reused an expired query ID");
+        call("release \"alive\"");
         check(call("observe").find("\"alive\"")!=std::string::npos,"released execution observation lost");
+        // Never observe this execution before release. Its bounded retained
+        // diagnostic must still be rendered on the first client request.
+        submit("lazy-plan");terminal("lazy-plan");call("release \"lazy-plan\"");
+        const auto retained=ClusterClient(service.endpoint(),3000).observe();
+        bool described=false;
+        for(const auto &entry:retained.queries())if(entry.id()==client.query_id("lazy-plan")) {
+            described=entry.execution_plan().find("CSPARK_PLAN 1") == 0;
+        }
+        check(described,"first observation after release lost lazy execution plan");
         const auto before_gated=resolved.load();
         // The service now admits 64 independent planning callers. Fill that
         // capacity before asserting that an additional queued request expires.
@@ -476,7 +521,7 @@ int main(){
         observation_header>>magic>>version>>sampled>>count;check(version==2 && sampled>0 && count==16,"bounded observation count");
         check(observed.rfind("CSPARK_OBSERVATIONS 2 ",0)==0 && observed.find("\"bounded-19\"")!=std::string::npos &&
             observed.find("\"bounded-0\"")==std::string::npos,"observation history must be bounded");
-        std::cout<<"PASS submit-unknown cancellation fence, consumer renewal, killed-consumer reclamation, queued/running expiry and healthy recovery\n";
+        std::cout<<"PASS unknown-ID rejection, consumer renewal, killed-consumer reclamation, queued/running expiry and healthy recovery\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;
 }

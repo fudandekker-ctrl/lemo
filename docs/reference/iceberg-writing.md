@@ -2,7 +2,7 @@
 
 本文维护不可覆盖文件发布、格式元数据构建及旧 Catalog 操作的恢复/回收合同。旧 S3/Iceberg 计算与提交原型已经退出，新的业务写入由[内部表入口](../guides/tables/internal.md)提交；独立 iceberg-cpp 服务见[Iceberg 指南](../guides/tables/iceberg.md)。本文保留的恢复接口不能创建或重新执行历史 SQL 写入。
 
-支持范围以各 API 的固定前提为准，不能把历史局部“尚未完成”解释为整个项目现状。早期实现选择、阶段结果和原始命令见[历史快照](../history/iceberg-writing-snapshot-2026-10-27.md)。
+支持范围以各 API 的固定前提为准。
 
 ## 中断、冲突与清理约束
 
@@ -99,30 +99,13 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 `NetworkCoordinator::execute_table(plan)` 沿公共输出用途校验，只接受计划声明的表输出，复用现有 Attempt 选择、摘要核验和依赖丢失修复；不因写表另建调度权威或强制 SQL Gather。当前仅使用 TableOutput 声明表用途，详见[执行计划](protocols/execution-plan.md)。
 
-本地交接在 `table-output/selected.txt` 不可覆盖发布完整选中清单；旧远端发布计算入口已删除；历史文件仍按原 request/URI/回执核对。失败、取消或目录中存在部分文件都不表示交接完成，交接完成也不代表原生表提交。master 不创建普通中间输出镜像，不能沿旧镜像方案推断当前数据路径。
-
-当前 QueryService 直接使用 `execute_table` 返回的选中 ResultManifest 集合交接提交；无调用方的旧目录恢复读取器 `read_table_outputs` 已删除，不再提供从 selected.txt 自动恢复查询或提交的公共入口。已有文件、选中标记与持久提交回执仍保留。
-
-当前清单字段见[本地表交接清单](#本地表交接清单)；早期限制与故障反例保留在[历史交接说明](../history/iceberg-writing-snapshot-2026-10-27.md#选中-attempt-的文件交接)。
+QueryService 直接消费 `execute_table` 返回的 owned `ResultManifest` 集合，包含选中 Attempt 身份、数据路径、行数和字节数。Coordinator 仅暂存实际 Parquet 数据，不再生成本地 `selected.txt`、逐 Task manifest、`terminal.intent` 或 `publication.receipt`。取消与内存交接共用终态互斥锁；取消先赢则拒绝交接，交接完成也不代表表快照已提交。
 
 ## 本地表交接清单
 
-当前 [finish_table](../../src/master/query/coordinator.cpp) 仍发布 `table-output/selected.txt`，格式为 `CSPARK_TABLE_OUTPUTS 2`。它是现有本地发布标记，旧公共读取器已退役。字段顺序如下（结构示意）：
+当前清单是内存对象，不是目录协议。`finish_table` 在数据文件成功发布后，一次交出完整选中集合；部分目录不构成成功交接，也不能扫描目录认领旧数据。后续提交由 transaction 层按操作身份 prepare/seal/commit，Catalog 持久回执决定提交结果；master 不建立第二套本地提交记录。事务层现有持久日志、文件归属登记、提交未知重试和恢复接口保持。历史数据目录不由本项自动迁移或删除。
 
-```text
-CSPARK_TABLE_OUTPUTS 2
-query "原内部 query ID"
-schema "describe_schema 生成的完整目标 Schema"
-tasks N
-task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFEST_SHA256"
-...其余选中任务...
-```
-
-每项引用独立 manifest，manifest 中只允许一个表输出文件；数据文件和 manifest 都有单独字节数与 SHA-256 绑定。写入先不可覆盖发布数据与 manifest，再最后发布 selected.txt；没有选中标记的部分目录不能被推断为成功集合。取消与最终标记发布共用终态围栏，发布结果未知保留现场核对。
-
-旧读取器曾提供路径、身份和元信息指纹校验；删除后不再据此承诺目录重载能力。当前提交仍消费本次执行的选中集合并核对导入文件；不能通过修改清单版本号或扫描目录认领旧文件。已有目录的处置需按原操作身份和持久回执核对。
-
-本清单表示本地执行交接，不代表 Catalog 事务已提交；历史远端已发布对象走后述恢复接口和原生回执，不用这份本地布局代替远端所有权核验。
+对照 Spark 4.0.1 的 `FileCommitProtocol.commitJob(taskCommits)` 与 `FileFormatWriter.writeAndCommit`，采用计算侧返回内存提交消息、提交器拥有最终提交的交接方式；本项目继续使用原生 transaction/Catalog，不引入 Hadoop committer，也不改变表提交及恢复语义。上游故障测试未运行；本项目验证范围覆盖内存清单、取消与交接裁决、内部 INSERT 和提交确认未知。
 
 ## 原始 Parquet 导入接口
 
@@ -134,21 +117,15 @@ task "规范任务名.manifest" DATA_BYTES "DATA_SHA256" MANIFEST_BYTES "MANIFES
 
 `CSPARK_APPEND_FILES` / `CSPARK_OVERWRITE_FILES` 日志保存完整有序的源路径、行数、字节与摘要；已完成生成的恢复只核对保留输出，不再导入源文件。`CSPARK_APPEND_PUBLISHED` / `CSPARK_OVERWRITE_PUBLISHED` 保存 URI、行数、字节和 SHA-256，恢复检查同一请求对原对象的归属、持久回执及真实 Parquet 内容。
 
-原四个 S3 append/overwrite 提交 API、`NetworkCoordinator::execute_table_remote`、远端选中清单读取器及 Worker 新任务上传回调均已删除。新 SubmitTask 明确拒绝历史 `publication` 载荷。历史 `request.remote` 解码仅供回收使用；`reconcile-publication`、`release-publication` 及 previous-session 变体继续核对注册代、独占目录归属、Catalog 状态、回执和远端对象，不重新执行任务。
-
-有效测试直接验证存储条件 PUT、摘要、未知结果、取消与回执协调；Worker 回收测试构造历史制品后调用同一生产生命周期接口。它们不维护旧 SQL 写入或提交入口。本轮只完成静态核对与测试代码迁移，未编译或执行测试。
-
 ## 未生成操作日志时显式放弃
 
 `cspark reclaim-s3-request CATALOG REQUEST_ID` 仅依赖 Catalog 的持久写入状态、预留和回执，适用于 Worker 已上传、Coordinator 尚未生成 operation.txt 的失败。它显式将请求置为 Aborted，再取得无历史快照/在途写入引用的永久孤儿冻结清单，核验远端大小/SHA 并条件删除；需要完整的历史引用索引。未知请求、已提交请求和非 S3 预留拒绝处理。
 
 此命令以整个请求为单位放弃，不要求目录或 prefix；若请求已拥有远端操作日志，该日志也可作为无引用的已确认对象被回收。旧 reclaim-s3 则保留日志。没有回执的对象即使实际存在也保留，不根据前缀扫描或猜测所有权；请求记录和预留不会删除，重启后重复回收返回 already_absent。失败后请求可能已 Aborted，不能恢复为可提交状态。在途上传、未确认对象及副本释放仍按原身份单独核对，见[恢复指南](../guides/recovery.md)。
 
-历史操作经原生状态核对后，若仍需释放原 Worker 副本，可依据保留的历史任务身份与 request.remote 调用 `release-publication WORKER INCARNATION QUERY STAGE TASK ATTEMPT`。仅适用于原 Worker 仍存活、查询已关闭且提交和远端内容核验通过的情况；该命令不会关闭查询。旧进程副本使用 release-previous-publication，要求重启前后均使用独占目录锁版本，详见网络协议说明。
-
 ### 查询失败与原生提交核对
 
-查询重启续跑及 `commit-recovered-insert` CLI 已退役，不能从旧 job 目录、`insert.context` 或 selected 文件恢复查询执行权威。旧命令及其当时的约束只保留在[历史快照](../history/iceberg-writing-snapshot-2026-10-27.md#insert-recovery-context)。
+查询不支持重启续跑；job 目录、上下文或 selected 文件不能授权恢复查询执行。
 
 表格式原生提交与查询生命周期分开：已有完整生成日志的写入仍按本页 `resume-write` 契约核对 Catalog 状态、已确认对象及原始请求；该入口不重建缺失 Task 输出，也不恢复旧查询。没有完整日志或提交结果未知时，保留证据并按对应写入状态核对，不能猜测已提交或自动重跑。查询失败处理见[指南](../guides/recovery.md)。
 

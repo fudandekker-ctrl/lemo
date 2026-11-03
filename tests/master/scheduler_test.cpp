@@ -1,3 +1,4 @@
+#include "../scheduler_backend_fixture.hpp"
 #include <atomic>
 #include "../saved_artifact_fixture.hpp"
 #include "../schema_fixture.hpp"
@@ -294,13 +295,14 @@ void test_scheduling_boundary() {
         require(w.registration == "registration" && task == identity, "reservation identity changed");
         return ++reservations == 2;
     };
-    require(reserve_worker(candidates, 0, identity, hooks) == 3 && reservations == 2,
+    SchedulingOfferBatch offers(candidates), empty(std::vector<SchedulingCandidate>{});
+    require(reserve_worker(offers, 0, identity, hooks) == 3 && reservations == 2,
         "placement did not skip unavailable/full/rejected workers");
-    require(reserve_worker(candidates, 3, identity, {}) == 3, "placement rotation changed");
-    require(reserve_worker(candidates, 4, identity, {}) == 2, "placement wrap changed");
+    require(reserve_worker(offers, 3, identity, {}) == 3, "placement rotation changed");
+    require(reserve_worker(offers, 4, identity, {}) == 2, "placement wrap changed");
     hooks.reserve = [](const SchedulingWorker &, const TaskIdentity &) { return false; };
-    require(!reserve_worker(candidates, 0, identity, hooks), "admitted without reservation");
-    require(!reserve_worker({}, 0, identity, {}), "admitted without workers");
+    require(!reserve_worker(offers, 0, identity, hooks), "admitted without reservation");
+    require(!reserve_worker(empty, 0, identity, {}), "admitted without workers");
 }
 
 void test_task_scheduler_query_boundary() {
@@ -319,9 +321,9 @@ void test_task_scheduler_query_boundary() {
     rejects([] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, {}, {}); auto &scheduler = *scheduler_context; }, "missing scheduler callbacks");
     SchedulingHooks incomplete;
     incomplete.discover = [] { return std::vector<SchedulingWorker>{}; };
-    rejects([&] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, incomplete, callbacks); auto &scheduler = *scheduler_context; }, "partial resource hooks");
+    rejects([&] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, incomplete,cspark::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context; }, "partial resource hooks");
     ClusterRegistry registry;
-    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, registry.scheduling(), callbacks); auto &scheduler = *scheduler_context;
+    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, registry.scheduling(),cspark::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context;
     rejects([&] { scheduler.submit_tasks({0, 1}, {}); }, "dispatch before initialization");
     scheduler.initialize();
     rejects([&] { scheduler.initialize(); }, "repeated initialization");

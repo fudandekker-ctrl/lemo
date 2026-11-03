@@ -7,7 +7,7 @@ namespace cspark {
 enum class DependencyKind { Narrow, HashExchange, Gather, Broadcast, RangeExchange };
 } // namespace cspark
 
-// Native physical-plan derivation. These records never reconstruct a LocalPlan.
+// Native physical-plan derivation.
 
 namespace cspark::physical {
 struct RddTag;

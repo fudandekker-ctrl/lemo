@@ -466,6 +466,15 @@ void join_key_capability_contracts() {
     auto missing=fragment;missing.join_keys=false;fails([&]{(void)execute_fragment(missing);},"partition contract mismatch");
     const auto left_broadcast=serialize_native_broadcast_fragment(owner,graph,{fragment.partitioning->keys[0].port,fragment.partitioning->keys[1].port});
     require(execute_fragment(left_broadcast)==expected,"left broadcast changed the result bag");
+    for(const auto roles:{*broadcast.partitioning->broadcast,*left_broadcast.partitioning->broadcast}) {
+        const auto retained=serialize_native_broadcast_fragment(owner,graph,roles,true);
+        require(!retained.output_lineage.empty() && execute_fragment(retained)==expected,
+            "broadcast probe lineage changed execution");
+        for(const auto &lineage:retained.output_lineage)
+            require(lineage.source.port==roles.probe_port,"broadcast advertised build-side lineage");
+        auto forged=retained;forged.output_lineage[0].source.port=roles.build_port;
+        fails([&]{(void)execute_fragment(forged);},"output lineage differs");
+    }
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
@@ -559,6 +568,12 @@ void optimizer_contract(){
         require(config.IsOptimizerDisabled(type),"native optimizer off did not reach fixed kernel: "+name);
         cspark::set_native_optimizer_rule(options,name,true);cspark::apply_native_optimizer_options(config,options);
         require(!config.IsOptimizerDisabled(type),"native optimizer on did not restore stage: "+name);
+    }
+    for(bool enabled:{false,true}) {
+        cspark::set_native_optimizer_rule(options,"closed-input-pushdown",enabled);
+        cspark::apply_native_optimizer_options(config,options);
+        require(options.rules.at(cspark::NativeOptimizerRule::ClosedInputPushdown)==enabled,
+            "closed input control was not retained separately from kernel rules");
     }
     bool rejected=false;try{cspark::set_native_optimizer_rule(options,"collapse-project",false);}catch(const std::invalid_argument &){rejected=true;}
     require(rejected,"legacy rule was falsely mapped to a native optimizer stage");

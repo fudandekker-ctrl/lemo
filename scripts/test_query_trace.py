@@ -101,6 +101,18 @@ class QueryTraceTest(unittest.TestCase):
             (root/'gateway-timings.json').write_text('{}')
             self.assertIn('missing_spans:gateway-timings.json',summarize(root)['findings'])
 
+    def test_master_assigned_query_is_linked_through_operation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);query=root/'q-master-1';query.mkdir()
+            (query/'gateway-timings.json').write_text(json.dumps(dict(operation_id='operation',query_id='q-master-1')))
+            request=dict(kind='request',backend='b',request_id='r',message=81,begin_ns=1,
+                         dispatch_end_ns=3,end_ns=5,outcome='succeeded',delivery='sent',statement='',portal='')
+            link=dict(kind='link',backend='b',request_id='r',operation_id='operation',portal='',at_ns=2)
+            (root/'frontend-test.jsonl').write_text(json.dumps(request)+'\n'+json.dumps(link)+'\n')
+            server=load_server_trace(root)
+            self.assertEqual(server['query_requests'],{'q-master-1':{'r'}})
+            self.assertFalse(server['findings'])
+
 
 if __name__ == '__main__':
     unittest.main()

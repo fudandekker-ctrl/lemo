@@ -1,10 +1,10 @@
 # Task、原生片段、远端封装与结果协议
 
-Worker 只执行 NativeTaskFragment。C++ Stage/Task/Result 不再保存单值 TaskOperation 枚举或 operation 副本；protobuf 对应名称仍保留操作码 9，文本仍固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。这些线格式常量不表示 LocalPlan 图能力。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
+Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
 
-Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。旧图类型、codec 和执行器已删除。
+Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-旧 Task v1～v5 不再读取。编解码实现仅保留原生 v6～v36（v27 已退役）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；旧 SQL/LocalPlan 的可选载荷和表输出格式分支已删除。旧 LocalPlan 发布请求保存在 request.remote 时，其核对/释放会在解码边界失败，保留原恢复目录和数据，不自动迁移或删除。仅保留原生 Task/Remote/Result 的既有编码、规范化及版本门禁；这不改变其他表/Catalog 的回执格式。
+Task 编解码支持原生 v6～v36（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -172,10 +172,6 @@ Result 前缀和相同执行身份后是 operation、可选 table_output 标志�
 Remote v8 的 input_sha256 保存所有 Exchange 输入索引和选中完整块 SHA-256；broadcast_inputs 仅决定缓存资格，且必须与对应输入摘要一致。广播标记要求完整 Exchange 文件，不与 URI、empty 或 range 混用。Worker 下载后核对字节与摘要，失败按对应索引报告 FetchFailed。恢复对全部输入摘要核对选中回执，对广播资格另外核对原消费端口。网络使用 `Worker.SubmitTaskRequest` 的结构化 RemoteTask/TaskSpec/NativeTaskFragment；本节文本编码仅用于本地保存与检查点。
 
 有证明且具有缓存资格的完整 payload 才可按既有容量和生命周期规则复用；普通 Exchange 即使不缓存，也必须下载后核对选中摘要。旧保存格式的解码不构成匹配新网络服务的执行保证。
-
-## 旧格式明细与证据
-
-历史 v1 文本示例、逐版本节点布局和验收入口保留在[协议历史快照](../../history/task-protocol-snapshot-2026-10-27.md)。其中旧 Task 4 准入、Gather 限制和“未验证”描述属于对应基线；当前门禁以上表和源码为准。验证选择见[测试规则](../../testing/README.md)。
 
 ### Task v11 局部 Top-N 候选配对
 
@@ -456,7 +452,9 @@ Task 最低能力为 29，格式 20 不能降为 Task 28 或伪装其他 scope�
 
 ## 格式21：直接输出列来源与 Task30
 
-在可利用 Hash 属性的 Filter/Project 和 Inner Join 片段中，`output_lineage` 按输出字段记录直接输入 `(port, field)`，只保留类型不变的直接列；不是对任意表达式或外连接的等价声明。格式21要求非空、唯一且类型匹配的来源，保存文本及 Protobuf 字段22携带相同内容。Task校验沿 Narrow 来源追到真实 HashExchange，对照键和逐任务桶归属；Worker恢复原生树后重新推导来源并精确核验。缺失/伪造证明、错误桶归属或降为Task29均拒绝。格式21最低Task30，旧格式的最低能力保持不变。开关边界见[优化器合同](../optimizer-framework.md#已有单键-hash-分区利用)。
+在可利用 Hash 属性的 Filter/Project、Inner Hash Join 和 Inner Broadcast Join 片段中，`output_lineage` 按输出字段记录直接输入 `(port, field)`，只保留类型不变的直接列；不是对任意表达式或外连接的等价声明。格式21要求非空、唯一且类型匹配的来源，保存文本及 Protobuf 字段22携带相同内容。Task校验沿 Narrow 来源追到真实 HashExchange，对照键和逐任务桶归属；Worker恢复原生树后重新推导来源并精确核验。缺失/伪造证明、错误桶归属或降为Task29均拒绝。格式21最低Task30，旧格式的最低能力保持不变。开关边界见[优化器合同](../optimizer-framework.md#已有单键-hash-分区利用)。
+
+广播的格式21只允许记录 probe 端口的直接列，禁止借用 build 侧分布；Worker 重证实际原生 Inner Join 的列来源，后续 Hash 消费者沿真实 probe 读取追溯原桶。格式字段和 Task30 最低能力不变，旧实现不能据相同格式编号推断已支持广播血缘，部署仍须匹配固定原生构建。
 
 ## 格式22：窄依赖 Map 与 Task31
 
@@ -478,9 +476,9 @@ ExecutionPlan 首批只允许一个共享 read_group：全部端口为 Shuffle�
 
 ### Task v34 复合 Hash 键
 
-Task 输出和 Stage Exchange 的 `key_fields` 是有序字段 ID 列表，仅用于至少两列的 Hash；此时 `key_field` 必须为 0。单列 Hash 与 Range 沿用 `key_field`，Single 禁止两种键表示。每列须属于输出 Schema；Protobuf `TaskOutputPort.key_fields` 使用字段 6。Task34 保持 main 的原生片段专用信封，不恢复已退休的 LocalPlan 或 `native_task` 分支；输出 port 后追加键数与有序键 ID。格式23/Task32 和格式24/Task33 的原有非复合编码不变。复合输出或多键 HashAggregate 输入要求 Task34，旧 Worker 不得接收。
+Task 输出和 Stage Exchange 从运行时到文本及 Protobuf 都只使用有序 `key_fields` 列表：Single 为空，单列 Hash/Range 一列，复合 Hash 多列。文本输出端口统一保存 port、layout、buckets、partition、键数量和键 ID，不再按 Task 版本切换键表示。Protobuf 只使用 `TaskOutputPort.key_fields`（字段 6），不声明或转换标量 `key_field`；未知输出端口字段明确拒绝。每列须属于输出 Schema，列表大小、Hash 键顺序及 Range 单列约束继续校验。Task 的计算能力版本门禁保持，不承担旧键编码兼容。
 
-ExecutionPlan17 同步保存 Exchange 与输出端口的键列表，保留 main 对退休计划字段的拒绝。分桶沿固定 DuckDB 有序 Hash/CombineHash 和原始桶数的 unsigned modulo；AQE 只能修改桶读集合，不能缩短 Hash 元组。输入校验继续比较完整有序键列表、类型、块覆盖、唯一消费者及计算片段证明。来源与机制边界见[物理 Hash 合同](../../design/physical-plan.md)。
+ExecutionPlan v18 同样直接保存键列表。分桶沿固定 DuckDB 有序 Hash/CombineHash 和原始桶数的 unsigned modulo；AQE 只能修改桶读集合，不能缩短 Hash 元组。输入校验继续比较完整有序键列表、类型、块覆盖、唯一消费者及计算片段证明。来源与机制边界见[物理 Hash 合同](../../design/physical-plan.md)。
 
 
 ## 格式25：局部排名候选与 Task35

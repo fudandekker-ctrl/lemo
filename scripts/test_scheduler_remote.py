@@ -79,8 +79,17 @@ class RemoteScheduler(unittest.TestCase):
                 time.sleep(.25)
             self.fail('endpoint startup deadline: ' + name)
 
+        query_ids = {}
         def cli(*args):
-            return docker(master, ['exec', names['master'], '/release/cspark', *map(str, args)])
+            label=None
+            if args[0]=='cluster-submit':
+                label=args[2];args=(*args[:2],*args[3:])
+            elif args[0] in ('cluster-status','cluster-result','cluster-cancel','cluster-release'):
+                args=(*args[:2],query_ids.get(args[2],args[2]),*args[3:])
+            text=docker(master, ['exec', names['master'], '/release/cspark', *map(str, args)])
+            if label is not None:query_ids[label]=text.split('query_id=',1)[1].splitlines()[0]
+            for label,identity in sorted(query_ids.items(),key=lambda pair:len(pair[1]),reverse=True):text=text.replace(identity,label)
+            return text
 
         def members():
             text = cli('cluster-members', address)
@@ -163,7 +172,8 @@ class RemoteScheduler(unittest.TestCase):
                 checked = docker(master, ['exec', names['master'], '/release/fixture', '--check-result', path, str(tasks)])
                 self.assertEqual(checked, 'verified_rows=' + str(tasks))
             # Actual grants, rather than completion order, establish FIFO.
-            logs = output(config, master, ['sh', '-c', 'cat ' + remote + '/state/master/session-*/scheduling.log'])
+            logs = output(config, master, ['sh', '-c', 'cat ' + remote + '/state/master/logs/scheduling.log'])
+            for label,identity in sorted(query_ids.items(),key=lambda pair:len(pair[1]),reverse=True):logs=logs.replace(identity,label)
             grants = [shlex.split(line) for line in logs.splitlines()]
             selected = [row for row in grants if len(row) >= 7 and row[3] in ids]
             order = [row[3] for row in selected]

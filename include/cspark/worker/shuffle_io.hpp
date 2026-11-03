@@ -7,6 +7,7 @@
 #include <memory>
 
 namespace cspark {
+namespace worker_detail {struct ShuffleInputBlock;}
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
@@ -25,7 +26,7 @@ struct MaterializedShuffleBlock {
 };
 // Called after local Task acceptance, before any remote artifact is published.
 // Direct preserves final bucket files without copying. Consolidated optionally
-// packs multi-bucket LocalPlan Hash/Range ports without decoding payloads.
+// packs multi-bucket Task Hash/Range ports without decoding payloads.
 // The returned index follows manifest order. Single/table/legacy files stay whole.
 // A failure leaves the Attempt unpublished; the caller owns task-directory cleanup.
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
@@ -61,6 +62,7 @@ struct ShuffleReadRequest {
     RemoteFile source;
     std::filesystem::path destination;
     std::string expected_sha256 = {};
+    std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
 };
 struct BroadcastInputLease {
     std::filesystem::path path;
@@ -76,6 +78,8 @@ public:
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled);
     bool release_query(const std::string &query);
+    // Retry failed unpublished loads; active readers and valid cache entries stay retained.
+    bool reap_failed();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

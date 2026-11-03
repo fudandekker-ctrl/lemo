@@ -217,7 +217,7 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
 }
 ScanPlanner::ScanPlanner(CatalogClient &catalog, const TableFormat &format, const FileIO &io)
     : catalog_(catalog), format_(format), io_(io) {}
-PlannedScan ScanPlanner::pin(const std::string &table, std::optional<int64_t> revision) const {
+PlannedScan ScanPlanner::plan(const std::string &table, std::optional<int64_t> revision) const {
     return format_.plan(catalog_.load(table, revision), io_);
 }
 } // namespace cspark

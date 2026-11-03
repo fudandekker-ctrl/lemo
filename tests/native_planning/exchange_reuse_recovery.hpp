@@ -1,3 +1,4 @@
+#include "../scheduler_backend_fixture.hpp"
 #pragma once
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
@@ -7,11 +8,11 @@
 namespace cspark::test {
 // Test Worker at the SchedulerBackend boundary: use the production compiled
 // graph and output tracker, but control fault ordering without sleeps or disk races.
-class ExchangeRecoveryWorker final : public SchedulerBackend {
+class ExchangeRecoveryWorker final : public cspark::test::SchedulerBackendFixture {
 public:
     enum class Fault { Fetch, CancelBeforeRepair, CancelRunningRepair };
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "reuse-test-worker", true, 64,
-        "reuse-test-registration", true, false, false, 36}};
+        "reuse-test-registration", true, false, false, WorkerInventory{}.task_protocol}};
     std::map<std::string, RemoteTask> requests;
     std::set<std::string> active, cancelled;
     uint32_t producer = 0, producer_task = 0;
@@ -116,7 +117,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         };
         callbacks.event = [](const auto &) {};
         TaskSchedulerImpl scheduler_owner;
-        auto scheduler_context = scheduler_owner.create_query("reuse-recovery", {}, {}, callbacks, std::move(backend));
+        auto scheduler_context = scheduler_owner.create_query("reuse-recovery", {}, {},cspark::test::with_dispatch(callbacks), std::move(backend));
         auto &scheduler = *scheduler_context;
         scheduler.initialize();
         unsigned invalidations = 0, turns = 0;

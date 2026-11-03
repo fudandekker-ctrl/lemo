@@ -125,40 +125,37 @@ Iceberg v2 路径为：固定 snapshot → 读取 manifest list → 裁剪并读
 
 #### 描述、版本与读取持有
 
-必须区分三种信息：普通 Table 描述用于发现和绑定；`SourceSnapshot` 是固定版本的值引用；来源读取持有用于阻止相应文件被回收。版本引用可以复制进计划，持有的释放责任不能因复制而转移。读取 pin、Query 消费租约、Worker 结果保留及输入缓存持有分别管理，任一种到期或释放都不隐含其他种类已退出。
+普通 Table 描述用于发现和绑定；`SourceSnapshot` 固定本次执行的来源版本；TM 内部的 pin 防止对应文件被回收。pin 的身份、持有记录和释放条件完全归 TM，调用方只使用 transaction ID 及事务接口。复制版本描述不会转移事务生命周期责任。Query 消费租约、Worker 结果保留和输入缓存分别管理自身资源。
 
-`read_context` 返回可复制的绑定描述。正常 PG 在取得绑定描述、生成映射 DDL 或首次执行刷新时都可能调用它；独立元信息来源在此使用无 pin、无文件扫描的 `DescribeTable`，类型推导通过 `DescribeTableVersion` 读取已绑定版本的 Schema。执行规划由入口注入的来源适配按指定 revision 调用 `acquire`，先持久固定版本，再规划扫描。QueryService 和 Worker 只消费描述与固定输入，不管理读取保护。
+`read_context` 返回可复制的绑定描述。独立元信息来源使用不开始事务、不扫描文件的 `DescribeTable`；类型推导通过 `DescribeTableVersion` 读取已绑定版本的 Schema。执行来源适配按指定 revision 调用 `begin_read_transaction`，取得事务内固定的表快照、Schema 与文件集合；计算计划仅接收来源描述，不携带 transaction ID 或内部 pin 身份。
 
 #### 当前来源的保护与退出方式
 
 | 来源路径 | 固定与保护依据 | 退出边界 |
 |---|---|---|
-| 普通本地/共享文件 | 注册文件集合及 Schema；执行按固定文件/范围读取，依赖来源在查询期间不可变 | 没有事务读取 pin；任务私有副本可清理，来源文件不能由 Query 清理删除 |
-| 自有内部表 | Catalog 固定 revision，自有元信息固定文件集合；历史快照及引用永久保留 | 当前不需要逐读者租约保护历史文件；Query 结束不触发历史快照过期，详见[内部事务读取与回收](internal-transactions.md#读取与回收) |
-| 既有 Catalog/ScanPlanner Iceberg | `pin` 读取一次 CatalogSnapshot 并解析固定元信息，方法名不表示建立持久读者记录 | 外部文件保留仍依赖该路径的不可变及保留约定，不能据 SourceSnapshot 推导 GC 保护 |
-| 独立元信息服务的 Iceberg | `acquire(read_id, revision)` 原子固定 metadata 并持久登记 pin；相同活跃身份确认原版本，释放后不可复用 | 无自动过期；显式管理接口可 release，resident 执行规划的来源适配取得并保守保留 pin。具体服务行为及限制见[读取保护](../guides/tables/iceberg.md#读取保护与回收) |
+| 普通本地/共享文件 | 注册文件集合及 Schema；执行按固定文件/范围读取，依赖来源在查询期间不可变 | 任务私有副本可清理，来源文件不能由 Query 清理删除 |
+| 自有内部表 | Catalog 固定 revision，自有元信息固定文件集合；历史快照及引用永久保留 | 当前无需逐读者租约保护历史文件，见[内部事务读取与回收](internal-transactions.md#读取与回收) |
+| Catalog/ScanPlanner Iceberg | `ScanPlanner::plan` 加载指定 CatalogSnapshot 并解析固定元信息 | 文件保留依赖该来源的不可变及保留约定 |
+| 独立元信息服务的 Iceberg | 单表只读事务原子固定 metadata，TM 内部登记私有 pin | 显式提交或回滚由 TM 原子结束事务并释放其保护；执行入口暂时保留活跃事务，不自动到期 |
 
-本表不把 Hudi、远程 Catalog 或只读外部目录描述归入同一保护模型；这些路径的执行读取和 cleaner 约束须按各自适配核对。固定版本、数据可重读和文件不会被删除是不同保证。
+Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原生适配核对，不归入上述单表只读事务。多来源分别固定版本，不构成同一时刻的跨表一致快照。
 
 #### 从绑定到执行的生命周期
 
-1. **绑定与准备。** frontend 保存来源 Schema/字段和版本描述，PG 缓存只拥有可复制的描述。绑定描述不建立独立元信息读取 pin；多来源执行规划部分成功后失败时，已取得的持有仍保守保留。描述不匹配要拒绝，不能静默换类型或把不可达当空表。
-2. **首次执行。** 网关刷新各来源及可选写入目标的版本，核对原 Schema，再提交固定计划。master 按指定 revision 重新解析来源，并在规划入口核对 table ID、metadata URI、Catalog revision 和 snapshot ID；不能只核对名称或当前表头。多表刷新没有统一读时点。
-3. **执行、重试与 AQE。** 仅供类型分析的模板允许 Schema/版本描述，不要求执行文件集合，也不能进入执行；真正执行的计划仍要求固定文件、对象或已知空源。Worker 只消费派发的精确文件/范围。Task 重试、依赖补算和 AQE 沿用原固定域，不再次请求 latest。首次执行前的刷新与执行中的重试不是同一种操作；Portal 后续取批继续同一查询。
-4. **结束与清理。** PG 上下文释放只销毁本地描述；Query 的取消、release 与消费过期只按查询/结果契约清理。读取保护归来源适配及 TM，QueryService 不保存 read_id、不续租、不释放，也不承接其恢复责任；当前执行取得的独立元信息 pin 保守保留。master 退出也不清除持久 pin；表服务能恢复 pin 不表示 master 能恢复查询。
+1. **绑定与准备。** frontend 保存来源 Schema/字段与版本描述，不开始读取事务。描述不匹配须拒绝；描述失败不能解释为空表。
+2. **首次执行。** 网关刷新来源及写入目标版本、核对 Schema，再提交固定计划。入口按指定版本开始单表只读事务并核对 table ID、metadata URI、revision 和 snapshot ID。
+3. **执行、重试与 AQE。** Worker 只消费精确文件/范围；Task 重试、依赖补算及 AQE 沿原固定域，不读取 latest，也不参与 TM 内部保护管理。
+4. **事务结束。** 调用方只通过 commit_read_transaction/abort_read_transaction 结束只读事务。TM 根据内部映射更新事务终态和 pin；相同终态重放幂等，冲突终态及结束后重新开始均拒绝。事务调用方须先确认相关读取已经退出，不能以网络回复丢失推断事务结束或允许删文件。
 
 #### 自动释放的目标与尚未闭合处
 
-当前只区分无持有的绑定描述与执行读取持有，不实现通用只读事务、自动租约或超时回收。读取保护的权威及其未来生命周期归 TM；来源适配负责调用原生接口，不在计算角色中维护第二套保护状态。
+pin 机制封装在 TM 内部；来源适配只知道单表只读事务及返回的固定快照。QueryService、调度器、Worker 和 frontend 不保存事务身份或 pin，不承担事务续租、释放及恢复责任。
 
-- QueryService 不持有 pin 列表、read_id、续租线程、释放队列或事务恢复记录。
-- master 规划只使用固定来源描述；Worker 按文件/范围执行及响应取消，不查询 TM 或处理事务超时。
-- Task 重试、依赖补算及 AQE 沿原固定版本；描述不等于保护，不能因为复制 SourceSnapshot 就转移释放责任。
-- 独立元信息执行规划暂时保守保留 pin；不自动过期，不启用受保护历史快照或文件的 GC。已有明确的来源管理接口保持边界。
+当前没有通用只读事务协调、自动租约或超时回收。resident 执行入口暂时保留活跃只读事务；多来源规划部分失败或 master 退出也不自动结束它们。已有保护记录继续保留，不自动迁移或解除。未来事务终态、续租、执行资格围栏和延迟回收应在 TM 的生命周期合同内闭合，不能仅凭 Query 终态或超时删除数据。
 
-将来如加入自动回收，应在 TM 内讨论获取幂等、终态围栏、续租、Worker 执行资格及延迟删除；不能仅按 Query 终态或超时时间授权删除数据，也不将这些职责移交 QueryService。
+职责对照实际读取固定 PostgreSQL 17.4 的 [snapmgr.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/time/snapmgr.c) 中 GetTransactionSnapshot/AtEOXact_Snapshot：事务内部登记并在结束时解除快照引用；[transactions.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/transactions.sql) 提供 BEGIN/COMMIT/ABORT 的状态边界。采用事务拥有快照保护及终态负责释放的分工；cspark 使用自有持久身份、SQLite 原子状态转换和单表固定版本，不引入 PG 事务进程、MVCC 可见性或跨表隔离。未运行本项目及上游测试。
 
-调用链、静态证据和未验证场景见[固定读取生命周期参考](../reference/scan-planning.md#固定读取上下文的生命周期核对)。
+调用链见[固定读取生命周期参考](../reference/scan-planning.md#固定读取上下文的生命周期核对)，管理接口见[读取事务](../guides/tables/iceberg.md#读取保护与回收)。
 
 参考源码固定为 Doris `7126cf65d96ebc43fce0906f51e92c1a2ccf24a6` 的 [CatalogMgr](https://github.com/apache/doris/blob/7126cf65d96ebc43fce0906f51e92c1a2ccf24a6/fe/fe-core/src/main/java/org/apache/doris/datasource/CatalogMgr.java)、同目录的 InternalCatalog/ExternalCatalog/ExternalDatabase/ExternalTable，以及 catalog/Database；Iceberg `75f9451d9e82500588d3ea075e301810b302a0ff` 的 [PartitionSpec](https://github.com/apache/iceberg/blob/75f9451d9e82500588d3ea075e301810b302a0ff/api/src/main/java/org/apache/iceberg/PartitionSpec.java)、同目录的 PartitionField 与 core/TableMetadata。它们固定本节源码考察依据，不替换既有运行依赖，也不代表整体移植。Doris 的 Tablet、Replica、原生存储版本及数据索引不在本次模型范围。
 
@@ -172,7 +169,7 @@ Iceberg v2 路径为：固定 snapshot → 读取 manifest list → 裁剪并读
 
 管理变更的显式 operation ID 在服务 root 内全局唯一，与 TM 操作身份分离；规范化参数、目录变更和成功回执在同一 SQLite 事务提交。同身份同参数重放成功，不同参数报 Conflict；失败不留下成功回执，结果未知通过原身份重放确认。Namespace 属性整体替换，内部 exists 及影响存储位置的 location 禁止设置。最后一个 Catalog 禁止卸载，防止重启隐式重建。目录改名与卸载不得遗留 Namespace、表或事务证据；Namespace 删除不级联，存在表、读写历史证据时拒绝。
 
-表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM acquire 的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表删除/改名、Schema DDL、PG 自动发现、SQL DDL、GC 和 HA 留待后续。
+表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM 只读事务的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表删除/改名、Schema DDL、PG 自动发现、SQL DDL、GC 和 HA 留待后续。
 
 <a id="7-内部事务表与外部表访问"></a>
 ## 内部事务表与外部表访问

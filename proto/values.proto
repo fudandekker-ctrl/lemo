@@ -63,7 +63,7 @@ message TaskOutputPort {
   OutputLayoutValue layout = 2;
   uint32 buckets = 3;
   uint32 partition = 4;
-  uint32 key_field = 5;
+  reserved 5;
   repeated uint32 key_fields = 6;
 }
 message TableOutput {
@@ -182,11 +182,6 @@ message RemoteFile {
   string fallback_key = 5;
   InputOriginValue origin = 6;
 }
-message RemoteTableWrite {
-  Endpoint catalog = 1;
-  string request_id = 2;
-  string uri = 3;
-}
 message InputDigest {
   uint32 index = 1;
   string sha256 = 2;
@@ -194,7 +189,8 @@ message InputDigest {
 message RemoteTask {
   TaskSpec spec = 1;
   repeated RemoteFile files = 2;
-  RemoteTableWrite publication = 3;
+  reserved 3;
+  reserved "publication";
   string registration = 4;
   reserved 5;
   reserved "native_write";

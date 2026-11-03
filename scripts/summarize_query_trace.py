@@ -152,7 +152,7 @@ def summarize(directory, worker_roots=()):
         if request['end_ns']>request['dispatch_end_ns']:
             span('pg', 'response_pending',request['dispatch_end_ns'],request['end_ns'])
     return dict(version=2, query_id=query, execution_id=execution_id, boundary='server_request',
-                outcome=service.get('outcome',lifecycle.get('outcome','unknown')),
+                outcome=service.get('outcome',lifecycle.get('outcome',gateway.get('outcome','unknown'))),
                 complete=not findings, components=components, findings=findings,
                 server_requests=sorted(request_ids), clock_alignment='not_cross_host_verified',
                 traceEvents=sorted(events,key=lambda e:e['ts']),

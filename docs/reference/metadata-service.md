@@ -2,11 +2,17 @@
 
 本页描述第一段实现；目标能力见[设计第 6 节](../design/metadata.md#6-元信息服务)。首段实现及兼容规则保留；本地外部 Iceberg/Hudi 元信息连接器见[外部目录](../guides/tables/external-catalog.md)。不增加外部分区数据读写、索引或事务算法。
 
+## 单表只读事务协议
+
+`BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id 和 revision，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。
+
+事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
+
 ## 类型化服务接口
 
 内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 CSPARK_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。
 
-按版本类型推导要求客户端与元信息服务配套更新；不回退到 acquire 完成描述，以免重新引入绑定 pin。
+按版本类型推导要求客户端与元信息服务配套更新；描述接口不开始只读事务。
 
 名称、集合数量、Schema 和布局仍校验。描述不读取 manifests 或数据文件，不建立读取 pin。领域错误通过 gRPC 状态传递，客户端保留原 MetadataErrorCode；PermissionDenied 仍不代表已经实现认证。
 
