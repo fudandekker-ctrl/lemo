@@ -357,13 +357,14 @@ struct NetworkCoordinator::Impl {
         return selected;
     }
 
-    fs::path execute(const ExecutionPlan &original_plan) {
+    fs::path execute(const ExecutionPlan &original_plan, std::shared_ptr<const ExecutionPlanSnapshot> definition) {
         auto phase_start = std::chrono::steady_clock::now();
         auto setup_trace=intervals.scope("setup");
         auto validation_trace=intervals.scope("setup_validation");
         check_cancelled();
         check(!used, "coordinator instances run one query only");
-        auto active_plan = make_plan_snapshot(original_plan, query);
+        check(!definition || definition->query() == query,"execution definition belongs to another query");
+        auto active_plan = definition ? std::move(definition) : make_plan_snapshot(original_plan, query);
         const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
         validate_output_action(*active_plan, table_mode);
         if (remote_result) {
@@ -399,7 +400,7 @@ struct NetworkCoordinator::Impl {
             std::map<uint32_t, const PlanTask *> tasks;
             for (const auto &task : planned.tasks) {
                 auto &base = task_bases[{planned.id, task.native_variant}];
-                if (!base) base = std::make_shared<const StageTaskBase>(planned, task.native_variant);
+                if (!base) base = active_plan->task_base(planned.id,task.native_variant);
                 bases.emplace(task.native_variant, base);
                 tasks.emplace(task.id, &task);
             }
@@ -523,7 +524,7 @@ struct NetworkCoordinator::Impl {
                                 (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
                                     revised->table_output->schema==previous.table_output->schema));
                             if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
-                                base=std::make_shared<const StageTaskBase>(*revised,task.native_variant);
+                                base=candidate.snapshot->task_base(revised->id,task.native_variant);
                             }
                             const auto spec=base->bind(task,{query,revised->id,task.id,0},"/network/output");
                             if(!task_scheduler->supports_task_locked(spec))return false;
@@ -885,7 +886,7 @@ struct NetworkCoordinator::Impl {
 NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
     : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler))) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
-fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
+fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<const ExecutionPlanSnapshot> snapshot) {
     const auto started = std::chrono::steady_clock::now();
     const auto cpu_before = Impl::process_cpu();
     const char *outcome="failed";
@@ -900,7 +901,7 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
             Impl::process_cpu(),std::strcmp(outcome,"failed")==0 && impl_->cancelled.load()?"cancelled":outcome);
     });
     try {
-        const auto result = impl_->execute(plan);
+        const auto result = impl_->execute(plan,std::move(snapshot));
         auto cleanup_trace=impl_->intervals.scope("cleanup");
         impl_->cleanup();
         cleanup_trace.stop();outcome="succeeded";
@@ -927,11 +928,15 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan) {
     }
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery) {
+    return execute_result_impl(plan,delivery,{});
+}
+DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan &plan,
+    QueryResultDelivery delivery, std::shared_ptr<const ExecutionPlanSnapshot> snapshot) {
     check(delivery == QueryResultDelivery::LocalFile || delivery == QueryResultDelivery::RemotePartitions,
         "unknown query result delivery");
     check(!impl_->table_mode, "query delivery cannot publish a table handoff");
     impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
-    auto artifact = run(plan);
+    auto artifact = run(plan,std::move(snapshot));
     if (impl_->remote_result) check(impl_->remote_result_published && !impl_->remote_result_files.empty(), "remote execution did not publish its files");
     auto receipt=impl_->remote_result?impl_->remote_result_receipt:fingerprint_local_file(artifact);
     return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256)};
@@ -940,6 +945,14 @@ DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &pla
     impl_->physical_plan=plan.adaptive;
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     return execute_result(static_cast<const ExecutionPlan &>(plan),delivery);
+}
+DeliveredQueryResult NetworkCoordinator::execute_result(std::shared_ptr<const ExecutionPlanSnapshot> plan,
+    std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery) {
+    check(bool(plan),"missing execution definition");
+    impl_->physical_plan=std::move(adaptive);
+    struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
+    // Keep the argument owner alive while run borrows its plan reference.
+    return execute_result_impl(plan->plan(),delivery,plan);
 }
 fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
     return execute_result(plan,QueryResultDelivery::LocalFile).artifact;
@@ -950,6 +963,12 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
 std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan) {
     impl_->table_mode = true;
     run(plan);
+    return impl_->table_outputs;
+}
+std::vector<ResultManifest> NetworkCoordinator::execute_table(std::shared_ptr<const ExecutionPlanSnapshot> plan) {
+    check(bool(plan),"missing execution definition");
+    impl_->table_mode = true;
+    run(plan->plan(),plan);
     return impl_->table_outputs;
 }
 bool NetworkCoordinator::request_cancel(bool before_table_commit) { return impl_->request_cancel(before_table_commit); }

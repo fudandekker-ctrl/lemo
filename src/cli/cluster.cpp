@@ -1,3 +1,4 @@
+#include "cspark/common/planning_trace.hpp"
 #include "cspark/client/cluster.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
@@ -178,7 +179,7 @@ bool run_cluster_cli(int argc,char **argv) {
             };
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower = [fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
-                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read);
+                const auto fixed=cspark::trace_planning_call("planning.resolve_sources",[&]{return fixed_sources(plan,principal,SourceAccess::Read);});
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.auto_broadcast=auto_broadcast;
                 native_options.state_aggregates=state_aggregates;

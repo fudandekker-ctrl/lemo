@@ -125,8 +125,8 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     return validate_typed_execution_plan(plan);
 }
 
-std::string describe_plan(const ExecutionPlan &plan) {
-    const auto order = validate_plan(plan);
+static std::string describe_plan_impl(const ExecutionPlan &plan, const std::vector<uint32_t> &order,
+    const ExecutionPlanSnapshot *definition = nullptr) {
     std::ostringstream out;
     out << "CSPARK_PLAN 1\npartitions " << plan.partition_count << "\nrule " << "duckdb_hash_2_0_0" << "\nresult_stage " << plan.result_stage << '\n';
     if (!plan.strategy_reason.empty()) out << "strategy " << std::quoted(plan.strategy_reason) << '\n';
@@ -140,9 +140,16 @@ std::string describe_plan(const ExecutionPlan &plan) {
             << std::quoted(describe_schema(stage.table_output->schema)) << '\n';
         out << "stage " << id;
         if (stage.native_fragment) {
-            auto protocol=native_task_protocol(*stage.native_fragment);
-            for(const auto &task:stage.tasks)protocol=std::max(protocol,required_task_protocol(
-                plan_task_spec(plan,stage,task,{"explain",stage.id,task.id,0},"/explain")));
+            auto protocol=definition ? definition->task_base(stage.id,0)->required_protocol() : native_task_protocol(*stage.native_fragment);
+            std::map<uint32_t,std::shared_ptr<const StageTaskBase>> bases;
+            for (const auto &task : stage.tasks) {
+                auto base = bases.find(task.native_variant);
+                if (base == bases.end()) base = bases.emplace(
+                    task.native_variant,definition ? definition->task_base(stage.id,task.native_variant) :
+                        std::make_shared<const StageTaskBase>(stage,task.native_variant)).first;
+                protocol = std::max(protocol,required_task_protocol(
+                    base->second->bind(task,{"explain",stage.id,task.id,0},"/explain")));
+            }
             out << " native_fragment\nformat " << stage.native_fragment->format_version
                 << " scope " << unsigned(stage.native_fragment->partitioning.scope) << '\n'
                 << "required_task_protocol " << protocol << '\n';
@@ -196,4 +203,10 @@ std::string describe_plan(const ExecutionPlan &plan) {
     return out.str();
 }
 
+std::string describe_plan(const ExecutionPlan &plan) {
+    return describe_plan_impl(plan,validate_plan(plan));
+}
+std::string describe_plan(const ExecutionPlanSnapshot &plan) {
+    return describe_plan_impl(plan.plan(),plan.topological_order(),&plan);
+}
 } // namespace cspark

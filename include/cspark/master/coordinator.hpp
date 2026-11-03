@@ -34,6 +34,10 @@ public:
     ~NetworkCoordinator();
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
+    // Share an already validated query-owned definition; never re-admit a
+    // different query or borrow mutable caller storage.
+    DeliveredQueryResult execute_result(std::shared_ptr<const ExecutionPlanSnapshot> plan,
+        std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery);
     std::filesystem::path execute(const CompiledQuery &plan);
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Requires a table-output result stage. Preserves one
@@ -41,6 +45,7 @@ public:
     // Success returns an owned in-memory selection after normal Worker cleanup;
     // transaction/Catalog owns durable registration and commit.
     std::vector<ResultManifest> execute_table(const ExecutionPlan &plan);
+    std::vector<ResultManifest> execute_table(std::shared_ptr<const ExecutionPlanSnapshot> plan);
     // May run concurrently with execute. True means cancellation is accepted
     // (including repeated cancellation); false means publication or failure already
     // won the terminal decision. Callers must preserve that execution outcome.
@@ -55,7 +60,10 @@ public:
     const std::string &query_id() const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:
-    std::filesystem::path run(const ExecutionPlan &plan);
+    std::filesystem::path run(const ExecutionPlan &plan,
+        std::shared_ptr<const ExecutionPlanSnapshot> snapshot = {});
+    DeliveredQueryResult execute_result_impl(const ExecutionPlan &plan, QueryResultDelivery delivery,
+        std::shared_ptr<const ExecutionPlanSnapshot> snapshot);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

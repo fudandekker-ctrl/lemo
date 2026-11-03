@@ -16,7 +16,7 @@ public:
         PlanStage original;
         std::vector<PlanStage> expanded;
         std::map<uint32_t, std::shared_ptr<const NativeTaskRegion>> regions;
-        TaskSpecValidator validator;
+        std::map<uint32_t, std::shared_ptr<const StageTaskBase>> task_bases;
     };
     ExecutionPlan header;
     std::map<uint32_t, std::shared_ptr<const Stage>> stages;
@@ -159,7 +159,7 @@ TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity,
 // Stage/Task/Attempt; an internal failure retries that entire Task.
 static ExecutionPlan expand_regions(const ExecutionPlan &plan,
     const ExecutionPlanValidation *base, ExecutionPlanValidation *result) {
-    ExecutionPlan expanded = plan; expanded.stages.clear();
+    ExecutionPlan expanded = copy_plan_header(plan);
     uint32_t next = 1;
     const bool has_regions = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
         return stage.native_fragment && is_native_region(*stage.native_fragment);
@@ -187,6 +187,17 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         }
         auto proof = std::make_shared<ExecutionPlanValidation::Stage>();
         proof->original = stage;
+        for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant) {
+            const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
+            const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
+                (!stage.table_output || (stage.table_output->port==previous->original.table_output->port &&
+                    stage.table_output->schema==previous->original.table_output->schema));
+            if (same_action && variant <= previous->original.native_variants.size() &&
+                same_native_task_fragment(fragment,variant ? previous->original.native_variants.at(variant-1) :
+                    *previous->original.native_fragment))
+                proof->task_bases.emplace(variant,previous->task_bases.at(variant));
+            else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(stage,variant));
+        }
         const auto begin = expanded.stages.size();
         if (!is_native_region(*stage.native_fragment)) {
             proof->expanded.push_back(stage); expanded.stages.push_back(stage);
@@ -199,14 +210,14 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
                 "region variant changes output or computation format");
         std::map<uint32_t, PlanStage> computations;
         std::map<uint32_t, uint32_t> identities;
-        if (previous) proof->validator = previous->validator;
-        auto &validator = proof->validator;
+        const auto &task_bases = proof->task_bases;
         auto &regions = proof->regions;
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size(), "unknown region Task variant");
             const auto &fragment = plan_native_fragment(stage, task);
             require(is_native_region(fragment), "region Stage mixes ordinary variants");
-            validator.validate(plan_task_spec(plan, stage, task, {"region-proof",stage.id,task.id,0}, "/validate"));
+            validate_task_spec(task_bases.at(task.native_variant)->bind(
+                task,{"region-proof",stage.id,task.id,0},"/validate"));
             auto cached = regions.find(task.native_variant);
             if (cached == regions.end()) {
                 std::shared_ptr<const NativeTaskRegion> decoded;
@@ -372,10 +383,13 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 variant.partitioning.scope != NativePartitionScope::Single,
                 "native variant changes output or complete-domain task scope");
         }
-        TaskSpecValidator validator;
+        std::map<uint32_t, StageTaskBase> task_bases;
         for (const auto &task : stage.tasks) {
             require(task.native_variant <= stage.native_variants.size(), "unknown native Task variant");
-            validator.validate(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
+            auto base = task_bases.find(task.native_variant);
+            if (base == task_bases.end()) base = task_bases.emplace(
+                task.native_variant, StageTaskBase(stage,task.native_variant)).first;
+            validate_task_spec(base->second.bind(task,{"validate",stage.id,task.id,0},"/validate"));
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");
@@ -830,7 +844,7 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
             part.id > UINT32_MAX - 10000; // Leave room for any legal expanded graph.
     if (identity_collision) previous = nullptr;
     auto checked = std::make_shared<ExecutionPlanValidation>();
-    checked->header = plan; checked->header.stages.clear();
+    checked->header = copy_plan_header(plan);
     const auto expanded = expand_regions(plan,previous,checked.get());
     std::map<uint32_t,const PlanStage *> old_parts;
     if (previous) for (const auto &entry : previous->stages) for (const auto &part : entry.second->expanded)
@@ -871,5 +885,8 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     reuse = {reused.size(),expanded.stages.size()-reused.size()};
     result = std::move(checked);
     return order;
+}
+std::shared_ptr<const StageTaskBase> ExecutionPlanSnapshot::task_base(uint32_t stage, uint32_t variant) const {
+    return validation_->stages.at(stage)->task_bases.at(variant);
 }
 } // namespace cspark
