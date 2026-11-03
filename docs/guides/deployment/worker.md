@@ -111,3 +111,5 @@ Worker 使用有界并行下载准备完整输入，摘要校验通过后再创�
 `CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 保留显式对照路径，完整桶文件写出后再合并为每端口容器，由文件服务返回对应区间。后者减少最终文件数，但增加复制及峰值磁盘占用，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/distributed-execution.md#shuffle-materialization)。
 
 `CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 独立控制 Worker 编码适配，启动时固定，默认 `immediate`，空值/未知值拒绝启动。`partitioned` 先在共享 DuckDB 实例的受管列集合中缓冲多桶 Hash/Range 数据，按原内存/临时磁盘预算 spill，结束后逐桶按批次编码最终 Parquet；Single、单桶和表输出沿原路径。与存储选择正交，例如 `partitioned` + `direct` 不做事后容器复制。此选项仍需按数据形状测量，可能增加内存复制、spill IO 和小行组；不自动切换，也不保证加速。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。
+
+Worker 连续心跳失败达到 `CSPARK_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。

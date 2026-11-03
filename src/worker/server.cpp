@@ -6,6 +6,11 @@
 #include "staging_cleanup.hpp"
 #include "cancellation_marks.hpp"
 #include "resource_publication.hpp"
+#include "../common/runtime_sessions.hpp"
+#include "../common/runtime_log.hpp"
+#include "cspark/result/cursor.hpp"
+#include "../protocol/result_wire.hpp"
+#include <array>
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 
@@ -162,7 +167,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:entries) if(item.second->active || item.second->state=="queued")value.active_attempts.push_back(item.first);
         value.resource_revision=resource_status.revision; value.resource_ready=resources_ready();
-        value.resource_config=resource_status.effective; value.result_lease_protocol=1; value.task_status_protocol=1;
+        value.resource_config=resource_status.effective; value.result_lease_protocol=2; value.task_status_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:entries)
@@ -216,14 +221,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     struct RetainedResult {
         fs::path path;
         uint64_t bytes;
-        // A segment lease pins its whole container inode. Charge conservatively
-        // per lease, including when several leases happen to share that inode.
+        // Whole-file leases retain an inode by hard link; extracted segments
+        // own a standalone file. Charge every lease until deletion completes.
         uint64_t storage_bytes;
         std::string sha256;
         std::string manifest_sha256;
         std::string query;
         std::chrono::steady_clock::time_point deadline;
-        bool retiring = false, cleanup_reported = false;
+        bool retiring = false, cleanup_reported = false, publishing = true;
+        std::string cursor_id, cursor_descriptor;
+        std::shared_ptr<ResultCursor> cursor;
     };
     std::map<std::string, RetainedResult> retained_results;
     uint64_t retained_bytes = 0;
@@ -238,6 +245,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
         if(!cleanup)return false;
         const auto path=found->second.path;
+        auto cursor=found->second.cursor;
+        if(cursor)cleanup.run([&] {cursor->close();return true;});
         std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
         if(error) {
             if(!found->second.cleanup_reported) {
@@ -304,6 +313,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(in.eof() && stable_worker_id.size() == 32 &&
                 stable_worker_id.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid persistent Worker identity");
         }
+        reap_runtime_sessions(root,"session-"+session);
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
         fs::create_directory(session_root / "results");
@@ -417,10 +427,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     void log_error(const std::string &key, const std::string &phase, const std::string &detail) noexcept {
         try {
             std::lock_guard<std::mutex> guard(error_log_mutex);
-            std::ofstream out(session_root/"attempt-errors.log",std::ios::app);
+            std::ostringstream out;
             out << wall_ms() << ' ' << std::quoted(key) << ' ' << std::quoted(phase) << ' ' << std::quoted(detail) << '\n';
-            out.close();
-            if(out)return;
+            if(append_runtime_log(root/"logs"/"worker.log",out.str()))return;
         } catch (...) {}
         try {std::cerr << "Worker diagnostic log unavailable: " << key << ' ' << phase << ": " << detail << '\n';} catch (...) {}
     }
@@ -609,7 +618,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 if(held!=retained_results.end()) {
                     require(held->second.bytes==file.bytes && held->second.sha256==digest &&
                         held->second.manifest_sha256==manifest_digest,"result lease identity conflict");
-                    if(held->second.retiring || std::chrono::steady_clock::now()>=held->second.deadline) {
+                    if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
                         reply(2,"result lease expired or retiring");return response;
                     }
                     held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
@@ -642,13 +651,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(held!=retained_results.end()) {
                 require(held->second.bytes==file.bytes && held->second.sha256==digest && held->second.manifest_sha256==manifest_digest,
                     "concurrent result lease identity conflict");
-                if(held->second.retiring || std::chrono::steady_clock::now()>=held->second.deadline) {
+                if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
                     reply(2,"concurrent result lease expired or retiring");return response;
                 }
                 held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
                 reply(0,key);return response;
             }
-            const auto storage_bytes = fs::file_size(source);
+            const auto storage_bytes = block.segmented ? file.bytes : fs::file_size(source);
             require(retained_results.size()<4096 && storage_bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
             const auto path=session_root/"results"/(key+".parquet");
             require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
@@ -657,9 +666,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             retained_bytes+=storage_bytes;
             bool linked=false;
             try {
-                fs::create_hard_link(source,path);linked=true;
-                if (block.segmented) transport.publish_segment(key,path,block.offset,block.bytes);
-                else transport.publish(key,path);
+                if(block.segmented) {
+                    worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+                    require(bool(cleanup),"result publication cleanup busy; retry");
+                    linked=true; // Own a partially written file on every failure path.
+                    cleanup.run([&] {
+                        std::ifstream input(source,std::ios::binary);input.seekg(block.offset);
+                        std::ofstream output(path,std::ios::binary|std::ios::trunc);
+                        require(bool(input) && bool(output),"cannot extract retained result segment");
+                        std::array<char,65536> buffer;uint64_t remaining=block.bytes;
+                        while(remaining) {
+                            {std::lock_guard<std::mutex> guard(mutex);if(stopping || entry->cancelled)throw Cancelled();}
+                            const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
+                            input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
+                            output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
+                        }
+                        output.close();require(bool(output),"cannot close retained segment");return true;
+                    });
+                    require(!retained_results.at(key).retiring && !entry->cancelled,"result retired during publication");
+                } else {fs::create_hard_link(source,path);linked=true;}
+                transport.publish(key,path);retained_results.at(key).publishing=false;
             } catch (...) {
                 if(linked)release_retained(key,lock);
                 else {retained_results.erase(key);retained_bytes-=storage_bytes;}
@@ -864,6 +890,80 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             return response;
         }
         throw std::runtime_error("unknown RPC command");
+    }
+
+    grpc::ServerUnaryReactor *ReadResult(grpc::CallbackServerContext *context,
+        const wire::ReadResultRequest *request,wire::FetchBatchResponse *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong()<=1024*1024,"result request too large");
+            require(request->incarnation()==session,"Worker incarnation changed");
+            require(valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result cursor identity");
+            auto descriptor=protobuf::from_wire(request->descriptor());
+            require(descriptor.token==request->key(),"result token differs");
+            std::shared_ptr<ResultCursor> cursor;
+            fs::path path;uint64_t bytes=0;std::string digest;
+            const auto canonical=request->descriptor().SerializeAsString();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found=retained_results.find(request->key());
+                if(stopping || found==retained_results.end() || found->second.retiring || found->second.publishing ||
+                    std::chrono::steady_clock::now()>=found->second.deadline)
+                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"result lease unavailable"});
+                auto &held=found->second;cursor=held.cursor;
+                if(!cursor) {
+                    require(request->sequence()==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
+                    path=held.path;bytes=held.bytes;digest=held.sha256;
+                } else require(held.cursor_id==request->cursor_id() && held.cursor_descriptor==canonical,"result cursor identity conflict");
+            }
+            if(!cursor) {
+                // Instance reconfiguration may wait for active work. Never wait
+                // on its mutex while owning Worker admission/cancellation state.
+                auto candidate=node->open_result(path.string(),descriptor,bytes,digest);
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found=retained_results.find(request->key());
+                if(stopping || found==retained_results.end() || found->second.retiring || found->second.publishing ||
+                    std::chrono::steady_clock::now()>=found->second.deadline)
+                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"result lease unavailable"});
+                auto &held=found->second;
+                if(!held.cursor) {
+                    require(held.cursor_id.empty(),"result cursor already closed");
+                    size_t readers=0;for(const auto &item:retained_results)if(item.second.cursor)++readers;
+                    if(readers>=64) {
+                        response->set_sequence(request->sequence());response->mutable_error()->set_sqlstate("54000");
+                        response->mutable_error()->set_message("Worker result reader capacity exhausted");return;
+                    }
+                    held.cursor_id=request->cursor_id();held.cursor_descriptor=canonical;held.cursor=std::move(candidate);
+                }
+                require(held.cursor_id==request->cursor_id() && held.cursor_descriptor==canonical,"result cursor identity conflict");
+                cursor=held.cursor;
+            }
+            response->set_sequence(request->sequence());
+            try {*response->mutable_batch()=*cursor->fetch_batch_shared(request->sequence());}
+            catch(const ResultFetchError &e) {response->mutable_error()->set_sqlstate(e.sqlstate);response->mutable_error()->set_message(e.what());}
+            catch(const Cancelled &e) {response->mutable_error()->set_sqlstate("57014");response->mutable_error()->set_message(e.what());}
+        },false);
+    }
+    grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
+        const wire::CloseWorkerResultRequest *request,wire::Ack *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->incarnation()==session && valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result close identity");
+            std::shared_ptr<ResultCursor> cursor;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto found=retained_results.find(request->key());
+                if(found!=retained_results.end()) {
+                    auto &held=found->second;
+                    if(held.cursor_id.empty())held.cursor_id=request->cursor_id();
+                    require(held.cursor_id==request->cursor_id(),"result cursor identity conflict");cursor=held.cursor;
+                }
+            }
+            if(cursor)cursor->close();
+            {
+                std::lock_guard<std::mutex> lock(mutex);auto found=retained_results.find(request->key());
+                if(found!=retained_results.end() && found->second.cursor==cursor)found->second.cursor.reset();
+            }
+            response->set_state("closed");
+        },true);
     }
 
     grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
@@ -1169,6 +1269,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     if(now>=next_mark_cleanup) {
                         closed_queries.reap(now);cancelled_attempts.reap(now);
                         next_mark_cleanup=now+std::chrono::seconds(10);
+                        lock.unlock();reap_runtime_sessions(root,"session-"+session);lock.lock();
                     }
                     maintain("registration_cleanup",[&] {reap_registration(lock);});
                     maintain("attempt_cleanup",[&] {reap_attempts(lock);});
@@ -1228,11 +1329,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         });
     }
     ~Impl() {
+        std::vector<std::shared_ptr<ResultCursor>> result_readers;
         {
             // Serialize the predicate update with condition-variable waiters so
             // notification cannot fall between their check and wait registration.
             std::lock_guard<std::mutex> lock(mutex);
             stopping.store(true);
+            for(const auto &item:retained_results)if(item.second.cursor)result_readers.push_back(item.second.cursor);
             for (auto &item : entries) {
                 auto &entry = *item.second;
                 if (entry.active || entry.state == "queued") {
@@ -1247,6 +1350,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             queue.clear();
         }
         transport.stop();
+        for(auto &cursor:result_readers)try {cursor->close();}catch(...) {}
         retained_changed.notify_all();
         if(retained_reaper.joinable())retained_reaper.join();
         task_ready.notify_all();

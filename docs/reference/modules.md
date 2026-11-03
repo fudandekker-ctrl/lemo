@@ -15,7 +15,7 @@
 | DAG 与资源 | [dag_scheduler.hpp](../../include/cspark/master/dag_scheduler.hpp) 的串行事件入口和 [task_scheduler.hpp](../../include/cspark/master/task_scheduler.hpp) 的查询上下文/全局宿主分离；[registry.cpp](../../src/master/cluster/registry.cpp) 的 `reserve/accept/finish_query` 核对当前成员并保留未知关闭的预留 |
 | Worker 输出 | [server.cpp](../../src/worker/server.cpp) 的 submit 按 canonical 请求去重，执行后原子登记全部 artifact 才报告 succeeded；[task_execution.cpp](../../src/worker/task_execution.cpp) 验收完整布局并发布候选目录 |
 | 输出与 AQE | [output_tracker.cpp](../../src/master/query/output_tracker.cpp) 登记唯一有效选择，[shuffle_manager.cpp](../../src/master/query/shuffle_manager.cpp) 解析布局和块；[coordinator.cpp](../../src/master/query/coordinator.cpp) 串行核验 AQE 并分步安装，清理先 detach、再关闭 Worker/文件服务与释放输出 |
-| 结果交付 | [query_service.cpp](../../src/master/query/query_service.cpp) 从 Coordinator 的 `DeliveredQueryResult` 接收已发布产物路径和远端引用，`acquire_remote_file/drop_remote_cache` 持有暂存额度并校验完整分区；[result_cursor.cpp](../../src/master/query/result_cursor.cpp) 的 `fetch_shared/close` 管理最近批次重放、粘性消费错误和读者退出 |
+| 结果交付 | [query_service.cpp](../../src/master/query/query_service.cpp) 从 Coordinator 的 `DeliveredQueryResult` 接收已发布产物路径和远端引用，远端结果由 Worker 解码并按有界批次转发；[cursor.cpp](../../src/result/cursor.cpp) 的 `fetch_batch_shared/close` 管理最近批次重放、粘性消费错误和读者退出 |
 | 内部提交 | [internal.cpp](../../src/transaction/internal.cpp) 的 `seal/commit/status` 按持久 operation 查证，仅明确版本冲突触发 append rebase；[catalog.cpp](../../src/catalog/catalog.cpp) 维护条件提交和持久回执，master 通过注入回调取得确认 |
 
 已阅读 [result_cursor_test.cpp](../../tests/master/result_cursor_test.cpp) 的重放、失败保持及关闭断言，以及 [consumption_test.cpp](../../tests/master/consumption_test.cpp) 的取消/发布/消费过期竞态场景；仅说明对应断言存在，未执行测试。未逐项审计全部算子、存储适配、Catalog SQL 事务实现、上游失败路径或平台行为，不将接口注释中的历史恢复描述作为当前运行证明。
@@ -33,7 +33,7 @@
 | frontend | [runtime.c](../../src/frontend/pg/runtime.c) 的 start/run/close_state；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 guard/HelperSignalMask/launch_rpc/Session 清理；[plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 的原函数 ACL 和内联依赖 | 缓存描述与运行句柄；辅助线程通知与 RPC 结果；执行/消费/提交未知的错误出口 |
 | 类型与编码 | [schema.cpp](../../src/common/schema.cpp) 的 validate_schema/widened_integer_type；[native_plan.cpp](../../src/executor/native_plan.cpp) 的原生提交/批次校验；[result_stream.cpp](../../src/executor/result_stream.cpp) 的 Schema/单元格读取；[output_writer.cpp](../../src/executor/output_writer.cpp) 的批次写出适配 | 公共类型与原生布局；借用批次与拥有对象；原生计算错误与非空/输出合同；结果消费与业务执行 |
 
-资源顺序另核对了 ShuffleReadBudget 的联合许可、BroadcastInputCache 的 loading/回退与 release_query、Worker 输入清理，以及 QueryService 的 acquire_remote_file/drop_remote_cache；文件删除与额度归还见 [staging_cleanup.hpp](../../src/worker/staging_cleanup.hpp)。[Registry](../../src/master/cluster/registry.cpp) 的 expire_locked/register_worker 撤销旧成员域账本，与向原进程确认终止分开；[AsyncWorkPool](../../include/cspark/master/async_work.hpp) 队满返回未接纳，不在控制线程等待排队空间。
+资源顺序另核对了 ShuffleReadBudget 的联合许可、BroadcastInputCache 的 loading/回退与 release_query、Worker 输入清理，以及 QueryService 的消费游标释放；文件删除与额度归还见 [staging_cleanup.hpp](../../src/worker/staging_cleanup.hpp)。[Registry](../../src/master/cluster/registry.cpp) 的 expire_locked/register_worker 撤销旧成员域账本，与向原进程确认终止分开；[AsyncWorkPool](../../include/cspark/master/async_work.hpp) 队满返回未接纳，不在控制线程等待排队空间。
 
 已阅读 [worker/execution_contract_test.cpp](../../tests/worker/execution_contract_test.cpp) 的同 owner 等待不占全局许可、备用 owner 许可归还、暂存超限/取消及删除失败后的额度保留与重试断言。仅为局部静态证据，未执行，未证明跨层无环或大负载活性；资源预算不是新的上游机制迁移。
 
@@ -350,3 +350,7 @@ Coordinator 交付选中的末端结果；表写入通过 execute_table 返回�
 Worker 客户端与 Coordinator 通过 WorkerAttemptTimings 传递单次 Attempt 计时；日志只在诊断输出边界编码。调度服务 fixture 提交有效 NativeQuery，以测试身份选择慢任务、门闩与任务数场景。故障注入位于测试宿主，复用生产 Worker。
 
 SchedulerBackend 提供异步任务传输；阻塞式测试 Worker 适配位于 `tests/scheduler_backend_fixture.hpp`。整结果临时表的比较实现仅位于 `tests/executor/output_benchmark.cpp`。
+
+## 共用结果读取适配
+
+`src/result/`、`include/cspark/result/` 与 `cspark_result` 拥有批次大小、最近序号重放、粘性错误和关闭取消，不拥有查询调度、Worker 注册或结果保留账本。依赖 executor、protocol 和 transport；Master 与 Worker 分别组合远端批次与本地文件读取。`src/common/runtime_sessions.hpp` 只在调用方持有根目录进程独占锁时回收生成临时会话；持久配置、日志及表存储不在其扫描范围。

@@ -125,7 +125,6 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && member_lease_ms>=500 && member_lease_ms<=3600000,"member lease must be 500..3600000 ms");
             }
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
-            else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else {
                 require(option=="--shared-table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option; use --shared-table for Worker-readable files");

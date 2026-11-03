@@ -4,7 +4,7 @@
 
 namespace cspark {
 enum class ResultStreamStart { Immediate, Deferred };
-// Master-owned immutable result file adapter, never loaded into PG. Retains one
+// Immutable result file adapter for backend roles, never loaded into PG. Retains one
 // DuckDB chunk and one pending row; callers impose encoded batch limits.
 class ParquetResultStream {
 public:

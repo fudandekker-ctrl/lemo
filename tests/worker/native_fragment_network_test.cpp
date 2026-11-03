@@ -242,7 +242,7 @@ void run(const fs::path &executable,const fs::path &root) {
     const auto cleanup_deadline=std::chrono::steady_clock::now()+5s;
     std::string diagnostics;
     do {
-        std::ifstream log(session_root/"attempt-errors.log");
+        std::ifstream log(second.root/"logs"/"worker.log");
         diagnostics.assign(std::istreambuf_iterator<char>(log),std::istreambuf_iterator<char>());
         if(!fs::exists(session_root/"tasks"/failed_key) && diagnostics.find(failed_key)!=std::string::npos)break;
         std::this_thread::sleep_for(10ms);

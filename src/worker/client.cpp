@@ -2,6 +2,7 @@
 #include "cspark/common/cancellation.hpp"
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
+#include "../protocol/result_wire.hpp"
 
 namespace cspark {
 using namespace transport_detail;
@@ -88,6 +89,29 @@ std::vector<std::string> NetworkClient::output_hashes(const std::string &incarna
     for (const auto &hash:result.sha256())require(hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid output digest");
     return {result.sha256().begin(),result.sha256().end()};
 }
+std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::string &incarnation,
+    const std::string &key,const std::string &cursor,uint64_t sequence,const ResultDescriptor &descriptor) {
+    auto request=session_request<wire::ReadResultRequest>(incarnation);
+    request.set_key(key);request.set_cursor_id(cursor);request.set_sequence(sequence);
+    *request.mutable_descriptor()=protobuf::to_wire(descriptor);
+    auto response=call_worker<wire::FetchBatchResponse>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::ReadResult);
+    require(response.sequence()==sequence,"remote result response sequence differs");
+    if(response.has_error()) {
+        require(response.error().sqlstate().size()==5 && response.error().sqlstate().find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==std::string::npos &&
+            response.error().message().size()<=4096 && response.error().message().find('\0')==std::string::npos,"invalid Worker result error");
+        throw ResultFetchError(response.error().sqlstate(),response.error().message());
+    }
+    require(response.has_batch(),"missing remote result batch");
+    (void)protobuf::from_wire(response.batch(),descriptor.limits);
+    return std::make_shared<const wire::ResultBatch>(std::move(*response.mutable_batch()));
+}
+void NetworkClient::close_result(const std::string &incarnation,const std::string &key,const std::string &cursor) {
+    auto request=session_request<wire::CloseWorkerResultRequest>(incarnation);
+    request.set_key(key);request.set_cursor_id(cursor);
+    require(call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::CloseResult,RpcClass::Lifecycle).state()=="closed",
+        "invalid result cursor close reply");
+}
+
 WorkerAttemptTimings NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
     const auto t=call_worker<wire::AttemptTimingsResponse>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::AttemptTimings);
     return {t.ready(), t.started_ms(), t.finished_ms(), t.total_ns(),

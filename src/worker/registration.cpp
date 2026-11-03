@@ -7,6 +7,9 @@
 #include <thread>
 #include <random>
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include "cspark/common/wire_text.hpp"
 
 namespace cspark {
 using namespace cluster_protocol;
@@ -14,6 +17,7 @@ struct WorkerRegistration::Impl {
     Endpoint coordinator, endpoint;
     std::string worker_id, incarnation;
     int interval;
+    unsigned heartbeat_max_failures=60;
     WorkerServer &worker;
     struct Signal {
         std::mutex mutex;std::condition_variable wake;bool stopping=false,notified=false;
@@ -24,6 +28,10 @@ struct WorkerRegistration::Impl {
     Impl(Endpoint address,WorkerServer &server,int ms)
         : coordinator(std::move(address)),endpoint(server.endpoint()),worker_id(server.worker_id()),incarnation(server.incarnation()),interval(ms),worker(server) {
         require(interval>=50 && interval<=60000 && !worker_id.empty(),"invalid heartbeat configuration");
+        if(const auto raw=std::getenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES")) {
+            const auto value=wire_text::integer(raw,100000);
+            require(value>0,"heartbeat failure threshold must be positive");heartbeat_max_failures=static_cast<unsigned>(value);
+        }
         worker.set_cluster_registration("");
         const std::weak_ptr<Signal> weak=signal;
         worker.set_task_status_callback([weak]{if(auto value=weak.lock())value->notify();});
@@ -31,7 +39,8 @@ struct WorkerRegistration::Impl {
             std::string registration;
             std::mt19937_64 random(std::random_device{}());
             const auto jitter=[&](int low,int high) { return std::chrono::milliseconds(std::uniform_int_distribution<int>(low,high)(random)); };
-            unsigned failures=0,status_failures=0;int heartbeat_interval=interval;
+            unsigned failures=0,status_failures=0,heartbeat_failures=0;int heartbeat_interval=interval,member_lease_ms=0;
+            auto reconnect_after=std::chrono::steady_clock::time_point::min();
             auto next_heartbeat=std::chrono::steady_clock::now()+jitter(0,std::min(interval,2000)),retry_status=next_heartbeat;
             std::future<wire::WorkerRegistrationResponse> registering;
             std::future<wire::Ack> reporting, sending_status;
@@ -50,6 +59,7 @@ struct WorkerRegistration::Impl {
                         const auto response=registering.get();
                         auto next=response.registration();const auto lease=response.lease_ms();
                         require(!next.empty() && lease>=500 && lease<=3600000,"invalid registration reply");
+                        member_lease_ms=static_cast<int>(lease);
                         heartbeat_interval=std::min(interval,std::max(50,static_cast<int>(lease/4)));
                         registration=std::move(next);worker.set_cluster_registration(registration,registering_sequence);
                     } else {
@@ -61,13 +71,21 @@ struct WorkerRegistration::Impl {
                         require(response=="accepted","invalid heartbeat reply");
                         worker.confirm_resource_revision(report_revision,registration,report_update);
                     }
-                    failures=0;
+                    failures=0;heartbeat_failures=0;
                     next_heartbeat=std::chrono::steady_clock::now()+(installed ? std::chrono::milliseconds(0) : jitter(std::max(1,heartbeat_interval*4/5),std::max(1,heartbeat_interval*6/5)));
                 } catch (const std::exception &) {
-                    // Missing ACK retains membership and pending status identities.
+                    // As in Spark Executor.reportHeartBeat, only an accepted
+                    // heartbeat resets consecutive failures. Retire this execution
+                    // generation at the threshold; the daemon itself reconnects.
+                    if(!registration.empty() && ++heartbeat_failures>=heartbeat_max_failures) {
+                        std::cerr<<"Worker retiring registration after "<<heartbeat_failures<<" heartbeat failures\n";
+                        registration.clear();worker.set_cluster_registration("");
+                        reconnect_after=std::chrono::steady_clock::now()+std::chrono::milliseconds(member_lease_ms);
+                        heartbeat_failures=0;status_batch.clear();
+                    }
                     failures=std::min(failures+1,8u);
-                    const int ceiling=static_cast<int>(std::min<int64_t>(30000,int64_t(std::max(heartbeat_interval,250))<<(failures-1)));
-                    next_heartbeat=std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling);
+                    const int ceiling=registration.empty() ? static_cast<int>(std::min<int64_t>(30000,int64_t(std::max(heartbeat_interval,250))<<(failures-1))) : heartbeat_interval;
+                    next_heartbeat=std::max(reconnect_after,std::chrono::steady_clock::now()+jitter(std::max(1,ceiling/2),ceiling));
                 }
                 if (ready(sending_status)) try {
                     require(sending_status.get().state()=="accepted","invalid task status acknowledgement");
@@ -100,7 +118,12 @@ struct WorkerRegistration::Impl {
                     }
                 }
                 catch (const std::exception &) {
-                    next_heartbeat=std::chrono::steady_clock::now()+jitter(heartbeat_interval,heartbeat_interval*2);
+                    if(!registration.empty() && ++heartbeat_failures>=heartbeat_max_failures) {
+                        std::cerr<<"Worker retiring registration after heartbeat submission failures\n";
+                        registration.clear();worker.set_cluster_registration("");heartbeat_failures=0;
+                        reconnect_after=std::chrono::steady_clock::now()+std::chrono::milliseconds(member_lease_ms);
+                    }
+                    next_heartbeat=std::max(reconnect_after,std::chrono::steady_clock::now()+jitter(heartbeat_interval,heartbeat_interval*2));
                 }
                 bool pending_retry=false;
                 if (!sending_status.valid() && !registration.empty()) try {

@@ -27,7 +27,11 @@ message OutputMetadataResponse { repeated string sha256 = 1; }
 message AttemptTimingsResponse { bool ready = 1; uint64 started_ms = 2; uint64 finished_ms = 3; uint64 total_ns = 4; uint64 input_fetch_ns = 5; uint64 task_execute_ns = 6; uint64 publication_ns = 7; }
 message RetainResultRequest { string incarnation = 1; ResultManifest result = 2; uint32 output = 3; string sha256 = 4; uint32 lease_ms = 5; }
 message ResultLeaseRequest { string incarnation = 1; string key = 2; string query_id = 3; uint32 lease_ms = 4; }
+message ReadResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; uint64 sequence = 4; ResultDescriptor descriptor = 5; }
+message CloseWorkerResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; }
 service Worker {
+  rpc ReadResult(.cspark.wire.ReadResultRequest) returns (.cspark.wire.FetchBatchResponse);
+  rpc CloseResult(.cspark.wire.CloseWorkerResultRequest) returns (.cspark.wire.Ack);
   rpc SubmitTask(.cspark.wire.SubmitTaskRequest) returns (.cspark.wire.Ack);
   rpc TaskStatus(.cspark.wire.TaskRequest) returns (.cspark.wire.RemoteStatus);
   rpc CancelTask(.cspark.wire.TaskRequest) returns (.cspark.wire.Ack);

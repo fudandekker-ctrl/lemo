@@ -220,7 +220,7 @@ struct NetworkCoordinator::Impl {
                 if(result_capabilities.size()<256)result_capabilities.emplace(identity,protocol);
             }
             check_cancelled();
-            if(protocol!=1)throw WorkerCapabilityError("Worker does not support result lease protocol 1; upgrade matching Worker before cursor execution");
+            if(protocol!=2)throw WorkerCapabilityError("Worker does not support result lease protocol 2; upgrade matching Worker before cursor execution");
         };
         // Preparation owns its request and immutable base. This Coordinator has
         // no stateful prepare_attempt; capability cache access is mutex-protected

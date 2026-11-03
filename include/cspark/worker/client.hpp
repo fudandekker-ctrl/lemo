@@ -1,9 +1,11 @@
 #pragma once
 #include "cspark/transport/client.hpp"
 #include "cspark/protocol/remote_task.hpp"
+#include "cspark/protocol/result_batch.hpp"
 #include <future>
 #include <memory>
 
+namespace cspark::wire { class ResultBatch; }
 namespace cspark {
 class WorkerCapabilityError : public std::runtime_error {
 public:
@@ -38,7 +40,7 @@ public:
     std::future<RemoteStatus> retire_async(const std::string &incarnation, const TaskIdentity &id,
         bool fetch_status, std::function<void()> completed);
     bool cancel(const std::string &incarnation, const TaskIdentity &id);
-    // Fence all future submissions for this query in this worker incarnation.
+    // Stop query execution and retain a short-lived late-submission fence.
     // True means ephemeral attempts/files are reclaimed.
     // False means execution is still unwinding; repeat to confirm cleanup.
     bool close_query(const std::string &incarnation, const std::string &query_id);
@@ -52,6 +54,9 @@ public:
     void renew_results(const std::string &incarnation, const std::string &query, uint32_t lease_ms);
     bool release_result(const std::string &incarnation, const std::string &key);
     bool release_results(const std::string &incarnation, const std::string &query);
+    std::shared_ptr<const wire::ResultBatch> read_result(const std::string &incarnation, const std::string &key,
+        const std::string &cursor, uint64_t sequence, const ResultDescriptor &descriptor);
+    void close_result(const std::string &incarnation, const std::string &key, const std::string &cursor);
     RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);
 };
 

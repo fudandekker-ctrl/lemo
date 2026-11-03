@@ -450,13 +450,13 @@ QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有�
 
 ResultBatch 包含 sequence、columns、end 和行。每个单元格的 optional bytes 区分 NULL 与空值；非 NULL 仍按 Schema 使用规范标量表示，文本不再做十六进制消息封装。BLOB、时间及非有限值的计算/PG 映射规则见下文和类型参考。最多 1024 行/1 MiB，最小 byte limit 为 256；按 Protobuf 大小及响应围栏预留空间构造有界批次，超大单行明确失败，不跳过坏行。PG 仍自行检查本地类型是否可表示 NUL 等值。
 
-master 使用 4 工作线程、最多 64 排队作业的独立取数池。下载/摘要/读批未完成或队列满时，FetchBatch 返回 pending，PG 保持序号约 25ms 后继续请求；每查询仅一个在途序号，同序号复用 future，不能在 pending 期间启动另一序号。游标与 future 共享不可变类型化批次；Close 中断/等待取数，关闭后不交付迟到结果。取批和关闭不持有 Query 全局锁。
+master 使用 4 工作线程、最多 64 排队作业的独立取数池。Worker 读批未完成或队列满时，FetchBatch 返回 pending，PG 保持序号约 25ms 后继续请求；每查询仅一个在途序号，同序号复用 future，不能在 pending 期间启动另一序号。游标与 future 共享不可变类型化批次；Close 中断/等待取数，关闭后不交付迟到结果。取批和关闭不持有 Query 全局锁。
 
-消费错误独立携带五位 SQLSTATE 和最多 4096 字节诊断，不改变已经成功的 Query 执行事实：暂存容量为 54000、远端租约/传输为 08006、取消为 57014、分配失败为 53200、非法参数为 0A000、其他为 XX000。不从字符串猜码。失败序号保持同一错误，上一成功批仍可按原序号重放。
+消费错误独立携带五位 SQLSTATE 和最多 4096 字节诊断，不改变已经成功的 Query 执行事实：远端租约/传输为 08006、取消为 57014、分配失败为 53200、非法参数为 0A000、其他为 XX000。不从字符串猜码。失败序号保持同一错误，上一成功批仍可按原序号重放。
 
-首次消费某分区时先申请共享暂存额度、确认原 Worker 进程代保留、完整下载并核对 bytes/SHA，再交给单文件 DuckDB 流。每查询最多保留一个完整分区、一个 DuckDB chunk、一个待发行及最近批次；空分区切换、EOF、Close 都先关闭流/删除副本再归还额度。删除失败保留计账至清理重试。当前仍须完整分区落地，不是边计算边输出或 Parquet range 消费。
+结果 payload 保留在原 Worker。Master 按有序分区调用 Worker `ReadResult`，Worker 核对原 incarnation、租约、游标身份、Schema 和限制，在本地校验摘要并用共享 DuckDB 实例读取 Parquet，返回有界批次；Master 不下载完整分区、不创建 `result-fetch` 副本。分区 EOF 关闭 Worker 游标并推进下一分区，空分区不提前结束整个结果。单个 Worker 最多同时保留64个结果读者；每个读者保留一个 chunk、待发行和最近批次，Master 保留最近一次外部响应以支持重放。Close 先停止并等待读取退出，再允许删除结果；消费错误保持原成功执行事实。
 
-本地结果暂存默认 8 GiB，`QueryConsumptionOptions.result_staging_bytes` / `--result-staging-bytes` 可覆盖；额度不足直接返回容量错误，不等待其他消费者。文件系统可用空间另行检查，不是物理预留。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试，逐分区消费也确认租约。后台保留续租不延长用户消费期限。
+结果能力要求 `result_lease_protocol=2`，包含独立保留和类型化读批；不支持的 Worker 在游标执行准备阶段明确拒绝。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试。每次取批核对租约有效性；后台保留续租不延长用户消费期限。普通整文件保留使用硬链接；容器段在 Worker 以有界缓冲提取为独立 Parquet，仍由保留额度计账，不向 Master 复制文件。
 
 ## 消费租约、终态与写入
 

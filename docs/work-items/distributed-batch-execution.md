@@ -185,7 +185,7 @@ ResultCursor 增加文件列表，在原批次内顺序跨文件、跳过空文�
 
 ## 当前服务分区结果共享磁盘预算（2026-10-24）
 
-QueryService 以同一注册表锁管理全服务和各 Query 的 result_reserved，默认总量 8 GiB，可由 QueryConsumptionOptions 或 CLI --result-staging-bytes 修改；0 只接纳零字节 payload。NetworkCoordinator 在每轮最终下载前汇总 final-input 仍保留的全部普通文件（含旧 Attempt 和残留下载），再补足当前候选尚未占用的增量，检查溢出并调用注入的 admit_bytes。回调只增加高水位，原子拒绝超预算的额外申请，不持锁下载，不等消费租约；过期/停止/已取消先拒绝。每轮再按新增字节预检文件系统可用空间。源镜像与 Worker 执行先于本准入，容量拒绝不表示查询没有进行过计算。
+正常 PG 结果由 Worker 保留并提供有界类型化批次，Master 仅转发；本地文件交付与表输出交接分别保持其显式接口。当前消费、资源与失败合同由[结果协议](../reference/protocols/frontend-master.md)维护。
 
 分区文件接管不重复占用 payload 额度；查询成功/失败、游标 EOF/Close 不归还，只有既有消费者关闭条件满足且整个查询目录 remove_all 成功后才扣除其全部保守预留。清理抛错保留 Query 与额度，后续可重试释放。诊断添加当前容量/预留文本。失败查询可以按原 Release 或租约过期回收，资源错误以 ClusterQueryError(54000) 保持结构化 PG 错误。
 

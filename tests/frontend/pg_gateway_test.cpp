@@ -86,7 +86,7 @@ int main(int argc,char **argv){
                 "explanation admitted a Query");
             for(const auto &entry:fs::directory_iterator(root/"master")) {
                 if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)
-                    check(fs::file_size(entry.path()/"scheduling.log")==0,"explanation admitted scheduling work");
+                    check(fs::file_size(root/"master"/"logs"/"scheduling.log")==0,"explanation admitted scheduling work");
             }
             std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> malformed(
                 cspark_pg_explain_start(address.c_str(),"malformed","reader",2,&failure),cspark_pg_rpc_free);
@@ -146,22 +146,25 @@ int main(int argc,char **argv){
         FixtureClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")==std::string::npos){check(std::chrono::steady_clock::now()<deadline,"session cleanup retained Query");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
         {
-            // Export failure must not replace the original quota error.
+            // An unavailable diagnostic sink cannot break Worker batch consumption.
             {std::ofstream blocked(root/"blocked-sink");blocked << "file, not directory";}
             setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"blocked-sink").c_str(),1);
             ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{},5000,
                 [&](const NativeQuery &p,uint32_t partitions,const std::string &){
                     return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
-                },QueryConsumptionOptions{2500,20,0},
+                },QueryConsumptionOptions{2500,20},
                 [&](const std::vector<std::string> &,const std::string &){return std::vector<SourceBinding>{source_binding("orders",TableDefinition({file},raw_schema()))};});
             WorkerServer limited_worker({"127.0.0.1",0},"127.0.0.1",root/"limited-worker");limited_worker.start();
             WorkerRegistration limited_registration(limited.endpoint(),limited_worker,50);
             const auto limited_endpoint=limited.endpoint().str();
-            Session quota(cspark_pg_session_start(limited_endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
-            check(bool(quota),error.message);
-            check(wait(quota.get(),error)==-1 && !strcmp(error.sqlstate,"54000") &&
-                std::string(error.message).find("capacity exhausted")!=std::string::npos,"fetch SQLSTATE lost across frontend C ABI");
-            quota.reset();
+            Session streamed(cspark_pg_session_start(limited_endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
+            check(bool(streamed),error.message);
+            check(wait(streamed.get(),error)==1,error.message);
+            for(const auto &entry:fs::directory_iterator(root/"limited-master"))
+                if(entry.path().filename().string().rfind("session-",0)==0)
+                    for(const auto &query:fs::directory_iterator(entry.path()))
+                        check(!fs::exists(query.path()/"result-fetch"),"frontend consumption staged a Master result partition");
+            streamed.reset();
         }
         std::cout<<"PASS async frontend C ABI to real master/Worker, bounded batches, idle-Portal heartbeat, source refresh/schema fence and cleanup\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}

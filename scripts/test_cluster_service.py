@@ -154,7 +154,7 @@ try:
     finish(address,'fifo-first'); finish(address,'fifo-second')
     first_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-first')))
     second_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-second')))
-    grants=[shlex.split(line) for line in (first_job.parent/'scheduling.log').read_text().splitlines()]
+    grants=[shlex.split(line) for line in (first_job.parent.parent/'logs'/'scheduling.log').read_text().splitlines()]
     # Compare each query's durable admissions, allowing inter-query overlap.
     # The controlled taskset_offers case proves Query priority when both queries
     # can accept offers; this real-service case also has bounded preparation.
@@ -282,7 +282,7 @@ try:
             raise AssertionError('metadata accepted as native query')
     sessions=list((root/'pg').glob('session-*'));assert len(sessions)==1,sessions
     assert not (sessions[0]/'historical-refused').exists(), 'historical rejection created an execution job'
-    failures=list((sessions[0]/'.failure-diagnostics'/'historical-refused').glob('events-tail.log'))
+    failures=list((sessions[0].parent/'logs'/'failures'/'historical-refused').glob('events-tail.log'))
     assert all(' pending ' not in path.read_text() and ' running ' not in path.read_text() for path in failures),failures
     assert all(member['reserved']==0 for member in members(address))
     plans=[]

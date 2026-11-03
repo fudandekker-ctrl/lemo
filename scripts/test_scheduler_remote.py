@@ -172,7 +172,7 @@ class RemoteScheduler(unittest.TestCase):
                 checked = docker(master, ['exec', names['master'], '/release/fixture', '--check-result', path, str(tasks)])
                 self.assertEqual(checked, 'verified_rows=' + str(tasks))
             # Actual grants, rather than completion order, establish FIFO.
-            logs = output(config, master, ['sh', '-c', 'cat ' + remote + '/state/master/session-*/scheduling.log'])
+            logs = output(config, master, ['sh', '-c', 'cat ' + remote + '/state/master/logs/scheduling.log'])
             for label,identity in sorted(query_ids.items(),key=lambda pair:len(pair[1]),reverse=True):logs=logs.replace(identity,label)
             grants = [shlex.split(line) for line in logs.splitlines()]
             selected = [row for row in grants if len(row) >= 7 and row[3] in ids]

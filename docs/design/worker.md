@@ -145,7 +145,7 @@ flowchart TD
 
 任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
 
-执行错误写入 session 的 `attempt-errors.log`，位于任务目录之外；低层析构删除失败写入进程日志。目录删除失败保留清理责任及尚未归还的暂存额度，由维护线程重试；任务目录和独立结果的首次失败及恢复分别记录，广播缓存首次失败记入进程日志，重复失败不逐周期刷日志。关闭中的查询、注册退役、失败广播加载及独立结果租约均沿各自所有者重试，确认物理删除后才归还额度。进程正常停止排空执行和传输后再尝试一次私有任务回收；诊断不是恢复账本，不承诺崩溃后自动清理旧 session。独立调用 execute_task 的调用方仍负责其目录生命周期。
+执行错误写入根目录的 `logs/worker.log`，与临时会话分开轮转；低层析构删除失败写入进程日志。目录删除失败保留清理责任及尚未归还的暂存额度，由维护线程重试；任务目录和独立结果的首次失败及恢复分别记录，广播缓存首次失败记入进程日志，重复失败不逐周期刷日志。关闭中的查询、注册退役、失败广播加载及独立结果租约均沿各自所有者重试，确认物理删除后才归还额度。进程正常停止排空执行和传输后再尝试一次私有任务回收；诊断不是恢复账本，重启取得根目录独占锁后回收旧临时 session，失败由维护线程重试。独立调用 execute_task 的调用方仍负责其目录生命周期。
 
 ### 跨层资源获取与等待关系
 
@@ -310,3 +310,15 @@ master 继续按真实生效槽位预留，不从 DuckDB 线程数反推槽位�
 验证须观察同一 Worker 中的取消隔离、计算与辅助连接退出、完整桶发布、输入/输出失败清理以及资源不足后的实例可复用性。shared 的预算与进展、固定份额的实际执行约束、外围 I/O 与结果保留分别验证，不能只检查配置值或两条查询最终结束。测试入口由[测试规则](../testing/README.md)选择，历史制品结果不作为当前 engine 全链路通过声明。
 
 资源模型清理核对固定 DuckDB 2.0.0 的 [DatabaseInstance 初始化](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/database.cpp)、[Connection 生命周期](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/connection.cpp) 和 [配置测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/api/test_config.cpp)：沿用实例拥有调度/内存、连接持有实例的边界；cspark 保留既有参数失败恢复及持久回执，不新增 Task 配额，不声称运行上游测试。
+
+### Master 失联与会话回收
+
+注册成功后的心跳失败连续计数，成功响应清零；默认60次，`CSPARK_WORKER_HEARTBEAT_MAX_FAILURES` 可配置为1..100000。已注册心跳失败按心跳间隔抖动重试，达到阈值主动清空本地注册、停止接纳、取消旧任务并交给既有清理所有者回收普通输出，无需等待 Master 恢复或返回 reregister。旧任务和读者退出、文件删除及广播清理完成前保持 reconciling；失败保留责任重试。重新注册至少等待原成员租约窗口过去，避免同一 Master 将请求识别为旧注册的丢回复重试。已发布结果仍服从独立消费租约，注册变化不能立即破坏仍在消费的结果。
+
+依据 Spark v4.0.1 `Executor.reportHeartBeat` 的失败计数/成功清零/达到阈值退出，以及 `CoarseGrainedExecutorBackend.onDisconnected` 的 Driver 断连退出。cspark Worker 是常驻服务，适配为废止执行注册并自动重连，不退出进程；gRPC 无等价的 Driver 连接生命周期事件，主要使用有限截止心跳失败。心跳成功只证明该控制链路响应，不证明调度进度；这不是查询卡住检测。阅读了 `ExecutorSuite` 的心跳接收及 SPARK-34949 关闭时禁止重注册断言，未找到该 Suite 的失败阈值退出专测，未执行本项目或上游测试。
+
+Worker 重启时在持有 worker.lock 后回收旧生成会话目录，当前会话除外；配置、worker.id、日志和任何非会话目录不删除，不从旧文件恢复任务或重新发布输出。会话删除失败每10秒重试。此处采用 Spark `DiskBlockManager.doStop` 的临时数据由执行所有者回收原则；根目录独占锁下的重启扫描是 cspark 适配，不声称 Spark 具有相同扫描实现。核对了 `DiskBlockManagerSuite` 的临时目录构造、stop teardown 和块枚举断言。
+
+Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB轮转文件；日志失败只报告 stderr，不进入执行恢复或阻止回收。
+
+源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，cspark 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。

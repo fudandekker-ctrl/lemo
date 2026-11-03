@@ -86,7 +86,7 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 
 ## 分区结果暂存预算
 
-Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务按需结果分区共享暂存预算，默认 8589934592，0 拒绝非空分区消费。PG 游标正常提交仅发布远端清单，首次消费某分区才申请完整大小并下载，EOF/Close 关闭流并确认删除副本后归还额度；删除失败保留到查询清理。容量不足在 fetch 时明确失败，不等待其他消费者，也不倒退执行成功事实。每查询同时只有一个下载分区；旧整文件下载、spill、源镜像、元数据和历史会话不计入此预算。diagnostics 返回 CSPARK_RESULT_STAGING 1 CAPACITY RESERVED，不能作为实测物理磁盘指标。详见[结果交付契约](frontend-master.md)。
+正常 PG 游标结果保留在 Worker，Master 按有界批次转发，不持有完整结果分区副本。结果读取、重放、限制及失败合同见[结果交付契约](frontend-master.md)。
 
 ## 扫描分区边界
 
@@ -98,17 +98,17 @@ Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记
 
 通用 artifact 清理现在区分撤销和排空：erase_artifacts 撤销前缀下的新下载，有在途发送时返回 false 并保留注册，调用者不得删除文件或归还额度。发送者在打开文件前取得持有计数，流关闭后释放；最后一个已撤销发送者退出，在传输锁外通知所有者重试。Worker close_query 因此可能在计算已结束时仍返回 draining，并在发送退出后再 reap；取消执行后的私有目录清理也遵守传输排空。Master 结果 release 若仍在下载则明确要求重试，查询目录及预留继续保留；过期查询由现有 sweep 重试。传输排空本身不提供查询执行后的消费租约；独立结果保留由下文结果租约负责，仍不提供重启持久保留。
 
-Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费；合并 Shuffle 输出按每个租约固定的整个容器文件字节保守计费，同容器的多个租约不去重。硬链接不额外复制内容，下载仍只返回被保留块的区间。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
+Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费，硬链接不额外复制内容；合并 Shuffle 输出在 Worker 提取为独立 Parquet，按被保留块字节计费。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 下独立保留文件；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
-结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
+结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，取得独占根目录锁后回收旧临时 session，失败在维护线程重试。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
 Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `CSPARK_AQE_TELEMETRY_DIR` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
-恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在下载时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费按 owner/incarnation 独立续租，默认每 10 分钟一次，失败约 1 分钟重试，下载前再次确认。内部 QueryConsumptionOptions.result_renew_ms 允许更短的续租周期（1..600000 ms），不改变一小时的 Worker 保留期限。续租池为4线程/64排队作业，过期清理池独立为2线程/64排队作业；池满延后接纳，同 owner 不重复排队，某 owner 的失败不跳过其他 owner。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
+恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在 Worker 首次读批时验摘要，失败不得消费中途重算。正常 QueryService/PG 游标已采用该模式；活跃消费按 owner/incarnation 独立续租，默认每 10 分钟一次，失败约 1 分钟重试，每次读批核对租约有效性。内部 QueryConsumptionOptions.result_renew_ms 允许更短的续租周期（1..600000 ms），不改变一小时的 Worker 保留期限。续租池为4线程/64排队作业，过期清理池独立为2线程/64排队作业；池满延后接纳，同 owner 不重复排队，某 owner 的失败不跳过其他 owner。release/消费过期锁外尽力批量释放，未确认的远端条目保留 Worker 额度并由 TTL 回收。
 
-正常 PG 取批使用 fetch_batch 2 的 Pending 轮询，分区下载/解码在独立 4 线程、64 排队作业工作池，每查询仅一份在途序号；不会占用通用 RPC 线程等待整个大分区。Pending 轮询续消费租约，停止轮询仍会过期清理，Close 可中断取得回调。队列满继续 Pending，不预留文件额度；旧 fetch_batch 1 同步接口保留。服务关闭先中断游标、再排空工作池，迟到结果不交付。无性能与取消时延测量。
+正常 PG 取批使用 fetch_batch 2 的 Pending 轮询，Worker 读批在独立 4 线程、64 排队作业工作池，每查询仅一份在途序号；Master 通用 RPC 线程不等待 Worker 解码。Pending 轮询续消费租约，停止轮询仍会过期清理，Close 可中断取得回调。队列满继续 Pending，不预留完整分区文件额度；旧 fetch_batch 1 同步接口保留。服务关闭先中断游标、再排空工作池，迟到结果不交付。无性能与取消时延测量。
 
 Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取得元数据读持有计数，锁外逐文件分块计算；query close 会撤销新读并使既有读在取消检查处退出，reap 仍先撤销下载地址，但在摘要或传输未排空前不删除任务目录。最后一个元数据读者退出后对已关闭查询再 reap，取消执行的目录删除也遵守计数。此计数不增加计算槽占用，不改变摘要 wire 或选中输出权威，文件系统调用本身不保证可中断。
 
@@ -120,3 +120,7 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 `coordinator-serve`接受`--task-timeout-ms`及`--admission-timeout-ms`，均为1..3600000毫秒，分别传入既有NetworkOptions任务/容量等待期限；省略时保留60000毫秒默认值。不修改RPC期限、max_attempts、调度顺序或消费租约；期限用于本次服务的执行配置，不提供 master 重启后的查询恢复。该入口用于用户授权的长查询正确性验证，不能将延长时限结果计作默认时限通过。
 
 原始TPC-DS runner可显式传`--timeout 1800 --coordinator-timeout-ms 1800000`，同时对齐语句期限与两个Coordinator期限，并在报告中分别记录。省略新参数时不改变历史默认环境；SQL、来源类型、oracle和精确比较器不变。范围与历史实测结果见[开发状态](../../development/README.md)。
+
+### Worker 结果读批
+
+`ReadResult(incarnation,key,cursor_id,sequence,descriptor)` 返回 `FetchBatchResponse` 的 batch/error；descriptor.token 必须等于 key，同一保留条目只接纳一个游标及固定 Schema/限制。序号从0递增，最近序号可重放且不重复读取，跳号与关闭后重开拒绝。`CloseResult(incarnation,key,cursor_id)` 中断并等待读者退出；释放租约与到期清理也关闭读者后删文件。两个 RPC 不改变 Query 执行终态，不提供旧进程代恢复。能力由 `result_lease_protocol=2` 显式声明。

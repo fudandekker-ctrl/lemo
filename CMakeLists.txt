@@ -81,22 +81,24 @@ cspark_module(cspark_physical_optimizer src/optimizer/broadcast.cpp src/optimize
   src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp)
 target_link_libraries(cspark_physical_optimizer PUBLIC cspark_plan)
 
+cspark_module(cspark_result src/result/cursor.cpp)
+target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVATE cspark_transport)
+
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/server.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
-target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
+target_link_libraries(cspark_worker PUBLIC cspark_result cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
 cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
   src/master/planning/physical_adaptive.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
-    src/master/query/result_cursor.cpp
   src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/dag_scheduler.cpp
   src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp
   src/master/recovery/execution_context.cpp)
-target_link_libraries(cspark_master PUBLIC cspark_master_planning cspark_worker_client cspark_executor)
+target_link_libraries(cspark_master PUBLIC cspark_result cspark_master_planning cspark_worker_client cspark_executor)
 
 cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp src/catalog/metadata_rpc_client.cpp src/catalog/metadata_wire.cpp)
 target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transport)
@@ -143,6 +145,7 @@ endforeach()
 cspark_forbid_dependencies(cspark_duckdb_planning cspark_physical_optimizer cspark_pg cspark_frontend_runtime
   cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_executor)
 cspark_forbid_dependencies(cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_executor cspark_entry)
+cspark_forbid_dependencies(cspark_result ${cspark_role_targets})
 cspark_forbid_dependencies(cspark_master_planning ${cspark_role_targets} cspark_executor)
 cspark_forbid_dependencies(cspark_physical_optimizer cspark_master_planning cspark_duckdb_planning
   cspark_pg cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table

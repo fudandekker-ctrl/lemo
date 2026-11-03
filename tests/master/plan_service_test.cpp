@@ -70,7 +70,7 @@ int main() {
                 check(principal=="reader","unrecognized frontend principal");
                 const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?scan_files:std::vector<fs::path>{source};
                 return compile_native_query(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
-            },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
+            },QueryConsumptionOptions{120000,250},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<SourceBinding>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });
@@ -180,10 +180,7 @@ int main() {
             if(batch.end)break;
         }
         check(rows==132 && nulls==33 && sum==726,"partitioned cursor lost or duplicated rows");
-        check(!fs::exists(session/client.query_id("partitioned")/"result-fetch") &&
-            call("diagnostics").find("CSPARK_RESULT_STAGING 1 4096 0")!=std::string::npos,"EOF retained local partition capacity");
-        // Pause multiple cursors within their first partition to exercise the
-        // shared on-demand capacity. Execution success is independent of fetch failure.
+        check(!fs::exists(session/client.query_id("partitioned")/"result-fetch"),"result fetch wrote a Master partition");
         auto await_terminal=[&](const std::string &id) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             for(;;) {
@@ -193,39 +190,8 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         };
-        std::vector<std::string> retained;bool denied=false;
-        for(unsigned i=0;i<32;++i) {
-            const auto id="held-"+std::to_string(i);
-            check(call("submit_cursor_plan 1 "+quote(id)+" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","budget submit failed");
-            const auto status=await_terminal(id);
-            check(status.state=="succeeded","budget query execution failed unexpectedly");
-            call("open_result 1 "+quote(id)+" \"held\" 1 256");
-            try {test_rpc::result_batch(call("fetch_batch 1 "+quote(id)+" \"held\" 0"),{1,256});}
-            catch(const ResultFetchError &e) {
-                check(e.sqlstate=="54000" && std::string(e.what()).find("capacity exhausted")!=std::string::npos &&
-                    !fs::exists(session/client.query_id(id)/"result-fetch"),"capacity rejection started a partition download");
-                check(test_rpc::query_status(call("query_status "+quote(id))).state=="succeeded","consumer failure changed execution success");
-                call("close_result 1 "+quote(id)+" \"held\"");
-                check(call("release "+quote(id))=="released","denied result release failed");denied=true;break;
-            }
-            retained.push_back(id);
-        }
-        check(denied && !retained.empty(),"paused result partitions bypassed shared capacity");
         check(call("close_result 1 \"partitioned\" \"rows\"")=="closed","partitioned cursor close");
-        check(call("release \"partitioned\"")=="released" && !fs::exists(session/client.query_id("partitioned")),"partitioned release leaked payloads");
-        const auto freed=retained.back();retained.pop_back();
-        call("close_result 1 "+quote(freed)+" \"held\"");
-        check(call("release "+quote(freed))=="released","paused result did not release capacity");
-        check(call("submit_cursor_plan 1 \"after-release\" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","reuse submit failed");
-        check(await_terminal("after-release").state=="succeeded","reused query execution failed");
-        call("open_result 1 \"after-release\" \"held\" 1 256");
-        check(test_rpc::result_batch(call("fetch_batch 1 \"after-release\" \"held\" 0"),{1,256}).columns>0,"deleted partition did not return capacity");
-        call("close_result 1 \"after-release\" \"held\"");
-        check(call("release \"after-release\"")=="released","reused result release failed");
-        for(const auto &id:retained) {
-            call("close_result 1 "+quote(id)+" \"held\"");
-            check(call("release "+quote(id))=="released","held result release failed");
-        }
+        check(call("release \"partitioned\"")=="released","partitioned release failed");
         check(call("submit_cursor_plan 1 \"lost-result\" 3 \"reader\" "+quote(encode_native_query(scan_plan)))=="accepted","lost result submit");
         check(await_terminal("lost-result").state=="succeeded","lost result execution failed");
         const auto lost_refs=remote_refs_for("lost-result");check(lost_refs.size()==2,"lost result fixture partitions");
@@ -284,7 +250,7 @@ int main() {
         call("submit_plan 1 \"worker-failure\" 3 \"broken\" "+quote(wire));
         const auto failure=await_terminal("worker-failure");
         check(failure.state=="failed" && failure.sqlstate=="XX000" && !failure.message.empty(),"corrupt Worker input did not fail SQL");
-        const auto archive=session/".failure-diagnostics";
+        const auto archive=root/"master"/"logs"/"failures";
         auto read_file=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
         const auto original_aqe=read_file(session/client.query_id("worker-failure")/"aqe-diagnostics.json");
         check(!original_aqe.empty(),"controlled execution failure lacks AQE snapshot");
@@ -325,12 +291,12 @@ int main() {
         {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{},5000,
                 [](const NativeQuery &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
-                QueryConsumptionOptions{100,10,4096});
+                QueryConsumptionOptions{100,10});
             FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));
             fs::path expired_session;for(const auto &entry:fs::directory_iterator(root/"expiring-master"))
                 if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)expired_session=entry.path();
-            expired_record=expired_session/".failure-diagnostics"/expiring_client.query_id("expired-failure")/"failure.txt";
+            expired_record=root/"expiring-master"/"logs"/"failures"/expiring_client.query_id("expired-failure")/"failure.txt";
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             while(!fs::exists(expired_record) || fs::exists(expired_session/expiring_client.query_id("expired-failure"))) {
                 check(std::chrono::steady_clock::now()<deadline,"expired failed query did not archive and clean up");

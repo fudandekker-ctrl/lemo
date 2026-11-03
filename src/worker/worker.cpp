@@ -1,5 +1,7 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/worker.hpp"
+#include "cspark/result/cursor.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include <charconv>
 #include <cstdlib>
 
@@ -21,6 +23,16 @@ ExecutorResources instance_resources(const WorkerResourceConfig &c) {
     r.process_partial = c.process_partial;
     return r;
 }
+}
+std::shared_ptr<ResultCursor> WorkerNode::open_result(const std::string &file,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &sha256) {
+    std::shared_ptr<DuckDBInstance> instance;
+    {std::lock_guard<std::mutex> lock(mutex_);instance=instance_;}
+    return std::make_shared<ResultCursor>(std::move(instance),std::vector<std::string>{file},descriptor,
+        [file,bytes,sha256](size_t,const std::function<void()> &check) {
+            const auto actual=fingerprint_local_file(file,check);
+            if(actual.bytes!=bytes || actual.sha256!=sha256)throw ResultFetchError("08006","retained result fingerprint differs");
+            return file;
+        });
 }
 WorkerResourceConfig WorkerNode::environment_configuration() {
     WorkerResourceConfig c;

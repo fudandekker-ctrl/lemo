@@ -2,6 +2,7 @@
 #include "cspark/common/cancellation.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include "../../src/worker/cancellation_marks.hpp"
+#include "../../src/common/runtime_sessions.hpp"
 #include <atomic>
 #include <filesystem>
 #include <future>
@@ -17,6 +18,19 @@ int main() {
     try {
         std::filesystem::create_directories(directory);
         ShuffleReadBudget budget(100, 1);
+        {
+            namespace fs=std::filesystem;
+            const auto base=directory/"sessions";
+            const std::string current="session-"+std::string(32,'a'),old="session-"+std::string(32,'b');
+            fs::create_directories(base/current/"tasks");fs::create_directories(base/old/"spill");
+            fs::create_directories(base/"logs");fs::create_directories(base/"session-custom");
+            const auto outside=directory/"external";fs::create_directories(outside);
+            fs::create_directory_symlink(outside,base/("session-"+std::string(32,'c')));
+            reap_runtime_sessions(base,current);
+            require(!fs::exists(base/old) && fs::exists(base/current) && fs::exists(base/"logs") &&
+                fs::exists(base/"session-custom") && fs::exists(outside),"session cleanup crossed its ownership boundary");
+        }
+
     {
         worker_detail::CancellationMarks marks;
         using Clock=worker_detail::CancellationMarks::Clock;

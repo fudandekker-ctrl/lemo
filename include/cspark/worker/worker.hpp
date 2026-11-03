@@ -5,6 +5,8 @@
 #include <filesystem>
 
 namespace cspark {
+class ResultCursor;
+struct ResultDescriptor;
 // Single-host execution node. Transport, cluster membership and admission are callers' responsibilities.
 class WorkerNode {
 public:
@@ -12,6 +14,8 @@ public:
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
     WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
     std::shared_ptr<DuckDBExecutor> open_task();
+    std::shared_ptr<ResultCursor> open_result(const std::string &file, const ResultDescriptor &descriptor,
+        uint64_t bytes, const std::string &sha256);
     void execute(const TaskSpec &spec, DuckDBExecutor &executor, PartitionWriteMode mode = PartitionWriteMode::Immediate, std::vector<std::string> *hashes = nullptr);
     WorkerResourceConfig configuration() const;
     void configure(const WorkerResourceConfig &resources);
