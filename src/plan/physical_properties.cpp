@@ -143,10 +143,15 @@ public:
         // Concatenated branch partitions have a new domain, no inherited layout or order.
     }
     void visit(const OrderedDistinctNode &node, VisitContext &ctx) override {
-        auto &c = context(ctx); complete(node, c);
-        c.requirements.front().ordering = node.parameters().selection_order;
-        if (c.children) require(ordering_satisfies(child(node, c).ordering, c.requirements.front().ordering),
-            "DISTINCT ON input lacks its selection order");
+        auto &c = context(ctx); set_groups(node,c);
+        // The keyed native DISTINCT_ON region retains order_by on FIRST itself;
+        // input-file order is not its selection proof. Legacy Single retains its
+        // stronger external ordering requirement.
+        if(!node.parameters().hash) {
+            c.requirements.front().ordering = node.parameters().selection_order;
+            if (c.children) require(ordering_satisfies(child(node, c).ordering, c.requirements.front().ordering),
+                "DISTINCT ON input lacks its selection order");
+        }
         // Native selection ordering is not a materialized output-order proof.
     }
     void visit(const WindowNode &node, VisitContext &ctx) override {
@@ -293,7 +298,7 @@ public:
             // move them between partitions. Retain a keyed layout only while
             // its original values and comparison semantics remain visible.
             for (auto &key : layout.keys) {
-                const auto &stream = node.inputs()[0];
+                const auto &stream = *std::find_if(node.inputs().begin(),node.inputs().end(),[&](const InputPort &input){return input.port==spec.stream_port;});
                 const auto binding = std::find_if(stream.bindings.begin(),stream.bindings.end(),
                     [&](const SlotBinding &slot) { return slot.source_ordinal == key.ordinal && slot.value == key.value; });
                 if (binding == stream.bindings.end()) { layout = {}; break; }
@@ -380,7 +385,7 @@ public:
         c.requirements = {spec.scope == OrderScope::Global ? one(node.inputs().front().port) : any(node.inputs().front().port)};
         if (c.children) {
             if (spec.scope == OrderScope::Global) require(single(child(node, c)), "global Sort requires Single input");
-            if (spec.scope == OrderScope::PartitionLocal && child(node, c).partitioning.kind == PartitioningKind::Range)
+            if (spec.scope == OrderScope::PartitionLocal)
                 shared_layout(node, c);
             else if (single(child(node, c))) establish_single(c);
             c.output.ordering.keys = output_order(node, spec.keys);

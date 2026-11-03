@@ -63,6 +63,8 @@ struct NativeFragment {
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
+    bool ordered_distinct = false;
+    bool extended_nested_loop = false; // Task44: exact preserved-side or Cartesian contract.
     bool topn_codec_candidate = false; // Wire format32; independent of the internal payload version.
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
@@ -75,6 +77,7 @@ NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, Na
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
+NativeFragment serialize_native_ordered_distinct_fragment(duckdb::Connection &,NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_nested_loop_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
 NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin, bool retain_hash_lineage = false);
 NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t probe,

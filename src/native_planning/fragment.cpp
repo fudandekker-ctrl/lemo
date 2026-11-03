@@ -38,6 +38,7 @@
 #include <duckdb/planner/operator/logical_any_join.hpp>
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_distinct.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
@@ -261,7 +262,7 @@ bool generators_graph(d::LogicalOperator &root) {
 }
 
 // Explicit first-slice surface, not a claim to support every native operator/CTE/Delim region.
-void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}) {
+void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}, bool extended_nested_loop=true) {
     require(depth < 128, "native fragment depth limit");
     using K = d::LogicalOperatorType;
     switch (op.type) {
@@ -271,9 +272,9 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
         const auto domain_side=join.delim_flipped?1u:0u;
         d::vector<d::LogicalType> types;
         for(const auto &column:join.duplicate_eliminated_columns) {require(bool(column),"missing native Delim domain column");types.push_back(column->GetReturnType());}
-        validate_fragment(*op.children[domain_side],depth+1,domains);
+        validate_fragment(*op.children[domain_side],depth+1,domains,extended_nested_loop);
         domains.push_back(std::move(types));
-        validate_fragment(*op.children[1-domain_side],depth+1,domains);
+        validate_fragment(*op.children[1-domain_side],depth+1,domains,extended_nested_loop);
         return;
     }
     case K::LOGICAL_DELIM_GET: {
@@ -327,7 +328,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
         require(op.children.size()==2 && join.condition && join.condition->GetReturnType()==d::LogicalType::BOOLEAN,
             "native arbitrary Join condition");
         using J=d::JoinType;
-        require(join.join_type==J::INNER || join.join_type==J::LEFT || join.join_type==J::RIGHT || join.join_type==J::OUTER,
+        require(join.join_type==J::INNER || join.join_type==J::LEFT || join.join_type==J::RIGHT || join.join_type==J::OUTER || (extended_nested_loop && (join.join_type==J::SEMI || join.join_type==J::ANTI)),
             "unsupported native arbitrary Join type");
         break;
     }
@@ -384,7 +385,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
     }
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }
-    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains);
+    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains,extended_nested_loop);
 }
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
@@ -539,18 +540,19 @@ NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::
 }
 
 namespace {
-bool row_local(d::LogicalOperator &op, std::vector<uint32_t> &ports) {
+bool row_local(d::LogicalOperator &op, std::vector<uint32_t> &ports, bool ordered_source=false) {
     if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
         auto &get = op.Cast<d::LogicalGet>();
         if (!get.bind_data || get.function.bind != bind_source) return false;
         ports.push_back(get.bind_data->Cast<SourceData>().source.port);
         return true;
     }
-    if ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER) ||
+    if ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER &&
+        !(ordered_source && op.type==d::LogicalOperatorType::LOGICAL_ORDER_BY)) ||
         op.children.size() != 1) return false;
-    return row_local(*op.children[0], ports);
+    return row_local(*op.children[0], ports,ordered_source);
 }
-std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding binding) {
+std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding binding,bool ordered_source=false) {
     const auto bindings = op.GetColumnBindings();
     const auto found = std::find(bindings.begin(), bindings.end(), binding);
     if (found == bindings.end()) return {};
@@ -581,8 +583,9 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
         const auto &ref = expr->Cast<d::BoundColumnRefExpression>();
         if (ref.Depth()) return {};
         binding = ref.Binding();
-    } else if (op.type != d::LogicalOperatorType::LOGICAL_FILTER) return {};
-    return source_key(*op.children.at(0), binding);
+    } else if (op.type != d::LogicalOperatorType::LOGICAL_FILTER &&
+        !(ordered_source && op.type==d::LogicalOperatorType::LOGICAL_ORDER_BY)) return {};
+    return source_key(*op.children.at(0), binding,ordered_source);
 }
 bool composition_graph(d::LogicalOperator &root) {
     using O=d::LogicalOperatorType;
@@ -805,7 +808,7 @@ struct GroupedUnionProof {
     }
 };
 #include "fragment_window_limit.inc"
-NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false) {
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     std::set<uint32_t> union_ports; bool has_union = false;
@@ -845,11 +848,12 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     }
     if(!partial && op->type==d::LogicalOperatorType::LOGICAL_DISTINCT && op->children.size()==1) {
+        if((op->Cast<d::LogicalDistinct>().distinct_type==d::DistinctType::DISTINCT_ON)!=ordered_distinct)return {};
         ports.clear();
-        if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
+        if(!row_local(*op->children[0],ports,ordered_distinct) || ports.size()!=1)return {};
         const auto demand=native_distribution_requirements(*op,1).front().children[0];
         if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
-        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field));
+        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field),ordered_distinct);
         if(!key)return {};
         return {NativePartitionScope::HashDistinct,{*key}};
     }
@@ -992,21 +996,29 @@ NativePartitionContract map_contract(d::LogicalOperator &root, uint32_t probe,
     result.build_ports.assign(expected.begin(), expected.end());
     return result;
 }
-NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles) {
-    auto *op = &root;
-    while (op->type == d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size() == 1) op = op->children[0].get();
-    require(op->type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size() == 2 &&
-        op->Cast<d::LogicalComparisonJoin>().join_type == d::JoinType::INNER &&
-        !op->HasSideEffects() && !op->HasVolatileExpressions(), "non-equi Join requires pure ordinary Inner graph");
-    const auto &join = op->Cast<d::LogicalComparisonJoin>();
-    require(!join.conditions.empty(), "non-equi Join predicate is empty");
-    for (const auto &condition : join.conditions)
-        require(condition.IsComparison() && condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL &&
-            condition.GetComparisonType() != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM, "non-equi Join has equality or arbitrary condition");
-    std::vector<uint32_t> stream, replica;
-    require(row_local(*op->children[0],stream) && row_local(*op->children[1],replica) &&
-        stream.size() == 1 && replica.size() == 1 && stream[0] != replica[0] &&
-        roles.probe_port == stream[0] && roles.build_port == replica[0], "non-equi Join source roles mismatch");
+NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles, bool extended=false) {
+    auto *op=&root;
+    while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children[0].get();
+    require(op->children.size()==2 && !op->HasSideEffects() && !op->HasVolatileExpressions(),"nested-loop Join requires pure binary graph");
+    const bool comparison=op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+    const bool any=op->type==d::LogicalOperatorType::LOGICAL_ANY_JOIN;
+    const bool cross=op->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+    require(comparison || (extended && (any || cross)),"non-equi Join requires pure ordinary Inner graph");
+    const auto type=comparison?op->Cast<d::LogicalComparisonJoin>().join_type:
+        any?op->Cast<d::LogicalAnyJoin>().join_type:d::JoinType::INNER;
+    require(type==d::JoinType::INNER || (extended && (type==d::JoinType::LEFT || type==d::JoinType::RIGHT ||
+        type==d::JoinType::SEMI || type==d::JoinType::ANTI)),"nested-loop Join cannot independently preserve the build side");
+    if(comparison){
+        const auto &join=op->Cast<d::LogicalComparisonJoin>();require(!join.conditions.empty(),"non-equi Join predicate is empty");
+        for(const auto &condition:join.conditions)require(condition.IsComparison() &&
+            (extended || (condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)),
+            "non-equi Join has equality or arbitrary condition");
+    }
+    const bool right=type==d::JoinType::RIGHT;
+    std::vector<uint32_t> stream,replica;
+    require(row_local(*op->children[right?1:0],stream) && row_local(*op->children[right?0:1],replica) &&
+        stream.size()==1 && replica.size()==1 && stream[0]!=replica[0] && roles.probe_port==stream[0] &&
+        roles.build_port==replica[0],"nested-loop Join source/preserved-side roles mismatch");
     return {NativePartitionScope::PartitionedNestedLoopJoin,{},roles};
 }
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role,bool codec_candidate=false) {
@@ -1225,14 +1237,14 @@ bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
     return ordinal < bindings.size() && bindings[ordinal].table_index == get.table_index &&
         root.types.at(ordinal) == d::LogicalType::BIGINT;
 }
-static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range) {
+static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop=false) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeFragment result;
     result.engine_version = d::DuckDB::LibraryVersion();
     for (const auto &name : plan.names) result.names.push_back(name.GetIdentifierName());
     result.types.assign(plan.types.begin(), plan.types.end());
     connection.context->RunFunctionInTransaction([&] {
-        validate_fragment(*plan.root);
+        validate_fragment(*plan.root,0,{},extended_nested_loop);
         result.partitioning = partition_contract(*plan.root,true);
         result.state_codec = native_state_fragment(*plan.root);
         result.composition = composition_graph(*plan.root);
@@ -1350,12 +1362,30 @@ NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,Nat
     }
     return result;
 }
+NativeFragment serialize_native_ordered_distinct_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    auto result=serialize_native_fragment(connection,plan);
+    require(result.composition && !result.generators && !result.subqueries && !result.values && !result.any_join &&
+        !result.set_operations && !result.window && !result.topn && !result.range && !result.join_keys,
+        "DISTINCT ON requires an isolated native selection region");
+    result.partitioning=partition_contract(*plan.root,false,true);
+    require(result.partitioning->scope==NativePartitionScope::HashDistinct,"DISTINCT ON target group proof missing");
+    result.ordered_distinct=true;
+    return result;
+}
 NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
-    auto result = serialize_native_fragment(connection,plan);
-    require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations &&
-        !result.window && !result.composition && !result.state_codec && !result.join_keys && !result.topn && !result.range,
+    auto result = serialize_fragment(connection,plan,{},true);
+    require(!result.generators && !result.subqueries && !result.values && !result.set_operations &&
+        !result.window && !result.composition && !result.join_keys && !result.topn && !result.range,
         "non-equi Join requires clean graph");
-    result.partitioning = nested_loop_contract(*plan.root,roles);
+    auto *join=plan.root.get();while(join->type==d::LogicalOperatorType::LOGICAL_PROJECTION && join->children.size()==1)join=join->children[0].get();
+    result.extended_nested_loop=join->type!=d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+        join->Cast<d::LogicalComparisonJoin>().join_type!=d::JoinType::INNER;
+    if(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
+        for(const auto &condition:join->Cast<d::LogicalComparisonJoin>().conditions)
+            result.extended_nested_loop=result.extended_nested_loop || !condition.IsComparison() ||
+                condition.GetComparisonType()==d::ExpressionType::COMPARE_EQUAL || condition.GetComparisonType()==d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+    result.extended_nested_loop=result.extended_nested_loop || result.state_codec;
+    result.partitioning = nested_loop_contract(*plan.root,roles,result.extended_nested_loop);
     return result;
 }
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
@@ -1415,7 +1445,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root);
+        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},fragment.extended_nested_loop);
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
@@ -1433,8 +1463,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2))),
             "native set operations require complete Single or proven HashSet domain");
-        require(!fragment.any_join || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
-            fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
+        require(!fragment.any_join || (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::Single ||
+            (fragment.extended_nested_loop && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)) && fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
         require(!fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
@@ -1461,10 +1491,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);
         } else if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartitionedNestedLoopJoin) {
             require(fragment.partitioning->broadcast && !fragment.join_keys && !fragment.topn && !fragment.range &&
-                !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.any_join &&
+                (!fragment.state_codec || fragment.extended_nested_loop) && !fragment.composition && !fragment.window && (!fragment.any_join || fragment.extended_nested_loop) &&
                 !fragment.set_operations && !fragment.values && !fragment.subqueries && !fragment.generators,
                 "non-equi Join mixed capabilities or missing roles");
-            actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast);
+            actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast,fragment.extended_nested_loop);
         }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
         if(fragment.partition_pairs) {
             auto *join=root.get();
@@ -1486,6 +1516,12 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups) {
             require(partial_groups_graph(*root),"invalid local grouping graph");
             actual_partition=NativePartitionContract{NativePartitionScope::PartialGroups,{}};
+        }
+        if(fragment.ordered_distinct) {
+            require(fragment.composition && fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct &&
+                !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations &&
+                !fragment.window && !fragment.topn && !fragment.range && !fragment.join_keys,"DISTINCT ON mixed capabilities");
+            actual_partition=partition_contract(*root,false,true);
         }
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow || actual_partition.scope==NativePartitionScope::HashSet);

@@ -264,6 +264,35 @@ int main() {
                 wrong=candidate;wrong.topn->role=NativeTopNRole::Global;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=candidate;wrong.topn->offset=1;rejects([&]{validate_native_task_fragment(wrong);});
             }
+            for(const bool codec:{false,true}) {
+                auto join=identity;join.format_version=codec?35:34;join.output_lineage.clear();join.state_codec=codec;
+                auto right=join.sources.front();right.port=2;right.identity+="-right";join.sources.push_back(right);
+                join.partitioning={NativePartitionScope::PartitionedNestedLoopJoin,{}};
+                join.partitioning.broadcast=NativeBroadcastJoin{2,join.sources.front().port};
+                join.any_join=true;
+                const auto wire=encode_native_task_fragment(join);
+                require(encode_native_task_fragment(decode_native_task_fragment(wire))==wire,"nested-loop extended protocol roundtrip");
+                auto region=make_native_region({{{1,join,{{join.sources.front().port,0,join.sources.front().port,{}},{2,0,2,{}}}}}},join.sources);
+                require(native_task_protocol(region)==(codec?45u:44u),"region hid extended nested-loop capability");
+                require(decode_native_region(region).nodes.front().fragment.format_version==join.format_version,"region rejected an extended nested-loop leaf");
+                auto wrong=join;wrong.partitioning.broadcast->probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=join;wrong.format_version=20;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            {
+                auto selection=identity;selection.format_version=36;selection.output_lineage.clear();
+                selection.composition=true;selection.state_codec=false;
+                const auto port=selection.sources.front().port;
+                selection.partitioning={NativePartitionScope::HashDistinct,{{port,selection.sources.front().schema.front().id}}};
+                auto selected_task=task;selected_task.native_fragment=selection;
+                TaskInput empty;empty.empty=true;selected_task.inputs={empty};selected_task.input_ports={{port,{0}}};
+                const auto wire=encode_task_spec(selected_task);
+                require(native_task_protocol(selection)==46 && !task_protocol_compatible(selected_task,45),"DISTINCT ON lost Task46 gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected_task)))==wire,"DISTINCT ON protocol roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 46").size(),"CSPARK_TASK 45");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=selection;wrong.partitioning.keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=selection;wrong.composition=false;rejects([&]{validate_native_task_fragment(wrong);});
+            }
             {
                 auto summary=identity;summary.format_version=33;summary.output_lineage.clear();summary.state_codec=false;
                 summary.partitioning={NativePartitionScope::RowLocal,{}};

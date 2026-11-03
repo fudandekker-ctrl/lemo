@@ -517,6 +517,12 @@ void retained_hash_contract() {
     p::InputPort port;port.port=0;port.producer={p::NodeId(1),0};
     port.columns={fields[0],columns(2,true)[0]};port.bindings={{0,0,p::ValueId(1)},{1,1,p::ValueId(2)}};
     p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),retained}},{region},{}};
+    auto sorted=description;sorted.outputs.front().columns=port.columns;
+    p::OrderSpec sort_spec{{{{port.producer,0,p::ValueId(1)},false,false,fields[0].comparison}},p::OrderScope::PartitionLocal};
+    p::SortNode local_sort(sorted,sort_spec);
+    const auto sorted_properties=local_sort.derive_output_properties({{0,input}}).at(0);
+    check(sorted_properties.partitioning.kind==p::PartitioningKind::Hash && sorted_properties.partitioning.partitions==3 &&
+        sorted_properties.partitioning.keys.front().value==p::ValueId(1),"local Sort erased an established Hash domain");
     p::LocalRegionSpec spec;spec.steps={{p::LocalStepKind::Project,region}};
     p::PartitionLocalNode project(description,spec);
     auto output=project.derive_output_properties({{0,input}}).at(0);

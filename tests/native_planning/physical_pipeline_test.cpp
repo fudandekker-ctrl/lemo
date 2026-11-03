@@ -1323,8 +1323,8 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     auto single = test::join_query_fixture(tables,"l","r",NativeJoinKind::Left);
     single.native_blocks[0].joins.back().condition = comparison_expression("<",
         test::query_column(single,1,"k"),test::query_column(single,2,"k"));
-    reject_changed_computation<p::SingleJoinNode>(single,tables,p::PhysicalNodeKind::SingleJoin,
-        [](auto &spec) { spec.type = p::JoinType::Right; },"Single Join type");
+    reject_changed_computation<p::PartitionedNestedLoopJoinNode>(single,tables,p::PhysicalNodeKind::PartitionedNestedLoopJoin,
+        [](auto &spec) { spec.type = p::JoinType::Inner; },"partitioned outer Join type");
     auto aggregate = aggregate_query(tables.at("l"),true);
     PhysicalBuildOptions complete; complete.state_aggregates=false;
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
@@ -1927,6 +1927,10 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
             const auto &input = description.inputs.front();
             spec.keys = {{input.producer,1,input.columns[1].value}};
         },"OrderedDistinct key");
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec) { ++spec.buckets; },"OrderedDistinct bucket domain");
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec) { spec.hash->algorithm="changed"; },"OrderedDistinct hash contract");
     auto set = test::scan_query_fixture("l",tables.at("l"));
     NativeQueryBlock operation;
     operation.kind = NativeQueryKind::IntersectAll; operation.left = 1; operation.right = 2;

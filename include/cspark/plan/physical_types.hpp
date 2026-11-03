@@ -304,7 +304,7 @@ struct GroupingSetsSpec {
     std::vector<ValueId> synthetic_null_outputs;
 };
 struct DistinctSpec { PhysicalKey keys; RegionRef comparison; std::optional<HashContract> hash; uint32_t buckets=1; };
-struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; };
+struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; std::optional<HashContract> hash; uint32_t buckets=1; };
 struct UnionAllSpec {};
 enum class SetMode { Intersect, Except };
 struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison;

@@ -28,15 +28,10 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 
 本文描述最终架构及已确定的计算合同，不以节点接通数量或历史查询通过数定义设计完成。实际支持见[能力矩阵](../development/capabilities.md)，源码位置见[模块参考](../reference/modules.md)。成本搜索、通用等价推理、跨查询缓存及未明确的运行时策略，只在相应设计形成后扩展，不预定细节。
 
-### 分区非等值 Inner Join
+<a id="分区非等值-inner-join"></a>
+### 分区非等值与任意条件 Join
 
-`PartitionedNestedLoopJoinNode`（O29）接通固定左侧 streamed、右侧完整复制的普通非等值 Inner comparison Join。LP→PP 在无可用等值键、条件确为非等值比较、谓词无易变/副作用时选择该规格；左侧继承已有 RDD 分区域，不要求可 Hash 列，不新增行路由 Exchange。不使用统计信息、成本模型、Join 重排或 AQE。Outer/Semi/Anti/Cross 和其他形态保留已有实现，不能把此规格当作通用后备。
-
-规格冻结原生谓词区域和左右端口；属性准备只要求右 Broadcast，左侧为 Any，RDD/Stage 沿左侧分区域逐任务完整读取右侧。全图验证拒绝重复 streamed 桶、复制侧缺块/角色交换；native codec 重新核对实际图的左右来源、Inner 类型和全部非等值谓词。输出保留任务分区域；原 streamed 分布键仍可见且类型/比较语义一致时保留其分布保证，不新增排序保证。后续 HashJoin 和 Exchange 的语义及分布要求不变。来源空输入、NULL、重复行及可失败表达式继续由原生模板负责，恢复/取消/Attempt 选择权威不变。
-
-原生格式 20、scope 12、Task 29 与 Protobuf 新枚举显式区分该能力，详见[Task 协议](../reference/protocols/task.md#task-v29-分区非等值-inner-join)。`fragment.cpp::partition_contract` 的既有二来源等值 Hash 合同不被放宽，三输入组合和跨 Join 片段融合未接入。直接合成全局 SingleRegion 会改变父 HashJoin 的分桶；固定 DuckDB `physical_join.cpp::BuildJoinPipelines` 的右 build 依赖也意味着简单合并不能保证消除巨大状态，故不据此宣称解决 Q64/Q72。
-
-源码依据为固定 Spark v4.0.1 [BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 的输入分布、Inner 行对枚举与 streamed 分区域，以及 [EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 的显式分布要求；已读取 [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala) 的非等值结果和分布选择测试。节点内算法仍由固定 DuckDB v2.0.0 `plan_comparison_join.cpp` 选择，比较/NULL 语义不重写。只采用完整复制、分区覆盖与唯一输出约束，不移植 Spark JVM/codegen、自动广播阈值或优化规则；未运行上游测试。
+`PartitionedNestedLoopJoinNode`（O29）让保留侧沿已有 RDD 分区域执行，另一侧完整复制；Right 交换 streamed/build 角色。Inner/Cross、Left/Right、Semi/Anti 与 Full 分解的精确合同、上游依据及容量差异见[非等值与任意条件 Join](#非等值与任意条件-joindistinct-on)。原生 codec 重证实际类型、来源和角色，全图拒绝 streamed 桶重复、build 缺块或角色交换。原有格式20/Task29仍限于普通非等值 Inner；扩展能力通过独立格式和 Task 门禁接入，见[Task 协议](../reference/protocols/task.md)。恢复、取消及 Attempt 选择权威不变，不能由此推断跨 Join 融合或巨大 build 状态问题已经解决。
 
 计算后接 Exchange 的展开沿既定 RDD 依赖接入生产 Task 的输出 writer，而非先写普通文件再由独立 Task 读回分桶。Hash/Gather/Broadcast 共用该路径：生产输出只有一个直接消费者、不是公共结果/显式 SharedBoundary、Exchange 槽映射和 Schema 恒等、生产任务尚未拥有 Exchange 布局时，将既定输出布局附到生产 Stage。PP 与 RDD 节点保留，计算和 Exchange trace 指向同一 Stage；`LoweringResult.inline_outputs` 标记未物化的内部输出，不为它伪造文件坐标。共享消费者或非恒等映射保留独立读取/映射，不能覆盖已有输出、忽略投影或改变字段身份。Worker 已有 query chunk→Shuffle writer→完整发布路径不变，重试仍重做整个 map Task，消费方仍只读选中 Attempt 的完整桶。
 
@@ -87,6 +82,32 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 实现范围与固定制品证据统一见[能力矩阵](../development/capabilities.md#物理计划的既有验证证据)，测试选择见[测试规则](../testing/README.md)。本设计的节点目录和合同不构成运行通过声明。
 
+### 非等值与任意条件 Join、DISTINCT ON
+
+普通确定性比较谓词、Any 与 Cross 可在保留侧逐分区执行，另一侧完整广播；Right 保留右侧域，Semi/Anti 只输出保留侧。无可用 Hash 键也不需要先把两侧原始数据 Gather 到一个执行 Task。全外连接不能逐分区重复输出广播侧未匹配行：这里用同一份已求值父输入，构造 Left Join 的匹配/左未匹配 bag 与交换输入后的 Anti Join 的右未匹配 bag，再补左侧类型化 NULL 并 UnionAll。重复行不去重，NULL 由原生谓词处理。仅对无副作用、非易变谓词启用；父输入只生产一次，谓词可能计算两次。不引入跨 Task 匹配状态或新的恢复权威。
+
+实际阅读 Spark **v4.0.1** `BroadcastNestedLoopJoinExec` 的 `requiredChildDistribution`、`outerJoin`、`leftExistenceJoin`、`defaultJoin/getMatchedBroadcastRowsBitSetRDD` 和 `JoinSuite` 的 SPARK-34593 分区/排序保持测试；DuckDB **v2.0.0** `physical_blockwise_nl_join.cpp`、`physical_nested_loop_join.cpp`、`physical_cross_product.cpp`、`BuildProbeSideOptimizer::FlipChildren`。采用保留侧流分区、完整 build 和原生局部 NULL/bag 语义。与 Spark 不同，Full 采用关系分支而非广播匹配位图归并，代价是两次谓词计算和可能广播两侧；没有迁移 Spark 位图、JVM 或容量治理。DuckDB 不支持的右侧非等值存在连接先交换输入、反转比较和 projection maps，并重证原输出绑定与类型。
+
+`DISTINCT ON` 对物化目标键聚集完整组，再保留原生全部目标、选行 order_by 和载荷。实际阅读 DuckDB `plan_distinct.cpp::PhysicalPlanGenerator::CreatePlan` 与 `test_distinct_on.test`：采用 targets 分组、非目标字段 ordered FIRST；没有把 DISTINCT ON 当作全行 DISTINCT，或用局部 LIMIT 截断组。局部 Sort 只改变行顺序，保持原 Hash/Range 分区事实，与 Spark v4.0.1 `SortExec::outputPartitioning` 一致；完整组分布由 prepare 独立满足；分区 DISTINCT ON 的选行排序由原生 ordered FIRST 自身执行，不依赖输入文件顺序，不再要求额外的输入预排序，原 order_by 仍参与冻结核对。旧格式20只接纳原 Inner 非等值，扩展局部 Join 为格式34/Task44，带 codec 载荷为35/Task45，分区 DISTINCT ON 为36/Task46；Worker 重建真实树后重证，旧 Worker 明确拒绝。
+
+以上上游文件来自固定版本源码；未运行上游测试套件。本项目针对重复/NULL、左右/全外、空侧、选行及协议拒绝验证，结果按交付报告区分。
+
+<a id="remaining-complete-domains"></a>
+### 剩余完整输入域及能力缺口
+
+以下按 owning constructor/消费合同核对，而非按 Gather 节点数量计数；关闭可选优化后的保守计划不算新增缺口。
+
+| 路径 | 当前边界 | 通用补齐方向 |
+|---|---|---|
+| ClosedSubquery Mark/Single/Delim | `physical_subquery.inc` 保留闭合输入、NULL-aware MARK、标量多行错误和相关域 | 普通 Mark/Single 可证明完整 build 与保留侧流；Delim 必须先证明相关键域及重复消除。不能仅改变消费域 |
+| Limit/Offset 与中间 Sort | 常量 Limit 仍完整域；终端完整排序已有 Range，其他消费排序仍保守 | 有限无序 Limit 使用局部 N+offset 候选及全局截断；OFFSET-only 需要分区行数前缀与有序消费。必须保持可失败/易变表达式的有限求值域 |
+| Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series；种子完整域。源无输入 Values 本身只需一次执行 | 逐种子独立展开可按种子分区；单个大范围另需精确端点/步长/溢出/ordinality 切分，不能复制整个生成器 |
+| GroupingSets 残余闭合状态图 | 默认 independent grouping-sets 已展开共享输入与独立分组分支；残余 kernel/私有状态闭合域仍 Single | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
+| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；一般无分区 Window 仍为 AllTuples，与 Spark WindowExecBase 一致，需逐函数算法才能进一步分布 |
+| 易变/可失败 ClosedEvaluation 与未证明类型域 | `SingleRegion` 的求值次数、错误、精确类型与来源保护 | 先建立需求/来源证明，不能以取消校验代替算法 |
+
+核对参考包括实际读取的 Spark v4.0.1 `limit.scala::CollectLimitExec`（局部候选再全局 offset）、`WindowExecBase::requiredChildDistribution`，以及 DuckDB v2.0.0 `limit_pushdown.cpp`（offset 与 volatile 限制）、`range.cpp` 的逐输入种子状态。该清单是源码范围核对，不声称通用分布式 Apply、范围生成器切分或任意 Window 已实现；对应未实现目标需要独立合同和验证，不能作为同一门禁放开。
+
 ### Join 计算等值键
 
 必需键物化也处理普通 comparison Join：从现有原生条件中选择一个普通等值或 `IS NOT DISTINCT FROM` 等值键，要求两侧类型（含 collation）相同、具有现有 Hash 合同，且各表达式只引用对应输入、非易变并由固定内核证明 `CanThrow()==false`。计算表达式进入对应子输入的投影，Join 与 Exchange 消费同一类型化中间列；原完整条件、残余比较和 Join 类型保留，输出投影隐藏内部键。此步骤独立于可选优化开关，不新增 Task 格式、不放宽片段字段或分区校验。
@@ -121,7 +142,7 @@ Stage 请求明确携带首键，编码同时核验不可变 Window 规格及请
 
 ### DISTINCT 与集合运算的完整元组组分布
 
-普通 DISTINCT 与 EXCEPT/INTERSECT ALL/DISTINCT 在原生分析证明首个元组标量字段可 Hash、双侧类型与字段位置一致时选择 CoPartitioned。准备阶段为各输入满足同一 Hash/桶域，RDD 逐桶执行；完整元组相等必然首键同桶，首键碰撞不会合并不同元组。DuckDB 仍比较全部元组并决定 NULL 等价、去重及 ALL 次数。非 ALL 集合外层的原生 DISTINCT 保持独立节点和证明；DISTINCT ON 保留 Single 及选行排序，无法证明的形态保留已有完整域。
+普通 DISTINCT 与 EXCEPT/INTERSECT ALL/DISTINCT 在原生分析证明首个元组标量字段可 Hash、双侧类型与字段位置一致时选择 CoPartitioned。准备阶段为各输入满足同一 Hash/桶域，RDD 逐桶执行；完整元组相等必然首键同桶，首键碰撞不会合并不同元组。DuckDB 仍比较全部元组并决定 NULL 等价、去重及 ALL 次数。非 ALL 集合外层的原生 DISTINCT 保持独立节点和证明；DISTINCT ON 使用目标键完整组与原生 ordered FIRST 的独立证明，详见[选行合同](#非等值与任意条件-joindistinct-on)；无法证明的形态保留已有完整域。
 
 规格冻结模式、ALL、键和桶数；片段编码核对请求键，恢复从真实树重证两侧来源映射。沿用完整 Shuffle 桶及生产者覆盖校验，不将任意 BLOB 当成路由键，不宣称输出 Hash lineage。内部宽值只作既有 codec 载荷；集合使用格式30/Task40/scope17，含 codec 的普通 DISTINCT 使用格式30，其余普通 DISTINCT 保留格式7。AQE 不新增集合桶合并资格，恢复与取消沿既有 Task 生命周期。
 
@@ -528,7 +549,7 @@ Scan 是 Source 对固定读取的描述，不另造重复 Scan 节点。原生�
 | O07 HashPartitionedJoin | JoinSpec、完整条件与 residual、等值比较模式；2 输入、1 输出 | CoPartitioned；两侧 Hash 合同及桶组相容；普通 Inner 可保留对应键，Semi/Anti/Outer 只传播经证明的保留侧 | 对每个桶组执行完整本地 Join；Outer 未匹配行仅归属所属桶；无等值键/比较域不合法拒绝，不用 Hash 相等替代完整匹配 |
 | O08 BroadcastJoin | JoinSpec + 明确 build/probe 侧；2 输入、1 输出 | probe PerPartition、build 完整 ReplicatedBuild；通常保留 probe 分布，无顺序保证 | build 全量发布后每个 probe Task 读取一次；Inner 可任选合法侧，Left/左 Semi/左 Anti 只能 build 右侧，Right/右 Semi/右 Anti 反之；Full 不支持此实现，除非另行设计全局未匹配归属 |
 | O09 SingleJoin | Join 类型、完整谓词/输出模板；2 输入、1 输出 | 两侧 Complete+Single；输出 Single，无顺序 | Gather 两侧后执行非等值、Cross 或完整域 Join；条件为空仅在 Cross 合法。不能把此合同当作每分区重复读两侧完整表 |
-| O29 PartitionedNestedLoopJoin | Inner 类型、完整谓词、streamed/replicated 端口；2 输入、1 输出 | 左 Any、右完整 Broadcast；保留仍可证明的 streamed 分布，不新增顺序保证 | 逐 streamed 分区执行一次，完整复制右输入；原生片段重证非等值及固定左右角色 |
+| O29 PartitionedNestedLoopJoin | Inner/Cross、Left/Right、LeftSemi/LeftAnti、完整谓词、streamed/replicated 端口；2 输入、1 输出 | 保留侧 Any、另一侧完整 Broadcast；保留仍可证明的 streamed 分布，不新增顺序保证 | Right 流右侧，其他流左侧；原生片段重证实际类型、来源与角色。Full 不直接进入该局部节点 |
 | O10 ClosedSubquery | Scalar/Mark/Single/Delim 模式、外层/相关域键、NULL/多行处理、原生封闭区域；按区域声明 1..N 输入、1 输出 | 每个声明输入为 Complete+Single；输出 Single；Scalar/Mark 的值和错误语义由原生区域实现 | 完整域一次执行；Mark 的三值逻辑、Scalar 多行错误、Delim 相关域不可丢。外引用未封闭或需要跨 Task Apply 时拒绝，不新增任意分布式 Apply |
 
 O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每一项是否运行可用单独标记。SQL NOT IN 不能未经 NULL/三值证明直接标为普通 Anti。各 JoinType 分别证明分布资格，不能默认套用 Inner 合同。O10 允许封闭区域内部保留 DuckDB 去关联产生的局部 Join，但必须标明封闭原因、输入域和模式，不允许区域内部启动另一个分布式编译器。
@@ -543,7 +564,7 @@ O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每�
 | O14 FinalAggregate | 状态签名、finalize 模板及公开输出；1 输入、1 输出 | 覆盖组的完整状态域；输出键+最终值，不暴露 state 字段 | 可结合 combine+finalize；状态域不完整拒绝。多个 partial 空输出仍须恢复全局总计语义 |
 | O15 GroupingSetsAggregate | 有序 grouping_sets 列表、重复次数、grouping 掩码/合成 NULL 映射、聚合模板；1 输入、1 输出 | 保守完整 Single；输出 Single | 一次完整原生区域或显式展开 O11+O18 子图；若展开必须先进入物理图。重复集合不去重，真实 NULL 与合成 NULL 区分；不隐含通用 Expand |
 | O16 Distinct | 完整去重列/比较域模板；1 输入、1 输出 | 按完整行等价类 Clustered 或 Complete+Single；输出每个等价类一行 | Hash 分布必须与实际 NULL/NaN/类型等价一致；无合法 Hash 走显式 Single 或拒绝，不能只比较摘要 |
-| O17 OrderedDistinct | DISTINCT ON 键、选行排序、NULL/比较域和结果映射；1 输入、1 输出 | 首选 Complete+Single，输入满足指定局部排序；输出 Single，只有保序证明才保留顺序 | 排序后每组选第一行；不是普通 Distinct，不能先 LIMIT 再选行；同序 tie 不擅加 SQL 未要求的稳定顺序 |
+| O17 OrderedDistinct | DISTINCT ON 键、选行排序、NULL/比较域和结果映射；1 输入、1 输出 | 有首个物化目标键和 Hash 证明时 Clustered 完整组，否则 Complete+Single；选行排序保留于原生 ordered FIRST，输出不承诺全局顺序 | 排序后每组选第一行；不是普通 Distinct，不能先 LIMIT 再选行；同序 tie 不擅加 SQL 未要求的稳定顺序 |
 | O18 UnionAll | 有序输入端口、逐列同型映射、消费次数；1..N 输入、1 输出 | 每分支完整消费，可各自多分区；输出分区为新联合域，默认 Unknown/无顺序 | 重编号/组合父分区或组合局部片段；保留同一生产者被引用两次的袋次数；UNION DISTINCT 显式为 O18→O16 |
 | O19 SetOperation | Intersect/Except + ALL/DISTINCT、左右公共域及模板；2 输入、1 输出 | 已证明时两侧同键/同桶 CoPartitioned，否则 Complete+Single；输出不承诺可复用 Hash | NULL-safe 行等价；ALL 按次数取 min/差，DISTINCT 归一；输出列位置映射明确，不把类型相同当计算相同 |
 

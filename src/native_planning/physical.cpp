@@ -209,7 +209,7 @@ struct NativePlanningSession::Impl {
         NativeLogicalPlan body;
         std::vector<NativeTaskSource> sources;
         Schema output_schema;
-        bool hash_lineage = false, complete_aggregate = false, single_domain = false;
+        bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false;
         bool window_group_limit = false;
         bool partial_groups = false;
@@ -395,6 +395,7 @@ struct NativePlanningSession::Impl {
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
             serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);
+        else if (program->ordered_distinct) fragment = serialize_native_ordered_distinct_fragment(encoding, body);
         else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
         else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
         else fragment = serialize_native_fragment(encoding, body);
@@ -829,17 +830,21 @@ struct NativePlanningSession::Impl {
                 spec.keys.push_back({left, right, condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ? p::EqualityMode::Ordinary : p::EqualityMode::NotDistinct});
                 spec.hash = hash(draft.plan().output(left.output).columns[left.ordinal]); break;
             }
-            const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition) {
-                return condition.IsComparison() && condition.GetComparisonType() != d::ExpressionType::COMPARE_EQUAL &&
-                    condition.GetComparisonType() != d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
-            }) && join.join_type == d::JoinType::INNER &&
-                !op.HasSideEffects() && !op.HasVolatileExpressions();
+            if(spec.keys.empty() && join.join_type==d::JoinType::OUTER && !join.conditions.empty() &&
+                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison() &&
+                    condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;}) &&
+                !op.HasSideEffects() && !op.HasVolatileExpressions()) return partitioned_full_join(op,parents,draft,path);
+            const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() &&
+                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
+                (join.join_type==d::JoinType::INNER || join.join_type==d::JoinType::LEFT || join.join_type==d::JoinType::RIGHT ||
+                 join.join_type==d::JoinType::SEMI || join.join_type==d::JoinType::ANTI) && !op.HasSideEffects() && !op.HasVolatileExpressions();
             if (partitioned_non_equi) {
                 p::PartitionedNestedLoopJoinSpec nested;
-                nested.predicate = ref;
-                nested.stream_port = description.inputs[0].port; nested.replicated_port = description.inputs[1].port;
-                description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
-                description.inputs[1].domain = p::ConsumptionDomain::ReplicatedBuild;
+                nested.predicate = ref; nested.type = spec.type;
+                const size_t stream = join.join_type==d::JoinType::RIGHT ? 1 : 0;
+                nested.stream_port = description.inputs[stream].port; nested.replicated_port = description.inputs[1-stream].port;
+                description.inputs[stream].domain = p::ConsumptionDomain::PerPartition;
+                description.inputs[1-stream].domain = p::ConsumptionDomain::ReplicatedBuild;
                 node = std::make_unique<p::PartitionedNestedLoopJoinNode>(description,std::move(nested));
             } else if (spec.keys.empty()) {
                 for (auto &input : description.inputs) input.domain = p::ConsumptionDomain::Complete;
@@ -1008,6 +1013,54 @@ struct NativePlanningSession::Impl {
                 columns, op.type == d::LogicalOperatorType::LOGICAL_FILTER));
         return result;
     }
+    p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
+            p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+        require(op.children.size()==2 && parents.size()==2 && !op.HasSideEffects() && !op.HasVolatileExpressions(),
+            "Full Join decomposition requires deterministic evaluated inputs");
+        d::unique_ptr<d::LogicalOperator> left,anti,projection;
+        connection->context->RunFunctionInTransaction([&] {
+            left=op.Copy(*connection->context);anti=op.Copy(*connection->context);
+            auto &left_join=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
+                static_cast<d::LogicalJoin &>(left->Cast<d::LogicalComparisonJoin>()):static_cast<d::LogicalJoin &>(left->Cast<d::LogicalAnyJoin>());
+            auto &anti_join=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
+                static_cast<d::LogicalJoin &>(anti->Cast<d::LogicalComparisonJoin>()):static_cast<d::LogicalJoin &>(anti->Cast<d::LogicalAnyJoin>());
+            left_join.join_type=d::JoinType::LEFT;anti_join.join_type=d::JoinType::ANTI;
+            std::swap(anti->children[0],anti->children[1]);
+            std::swap(anti_join.left_projection_map,anti_join.right_projection_map);
+            if(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
+                for(auto &condition:anti->Cast<d::LogicalComparisonJoin>().conditions)condition.Swap();
+            left->ResolveOperatorTypes();anti->ResolveOperatorTypes();
+        });
+        const bool comparison=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+        const auto left_ref=comparison?relational(*left,parents,draft,path):extended(*left,parents,draft,path);
+        const std::vector<p::OutputRef> reversed{parents[1],parents[0]};
+        const auto anti_ref=comparison?relational(*anti,reversed,draft,path):extended(*anti,reversed,draft,path);
+        const auto bindings=anti->GetColumnBindings(),outputs=op.GetColumnBindings();
+        connection->context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection->context);
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            for(size_t i=0;i<outputs.size();++i) {
+                const auto found=std::find(bindings.begin(),bindings.end(),outputs[i]);
+                if(found==bindings.end())fields.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(op.types[i])));
+                else fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(op.types[i],*found));
+            }
+            auto restore=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(fields));
+            restore->children.push_back(std::move(anti));restore->ResolveOperatorTypes();projection=std::move(restore);
+        });
+        const auto unmatched=local(*projection,anti_ref,draft,path);
+        auto columns=join_columns(op,parents,draft,d::JoinType::OUTER);
+        for(auto &column:columns)column.value=allocate_id<p::ValueId>(next_value);
+        p::NodeDescription description;description.id=allocate_id<p::NodeId>(next_node);
+        description.outputs={output(std::move(columns))};description.logical.reason="deterministic Full Join: Left bag plus reverse Anti bag";
+        for(const auto parent:{left_ref,unmatched}) {
+            p::InputPort input;input.port=description.inputs.size();input.producer=parent;
+            input.columns=draft.plan().output(parent).columns;
+            for(size_t i=0;i<input.columns.size();++i)input.bindings.push_back({static_cast<uint32_t>(i),static_cast<uint32_t>(i),input.columns[i].value});
+            description.inputs.push_back(std::move(input));
+        }
+        const p::OutputRef result{description.id,0};
+        draft.add_node(std::make_unique<p::UnionAllNode>(description,p::UnionAllSpec{}));return result;
+    }
     p::OutputRef extended(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,
                           p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
         const auto type = op.type;
@@ -1082,6 +1135,11 @@ struct NativePlanningSession::Impl {
             if (distinct.distinct_type == d::DistinctType::DISTINCT_ON) {
                 p::OrderedDistinctSpec spec; spec.keys = std::move(keys); spec.computation = ref;
                 if (distinct.order_by) spec.selection_order = orders(distinct.order_by->orders);
+                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                if(requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
+                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
+                }
                 node = std::make_unique<p::OrderedDistinctNode>(description, std::move(spec));
             } else {
                 p::DistinctSpec spec{std::move(keys),ref};
@@ -1156,7 +1214,19 @@ struct NativePlanningSession::Impl {
             p::SingleJoinSpec spec;
             if (type == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT) spec.type = p::JoinType::Cross;
             else { spec.type = physical_join_type(op.Cast<d::LogicalAnyJoin>().join_type); spec.predicate = ref; }
-            node = std::make_unique<p::SingleJoinNode>(description, std::move(spec));
+            if(type==d::LogicalOperatorType::LOGICAL_ANY_JOIN && spec.type==p::JoinType::Full &&
+                !op.HasSideEffects() && !op.HasVolatileExpressions()) return partitioned_full_join(op,parents,draft,path);
+            const bool cross = type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+            const bool allowed = cross || spec.type==p::JoinType::Inner || spec.type==p::JoinType::Left ||
+                spec.type==p::JoinType::Right || spec.type==p::JoinType::LeftSemi || spec.type==p::JoinType::LeftAnti;
+            if(allowed && !op.HasSideEffects() && !op.HasVolatileExpressions()) {
+                p::PartitionedNestedLoopJoinSpec nested; nested.type=spec.type; nested.predicate=ref;
+                const size_t stream=spec.type==p::JoinType::Right ? 1 : 0;
+                nested.stream_port=description.inputs[stream].port;nested.replicated_port=description.inputs[1-stream].port;
+                description.inputs[stream].domain=p::ConsumptionDomain::PerPartition;
+                description.inputs[1-stream].domain=p::ConsumptionDomain::ReplicatedBuild;
+                node=std::make_unique<p::PartitionedNestedLoopJoinNode>(description,nested);
+            }else node = std::make_unique<p::SingleJoinNode>(description, std::move(spec));
         }
         cut_region(op, description, path); freeze_computation(*node);
         draft.add_node(std::move(node)); return result;
@@ -1682,6 +1752,23 @@ struct NativePlanningSession::Impl {
     }
     void normalize(d::unique_ptr<d::LogicalOperator> &op) {
         for (auto &child : op->children) normalize(child);
+        if(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            auto &join=op->Cast<d::LogicalComparisonJoin>();
+            const bool right=join.join_type==d::JoinType::RIGHT_SEMI || join.join_type==d::JoinType::RIGHT_ANTI;
+            const bool non_equi=!join.conditions.empty() && std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){
+                return condition.IsComparison() && condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
+                    condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+            });
+            if(right && non_equi && !join.HasSideEffects() && !join.HasVolatileExpressions()) {
+                const auto before=join.GetColumnBindings();const auto types=join.types;
+                std::swap(join.children[0],join.children[1]);
+                std::swap(join.left_projection_map,join.right_projection_map);
+                for(auto &condition:join.conditions)condition.Swap();
+                join.join_type=join.join_type==d::JoinType::RIGHT_SEMI?d::JoinType::SEMI:d::JoinType::ANTI;
+                join.ResolveOperatorTypes();
+                require(join.GetColumnBindings()==before && join.types==types,"right existence Join normalization changed output bindings/types");
+            }
+        }
         if (op->type != d::LogicalOperatorType::LOGICAL_TOP_N) return;
         const auto &top = op->Cast<d::LogicalTopN>();
         if (top.unpruned_offset.IsValid() || top.dynamic_filter ||
@@ -2071,6 +2158,8 @@ struct NativePlanningSession::Impl {
             case p::PhysicalNodeKind::PartitionLocal: supported = actual == d::LogicalOperatorType::LOGICAL_FILTER ||
                 actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::PartitionedNestedLoopJoin:
+                supported = actual == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+                    actual == d::LogicalOperatorType::LOGICAL_ANY_JOIN || actual == d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT; break;
             case p::PhysicalNodeKind::BroadcastJoin:
             case p::PhysicalNodeKind::HashPartitionedJoin: supported = actual == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN; break;
             case p::PhysicalNodeKind::CompleteAggregate:
@@ -2430,12 +2519,15 @@ struct NativePlanningSession::Impl {
             if (spec.hash) expected={{request.node.inputs.front().port,spec.partition_keys.front().ordinal}};
             require(request.partition_keys==expected,"Window request changed selected partition key");
         }
-        if (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation) {
+        if (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation || request.kind==p::PhysicalNodeKind::OrderedDistinct) {
             require(bool(request.selected_node),"set computation snapshot is missing");
             std::vector<NativeHashKey> expected;
             if (request.kind==p::PhysicalNodeKind::Distinct) {
                 const auto &spec=dynamic_cast<const p::DistinctNode &>(*request.selected_node).parameters();
                 if (spec.hash) expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+            } else if(request.kind==p::PhysicalNodeKind::OrderedDistinct) {
+                const auto &spec=dynamic_cast<const p::OrderedDistinctNode &>(*request.selected_node).parameters();
+                if(spec.hash)expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
             } else {
                 const auto &spec=dynamic_cast<const p::SetOperationNode &>(*request.selected_node).parameters();
                 if (spec.hash) for(size_t side=0;side<2;++side) expected.push_back({request.node.inputs[side].port,spec.keys[side].ordinal});
@@ -2446,8 +2538,9 @@ struct NativePlanningSession::Impl {
         program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();
         program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
+        program->ordered_distinct = request.kind==p::PhysicalNodeKind::OrderedDistinct && !request.partition_keys.empty();
         program->single_domain = (request.kind == p::PhysicalNodeKind::Distinct && request.partition_keys.empty()) ||
-            request.kind == p::PhysicalNodeKind::OrderedDistinct ||
+            (request.kind == p::PhysicalNodeKind::OrderedDistinct && request.partition_keys.empty()) ||
             (request.kind == p::PhysicalNodeKind::Window && request.partition_keys.empty());
         auto native_port = [&](uint32_t physical) {
             const auto port = std::find_if(result.ports.begin(), result.ports.end(),

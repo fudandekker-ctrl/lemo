@@ -149,8 +149,10 @@ public:
     }
     void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &context) override {
         auto &c = get(context);
-        require(c.parent(node,1).partitions == std::vector<uint32_t>{0}, "non-equi replica domain is incomplete");
-        c.add(node,c.parent(node,0).partitions);
+        const auto &spec=node.parameters();
+        const size_t stream=node.inputs()[0].port==spec.stream_port?0:1, replica=1-stream;
+        require(c.parent(node,replica).partitions==std::vector<uint32_t>{0},"non-equi replica domain is incomplete");
+        c.add(node,c.parent(node,stream).partitions);
     }
     void visit(const BroadcastJoinNode &node, VisitContext &context) override {
         auto &c = get(context); const auto &spec = node.parameters();

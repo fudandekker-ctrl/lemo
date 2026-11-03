@@ -370,7 +370,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const OrderedDistinctNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const OrderedDistinctNode &>(selected).parameters();
         return a.computation == b.computation && same_keys(a.keys, b.keys) &&
-            same_order(a.selection_order, b.selection_order);
+            same_order(a.selection_order, b.selection_order) && a.buckets==b.buckets &&
+            bool(a.hash)==bool(b.hash) && (!a.hash || same_hash_contract(*a.hash,*b.hash));
     }
     if (frozen.kind() == PhysicalNodeKind::SetOperation) {
         const auto &a = dynamic_cast<const SetOperationNode &>(frozen).parameters();
@@ -515,12 +516,14 @@ void validate_parameters(const BroadcastJoinSpec &spec, const NodeDescription &n
         "broadcast side cannot preserve unmatched rows");
 }
 void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(spec.type == JoinType::Inner, "partitioned non-equi Join requires Inner");
+    const bool right=spec.type==JoinType::Right;
+    require(spec.type==JoinType::Inner || spec.type==JoinType::Cross || spec.type==JoinType::Left || right ||
+        spec.type==JoinType::LeftSemi || spec.type==JoinType::LeftAnti,"unsupported partitioned nested-loop Join semantics");
     check_region(spec.predicate,node);
-    require(spec.stream_port == node.inputs[0].port && spec.replicated_port == node.inputs[1].port &&
-        spec.stream_port != spec.replicated_port, "partitioned non-equi Join side mismatch");
-    require(node.inputs[0].domain == ConsumptionDomain::PerPartition &&
-        node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "partitioned non-equi Join domains");
+    require(spec.stream_port==node.inputs[right?1:0].port && spec.replicated_port==node.inputs[right?0:1].port &&
+        spec.stream_port!=spec.replicated_port,"partitioned nested-loop Join preserved side differs");
+    require(node.inputs[right?1:0].domain==ConsumptionDomain::PerPartition &&
+        node.inputs[right?0:1].domain==ConsumptionDomain::ReplicatedBuild,"partitioned nested-loop Join domains");
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);
@@ -591,7 +594,11 @@ void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, 
 void validate_parameters(const OrderedDistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "DISTINCT ON has no keys");
     check_keys(spec.keys, node); check_order(spec.selection_order, node);
-    check_region(spec.computation, node); check_complete_domain(node);
+    check_region(spec.computation, node); check_buckets(spec.buckets);
+    if(spec.hash) {
+        check_hash(*spec.hash,{spec.keys.front()},node);
+        require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"DISTINCT ON requires complete co-partitioned target groups");
+    } else {require(spec.buckets==1,"Single DISTINCT ON has multiple buckets");check_complete_domain(node);}
 }
 void validate_parameters(const UnionAllSpec &, const NodeDescription &node, PhysicalNodeKind) {
     const auto &output = node.outputs.front().columns;
