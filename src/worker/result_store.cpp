@@ -1,0 +1,241 @@
+#include "result_store.hpp"
+#include "staging_cleanup.hpp"
+#include "cspark/common/wire_text.hpp"
+#include "cspark/storage/immutable_file.hpp"
+#include <array>
+#include <fstream>
+
+namespace cspark::worker_detail {
+namespace fs = std::filesystem;
+using wire_text::require;
+using wire_text::valid_key;
+namespace {
+void validate_lease(uint32_t lease_ms) {
+    require(lease_ms<=3600000,"result lease too long");
+    require(lease_ms>=100,"result lease too short");
+}
+}
+ResultStore::ResultStore(fs::path directory, std::mutex &state, std::mutex &cleanup,
+    const std::atomic<bool> &stop, NetworkServer &network, CursorFactory open_cursor, Diagnostic diagnostic)
+    : directory_(std::move(directory)), mutex_(state), cleanup_mutex_(cleanup), stopping_(stop),
+      transport_(network), open_cursor_(std::move(open_cursor)), diagnostic_(std::move(diagnostic)) {}
+bool ResultStore::release_locked(const std::string &key, std::unique_lock<std::mutex> &lock) {
+    const auto found=retained_results_.find(key);
+    if(found==retained_results_.end())return true;
+    found->second.retiring=true;
+    if(!transport_.erase_artifacts(key))return false;
+    worker_detail::CleanupClaim cleanup(lock,cleanup_mutex_);
+    if(!cleanup)return false;
+    const auto path=found->second.path;
+    auto cursor=found->second.cursor;
+    if(cursor)cleanup.run([&] {cursor->close();return true;});
+    const auto log_context=found->second.log_context;
+    std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
+    if(error) {
+        if(!found->second.cleanup_reported) {
+            found->second.cleanup_reported=true;
+            cleanup.run([&] {diagnostic_(key,"result_cleanup_failed",path.string()+": "+error.message(),*log_context);return true;});
+        }
+        return false;
+    }
+    if(found->second.cleanup_reported)
+        cleanup.run([&] {diagnostic_(key,"result_cleanup_completed",path.string(),*log_context);return true;});
+    retained_bytes_-=found->second.storage_bytes;retained_results_.erase(found);return true;
+}
+void ResultStore::reap_locked(std::unique_lock<std::mutex> &lock) {
+    const auto now=std::chrono::steady_clock::now();
+    std::vector<std::string> keys;
+    for(const auto &entry:retained_results_)
+        if(entry.second.retiring || now>=entry.second.deadline)keys.push_back(entry.first);
+    for(const auto &key:keys) {
+        const auto found=retained_results_.find(key);
+        if(found!=retained_results_.end() && (found->second.retiring ||
+            std::chrono::steady_clock::now()>=found->second.deadline))release_locked(key,lock);
+    }
+}
+
+void ResultStore::artifact_drained_locked(const std::string &key, std::unique_lock<std::mutex> &lock) {
+    const auto found=retained_results_.find(key);
+    if(found!=retained_results_.end() && (found->second.retiring ||
+        std::chrono::steady_clock::now()>=found->second.deadline))release_locked(key,lock);
+}
+std::vector<std::shared_ptr<ResultCursor>> ResultStore::readers_locked() const {
+    std::vector<std::shared_ptr<ResultCursor>> readers;
+    for(const auto &item:retained_results_)if(item.second.cursor)readers.push_back(item.second.cursor);
+    return readers;
+}
+bool ResultStore::release(const std::string &key) {
+    require(valid_key(key),"invalid result lease key");
+    std::unique_lock<std::mutex> lock(mutex_);
+    return release_locked(key,lock);
+}
+bool ResultStore::release_query(const std::string &query) {
+    remote_task_key({query,0,0,0});
+    std::unique_lock<std::mutex> lock(mutex_);bool drained=true;
+    for(auto it=retained_results_.begin();it!=retained_results_.end();) {
+        const auto current=it++;
+        if(current->second.query==query && !release_locked(current->first,lock))drained=false;
+    }
+    return drained;
+}
+void ResultStore::renew(const std::string &key, uint32_t lease_ms) {
+    validate_lease(lease_ms);require(valid_key(key),"invalid result lease key");
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto found=retained_results_.find(key);
+    if(found==retained_results_.end() || found->second.retiring || std::chrono::steady_clock::now()>=found->second.deadline)
+        throw NetworkError("result lease expired or unavailable");
+    found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
+}
+void ResultStore::renew_query(const std::string &query, uint32_t lease_ms) {
+    validate_lease(lease_ms);remote_task_key({query,0,0,0});
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto now=std::chrono::steady_clock::now();bool found=false;
+    for(const auto &item:retained_results_)if(item.second.query==query) {
+        require(!item.second.retiring && now<item.second.deadline,"query result lease expired");found=true;
+    }
+    require(found,"query result lease unavailable");
+    for(auto &item:retained_results_)if(item.second.query==query)
+        item.second.deadline=now+std::chrono::milliseconds(lease_ms);
+}
+std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, const std::string &digest,
+    uint32_t lease_ms, const SourceFactory &acquire_source) {
+    validate_lease(lease_ms);
+    require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid result digest");
+    const auto wire=encode_result_manifest(manifest);
+    const auto manifest_digest=fingerprint_bytes(wire).sha256;
+    require(index<manifest.outputs.size() && !is_table_output(manifest),"invalid retained result output");
+    const auto task=remote_task_key(manifest.identity);
+    const auto key=task+"-result-"+std::to_string(index)+"-held";
+    const auto &file=manifest.outputs[index];
+    // The ordinary output is immutable after success. Hash outside the
+    // Worker lock, then recheck the same entry before creating its link.
+    std::unique_ptr<ResultSource> source_pin;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if(stopping_) {throw NetworkError("Worker stopping_");}
+        const auto held=retained_results_.find(key);
+        if(held!=retained_results_.end()) {
+            require(held->second.bytes==file.bytes && held->second.sha256==digest &&
+                held->second.manifest_sha256==manifest_digest,"result lease identity conflict");
+            if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
+                throw NetworkError("result lease expired or retiring");
+            }
+            held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
+            return key;
+        }
+        source_pin=acquire_source(manifest,index);
+    }
+    const auto &block=source_pin->block;
+    const auto &source = block.file;
+    FileFingerprint fingerprint{};
+    try {
+        const auto check=[&] {source_pin->check_cancelled();};
+        fingerprint=block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check) :
+            fingerprint_local_file(block.file,check);
+    } catch(const std::bad_alloc &) {throw;}
+    catch(const std::exception &error) {throw NetworkError(error.what());}
+    if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {throw NetworkError("retained result fingerprint differs");}
+    std::unique_lock<std::mutex> lock(mutex_);
+    if(!source_pin->valid_locked())throw NetworkError("result attempt retired during retention");
+    const auto held=retained_results_.find(key);
+    if(held!=retained_results_.end()) {
+        require(held->second.bytes==file.bytes && held->second.sha256==digest && held->second.manifest_sha256==manifest_digest,
+            "concurrent result lease identity conflict");
+        if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
+            throw NetworkError("concurrent result lease expired or retiring");
+        }
+        held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
+        return key;
+    }
+    const auto storage_bytes = block.segmented ? file.bytes : fs::file_size(source);
+    require(retained_results_.size()<4096 && storage_bytes<=retained_limit_-retained_bytes_,"retained result capacity exhausted");
+    const auto path=directory_/(key+".parquet");
+    require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
+    retained_results_.emplace(key,RetainedResult{path,file.bytes,storage_bytes,digest,manifest_digest,manifest.identity.query_id,
+        std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms),
+        false,false,true,{},{},{},source_pin->log_context});
+    retained_bytes_+=storage_bytes;
+    bool linked=false;
+    try {
+        if(block.segmented) {
+            worker_detail::CleanupClaim cleanup(lock,cleanup_mutex_);
+            require(bool(cleanup),"result publication cleanup busy; retry");
+            linked=true; // Own a partially written file on every failure path.
+            cleanup.run([&] {
+                std::ifstream input(source,std::ios::binary);input.seekg(block.offset);
+                std::ofstream output(path,std::ios::binary|std::ios::trunc);
+                require(bool(input) && bool(output),"cannot extract retained result segment");
+                std::array<char,65536> buffer;uint64_t remaining=block.bytes;
+                while(remaining) {
+                    source_pin->check_cancelled();
+                    const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
+                    input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
+                    output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
+                }
+                output.close();require(bool(output),"cannot close retained segment");return true;
+            });
+            require(!retained_results_.at(key).retiring && source_pin->valid_locked(),"result retired during publication");
+        } else {fs::create_hard_link(source,path);linked=true;}
+        transport_.publish(key,path,source_pin->log_context);retained_results_.at(key).publishing=false;
+    } catch (...) {
+        if(linked)release_locked(key,lock);
+        else {retained_results_.erase(key);retained_bytes_-=storage_bytes;}
+        throw;
+    }
+    return key;
+}
+std::shared_ptr<ResultCursor> ResultStore::reader(const std::string &key, const std::string &cursor_id,
+    const ResultDescriptor &descriptor, const std::string &canonical, uint64_t sequence) {
+    std::shared_ptr<ResultCursor> cursor;
+    fs::path path;uint64_t bytes=0;std::string digest;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found=retained_results_.find(key);
+        if(stopping_ || found==retained_results_.end() || found->second.retiring || found->second.publishing ||
+            std::chrono::steady_clock::now()>=found->second.deadline)
+            throw ResultLeaseUnavailable("result lease unavailable");
+        auto &held=found->second;cursor=held.cursor;
+        if(!cursor) {
+            require(sequence==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
+            path=held.path;bytes=held.bytes;digest=held.sha256;
+        } else require(held.cursor_id==cursor_id && held.cursor_descriptor==canonical,"result cursor identity conflict");
+    }
+    if(!cursor) {
+        // Instance reconfiguration may wait for active work. Never wait
+        // on its mutex_ while owning Worker admission/cancellation state.
+        auto candidate=open_cursor_(path,descriptor,bytes,digest);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found=retained_results_.find(key);
+        if(stopping_ || found==retained_results_.end() || found->second.retiring || found->second.publishing ||
+            std::chrono::steady_clock::now()>=found->second.deadline)
+            throw ResultLeaseUnavailable("result lease unavailable");
+        auto &held=found->second;
+        if(!held.cursor) {
+            require(held.cursor_id.empty(),"result cursor already closed");
+            size_t readers=0;for(const auto &item:retained_results_)if(item.second.cursor)++readers;
+            if(readers>=64)return {};
+            held.cursor_id=cursor_id;held.cursor_descriptor=canonical;held.cursor=std::move(candidate);
+        }
+        require(held.cursor_id==cursor_id && held.cursor_descriptor==canonical,"result cursor identity conflict");
+        cursor=held.cursor;
+    }
+    return cursor;
+}
+void ResultStore::close_reader(const std::string &key, const std::string &cursor_id) {
+    std::shared_ptr<ResultCursor> cursor;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto found=retained_results_.find(key);
+        if(found!=retained_results_.end()) {
+            auto &held=found->second;
+            if(held.cursor_id.empty())held.cursor_id=cursor_id;
+            require(held.cursor_id==cursor_id,"result cursor identity conflict");cursor=held.cursor;
+        }
+    }
+    if(cursor)cursor->close();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);auto found=retained_results_.find(key);
+        if(found!=retained_results_.end() && found->second.cursor==cursor)found->second.cursor.reset();
+    }
+}
+} // namespace cspark::worker_detail

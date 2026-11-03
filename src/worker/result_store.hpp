@@ -1,0 +1,82 @@
+#pragma once
+#include "cspark/worker/shuffle_io.hpp"
+#include "cspark/result/cursor.hpp"
+#include "cspark/transport/server.hpp"
+#include <atomic>
+#include <chrono>
+#include <map>
+
+namespace cspark::worker_detail {
+// Acquired under Worker state locking. Its lifetime pins ordinary task output;
+// destroy outside that lock. The store never owns or inspects Attempt receipts.
+struct ResultSource {
+    MaterializedShuffleBlock block;
+    std::shared_ptr<const LogContext> log_context;
+    virtual ~ResultSource() = default;
+    virtual void check_cancelled() const = 0; // Called without the state lock.
+    virtual bool valid_locked() const = 0;
+};
+
+class ResultLeaseUnavailable : public NetworkError {
+public:
+    using NetworkError::NetworkError;
+};
+
+// Owns delivered payloads, leases, reader identity and reclamation accounting.
+// Borrows Worker synchronization so extraction preserves existing lock ordering.
+// No RPC request/context, Attempt state, executor or maintenance thread belongs here.
+class ResultStore {
+public:
+    using SourceFactory = std::function<std::unique_ptr<ResultSource>(const ResultManifest &, uint32_t)>;
+    using CursorFactory = std::function<std::shared_ptr<ResultCursor>(const std::filesystem::path &,
+        const ResultDescriptor &, uint64_t, const std::string &)>;
+    using Diagnostic = std::function<void(const std::string &, const std::string &,
+        const std::string &, const LogContext &)>;
+    ResultStore(std::filesystem::path directory, std::mutex &state, std::mutex &cleanup,
+        const std::atomic<bool> &stopping, NetworkServer &transport,
+        CursorFactory open_cursor, Diagnostic diagnostic);
+    ResultStore(const ResultStore &) = delete;
+    ResultStore &operator=(const ResultStore &) = delete;
+
+    std::string hold(const ResultManifest &, uint32_t output, const std::string &digest,
+        uint32_t lease_ms, const SourceFactory &source);
+    void renew(const std::string &key, uint32_t lease_ms);
+    void renew_query(const std::string &query, uint32_t lease_ms);
+    bool release(const std::string &key);
+    bool release_query(const std::string &query);
+    // Returns the replay-capable cursor, or null at reader capacity. Opening
+    // never holds state locking; capacity rejection does not install a cursor.
+    std::shared_ptr<ResultCursor> reader(const std::string &key, const std::string &cursor_id,
+        const ResultDescriptor &, const std::string &canonical, uint64_t sequence);
+    void close_reader(const std::string &key, const std::string &cursor_id);
+
+    // Composition-root callbacks already hold the shared state lock.
+    void reap_locked(std::unique_lock<std::mutex> &);
+    void artifact_drained_locked(const std::string &key, std::unique_lock<std::mutex> &);
+    std::vector<std::shared_ptr<ResultCursor>> readers_locked() const;
+private:
+    struct RetainedResult {
+        std::filesystem::path path;
+        uint64_t bytes;
+        // A whole-file hard link retains the inode; an extracted segment owns
+        // its own file. Neither charge is returned before deletion succeeds.
+        uint64_t storage_bytes;
+        std::string sha256, manifest_sha256, query;
+        std::chrono::steady_clock::time_point deadline;
+        bool retiring = false, cleanup_reported = false, publishing = true;
+        std::string cursor_id, cursor_descriptor;
+        std::shared_ptr<ResultCursor> cursor;
+        std::shared_ptr<const LogContext> log_context;
+    };
+    bool release_locked(const std::string &, std::unique_lock<std::mutex> &);
+    std::filesystem::path directory_;
+    std::mutex &mutex_, &cleanup_mutex_;
+    const std::atomic<bool> &stopping_;
+    NetworkServer &transport_;
+    CursorFactory open_cursor_;
+    Diagnostic diagnostic_;
+    std::map<std::string, RetainedResult> retained_results_;
+    uint64_t retained_bytes_ = 0;
+    static constexpr uint64_t retained_limit_ = 8ULL*1024*1024*1024;
+};
+} // namespace cspark::worker_detail

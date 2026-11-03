@@ -63,6 +63,7 @@ inline cspark::Expression native_window_reference(const cspark::DataType &type,u
 }
 
 void multi_file_input_contract(const std::filesystem::path &directory);
+void result_store_contract(const std::filesystem::path &directory);
 void native_execution_contract(const std::filesystem::path &directory);
 void native_input_contract(const std::filesystem::path &directory);
 void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,

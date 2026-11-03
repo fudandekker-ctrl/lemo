@@ -4,6 +4,28 @@
 
 Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与输出契约由 master 固定。测试复用生产 Worker，故障注入只放在测试宿主。实现归属见[模块参考](../reference/modules.md)。
 
+## Worker 内部职责与依赖边界
+
+按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；除下述结果保留切片外，`WorkerServer::Impl` 仍组合其中多项职责，不能把目标表视为全部完成。
+
+| 职责 | 拥有的状态与决策 | 交接约束 |
+|---|---|---|
+| Worker 服务 | 节点启动、注册、心跳、健康与停止顺序；组装依赖 | 驱动各所有者退出，不承接其内部账本 |
+| 网络入口 | 端口、RPC 编解码、大小与身份校验、错误映射 | 调用类型化业务接口，不直接修改任务、租约和额度容器 |
+| 分布式数据服务 | Broadcast、Shuffle、结果的不可变载荷、索引、读者与回收 | 可分别实现三个所有者；本地读取也服从同一持有规则；不决定 master 的有效 Attempt |
+| 运行环境 | 配置解析与快照、节点身份、目录和本地文件系统前置条件 | 不成为任意可变状态容器；预算准入和业务文件删除由各自所有者负责 |
+| 资源管理 | 本地准入、预留、有效配置与版本、生效围栏 | DuckDB 管理计算线程、内存和 spill；OS 管理进程硬限制；单共享实例不承诺每任务硬内存隔离 |
+| Task/Attempt 运行时 | 请求去重、本地队列、执行驱动、取消、状态回执与普通产物持有 | 不承担 master 的跨节点调度；计算退出、产物退出、回执退出分别推进 |
+| 执行适配 | 将固定输入与 NativeTaskFragment 交给 DuckDB，连接原生批次输出 | 任务执行和结果读取可共用实例入口，数据服务不通过 Task 管理器反向取得 engine |
+
+第一片实现是内部 `worker_detail::ResultStore`：独立拥有已交付结果的文件、租约期限、保留容量、游标身份和回收重试。网络层保留 incarnation、请求大小和协议对象转换；结果模块不依赖 gRPC 请求、响应或上下文，也不查看 Attempt 回执。
+
+保留新结果时，Task 所有者在已有状态锁内核验成功 Attempt 与完整 manifest，交出 `ResultSource`。该句柄持有源文件读者资格，提供锁外取消检查与锁内身份复核；结果模块完成摘要检查和硬链接/段提取后，在状态锁外销毁句柄。重复 hold 先核验既有租约，故普通 Task 已回收仍可重放成功 hold。已交付结果不随普通 Query 关闭或注册退役撤销。
+
+本切片借用原 Worker 状态锁与清理互斥量，保留原维护线程和停止顺序；不同时重写锁模型。释放先撤销新传输读取，再等待既有传输读者退出，关闭游标并删除文件；删除失败保留记录与额度。游标打开及关闭均在状态锁外进行。资源配置、Attempt 管理与其余数据服务的进一步拆分仍未实施。
+
+源码依据为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 `lockForReading/lockForWriting/removeBlock` 和 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、移除须持写锁断言，以及 [TaskResultGetter.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 的间接结果获取、丢失处理和消费后删除。保留读者退出先于删除、结果载荷独立持有的约束；cspark 延续原显式租约、Parquet 文件和有界批次协议，不复制 JVM 锁、线程池或结果序列化。未执行上游测试。
+
 ## 阅读导航
 
 | 阅读目的 | 入口 |
