@@ -508,15 +508,21 @@ void reader_contract(const std::filesystem::path &directory) {
         const auto destination = directory/"hash-cancelled-transfer";
         RemoteFile hashed = file; hashed.key = "large-block"; hashed.bytes = 200000;
         unsigned validation_checks = 0;
+        const auto partial=std::filesystem::path(destination.string()+".download");
         bool hash_cancelled = false, success_reported = false;
         try {
             reader.fetch_many({{23, hashed, destination, fingerprint_local_file(large).sha256}}, budget, [&] {
-                if (std::filesystem::exists(destination) && ++validation_checks == 4) throw Cancelled();
+                // Digest now advances with incoming bytes. Cancel while the
+                // private download has data, before rename or success reporting.
+                if (std::filesystem::exists(partial) && std::filesystem::file_size(partial)>0) {
+                    ++validation_checks;throw Cancelled();
+                }
             }, [&](uint32_t, bool success) { success_reported |= success; });
         } catch (const Cancelled &) { hash_cancelled = true; }
-        require(hash_cancelled && !success_reported && validation_checks == 4,
+        require(hash_cancelled && !success_reported && validation_checks &&
+            !std::filesystem::exists(destination) && !std::filesystem::exists(partial),
             "Shuffle checksum ignored mid-stream cancellation or reported success");
-        // fetch_many has joined and unwound the successful download's lease.
+        // fetch_many has joined and unwound the interrupted download's lease.
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto reclaimed = budget.reserve_read(depot.endpoint(), [&] {
             if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("cancelled checksum retained read quota");

@@ -627,7 +627,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                         }), "Union local requires independent source reads");
                     continue;
                 }
-                if (contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
+                if (contract.scope == NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = complete_partition_reads(stage,task);
                 if (complete) continue;
                 require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate ||
@@ -684,7 +684,12 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
     const auto same_key=[](const NativeTopNKey &a,const NativeTopNKey &b){return a.column_index==b.column_index && a.descending==b.descending && a.nulls_first==b.nulls_first;};
     for(const auto &stage:plan.stages)if(stage.native_fragment && stage.native_fragment->range){
         const auto &fragment=*stage.native_fragment;const auto &range=*fragment.range;
-        if(range.role==NativeRangeRole::Bounds){
+        if(range.role==NativeRangeRole::PartialBounds) {
+            require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
+                "partial Range Bounds must publish only partition summaries");
+            for(const auto &task : stage.tasks) require(task.input_ports.size()==1 &&
+                range_read(task,range.data_port).kind==PartitionReadKind::Narrow,"partial Range Bounds require partition-local data");
+        } else if(range.role==NativeRangeRole::Bounds || range.role==NativeRangeRole::FinalBounds){
             require(stage.id!=plan.result_stage && stage.tasks.size()==1 && stage.tasks[0].input_ports.size()==1 && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Broadcast,"native Range Bounds must gather once and broadcast");
             const auto &task=stage.tasks[0];const auto &read=range_read(task,range.data_port);
             require(read.kind==PartitionReadKind::Gather,"native Range Bounds requires complete Gather");
@@ -703,13 +708,26 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 for(auto index:data.inputs){const auto &ref=*task.inputs[index].producer;require(!ref.partition && actual.emplace(ref.task_id,ref.port,ref.partition).second,"native Range Route duplicate/partitioned evaluated block");}
             }
             require(evaluated && bounds_binding && actual==emitted(evaluated->first,evaluated->second),"native Range Route incomplete evaluated bag");
-            const auto &bounds_stage=*stages.at(bounds_binding->first);require(bounds_stage.native_fragment && bounds_stage.native_fragment->range && bounds_stage.native_fragment->range->role==NativeRangeRole::Bounds,"native Range requires proven min/max Bounds");
-            const auto &bound_contract=*bounds_stage.native_fragment->range;
-            require(bound_contract.buckets==range.buckets && bound_contract.keys.size()==1 && same_key(bound_contract.keys[0],range.keys[0]),"native Range Bounds key/count mismatch");
-            require(bounds_stage.tasks.size()==1 && range_parent(bounds_stage.tasks[0],range_read(bounds_stage.tasks[0],bound_contract.data_port))==*evaluated,"native Range Bounds uses another evaluated bag");
+            const auto &bounds_stage=*stages.at(bounds_binding->first);require(bounds_stage.native_fragment && bounds_stage.native_fragment->range && (bounds_stage.native_fragment->range->role==NativeRangeRole::Bounds || bounds_stage.native_fragment->range->role==NativeRangeRole::FinalBounds),"native Range requires proven min/max Bounds");
+            const auto *origin_stage=&bounds_stage;
+            const auto *bound_contract=&*bounds_stage.native_fragment->range;
+            if(bound_contract->role==NativeRangeRole::FinalBounds) {
+                require(bounds_stage.tasks.size()==1,"final Range Bounds task count");
+                const auto parent=range_parent(bounds_stage.tasks[0],range_read(bounds_stage.tasks[0],bound_contract->data_port));
+                origin_stage=stages.at(parent.first);
+                require(origin_stage->native_fragment && origin_stage->native_fragment->range &&
+                    origin_stage->native_fragment->range->role==NativeRangeRole::PartialBounds,"final Range Bounds require proven summaries");
+                bound_contract=&*origin_stage->native_fragment->range;
+            }
+            require(bound_contract->buckets==range.buckets && bound_contract->keys.size()==1 &&
+                same_key(bound_contract->keys[0],range.keys[0]),"native Range Bounds key/count mismatch");
+            for(const auto &task : origin_stage->tasks) require(range_parent(task,range_read(task,bound_contract->data_port))==*evaluated,
+                "native Range Bounds uses another evaluated bag");
             const auto data_source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &source){return source.port==range.data_port;});
-            const auto bound_source=std::find_if(bounds_stage.native_fragment->sources.begin(),bounds_stage.native_fragment->sources.end(),[&](const auto &source){return source.port==bound_contract.data_port;});
-            require(data_source!=fragment.sources.end() && bound_source!=bounds_stage.native_fragment->sources.end() && data_source->schema==bound_source->schema,"native Range Bounds/data schema differs");
+            const auto bound_source=std::find_if(origin_stage->native_fragment->sources.begin(),origin_stage->native_fragment->sources.end(),
+                [&](const auto &source){return source.port==bound_contract->data_port;});
+            require(data_source!=fragment.sources.end() && bound_source!=origin_stage->native_fragment->sources.end() &&
+                data_source->schema==bound_source->schema,"native Range Bounds/data schema differs");
         }else{
             require(range.role==NativeRangeRole::Sort && stage.id==plan.result_stage && stage.exchanges.empty() && stage.tasks.size()==range.buckets,"native Range Sort must own terminal bucket domain");
             std::optional<std::pair<uint32_t,uint32_t>> route_binding;
@@ -759,7 +777,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = complete_partition_reads(stage,task);
-                const bool row_narrow = (contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
+                const bool row_narrow = (contract.scope == NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;

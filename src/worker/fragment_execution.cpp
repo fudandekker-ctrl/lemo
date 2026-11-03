@@ -17,7 +17,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const fs::path &temporary, const fs::path &committed,
     const std::shared_ptr<HdfsRangeBridge> &hdfs, const std::optional<TableOutput> &table_output,
     PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<ShuffleTaskInputs> runtime_inputs) {
+    std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks) {
     executor.check_stopped();
     const auto &fragment=*task_native_fragment(spec);
     const bool sinks=is_native_region(fragment) && !decode_native_region(fragment).outputs.empty();
@@ -27,7 +27,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         auto leaf=native_output_fragment(fragment,output.port);
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
-            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode));
+            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output));
         leaves.emplace(output.port,std::move(leaf));
     }
     executor.set_stop_handler([hdfs,writers,runtime_inputs] {
@@ -97,7 +97,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     std::vector<OutputFile> result;
     for(const auto &output : spec.output_ports) {
         executor.check_stopped();
-        auto files=writers.at(output.port)->finish(hashes);
+        auto files=writers.at(output.port)->finish(hashes,blocks);
         result.insert(result.end(),std::make_move_iterator(files.begin()),std::make_move_iterator(files.end()));
     }
     return result;

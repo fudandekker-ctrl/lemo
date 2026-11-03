@@ -9,7 +9,7 @@
 
 namespace cspark {
 // Scope 9 is retired and must never be reused.
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow, HashSet };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow, HashSet, RangePartialBounds };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -66,7 +66,7 @@ struct NativeTopNContract {
 inline bool operator==(const NativeTopNContract &a,const NativeTopNContract &b) {
     return a.role==b.role && a.limit==b.limit && a.offset==b.offset && a.keys==b.keys;
 }
-enum class NativeRangeRole { Route, Sort, Bounds };
+enum class NativeRangeRole { Route, Sort, Bounds, PartialBounds, FinalBounds };
 struct NativeRangeContract {
     NativeRangeRole role = NativeRangeRole::Route;
     uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
@@ -80,7 +80,7 @@ inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b
         a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys;
 }
 inline constexpr const char *native_fragment_build_id =
-    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-10";
+    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-11";
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;

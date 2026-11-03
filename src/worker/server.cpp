@@ -1073,13 +1073,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         } catch(const std::exception &e) {log_error(key,"resource_diagnostics",e.what(),*entry->log_context);}
         catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable",*entry->log_context);}
         std::vector<std::string> written_hashes;
+        std::vector<MaterializedShuffleBlock> written_blocks;
         {
-            node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context);
+            node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
+                output_mode==MaterializedShuffleMode::Consolidated,&written_blocks);
         }
-        auto result = accept_result(spec);
+        auto result=read_result_manifest(spec.output_directory/"manifest.txt");
+        validate_result_layout(spec,result);
         std::vector<MaterializedShuffleBlock> blocks;
         {
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context);
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context,written_blocks);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);

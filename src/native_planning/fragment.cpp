@@ -1212,15 +1212,17 @@ std::optional<NativeHashKey> range_output_key(d::LogicalOperator &node,d::Column
 NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRangeContract &contract) {
     using O=d::LogicalOperatorType;
     require(contract.buckets>1 && contract.buckets<=4096 && !contract.keys.empty(),"native range buckets/keys");
-    if(contract.role==NativeRangeRole::Bounds){
+    if(contract.role==NativeRangeRole::Bounds || contract.role==NativeRangeRole::PartialBounds || contract.role==NativeRangeRole::FinalBounds){
         require(!contract.bounds_port && !contract.bucket_column && contract.keys.size()==1 && !range_functions(root),"native range bounds role/schema");
         auto *aggregate=&root;
         while(aggregate->type==O::LOGICAL_PROJECTION && aggregate->children.size()==1){const auto bindings=aggregate->children[0]->GetColumnBindings();require(aggregate->expressions.size()==2 && bindings.size()==2,"native range bounds projection width");for(size_t i=0;i<2;++i)require(range_ref(*aggregate->expressions[i],bindings[i],aggregate->children[0]->types[i]),"native range bounds output order");aggregate=aggregate->children[0].get();}
         require(aggregate->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size()==1 && aggregate->expressions.size()==2,"native range bounds actual aggregate");
         const auto &group=aggregate->Cast<d::LogicalAggregate>();require(group.groups.empty() && group.grouping_functions.empty() && group.grouping_sets.size()<=1,"native range bounds must be one global domain");for(const auto &set:group.grouping_sets)require(set.empty(),"native range bounds grouping set");
         auto &data=*aggregate->children[0];range_source(data,contract.data_port);const auto bindings=data.GetColumnBindings();const auto key=contract.keys[0].column_index;require(key<data.types.size() && native_range_type(data.types[key]),"native range bounds key position/type");
-        for(size_t i=0;i<2;++i){const auto &expression=*aggregate->expressions[i];require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE,"native range bounds aggregate expression");const auto &call=expression.Cast<d::BoundAggregateExpression>();require(call.Function().GetName()==d::Identifier(i?"max":"min") && !call.IsDistinct() && !call.GetFilter() && call.GetChildren().size()==1 && range_ref(*call.GetChildren()[0],bindings[key],data.types[key]) && call.GetReturnType()==data.types[key],"native range bounds MIN/MAX direct shared key");}
-        require(root.types.size()==2 && root.types[0]==data.types[key] && root.types[1]==data.types[key],"native range bounds output types");return {};
+        if(contract.role==NativeRangeRole::FinalBounds)require(data.types.size()==2 && key==0 && data.types[1]==data.types[0],"native final bounds input schema");
+        for(size_t i=0;i<2;++i){const auto &expression=*aggregate->expressions[i];require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE,"native range bounds aggregate expression");const auto &call=expression.Cast<d::BoundAggregateExpression>();require(call.Function().GetName()==d::Identifier(i?"max":"min") && !call.IsDistinct() && !call.GetFilter() && call.GetChildren().size()==1 && range_ref(*call.GetChildren()[0],bindings[contract.role==NativeRangeRole::FinalBounds?i:key],data.types[key]) && call.GetReturnType()==data.types[key],"native range bounds MIN/MAX direct shared key");}
+        require(root.types.size()==2 && root.types[0]==data.types[key] && root.types[1]==data.types[key],"native range bounds output types");
+        return contract.role==NativeRangeRole::PartialBounds?NativePartitionContract{NativePartitionScope::RangePartialBounds,{}}:NativePartitionContract{};
     }
     if(contract.role==NativeRangeRole::Route){
         require(contract.keys.size()==1 && contract.bounds_port && contract.bounds_port!=contract.data_port && root.type==O::LOGICAL_PROJECTION && root.children.size()==1,"native range route shape");

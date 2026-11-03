@@ -387,7 +387,9 @@ public:
         }
     }
     void visit(const RangeBoundsNode &node, VisitContext &ctx) override {
-        auto &c = context(ctx); complete(node, c);
+        auto &c = context(ctx);
+        if(node.parameters().phase==BoundsPhase::Partial)c.requirements={any(node.inputs().front().port)};
+        else complete(node,c);
         c.output.partitioning.bounds = node.parameters().bounds;
     }
     void visit(const RangeRouteNode &node, VisitContext &ctx) override {

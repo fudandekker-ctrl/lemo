@@ -38,12 +38,13 @@ struct ParquetOutputWriter::Impl {
     bool finished = false;
     bool direct_buckets = false;
     bool buffered = false;
+    std::optional<std::filesystem::path> container;
     uint32_t split_capacity = STANDARD_VECTOR_SIZE;
     std::unique_ptr<PartitionRowSplitter> splitter;
     std::vector<int64_t> range_partitions;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing)
         : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
@@ -54,7 +55,10 @@ struct ParquetOutputWriter::Impl {
             hash_columns.push_back(*key);
         }
         const bool keyed = !hash_columns.empty();
-        buffered = mode == PartitionWriteMode::Buffered && keyed && files.size() > 1;
+        container=std::move(backing);
+        buffered = (mode == PartitionWriteMode::Buffered || container) && keyed && files.size() > 1;
+        if(container && (!buffered || container->parent_path()!=files.front().parent_path()))
+            throw std::invalid_argument("Shuffle container requires partitioned output in one private directory");
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
         if (files.empty() || files.size() > UINT32_MAX || (direct && hash_columns.size() != 1) || (!keyed && files.size() != 1) ||
             std::any_of(hash_columns.begin(), hash_columns.end(), [&](size_t column) { return column >= schema.size(); }))
@@ -96,7 +100,7 @@ struct ParquetOutputWriter::Impl {
             owner.instance_->output_fingerprints_ = std::move(registry);
         });
         fingerprints = std::make_unique<executor_detail::OutputFingerprintRegistration>(
-            owner.instance_->output_fingerprints_,files,[this]{check_stopped();});
+            owner.instance_->output_fingerprints_,files,[this]{check_stopped();},container);
         buckets.resize(files.size());
         if (keyed) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
     }
@@ -240,9 +244,10 @@ struct ParquetOutputWriter::Impl {
             function.copy_to_finalize(*connection.context, *bind, *bucket.global);
             check_stopped();
             const auto receipt = fingerprints->receipt(files[index]);
-            if (receipt.bytes != std::filesystem::file_size(files[index]))
+            const auto location=fingerprints->location(files[index]);
+            if (receipt.bytes+location.second != std::filesystem::file_size(location.first))
                 throw std::runtime_error("output changed after fingerprint close");
-            result.push_back({bucket.rows,receipt.bytes,receipt.sha256});
+            result.push_back({bucket.rows,receipt.bytes,receipt.sha256,location.first,location.second,bool(container)});
             bucket.local.reset(); bucket.global.reset();
         }
         connection.Commit();
@@ -254,8 +259,8 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns))) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container))) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }

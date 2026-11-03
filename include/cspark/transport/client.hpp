@@ -28,7 +28,8 @@ public:
         const std::function<void(const char *, size_t)> &consume,
         const std::function<void()> &check_cancelled = {});
     void download(const std::string &key, uint64_t bytes, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled = {});
+        const std::function<void()> &check_cancelled = {},
+        const std::function<void(const char *,size_t)> &observe = {});
 protected:
     Endpoint endpoint_;
     int timeout_ms_;

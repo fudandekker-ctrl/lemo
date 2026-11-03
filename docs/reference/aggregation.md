@@ -53,7 +53,7 @@ UHUGEINT 在 Task I/O 也使用 UUID 固定列载体，但 UINT128 与 UUID 的 
 
 HUGEINT 的固定宽度路径实际读取了固定 DuckDB v2.0.0 的 `column_writer.cpp`（UUID 使用 `StandardColumnWriter<hugeint_t, ...>`）、`writer/parquet_write_operators.hpp::ParquetUUIDOperator`、`reader/uuid_column_reader.hpp::UUIDValueConversion` 和 `uuid.cpp::BaseUUID::ToBlob/FromBlob`：16 字节写读的字节序与最高位变换互逆，覆盖完整 128 位。还核对 `Vector::Reinterpret` 的同尺寸检查与 dictionary 处理，以及 `test/sql/copy/parquet/writer/parquet_write_uuid.test` 的 NULL、重复、最高位边界和全 1 值、`test/parquet/delta_encoding/delta_byte_array_uuid.test` 的固定长度列读取。采用现有列 I/O 和 Vector 引用，未修改 DuckDB 源码或聚合内核，未运行上游测试。可无损映射的均值/求和 STRUCT 状态现递归使用原生嵌套列。UHUGEINT 路径另核对 `hugeint.hpp`、`uhugeint.hpp` 的字段布局及 `vector.cpp::Flatten`、`flat_vector.cpp::StandardVectorBuffer::Flatten/FlattenSliceInternal`、`validity_mask.hpp::Copy`。采用公开向量展平与有效位复制；跨 UINT128/INT128 的整批对象表示复制是本项目 I/O 适配，上游未找到直接 UHUGEINT→UUID 的零拷贝示例。编译期约束平凡可复制、标准布局、16 字节和字段偏移，避免类型别名访问。
 
-UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定完整原生类型与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识为 `cspark-native-9`，禁止混用 native-4/native-5/native-6/native-7/native-8 的旧构建文件、布局和执行片段。
+UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定位：相同原生位模式得到相同 UUID 存储值并使用同一 UUID Hash；不承诺 Hash 数值等于旧 BLOB 或原生整数 Hash。物理 Hash 合同记录实际 UUID 存储类型，同时完整比较域仍绑定完整原生类型与固定构建；不与业务 UUID 交换身份，不新增排序保证。构建标识为 `cspark-native-11`，禁止混用其他构建的文件、布局和执行片段。
 
 <a id="native-io-performance-audit"></a>
 ## 原生 I/O 与计算适配的性能核对
@@ -68,6 +68,7 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 | 同一适配器的可映射 STRUCT | 独立容器与父 validity，递归引用/批量适配叶子；父 NULL 时必要的原生向量复制和有效位屏蔽 | 不注入计算算子；Task41 与完整类型/构建校验 |
 | 不支持的私有状态/STRUCT 布局 | 明确拒绝；已删除逐值单值 Vector、BinarySerializer/Deserializer 和 BLOB 信封回退 | 可选部分聚合能力不足时保留完整组聚合，不以逐值 serde 扩充类型能力 |
 | `range.cpp::route_native_range_batch` | Shuffle Writer 消费原生数据/边界列，以 UnifiedVectorFormat 按批读取选择向量和有效位；数值和 UUID 读类型缓冲区，文本/BLOB 借用字节，无逐值 Value/字符串转换 | 桶号由 Writer 产生，不注册 DuckDB 标量函数；仍需逐元素选择分区，非全路径零拷贝。范围与上游差异见 [RangeSort](../work-items/native-range-sort.md) |
+| 共享分支与 Range 边界统计 | 同一 Task 原生 CTE 对多个 Shuffle 输出只生产一次；每分区 MIN/MAX 后只 Gather 两列摘要 | Range 全局统计屏障仍需保留原求值数据供路由重放，不承诺无缓冲 |
 | `query.cpp::count_compat_arguments` 的 `struct_pack` | DuckDB 原生 STRUCT 构造，用于多参数 DISTINCT 的联合去重及 NULL 语义；不是 BLOB 传输 codec | 不按名称当作 transport pack 删除；只有证明等价语义并有性能证据后才替换 |
 | `fragment.cpp` 的计划载荷、`exchange_reuse.cpp` 的签名编码 | 编译/交接层序列化计划或表达式身份，不是逐数据行 pack/unpack | 与数据热路径区分；缓存和共享仍须保留绑定、来源和版本围栏 |
 

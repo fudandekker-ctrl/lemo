@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include <future>
+#include <fstream>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -28,7 +29,7 @@ std::string fields(const std::string &i) {
 const Schema schema{{1,"id",{},false},{2,"k",{},true},{3,"s",{TypeKind::Varchar},true},
     {4,"d",{TypeKind::Decimal,38,2},false},{5,"u",{TypeKind::UBigInt},false},{6,"b",{TypeKind::Blob},false}};
 void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint64_t memory,
-              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel, bool skew = false) {
+              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel, bool skew = false, bool consolidated = false) {
     const auto directory = root/name; fs::create_directory(directory);
     auto instance = std::make_shared<DuckDBInstance>((directory/"spill").string(),ExecutorResources{1,memory,spill});
     DuckDBExecutor executor(instance), observer(instance);
@@ -39,7 +40,8 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
     uint64_t peak_temp = 0, completed = 0; bool failed=false, cancelled=false;
     require(temporary_bytes(observer)==0,"fresh instance already has temporary data");
     {
-        ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered);
+        ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered,{},
+            consolidated ? std::optional<fs::path>{directory/"container.data"} : std::nullopt);
         try {
             executor.query(source,[&](duckdb_data_chunk chunk) {
                 writer.append(chunk);
@@ -55,6 +57,17 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
             uint64_t written=0;for(const auto &file:output)written+=file.rows;
             require(written==rows,"buffered drain lost rows");
             for (size_t i=0;i<files.size();++i) {
+                if(consolidated) {
+                    require(!fs::exists(files[i]) && output[i].segmented,"container retained duplicate bucket payload");
+                    require(output[i].offset==(i ? output[i-1].offset+output[i-1].bytes : 0),"container segment gap");
+                    const auto receipt=fingerprint_local_segment(output[i].file,output[i].offset,output[i].bytes);
+                    require(receipt.sha256==output[i].sha256,"container segment fingerprint changed");
+                    // Extract only for the fixture's ordinary Parquet oracle.
+                    std::ifstream input(output[i].file,std::ios::binary);input.seekg(output[i].offset);
+                    std::ofstream target(files[i],std::ios::binary);char buffer[65536];uint64_t left=output[i].bytes;
+                    while(left) {const auto n=std::min<uint64_t>(left,sizeof(buffer));input.read(buffer,n);target.write(buffer,n);left-=n;}
+                    require(bool(input) && bool(target),"fixture segment extraction failed");
+                }
                 const auto receipt=fingerprint_local_file(files[i]);
                 require(output[i].bytes==receipt.bytes && output[i].sha256==receipt.sha256,
                     "streamed buffered fingerprint differs from finalized bytes");
@@ -188,6 +201,8 @@ int main() {
         run_case(root,"skew-spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,true);
         run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
         run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
+        run_case(root,"container-spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
+        run_case(root,"container-cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true,false,true);
         range_and_failure(root);
         composite_hash(root);
         concurrent_fingerprints(root);

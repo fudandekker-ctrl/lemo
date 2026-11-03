@@ -1583,7 +1583,8 @@ struct NativePlanningSession::Impl {
         const auto &range = *request.range; p::SortKeys keys; uint32_t buckets;
         if (request.kind == p::PhysicalNodeKind::RangeBounds) {
             const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
-            require(range.role == NativeRangeRole::Bounds && range.data_port == request.node.inputs[0].port &&
+            require(range.role == (spec.phase==p::BoundsPhase::Partial?NativeRangeRole::PartialBounds:
+                spec.phase==p::BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
                 range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         } else {
