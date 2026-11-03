@@ -106,6 +106,7 @@ struct SourceData : d::FunctionData {
 };
 d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFunctionBindInput &input,
     d::vector<d::LogicalType> &types, d::vector<d::Identifier> &names) {
+    PlanningTraceScope source_trace("planning.source_proxy_bind");
     const auto &source = registered_source(context, input.info->Cast<SourceInfo>().port);
     types.assign(source.types.begin(), source.types.end());
     for (const auto &name : source.names) names.emplace_back(name);

@@ -4,6 +4,8 @@
 #include <iostream>
 #include <type_traits>
 
+void adaptive_compilation_contract();
+
 namespace {
 using namespace cspark;
 namespace p = cspark::physical;
@@ -746,6 +748,7 @@ int main(int argc, char **argv) {
     else if (argc != 1) { std::cerr << "expected --group core|layout|distribution\n"; return 1; }
     try {
         run_physical_contract_group(group);
+        if (group == "core") adaptive_compilation_contract();
         std::cout << "PASS physical contract " << group << '\n';
         return 0;
     } catch (const std::exception &error) {

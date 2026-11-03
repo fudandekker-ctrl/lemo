@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/transport/server.hpp"
-#include <duckdb/common/file_system.hpp>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -56,5 +55,4 @@ private:
     std::optional<std::pair<uint32_t,std::string>> failure_;
     std::map<uint32_t,std::pair<std::string,std::shared_ptr<ShuffleInputBlock>>> inputs;
 };
-duckdb::unique_ptr<duckdb::FileSystem> shuffle_input_file_system(std::shared_ptr<ShuffleInputStore> store);
 }
