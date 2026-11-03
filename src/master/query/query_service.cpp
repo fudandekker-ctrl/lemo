@@ -78,6 +78,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         Endpoint owner;
         std::string incarnation;
     };
+    struct PlanDescription {
+        explicit PlanDescription(ExecutionPlan value) : plan(std::move(value)) {}
+        std::string text() const {
+            std::call_once(once,[this] { description=describe_plan(plan).substr(0,32768); });
+            return description;
+        }
+        const ExecutionPlan plan;
+        mutable std::once_flag once;
+        mutable std::string description;
+    };
     struct Query {
         std::string id, state="queued", detail, key, sha256;
         NativeQuery plan;
@@ -100,7 +110,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t result_reserved=0;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
-        std::string execution_plan;
+        std::shared_ptr<const PlanDescription> execution_plan;
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
         bool release_requested=false, releasing=false;
@@ -142,7 +152,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     bool stopping=false;
     std::map<std::string,std::shared_ptr<Query>> queries;
     std::deque<std::shared_ptr<Query>> queue;
-    std::deque<std::pair<std::string,wire::QueryObservation>> observations;
+    struct RetainedObservation {
+        wire::QueryObservation observation;
+        std::shared_ptr<const PlanDescription> plan;
+    };
+    std::deque<RetainedObservation> observations;
     std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
     std::unique_ptr<AsyncWorkPool> fetch_pool;
     std::unique_ptr<AsyncWorkPool> renewal_pool, cleanup_pool;
@@ -289,7 +303,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     static wire::QueryObservation observation_snapshot(const Query &q) {
         wire::QueryObservation out;out.set_id(q.id);out.set_state(q.state);out.set_phase(q.phase_name());
         out.set_created_ms(q.created_ms);out.set_started_ms(q.started_ms);out.set_finished_ms(q.finished_ms);
-        out.set_detail(q.detail);out.set_execution_plan(q.execution_plan.substr(0,32768));
+        out.set_detail(q.detail);
         return out;
     }
     void read_observation(wire::QueryObservation &out) {
@@ -393,7 +407,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         guard.lock();
         try {
-            observations.emplace_back(q.id,std::move(observed));
+            observations.push_back({std::move(observed),snapshot.execution_plan});
             if(observations.size()>16)observations.pop_front();
         } catch (...) {}
         result_reserved-=q.result_reserved;q.result_reserved=0;
@@ -531,19 +545,29 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if(command=="observe") {
             int live_count=0;
+            std::vector<std::shared_ptr<const PlanDescription>> descriptions;
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 std::vector<const Query *> live;for(const auto &entry:queries)live.push_back(entry.second.get());
                 std::sort(live.begin(),live.end(),[](auto a,auto b){return a->created_ms>b->created_ms;});
                 if(live.size()>16)live.resize(16);
                 response.observations.set_observed_at_ms(now_ms());
-                for(const auto *q:live)*response.observations.add_queries()=observation_snapshot(*q);
+                for(const auto *q:live) {
+                    *response.observations.add_queries()=observation_snapshot(*q);
+                    descriptions.push_back(q->execution_plan);
+                }
                 live_count=response.observations.queries_size();
-                for(auto it=observations.rbegin();it!=observations.rend();++it)*response.observations.add_queries()=it->second;
+                for(auto it=observations.rbegin();it!=observations.rend();++it) {
+                    *response.observations.add_queries()=it->observation;
+                    descriptions.push_back(it->plan);
+                }
             }
             // Advisory files may disappear during release. They never retain a
             // Query or hold up admission/cancellation under the registry lock.
-            for(int i=0;i<live_count;++i)read_observation(*response.observations.mutable_queries(i));
+            for(size_t i=0;i<descriptions.size();++i) {
+                if(descriptions[i])response.observations.mutable_queries(i)->set_execution_plan(descriptions[i]->text());
+                if(i<static_cast<size_t>(live_count))read_observation(*response.observations.mutable_queries(i));
+            }
             return response;
         }
         if (command=="diagnostics") {
@@ -923,7 +947,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
             const auto initialization_ns=elapsed_ns(initialization_started);
             intervals.record("initialization",initialization_started);
-            auto description=describe_plan(plan);
+            auto description=std::make_shared<const PlanDescription>(plan);
             bool cancel_after_install=false;
             {
                 std::lock_guard<std::mutex> guard(mutex);

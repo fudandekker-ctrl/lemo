@@ -326,7 +326,7 @@ struct NetworkCoordinator::Impl {
         check(!used, "coordinator instances run one query only");
         auto active_plan = make_plan_snapshot(original_plan, query);
         const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
-        validate_output_action(plan(), table_mode);
+        validate_output_action(*active_plan, table_mode);
         if (remote_result) {
             for (const auto &stage : plan().stages)
                 check(!is_table_output(stage), "partitioned query cannot publish table writes");
@@ -444,6 +444,8 @@ struct NetworkCoordinator::Impl {
             aqe_telemetry.context(id,activated_revision+1);
             check_cancelled();
             AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
+            auto candidate_bases=task_bases;
+            std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
             auto decision=adaptive_writer->select_and_append(plan(),id,*materialized,secondary,adaptive_rules,&choice,
                 physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
                     check_cancelled();
@@ -451,9 +453,20 @@ struct NetworkCoordinator::Impl {
                         const auto revised=std::find_if(candidate.plan().stages.begin(),candidate.plan().stages.end(),
                             [&](const auto &stage){return stage.id==stage_id;});
                         check(revised!=candidate.plan().stages.end(),"adaptive revised stage missing");
+                        const auto &previous=find_stage(stage_id);
                         for(const auto &task:revised->tasks) {
-                            const auto spec=plan_task_spec(candidate.plan(),*revised,task,
-                                {query,revised->id,task.id,0},"/network/output");
+                            auto &base=candidate_bases[{revised->id,task.native_variant}];
+                            // Task domains change independently of computation. Reuse
+                            // only an exactly identical fragment and table action.
+                            const bool same_computation=task.native_variant<=previous.native_variants.size() &&
+                                same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(previous,task)) &&
+                                bool(revised->table_output)==bool(previous.table_output) &&
+                                (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
+                                    revised->table_output->schema==previous.table_output->schema));
+                            if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
+                                base=std::make_shared<const StageTaskBase>(*revised,task.native_variant);
+                            }
+                            const auto spec=base->bind(task,{query,revised->id,task.id,0},"/network/output");
                             if(!task_scheduler->supports_task_locked(spec))return false;
                         }
                     }
@@ -487,7 +500,7 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
             active_plan.swap(next_plan);
-            task_bases.clear(); // In-flight Tasks retain their previous immutable bases.
+            task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
             coordinator_scope.complete();activation_scope.complete();
             };
             if (source_groups.empty()) prepare_one(nullptr,nullptr);

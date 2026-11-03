@@ -461,6 +461,15 @@ int main(){
         check(call("release \"alive\"")=="released","expired result not marked released");
         rejected=false;try{submit("alive");}catch(const std::exception &){rejected=true;}check(rejected,"expired query re-executed");
         check(call("observe").find("\"alive\"")!=std::string::npos,"released execution observation lost");
+        // Never observe this execution before release. Its bounded retained
+        // diagnostic must still be rendered on the first client request.
+        submit("lazy-plan");terminal("lazy-plan");call("release \"lazy-plan\"");
+        const auto retained=ClusterClient(service.endpoint(),3000).observe();
+        bool described=false;
+        for(const auto &entry:retained.queries())if(entry.id()=="lazy-plan") {
+            described=entry.execution_plan().find("CSPARK_PLAN 1") == 0;
+        }
+        check(described,"first observation after release lost lazy execution plan");
         const auto before_gated=resolved.load();
         // The service now admits 64 independent planning callers. Fill that
         // capacity before asserting that an additional queued request expires.
