@@ -245,7 +245,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::RangeBounds) {
         const auto &a = dynamic_cast<const RangeBoundsNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const RangeBoundsNode &>(selected).parameters();
-        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && same_order(a.order,b.order);
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && a.phase==b.phase && same_order(a.order,b.order);
     }
     if (frozen.kind() == PhysicalNodeKind::RangeRoute) {
         const auto &a = dynamic_cast<const RangeRouteNode &>(frozen).parameters();
@@ -679,7 +679,10 @@ void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription
 void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");
     require(spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
-    check_buckets(spec.buckets); check_order(spec.order, node); check_complete_domain(node);
+    check_buckets(spec.buckets); check_order(spec.order, node);
+    require(spec.phase==BoundsPhase::Direct || spec.phase==BoundsPhase::Partial || spec.phase==BoundsPhase::Final,"unknown bounds phase");
+    if(spec.phase!=BoundsPhase::Partial)check_complete_domain(node);
+    else require(node.inputs.front().domain==ConsumptionDomain::PerPartition,"partial bounds require partition-local input");
     require(node.outputs.front().columns.size() == 2, "min/max bounds require two output columns");
     for (const auto &column : node.outputs.front().columns)
         require(column.role == ValueRole::BoundsMetadata, "bounds output is not metadata");

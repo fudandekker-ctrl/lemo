@@ -2,6 +2,7 @@
 
 #include <duckdb.hpp>
 #include <duckdb/parser/query_node.hpp>
+#include <duckdb/function/table_function.hpp>
 #include <duckdb/parser/sql_statement.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 #include <cstdint>
@@ -11,7 +12,9 @@
 #include <optional>
 #include <memory>
 #include <functional>
+#include <map>
 
+namespace duckdb { class Binder; }
 namespace cspark {
 // Compile-time input contract, not a table location or an execution snapshot resolver.
 struct NativeFragmentSource {
@@ -36,8 +39,17 @@ struct NativeFragmentLayout {
 };
 NativeFragmentLayout native_fragment_layout(duckdb::Connection &, const std::string &payload);
 void inherit_native_fragment_inputs(duckdb::Connection &from, duckdb::Connection &to);
-using NativeInputBatch = std::function<duckdb::unique_ptr<duckdb::DataChunk>()>;
-using NativeInputFactory = std::function<NativeInputBatch(duckdb::ClientContext &,const std::vector<uint64_t> &)>;
+// Direct source adapter: native scan states stay in the caller's pipeline.
+struct NativeInputScan {
+    virtual ~NativeInputScan() = default;
+    virtual duckdb::unique_ptr<duckdb::GlobalTableFunctionState> init_global(
+        duckdb::ClientContext &,duckdb::TableFunctionInitInput &) = 0;
+    virtual duckdb::unique_ptr<duckdb::LocalTableFunctionState> init_local(
+        duckdb::ExecutionContext &,duckdb::TableFunctionInitInput &,duckdb::GlobalTableFunctionState *) = 0;
+    virtual void scan(duckdb::ClientContext &,duckdb::TableFunctionInput &,duckdb::DataChunk &) = 0;
+};
+using NativeInputFactory = std::function<std::shared_ptr<NativeInputScan>(duckdb::ClientContext &,uint64_t)>;
+
 void register_native_fragment_input(duckdb::Connection &, const NativeFragmentSource &,
     NativeInputFactory factory);
 
@@ -46,7 +58,10 @@ struct NativeLogicalPlan {
     duckdb::unique_ptr<duckdb::LogicalOperator> root;
     duckdb::vector<duckdb::Identifier> names;
     duckdb::vector<duckdb::LogicalType> types;
+    // Region-local CTE references awaiting their single native producer.
+    std::map<duckdb::TableIndex, uint32_t> shared_references;
 };
+NativeLogicalPlan copy_native_logical_plan(duckdb::Binder &, NativeLogicalPlan &);
 NativeLogicalPlan plan_native_query(duckdb::Connection &connection,
     duckdb::unique_ptr<duckdb::SQLStatement> statement);
 // Inspect registered proxy contracts in the graph, deduplicated by port.
@@ -111,5 +126,6 @@ void rebind_native_fragment_inputs(duckdb::Connection &connection, NativeLogical
 // Each used port must have exactly one binding; repeated references retain bag multiplicity.
 // The receiving database must register the expected proxy definitions before deserialization.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_fragment(duckdb::Connection &connection,
-    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs);
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
+    std::map<duckdb::TableIndex, uint32_t> *shared_references = nullptr);
 } // namespace cspark

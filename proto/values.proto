@@ -93,6 +93,7 @@ enum NativePartitionScopeValue {
   NATIVE_PARTITION_GROUPED_UNION_LOCAL = 15;
   NATIVE_PARTITION_PARTIAL_WINDOW = 16;
   NATIVE_PARTITION_HASH_SET = 17;
+  NATIVE_PARTITION_RANGE_PARTIAL_BOUNDS = 18;
 }
 message NativeHashKey { uint32 port = 1; uint32 field = 2; }
 message NativeBroadcastJoin { uint32 build_port = 1; uint32 probe_port = 2; }
@@ -111,7 +112,7 @@ message NativeTopNContract {
   uint64 offset = 3;
   repeated NativeTopNKey keys = 4;
 }
-enum NativeRangeRoleValue { NATIVE_RANGE_ROUTE = 0; NATIVE_RANGE_SORT = 1; NATIVE_RANGE_BOUNDS = 2; }
+enum NativeRangeRoleValue { NATIVE_RANGE_ROUTE = 0; NATIVE_RANGE_SORT = 1; NATIVE_RANGE_BOUNDS = 2; NATIVE_RANGE_PARTIAL_BOUNDS = 3; NATIVE_RANGE_FINAL_BOUNDS = 4; }
 message NativeRangeContract {
   NativeRangeRoleValue role = 1;
   uint32 buckets = 2;

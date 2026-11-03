@@ -20,6 +20,12 @@
 
 采用原生状态导出、向量引用和已有 Shuffle 列式存储。完整类型/函数/构建身份仍按文件校验；元数据和计划序列化不属于逐值数据 serde。宽整数的 UUID 载体、必要的批次复制及 STRUCT NULL 路由规范化继续由本项目适配，未修改 DuckDB 内核、Shuffle Attempt 选择或恢复权威。未运行上游测试，未审计全部 DuckDB 内部状态序列化，也未迁移 Spark 的 Shuffle 实现。
 
+## 固定 Parquet 源直读
+
+私有列不再通过第二个 Connection/QueryResultStream 获取数据；执行输入适配委托固定 DuckDB v2.0.0 的 `multi_file_function.hpp`、`multi_file_states.hpp`、Parquet extension 及 `TableFunctionRelation::GetQueryNode`，复用原生 global/local/scan 与线程上限。绑定只打开固定文件集合，不查询 latest；完整文件类型/构建元数据仍在投影前逐文件校验。编码类型的 UUID 物理排序不用于业务谓词下推，行号范围使用原生 BIGINT 比较。只转发实际使用的普通投影、安全过滤和扫描回调，未迁移全部复杂过滤、partition data 或优化统计。
+
+补充阅读同一源码包的 `parquet_virtual_file_row_number.test` 完整多文件行号场景，`parquet_prefetch_projection.test` 的投影/过滤列组，以及 `test_parquet_filter_pushdown.test` 的整数范围、文本组合谓词场景。它们支持核对原生执行合同，不代表运行过上游测试；本项目新增多文件、半开行号范围和零列投影断言，并保留数据页损坏必须报错、随后干净输入可读的测试。
+
 ## 验证范围
 
 项目测试针对列批次的 NULL、常量、dictionary、宽整数/STRUCT 生命周期与跨实例还原、SUM/AVG 合并、真实 Shuffle 读写及损坏拒绝。不支持布局的拒绝断言替代原空 STRUCT 的 BLOB 回退断言。运行结论以实际测试报告为准，不把历史制品结果算作当前版本通过，也不据删除逐值代码宣称端到端性能提升。

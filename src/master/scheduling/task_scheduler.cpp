@@ -112,6 +112,17 @@ void TaskSchedulerQuery::invalidate(const TaskIdentity &identity, const std::str
     const auto found = history_index_.find(remote_task_key(identity));
     if (found != history_index_.end()) record(found->second, "invalidated", detail);
 }
+void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
+    auto lock = lock_state();
+    for (auto &entry : task_sets_) {
+        auto &manager = *entry.second;
+        if (!stages.count(manager.execution_.stage_id)) continue;
+        manager.send_admission_->close();
+        manager.zombie_ = true;
+        withdraw(manager);
+    }
+    if (wake_scheduler_) wake_scheduler_();
+}
 void TaskSchedulerQuery::abandon(bool cancelled) {
     auto lock = lock_state();
     stopped_ = true;

@@ -100,7 +100,8 @@ void RpcClient::read_artifact(const std::string &key, uint64_t bytes,
 }
 
 void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &destination,
-    const std::function<void()> &check_cancelled) {
+    const std::function<void()> &check_cancelled,
+    const std::function<void(const char *,size_t)> &observe) {
     if(check_cancelled)check_cancelled();
     const fs::path temporary=destination.string()+".download";
     require(!fs::exists(destination),"download destination exists");
@@ -109,6 +110,7 @@ void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &d
     try {
         read_artifact(key,bytes,[&](const char *data,size_t size) {
             out.write(data,static_cast<std::streamsize>(size));require(bool(out),"cannot write download");
+            if(observe)observe(data,size);
         },check_cancelled);
         out.close();require(bool(out),"cannot finish download");fs::rename(temporary,destination);
     } catch(...) {

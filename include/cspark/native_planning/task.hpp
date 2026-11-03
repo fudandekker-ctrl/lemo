@@ -17,7 +17,13 @@ struct NativeFileInput {
     std::vector<std::optional<ParquetReadRange>> ranges = {}; // Empty means whole files.
     uint32_t native_port = 0; // Task-local external input identity; never serialized.
 };
+struct NativeTaskOutputSink {
+    std::function<void(duckdb::DataChunk &)> append;
+};
+using NativeTaskOutputFactory = std::function<NativeTaskOutputSink(uint32_t,
+    const duckdb::vector<duckdb::LogicalType> &)>;
 // Staged file/empty inputs only; no SQL generation or resolution of latest sources.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
-    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs);
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
+    const NativeTaskOutputFactory &outputs = {});
 } // namespace cspark

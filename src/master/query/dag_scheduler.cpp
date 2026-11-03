@@ -115,6 +115,33 @@ bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery 
     if (callbacks.invalidated) callbacks.invalidated(identity, detail);
     scheduler.invalidate(identity, detail);
     invalidate_stage(identity.stage_id);
+    const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
+        [&](const auto &value) { return value.id == identity.stage_id; });
+    if (definition != plan_->stages.end() && std::any_of(definition->tasks.begin(), definition->tasks.end(),
+            [](const auto &task) { return task.output_ports.size() > 1; })) {
+        // A shared producer can contain volatile expressions. Retrying all its
+        // ports is insufficient if a descendant retains an older evaluation.
+        // Fence every dependent round before revoking its selected/pending data.
+        std::set<uint32_t> affected{identity.stage_id}, descendants;
+        for (auto id : order_) {
+            if (id == identity.stage_id) continue;
+            const auto &parents = stages_.at(id).parents;
+            if (std::any_of(parents.begin(), parents.end(), [&](auto parent) { return affected.count(parent); })) {
+                affected.insert(id); descendants.insert(id);
+            }
+        }
+        scheduler.retire_stages(descendants);
+        for (auto id : descendants) {
+            auto &stage = stages_.at(id);
+            stage.task_set.reset();
+            set_state(id, State::Waiting, "shared producer generation invalidated");
+            for (const auto &selected : outputs_.stage_identities(id)) {
+                if (!outputs_.invalidate(selected)) continue;
+                scheduler.invalidate(selected, detail);
+                if (callbacks.invalidated) callbacks.invalidated(selected, detail);
+            }
+        }
+    }
     return true;
 }
 std::set<uint32_t> DAGScheduler::required_stages() const {

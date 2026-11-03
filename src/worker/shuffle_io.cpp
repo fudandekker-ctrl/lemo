@@ -29,108 +29,60 @@ MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value
 }
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
-    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context) {
+    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context,
+    const std::vector<MaterializedShuffleBlock> &written_blocks) {
     if (metrics) *metrics = {};
     check_cancelled();
     if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
         throw std::invalid_argument("invalid Shuffle storage mode");
     validate_result_layout(spec, manifest);
+    if(!written_blocks.empty()) {
+        if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
+            throw std::runtime_error("incomplete direct Shuffle receipts");
+        std::map<std::filesystem::path,uint64_t> ends;
+        for(size_t i=0;i<written_blocks.size();++i) {
+            check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
+            if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
+                block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
+                block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+                !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
+                block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
+                throw std::runtime_error("invalid direct Shuffle receipt");
+            auto &end=ends[block.file];
+            if(end!=block.offset)throw std::runtime_error("Shuffle segments overlap or have gaps");
+            end+=block.bytes;
+            if(!block.segmented && (block.offset || block.file!=output.path))
+                throw std::runtime_error("invalid direct Shuffle file");
+            if(block.segmented && mode!=MaterializedShuffleMode::Consolidated)
+                throw std::runtime_error("unexpected Shuffle container receipt");
+        }
+        for(const auto &end : ends)if(std::filesystem::file_size(end.first)!=end.second)
+            throw std::runtime_error("direct Shuffle output missing or resized");
+        return written_blocks;
+    }
+    // Legacy callers may still provide ordinary closed files. Consolidation is
+    // performed only by the writer, never by copying completed Parquet payloads.
+    if(mode==MaterializedShuffleMode::Consolidated && !is_table_output(manifest) &&
+        std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &port) {
+            return partitioned_output(port.layout) && port.buckets>1;
+        }))throw std::runtime_error("Consolidated Shuffle requires writer segment receipts");
     std::vector<MaterializedShuffleBlock> blocks;
-    std::map<uint32_t, std::vector<size_t>> ports;
     if (!written_hashes.empty() && written_hashes.size() != manifest.outputs.size())
-        throw std::runtime_error("incomplete written output fingerprints");
-    for (const auto &output : manifest.outputs) {
-        if (output.path.parent_path() != spec.output_directory ||
+        throw std::runtime_error("Shuffle output digest count differs from manifest");
+    for(const auto &output : manifest.outputs) {
+        check_cancelled();
+        if(output.path.parent_path()!=spec.output_directory ||
             !std::filesystem::is_regular_file(std::filesystem::symlink_status(output.path)) ||
-            std::filesystem::file_size(output.path) != output.bytes)
+            std::filesystem::file_size(output.path)!=output.bytes)
             throw std::runtime_error("materialized output missing or resized");
-        const auto hash = written_hashes.empty() ? fingerprint_local_file(output.path,check_cancelled).sha256 :
-            written_hashes.at(blocks.size());
-        if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
+        const auto hash=written_hashes.empty()?fingerprint_local_file(output.path,check_cancelled).sha256:written_hashes.at(blocks.size());
+        if(hash.size()!=64 || hash.find_first_not_of("0123456789abcdef")!=std::string::npos)
             throw std::runtime_error("invalid written output fingerprint");
-        blocks.push_back({output.path, 0, output.bytes, false, hash});
+        blocks.push_back({output.path,0,output.bytes,false,hash});
     }
-    if (mode == MaterializedShuffleMode::Direct || is_table_output(manifest)) return blocks;
-    for (const auto &port : spec.output_ports) {
-        if (!partitioned_output(port.layout) || port.buckets < 2) continue;
-        for (size_t i = 0; i < manifest.outputs.size(); ++i)
-            if (manifest.outputs[i].port == port.port) ports[port.port].push_back(i);
-    }
-    if (ports.empty()) return blocks;
-    const auto staging = spec.output_directory.parent_path() / "shuffle.tmp";
-    const auto committed = spec.output_directory.parent_path() / "shuffle";
-    if (std::filesystem::exists(committed) || !std::filesystem::create_directory(staging))
-        throw std::runtime_error("Shuffle container already exists");
-    struct Cleanup {
-        std::filesystem::path path;
-        LogContext context;
-        ~Cleanup() {
-            const auto error=worker_detail::remove_private_files(path);
-            if(error)worker_detail::log_cleanup_error(path,error,context);
-        }
-    } cleanup{staging,log_context};
-    const auto identity=task_log_context(spec.identity);
-    cleanup.context.query_id=identity.query_id;cleanup.context.stage_id=identity.stage_id;
-    cleanup.context.task_id=identity.task_id;cleanup.context.attempt_id=identity.attempt_id;
-    char buffer[65536];
-    for (auto &[port, indices] : ports) {
-        std::sort(indices.begin(), indices.end(), [&](auto a, auto b) {
-            return manifest.outputs[a].partition < manifest.outputs[b].partition;
-        });
-        const auto name = "port-" + std::to_string(port) + ".data";
-        std::ofstream out(staging / name, std::ios::binary);
-        if (!out) throw std::runtime_error("cannot create Shuffle container");
-        uint64_t offset = 0;
-        for (auto index : indices) {
-            check_cancelled();
-            const auto &output = manifest.outputs[index];
-            if (output.bytes > uint64_t(INT64_MAX) - offset)
-                throw std::runtime_error("Shuffle container size overflow");
-            std::ifstream in(output.path, std::ios::binary);
-            if (!in) throw std::runtime_error("cannot open Shuffle block");
-            FingerprintStream copied_hash;
-            auto remaining = output.bytes;
-            while (remaining) {
-                check_cancelled();
-                const auto count = static_cast<std::streamsize>(std::min<uint64_t>(remaining, sizeof(buffer)));
-                in.read(buffer, count);
-                if (in.gcount() != count) throw std::runtime_error("Shuffle block truncated during consolidation");
-                out.write(buffer, count);
-                if (!out) throw std::runtime_error("cannot write Shuffle container");
-                copied_hash.append(buffer,static_cast<size_t>(count));
-                if (metrics) {
-                    if (static_cast<uint64_t>(count) > UINT64_MAX - metrics->copied_bytes)
-                        throw std::runtime_error("Shuffle copy metric overflow");
-                    metrics->copied_bytes += static_cast<uint64_t>(count);
-                }
-                remaining -= static_cast<uint64_t>(count);
-            }
-            if (in.peek() != EOF) throw std::runtime_error("Shuffle block grew during consolidation");
-            const auto receipt = copied_hash.finish();
-            if (receipt.sha256 != blocks[index].sha256)
-                throw std::runtime_error("Shuffle block changed during consolidation");
-            blocks[index] = {committed / name, offset, output.bytes, true, receipt.sha256};
-            offset += output.bytes;
-        }
-        out.close();
-        if (!out || std::filesystem::file_size(staging / name) != offset)
-            throw std::runtime_error("incomplete Shuffle container");
-    }
-    check_cancelled();
-    std::filesystem::rename(staging, committed);
-    // No object key is visible yet. Failure here fails the whole Attempt; query
-    // cleanup owns the renamed container and any remaining candidate files.
-    for (const auto &[port, indices] : ports) {
-        (void)port;
-        for (auto index : indices) {
-            check_cancelled();
-            if (!std::filesystem::remove(manifest.outputs[index].path))
-                throw std::runtime_error("Shuffle candidate disappeared during consolidation");
-        }
-    }
-    check_cancelled();
     return blocks;
 }
+
 namespace {
 struct ReadLease {
     std::function<void()> release;
@@ -440,9 +392,11 @@ std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &sou
     check_cancelled();
     const auto download = [&](const Endpoint &owner, const std::string &key) {
         auto lease = budget ? budget->reserve_read(owner,check_cancelled) : std::shared_ptr<void>{};
-        RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled);
+        FingerprintStream fingerprint;
+        RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled,
+            [&](const char *data,size_t bytes){if(!expected_sha256.empty())fingerprint.append(data,bytes);});
         if (!expected_sha256.empty()) {
-            const auto actual = fingerprint_local_file(destination, check_cancelled);
+            const auto actual = fingerprint.finish();
             check_cancelled();
             if (actual.bytes != source.bytes || actual.sha256 != expected_sha256) {
                 std::error_code ignored; std::filesystem::remove(destination, ignored);

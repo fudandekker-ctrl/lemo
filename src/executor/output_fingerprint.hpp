@@ -10,9 +10,16 @@
 
 namespace cspark::executor_detail {
 struct OutputFingerprintRegistry {
+    struct Container {
+        std::filesystem::path path;
+        uint64_t bytes=0;
+        bool opened=false,active=false;
+        std::mutex mutex;
+    };
     struct State {
         FingerprintStream stream;
-        uint64_t bytes = 0;
+        uint64_t bytes = 0, offset = 0;
+        std::shared_ptr<Container> container;
         bool opened = false, aborted = false;
         std::optional<FileFingerprint> receipt;
         std::mutex mutex;
@@ -38,7 +45,13 @@ public:
             try {
                 inner->Close(); inner.reset();
                 std::lock_guard<std::mutex> lock(state->mutex);
-                if (!state->aborted) state->receipt = state->stream.finish();
+                if (!state->aborted) {
+                    state->receipt = state->stream.finish();
+                    if(state->container) {
+                        std::lock_guard<std::mutex> guard(state->container->mutex);
+                        state->container->bytes=state->offset+state->bytes;state->container->active=false;
+                    }
+                }
             } catch (...) {
                 { std::lock_guard<std::mutex> lock(state->mutex); state->aborted = true; }
                 state->changed.notify_all(); throw;
@@ -70,8 +83,20 @@ public:
         }
         // A path can retire after filesystem routing but before OpenFile.
         if (!state) return local_->OpenFile(path,flags,opener);
-        if (state->opened) throw std::runtime_error("output fingerprint file reopened");
-        state->opened = true;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->opened) throw std::runtime_error("output fingerprint file reopened");
+            state->opened = true;
+        }
+        if(state->container) {
+            auto &container=*state->container;std::lock_guard<std::mutex> lock(container.mutex);
+            if(container.active || (!container.opened && local_->FileExists(container.path.string(),opener)))
+                throw std::runtime_error("Shuffle container is active or already exists");
+            auto file=local_->OpenFile(container.path.string(),
+                duckdb::FileFlags::FILE_FLAGS_WRITE | duckdb::FileFlags::FILE_FLAGS_FILE_CREATE,opener);
+            state->offset=container.bytes;container.opened=true;container.active=true;
+            return duckdb::make_uniq<Handle>(*this,path,flags,std::move(file),state);
+        }
         return duckdb::make_uniq<Handle>(*this,path,flags,local_->OpenFile(path,flags,opener),state);
     }
     int64_t Write(duckdb::FileHandle &, void *, int64_t) override {
@@ -98,14 +123,19 @@ public:
                 state.bytes+=static_cast<uint64_t>(bytes);
             }
             state.changed.notify_all();
-            local_->Write(*handle.inner,data,bytes,offset);
+            if(state.offset>uint64_t(INT64_MAX) || offset>uint64_t(INT64_MAX)-state.offset || uint64_t(bytes)>uint64_t(INT64_MAX)-state.offset-offset)throw std::runtime_error("Shuffle segment size overflow");
+            local_->Write(*handle.inner,data,bytes,state.offset+offset);
         } catch (...) {
             { std::lock_guard<std::mutex> lock(state.mutex); state.aborted=true; }
             state.changed.notify_all();throw;
         }
     }
     duckdb::FileWriteMode GetWriteMode(duckdb::FileHandle &) override { return duckdb::FileWriteMode::CONCURRENT_SEQUENTIAL; }
-    int64_t GetFileSize(duckdb::FileHandle &file) override { return file.Cast<Handle>().inner->GetFileSize(); }
+    int64_t GetFileSize(duckdb::FileHandle &file) override {
+        auto &handle=file.Cast<Handle>();
+        if(!handle.state->container)return handle.inner->GetFileSize();
+        std::lock_guard<std::mutex> lock(handle.state->mutex);return handle.state->bytes;
+    }
     duckdb::timestamp_t GetLastModifiedTime(duckdb::FileHandle &file) override {
         return local_->GetLastModifiedTime(*file.Cast<Handle>().inner);
     }
@@ -113,10 +143,22 @@ public:
         return local_->GetFileType(*file.Cast<Handle>().inner);
     }
     duckdb::FileMetadata Stats(duckdb::FileHandle &file) override {
-        return local_->Stats(*file.Cast<Handle>().inner);
+        auto &handle=file.Cast<Handle>();auto result=local_->Stats(*handle.inner);
+        if(handle.state->container) {std::lock_guard<std::mutex> lock(handle.state->mutex);result.file_size=handle.state->bytes;}
+        return result;
     }
     duckdb::optional<duckdb::FileMetadata> GetStatsIfExists(const duckdb::OpenFileInfo &file,
         duckdb::optional_ptr<duckdb::FileOpener> opener = nullptr) override {
+        {std::lock_guard<std::mutex> lock(registry_->mutex);
+            const auto found=registry_->states.find(file.path);
+            if(found!=registry_->states.end() && found->second->container) {
+                auto &state=*found->second;
+                std::lock_guard<std::mutex> guard(state.mutex);
+                if(!state.opened)return duckdb::nullopt;
+                auto result=local_->GetStatsIfExists(duckdb::OpenFileInfo(state.container->path.string()),opener);
+                if(result)result->file_size=state.bytes;
+                return result;
+            }}
         return local_->GetStatsIfExists(file,opener);
     }
     duckdb::idx_t SeekPosition(duckdb::FileHandle &file) override {
@@ -132,6 +174,11 @@ public:
         if (handle.inner) handle.inner->AbortWrite();
     }
     bool FileExists(const std::string &path, duckdb::optional_ptr<duckdb::FileOpener> opener = nullptr) override {
+        {std::lock_guard<std::mutex> lock(registry_->mutex);
+            const auto state=registry_->states.find(path);
+            if(state!=registry_->states.end() && state->second->container) {
+                std::lock_guard<std::mutex> guard(state->second->mutex);return state->second->opened;
+            }}
         return local_->FileExists(path,opener);
     }
 private:
@@ -142,12 +189,15 @@ struct OutputFingerprintRegistration {
     std::shared_ptr<OutputFingerprintRegistry> registry;
     std::map<std::string,std::shared_ptr<OutputFingerprintRegistry::State>> states;
     OutputFingerprintRegistration(std::shared_ptr<OutputFingerprintRegistry> value,
-                                  const std::vector<std::filesystem::path> &paths, std::function<void()> check) : registry(std::move(value)) {
+                                  const std::vector<std::filesystem::path> &paths, std::function<void()> check,
+                                  const std::optional<std::filesystem::path> &container = {}) : registry(std::move(value)) {
+        std::shared_ptr<OutputFingerprintRegistry::Container> backing;
+        if(container) {backing=std::make_shared<OutputFingerprintRegistry::Container>();backing->path=*container;}
         for (const auto &path : paths) {
             if (!states.emplace(path.string(),std::make_shared<OutputFingerprintRegistry::State>()).second)
                 throw std::invalid_argument("duplicate output fingerprint path");
         }
-        for (const auto &entry : states) entry.second->check_cancelled=check;
+        for (const auto &entry : states) {entry.second->check_cancelled=check;entry.second->container=backing;}
         std::lock_guard<std::mutex> lock(registry->mutex);
         for (const auto &entry : states) if (registry->states.count(entry.first))
             throw std::runtime_error("output fingerprint path already active");
@@ -163,6 +213,10 @@ struct OutputFingerprintRegistration {
     ~OutputFingerprintRegistration() {
         std::lock_guard<std::mutex> lock(registry->mutex);
         for (const auto &entry : states) registry->states.erase(entry.first);
+    }
+    std::pair<std::filesystem::path,uint64_t> location(const std::filesystem::path &path) const {
+        const auto &state=*states.at(path.string());
+        return {state.container?state.container->path:path,state.offset};
     }
     FileFingerprint receipt(const std::filesystem::path &path) const {
         auto &state = *states.at(path.string());

@@ -33,7 +33,8 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
     MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
     ShuffleMaterializationMetrics *metrics = nullptr,
-    const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {});
+    const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {},
+    const std::vector<MaterializedShuffleBlock> &written_blocks = {});
 
 class ShuffleFetchFailure : public std::runtime_error {
 public:

@@ -3,6 +3,7 @@
 #include "cspark/protocol/task.hpp"
 
 namespace cspark {
+struct MaterializedShuffleBlock;
 // Worker adapter: bridges the engine-neutral Task output contract and the
 // DuckDB batch/Parquet implementation. Not a Shuffle core interface.
 // One output port of one Attempt. Single includes broadcast/gather/local output;
@@ -11,11 +12,11 @@ class DuckDBShuffleWriter {
 public:
     DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
         const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false,
-        PartitionWriteMode mode = PartitionWriteMode::Immediate);
+        PartitionWriteMode mode = PartitionWriteMode::Immediate, bool consolidated = false);
     void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
     void append_range(duckdb_data_chunk chunk, const NativeRangeContract &range);
-    std::vector<OutputFile> finish(std::vector<std::string> *hashes = nullptr);
+    std::vector<OutputFile> finish(std::vector<std::string> *hashes = nullptr, std::vector<MaterializedShuffleBlock> *blocks = nullptr);
     void request_stop();
 private:
     TaskOutputPort port_;

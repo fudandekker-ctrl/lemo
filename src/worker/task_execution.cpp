@@ -4,6 +4,7 @@
 #include "cspark/worker/task_execution.hpp"
 #include "task_computation.hpp"
 #include "shuffle_inputs.hpp"
+#include "cspark/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
 #include <algorithm>
 #include "cspark/protocol/task.hpp"
@@ -20,13 +21,15 @@
 namespace cspark {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context) {
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks) {
     auto log_context=provided_context;
     const auto identity=task_log_context(spec.identity);
     log_context.query_id=identity.query_id;log_context.stage_id=identity.stage_id;
     log_context.task_id=identity.task_id;log_context.attempt_id=identity.attempt_id;
     if (hashes) hashes->clear();
+    if (blocks) blocks->clear();
     std::vector<std::string> written_hashes;
+    std::vector<MaterializedShuffleBlock> written_blocks;
     validate_task_spec(spec);
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v2.0.0")
@@ -114,7 +117,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             bindings.push_back(std::move(binding));
         }
         manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
-            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs);
+            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr);
         if (hdfs) {
             const auto stats = hdfs->stats();
             capture_log([&] {
@@ -137,6 +140,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     fs::rename(temporary, committed);
     incomplete.published = true;
     if (hashes) *hashes = std::move(written_hashes);
+    if (blocks) *blocks = std::move(written_blocks);
     capture_log([&] {
         LogRecord record("worker", "task_execution", "INFO", "candidate_output_published");
         record.field("message", "").context(log_context).field("manifest", (committed / "manifest.txt").string());

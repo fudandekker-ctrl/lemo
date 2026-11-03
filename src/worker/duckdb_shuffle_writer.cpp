@@ -1,11 +1,12 @@
 #include "cspark/worker/duckdb_shuffle_writer.hpp"
 #include "cspark/native_planning/range.hpp"
+#include "cspark/worker/shuffle_io.hpp"
 #include <algorithm>
 #include <stdexcept>
 
 namespace cspark {
 DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids, PartitionWriteMode mode)
+    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids, PartitionWriteMode mode, bool consolidated)
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
         port.buckets > 10000 || port.partition >= port.buckets ||
@@ -27,7 +28,9 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
         const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
         files_.push_back(temporary / output_file_name(port.port,partition));
     }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range,mode,std::move(keys));
+    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range,mode,std::move(keys),
+        consolidated && partitioned_output(port.layout) && count>1 ?
+            std::optional<std::filesystem::path>(temporary/("port-"+std::to_string(port.port)+".data")):std::nullopt);
 }
 void DuckDBShuffleWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { writer_->set_file_metadata(metadata); }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
@@ -50,12 +53,13 @@ void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRang
     route_native_range_batch(input,key.column_index,width,range.buckets,key.descending,key.nulls_first,routed.data[width]);
     writer_->append(reinterpret_cast<duckdb_data_chunk>(&routed));
 }
-std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes) {
+std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes,std::vector<MaterializedShuffleBlock> *blocks) {
     const auto written = writer_->finish();
     std::vector<OutputFile> result;
     for (size_t i = 0; i < written.size(); ++i) {
         const auto partition = partitioned_output(port_.layout) ? static_cast<uint32_t>(i) : port_.partition;
         if (hashes) hashes->push_back(written[i].sha256);
+        if (blocks) blocks->push_back({committed_/written[i].file.filename(),written[i].offset,written[i].bytes,written[i].segmented,written[i].sha256});
         result.push_back({partition,committed_ / files_[i].filename(),written[i].rows,written[i].bytes,port_.port});
     }
     return result;
