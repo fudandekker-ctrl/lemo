@@ -110,6 +110,43 @@ class NightlyReport(unittest.TestCase):
             self.assertFalse((root/'docs').exists())
             self.assertEqual(json.loads((directory/'state.json').read_text())['sql_executed'],False)
 
+    def test_incremental_source_preserves_objects_and_invalidates_edits(self):
+        import hashlib
+        from nightly_remote import sync_build_source
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);snapshot=root/'run';workspace=root/'cache'
+            (snapshot/'source/src').mkdir(parents=True)
+            def stage(files):
+                for name,value in files.items():
+                    (snapshot/'source'/name).write_text(value)
+                write(snapshot/'source-manifest.json',{
+                    name:hashlib.sha256(value.encode()).hexdigest() for name,value in files.items()})
+            stage({'src/a.cpp':'old','src/deleted.cpp':'gone'})
+            sync_build_source(snapshot,workspace)
+            source=workspace/'source';stamp=(source/'src/a.cpp').stat().st_mtime_ns
+            (source/'build').mkdir();(source/'build/object.o').write_bytes(b'object')
+            sync_build_source(snapshot,workspace)
+            self.assertEqual((source/'src/a.cpp').stat().st_mtime_ns,stamp)
+            stage({'src/a.cpp':'changed'})
+            sync_build_source(snapshot,workspace)
+            self.assertEqual((source/'src/a.cpp').read_text(),'changed')
+            self.assertFalse((source/'src/deleted.cpp').exists())
+            self.assertEqual((source/'build/object.o').read_bytes(),b'object')
+            write(snapshot/'source-manifest.json',{'../escape':'bad'})
+            with self.assertRaises(ValueError):sync_build_source(snapshot,workspace)
+            unmanaged=root/'other';unmanaged.mkdir()
+            with self.assertRaises(FileNotFoundError):sync_build_source(snapshot,unmanaged)
+
+    def test_java_mounts_and_fail_fast_compilation(self):
+        import inspect
+        from nightly_remote import java_mounts, Deployment, site_config
+        site=site_config()
+        self.assertIn((site['java_tzdb'],'/usr/share/javazi-1.8/tzdb.dat',True),java_mounts(site))
+        source=inspect.getsource(Deployment.prepare)
+        self.assertIn("(base,'/snapshot',True)",source)
+        self.assertIn("sync_script,'/snapshot','/build-cache'",source)
+        self.assertLess(source.index('scala.tools.nsc.Main'),source.index("for mode in ('--list','--prepare-only')"))
+
     def test_site_and_fixed_sql_manifest(self):
         import hashlib
         from nightly_remote import site_config, ROOT

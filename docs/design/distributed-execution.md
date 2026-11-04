@@ -452,3 +452,11 @@ Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复�
 `shuffle_io_measurement` 由统一 runner 构建和运行：4 MiB 固定块首次校验后，重复 10,000 次 4 KiB 驻留随机读；随后三次完整读取同一 artifact，记录字节、回调数及耗时。不用耗时阈值判正确，不关闭摘要或取消检查，不构造逐值载荷。2026-11-04 本机 Debug 基线为窗口 134,504 微秒、一次下载，4 MiB 传输每次 64 个回调，耗时 48,459 / 21,057 / 27,714 微秒；报告 `runs/test-runner/20261104T052456Z-20b3267f/report.json`，原始输出同目录 `measurement.log`。这是单机回环样本，未覆盖远程带宽、并发与冷盘，不足以推广分片大小或无界保留文件句柄，因此生产窗口与 64 KiB 分片保持原策略。
 
 OFFSET 的编译片段仍保留可验证的分区号标记；Worker 在片段校验、恢复之后按当前 Task id 替换为 DuckDB 原生 BIGINT `BoundConstantExpression`，不将标量回调留在计算流水线。每次 Attempt 独立绑定，不把某个分区常量写回共享描述；原 Schema、完整 Count/Prefix/Apply 及错误、取消和重试合同不变。对照固定 DuckDB v2.0.0 `ConstantFoldingRule::Apply` 与 `test/optimizer/constant_folding.test` 的原生常量表示，本处只绑定已知 Task 元数据，不新增优化器规则，也不对业务表达式求值；未运行上游测试。
+
+### 多文件输入准备与元信息复用
+
+Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件，使用固定 DuckDB MultiFile reader 的物理根列描述逐列核对数量、顺序、名字和精确类型，不以投影、隐式转换或按名合并放宽校验。带行范围的输入保留原生逐文件绑定及范围过滤。对照 DuckDB v2.0.0 `MultiFileBindData.initial_reader`、`MultiFileReader::CreateReader`、`ParquetMultiFileInfo::CreateReader` 和 `test/parquet/parquet_bound_schema_validation.test`；只适配既有默认 Parquet 读取选项，不改原生文件调度、解码或 spill，未运行上游测试。
+
+`NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。
+
+量测入口 `native_state_codec`：两份逻辑引用同一文件，覆盖聚合状态、HUGEINT、UHUGEINT 和 STRUCT。改动前每组 3 次绑定、2 次元信息查询，准备加读取约 706–1081 微秒；基线报告 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`，原始输出同目录 `measurement.log`。测试还核对独立物理身份仍分别验证、坏数据不当作 EOF，以及后续正常读取。调用计数是适配层计数，不等同于底层物理磁盘 I/O 次数；本机短样本不证明吞吐收益。

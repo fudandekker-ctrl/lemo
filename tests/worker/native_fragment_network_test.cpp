@@ -2,6 +2,7 @@
 #include <spawn.h>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/native_plan.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -159,6 +160,17 @@ void run(const fs::path &executable,const fs::path &root) {
         "native capability missing");
     auto producer=compile("SELECT k,v+1 AS v,upper(unused) AS unused FROM cspark_fragment_input_1() WHERE k%2=0 OR k IS NULL",
         {source()},columns());
+    {
+        auto metrics=std::make_shared<NativeFilePreparation>();
+        NativeFileInput input{1,{a.string(),b.string()},false,{}};input.preparation=metrics;
+        uint64_t rows=0;
+        oracle.query(DuckDBPlan{[&](duckdb::Connection &connection) {
+            return restore_native_task(connection,producer,{input});
+        }},[&](duckdb_data_chunk batch){rows+=duckdb_data_chunk_get_size(batch);return true;});
+        require(rows>0 && metrics->binds==1 && metrics->schema_reads==2,
+            "ordinary collection rebound files or skipped full-schema checks");
+        std::cout<<"MEASURE ordinary_prepare logical_files=2 binds="<<metrics->binds<<" schema_reads="<<metrics->schema_reads<<'\n';
+    }
     auto produce=task(root,"native-network",0,producer,{{{},0,"file://"+a.string()},{ {},0,"file://"+b.string()}},{{},{}});
     for (uint32_t old_protocol : {5u,6u}) {
         NetworkServer old({"127.0.0.1",0},"127.0.0.1",root/"old-worker");
