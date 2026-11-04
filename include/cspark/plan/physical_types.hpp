@@ -229,6 +229,15 @@ public:
     explicit PhysicalCapabilityUnavailable(const std::string &message)
         : std::logic_error("physical_capability_unavailable: " + message) {}
 };
+// Optional native-boundary selection was legal only if these computations stayed
+// in one native region. This refusal occurs before dispatch, never at runtime.
+class EvaluationBoundaryUnavailable : public PhysicalCapabilityUnavailable {
+public:
+    explicit EvaluationBoundaryUnavailable(const std::string &message) : PhysicalCapabilityUnavailable(message) {}
+};
+struct NativeEvaluationDependency {
+    NodeId producer, consumer;
+};
 
 struct SourceSpec { SourceId source; };
 struct EmptySpec {};

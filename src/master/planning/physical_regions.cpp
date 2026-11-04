@@ -110,6 +110,22 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
     const auto owner = [&](uint32_t id) { return successor.count(id) ? successor.at(id) : id; };
     std::map<uint32_t, std::set<uint32_t>> groups;
     for (const auto &stage : original.computations) groups[owner(stage.id)].insert(stage.id);
+    // A Task id alone is not a native evaluation domain: multi-output assembly
+    // can subsequently combine independent computations. Check before that
+    // assembly, against the narrow, inlined region selected above.
+    std::map<NodeId,std::set<uint32_t>> native_computations;
+    for (const auto &trace : original.traces) native_computations[trace.node].insert(trace.stage);
+    for (const auto &dependency : prepared.plan().native_evaluation_dependencies()) {
+        const auto a = native_computations.find(dependency.producer);
+        const auto b = native_computations.find(dependency.consumer);
+        if (a == native_computations.end() || b == native_computations.end() ||
+            a->second.size() != 1 || b->second.size() != 1 ||
+            owner(*a->second.begin()) != owner(*b->second.begin()))
+            throw EvaluationBoundaryUnavailable("checked native computation would cross a materialization boundary");
+        if (prepared.plan().node(dependency.producer).kind() == PhysicalNodeKind::SharedBoundary ||
+            prepared.plan().node(dependency.consumer).kind() == PhysicalNodeKind::SharedBoundary)
+            throw EvaluationBoundaryUnavailable("checked native computation would become a materialized CTE");
+    }
     ExecutionRegionPlan selected(std::move(result));
     for (const auto &entry : records) selected.owners_.emplace(entry.first, owner(entry.first));
     selected.groups_ = std::move(groups);

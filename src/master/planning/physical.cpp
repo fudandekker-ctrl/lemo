@@ -292,6 +292,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         contract.ordered_partition_consumption = true;
     }
     result.set_result(std::move(contract));
+    result.set_native_evaluation_dependencies(original.native_evaluation_dependencies());
     for (const auto &entry : original.estimates())
         if (done.count(entry.first.node)) result.set_estimate(entry.first, entry.second);
     for (const auto &entry : original.broadcast_candidates())

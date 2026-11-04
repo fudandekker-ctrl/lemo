@@ -20,6 +20,8 @@ set(gRPC_BUILD_CODEGEN ON CACHE BOOL "" FORCE)
 set(gRPC_BUILD_GRPC_CPP_PLUGIN ON CACHE BOOL "" FORCE)
 set(RENAME_ZCONF OFF CACHE BOOL "Keep dependency sources immutable" FORCE)
 set(gRPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+# Pinned sources provide production inputs; never fetch optional proto archives.
+set(gRPC_DOWNLOAD_ARCHIVES OFF CACHE BOOL "" FORCE)
 set(RE2_BUILD_TESTING OFF CACHE BOOL "Embedded dependency; not project tests" FORCE)
 set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "Embedded dependency; not project tests" FORCE)
 set(gRPC_INSTALL ${CSPARK_GRPC_INSTALL} CACHE BOOL "" FORCE)

@@ -307,6 +307,10 @@ public:
             else if (spec.type == JoinType::Inner) {
                 // Spark ShuffledJoin: alternatives from both inputs, not a composite key.
                 for (const auto &input : node.inputs()) retain_hash(node, c.children->at(input.port), c.output);
+            } else if (spec.type == JoinType::Left || spec.type == JoinType::LeftSemi || spec.type == JoinType::LeftAnti) {
+                retain_hash(node, c.children->at(node.inputs()[0].port), c.output);
+            } else if (spec.type == JoinType::Right || spec.type == JoinType::RightSemi || spec.type == JoinType::RightAnti) {
+                retain_hash(node, c.children->at(node.inputs()[1].port), c.output);
             }
         }
     }
@@ -357,7 +361,7 @@ public:
                     [&](const InputRequirement &r) { return r.port == spec.build_port; })->distribution),
                 "Broadcast Join build input is not replicated");
             if (single(c.children->at(spec.probe_port))) establish_single(c);
-            else if (spec.join.type == JoinType::Inner)
+            else
                 retain_hash(node, c.children->at(spec.probe_port), c.output);
             // No build-side equality expansion or ordering guarantee is inferred.
         }

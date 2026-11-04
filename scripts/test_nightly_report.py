@@ -181,10 +181,18 @@ class NightlyReport(unittest.TestCase):
             config['source_sha256']='fixture-source'
             assemble(directory,config)
             report=preview(directory,config)
-            self.assertTrue(all(r['oracle_checks'] and r['checks'] for r in report['queries']))
+            self.assertTrue(all(r['oracle_checks'] and r['checks'] and r['spark_oracle_checks'] for r in report['queries']))
             self.assertEqual(report['totals'][2]['spark'],198)
             self.assertEqual(report['source_sha256'],'fixture-source')
             self.assertFalse((root/'docs').exists())
+            write(directory/'spark-results/q1-r1-actual.json', [['999']])
+            write(directory/'spark-results/q2-r2-timing.json', {'round':2,'status':'failed','seconds':0})
+            assemble(directory,config)
+            changed=preview(directory,config)['queries']
+            self.assertTrue(changed[0]['oracle_checks'])
+            self.assertFalse(changed[0]['spark_oracle_checks'])
+            self.assertFalse(changed[1]['spark_oracle_checks'])
+            self.assertTrue(changed[2]['spark_oracle_checks'])
 
     def test_log_failure_does_not_prevent_owned_container_cleanup(self):
         from unittest.mock import Mock
@@ -223,3 +231,42 @@ class NightlyReport(unittest.TestCase):
                 progress.update('失败：fixture')
             self.assertIn('失败：fixture',(directory/'nightly.html').read_text())
             self.assertFalse((directory/'history.json').exists())
+
+    def test_failed_build_collects_runner_diagnostics(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment=object.__new__(Deployment)
+            deployment.directory=Path(temp)
+            deployment.docker=Mock(side_effect=[RuntimeError('configure failed'),
+                '/work/source/runs/test-runner/current', 'report.json\ncommand-003.log',
+                '{"status":"environment-failure"}', 'CMake Error: missing pinned input\ndetails'])
+            with self.assertRaisesRegex(RuntimeError, 'missing pinned input'):
+                deployment.build_step('build', ['runner'], '--prepare-only')
+            self.assertTrue((Path(temp)/'build-prepare.log').exists())
+            self.assertTrue((Path(temp)/'build-runner/report.json').exists())
+            self.assertTrue((Path(temp)/'build-runner/command-003.log').exists())
+
+    def test_report_separates_engine_failures_and_result_differences(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory,config=self.fixture(Path(temp))
+            path=directory/'comparison.json'
+            raw=json.loads(path.read_text())
+            items=raw['groups']['tpcds_sf10']
+            items[0]['cspark'][1]['status']='failed'
+            items[1]['spark'][2]['status']='failed'
+            for key in ('checks','oracle_checks'):
+                items[2][key][1]['comparison_ok']=False
+            items[3]['oracle_checks']=[]
+            write(path,raw)
+            preview(directory,config)
+            page=(directory/'nightly.html').read_text()
+            self.assertIn('cspark 与 oracle 相同',page)
+            self.assertIn('执行失败（cspark / Spark）',page)
+            self.assertIn('oracle 相同（cspark / Spark）',page)
+            self.assertIn('2 / 2',page)
+            self.assertIn(' / —',page)
+            self.assertIn('双引擎结果一致',page)
+            self.assertIn('<details><summary>基本信息与测试过程</summary>',page)
+            self.assertNotIn('<h3>功能</h3>',page)
+            self.assertNotIn('执行失败 SQL：',page)

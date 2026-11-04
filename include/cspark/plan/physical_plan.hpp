@@ -31,6 +31,7 @@ public:
     const std::map<SourceId, FixedSource> &sources() const noexcept { return sources_; }
     const ResultContract &result() const;
     const std::map<OutputRef, PhysicalEstimate> &estimates() const noexcept { return estimates_; }
+    const std::vector<NativeEvaluationDependency> &native_evaluation_dependencies() const noexcept { return native_evaluation_dependencies_; }
     // Selection diagnostics; actual node Specs remain implementation authority.
     const std::map<NodeId, BroadcastSelection> &broadcast_candidates() const noexcept { return broadcast_candidates_; }
     const PhysicalNode &node(NodeId id) const;
@@ -48,6 +49,7 @@ private:
     std::optional<ResultContract> result_;
     std::map<OutputRef, PhysicalEstimate> estimates_;
     std::map<NodeId, BroadcastSelection> broadcast_candidates_;
+    std::vector<NativeEvaluationDependency> native_evaluation_dependencies_;
 };
 class DraftPhysicalPlan {
 public:
@@ -61,6 +63,7 @@ public:
     void add_node(PhysicalNodePtr node);
     void set_result(ResultContract result);
     void set_estimate(OutputRef output, PhysicalEstimate estimate);
+    void set_native_evaluation_dependencies(std::vector<NativeEvaluationDependency>);
     void set_broadcast_candidate(NodeId node, BroadcastSelection selection);
     // Clones descriptions, never DuckDB objects; references retain their identity.
     DraftPhysicalPlan clone() const;

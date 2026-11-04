@@ -568,6 +568,51 @@ void retained_hash_contract() {
     check(mapped.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
         "AQE mapping retained ordinary modulo guarantee");
 }
+void join_retained_hash_contract() {
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    auto left=columns(1,true), right=columns(2,true);
+    p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+        {left[0].type},{left[0].comparison}};
+    p::InputPort l; l.port=0; l.producer={p::NodeId(1),0}; l.columns=left;
+    l.bindings={{0,0,left[0].value}}; l.domain=p::ConsumptionDomain::CoPartitioned;
+    auto r=l; r.port=1; r.producer={p::NodeId(2),0}; r.columns=right;
+    r.bindings={{0,0,right[0].value}};
+    p::OutputProperties lp,rp;
+    lp.partitioning={p::PartitioningKind::Hash,3,{{l.producer,0,left[0].value}},hash,{}, {}};
+    rp.partitioning={p::PartitioningKind::Hash,3,{{r.producer,0,right[0].value}},hash,{}, {}};
+    for (auto type : {p::JoinType::Inner,p::JoinType::Left,p::JoinType::Right,p::JoinType::Full,
+            p::JoinType::LeftSemi,p::JoinType::LeftAnti,p::JoinType::RightSemi,p::JoinType::RightAnti}) {
+        const bool right_side=type==p::JoinType::Right || type==p::JoinType::RightSemi || type==p::JoinType::RightAnti;
+        p::JoinSpec spec; spec.type=type; spec.predicate=region; spec.buckets=3; spec.hash=hash;
+        spec.keys={{{l.producer,0,left[0].value},{r.producer,0,right[0].value},p::EqualityMode::Ordinary}};
+        auto output=right_side?right:left;
+        if (type==p::JoinType::Inner || type==p::JoinType::Full) output.push_back(right[0]);
+        p::NodeDescription desc{p::NodeId(3),{l,r},{{0,p::DatasetId(3),output}},{region},{}};
+        p::HashPartitionedJoinNode join(desc,spec);
+        const auto properties=join.derive_output_properties({{0,lp},{1,rp}}).at(0);
+        check((properties.partitioning.kind==p::PartitioningKind::Hash)==(type!=p::JoinType::Full),
+            "Join retained the wrong preserved-side Hash guarantee");
+        if (type!=p::JoinType::Full) {
+            check(properties.partitioning.keys[0].value==output[0].value,"Join retained wrong side");
+            desc.outputs[0].columns=columns(9,true);
+            p::HashPartitionedJoinNode hidden(desc,spec);
+            check(hidden.derive_output_properties({{0,lp},{1,rp}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+                "Join retained an invisible key");
+        }
+        if (type==p::JoinType::Full) continue;
+        desc.outputs[0].columns=output;
+        const uint32_t probe=right_side?1:0, build=1-probe;
+        desc.inputs[probe].domain=p::ConsumptionDomain::PerPartition;
+        desc.inputs[build].domain=p::ConsumptionDomain::ReplicatedBuild;
+        p::BroadcastJoinSpec broadcast; broadcast.join=spec; broadcast.probe_port=probe; broadcast.build_port=build;
+        auto children=p::ChildProperties{{0,lp},{1,rp}};
+        children[build]={}; children[build].partitioning.kind=p::PartitioningKind::Replicated;
+        children[build].partitioning.partitions=1;
+        p::BroadcastJoinNode node(desc,broadcast);
+        check(node.derive_output_properties(children).at(0).partitioning.keys[0].value==output[0].value,
+            "Broadcast Join lost probe Hash");
+    }
+}
 void ordered_local_contract() {
     p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));
     source(draft,1,false,2);

@@ -63,7 +63,7 @@ def preview(directory, config):
             formal = [s for s in samples if s['round'] > 0]
             row[engine] = {'success': all(s['status'] == 'succeeded' for s in formal),
                            'seconds': statistics.mean(s['seconds'] for s in formal), 'samples': samples}
-        for key in ('checks', 'oracle_checks'):
+        for key in ('checks', 'oracle_checks', 'spark_oracle_checks'):
             checks = item.get(key, [])
             formal = [c for c in checks if c.get('round') in (1, 2, 3)]
             row[key] = (all(c.get('comparison_ok') is True for c in formal)
@@ -91,17 +91,29 @@ def render(report):
     esc = lambda value: html.escape(str(value))
     table = lambda headers, rows: '<table><tr>' + ''.join('<th>'+esc(h)+'</th>' for h in headers) + '</tr>' + ''.join('<tr>'+''.join('<td>'+str(c)+'</td>' for c in r)+'</tr>' for r in rows)+'</table>'
     rows = report['queries']
-    totals = table(['SQL 集合', 'cspark 秒', 'Spark SQL 秒', 'cspark / Spark', '含失败查询', '对照一致'],
-                   [[t['count'], '%.3f'%t['cspark'], '%.3f'%t['spark'], '%.3f×'%(t['cspark']/t['spark']) if t['spark'] else '—', t['failed_queries'], t['equal_queries']] for t in report['totals']])
+    summary = '<p>cspark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；Spark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；cspark 与 oracle 相同 <strong>%d/99</strong>。</p>' % (
+        sum(r['cspark']['success'] for r in rows), sum(not r['cspark']['success'] for r in rows),
+        sum(r['spark']['success'] for r in rows), sum(not r['spark']['success'] for r in rows),
+        sum(r['oracle_checks'] is True for r in rows))
+    totals_rows = []
+    for t in report['totals']:
+        selected = [r for r in rows if r['query'] in t['queries']]
+        failed = [sum(not r[e]['success'] for r in selected) for e in ('cspark', 'spark')]
+        totals_rows.append([t['count'], '%.3f'%t['cspark'], '%.3f'%t['spark'],
+                            '%.3f×'%(t['cspark']/t['spark']) if t['spark'] else '—',
+                            '%d / %d'%tuple(failed), t['equal_queries'],
+                            '%d / %s'%(sum(r['oracle_checks'] is True for r in selected), str(sum(r.get('spark_oracle_checks') is True for r in selected)) if any(r.get('spark_oracle_checks') is not None for r in selected) else '—')])
+    totals = table(['SQL 集合', 'cspark 秒', 'Spark SQL 秒', 'cspark / Spark',
+                    '执行失败（cspark / Spark）', '双引擎结果一致', 'oracle 相同（cspark / Spark）'], totals_rows)
     result = lambda v: '一致' if v is True else '差异' if v is False else '未验证'
-    functionality = table(['SQL', 'cspark 执行', 'Spark SQL 执行', 'oracle', 'Spark 结果'],
-                          [[r['query'], '成功' if r['cspark']['success'] else '失败', '成功' if r['spark']['success'] else '失败', result(r['oracle_checks']), result(r['checks'])] for r in rows])
+    functionality = table(['SQL', 'cspark 执行', 'Spark SQL 执行', 'cspark / oracle', 'Spark / oracle', 'Spark 结果'],
+                          [[r['query'], '成功' if r['cspark']['success'] else '失败', '成功' if r['spark']['success'] else '失败', result(r['oracle_checks']), result(r.get('spark_oracle_checks')), result(r['checks'])] for r in rows])
     performance = table(['SQL', 'cspark 秒', 'Spark SQL 秒', '差值 秒', 'cspark / Spark', '比较资格'],
                         [[r['query'], '%.3f'%r['cspark']['seconds'], '%.3f'%r['spark']['seconds'], '%.3f'%(r['cspark']['seconds']-r['spark']['seconds']), '%.3f×'%(r['cspark']['seconds']/r['spark']['seconds']) if r['spark']['seconds'] else '—', '可比' if r['checks'] is True and r['cspark']['success'] and r['spark']['success'] else '仅尝试耗时'] for r in rows])
     metadata = dict(report['metadata'])
     metadata['源码快照 SHA-256'] = report.get('source_sha256') or '未提供'
     info = table(['项目', '记录'], [[esc(k), '<pre>'+esc(json.dumps(v,ensure_ascii=False,indent=2))+'</pre>' if isinstance(v,(dict,list)) else esc(v)] for k,v in metadata.items() if k != 'cohorts'])
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2><p>cspark 正式轮全部成功：%d / 99；oracle 一致：%d / 99；Spark 对照一致：%d / 99。</p>'%(sum(r['cspark']['success'] for r in rows),sum(r['oracle_checks'] is True for r in rows),sum(r['checks'] is True for r in rows))+totals+'<p>排除 R0，取 R1–R3 均值后求和；失败尝试和结果差异保留标记，不视为等价性能成绩。集合按固定 SQL 清单，名称中的数量不表示本次实际通过数。</p></section><section><h2>基本信息与测试过程</h2>'+info+'</section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · cspark vs Spark SQL</h2>'+performance+'</section></html>'
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2>'+summary+totals+'<p>排除 R0，取 R1–R3 均值后求和；失败尝试和结果差异保留标记，不视为等价性能成绩。执行失败按 SQL 计数，R1–R3 任一轮失败即计入；失败和 oracle 相同列均按 cspark / Spark 顺序显示；— 表示未直接校验。oracle 不一致单列，不计入执行失败；缺少比较证据为未验证。65/91/99 是相互包含的固定集合，不可相加，也不表示通过数。</p></section><section><details><summary>基本信息与测试过程</summary>'+info+'</details></section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · cspark vs Spark SQL</h2>'+performance+'</section></html>'
 
 
 def retain(root, directory):
@@ -138,6 +150,8 @@ def retain(root, directory):
                    if re.fullmatch(r'[0-9a-f]{64}', p.parent.name)]
         lines = ['# 已明确保留的 Nightly 测试', '', '| 测试时间 | 版本 | 系列 | 报告 |', '|---|---|---|---|']
         for ident, r in records:
+            # Refresh presentation only; archived evidence remains immutable.
+            (archive / ident / 'index.html').write_text(render(r))
             meta = r['metadata']
             safe = lambda v: str(v).replace('|','／').replace('\n',' ')
             lines.append('| %s | %s | %s | [报告](%s/index.html) |' % (safe(meta.get('time','未提供')),safe(r['main_commit']),safe(meta['series']),ident))

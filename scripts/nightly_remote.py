@@ -293,6 +293,36 @@ class Deployment:
         write(self.directory/'cleanup.json',outcomes)
         return all(v.get('removed') for v in outcomes)
 
+    def build_step(self, build, command, mode):
+        log = self.directory / ((mode + '-prepare.log') if mode in ('environment', 'build') else ('build-list.log' if mode == '--list' else 'build-prepare.log'))
+        report_directory = 'runs/dev-prepare/nightly-' + uuid.uuid4().hex
+        try:
+            result = self.docker('exec', '-w', '/work/source', build, *command, mode,
+                                 '--report-dir', report_directory, timeout=30000)
+        except Exception as error:
+            log.write_text(str(error))
+            try:
+                # Copy this invocation's runner evidence before removing its container.
+                latest = '/work/source/' + report_directory
+                files = self.docker('exec', build, 'ls', latest).splitlines()
+                evidence = self.directory / 'build-runner'
+                evidence.mkdir(exist_ok=True)
+                for name in files:
+                    if name in ('report.json', 'report.html') or re.fullmatch(r'command-[0-9]+\.log', name):
+                        (evidence / name).write_text(self.docker('exec', build, 'cat', latest + '/' + name))
+                details = []
+                for path in sorted(evidence.glob('command-*.log')):
+                    lines = path.read_text().splitlines()
+                    for index, line in enumerate(lines):
+                        if 'CMake Error' in line or 'fatal error:' in line or line.startswith('FAILED:'):
+                            details.append('\n'.join(lines[index:index + 8]))
+                raise RuntimeError(str(error) + '\nBuild diagnostics: ' + str(evidence) + '\n' + '\n'.join(details)[-4000:]) from error
+            except RuntimeError:
+                raise
+            except Exception as collection_error:
+                raise RuntimeError(str(error) + '\nDiagnostic collection failed: ' + str(collection_error)) from error
+        log.write_text(result)
+
     def prepare(self,root,config,build_jobs,facts):
         base=self.base
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
@@ -328,8 +358,8 @@ class Deployment:
                  '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
                  '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
-        result=self.docker('exec','-w','/work/source',build,*command,'--phase','all',timeout=30000)
-        (self.directory/'build-prepare.log').write_text(result)
+        self.build_step(build, [*command, '--phase'], 'all')
+
         # Compare remote snapshot identity with the sending checkout before packaging.
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')
