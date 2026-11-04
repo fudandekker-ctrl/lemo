@@ -77,7 +77,16 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
     } writer_registration{executor, hdfs};
     std::vector<NativeFileInput> inputs;
-    for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
+    const auto preparation=std::make_shared<NativeFilePreparation>();
+    for (const auto &binding : bindings) {
+        NativeFileInput input{binding.port,binding.locations,binding.empty,binding.ranges};
+        input.preparation=preparation;
+        for(const auto &path:binding.locations) {
+            const auto block=runtime_inputs?runtime_inputs->store->find(path):nullptr;
+            input.physical_files.push_back(block?block->physical_identity:nullptr);
+        }
+        inputs.push_back(std::move(input));
+    }
     DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation](duckdb::Connection &connection) {
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);

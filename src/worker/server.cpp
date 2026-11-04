@@ -783,6 +783,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         // Per-task routing/cancellation must never mutate the
                         // shared payload's callbacks or buffer ownership.
                         auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                        input->physical_identity=backing->physical_identity;
                         input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
                         input->memory_lease=block.hold;input->check_cancelled=check_input;
                         input->read_failed=[weak_inputs,index](const std::string &message) {

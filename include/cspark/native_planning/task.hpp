@@ -10,6 +10,7 @@ Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &typ
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema);
 NativeLogicalPlan restore_native_task_plan(duckdb::Connection &connection, const NativeTaskFragment &fragment);
+class NativeBoundaryDecoder;
 // Task-local preparation counters and immutable physical-file facts. No bound
 // plan, scan state or failure is shared between logical inputs.
 struct NativeFilePreparation {
@@ -17,6 +18,8 @@ struct NativeFilePreparation {
         duckdb::vector<duckdb::Identifier> names;
         duckdb::vector<duckdb::LogicalType> types;
         std::optional<std::string> metadata;
+        std::vector<duckdb::LogicalType> decoder_types;
+        std::shared_ptr<const NativeBoundaryDecoder> decoder;
     };
     uint64_t binds=0, schema_reads=0, metadata_reads=0;
     std::map<std::shared_ptr<const void>,File,std::owner_less<std::shared_ptr<const void>>> files;

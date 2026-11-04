@@ -30,6 +30,8 @@ private:
 };
 
 struct ShuffleInputBlock {
+    // Copies are logical routes to the same verified physical payload.
+    std::shared_ptr<const void> physical_identity=std::make_shared<const char>(0);
     uint64_t bytes=0;
     LocalArtifact local;
     std::shared_ptr<void> memory_lease;
