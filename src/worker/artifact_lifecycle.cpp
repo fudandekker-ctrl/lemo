@@ -1,0 +1,96 @@
+#include "artifact_lifecycle.hpp"
+#include "cspark/common/wire_text.hpp"
+
+namespace cspark::worker_detail {
+namespace fs=std::filesystem;
+using wire_text::require;
+ArtifactLifecycle::ArtifactLifecycle(fs::path tasks,std::mutex &state,NetworkServer &transport,
+    Diagnostic diagnostic,ReaderReleased released)
+    : tasks_(std::move(tasks)),state_(state),transport_(transport),diagnostic_(std::move(diagnostic)),
+      reader_released_(std::move(released)) {}
+ArtifactLifecycle::MetadataRead::MetadataRead(ArtifactLifecycle &owner,Record record,const std::string &query)
+    : owner_(owner),record_(std::move(record)),query_(query) {}
+ArtifactLifecycle::MetadataRead::~MetadataRead() {owner_.release_reader(record_,query_);}
+std::unique_ptr<ArtifactLifecycle::MetadataRead> ArtifactLifecycle::read_metadata_locked(const Record &record,const std::string &query) {
+    // Complete allocations before arming the reader, so an allocation failure
+    // cannot run a locking destructor while state locking is still held.
+    auto reader=std::unique_ptr<MetadataRead>(new MetadataRead(*this,record,query));
+    ++record->metadata_readers_;
+    return reader;
+}
+void ArtifactLifecycle::release_reader(const Record &record,const std::string &query) noexcept {
+    try {
+        std::unique_lock<std::mutex> lock(state_);--record->metadata_readers_;
+        reader_released_(query,lock);
+    } catch(...) { /* Original maintenance owner retains any failed cleanup. */ }
+}
+MaterializedShuffleBlock ArtifactLifecycle::output_block_locked(const Record &record,uint32_t index) const {
+    return record->output_blocks_.at(index);
+}
+std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &reader,const ResultManifest &expected,
+    const std::function<void()> &check_cancelled) const {
+    std::vector<std::string> hashes;
+    for(size_t i=0;i<expected.outputs.size();++i) {
+        const auto &file=expected.outputs[i];
+        const auto &block=reader.record_->output_blocks_.at(i);
+        check_cancelled();
+        require(fs::is_regular_file(fs::symlink_status(block.file)) && fs::file_size(block.file)>=block.offset+block.bytes &&
+            (block.segmented || fs::file_size(block.file)==file.bytes),"output size changed");
+        require(block.bytes==file.bytes && block.sha256.size()==64,"missing published output fingerprint");
+        hashes.push_back(block.sha256);
+    }
+    return hashes;
+}
+void ArtifactLifecycle::publish_locked(const std::string &key,const Record &record,ResultManifest result,
+    std::vector<MaterializedShuffleBlock> blocks,std::shared_ptr<const LogContext> log_context) {
+    std::vector<ArtifactPublication> artifacts;
+    artifacts.reserve(result.outputs.size());
+    for (size_t i = 0; i < result.outputs.size(); ++i) {
+        auto &file = result.outputs[i];
+        const auto object = key + output_suffix(file.port, file.partition);
+        artifacts.push_back({object, blocks[i].file, blocks[i].offset,
+            blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256});
+        file.path = fs::path("/objects") / object;
+    }
+    transport_.publish_segments(artifacts);
+    record->output_blocks_ = std::move(blocks);
+    record->result_ = std::move(result);
+}
+bool ArtifactLifecycle::revoke_locked(const std::string &key) {return transport_.erase_artifacts(key+"-port-");}
+bool ArtifactLifecycle::remove_locked(const std::string &key,Record &record,bool whole_task,CleanupClaim &cleanup,const LogContext &context) {
+    if(record && record->metadata_readers_)return false;
+    if (!record) return true;
+    if(whole_task) {
+        record->result_.reset();
+        std::vector<MaterializedShuffleBlock>{}.swap(record->output_blocks_);
+    }
+    const auto folder=tasks_/key;
+    const auto path=whole_task?folder:folder/"inputs";
+    const auto error=cleanup.run([&] {return worker_detail::remove_private_files(path);});
+    if(error) {
+        record->cleanup_pending_=true;
+        if(!record->cleanup_reported_) {
+            record->cleanup_reported_=true;
+            cleanup.run([&] {diagnostic_(key,"cleanup_failed",path.string()+": "+error.message(),context);return true;});
+        }
+        return false;
+    }
+    if(record->cleanup_reported_)
+        cleanup.run([&] {diagnostic_(key,"cleanup_completed",path.string(),context);return true;});
+    record->staging_lease_.reset();
+    record->cleanup_pending_=false;record->cleanup_reported_=false;
+    if (whole_task) record.reset();
+    return true;
+}
+ArtifactLifecycle::InputCleanup::InputCleanup(fs::path path,Record record,std::shared_ptr<const LogContext> context)
+    : path_(std::move(path)),record_(std::move(record)),context_(std::move(context)) {}
+ArtifactLifecycle::InputCleanup::~InputCleanup() {ArtifactLifecycle::release_inputs(path_,record_,*context_);}
+void ArtifactLifecycle::release_inputs(const fs::path &path,const Record &record,const LogContext &context) {
+    remove_staged_files(path,record->staging_lease_,context);
+}
+ArtifactLifecycle::InputCleanup ArtifactLifecycle::stage_inputs(const std::string &key,const Record &record,
+    std::shared_ptr<void> lease,std::shared_ptr<const LogContext> context) {
+    record->staging_lease_=std::move(lease);
+    return InputCleanup(tasks_/key/"inputs",record,std::move(context));
+}
+} // namespace cspark::worker_detail

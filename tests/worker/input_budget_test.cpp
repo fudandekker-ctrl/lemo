@@ -53,6 +53,29 @@ int main() {
             require(!server.erase_artifacts("selected") && !server.acquire_local_artifact("selected",3),"local reader did not fence artifact deletion");
             inputs.reset();block.reset();require(!server.erase_artifacts("selected"),"active local handle lost its lease");
             handle.reset();require(server.erase_artifacts("selected"),"local handle close did not drain artifact lease");
+            // ctime-only changes from retention links must revalidate this exact
+            // segment (not its neighboring bytes), and keep ordinary drain rules.
+            const auto digest=fingerprint_local_segment(file,2,3).sha256;
+            server.publish_segments({{"linked",file,2,3,{},digest}});
+            const auto alias=directory/"retained.bin";
+            fs::create_hard_link(file,alias);
+            auto linked=server.acquire_local_artifact("linked",3);
+            require(bool(linked) && linked->sha256==digest,"hard link rejected an unchanged local segment");
+            fs::remove(alias);
+            auto unlinked=server.acquire_local_artifact("linked",3);
+            require(bool(unlinked),"hard link release rejected an unchanged local segment");
+            require(!server.erase_artifacts("linked") && !server.acquire_local_artifact("linked",3),
+                "revalidated reader bypassed revocation");
+            linked.reset();require(!server.erase_artifacts("linked"),"revalidation lost a second reader");
+            unlinked.reset();require(server.erase_artifacts("linked"),"revalidated readers did not drain");
+            server.publish_segments({{"forged",file,2,3,{},digest}});
+            const auto modified=fs::last_write_time(file);
+            {std::ofstream changed(file);changed<<"xxBADyy";}
+            fs::last_write_time(file,modified);
+            bool forged_rejected=false;
+            try {server.acquire_local_artifact("forged",3);}catch(const std::exception &){forged_rejected=true;}
+            require(forged_rejected && server.erase_artifacts("forged"),
+                "restored mtime bypassed checksum validation or leaked a failed reader");
             server.publish_segments({{"changed",file,2,3,{},std::string(64,'a')}});
             {std::ofstream changed(file);changed<<"xxBADyy";}
             bool rejected=false;try {server.acquire_local_artifact("changed",3);}catch(const std::exception &){rejected=true;}

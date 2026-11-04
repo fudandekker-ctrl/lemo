@@ -2,8 +2,14 @@ include(${CMAKE_CURRENT_LIST_DIR}/Grpc.cmake)
 # Shared source ownership for full and frontend-only builds (root source directory).
 cspark_module(cspark_common src/common/async_log.cpp src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp src/common/integer_series.cpp)
 target_link_libraries(cspark_common PUBLIC Threads::Threads)
+# Stable file hashing is shared by transport and storage, including frontend-only builds.
+cspark_module(cspark_fingerprint src/storage/fingerprint.cpp)
+if(NOT APPLE)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  target_link_libraries(cspark_fingerprint PRIVATE OpenSSL::Crypto)
+endif()
 cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp src/transport/rpc_trace.cpp src/transport/value_wire.cpp)
-target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads cspark_grpc_wire)
+target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads cspark_grpc_wire PRIVATE cspark_fingerprint)
 cspark_module(cspark_query_protocol
   src/protocol/result_wire.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
 target_link_libraries(cspark_query_protocol PUBLIC cspark_common PRIVATE cspark_transport)
@@ -58,7 +64,7 @@ endif()
 install(TARGETS cspark_pg LIBRARY DESTINATION lib)
 # Enforce the production dependency closure in both build entry points.
 set(frontend_allowed cspark_pg cspark_frontend_runtime cspark_cluster_client cspark_query_plan
-  cspark_query_protocol cspark_transport cspark_common Threads::Threads cspark_grpc_wire)
+  cspark_query_protocol cspark_transport cspark_common cspark_fingerprint Threads::Threads cspark_grpc_wire OpenSSL::Crypto)
 set(frontend_pending cspark_pg)
 set(frontend_seen "")
 while(frontend_pending)

@@ -1,4 +1,4 @@
-#include "cspark/storage/immutable_file.hpp"
+#include "cspark/common/fingerprint.hpp"
 #include <array>
 #include <algorithm>
 #include <cerrno>

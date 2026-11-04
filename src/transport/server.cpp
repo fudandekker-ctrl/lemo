@@ -3,6 +3,7 @@
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/transport/server.hpp"
+#include "cspark/common/fingerprint.hpp"
 #include "grpc_detail.hpp"
 #include <iostream>
 #include <sys/stat.h>
@@ -14,9 +15,12 @@ namespace {
 struct FileStamp {
     uint64_t device=0,inode=0,bytes=0;
     int64_t modified=0,modified_ns=0,changed=0,changed_ns=0;
-    bool operator==(const FileStamp &other) const {
+    bool same_content_stamp(const FileStamp &other) const {
         return device==other.device && inode==other.inode && bytes==other.bytes &&
-            modified==other.modified && modified_ns==other.modified_ns && changed==other.changed && changed_ns==other.changed_ns;
+            modified==other.modified && modified_ns==other.modified_ns;
+    }
+    bool operator==(const FileStamp &other) const {
+        return same_content_stamp(other) && changed==other.changed && changed_ns==other.changed_ns;
     }
 };
 FileStamp file_stamp(const fs::path &path) {
@@ -354,21 +358,37 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
 }
 std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes) {
     require(valid_key(key),"invalid local artifact key");
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    const auto found=impl_->objects.find(key);
-    if(impl_->stopping || found==impl_->objects.end() || found->second.retiring)return {};
-    const auto &object=found->second;
-    const auto size=object.bytes ? *object.bytes : fs::file_size(object.file);
-    require(size==expected_bytes,"local artifact size differs");
-    if(!object.sha256.empty())require(file_stamp(object.file)==object.stamp,"immutable local artifact changed after publication");
-    // Allocate before incrementing readers; destruction only releases an admitted lease.
+    // The lease must outlive the lock on exceptional paths: its release may lock
+    // transport again and notify the Worker outside that lock.
     struct Lease {
         Impl *owner;std::string key;bool admitted=false;
         ~Lease(){if(admitted)owner->release_reader(key);}
     };
     auto lease=std::make_shared<Lease>();lease->owner=impl_.get();lease->key=key;
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    const auto found=impl_->objects.find(key);
+    if(impl_->stopping || found==impl_->objects.end() || found->second.retiring)return {};
+    auto &object=found->second;
+    const auto size=object.bytes ? *object.bytes : fs::file_size(object.file);
+    require(size==expected_bytes,"local artifact size differs");
+    const auto before=object.sha256.empty() ? FileStamp{} : file_stamp(object.file);
+    require(object.sha256.empty() || before.same_content_stamp(object.stamp),
+        "immutable local artifact changed after publication");
     LocalArtifact result{object.file,object.offset,size,lease,object.sha256};
-    ++found->second.readers;lease->admitted=true;return result;
+    const bool verify=!object.sha256.empty() && !(before==object.stamp);
+    ++object.readers;lease->admitted=true;
+    lock.unlock();
+    if(verify) {
+        // link/unlink changes ctime without changing bytes. Validate the published
+        // segment rather than trusting ctime or scanning under the transport lock.
+        const auto fingerprint=fingerprint_local_segment(result.file,result.offset,result.bytes);
+        require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,
+            "immutable local artifact changed after publication");
+        lock.lock();
+        // Our admitted reader keeps this exact registration alive through revoke.
+        impl_->objects.at(key).stamp=before;
+    }
+    return result;
 }
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {
     impl_->artifact_drained = std::move(handler);
