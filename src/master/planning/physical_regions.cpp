@@ -73,13 +73,13 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
         uint32_t sink = 0;
         std::map<uint32_t,uint32_t> assignments;
         bool narrow = id != original.execution.result_stage && parent.exchanges.empty() && !parent.table_output &&
-            !consumers[id].empty() && parent.request.kind!=PhysicalNodeKind::Offset;
+            !consumers[id].empty() && parent.request.kind!=PhysicalNodeKind::Offset && parent.request.kind!=PhysicalNodeKind::GlobalRank;
         if (narrow) for (auto child_id : consumers[id]) {
             const auto child_sink = self(self, child_id);
             if (sink && sink != child_sink) { narrow = false; break; }
             sink = child_sink;
             const auto &child = *records.at(child_id);
-            narrow &= child.request.kind!=PhysicalNodeKind::Offset &&
+            narrow &= child.request.kind!=PhysicalNodeKind::Offset && child.request.kind!=PhysicalNodeKind::GlobalRank &&
                 !(child.request.range && !child.request.range->output_keys.empty());
             std::set<uint32_t> covered;
             for (const auto &task : child.partitions) for (const auto &port : task.input_ports)

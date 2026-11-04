@@ -373,7 +373,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33 || stage.native_fragment->format_version == 34 || stage.native_fragment->format_version == 35 || stage.native_fragment->format_version == 36 || stage.native_fragment->format_version == 37 || stage.native_fragment->format_version == 38 || stage.native_fragment->format_version == 39 || stage.native_fragment->format_version == 40 || stage.native_fragment->format_version == 41 || stage.native_fragment->format_version == 42 || stage.native_fragment->format_version == 43 || stage.native_fragment->format_version == 44 || stage.native_fragment->format_version == 45 || stage.native_fragment->format_version == 46), "native Stage requires supported native formats (18 and 31 retired)");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33 || stage.native_fragment->format_version == 34 || stage.native_fragment->format_version == 35 || stage.native_fragment->format_version == 36 || stage.native_fragment->format_version == 37 || stage.native_fragment->format_version == 38 || stage.native_fragment->format_version == 39 || stage.native_fragment->format_version == 40 || stage.native_fragment->format_version == 41 || stage.native_fragment->format_version == 42 || stage.native_fragment->format_version == 43 || stage.native_fragment->format_version == 44 || stage.native_fragment->format_version == 45 || stage.native_fragment->format_version == 46 || stage.native_fragment->format_version==47 || stage.native_fragment->format_version==48), "native Stage requires supported native formats (18 and 31 retired)");
             validate_native_task_fragment(*stage.native_fragment);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -769,6 +769,92 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                         " keys="+std::to_string(ordered.native_fragment && ordered.native_fragment->range?ordered.native_fragment->range->output_keys.size():0)+
                         "/"+std::to_string(offset.keys.size())).c_str());
                 }
+            }
+        }
+    }
+    for (const auto &stage:plan.stages) if(stage.native_fragment && stage.native_fragment->rank) {
+        const auto &fragment=*stage.native_fragment;const auto &rank=*fragment.rank;
+        require(stage.native_variants.empty() && !stage.table_output,"GlobalRank phases cannot change computation variants or commit tables");
+        for(const auto &task:stage.tasks) {
+            require(task.output_ports.size()==1 && task.output_ports[0].layout==OutputLayout::Single &&
+                !task.output_ports[0].partition,"GlobalRank phase must emit one materialized partition");
+            for(const auto &input:task.inputs)require(!input.range,"GlobalRank phases must read complete selected materializations");
+        }
+        if(rank.role==NativeRankRole::Local) {
+            std::set<Block> actual;std::optional<std::pair<uint32_t,uint32_t>> parent;
+            for(const auto &task:stage.tasks) {
+                require(task.input_ports.size()==1,"GlobalRank Local arity");const auto &read=range_read(task,rank.data_port);
+                require(read.kind==PartitionReadKind::Narrow && !read.exchange && read.inputs.size()==1,"GlobalRank Local requires one evaluated partition");
+                const auto current=range_parent(task,read);require(!parent || *parent==current,"GlobalRank Local mixes producers");parent=current;
+                const auto &ref=*task.inputs.at(read.inputs[0]).producer;
+                require(ref.task_id==task.id && !ref.partition && actual.emplace(ref.task_id,ref.port,ref.partition).second,"GlobalRank Local changes partition identity");
+            }
+            require(parent && actual==emitted(parent->first,parent->second),"GlobalRank Local lacks full producer domain");
+            if(!rank.keys.empty() && stage.tasks.size()>1) {
+                const auto &ordered=*stages.at(parent->first);
+                require(ordered.native_fragment && ordered.native_fragment->range && ordered.native_fragment->range->role==NativeRangeRole::Sort && ordered.native_fragment->range->output_keys==rank.keys && ordered.native_fragment->range->key_type_identity==rank.key_types[0],"GlobalRank Local lacks complete Range key/order/type proof");
+            }
+        } else if(rank.role==NativeRankRole::Count) {
+            require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
+                "GlobalRank Count must publish only partition counts");
+            std::optional<std::pair<uint32_t,uint32_t>> parent;std::set<Block> actual;
+            for(const auto &task:stage.tasks) {
+                require(task.input_ports.size()==1,"GlobalRank Count input arity");
+                const auto &read=range_read(task,rank.data_port);
+                require(read.kind==PartitionReadKind::Narrow && !read.exchange && read.inputs.size()==1,"GlobalRank Count requires one evaluated partition");
+                const auto current=range_parent(task,read);require(!parent || *parent==current,"GlobalRank Count mixes evaluated inputs");parent=current;
+                const auto &ref=*task.inputs.at(read.inputs[0]).producer;
+                require(!ref.partition && ref.task_id==task.id && actual.emplace(ref.task_id,ref.port,ref.partition).second,"GlobalRank Count remaps/duplicates partition identity");
+            }
+            require(parent && actual==emitted(parent->first,parent->second),"GlobalRank Count lacks the complete evaluated input domain");
+            const auto &local=*stages.at(parent->first);
+            require(local.native_fragment && local.native_fragment->rank && local.native_fragment->rank->role==NativeRankRole::Local && local.native_fragment->rank->data_columns==rank.data_columns && local.native_fragment->rank->keys==rank.keys && local.native_fragment->rank->key_types==rank.key_types && local.native_fragment->rank->functions==rank.functions,"GlobalRank Count lacks matching Local computation");
+        } else if(rank.role==NativeRankRole::Prefix) {
+            require(stage.id!=plan.result_stage && stage.tasks.size()==1 && stage.exchanges.size()==1 &&
+                stage.exchanges[0].kind==ExchangeKind::Broadcast,"GlobalRank Prefix must gather once and broadcast metadata");
+            const auto &task=stage.tasks[0];require(task.input_ports.size()==1,"GlobalRank Prefix input arity");
+            const auto &read=range_read(task,rank.data_port);require(read.kind==PartitionReadKind::Gather,"GlobalRank Prefix requires Gather counts");
+            const auto parent=range_parent(task,read);const auto &count=*stages.at(parent.first);
+            require(count.native_fragment && count.native_fragment->rank && count.native_fragment->rank->role==NativeRankRole::Count &&
+                count.native_fragment->rank->data_columns==rank.data_columns && count.native_fragment->rank->functions==rank.functions,"GlobalRank Prefix lacks its matching Count phase");
+            std::set<Block> actual;for(auto index:read.inputs) {const auto &ref=*task.inputs[index].producer;
+                require(actual.emplace(ref.task_id,ref.port,ref.partition).second,"GlobalRank Prefix repeats a count");}
+            require(actual==emitted(parent.first,parent.second),"GlobalRank Prefix is missing partition counts");
+        } else {
+            std::optional<uint32_t> prefix_id;std::set<uint32_t> domain;
+            if(!rank.keys.empty())require(std::is_sorted(stage.tasks.begin(),stage.tasks.end(),[](const auto &a,const auto &b){return a.id<b.id;}),
+                "ordered GlobalRank task sequence differs from Range bucket order");
+            for(const auto &task:stage.tasks) {
+                require(task.input_ports.size()==2 && domain.insert(task.id).second,"GlobalRank Apply task domain/arity");
+                const auto &data=range_read(task,rank.data_port), &metadata=range_read(task,rank.metadata_port);
+                require(data.kind==PartitionReadKind::Narrow && !data.exchange && data.inputs.size()==1 &&
+                    metadata.kind==PartitionReadKind::Broadcast,"GlobalRank Apply read roles");
+                const auto prefix_parent=range_parent(task,metadata);
+                require(!prefix_id || *prefix_id==prefix_parent.first,"GlobalRank Apply mixes Prefix evaluations");prefix_id=prefix_parent.first;
+                const auto &prefix=*stages.at(*prefix_id);
+                require(prefix.native_fragment && prefix.native_fragment->rank && prefix.native_fragment->rank->role==NativeRankRole::Prefix &&
+                    prefix.native_fragment->rank->data_columns==rank.data_columns && prefix.native_fragment->rank->functions==rank.functions && prefix.tasks.size()==1,"GlobalRank Apply Prefix contract differs");
+                std::set<Block> meta_blocks;for(auto index:metadata.inputs){const auto &ref=*task.inputs[index].producer;
+                    require(meta_blocks.emplace(ref.task_id,ref.port,ref.partition).second,"GlobalRank Apply repeated Prefix output");}
+                require(meta_blocks==emitted(prefix_parent.first,prefix_parent.second),"GlobalRank Apply incomplete Prefix metadata");
+                const auto &prefix_task=prefix.tasks[0];const auto &prefix_read=range_read(prefix_task,prefix.native_fragment->rank->data_port);
+                const auto count_parent=range_parent(prefix_task,prefix_read);const auto &counts=*stages.at(count_parent.first);
+                require(counts.tasks.size()==stage.tasks.size(),"GlobalRank Apply and Count task domains differ");
+                const auto count_task=std::find_if(counts.tasks.begin(),counts.tasks.end(),[&](const auto &value){return value.id==task.id;});
+                require(count_task!=counts.tasks.end() && counts.native_fragment && counts.native_fragment->rank,"GlobalRank Apply matching Count task missing");
+                const auto &count_read=range_read(*count_task,counts.native_fragment->rank->data_port);
+                require(count_read.inputs.size()==1,"GlobalRank Count reads another domain");
+                const auto &a=*task.inputs[data.inputs[0]].producer, &b=*count_task->inputs[count_read.inputs[0]].producer;
+                require(a.stage_id==b.stage_id && a.task_id==b.task_id && a.port==b.port && a.partition==b.partition && a.task_id==task.id && !a.partition,
+                    "GlobalRank Count and Apply must read the same materialized partition");
+                const auto source_schema=[&](const NativeTaskFragment &f,uint32_t port)->const Schema & {
+                    const auto source=std::find_if(f.sources.begin(),f.sources.end(),[&](const auto &value){return value.port==port;});
+                    require(source!=f.sources.end(),"GlobalRank input source missing");return source->schema;
+                };
+                require(source_schema(fragment,rank.data_port)==source_schema(*counts.native_fragment,counts.native_fragment->rank->data_port),
+                    "GlobalRank Count and Apply input schemas differ");
+                const auto &local=*stages.at(a.stage_id);
+                require(local.native_fragment && local.native_fragment->rank && local.native_fragment->rank->role==NativeRankRole::Local && local.native_fragment->rank->data_columns==rank.data_columns && local.native_fragment->rank->keys==rank.keys && local.native_fragment->rank->key_types==rank.key_types && local.native_fragment->rank->functions==rank.functions,"GlobalRank Apply lacks matching Local phase");
             }
         }
     }

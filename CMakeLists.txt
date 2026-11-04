@@ -95,7 +95,8 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
+    src/native_planning/rank.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
@@ -365,6 +366,8 @@ if(BUILD_TESTING)
     set_tests_properties(pg_native_query_protocol PROPERTIES TIMEOUT 180)
     add_test(NAME pg_native_query_window_values COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case native-query-window-values)
     set_tests_properties(pg_native_query_window_values PROPERTIES TIMEOUT 180)
+    add_test(NAME pg_global_windows COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-global-windows)
+    set_tests_properties(pg_global_windows PROPERTIES TIMEOUT 240)
     add_test(NAME pg_partitioned_window COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case partitioned-window)
     set_tests_properties(pg_partitioned_window PROPERTIES TIMEOUT 180)
     add_test(NAME pg_distributed_subqueries COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-subqueries)
@@ -629,6 +632,8 @@ if(BUILD_TESTING)
   add_test(NAME native_physical_errors COMMAND native_physical_pipeline_test --pipeline-group errors)
   set_tests_properties(native_physical_mapping native_physical_errors PROPERTIES TIMEOUT 60)
   add_test(NAME native_physical_joins COMMAND native_physical_pipeline_test --pipeline-group joins)
+  add_test(NAME native_global_windows COMMAND native_physical_pipeline_test --pipeline-group global-windows)
+  set_tests_properties(native_global_windows PROPERTIES TIMEOUT 120)
   add_test(NAME native_physical_ordering COMMAND native_physical_pipeline_test --pipeline-group ordering)
   add_test(NAME native_physical_aggregates COMMAND native_physical_pipeline_test --pipeline-group aggregates)
   set_tests_properties(native_physical_joins native_physical_ordering native_physical_aggregates PROPERTIES TIMEOUT 60)

@@ -103,7 +103,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 全输入连续 ordinality 且不是可切分单种子常量范围时仍完整域；动态/相关参数沿既有前端准入，不复制整个生成器 |
 | GroupingSets 残余闭合状态图 | 默认 independent grouping-sets 已展开共享输入与独立分组分支；保守开关、静态展开预算外及未证明私有状态闭合域仍 Single | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
-| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；一般无分区 Window 仍为 AllTuples，与 Spark WindowExecBase 一致，需逐函数算法才能进一步分布 |
+| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；整分区可合并聚合和已证明排名采用显式分布式分解；其他无分区 Window 保留 AllTuples，见 [全局窗口](../work-items/native-global-window.md) |
 | 易变/可失败 ClosedEvaluation 与未证明类型域 | `SingleRegion` 的求值次数、错误、精确类型与来源保护 | 先建立需求/来源证明，不能以取消校验代替算法 |
 
 核对参考包括实际读取的 Spark v4.0.1 `limit.scala::CollectLimitExec`（局部候选再全局 offset）、`WindowExecBase::requiredChildDistribution`，以及 DuckDB v2.0.0 `limit_pushdown.cpp`（offset 与 volatile 限制）、`range.cpp` 的逐输入种子状态。该清单是源码范围核对，不声称通用分布式 Apply、范围生成器切分或任意 Window 已实现；对应未实现目标需要独立合同和验证，不能作为同一门禁放开。
@@ -121,6 +121,14 @@ DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子�
 实际阅读 Spark **v4.0.1** `GenerateExec.scala` 的 mapPartitionsWithIndexInternal、载荷投影及 terminate，`basicPhysicalOperators.scala::RangeExec` 的按元素序号宽整数端点计算，以及 `DataFrameTableValuedFunctionsSuite.scala` 的 explode/posexplode、空/NULL 用例与 `DataFrameSuite.scala` 的 range 查询用例。DuckDB **v2.0.0**（源码包摘要同本文前述）实际阅读 `src/function/table/range.cpp` 的 GenerateRangeParameters/RangeFunction、`src/execution/operator/projection/physical_tableinout_function.cpp::Execute/SetOrdinality`、`src/function/scalar/operator/arithmetic.cpp::AddFunction::GetFunction`，及 `generate_series_null.test`、`generate_series_overflow.test`、`test/sql/function/list/generate_series.test`。采用逐种子独立计算、精确元素位置切片和原生局部状态；差异是 DuckDB 使用含末端的区间、既有协议和有限静态分支，不迁入 Spark JVM/RangeRDD，不承诺动态种子内部再分片、任意 SRF 或完全相同的 Task 数。未运行上游套件，未迁移上游 spill/调度恢复。
 
 其余现有算子逐 owning constructor 核对：普通 Project/Filter/SharedRead 沿分区域，Join 使用既有 Hash/完整 build/保留侧分区路径，DISTINCT/集合使用完整元组组分布，聚合使用显式 Partial/Merge/Final 或完整键组，GroupingSets 默认共享输入后独立分支。剩余 Single 分别是最终完整消费、独立一次种子、显式保守选项/编译预算，或尚未证明的求值/类型域；不由此宣称任意无分区 Window、通用相关 Apply 或任意生成器已具备新算法。
+
+### 全局窗口的可合并聚合与排名
+
+整分区聚合窗口（包括无 ORDER BY 的 RANGE/GROUPS CURRENT ROW 完整 peer 域）复用现有 Partial/Final 原生聚合状态，再广播标量与原数据配对；原始输入只构造一次。显式排序时只移除与顺序无关的聚合排序，不丢弃可失败或易变排序键的求值。
+
+`GlobalRankSpec`/O33 明确 Local、Count、Prefix、Apply 四阶段。先按完整排序键建立 Range 顺序，Local 用原生窗口产生局部行号、排名、dense rank 与 peer 结束编号；Count 与 Apply 引用同一物化，Prefix 只汇总分区行数/组数。没有 ORDER BY 时按既有分区序列编号，并保持无序行袋语义。每阶段冻结函数、常量、类型与来源，Worker 重证固定模板，执行计划核对完整摘要、相同数据和排序域；不修改普通 Window 的完整域校验。格式47/48 与 Task57/58 隔离新能力。窗口本身不声明全局结果排序。
+
+源码依据、差异与范围见[全局窗口工作项](../work-items/native-global-window.md)。滑动/累计聚合帧、DISTINCT/不可合并聚合与未证明的动态形态仍走原路径；这不是任意 Window 的分布式实现。
 
 ### 有限 Limit、Offset 与中间排序
 
@@ -900,7 +908,7 @@ Inner BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义
 | Filter/Project 与 Shared | 已有直接 ValueId/类型/比较语义校验及共享槽位重绑；共享证明边界和备选键完整重映射仍单独处理 |
 | Hash Join | 当前只连接单键布局，Inner 可保留两侧已有键；Outer 等传播较 Spark 保守，不凭连接名增加证明 |
 | Sort / Limit / TopN | 当前全局实现沿 Single 或显式 Range 路径；局部 Sort 尚未普遍传递 Hash。这是后续属性/原生证明核对项，不在本次顺带扩展 |
-| Aggregate / Window | 聚合阶段由 bridge 选择并冻结，prepare 满足分布；Window 当前要求完整 Single 域，Spark 可按窗口键聚集执行。后者涉及新增分布式执行能力，不能当漏传属性直接修改 |
+| Aggregate / Window | 聚合阶段由 bridge 选择并冻结，prepare 满足分布；普通 Window 按分区键聚集，无分区仍需完整 Single 域；已证明的全局聚合/排名使用独立分解，不能将普通 Window 门禁放开 |
 | 本地执行与 Stage | Spark 算子含本地执行实现；本项目 DuckDB 执行原生片段，PP 描述分布式合同，另有原生树/读取证明。保留这项架构差异，不迁入 JVM/codegen 或自建 Hash 表 |
 
 本次实际对照 Spark **v4.0.1** 的 [SparkPlan](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala)、[BroadcastHashJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala)、[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)、[QueryExecution](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala)、`SparkStrategies.Aggregation/JoinSelection`、`BaseAggregateExec`、`WindowExecBase`；测试阅读 `BroadcastJoinSuite` 的 HashPartitioning/PartitioningCollection、后续 Join 无 Shuffle 与关闭广播对照、扩展数量限制。采用属性事实与输入要求分离、统一分布准备及 probe 属性保留；保留独立复用开关、普通单键证明、文件 Exchange 和 DuckDB 局部执行差异。上游测试未运行，其他算子测试未据此宣称已迁移。普通失败和重试仍使用既有 Stage/Attempt、完整广播读取及输出选择，不修改恢复权威。 原生列来源另对照固定 DuckDB v2.0.0 的 `LogicalJoin::GetColumnBindings`、`LogicalProjection::GetColumnBindings` 和 `RemoveUnusedColumns` 的 Inner 普通等值 RHS→LHS 直接列替换（不适用于 NULL-safe 比较），沿现有输入绑定和直接列证明接通，不以输出列名推断来源；未运行 DuckDB 上游测试。

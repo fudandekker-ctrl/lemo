@@ -95,6 +95,13 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
         return keys;
     };
+        if(node.kind()==PhysicalNodeKind::GlobalRank) {
+            const auto &s=dynamic_cast<const GlobalRankNode &>(node).parameters();
+            NativeRankContract rank;rank.role=static_cast<NativeRankRole>(s.role);rank.data_columns=s.data_columns;
+            rank.data_port=node.inputs()[0].port;if(s.role==GlobalRankPhase::Apply)rank.metadata_port=node.inputs()[1].port;
+            for(const auto &key:s.order){rank.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});rank.key_types.push_back(key.comparison.domain);}
+            for(const auto &f:s.functions)rank.functions.push_back({static_cast<NativeRankKind>(f.kind),f.tiles});r.rank=std::move(rank);
+        }
         if(node.kind()==PhysicalNodeKind::Offset) {
             const auto &spec=dynamic_cast<const OffsetNode &>(node).parameters();
             NativeOffsetContract offset;offset.role=static_cast<NativeOffsetRole>(spec.role);offset.offset=spec.offset;
@@ -140,6 +147,8 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         }
         bool offset_consumer=false;
         for(const auto &entry:prepared.plan().nodes()) {
+            const auto *rank=dynamic_cast<const GlobalRankNode *>(entry.second.get());
+            if(rank && rank->parameters().role==GlobalRankPhase::Local && rank->inputs()[0].producer==OutputRef{node.id(),node.outputs()[0].port})offset_consumer=true;
             const auto *consumer=dynamic_cast<const OffsetNode *>(entry.second.get());
             if(consumer && consumer->parameters().role==OffsetPhase::Apply &&
                 consumer->inputs()[0].producer==OutputRef{node.id(),node.outputs()[0].port})offset_consumer=true;
@@ -207,6 +216,13 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
             "native codec qualification differs from selected physical keys");
     }
+        require(bool(request.rank)==bool(encoded.fragment.rank),"native codec changed GlobalRank capability");
+        if(request.rank) {
+            auto expected=*request.rank;
+            const auto map=[&](uint32_t port){for(const auto &p:encoded.ports)if(p.physical_port==port)return p.native_port;throw std::invalid_argument("GlobalRank port mapping");};
+            expected.data_port=map(expected.data_port);if(expected.role==NativeRankRole::Apply)expected.metadata_port=map(expected.metadata_port);
+            require(expected==*encoded.fragment.rank,"native codec changed selected GlobalRank computation");
+        }
         require(bool(request.offset)==bool(encoded.fragment.offset),"native codec changed Offset capability");
         if(request.offset) {
             auto expected=*request.offset;

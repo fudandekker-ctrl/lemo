@@ -194,7 +194,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
     return ctx_.services.relational(*final,{partial_ref},draft,path);
 }
     std::optional<p::OutputRef> run(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                                   const std::vector<uint32_t> &path) {
+                                                   const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
         if (op.type != d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
         auto &aggregate = op.Cast<d::LogicalAggregate>();
         if (aggregate.expressions.empty()) return build_local_groups(aggregate,draft,path);
@@ -203,7 +203,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         const auto final_types = op.types; // No implicit HUGEINT-to-DECIMAL narrowing.
         const size_t groups = aggregate.groups.size();
         auto child_path = path; child_path.push_back(0);
-        const auto parent = ctx_.services.build(*op.children.front(), draft, std::move(child_path));
+        const auto parent = existing_data ? *existing_data : ctx_.services.build(*op.children.front(), draft, std::move(child_path));
 
         auto partial_input = ctx_.input(parent, draft);
         auto proxy_query = ctx_.connection.TableFunction(native_source_function(partial_input.proxy.port))->GetQueryNode();
@@ -300,7 +300,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
 };
 }
 std::optional<p::OutputRef> build_state_aggregate(AggregateBuildContext &ctx, d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
-    return AggregateBuilder(ctx).run(op, draft, path);
+        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
+    return AggregateBuilder(ctx).run(op, draft, path, existing_data);
 }
 }

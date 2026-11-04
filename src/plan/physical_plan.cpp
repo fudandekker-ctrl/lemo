@@ -111,6 +111,19 @@ void PhysicalPlan::validate() const {
     }
     for (const auto &entry : nodes_) {
         const auto &current = *entry.second;
+        if(current.kind()==PhysicalNodeKind::GlobalRank && dynamic_cast<const GlobalRankNode &>(current).parameters().role==GlobalRankPhase::Apply) {
+            const auto &apply=dynamic_cast<const GlobalRankNode &>(current).parameters();
+            const auto exchange_parent=[&](OutputRef ref,ExchangeMode mode) {
+                const auto *e=dynamic_cast<const ExchangeNode *>(&node(ref.node));
+                require(e && e->parameters().mode==mode && e->inputs().size()==1,"GlobalRank metadata exchange provenance");return e->inputs()[0].producer;
+            };
+            const auto *prefix=dynamic_cast<const GlobalRankNode *>(&node(exchange_parent(current.inputs()[1].producer,ExchangeMode::Broadcast).node));
+            require(prefix && prefix->parameters().role==GlobalRankPhase::Prefix && prefix->parameters().data_columns==apply.data_columns && prefix->parameters().functions==apply.functions,"GlobalRank Prefix computation differs");
+            const auto *count=dynamic_cast<const GlobalRankNode *>(&node(exchange_parent(prefix->inputs()[0].producer,ExchangeMode::Gather).node));
+            require(count && count->parameters().role==GlobalRankPhase::Count && count->parameters().data_columns==apply.data_columns && count->parameters().functions==apply.functions && count->inputs()[0].producer==current.inputs()[0].producer,"GlobalRank Count and Apply must share a Local materialization");
+            const auto *local=dynamic_cast<const GlobalRankNode *>(&node(current.inputs()[0].producer.node));
+            require(local && local->parameters().role==GlobalRankPhase::Local && local->parameters().data_columns==apply.data_columns && local->parameters().functions==apply.functions,"GlobalRank matching Local phase missing");
+        }
         if (current.kind() == PhysicalNodeKind::Offset &&
             dynamic_cast<const OffsetNode &>(current).parameters().role == OffsetPhase::Apply) {
             const auto &apply = dynamic_cast<const OffsetNode &>(current);

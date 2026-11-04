@@ -11,8 +11,8 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 if(input.producer)consumers[input.producer->stage_id].insert(stage.id);
         }
         const auto offset_boundary = [](const CompiledRegion &stage) {
-            if (stage.fragment.offset || (stage.fragment.range && !stage.fragment.range->output_keys.empty())) return true;
-            for (const auto &variant : stage.variants) if (variant.offset || (variant.range && !variant.range->output_keys.empty())) return true;
+            if (stage.fragment.rank || stage.fragment.offset || (stage.fragment.range && !stage.fragment.range->output_keys.empty())) return true;
+            for (const auto &variant : stage.variants) if (variant.rank || variant.offset || (variant.range && !variant.range->output_keys.empty())) return true;
             return false;
         };
         const auto compatible = [&](const CompiledRegion &parent,const CompiledRegion &child) {

@@ -14,6 +14,7 @@
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "cspark/native_planning/range.hpp"
 #include "cspark/native_planning/offset.hpp"
+#include "cspark/native_planning/rank.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/function/scalar/compressed_materialization_utils.hpp>
@@ -103,6 +104,7 @@ struct NativePlanningSession::Impl {
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeOffsetContract> offset;
+        std::optional<NativeRankContract> rank;
         std::optional<NativeTopNRole> topn;
         uint32_t probe = 0;
         std::vector<uint32_t> builds;
@@ -177,7 +179,8 @@ bool builtin_bigint_add(const d::Expression &expression) {
 
         body.types = body.root->types;
         NativeFragment fragment;
-        if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
+        if(program->rank) fragment=serialize_native_rank_fragment(encoding,body,*program->rank);
+        else if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
         else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
@@ -246,6 +249,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
     bool range_sort = false;
     bool distributed_topn = true;
     bool state_aggregates = true;
+    bool global_windows = true;
     bool independent_grouping_sets = true;
     bool closed_input_pushdown = true;
     std::optional<NativeQueryBlock> closed_grouping;
@@ -256,7 +260,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
     std::map<p::OutputRef, p::SortKeys> semantic_order;
     native_query_detail::EvaluationDemands evaluation;
 
-    explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates) {
+    explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
         window_group_limit_selector = options.window_group_limit_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
@@ -415,7 +419,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
             node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
             node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
             node.kind() != p::PhysicalNodeKind::FinalAggregate && node.kind() != p::PhysicalNodeKind::ClosedSubquery &&
-            node.kind() != p::PhysicalNodeKind::Offset && node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeSummary && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
+            node.kind() != p::PhysicalNodeKind::GlobalRank && node.kind() != p::PhysicalNodeKind::Offset && node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeSummary && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
         require(node.description().regions.size() == 1, "computation snapshot requires one region");
         regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
@@ -1768,6 +1772,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
 
 #include "physical_offset.inc"
 #include "physical_generator.inc"
+#include "physical_global_window.inc"
     native_physical::RegionBuildServices region_build_services() {
         return {
             [this] { return allocate_id<p::NodeId>(next_node); },
@@ -1807,10 +1812,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         return native_physical::build_range_sort(context, op, draft, path, existing_data);
     }
     std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                                    const std::vector<uint32_t> &path) {
+                                                    const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}) {
         native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
             [this](p::OutputRef parent, const p::DraftPhysicalPlan &draft) { return state_input(parent, draft); }};
-        return native_physical::build_state_aggregate(context, op, draft, path);
+        return native_physical::build_state_aggregate(context, op, draft, path, existing_data);
     }
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
@@ -1924,6 +1929,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER) ||
                 owns_subquery_expression(op)))
             return closed_subquery(op, draft, path);
+        if (global_windows && op.type == d::LogicalOperatorType::LOGICAL_WINDOW) {
+            if (auto result = build_global_aggregate_window(op,draft,path)) return *result;
+            if (auto result = build_global_rank_window(op,draft,path)) return *result;
+        }
         if (state_aggregates && op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             auto phased = build_state_aggregate(op, draft, path);
             if (phased) return *phased;
@@ -2091,6 +2100,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         require(request.node.outputs.size() == 1, "fragment request output arity differs");
         if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead)
             check_shared_request(request);
+        require((request.kind==p::PhysicalNodeKind::GlobalRank)==bool(request.rank),"GlobalRank request capability differs from kind");
         require((request.kind==p::PhysicalNodeKind::Offset)==bool(request.offset),"Offset request capability differs from selected kind");
         if(request.range && request.range->role==NativeRangeRole::Sort) {
             require(request.selected_node && request.kind==p::PhysicalNodeKind::Sort,"Range output proof requires selected Sort");
@@ -2200,6 +2210,15 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     p::same_region_computation(*region.frozen_node,*request.selected_node),
                     "physical computation differs from frozen native region");
             }
+            if(request.rank) {
+                require(bool(request.selected_node),"GlobalRank snapshot missing");
+                const auto &s=dynamic_cast<const p::GlobalRankNode &>(*request.selected_node).parameters();
+                NativeRankContract expected;expected.role=static_cast<NativeRankRole>(s.role);expected.data_columns=s.data_columns;
+                expected.data_port=request.node.inputs[0].port;if(s.role==p::GlobalRankPhase::Apply)expected.metadata_port=request.node.inputs[1].port;
+                for(const auto &key:s.order){expected.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});expected.key_types.push_back(key.comparison.domain);}
+                for(const auto &f:s.functions)expected.functions.push_back({static_cast<NativeRankKind>(f.kind),f.tiles});
+                require(expected==*request.rank,"GlobalRank request changed frozen computation");
+            }
             if(request.offset) {
                 require(bool(request.selected_node),"Offset computation snapshot missing");
                 const auto &spec=dynamic_cast<const p::OffsetNode &>(*request.selected_node).parameters();
@@ -2265,6 +2284,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 }
                 break;
             }
+            case p::PhysicalNodeKind::GlobalRank:
             case p::PhysicalNodeKind::Offset: supported=actual==d::LogicalOperatorType::LOGICAL_PROJECTION;break;
             case p::PhysicalNodeKind::WindowGroupLimit: supported = actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::PartitionLocal: supported = actual == d::LogicalOperatorType::LOGICAL_FILTER ||
@@ -2339,7 +2359,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 register_native_fragment_source(*connection, typed_source);
                 result.ports.push_back({input.port, source.port}); inputs.push_back(std::move(source));
             }
-            const bool compound = request.offset.has_value() || request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
+            const bool compound = request.rank.has_value() || request.offset.has_value() || request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
                 request.kind == p::PhysicalNodeKind::PartialAggregate || request.kind == p::PhysicalNodeKind::MergeAggregate ||
                 request.kind == p::PhysicalNodeKind::FinalAggregate;
 
@@ -2696,6 +2716,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 program->partitioned_subquery=true;program->probe=native_port(*spec.stream_port);
                 for(const auto &input:request.node.inputs)if(input.port!=*spec.stream_port)program->builds.push_back(native_port(input.port));
             }
+        }
+        if(request.rank) {
+            program->rank=request.rank;program->rank->data_port=native_port(program->rank->data_port);
+            if(program->rank->role==NativeRankRole::Apply)program->rank->metadata_port=native_port(program->rank->metadata_port);
         }
         if(request.offset) {
             program->offset=request.offset;

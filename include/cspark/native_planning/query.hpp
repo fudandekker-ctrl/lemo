@@ -30,6 +30,7 @@ struct NativePlanningOptions {
     bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
     bool range_sort = true; // Distributed terminal ORDER BY when the native proof is available.
+    bool global_windows = true; // Proven aggregate/ranking decomposition; otherwise retain the native complete domain.
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };

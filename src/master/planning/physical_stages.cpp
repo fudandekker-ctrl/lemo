@@ -424,7 +424,7 @@ public:
     COMPUTE(BroadcastJoin)
     COMPUTE(PartitionedNestedLoopJoin)
     COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
-    COMPUTE(Offset) COMPUTE(RangeBounds) COMPUTE(RangeSummary) COMPUTE(RangeRoute)
+    COMPUTE(GlobalRank) COMPUTE(Offset) COMPUTE(RangeBounds) COMPUTE(RangeSummary) COMPUTE(RangeRoute)
     COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window) COMPUTE(WindowGroupLimit)
 #undef COMPUTE
     void visit(const ValuesNode &node, VisitContext &c) override {

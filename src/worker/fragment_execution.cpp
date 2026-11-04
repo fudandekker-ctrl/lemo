@@ -77,7 +77,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             if(std::find(systems.begin(),systems.end(),"cspark_shuffle_inputs")==systems.end())
                 fs.RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
         });
-        if(fragment.offset)set_native_task_partition(connection,spec.identity.task_id);
+        if(fragment.offset || fragment.rank)set_native_task_partition(connection,spec.identity.task_id);
         NativeTaskOutputFactory outputs;
         if(sinks) outputs=[&](uint32_t output,const auto &types) {
             set_native_metadata(output,types);

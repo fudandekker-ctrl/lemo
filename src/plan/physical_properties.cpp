@@ -417,6 +417,17 @@ public:
             c.output.ordering.keys = output_order(node, spec.keys);
         }
     }
+    void visit(const GlobalRankNode &node, VisitContext &ctx) override {
+        auto &c=context(ctx); const auto &s=node.parameters();
+        if(s.role==GlobalRankPhase::Prefix){complete(node,c);return;}
+        c.requirements={any(node.inputs()[0].port)};
+        if(s.role==GlobalRankPhase::Apply) {
+            auto metadata=any(node.inputs()[1].port);metadata.distribution.kind=DistributionKind::Broadcast;
+            c.requirements.push_back(metadata);
+            if(c.children)require(distribution_satisfies(c.children->at(metadata.port),metadata.distribution),"GlobalRank prefix is not replicated");
+        }
+        // Rank outputs do not promise SQL result ordering or preserved key identity.
+    }
     void visit(const OffsetNode &node, VisitContext &ctx) override {
         auto &c = context(ctx); const auto &spec = node.parameters();
         if (spec.role == OffsetPhase::Prefix) { complete(node,c); return; }
