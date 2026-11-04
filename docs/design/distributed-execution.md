@@ -152,6 +152,8 @@ DuckDB 固定 v2.0.0，核对 [VirtualFileSystem](https://github.com/duckdb/duck
 
 `PartitionRowSplitter` 采用单批次的计数→前缀区间→稳定散发行索引：给每桶一段索引范围，行值留在原批次，由适配器借用 selection 做切片。索引工作区按显式最大行数和桶数预分配并复用，空间为 `O(batch_rows + buckets)`，不缓存整 Stage 的数据。读取视图只在下一次 split 前有效；非法容量、缺失输入或越界桶拒绝，split 失败后旧 selection 不可再次读取，空批次清空全部桶。DuckDB 适配器默认按其向量容量创建工作区，较大合法批次先显式扩容，不截断行号。
 
+Range Writer 直接借用原生桶号 Vector 与 UnifiedVectorFormat 的选择向量，Splitter 一次检查桶域并建立稳定行索引；不再复制到中间 `range_partitions` 数组。存在 NULL mask 时仍按选中行核对 NOT NULL，未选中的字典元素不参与路由。该变化仅减少边界批次复制/重复检查，不改变路由算法或逐桶物化合同。
+
 Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模；不替换为 Spark JVM 的 `hashCode`、NULL→0 或 signed `nonNegativeMod`。Range 仍消费计划已生成的非 NULL BIGINT 桶号，不在批次工具中重新采样或计算边界。每行恰好进入一个桶、桶内输入相对顺序和重复次数保持，空桶仍由编码器输出有效 Schema 文件。分桶不附加 SQL 排序保证。
 
 源码对照固定为 Spark **v4.0.1** 的 [Partition](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partition.scala)、[Partitioner/HashPartitioner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala)、[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala)、[ShuffleInMemorySorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorter.java) 与对应 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorterSuite.java)。采用分区身份/分区映射分离、确定性桶域及只组织记录引用的原则；既有规划模型保持，不新增第二份 Partition/Split，也不宣称完整 RDD/sorter 迁移。Spark 的指针排序与内存页服务跨批次数据，不直接替换此处单个向量批次的 selection。
