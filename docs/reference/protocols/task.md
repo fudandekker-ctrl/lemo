@@ -668,4 +668,3 @@ Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格�
 原生格式53使用既有 `partition_pairs` 字段和 `PartitionedNestedLoopJoin` scope，要求两来源、空键列表及两个明确端口。原有 broadcast 角色槽在该格式中仅标明左右角色（probe 为左、build 为右），不声明完整复制；输入读取种类必须是 PartitionPairs。格式27仍只表示 Hash 桶内配对，不改变其键/桶校验。格式20/34/35仍要求完整复制，不能用旧版本冒充格式53。
 
 Worker 重建原生树后重证无副作用/易变的 INNER comparison/Any 或 Cross，以及来源角色；拒绝外连接、存在连接和混合能力。全图另证父输出域完整、无重复和无遗漏的配对。格式53沿用普通叶子的1 MiB预算；region取最高 Task 能力64，文本与Protobuf均沿公共校验，旧Worker拒绝。Task总预算16 MiB、Remote10和恢复权威不变。
-
