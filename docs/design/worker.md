@@ -147,7 +147,7 @@ TaskRuntime 拥有请求去重、排队和状态转换，WorkerServer 驱动执�
 | 服务发布 | WorkerServer 在取消裁决内登记全部 artifact，完成后才报告 succeeded；随后 master 仍须验收并选择 |
 | 成功/失败/取消退出 | 先等待计算、Writer、下载和辅助连接退出，再清理私有输入/半成品；删除失败继续持有暂存额度，取消不删除共享实例 spill 或来源文件 |
 
-Worker 先准备完整文件输入，再开启计算连接；下载与计算阶段不重叠。它不是流式 Exchange，不允许读取未选中生产 Attempt 的活跃通道。读取失败的分类与依赖修复交给[Shuffle/执行契约](distributed-execution.md)。
+Worker 在开启计算连接前建立输入绑定、读者持有和预算预留，不要求所有远端块此时均已下载。远端内存输入可并发预取，普通远端磁盘输入使用有界窗口预取或按需下载；每个块完整下载并通过摘要校验后才可读，Task 发布输出前仍须确认所有选中输入验证完成。原生绑定的 footer/类型预检可能等待多个块，因此不保证任意计划都能让下载与计算重叠。这不允许读取未选中生产 Attempt 的活跃通道；具体读取、排空及失败恢复规则见[Shuffle/执行契约](distributed-execution.md#shuffle-partition-boundaries)。
 
 <a id="task-execution-architecture"></a>
 ### 节点内执行架构与单机 engine 边界
