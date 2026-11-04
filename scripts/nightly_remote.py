@@ -328,9 +328,8 @@ class Deployment:
                  '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
                  '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
-        for phase in ('environment', 'build'):
-            result=self.docker('exec','-w','/work/source',build,*command,'--phase',phase,timeout=30000)
-            (self.directory/(phase+'-prepare.log')).write_text(result)
+        result=self.docker('exec','-w','/work/source',build,*command,'--phase','all',timeout=30000)
+        (self.directory/'build-prepare.log').write_text(result)
         # Compare remote snapshot identity with the sending checkout before packaging.
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')

@@ -176,7 +176,7 @@ class Environment:
         self.extensions = Path(args.extensions_dir).absolute() if args.extensions_dir else self.base / 'extensions-2.0.0'
         self.hudi = self.base / ('hudi-' + fingerprint(root, HUDI_SOURCES)[:12])
         self.oracle = self.base / ('metadata-oracle-' + fingerprint(root, ORACLE_SOURCES)[:12])
-        self.metadata = self.base / 'metadata-build'
+        self.metadata = local_path(root, self.root / Path(getattr(args, 'metadata_build_dir', None) or self.base / 'metadata-build'))
         self.fixture_sources = ['scripts/create_iceberg_fixture.py']
         self.fixture_outputs = ['fixture.txt', 'wrong-field.metadata.json', 'test']
         fixture_key = 'iceberg-fixture-' + fingerprint(root, self.fixture_sources)[:12]
@@ -283,7 +283,7 @@ class Environment:
                 if self.grpc_prefix:
                     print('Reusing verified read-only gRPC: ' + str(self.grpc_prefix), flush=True)
             grpc_pin = load_module(self.root, 'bootstrap_grpc')
-            if not self.grpc_prefix or 'metadata' in features:
+            if not self.grpc_prefix:
                 require(lambda: grpc_pin.verified(self.grpc), 'gRPC source archive/provenance checksums mismatch',
                         lambda: self.bootstrap('bootstrap_grpc.py', ['--destination', self.grpc, '--jobs', str(self.args.build_jobs)]))
             require(lambda: 'duckdb_root' in native_verified or verify_duckdb(self.root, self.duckdb), 'DuckDB C++ archive/library/headers mismatch',
@@ -324,12 +324,8 @@ class Environment:
                 require(lambda: verify_receipt(self.root, self.oracle, ORACLE_SOURCES, ORACLE_OUTPUTS), 'Metadata oracle source/build receipt mismatch',
                         lambda: self.bootstrap('bootstrap_metadata_oracle.py', ['--java-home', home, '--destination', self.oracle]))
         if 'metadata' in features:
-            if prepare:
-                for name in ('iceberg-pinned', 'arrow25', 'metadata-inputs'):
-                    local_path(self.root, self.deps / name)
-                self.bootstrap('bootstrap_iceberg.py', ['--dependencies-only'])
-            else:
-                self.command([sys.executable, self.root / 'scripts/bootstrap_iceberg.py', '--check-only'])
+            from metadata_package import acquire
+            self.metadata_prefix = acquire(self, prepare)
         if 'fixture' in features:
             def prepare_fixture():
                 from bootstrap_provenance import write_receipt
@@ -370,6 +366,7 @@ class Environment:
         from build_cache import launcher
         return {'compiler': path, 'compiler_sha256': digest(path),
                 'compiler_launcher': launcher(self.args.compiler_cache),
+                'debug_link_mode': getattr(self.args, 'debug_link_mode', 'standard'),
                 'build_type': self.args.build_type, 'hudi_bridge': str(self.hudi / 'run'),
                 'environment': {name: os.environ.get(name, '') for name in
                                 ('CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET')}}
@@ -380,12 +377,18 @@ class Environment:
         cache = self.metadata / 'CMakeCache.txt'
         if cache.exists() and ('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(self.root / 'services/catalog')) not in cache.read_text().splitlines():
             raise EnvironmentError('Metadata build belongs to another source checkout')
-        self.bootstrap('bootstrap_iceberg.py', [
-            '--no-prepare', '--configure-only', '--compiler', configuration['compiler'],
-            '--build-type', self.args.build_type, '--build-dir', self.metadata,
-            '--compiler-launcher', configuration['compiler_launcher'],
-            '--hudi-bridge', self.hudi / 'run'])
+        import project_build
+        configure = [sys.executable, self.root / 'scripts/configure_metadata.py',
+                     '--compiler', configuration['compiler'], '--build-type', self.args.build_type,
+                     '--build-dir', self.metadata, '--compiler-launcher', configuration['compiler_launcher'],
+                     '--hudi-bridge', self.hudi / 'run', '--dependency-prefix', self.metadata_prefix]
+        requested = project_build.signature(self.root, configure + [configuration['debug_link_mode']])
+        if not project_build.matches(self.metadata, requested):
+            self.command(configure)
+        else:
+            print('Metadata CMake configuration unchanged; Ninja checks tracked inputs', flush=True)
         self.command(['cmake', '--build', self.metadata, '-j', str(self.args.build_jobs)])
+        project_build.save(self.metadata, requested)
 
     def cmake_arguments(self, features):
         return ['-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
@@ -404,6 +407,8 @@ class Environment:
                  'grpc_commit': load_module(self.root, 'bootstrap_grpc').COMMIT} if 'native' in features else {}
         if 'native' in features:
             paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
+        if 'metadata' in features:
+            paths['metadata_prefix'] = str(self.metadata_prefix)
         for feature, value in [('python', self.python), ('extensions', self.extensions),
                                ('hudi', self.hudi), ('oracle', self.oracle), ('metadata', self.metadata)]:
             if feature in features:
