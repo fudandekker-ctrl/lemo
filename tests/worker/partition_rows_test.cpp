@@ -69,6 +69,11 @@ int main() {
             const auto selection = known.selection(i);
             require(std::vector<uint32_t>(selection.rows,selection.rows+selection.count) == expected[i], "known bucket coverage");
         }
+        const int64_t dictionary[]={2,99,0};const uint32_t selected[]={2,0,2};
+        known.split_partitions(dictionary,3,selected);
+        auto zero=known.selection(0),two=known.selection(2);
+        require(zero.count==2 && zero.rows[0]==0 && zero.rows[1]==2 && two.count==1 && two.rows[0]==1,
+            "selected bucket batch copied, reordered or validated unselected values");
         std::cout << "PASS engine-neutral partition row coverage, stable order, empty/skew and failed-batch isolation\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

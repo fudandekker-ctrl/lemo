@@ -25,12 +25,13 @@ void PartitionRowSplitter::split_hashes(const uint64_t *hashes, uint32_t count) 
     }
     group(count);
 }
-void PartitionRowSplitter::split_partitions(const int64_t *partitions, uint32_t count) {
+void PartitionRowSplitter::split_partitions(const int64_t *partitions, uint32_t count,const uint32_t *selection) {
     begin(partitions, count);
     for (uint32_t row = 0; row < count; ++row) {
-        if (partitions[row] < 0 || static_cast<uint64_t>(partitions[row]) >= partitions_)
+        const auto value=partitions[selection?selection[row]:row];
+        if (value < 0 || static_cast<uint64_t>(value) >= partitions_)
             throw std::invalid_argument("partition ID outside layout");
-        const auto partition = static_cast<uint32_t>(partitions[row]);
+        const auto partition = static_cast<uint32_t>(value);
         row_partitions_[row] = partition;
         ++offsets_[partition + 1];
     }

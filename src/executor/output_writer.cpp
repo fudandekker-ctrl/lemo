@@ -44,7 +44,6 @@ struct ParquetOutputWriter::Impl {
     std::optional<std::filesystem::path> container;
     uint32_t split_capacity = STANDARD_VECTOR_SIZE;
     std::unique_ptr<PartitionRowSplitter> splitter;
-    std::vector<int64_t> range_partitions;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
          std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing)
@@ -203,19 +202,14 @@ struct ParquetOutputWriter::Impl {
             splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(buckets.size()), split_capacity);
         }
         if(direct_buckets){
-            range_partitions.resize(count);
             auto &vector=chunk.data[hash_columns.front()];
             if(vector.GetType()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
             d::UnifiedVectorFormat format;vector.ToUnifiedFormat(chunk.size(),format);
             const auto values=d::UnifiedVectorFormat::GetData<int64_t>(format);
-            for(d::idx_t row=0;row<chunk.size();++row){
-                const auto index=format.sel->get_index(row);
-                if(!format.validity.RowIsValid(index))throw std::invalid_argument("range bucket must be non-NULL BIGINT");
-                const auto bucket=values[index];
-                if(bucket<0 || uint64_t(bucket)>=buckets.size())throw std::invalid_argument("range bucket outside layout");
-                range_partitions[row]=bucket;
-            }
-            splitter->split_partitions(range_partitions.data(), count);
+            if(schema[hash_columns.front()].nullable && format.validity.CanHaveNull())for(d::idx_t row=0;row<chunk.size();++row)
+                if(!format.validity.RowIsValid(format.sel->get_index(row)))
+                    throw std::invalid_argument("range bucket must be non-NULL BIGINT");
+            splitter->split_partitions(values,count,format.sel->data());
         }else{
             d::Vector hashes(d::LogicalType::HASH);
             d::VectorOperations::Hash(chunk.data[hash_columns.front()], hashes, chunk.size());

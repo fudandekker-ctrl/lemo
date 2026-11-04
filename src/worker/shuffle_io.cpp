@@ -168,9 +168,30 @@ BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t by
     : impl_(std::make_unique<Impl>(std::move(root),bytes,std::move(context))) {}
 BroadcastInputCache::~BroadcastInputCache() = default;
 
+std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(NetworkServer &server,
+        const ShuffleReadRequest &request,const std::function<void()> &check) {
+    check();
+    if(request.source.owner.str()!=server.endpoint().str() || request.source.origin!=InputOrigin::ExchangeOutput)return {};
+    try {
+        auto local=server.acquire_local_artifact(request.source.key,request.source.bytes);
+        if(!local)return {};
+        const auto actual=local->sha256.empty() ? fingerprint_local_segment(local->file,local->offset,local->bytes,check) :
+            FileFingerprint{local->bytes,local->sha256};
+        if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
+            throw ShuffleFetchFailure(request.input,"local Shuffle input digest differs from selected output");
+        auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;block->local=std::move(*local);
+        return block;
+    } catch(const Cancelled &) {throw;}
+    catch(const std::bad_alloc &) {throw;}
+    catch(const std::exception &error) {
+        check();if(request.source.fallback_key.empty())throw ShuffleFetchFailure(request.input,error.what());
+        return {};
+    }
+}
+
 std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTask &task, const BroadcastObject &object,
     ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
-    const std::function<void()> &check_cancelled, const LogContext &context) {
+    const std::function<void()> &check_cancelled, const LogContext &context,const LocalShuffleInputResolver &local) {
     check_cancelled();
     if(task.spec.identity.query_id.empty() || object.id.empty() || object.version!=broadcast_version(task,object))
         throw std::invalid_argument("broadcast object requires selected content identity");
@@ -184,7 +205,8 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
     }
     const Impl::Key key{task.spec.identity.query_id,object.id,object.version};
     std::shared_ptr<Impl::Entry> entry;
-    bool created=false;
+    bool created=false,local_checked=!local;
+    std::vector<std::shared_ptr<worker_detail::ShuffleInputBlock>> local_blocks(requests.size());
     {
         std::unique_lock<std::mutex> lock(impl_->mutex);
         if(impl_->stopping)throw Cancelled();
@@ -198,6 +220,13 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
                 entry=found->second;
                 break;
             }
+            if(!local_checked) {
+                // Borrow/check outside the cache lock: cancellation and artifact
+                // lifetime use the Worker's locks, in the established order.
+                lock.unlock();
+                for(size_t i=0;i<requests.size();++i)local_blocks[i]=local(requests[i],check_cancelled);
+                check_cancelled();lock.lock();local_checked=true;continue;
+            }
             if(impl_->next==UINT64_MAX)return {};
             const bool metadata_full=impl_->identity_count()>=4096;
             if(std::count_if(impl_->entries.begin(),impl_->entries.end(),
@@ -209,8 +238,9 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
                 entry->directory=impl_->root/std::to_string(impl_->next++);
                 for(size_t i=0;i<requests.size();++i) {
                     BroadcastInputLease block;
-                    if(memory)block.memory=memory->allocate(requests[i].source.bytes);
-                    if(!block.memory) {
+                    block.local=local_blocks[i];
+                    if(!block.local && memory)block.memory=memory->allocate(requests[i].source.bytes);
+                    if(!block.local && !block.memory) {
                         if(requests[i].source.bytes>UINT64_MAX-entry->disk_bytes)throw std::runtime_error("broadcast byte count overflow");
                         entry->disk_bytes+=requests[i].source.bytes;
                         block.path=entry->directory/(std::to_string(i)+".parquet");
@@ -220,7 +250,7 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
             }
             const bool disk_full=entry && entry->disk_bytes>impl_->capacity-impl_->used;
             const bool wants_memory=entry && memory && std::any_of(entry->blocks.begin(),entry->blocks.end(),
-                [](const auto &block){return !block.memory;});
+                [](const auto &block){return !block.local && !block.memory;});
             const auto victim=std::find_if(impl_->entries.begin(),impl_->entries.end(),[&](const auto &item) {
                 const auto &value=item.second;
                 if(value->loading || value->evicting || value->removing || value.use_count()!=1)return false;
@@ -253,16 +283,19 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
                     std::exception_ptr failure;std::optional<size_t> failed;
                     const auto check=[value] {if(value->cancelled)throw Cancelled();};
                     try {
+                        std::vector<ShuffleReadRequest> remote;
                         for(size_t i=0;i<requests.size();++i) {
-                            check();auto request=requests[i];request.memory=value->blocks[i].memory;
+                            check();if(value->blocks[i].local)continue;
+                            auto request=requests[i];request.memory=value->blocks[i].memory;
                             request.destination=value->blocks[i].path;
-                            try {
-                                if(request.memory)fetch_memory(request,budget,check);
-                                else {
-                                    std::filesystem::create_directories(value->directory);
-                                    auto permit=ShuffleReader{}.fetch(request.input,request.source,request.destination,check,&budget,request.expected_sha256);
-                                }
-                            } catch(const ShuffleFetchFailure &) {failed=i;throw;}
+                            if(!request.memory)std::filesystem::create_directories(value->directory);
+                            remote.push_back(std::move(request));
+                        }
+                        try {ShuffleReader{}.fetch_many(remote,budget,check,{});}
+                        catch(const ShuffleFetchFailure &error) {
+                            const auto found=std::find_if(requests.begin(),requests.end(),[&](const auto &r){return r.input==error.input;});
+                            if(found!=requests.end())failed=std::distance(requests.begin(),found);
+                            throw;
                         }
                         check();
                     } catch(...) {failure=std::current_exception();}
@@ -301,7 +334,7 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
             std::rethrow_exception(failure);
         }
         BroadcastObjectLease result;
-        for(auto block:entry->blocks) {block.hold=entry;block.downloaded=created;result.blocks.push_back(std::move(block));}
+        for(auto block:entry->blocks) {block.hold=entry;block.downloaded=created && !block.local;result.blocks.push_back(std::move(block));}
         lock.unlock();leave();return result;
     } catch(...) {leave();throw;}
 }

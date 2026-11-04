@@ -494,6 +494,14 @@ int main() {
                     "local groups lost its old Worker gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(grouped_task)))==wire,"local groups roundtrip changed fields");
+                auto nested_groups = groups;
+                DataType group_type{TypeKind::InternalStruct};
+                group_type.child_names = {"key"}; group_type.children = {{TypeKind::BigInt}};
+                nested_groups.sources[0].schema[0].type = group_type;
+                nested_groups.output_schema[0].type = group_type;
+                const auto nested_region = make_native_region({{{1,nested_groups,{{1,0,1,{}}}}}},nested_groups.sources);
+                require(native_task_protocol(nested_region)==56,
+                    "nested storage masked the region leaf capability");
                 auto old=wire;old.replace(0,std::string("CSPARK_TASK 56").size(),"CSPARK_TASK 55");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto wrong=groups;wrong.state_codec=true;rejects([&]{validate_native_task_fragment(wrong);});

@@ -164,11 +164,15 @@ NativeQuery shared_union_fixture(const TableCatalog &tables, unsigned mode=0) {
     }
     return query;
 }
-NativeQuery mixed_shared_union_fixture(const TableCatalog &tables,unsigned mode=0) {
+NativeQuery mixed_shared_union_fixture(const TableCatalog &tables,unsigned mode=0,bool unequal=false) {
     auto query=shared_union_fixture(tables,mode==3?2:mode);
     // ((shared UNION ALL independent) UNION ALL shared): the middle Union
     // used to renumber partitions and split one shared producer across Tasks.
     auto independent=query.native_blocks.front();independent.materialized=false;
+    if(unequal) {
+        TableDefinition fixed({},tables.at("r").schema);fixed.snapshot=tables.at("r").snapshot;
+        query.relational->relations.push_back({2,"r","r",fixed});independent.inputs.front().source=2;
+    }
     auto branch=query.native_blocks[2];query.native_blocks[2]=independent;
     query.native_blocks.push_back(branch);
     auto combined=query.native_blocks[3];combined.left=4;combined.right=5;
@@ -181,18 +185,22 @@ NativeQuery mixed_shared_union_fixture(const TableCatalog &tables,unsigned mode=
 }
 void verify_shared_union_execution(const TableCatalog &tables,const fs::path &root,
         WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
-    for(unsigned mode:{0u,1u,2u,3u,4u,5u,6u,7u}) {
-        auto query=mode>=4?mixed_shared_union_fixture(tables,mode-4):shared_union_fixture(tables,mode);auto plan=compile_native_query(query,tables,3);
-        if(mode==1 || mode==5) {
+    for(unsigned mode:{0u,1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u}) {
+        std::cerr<<"RUN shared Union mode="<<mode<<std::endl;
+        auto inputs=tables;if(mode>=12)inputs.at("r").files.resize(3,inputs.at("r").files.front());
+        auto query=mode>=4?mixed_shared_union_fixture(inputs,(mode-4)%4,mode>=8):shared_union_fixture(inputs,mode);
+        auto plan=compile_native_query(query,inputs,3);
+        if(mode%4==1) {
             // Inject a native volatile producer into this compiled topology.
             // NativeQuery's public scalar whitelist need not grow for a fixture.
-            duckdb::DuckDB database(nullptr);duckdb::Connection compiler(database);size_t changed=0;
+            duckdb::DuckDB database(nullptr);duckdb::Connection compiler(database);size_t changed=0;std::optional<uint32_t> producer_identity;
             for(auto &stage:plan.stages) {
                 const auto rewrite=[&](NativeTaskFragment &fragment) {
                     auto region=decode_native_region(fragment);
-                    for(auto &node:region.nodes) if(!changed && node.fragment.sources.size()==1 && node.fragment.sources[0].schema.size()==2 && node.fragment.output_schema.size()==2 &&
+                    for(auto &node:region.nodes) if((!producer_identity || node.identity==*producer_identity) && node.fragment.sources.size()==1 && node.fragment.sources[0].schema.size()==2 && node.fragment.output_schema.size()==2 &&
                         node.fragment.output_schema[1].type.kind==TypeKind::Double &&
                         node.fragment.sources[0].schema[1].type.kind==TypeKind::BigInt) {
+                        producer_identity=node.identity;
                         const auto &source=node.fragment.sources[0];register_native_fragment_source(compiler,native_source_definition(source));
                         auto body=plan_native_query(compiler,test::state_codec_contracts::parse(compiler,
                             "SELECT "+sql_identifier(source.schema[0].name)+" AS "+sql_identifier(node.fragment.output_schema[0].name)+
@@ -203,32 +211,40 @@ void verify_shared_union_execution(const TableCatalog &tables,const fs::path &ro
                 };
                 rewrite(*stage.native_fragment);for(auto &variant:stage.native_variants)rewrite(variant);
             }
-            check(changed==1,"shared Union volatile fixture did not identify one producer");validate_plan(plan);
+            check(changed>=1 && producer_identity,"shared Union volatile fixture did not identify its producer");validate_plan(plan);
         }
-        if(mode<2 || mode==4 || mode==5)check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+        if(mode%4<2)check(plan.stages.size()==1 && plan.stages.front().tasks.size()==(mode>=12?3u:tables.at("l").files.size()),
             "shared Union retained an ordinary intermediate file");
         test::RegisteredCoordinator coordinator(root/("shared-union-"+std::to_string(mode)),{first.endpoint(),second.endpoint()});
         bool failed=false;
         try {
             const auto output=coordinator.execute(plan);
-            check(mode!=2 && mode!=6,"consumed shared Union suppressed producer overflow");
+            check(mode%4!=2,"consumed shared Union suppressed producer overflow");
             const auto scan="read_parquet("+sql_string(output.string())+")";
-            check(db.query("SELECT * FROM "+scan).rows==(mode==3 || mode==7?0u:mode>=4?21u:14u),"shared Union changed bag multiplicity");
+            check(db.query("SELECT * FROM "+scan).rows==(mode%4==3?0u:mode>=12?26u:mode>=8?18u:mode>=4?21u:14u),"shared Union changed bag multiplicity");
+            if(mode==8) {
+                std::string files="[";for(const auto &path:tables.at("l").files){if(files.size()>1)files+=",";files+=sql_string(path.string());}files+="]";
+                const auto expected="SELECT * FROM read_parquet("+files+") UNION ALL SELECT * FROM read_parquet("+
+                    sql_string(tables.at("r").files.front().string())+") UNION ALL SELECT * FROM read_parquet("+files+")";
+                check(db.query("WITH expected AS ("+expected+"), actual AS (SELECT * FROM "+scan+") "
+                    "(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL "
+                    "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)").rows==0,"unequal Union changed the complete row bag");
+            }
             if(mode==1)check(db.query("SELECT v FROM "+scan+" GROUP BY v HAVING count(*)<>2").rows==0,
                 "shared Union evaluated random() separately in each branch");
-            if(mode==5)check(db.query("SELECT v FROM "+scan+" WHERE v<>trunc(v) GROUP BY v HAVING count(*)<>2").rows==0 &&
+            if(mode>=4 && mode%4==1)check(db.query("SELECT v FROM "+scan+" WHERE v<>trunc(v) GROUP BY v HAVING count(*)<>2").rows==0 &&
                 db.query("SELECT * FROM "+scan+" WHERE v<>trunc(v)").rows==14,
                 "mixed shared Union reevaluated its volatile producer or changed independent input");
         } catch(const std::exception &error) {
-            if(mode!=2 && mode!=6)throw;
+            if(mode%4!=2)throw;
             const std::string message=error.what();check(message.find("Overflow")!=std::string::npos || message.find("overflow")!=std::string::npos,
                 "shared Union returned an unrelated failure");failed=true;
         }
-        check(failed==(mode==2 || mode==6),"shared Union changed demand/error semantics");
-        if(mode==0 || mode==4) {
+        check(failed==(mode%4==2),"shared Union changed demand/error semantics");
+        if(mode==0 || mode==4 || mode==8 || mode==12) {
             DuckDBExecutor cancelled((root/("shared-union-cancel-"+std::to_string(mode))).string());size_t batches=0;bool stopped=false;
             const auto fragment=*plan.stages.front().native_fragment;
-            check(fragment.sources.size()==(mode==4?2u:1u),"shared Union cancellation source domain changed");
+            check(fragment.sources.size()==(mode>=4?2u:1u),"shared Union cancellation source domain changed");
             DuckDBPlan native{[&](duckdb::Connection &connection) {
                 std::vector<NativeFileInput> inputs;
                 for(const auto &source:fragment.sources)inputs.push_back({source.port,{tables.at("l").files.front().string()},false,{}});
@@ -308,6 +324,11 @@ void verify_default_execution_regions(const TableCatalog &tables) {
         auto rdds=p::lower_physical_partitions(prepared);
         check(rdds.output({description.id,0}).concatenated_inputs,
             "shared Union treated a direct Shuffle input as a one-to-one narrow read");
+    }
+    {
+        auto plan=compile_native_query(mixed_shared_union_fixture(tables,0,true),tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "unequal shared Union retained non-Shuffle materialization");
     }
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
@@ -1506,7 +1527,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     auto query = test::scan_query_fixture("l",tables.at("l"));
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,true}};
     PhysicalBuildOptions options; options.range_sort = true; options.buckets = 3;
-    reject_changed_computation<p::RangeSummaryNode>(query,tables,p::PhysicalNodeKind::RangeSummary,
+    reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
         [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range summary key proof",false,options);
     reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
         [](auto &spec) { ++spec.bounds.value; },"Range Bounds identity",false,options);
@@ -1517,11 +1538,13 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::RangeRouteNode>(query,tables,p::PhysicalNodeKind::RangeRoute,
         [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range Route NULL order",false,options);
     auto build = build_native_physical_query(query,tables,options);
-    for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::RangeBounds) {
+    for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::RangeBounds &&
+        dynamic_cast<const p::RangeBoundsNode &>(*entry.second).parameters().phase==p::BoundsPhase::Final) {
         const auto &gather=build.plan.plan().node(entry.second->inputs().front().producer.node);
         check(gather.kind()==p::PhysicalNodeKind::Exchange &&
             dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
-            build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeSummary,
+            build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
+            dynamic_cast<const p::RangeBoundsNode &>(build.plan.plan().node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
             "Range boundary construction gathers original rows instead of local extrema");
     }
     auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
@@ -2841,7 +2864,9 @@ int main(int argc,char **argv) {
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,left,right);
-        else { verify_default_execution_regions(tables); verify_shared_region_execution(root); scenarios = make_pipeline_basic_scenarios(tables,left); }
+        else { verify_default_execution_regions(tables); verify_shared_region_execution(root);
+            std::cerr<<"RUN basic scenario construction"<<std::endl;
+            scenarios = make_pipeline_basic_scenarios(tables,left); }
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

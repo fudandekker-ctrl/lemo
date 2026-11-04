@@ -304,7 +304,7 @@ Task 的输入由 WorkerServer 准备文件或固定 URI，`TaskInputBinding` �
 
 `worker/shuffle_io` 的 `materialize_shuffle_outputs` 在 Task 本地验收后、远程对象发布前，默认保留直接写出的桶文件；Worker 启动时显式选择 Consolidated 才将多桶 Hash/Range 端口的完整 Parquet payload 顺序合并为每端口一个容器。Worker Entry 持有按 manifest 下标排列的文件/offset/bytes 索引，Master 的选中块身份与 wire 不变；通用 transport 只提供不可变文件区间的 artifact 登记，不解释 Shuffle。Worker 摘要与结果保留读取同一索引，结果租约固定容器 inode 并按整个容器保守计费；查询关闭沿原发送/元数据读者排空后回收。详细布局、流式预留及限制见[Shuffle 设计](../design/distributed-execution.md#shuffle-materialization)。
 
-后续 Reader 的批次并发和 Worker 级读取/暂存许可属于同一 worker/shuffle_io；WorkerServer 组织输入索引、计量及任务退出后的私有输入清理。通用 RpcClient 只增加分块取消回调，不依赖 Worker 状态。当前并发交接及未验证边界见[主链路推进](../work-items/distributed-batch-execution.md)。
+后续 Reader 的批次并发和 Worker 级读取/暂存许可属于同一 worker/shuffle_io；WorkerServer 组织输入索引、计量及任务退出后的私有输入清理；普通 Shuffle 与广播由 worker/shuffle_io 统一核对并借用本地 artifact，广播缓存仍拥有完整对象介质和退役生命周期。通用 RpcClient 只增加分块取消回调，不依赖 Worker 状态。当前并发交接及未验证边界见[主链路推进](../work-items/distributed-batch-execution.md)。
 
 ### Worker 失联与输出失效
 

@@ -89,6 +89,41 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
         require(std::chrono::steady_clock::now()<until,"broadcast query did not close");
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    auto local=task;local.spec.identity={"local-broadcast-close",1,0,0};
+    local.spec.inputs={{{},0,"file://"+selected.string()}};local.files={{}};
+    local.input_sha256.clear();local.broadcast_inputs.clear();local.broadcasts.clear();
+    const auto await_local=[&](const RemoteTask &request) {
+        client.submit(worker.incarnation(),request);
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            const auto status=client.status(worker.incarnation(),request.spec.identity);
+            if(terminal_task_status(status.state)) {
+                require(status.state=="succeeded" && status.result.has_value(),
+                    ("same-Worker broadcast failed: "+status.detail).c_str());
+                return *status.result;
+            }
+            require(std::chrono::steady_clock::now()<limit,"same-Worker broadcast did not finish");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    const auto produced=await_local(local);
+    const auto hashes=client.output_hashes(worker.incarnation(),produced);
+    auto consumer=local;consumer.spec.identity.stage_id=2;
+    consumer.spec.inputs={{"/network/local-broadcast.parquet",produced.outputs.at(0).bytes}};
+    consumer.files={{worker.endpoint(),remote_task_key(local.spec.identity)+"-port-0-part-0",
+        produced.outputs.at(0).bytes,{},{},InputOrigin::ExchangeOutput}};
+    consumer.input_sha256={{0,hashes.at(0)}};consumer.broadcast_inputs=consumer.input_sha256;
+    auto local_object=object;local_object.blocks={{0,local.spec.identity,worker.incarnation(),0,0}};
+    local_object.version=broadcast_version(consumer,local_object);consumer.broadcasts={local_object};
+    const auto before=client.stats().files_sent;
+    const auto consumed=await_local(consumer);
+    require(consumed.outputs.at(0).rows==1 && client.stats().files_sent==before,
+        "same-Worker broadcast copied bytes through Download");
+    const auto close_until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!client.close_query(worker.incarnation(),local.spec.identity.query_id)) {
+        require(std::chrono::steady_clock::now()<close_until,"local broadcast reader lease prevented query cleanup");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 void broadcast_object_contract(const std::filesystem::path &directory) {
     const auto payload=directory/"broadcast-object-payload";
@@ -126,6 +161,47 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     // Destroy is exact-version scoped; an earlier valid version is unaffected.
     auto old=cache.acquire(task,object,budget,memory,[]{});require(bool(old),"destroy crossed materialization versions");
     old.reset();reloaded.reset();require(cache.release_query("object-query") && memory->used()==0,"query did not release broadcasts");
+    {
+        producer.publish_segments({{"local-payload",payload,0,proof.bytes,{},proof.sha256}});
+        auto local_task=task;local_task.files[0].key="local-payload";
+        auto local_object=object;local_object.version=broadcast_version(local_task,local_object);
+        BroadcastInputCache local_cache(directory/"broadcast-local",0);
+        const LocalShuffleInputResolver resolve=[&](const auto &request,const auto &check) {
+            return borrow_local_shuffle_input(producer,request,check);
+        };
+        auto first=local_cache.acquire(local_task,local_object,budget,memory,[]{},{},resolve);
+        auto second=local_cache.acquire(local_task,local_object,budget,memory,[]{},{},resolve);
+        require(first && second && first->blocks[0].local && first->blocks[0].local==second->blocks[0].local &&
+            !first->blocks[0].memory && first->blocks[0].path.empty() && !first->blocks[0].downloaded && memory->used()==0,
+            "same-Worker broadcast copied its immutable payload");
+        require(!producer.erase_artifacts("local-payload"),"broadcast did not retain its local artifact reader");
+        require(!local_cache.destroy("object-query",local_object.id,local_object.version),"broadcast destroy ignored active local readers");
+        bool retired=false;
+        try {local_cache.acquire(local_task,local_object,budget,memory,[]{},{},resolve);}
+        catch(const std::runtime_error &error){retired=std::string(error.what())=="broadcast object version retired";}
+        require(retired,"local broadcast bypassed the destroyed-version fence");
+        first.reset();second.reset();require(local_cache.reap_failed() && producer.erase_artifacts("local-payload"),
+            "local broadcast retained artifact readers after its final consumer");
+        const auto corrupt=directory/"broadcast-local-corrupt";{std::ofstream out(corrupt);out<<"shared-payloae";}
+        const auto corrupt_proof=fingerprint_local_file(corrupt);
+        producer.publish_segments({{"local-bad",corrupt,0,proof.bytes,{},corrupt_proof.sha256}});
+        auto bad=local_task;bad.files[0].key="local-bad";
+        auto bad_object=local_object;++bad_object.blocks[0].producer.attempt_id;bad_object.version=broadcast_version(bad,bad_object);
+        bool failed=false;
+        try {local_cache.acquire(bad,bad_object,budget,memory,[]{},{},resolve);}
+        catch(const ShuffleFetchFailure &error){failed=error.input==0;}
+        require(failed,"local broadcast accepted an incorrect selected digest");
+        NetworkServer mirror({"127.0.0.1",0},"127.0.0.1",directory/"broadcast-local-mirror");
+        mirror.publish("good",payload);mirror.start();
+        bad.files[0].fallback=mirror.endpoint();bad.files[0].fallback_key="good";
+        bad_object.version=broadcast_version(bad,bad_object);
+        auto fallback=local_cache.acquire(bad,bad_object,budget,memory,[]{},{},resolve);
+        require(fallback && !fallback->blocks[0].local && fallback->blocks[0].memory &&
+            std::string(fallback->blocks[0].memory->memory.get(),proof.bytes)=="shared-payload",
+            "local broadcast failure did not preserve selected-block fallback");
+        fallback.reset();require(local_cache.release_query("object-query"),"local broadcast fallback did not drain");
+        mirror.stop();mirror.join();
+    }
     {
         BroadcastInputCache complete(directory/"broadcast-complete",proof.bytes);
         auto multi=task;multi.files.push_back(task.files[0]);multi.input_sha256.emplace(1,std::string(64,'0'));

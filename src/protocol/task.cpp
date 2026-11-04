@@ -751,15 +751,19 @@ uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
     const auto nested = [](const Schema &schema) {
         return std::any_of(schema.begin(), schema.end(), [](const auto &field) { return internal_storage_type(field.type); });
     };
-    if (nested(fragment.output_schema) || std::any_of(fragment.sources.begin(), fragment.sources.end(),
-        [&](const auto &source) { return nested(source.schema); })) return 41;
+    const bool nested_storage = nested(fragment.output_schema) || std::any_of(fragment.sources.begin(), fragment.sources.end(),
+        [&](const auto &source) { return nested(source.schema); });
+    if (is_native_region(fragment)) {
+        uint32_t required = nested_storage ? 41 : 36;
+        for (const auto &node : decode_native_region(fragment).nodes)
+            required = std::max(required, native_task_protocol(node.fragment));
+        return required;
+    }
+    if (nested_storage) return 41;
     if(fragment.format_version==30)return 40;
     if(fragment.format_version==29)return 39;
     if(fragment.format_version==28)return 38;
     if(fragment.partition_pairs)return 37;
-    if (is_native_region(fragment)) {
-        uint32_t required=36;for(const auto &node:decode_native_region(fragment).nodes)required=std::max(required,native_task_protocol(node.fragment));return required;
-    }
     if(fragment.format_version==25)return 35;
     if (fragment.partitioning.scope == NativePartitionScope::HashAggregate && fragment.partitioning.keys.size() > 1) return 34;
     return fragment.format_version==24?33:fragment.format_version==23?32:fragment.format_version==22?31:fragment.format_version==21?30:fragment.format_version==20?29:fragment.format_version==19?28:fragment.format_version==17?26:fragment.format_version==16?24:fragment.format_version==15?22:fragment.format_version==14?21:fragment.format_version==13?20:fragment.format_version==12?19:fragment.format_version==11?18:fragment.format_version==10?16:fragment.format_version==9?15:fragment.format_version==8?14:fragment.format_version==7?13:fragment.format_version==6?12:fragment.format_version==5?11:fragment.format_version==4?10:fragment.format_version==3?9:fragment.partitioning.scope==NativePartitionScope::HashAggregate?8:fragment.format_version==2?7:6;

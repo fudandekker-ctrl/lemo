@@ -514,7 +514,7 @@ ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选
 
 scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
 
-UnionLocal 可读取独立 Source，或经过完整任务域/同 Task ID/单父分区证明的 Narrow 输入；后者用于共享祖先的逐分区 Union。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
+UnionLocal 可读取独立 Source，或经过完整父任务域覆盖/同 Task ID/单父分区证明的 Narrow 输入；后者用于含共享引用的逐分区 Union；父域可为输出域的子集，缺失分支显式使用带类型的空 Source，不能伪造父块或复制父求值。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
 
 ExecutionPlan 不接纳 read_group、Shuffle／Gather，也不据此接通任意共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。同域共享 Union 使用逐分区对应；其余 Union 保留逐分支拼域，Task 变体和恢复权威保持既有合同。
 
@@ -601,3 +601,15 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 region V3 在拓扑节点后保存 `outputs` 和 `(port,node)`；首项必须是 port=0，端口与节点唯一，覆盖所有 Task 输出。每个输出独立匹配叶节点 Schema、布局和桶域；内部引用或输出重复消费同一节点时必须声明共享。V1/V2 仍表示末节点单输出，固定 native build 围栏阻止与旧 Worker 混用。编译校验可展开为独立证明节点，运行时保持一个原生共享 CTE 图，各 Shuffle sink 直接消费借用批次。任一 sink 失败不得发布其余端口，取消中断同一连接；见[共享计算合同](../../work-items/native-task-multi-output.md)。
 
 Range role 新增 PartialBounds=3、FinalBounds=4，scope 新增 RangePartialBounds=18。前者在每个原始分区以原生 MIN/MAX 产生两列摘要，Gather 仅收摘要；后者合并后 Broadcast。Route 必须证明摘要与回放数据来自同一求值，不用重新计算原表达式代替。
+
+## 格式32：带内部值载荷的局部 TopN（Task42）
+
+Local、零 offset、非空完整排序键、单来源 RowLocal 和 state_codec 必须同时成立。Worker 从真实 LogicalTopN 重证界值及列位置；外部投影只可按原位置保留全部直接字段，不允许重排、丢列或新增计算。计算片段保持原生类型，存储适配沿既有 Task I/O，不插入 pack/unpack。HUGEINT/UHUGEINT 排序要求独立计算类型及冻结来源证明。唯一 Gather/Global 配对、候选上界、相同键/Schema 和完整生产者覆盖保持不变，不能降为格式5规避新能力门禁。
+
+## Task43：完整计算类型的 Range
+
+格式33携带 `key_type_identity`，允许完整多键桶内排序及原生私有值载荷；格式45进一步证明输出字段位置。Partial/Final Bounds 沿主线已有角色3/4和 scope18/Single，分别执行逐原分区 MIN/MAX 及完整摘要 MIN(low)/MAX(high)。输入和 Route 必须引用相同已物化数据，Worker 从真实表达式核对字段和类型；路由由列批次 Shuffle writer 完成。旧格式19的标量合同保留，不能携带新增类型签名或借旧能力取得多键/私有值资格。
+
+## 格式34至42：分区执行扩展
+
+格式34/Task44 与私有值格式35/Task45承接保留侧分区的确定性非等值/Any Join；完整 build 和保留侧方向从真实树重证。格式36/Task46承接按 DISTINCT ON 目标键聚集完整组后的原生有序 FIRST，不以输出排序代替选行顺序。格式39/Task49 与40/Task50只接独立单来源 RowLocal 的局部 Order/有限候选 Limit。格式41/Task51 与42/Task52只接已证明的内置三 BIGINT generate_series 逐种子分区；全输入连续 ordinality 仍须完整域，不能逐 Task 重置。私有值变体仍执行完整类型与来源检查；所有新叶子嵌入 region 时提升最低 Task 能力。格式37/38的闭合子查询合同见上文。

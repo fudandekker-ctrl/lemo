@@ -11,8 +11,14 @@
 #include <duckdb/planner/planner.hpp>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/state.hpp"
+#include <duckdb/common/multi_file/multi_file_states.hpp>
 #include "row_domains.hpp"
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context_state.hpp>
@@ -511,63 +517,92 @@ NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const Nativ
     return result;
 }
 namespace {
-d::unique_ptr<d::QueryNode> file_query(d::Connection &connection,const NativeFragmentSource &definition,const NativeFileInput *input) {
-    d::unique_ptr<d::QueryNode> query;
-    if (input->empty) {
-        auto select = d::make_uniq<d::SelectNode>();
-        select->from_table = d::make_uniq<d::EmptyTableRef>();
-        select->where_clause = d::ConstantExpression::Boolean(false);
-        for (size_t i = 0; i < definition.types.size(); ++i) {
-            auto expression = d::ConstantExpression::FromValue(d::Value(definition.types[i]));
-            expression->SetAlias(d::Identifier(definition.names[i]));
-            select->select_list.push_back(std::move(expression));
-        }
-        query = std::move(select);
-    } else {
-        const bool ranged=std::any_of(input->ranges.begin(),input->ranges.end(),[](const auto &range){return bool(range);});
-        d::vector<d::Value> paths;
-        std::vector<d::shared_ptr<d::Relation>> parts;
-        for(size_t index=0;index<input->locations.size();++index) {
-            const auto &path=input->locations[index];
-            if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
-            const auto range=input->ranges.empty()?std::optional<ParquetReadRange>{}:input->ranges[index];
-            d::named_parameter_map_t options;
-            if(range) {
-                for(const auto &name:definition.names) {
-                    auto folded=name;for(auto &c:folded)if(c>='A' && c<='Z')c=char(c-'A'+'a');
-                    if(folded=="file_row_number")throw std::invalid_argument("native range ordinal name collision");
-                }
-                options["file_row_number"]=d::Value::BOOLEAN(true);
-            }
-            auto part=connection.TableFunction("read_parquet",{d::Value(path)},options);
-            const auto &columns=part->Columns();
-            if(columns.size()!=definition.types.size()+(range?1:0))throw std::invalid_argument("native file physical schema width mismatch");
-            for(size_t column=0;column<definition.types.size();++column)
-                if(columns[column].Name()!=definition.names[column] || columns[column].Type()!=definition.types[column])
-                    throw std::invalid_argument("native file physical schema mismatch");
-            if(range) {
-                part=part->Filter("file_row_number >= "+std::to_string(range->begin)+" AND file_row_number < "+std::to_string(range->end));
-                std::string projection;
-                for(const auto &name:definition.names){if(!projection.empty())projection+=", ";projection+=sql_identifier(name);}
-                part=part->Project(projection);
-            }
-            if(ranged)parts.push_back(std::move(part));
-            paths.emplace_back(path);
-        }
-        if(ranged) {
-            while(parts.size()>1) {
-                const auto count=parts.size();
-                for(size_t index=0;index<count;index+=2)
-                    parts[index/2]=index+1<count?parts[index]->Union(parts[index+1]):std::move(parts[index]);
-                parts.resize((count+1)/2);
-            }
-            query=parts.front()->GetQueryNode();
-        } else query=connection.TableFunction("read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(paths))})->GetQueryNode();
+// Construct only an AST. TableFunctionRelation normally binds eagerly in its
+// constructor; the caller below owns the single explicit native bind.
+d::unique_ptr<d::QueryNode> parquet_query(d::Connection &connection,const std::string &path,bool ranged) {
+    if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
+    d::named_parameter_map_t options;if(ranged)options["file_row_number"]=d::Value::BOOLEAN(true);
+    d::TableFunctionRelation relation(connection.context,"read_parquet",{d::Value(path)},std::move(options),nullptr,false);
+    return relation.GetQueryNode();
+}
+d::unique_ptr<d::QueryNode> parquet_collection_query(d::Connection &connection,const std::vector<std::string> &paths) {
+    d::vector<d::Value> values;
+    for(const auto &path:paths) {
+        if(path.empty() || path.find('\0')!=std::string::npos)throw std::invalid_argument("invalid native file location");
+        values.emplace_back(path);
     }
-    return query;
+    d::TableFunctionRelation relation(connection.context,"read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(values))},nullptr,false);
+    return relation.GetQueryNode();
+}
+d::unique_ptr<d::QueryNode> empty_file_query(const NativeFragmentSource &definition) {
+    auto select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::EmptyTableRef>();
+    select->where_clause=d::ConstantExpression::Boolean(false);
+    for(size_t i=0;i<definition.types.size();++i) {
+        auto value=d::ConstantExpression::FromValue(d::Value(definition.types[i]));
+        value->SetAlias(d::Identifier(definition.names[i]));select->select_list.push_back(std::move(value));
+    }
+    return std::move(select);
+}
+void check_file_columns(const NativeFragmentSource &definition,const d::BoundStatement &bound,bool ranged,bool storage) {
+    if(bound.types.size()!=definition.types.size()+(ranged?1:0))throw std::invalid_argument("native file physical schema width mismatch");
+    for(size_t column=0;column<definition.types.size();++column) {
+        const auto expected=storage?native_boundary_storage_type(definition.types[column]):definition.types[column];
+        if(bound.names[column]!=d::Identifier(definition.names[column]) || !bound.types[column].EqualsIncludingCollation(expected))
+            throw std::invalid_argument("native file physical schema mismatch");
+    }
+}
+std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const NativeFragmentSource &definition,
+        const NativeFileInput &input) {
+    auto result=std::make_shared<NativeLogicalPlan>();
+    connection.context->RunFunctionInTransaction([&] {
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        d::vector<d::unique_ptr<d::LogicalOperator>> parts;
+        const bool ranged=std::any_of(input.ranges.begin(),input.ranges.end(),[](const auto &range){return bool(range);});
+        for(size_t file=0;file<input.locations.size();++file) {
+            const auto range=input.ranges.empty()?std::optional<ParquetReadRange>{}:input.ranges[file];
+            if(range)for(auto name:definition.names) {
+                for(auto &c:name)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+                if(name=="file_row_number")throw std::invalid_argument("native range ordinal name collision");
+            }
+            auto query=parquet_query(connection,input.locations[file],bool(range));
+            auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
+            check_file_columns(definition,bound,bool(range),false);bound.plan->ResolveOperatorTypes();
+            if(range) {
+                const auto bindings=bound.plan->GetColumnBindings();
+                auto filter=d::make_uniq<d::LogicalFilter>();
+                filter->expressions.push_back(d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+                    d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings.back()),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(range->begin))));
+                filter->expressions.push_back(d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN,
+                    d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings.back()),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(range->end))));
+                filter->children.push_back(std::move(bound.plan));
+                d::vector<d::unique_ptr<d::Expression>> columns;
+                for(size_t column=0;column<definition.types.size();++column)
+                    columns.push_back(d::make_uniq<d::BoundColumnRefExpression>(definition.types[column],bindings[column]));
+                auto project=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(columns));
+                project->children.push_back(std::move(filter));bound.plan=std::move(project);
+            }
+            if(ranged || input.locations.size()==1)parts.push_back(std::move(bound.plan));
+        }
+        // Keep one native multi-file source for whole-file collections. The
+        // separate full-schema preflight prevents silent casts/hiding a later
+        // file's columns; do not replace native multi-file scheduling with N
+        // execution branches merely to share its binding metadata.
+        if(!ranged && input.locations.size()>1) {
+            auto query=parquet_collection_query(connection,input.locations);
+            auto child=d::Binder::CreateBinder(*connection.context,binder.get());auto bound=child->Bind(*query);
+            check_file_columns(definition,bound,false,false);result->root=std::move(bound.plan);
+        } else if(parts.size()==1)result->root=std::move(parts.front());
+        else result->root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),definition.types.size(),
+            std::move(parts),d::LogicalOperatorType::LOGICAL_UNION,true);
+        result->root->ResolveOperatorTypes();result->types=result->root->types;
+        for(const auto &name:definition.names)result->names.emplace_back(name);
+    });
+    return result;
 }
 std::string read_boundary_metadata(d::Connection &connection, const std::string &path, d::ClientContext &owner) {
-    auto result = connection.TableFunction("parquet_kv_metadata", {d::Value(path)})->Execute();
+    auto result=connection.TableFunction("parquet_kv_metadata",{d::Value(path)})->Execute();
     if (result->HasError()) throw std::invalid_argument(result->GetError());
     std::string metadata;
     bool found = false;
@@ -599,6 +634,7 @@ struct ParquetScanLocal : d::LocalTableFunctionState {
     d::unique_ptr<d::DataChunk> decoded;
     std::unique_ptr<NativeBoundaryDecoder> decoder;
     std::vector<uint64_t> passthrough;
+    d::vector<d::column_t> output_columns;
 };
 // Delegate only the native Parquet source callbacks. Filters/Union/range
 // predicates stay in the caller's ordinary native logical pipeline.
@@ -609,7 +645,7 @@ struct FileScan : NativeInputScan {
     std::shared_ptr<const NativeBoundaryDecoder> decoder;
     FileScan(std::shared_ptr<ParquetScanBinding> value,std::vector<d::LogicalType> business,
              std::shared_ptr<const NativeBoundaryDecoder> verified)
-        : binding(std::move(value)),data(std::move(binding->data)),types(std::move(business)),decoder(std::move(verified)) {}
+        : binding(std::move(value)),data(binding->data->Copy()),types(std::move(business)),decoder(std::move(verified)) {}
     d::TableFunctionInitInput forward(d::TableFunctionInitInput &input) {
         return {data.get(),input.column_indexes,input.projection_ids,input.filters,input.sample_options,input.op};
     }
@@ -622,7 +658,20 @@ struct FileScan : NativeInputScan {
         local->native=binding->function.init_local(context,native,global);
         std::vector<uint64_t> columns;
         d::vector<d::LogicalType> wire;
-        for(auto column : input.column_ids) {
+        // Parquet can retain the full scan order when no column is removed,
+        // even if the caller's final projection is a permutation of that order.
+        auto projected = global->Cast<d::MultiFileGlobalState>().projection_ids;
+        if (projected.empty()) for (size_t i=0;i<input.column_ids.size();++i) projected.push_back(i);
+        auto requested = input.projection_ids;
+        if (requested.empty()) for (size_t i=0;i<input.column_ids.size();++i) requested.push_back(i);
+        for (auto ordinal : requested) {
+            const auto found=std::find(projected.begin(),projected.end(),ordinal);
+            if (found==projected.end()) throw std::invalid_argument("native file scan removed a requested column");
+            local->output_columns.push_back(static_cast<d::column_t>(found-projected.begin()));
+        }
+        for (auto ordinal : projected) {
+            if (ordinal>=input.column_ids.size()) throw std::invalid_argument("native file scan projection outside input");
+            const auto column=input.column_ids[ordinal];
             const bool extra=column!=d::COLUMN_IDENTIFIER_ROW_ID && column>=types.size();
             columns.push_back(extra?d::COLUMN_IDENTIFIER_ROW_ID:column);
             local->passthrough.push_back(extra);
@@ -641,7 +690,7 @@ struct FileScan : NativeInputScan {
         if(!local.wire.size())return;
         local.decoded=local.decoder->decode(local.wire);
         for(size_t i=0;i<local.passthrough.size();++i)if(local.passthrough[i])local.decoded->data[i].Reference(local.wire.data[i]);
-        output.Reference(*local.decoded);
+        output.ReferenceColumns(*local.decoded,local.output_columns);
     }
 };
 d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const NativeFragmentSource &definition,
@@ -655,58 +704,39 @@ d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const N
         }
         runtime.names.push_back("file_row_number");runtime.types.push_back(d::LogicalType::BIGINT);
     }
-    std::vector<std::shared_ptr<d::QueryNode>> queries;
-    std::vector<std::shared_ptr<const NativeBoundaryDecoder>> identities;
     std::vector<std::string> metadata;
-    for(const auto &path : input.locations)metadata.push_back(read_boundary_metadata(connection,path,*connection.context));
-    if(!ranged && input.locations.size()>1)for(const auto &path : input.locations) {
-        auto relation=connection.TableFunction("read_parquet",{d::Value(path)});
-        const auto &columns=relation->Columns();
-        if(columns.size()!=definition.types.size())throw std::invalid_argument("native file physical schema width mismatch");
-        for(size_t i=0;i<columns.size();++i)if(columns[i].Name()!=d::Identifier(definition.names[i]) ||
-            columns[i].Type()!=native_boundary_storage_type(definition.types[i]))
-            throw std::invalid_argument("native file physical schema mismatch");
+    for(const auto &path:input.locations)metadata.push_back(read_boundary_metadata(connection,path,*connection.context));
+    std::vector<uint64_t> columns;for(size_t i=0;i<definition.types.size();++i)columns.push_back(i);
+    auto verified=std::make_shared<const NativeBoundaryDecoder>(definition.types,columns,metadata);
+    std::vector<std::shared_ptr<ParquetScanBinding>> scans;
+    if(!ranged && input.locations.size()>1)for(const auto &path:input.locations) {
+        auto query=parquet_query(connection,path,false);
+        connection.context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*connection.context);auto bound=binder->Bind(*query);
+            check_file_columns(definition,bound,false,true);
+        });
     }
     const size_t count=ranged?input.locations.size():1;
     for(size_t part=0;part<count;++part) {
-        d::vector<d::Value> paths;
-        if(ranged)paths.emplace_back(input.locations[part]);
-        else for(const auto &path : input.locations)paths.emplace_back(path);
-        d::named_parameter_map_t options;if(ranged)options["file_row_number"]=d::Value::BOOLEAN(true);
-        auto query=connection.TableFunction("read_parquet",{d::Value::LIST(d::LogicalType::VARCHAR,std::move(paths))},options)->GetQueryNode();
+        auto query=ranged?parquet_query(connection,input.locations[part],true):parquet_collection_query(connection,input.locations);
+        auto scan=std::make_shared<ParquetScanBinding>();
         connection.context->RunFunctionInTransaction([&] {
-            auto binder=d::Binder::CreateBinder(*connection.context);auto copy=query->Copy();auto bound=binder->Bind(*copy);
+            auto binder=d::Binder::CreateBinder(*connection.context);auto bound=binder->Bind(*query);
+            check_file_columns(definition,bound,ranged,true);
             auto *op=bound.plan.get();
             while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children.front().get();
             if(op->type!=d::LogicalOperatorType::LOGICAL_GET)throw std::invalid_argument("native Parquet source binding shape");
-            auto &get=op->Cast<d::LogicalGet>();
-            if(get.returned_types.size()!=runtime.types.size())throw std::invalid_argument("native file physical schema width mismatch");
-            for(size_t column=0;column<runtime.types.size();++column)
-                if(get.names[column]!=d::Identifier(runtime.names[column]) ||
-                    get.returned_types[column]!=native_boundary_storage_type(runtime.types[column]))
-                    throw std::invalid_argument("native file physical schema mismatch");
+            auto &get=op->Cast<d::LogicalGet>();scan->function=get.function;
+            scan->data=get.bind_data->Copy();
+            scan->types=get.returned_types;
         });
-        std::vector<uint64_t> columns;
-        for(size_t column=0;column<definition.types.size();++column)columns.push_back(column);
-        auto verified=std::make_shared<const NativeBoundaryDecoder>(definition.types,columns,
-            ranged?std::vector<std::string>{metadata[part]}:metadata);
-        queries.emplace_back(query.release());identities.push_back(std::move(verified));
+        scans.push_back(std::move(scan));
     }
-    // Validate the full native identity before projection or reading any data.
-    // Each immutable full identity was checked once above, before projection.
-    register_native_fragment_input(connection,runtime,[queries,identities,types=definition.types](d::ClientContext &owner,uint64_t slice) {
-        if(slice>=queries.size())throw std::invalid_argument("native file slice outside binding");
-        auto scan=std::make_shared<ParquetScanBinding>();
-        // Bind only the fixed Parquet source in the executing context's active
-        // transaction. No second connection, Submit/Fetch or data pipeline.
-        {
-            auto binder=d::Binder::CreateBinder(owner);auto query=queries[slice]->Copy();auto bound=binder->Bind(*query);
-            auto *op=bound.plan.get();
-            while(op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)op=op->children[0].get();
-            if(op->type!=d::LogicalOperatorType::LOGICAL_GET)throw std::invalid_argument("native Parquet runtime binding shape");
-            auto &get=op->Cast<d::LogicalGet>();scan->function=get.function;scan->data=std::move(get.bind_data);scan->types=get.returned_types;
-        }
-        return std::make_shared<FileScan>(std::move(scan),types,identities[slice]);
+    register_native_fragment_input(connection,runtime,[scans,verified,types=definition.types](d::ClientContext &,uint64_t slice) {
+        if(slice>=scans.size())throw std::invalid_argument("native file slice outside binding");
+        // Native FunctionData::Copy makes independent scan state without a
+        // second bind. All files/types/identities were checked before projection.
+        return std::make_shared<FileScan>(scans[slice],types,verified);
     });
     std::vector<d::unique_ptr<d::QueryNode>> parts;
     for(size_t part=0;part<count;++part) {
@@ -766,11 +796,12 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
             throw std::invalid_argument("native range binding count mismatch");
         for(const auto &range:input->ranges)if(range && (input->empty || range->begin>=range->end || range->end>uint64_t(INT64_MAX)))
             throw std::invalid_argument("invalid native range binding");
-        d::unique_ptr<d::QueryNode> query;
-        if(!input->empty && std::any_of(definition.types.begin(),definition.types.end(),native_value_codec_type))
-            query=private_file_query(connection,definition,*input);
-        else query=file_query(connection,definition,input);
-        bindings.push_back({std::move(definition), std::move(query)});
+        NativeFragmentInput binding;binding.source=definition;
+        if(input->empty)binding.query=empty_file_query(definition);
+        else if(std::any_of(definition.types.begin(),definition.types.end(),native_value_codec_type))
+            binding.query=private_file_query(connection,definition,*input);
+        else binding.logical=file_plan(connection,definition,*input);
+        bindings.push_back(std::move(binding));
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");
     auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);

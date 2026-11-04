@@ -80,6 +80,8 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 
 私有列身份在固定输入绑定时按文件验证一次；线程局部 Decoder 只从已验证完整类型布局投影列，不重复序列化/反序列化元信息。输出批次的类型与 NOT NULL 合同由 Parquet Writer 单点校验，片段外层不重复扫描；原生类型适配、NULL 检查及错误/取消仍保留。
 
+STRUCT 容器使用固定 DuckDB 2.0.0 `VectorStructBuffer(vector<Vector>, capacity_t)` 直接接收适配子列，不先按完整类型/行数分配所有叶缓冲再替换。已核对 `Vector::Initialize`、两种 `VectorStructBuffer` 构造器及现有 STRUCT/NULL 合同；无父 NULL 掩码的普通叶列保持借用，UINT128 转换与父 NULL 下的叶有效位规范化仍按原规则复制。`native_state_codec` 增加 32 列×2048 行的输入/编码/恢复叶指针与值检查，并保留嵌套、字典、父 NULL 和跨批次验证；不据此宣称端到端 CPU 或 RSS 收益。
+
 ## FILTER、去重及权限
 
 FILTER 保留组域，只将满足谓词的行计入聚合；参数表达式的求值由固定 DuckDB 决定，被过滤行中的可失败参数仍可能报错。多参数 DISTINCT 按完整参数向量去重，REGR_AVGX/AVGY 保留 PG 整对 DISTINCT 域。窗口 FILTER 由同一原生内核执行，不要求前端转换为 CASE；窗口 DISTINCT 的准入仍按[能力矩阵](../development/capabilities.md)核对。窗口与帧边界见[SQL 转换契约](sql-foundations.md#window-filter-case)。

@@ -75,8 +75,9 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 | 仍未恢复的入口 | 原因证据与最小修复方向 |
 |---|---|
-| `hdfs_bridge` | 原 cancel-task 子进程 10 秒超时重复复现。线程采样中主线程在 future 退出等待，执行线程在 restore_native_task 的 httpfs 范围读取中等待；桥接停止后的新连接处理是待核对嫌疑，尚未确认最终根因。应核对绑定阶段取消、HTTP 重试与监听 socket 生命周期，使在途及后续请求均有界退出，不以加长测试超时处理 |
 | `pg_native_query_counts` | 已记录并后置的浮点 STRUCT 复合键问题，未改断言、未在本次 9 项复核中重跑 |
+
+`hdfs_bridge` 的阻塞范围读取消问题在 2026-11-04 单独修复：停止桥接时关闭在途 socket 及监听入口，串行化 accept/close，并显式恢复已接收 socket 的阻塞模式。原绑定实现与新绑定实现均复现原 10 秒超时；macOS 上仅 shutdown 监听 socket 返回 ENOTCONN，仍允许后续连接等待。修复以原期限和故障场景复验，不放宽断言。结果证据见本次交付报告，不外推真实 HDFS 集群或其他平台。
 
 此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
 

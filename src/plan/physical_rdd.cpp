@@ -106,11 +106,17 @@ bool shared_union_partition_domain(const PreparedPhysicalPlan &prepared, const P
         }
         return false;
     };
-    const auto &domain=graph.rdds.at(graph.outputs.at(node.inputs().front().producer)).partitions;
+    const std::vector<uint32_t> *domain=nullptr;
+    for(const auto &input:node.inputs()) {
+        const auto &partitions=graph.rdds.at(graph.outputs.at(input.producer)).partitions;
+        if(!domain || partitions.size()>domain->size())domain=&partitions;
+    }
+    const std::set<uint32_t> covered(domain->begin(),domain->end());
     bool has_shared=false;
     for(const auto &input:node.inputs()) {
         if(prepared.plan().node(input.producer.node).kind()==PhysicalNodeKind::Exchange)return false;
-        if(graph.rdds.at(graph.outputs.at(input.producer)).partitions!=domain)return false;
+        const auto &partitions=graph.rdds.at(graph.outputs.at(input.producer)).partitions;
+        if(!std::all_of(partitions.begin(),partitions.end(),[&](auto id){return covered.count(id);}))return false;
         has_shared |= shared(shared,input.producer,0);
     }
     return has_shared;
@@ -142,6 +148,7 @@ std::vector<PhysicalPartitionRead> physical_partition_reads(
             }
             throw InvalidPhysicalPlan("Union input port has no branch");
         }
+        if(child.partition_local_union && !contains(parent.partitions,partition))return {};
         require(contains(parent.partitions, partition), "narrow parent partition missing");
         return {{partition, {}}};
     }
@@ -172,6 +179,8 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         const auto &node = plan.node(rdd.output.node);
         require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll && !shared_union_partition_domain(prepared,graph,node)),
             "concatenated domain marker differs from physical kind");
+        require(rdd.partition_local_union==(node.kind()==PhysicalNodeKind::UnionAll && !rdd.concatenated_inputs),
+            "partition-local Union marker differs from physical kind");
         const auto &output = plan.output(rdd.output);
         if (node.kind() == PhysicalNodeKind::RangeRoute) {
             const auto &route = dynamic_cast<const RangeRouteNode &>(node).parameters();
@@ -255,6 +264,14 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                     require(count && count <= 10000, "Union partition count limit");
                     std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
                     require(rdd.partitions == domain, "Union changed concatenated partition domain");
+                } else if(rdd.partition_local_union) {
+                    const PhysicalRDD *largest=nullptr;
+                    for(const auto &branch:rdd.inputs) {
+                        const auto &candidate=graph.rdds.at(branch.parent);
+                        if(!largest || candidate.partitions.size()>largest->partitions.size())largest=&candidate;
+                    }
+                    require(rdd.partitions==largest->partitions && std::all_of(parent.partitions.begin(),parent.partitions.end(),
+                        [&](auto id){return ids.count(id);}),"Union changed narrow partition coverage");
                 } else require(rdd.partitions == parent.partitions, "narrow dependency changed partition identity or coverage");
             }
         }

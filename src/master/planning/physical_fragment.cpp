@@ -202,7 +202,7 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
             request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
             request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow :
-            request.kind == PhysicalNodeKind::Distinct ? NativePartitionScope::HashDistinct :
+            (request.kind == PhysicalNodeKind::Distinct || request.kind == PhysicalNodeKind::OrderedDistinct) ? NativePartitionScope::HashDistinct :
             request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
         require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
             "native codec qualification differs from selected physical keys");

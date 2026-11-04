@@ -280,6 +280,45 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         require(fixed_files(projected,{1,{good.string(),good.string()},false,{}})==Rows{{"4"}},
             "direct native scan failed zero-column projection");
     }
+    // A private filter stays above I/O decoding, while an unused ordinary
+    // filter column can be pruned. Preserve the selected scan positions/types.
+    for (const bool private_first : {false,true}) {
+        const auto mixed = directory/(private_first?"private-first-filter-projection.parquet":"mixed-filter-projection.parquet");
+        auto values=producer.Query("SELECT i::INTEGER k,(i+1)::HUGEINT v FROM range(3) t(i)");
+        auto batch=values->Fetch();auto wire=cspark::encode_native_boundary(*batch);
+        std::string rows;
+        for(size_t i=0;i<3;++i) {
+            if(i) rows+=" UNION ALL ";
+            const auto key=std::to_string(i)+"::INTEGER AS k", value=wire->GetValue(1,i).ToSQLString()+"::UUID AS v";
+            rows+="SELECT "+(private_first?value+","+key:key+","+value);
+        }
+        execute(producer,"COPY ("+rows+") TO "+d::Value(mixed.string()).ToSQLString()+
+            " (FORMAT PARQUET, KV_METADATA { '"+cspark::native_boundary_metadata_key+"': "+
+            d::Value::BLOB_RAW(cspark::native_boundary_metadata(private_first?std::vector<d::LogicalType>{d::LogicalType::HUGEINT,d::LogicalType::INTEGER}:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::HUGEINT})).ToSQLString()+" })");
+        d::Connection receiver(database);
+        const cspark::NativeFragmentSource source{1,"mixed-filter-projection",
+            private_first?std::vector<std::string>{"v","k"}:std::vector<std::string>{"k","v"},
+            private_first?std::vector<d::LogicalType>{d::LogicalType::HUGEINT,d::LogicalType::INTEGER}:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::HUGEINT}};
+        cspark::register_native_fragment_source(receiver,source);
+        cspark::Schema schema;
+        for(size_t i=0;i<source.types.size();++i) schema.push_back({static_cast<uint32_t>(i+1),source.names[i],
+            cspark::encode_duckdb_storage_type(cspark::native_boundary_storage_type(source.types[i])),true});
+        const std::vector<std::pair<std::string,Rows>> checks{
+            {"SELECT k FROM cspark_fragment_input_1() WHERE v>1::HUGEINT",{{"1"},{"2"}}},
+            {"SELECT v,k FROM cspark_fragment_input_1() WHERE k>=1",{{"2","1"},{"3","2"}}}};
+        for(const auto &check:checks) {
+            auto plan=cspark::plan_native_query(receiver,parse(receiver,check.first));
+            auto storage=plan.types;for(auto &type:storage)type=cspark::native_boundary_storage_type(type);
+            auto output=cspark::native_intermediate_schema(storage);
+            for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();
+            const auto fragment=cspark::native_task_fragment(cspark::serialize_native_fragment(receiver,plan),{{1,source.identity,schema}},output);
+            d::Connection task(database);
+            auto root=cspark::restore_native_task(task,fragment,{{1,{mixed.string()},false,{}}});
+            auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            require(collect(*result)==check.second,"private file filter projection changed column identity/type");
+        }
+    }
+
 }
 inline void vector_batch_contracts() {
     std::vector<d::unique_ptr<d::DataChunk>> batches;
@@ -339,7 +378,29 @@ inline void vector_batch_contracts() {
         fails([&]{decoder.project({uint64_t(types.size())});},"projected column outside layout");
     }
 }
+inline void borrowed_struct_children_contract() {
+    d::child_list_t<d::LogicalType> fields;
+    for(size_t column=0;column<32;++column)fields.emplace_back("v"+std::to_string(column),d::LogicalType::BIGINT);
+    const auto type=d::LogicalType::STRUCT(fields);
+    d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{type});input.SetChildCardinality(2048);
+    auto &children=d::StructVector::GetEntries(input.data[0]);
+    for(size_t column=0;column<children.size();++column) {
+        auto values=d::FlatVector::GetDataMutable<int64_t>(children[column]);
+        for(size_t row=0;row<input.size();++row)values[row]=int64_t(column*2048+row);
+    }
+    auto wire=cspark::encode_native_boundary(input);
+    cspark::NativeBoundaryDecoder decoder({type},{0},{cspark::native_boundary_metadata({type})});
+    auto decoded=decoder.decode(*wire);
+    for(size_t column=0;column<children.size();++column) {
+        const auto original=d::FlatVector::GetData<int64_t>(children[column]);
+        const auto encoded=d::FlatVector::GetData<int64_t>(d::StructVector::GetEntries(wire->data[0])[column]);
+        const auto restored=d::FlatVector::GetData<int64_t>(d::StructVector::GetEntries(decoded->data[0])[column]);
+        require(original==encoded && original==restored,"STRUCT boundary copied an unmasked native leaf");
+        require(restored[2047]==int64_t(column*2048+2047),"borrowed STRUCT leaf changed its payload");
+    }
+}
 inline void wide_integer_contracts() {
+    borrowed_struct_children_contract();
     vector_batch_contracts();
     fails([&] {
         cspark::NativeBoundaryDecoder decoder({d::LogicalType::HUGEINT},{0},

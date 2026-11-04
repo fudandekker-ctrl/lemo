@@ -1034,7 +1034,9 @@ print(json.dumps(result))
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 if name!='empty':
                     scopes=[tuple(map(int,line.split()[1::2])) for line in described.splitlines() if line.startswith('format ')]
-                    assert any(fmt in (19,33) and scope==1 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and any(scope==11 for _,scope in scopes),(name,described)
+                    # Partial Bounds may be fused with the shared source into a multi-output region.
+                    # Final Bounds still consumes the complete gathered summaries in Single.
+                    assert any(fmt in (19,33) and scope==0 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and any(scope==11 for _,scope in scopes),(name,described)
                 output=execute_native(root/name,options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()

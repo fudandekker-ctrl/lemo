@@ -58,11 +58,18 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 任务的整文件集合逐文件检查物理列名、顺序和类型后，使用一个 DuckDB 原生多文件扫描节点；严格 Schema 检查不要求将执行计划展开为逐文件 UNION。重复路径保留袋语义，空文件及 NULL 由原生读取处理。范围及混合输入仍按每个绑定的文件内行号独立过滤，必要时以平衡 UNION ALL 合并，不能按文件名合并重复路径的不同范围。辅助行号与真实源列冲突时拒绝，不隐藏源列。物理规划继续拥有文件集合与范围分区，Worker 不重新划分全局输入域。实现及实测边界见 [SF10 验证记录](../work-items/tpcds99-sf10-main-20261029.md)。
 
+文件绑定阶段保留完整物理 Schema 预检：后续文件的列名、顺序或类型错误必须在交付结果前失败。单文件复用已绑定的逻辑扫描，多文件保留一个原生集合扫描，避免关系构造时隐式绑定和输入替换时重复绑定。私有状态扫描缓存已验证的原生绑定模板，每次执行复制绑定数据，不能共享 Reader 游标；元数据校验不改为逐行预检。因此多文件仍需完成 Schema 预检，不承诺消除所有首批等待。依据固定 DuckDB v2.0.0 的 `TableFunctionRelation`、`MultiFileBindData::Copy` 和 Parquet 绑定 Schema 测试；保留 cspark 更严格的完整 Schema 契约，未执行上游测试。
+
+私有文件扫描的运行时代理声明原生 `filter_prune`，分别按 Parquet 实际保留的扫描投影和代理请求的输出投影构造存储列、decoder 映射及最终引用；即使全列保留，输出重排也不能误用为扫描顺序；过滤列不能占据另一列的输出位置。私有值上的过滤仍在恢复原生类型后执行，不把 HUGEINT 条件交给 UUID 载体比较。完整元数据与 Schema 先验仍在裁列前完成，预检及已验证绑定复用不改变。实际核对固定 DuckDB v2.0.0 的 `remove_unused_columns.cpp`、`plan_get.cpp`、`MultiFileFunction::InitializeDecodeChunk/MultiFileInitGlobal` 和 `test/optimizer/pushdown/type_pushdown_projection_index.test`；采用原生过滤列裁剪和投影位置合同，未运行上游套件。
+
+
 完整执行计划检查属于计划建立、接收和修订边界。运行中的 Stage 完成基于本阶段有效 Task Attempt 的输出登记、齐备性和统计，不因完成事件重查整份查询计划或重新证明上游计算正确。物化状态持有隔离于调用方可变引用的计划定义；修订必须通过既有声明变更和有效输出契约后才能安装。读取失败、输出失效及 Attempt 选择继续由原有调度与 Shuffle 权威处理。
 
 局部计算结果按批次交给任务输出 Writer，由 Writer 按已确定的输出布局分桶、写候选文件并累计统计，不要求先写整张临时表再逐桶扫描。输入准备与端口绑定、局部计算、候选写出、完整发布分别交接；Writer 不选择有效 Attempt，也不自行提前发布。所有必需端口完成及契约验收后才发布；可下载候选文件通过 transport 批量登记，后续文件校验或 key 冲突不能留下部分可下载输出。失败和取消先关闭写入资源再清理半成品。首版允许不同输出端口独立执行，不承诺共享上游或多根一次执行。
 
 Worker 管理 DuckDB 外部的分布式资源：Task/Attempt、输入下载、网络操作、不完整输出和发布状态。调用方正确释放连接及结果句柄；任务临时对象使用连接局部对象。任务结束不销毁实例，也不整体删除共享 spill 目录。
+
+HDFS Task 的取消同时停止桥接在途请求和后续连接接纳。固定 DuckDB v2.0.0 `ClientContext::Interrupt` 只设置原子中断状态，`RunFunctionInTransactionInternal` 可用于绑定阶段；它不能代替桥接 socket 的资源退出。桥接以同一锁串行化非阻塞 accept 与监听描述符 close，关闭在途 socket 后也关闭监听入口，防止原生 HTTP Reader 的后续连接留在无人接收的队列。macOS 对监听 socket 的 shutdown 返回 ENOTCONN，不能以它替代 close；描述符只由桥接所有者释放，不修改 httpfs、重试参数或 DuckDB 计算。验证包括阻塞范围读时取消 Task、直接桥接取消，保持原测试期限。
 
 Worker 只校验容量并执行 master 分配的工作，不做全局任务放置。它发布候选输出，master 验收并选择有效输出；表文件由 TM 决定提交，Shuffle 输出按下游及查询生命周期释放。
 

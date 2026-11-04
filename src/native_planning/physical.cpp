@@ -2367,9 +2367,15 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                                 b.port == input.port && b.value.value == value.value; });
                         if (frozen != info.bindings.end()) {
                             const auto &type = info.inputs.at(side).proxy.types.at(frozen->ordinal);
-                            if (native_value_codec_type(type))
-                                require(value.role == boundary_role(type) && value.type.EqualsIncludingCollation(native_boundary_storage_type(type)) &&
+                            if (native_value_codec_type(type)) {
+                                const bool bounds_metadata = value.role == p::ValueRole::BoundsMetadata && request.range &&
+                                    (request.range->role == NativeRangeRole::FinalBounds ||
+                                     (request.range->role == NativeRangeRole::Route && input.port == request.range->bounds_port)) &&
+                                    value.comparison.decoded_type && value.comparison.decoded_type->EqualsIncludingCollation(type);
+                                require((value.role == boundary_role(type) || bounds_metadata) &&
+                                    value.type.EqualsIncludingCollation(native_boundary_storage_type(type)) &&
                                     value.comparison.domain == comparison(type).domain, "state input signature differs");
+                            }
                         }
                     }
                     column->SetAlias(d::Identifier(name)); select.select_list.push_back(std::move(column));
@@ -2599,8 +2605,18 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 d::Planner::VerifyPlan(*connection->context,body.root);
             });
         }
+        // Route borrows two native Bounds columns for the writer; its physical
+        // last slot is the writer-owned bucket, not either borrowed bound.
+        if (range_route) {
+            require(!request.public_result && body.root->types.size() == data_width + 2 &&
+                request.inputs.size() == 2 && request.inputs[1].columns.size() == 2,
+                "Range Route borrowed Bounds output dimensions differ");
+            for (size_t i = 0; i < 2; ++i)
+                require(body.root->types[data_width+i].EqualsIncludingCollation(computational_type(request.inputs[1].columns[i])),
+                    "Range Route borrowed Bounds computational type differs");
+        }
         // The compiler keeps original computational types through composition.
-        for (size_t i = 0; i < body.root->types.size(); ++i)
+        for (size_t i = 0; i < (range_route ? data_width : body.root->types.size()); ++i)
             if (native_value_codec_type(body.root->types[i]))
                 require(!request.public_result && (request.node.outputs.front().columns.at(i).role == boundary_role(body.root->types[i]) ||
                     (request.range && request.node.outputs.front().columns.at(i).role==p::ValueRole::BoundsMetadata &&

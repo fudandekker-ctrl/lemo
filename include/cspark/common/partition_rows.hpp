@@ -17,8 +17,9 @@ class PartitionRowSplitter {
 public:
     PartitionRowSplitter(uint32_t partitions, uint32_t max_rows);
     void split_hashes(const uint64_t *hashes, uint32_t count);
-    // Already planned Range bucket IDs; no sampling or range-bound computation.
-    void split_partitions(const int64_t *partitions, uint32_t count);
+    // Already planned Range bucket IDs; optional borrowed source selection.
+    // No sampling or range-bound computation; selected indices must be valid.
+    void split_partitions(const int64_t *partitions, uint32_t count, const uint32_t *selection = nullptr);
     PartitionRowSelection selection(uint32_t partition);
 private:
     void begin(const void *input, uint32_t count);

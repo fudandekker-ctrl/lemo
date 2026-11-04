@@ -535,6 +535,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
         function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
         function.projection_pushdown = true;
         function.filter_pushdown = source.port>=1024;
+        function.filter_prune = source.port>=1024;
         function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
             const auto &types=data.Cast<SourceData>().source.types;
             return column<types.size() && !native_value_codec_type(types[column]);
@@ -1405,7 +1406,7 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
         require(contract.bucket_column==width && root.expressions.size()==width+2 && bounds.types.size()==2,"native range route schema");
         for(size_t i=0;i<width;++i)require(range_ref(*root.expressions[i],data_bindings[i],data.types[i]),"native range route changed original data field");
         const auto &key=contract.keys[0];require(key.column_index<width && native_range_type(data.types[key.column_index]),"native range key type/position");
-        const auto &type=data.types[key.column_index];require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
+        const auto &type=data.types[key.column_index];check_range_type(contract,type);require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
         for(size_t i=0;i<2;++i)
             require(range_ref(*root.expressions[width+i],bound_bindings[i],type),"native range direct bounds output");
         require(!range_functions(root),"native Range routing functions are forbidden");return {NativePartitionScope::RangeRoute,{}};

@@ -212,7 +212,13 @@ struct ComputationContext : VisitContext {
                     const auto branch=std::find_if(node.inputs().begin(),node.inputs().end(),
                         [&](const auto &value){return value.port==port.physical_port;});
                     require(branch!=node.inputs().end(),"partition-local Union branch missing");
-                    input(task,port.native_port,result.outputs.at(branch->producer),partition);
+                    const auto &parent=result.outputs.at(branch->producer);
+                    if(parent.partitions.count(partition))input(task,port.native_port,parent,partition);
+                    else {
+                        PlanInputPort empty;empty.port=port.native_port;empty.kind=PartitionReadKind::Source;
+                        empty.inputs.push_back(task.inputs.size());PlanInput value;value.empty=true;
+                        task.inputs.push_back(std::move(value));task.input_ports.push_back(std::move(empty));
+                    }
                 }
                 task.output_ports={{0,OutputLayout::Single,1,0,0}};
                 output.partitions[partition]={{stage.id,task.id,0,0}};

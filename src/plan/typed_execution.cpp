@@ -632,8 +632,8 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                             const auto key=std::make_pair(stage.id,parent.id);
                             auto known=local_union_domains.find(key);
                             if(known==local_union_domains.end()) {
-                                const bool same=parent.tasks.size()==stage.tasks.size() && std::all_of(stage.tasks.begin(),stage.tasks.end(),
-                                    [&](const auto &part){return tasks.count(std::make_pair(parent.id,part.id))!=0;});
+                                const bool same=parent.tasks.size()<=stage.tasks.size() && std::all_of(parent.tasks.begin(),parent.tasks.end(),
+                                    [&](const auto &part){return tasks.count(std::make_pair(stage.id,part.id))!=0;});
                                 known=local_union_domains.emplace(key,same).first;
                             }
                             return known->second;
@@ -853,8 +853,19 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
             const auto logical_port=std::make_pair(bool(port.read_group),port.read_group.value_or(port.port));
             require(port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Shuffle ||
                 port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather || port.kind == PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange, "unknown read kind");
-            auto read_kind = read_kinds.emplace(logical_port,port.kind);
-            require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
+            // A missing branch of a partition-local native Union is a typed
+            // empty Source, not a dependency. It cannot choose the read kind
+            // of the real parent partitions at the same logical port.
+            const bool empty_union_branch=stage.native_fragment && !port.read_group && port.kind==PartitionReadKind::Source &&
+                (is_native_region(plan_native_fragment(stage,task)) ||
+                 plan_native_fragment(stage,task).partitioning.scope==NativePartitionScope::UnionLocal) &&
+                !port.inputs.empty() && std::all_of(port.inputs.begin(),port.inputs.end(),[&](auto index) {
+                    return index<task.inputs.size() && task.inputs[index].empty;
+                });
+            if(!empty_union_branch) {
+                auto read_kind=read_kinds.emplace(logical_port,port.kind);
+                require(read_kind.second || read_kind.first->second==port.kind,"inconsistent input read kind");
+            }
             const Schema *input_schema = nullptr;
 
                 const auto &sources = plan_native_fragment(stage, task).sources;
@@ -867,7 +878,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = complete_partition_reads(stage,task);
-                const bool row_narrow = (contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
+                const bool row_narrow = (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
