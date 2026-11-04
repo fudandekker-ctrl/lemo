@@ -242,3 +242,34 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 源码依据为固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `BUILDING.md`、CMake 包导出和 `test/distrib/cpp/run_distrib_test_cmake_module_install.sh`；PG 17.4 的 `src/bin/pg_config/pg_config.c`、`src/port/path.c::make_relative_path`、`src/Makefile.shlib` 及安装 PGXS 的 `Makefile.global`。采用安装后消费和 PG 原有路径重定位，新增包锁、回执、归档及平台动态库修正；未改变运行时协议。未运行上游发行测试，也未检查出上游覆盖本项目整包生命周期的测试；包迁移/损坏/并发/恢复由本项目 `build_cache` 契约检查，真实运行边界按实际所选测试报告。
 
 当前大测试单元的后续拆分应按行为所有者拆成独立 `.cpp`，仅共享声明与小型夹具，保留原测试名、场景、故障和超时。Worker 执行测试现已按 native/input/output/shuffle 分成独立 `.cpp`；master 派发管线也已从文本包含的头文件移为独立 `dispatch_pipeline_contracts.cpp`，共享夹具仅放声明、通用断言和小型异步 Backend；仍需优先评估 `physical_pipeline_test.cpp` 的计划合同和场景构造，以及 `control_test.cpp` 的 callbacks/status/recovery，不能仅把实现搬进被同一 `.cpp` 包含的头文件。
+
+## Nightly 测试与显式归档
+
+Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、Release 构建、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
+
+```sh
+python3 scripts/run_tests.py --nightly --list
+python3 scripts/run_tests.py --nightly --check-only
+python3 scripts/run_tests.py --nightly --prepare-only --build-jobs 4
+python3 scripts/run_tests.py --nightly --build-jobs 4
+```
+
+内置配置固定完整查询与轮次。外部驱动配置沿用上节远程字段，必须 `queries=[1,...,99]`、`rounds=[0,1,2,3]`、`engines=["cspark","spark"]`，新增 `nightly` 对象：`time` 为带时区的测试时间，`series` 标识相同数据/资源/配置/SQL 清单/比较规则的可比系列；`environment`、`resources`、`dataset`、`procedure` 记录实际环境、两引擎分配、数据位置/规模/摘要和步骤。`dataset.scale=10`；`cohorts` 的 `65`、`91`、`99` 分别为固定、无重复的 SQL ID 清单，不能从通过数量猜测或每次选择最快查询。配置不能包含凭据，SSH 认证由操作端提供；缺配置明确失败，不自动退回小规模或旧版记录。默认内置驱动自动生成该运行配置，不需要每次手工提供。仍可用 `CSPARK_TPCDS_REMOTE_CONFIG` 显式选择已有操作端驱动；该扩展路径沿用上述完整观测合同。
+
+观测输出必须是新目录，完整记录两引擎每条四个轮次、逐轮状态和耗时；`checks` / `oracle_checks` 用 `round` 与 `comparison_ok` 记录比较结论，缺比较证据显示未验证。报告由同一模板生成 `nightly.json`、`nightly.html`，包含顶部结论、65/91/99 固定清单总时间、环境与过程、折叠功能明细和 Spark SQL 性能对比。失败尝试计时保留并标注，不算完成相同工作的性能成绩。该步骤只生成临时预览，不改测试文档、历史或趋势。
+
+用户看过报告并明确要求保留后执行：
+
+```sh
+python3 scripts/run_tests.py --retain-nightly runs/<本次观测目录>
+```
+
+归档不运行测试，复核原始记录与预览一致后，以内容摘要创建不可变记录；重复保留同一记录幂等。仅复制结构化报告、原始 comparison 与配置，生成 `docs/testing/nightly-history/README.md`、`history.json`、HTML 历史趋势和每次报告。大数据与完整日志不复制；保留边界仍依测试规则。历史只纳入明确保留的完整观测，允许保留失败结果，不用成功筛选美化趋势；不同 series 分开显示。Git 提交与推送另按授权处理。
+
+### 默认远程环境与认证
+
+`--nightly --list` 只读核对注册；`--nightly --check-only` 经 SSH 校验 SF10 每个 Parquet、固定依赖归档、Spark JAR、Java、oracle 模块、镜像 ID、端口和当前容量，不创建容器或运行 SQL。`--prepare-only` 新建远端目录，打包当前 checkout（含未提交源码），远端通过同一 runner 准备与构建；PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建，产出校验过的发布包，不执行任何查询。正式运行重新构建快照，双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器；失败保留必要证据，不停止别人的进程。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
+
+默认认证配置位于本机 `~/.config/cspark/nightly-auth.json`，权限必须为 0600；通过 `sshpass -e` 向 SSH 提供口令，不把口令放入命令参数、站点配置、源码快照或报告。主机密钥必须已经在本机 known_hosts 中确认。`CSPARK_NIGHTLY_SITE` 可选择独立站点文件；其 `identity_file` 可替代 `auth_file` 使用 SSH 密钥认证。默认站点为当前环境提供固定依赖位置；依赖迁移需要更新站点并通过预检，不能自动使用未核验路径。
+
+**待办：认证迁移。** 按用户要求暂用本机独立口令配置；后续改用专用 SSH 密钥，更新站点 `identity_file`，删除 `auth_file` 配置与本机口令文件，并验证无需口令的只读预检。凭据不进入 Git。
