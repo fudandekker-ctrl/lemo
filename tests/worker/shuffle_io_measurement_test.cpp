@@ -29,6 +29,18 @@ int main() {
         const auto micros=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
         if(buffer.front()!='x' || window.resident_bytes()!=data.size())throw std::runtime_error("window measurement changed data or quota");
         std::cout<<"MEASURE window resident_random_reads=10000 bytes_per_read=4096 elapsed_us="<<micros<<" downloads="<<RpcClient(source.endpoint()).stats().files_sent<<'\n';
-        window.finish();source.stop();source.join();fs::remove_all(root);
+        window.finish();
+        for(unsigned repeat=0;repeat<3;++repeat) {
+            uint64_t bytes=0,chunks=0;
+            const auto started=std::chrono::steady_clock::now();
+            RpcClient(source.endpoint()).read_artifact("payload",data.size(),[&](const char *payload,size_t count){
+                if(!count || payload[0]!='x')throw std::runtime_error("invalid measured transport chunk");
+                bytes+=count;++chunks;
+            });
+            if(bytes!=data.size())throw std::runtime_error("measured transfer truncated");
+            std::cout<<"MEASURE transport bytes="<<bytes<<" callbacks="<<chunks<<" elapsed_us="
+                <<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<'\n';
+        }
+        source.stop();source.join();fs::remove_all(root);
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}
 }
