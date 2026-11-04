@@ -123,7 +123,7 @@ PartitionedFields partitioned_fields(duckdb::LogicalOperator &op, uint32_t bucke
     return result;
 }
 void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> &path,
-    std::vector<NativeOperatorRequirements> &result, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys) {
+    std::vector<NativeOperatorRequirements> &result, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys, bool composite_set_keys) {
     using O = duckdb::LogicalOperatorType;
     NativeOperatorRequirements requirements;
     requirements.path = path;
@@ -185,7 +185,17 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
     }
     if ((op.type==O::LOGICAL_INTERSECT || op.type==O::LOGICAL_EXCEPT) && op.children.size()==2 &&
         !op.types.empty() && op.children[0]->types==op.types && op.children[1]->types==op.types) {
-        for (uint32_t i=0;i<op.types.size();++i) {
+        // Both sides share the existing 10000-key protocol budget.
+        if(composite_set_keys && op.types.size()>1 && op.types.size()<=5000) {
+            std::vector<uint32_t> keys;
+            for(uint32_t i=0;i<op.types.size();++i) {
+                if(op.types[i].IsAggregateState() || !native_join_hash_type(op.types[i],true)){keys.clear();break;}
+                keys.push_back(i);
+            }
+            if(!keys.empty())for(size_t side=0;side<2;++side)
+                requirements.children[side]={NativeDistributionKind::Hash,buckets,keys.front(),keys};
+        }
+        if(requirements.children[0].kind!=NativeDistributionKind::Hash) for (uint32_t i=0;i<op.types.size();++i) {
             if (op.types[i].IsAggregateState() || !native_join_hash_type(op.types[i],true)) continue;
             requirements.children[0]={NativeDistributionKind::Hash,buckets,i};
             requirements.children[1]={NativeDistributionKind::Hash,buckets,i};
@@ -248,7 +258,7 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
     result.push_back(std::move(requirements));
     for (uint32_t i = 0; i < op.children.size(); ++i) {
         path.push_back(i);
-        visit(*op.children[i], buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys);
+        visit(*op.children[i], buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys, composite_set_keys);
         path.pop_back();
     }
 }
@@ -262,11 +272,11 @@ bool native_join_hash_type(const duckdb::LogicalType &type,bool broad) {
         id==T::DATE || id==T::TIME || id==T::TIMESTAMP || id==T::TIMESTAMP_TZ || id==T::UUID || id==T::BLOB;
 }
 std::vector<NativeOperatorRequirements> native_distribution_requirements(
-    duckdb::LogicalOperator &root, uint32_t buckets, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys) {
+    duckdb::LogicalOperator &root, uint32_t buckets, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys, bool composite_set_keys) {
     if (!buckets || buckets > 4096) throw std::invalid_argument("native distribution: invalid bucket count");
     std::vector<NativeOperatorRequirements> result;
     std::vector<uint32_t> path;
-    visit(root, buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys);
+    visit(root, buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys, composite_set_keys);
     return result;
 }
 std::optional<uint32_t> native_partitioned_group_key(duckdb::LogicalOperator &root, uint32_t buckets) {

@@ -97,6 +97,7 @@ struct NativeFragment {
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
     bool seeded_generator = false;
+    bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
     bool composite_window_keys = false; // Format55 / Task66: exact ordered Window routing tuple.
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
@@ -124,6 +125,7 @@ NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {});
+NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);
 NativeFragment serialize_native_composite_distinct_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_composite_window_fragment(duckdb::Connection &, NativeLogicalPlan &);
 void attach_native_aggregate_lineage(NativeFragment &, NativeLogicalPlan &);

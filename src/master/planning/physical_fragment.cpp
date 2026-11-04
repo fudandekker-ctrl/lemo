@@ -64,7 +64,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
     }
     if(node.kind()==PhysicalNodeKind::SetOperation) {
         const auto &spec=dynamic_cast<const SetOperationNode &>(node).parameters();
-        if(spec.hash)for(size_t side=0;side<2;++side)r.partition_keys.push_back({node.inputs()[side].port,spec.keys[side].ordinal});
+        if(spec.hash)for(uint32_t side=0;side<2;++side)for(const auto &key:set_routing_keys(spec,side))r.partition_keys.push_back({node.inputs()[side].port,key.ordinal});
     }
     if (node.kind()==PhysicalNodeKind::Window) {
         const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();

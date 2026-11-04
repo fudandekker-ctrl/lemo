@@ -839,6 +839,46 @@ void set_partition_contracts() {
     }
 
 }
+void composite_set_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    NativeTaskSource left{1,"tuple-set-left",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
+    auto right=left;right.port=2;right.identity="tuple-set-right";
+    register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
+    for(bool except:{false,true})for(bool all:{false,true}) {
+        const auto sql="SELECT k,v FROM "+native_source_function(1)+"() "+(except?"EXCEPT":"INTERSECT")+(all?" ALL ":" ")+"SELECT k,v FROM "+native_source_function(2)+"()";
+        auto plan=plan_native_query(owner,parse(owner,sql));
+        // Match the PP region cut: DISTINCT-set binding retains a separate
+        // outer deduplication, whose whole-query behavior is tested end to end.
+        while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
+            require(plan.root->children.size()==1,"Set tuple fixture has no unary path to its operation");
+            auto child=std::move(plan.root->children.front());plan.root=std::move(child);
+        }
+        plan.types=plan.root->types;
+        const auto fragment=serialize_native_composite_set_fragment(owner,plan);
+        auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto task=native_task_fragment(fragment,{left,right},schema);
+        require(task.format_version==59 && native_task_protocol(task)==70 && task.partitioning.keys.size()==4,"Set tuple lost capability");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
+        auto bad=task;std::swap(bad.partitioning.keys[0],bad.partitioning.keys[1]);
+        fails([&]{validate_native_task_fragment(bad);},"composite Set tuple position/type mismatch");
+        std::swap(bad.partitioning.keys[2],bad.partitioning.keys[3]);
+        fails([&]{(void)restore_native_task_plan(receiver,bad);},"partition contract mismatch");
+        bad=task;bad.partitioning.keys.pop_back();fails([&]{validate_native_task_fragment(bad);},"composite Set");
+        bad=task;bad.format_version=30;fails([&]{validate_native_task_fragment(bad);},"native partition key count");
+    }
+    auto fallback=plan_native_query(owner,parse(owner,"SELECT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT CAST(k AS HUGEINT),v FROM "+native_source_function(2)+"()"));
+    bool found=false;
+    for(const auto &entry:native_distribution_requirements(*fallback.root,3,false,false,false,false,true)) {
+        auto *node=fallback.root.get();for(auto side:entry.path)node=node->children[side].get();
+        if(node->type!=d::LogicalOperatorType::LOGICAL_EXCEPT)continue;found=true;
+        for(const auto &demand:entry.children)require(demand.kind==NativeDistributionKind::Hash && demand.key_fields.empty() && demand.key_field==1,
+            "unsupported Set tuple lost matching single-key fallback");
+    }
+    require(found,"Set fallback fixture lost operator");
+}
+
 void composite_distinct_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1168,6 +1208,7 @@ int main() {
         codec_lineage_contracts();
         composite_window_contracts();
         composite_distinct_contracts();
+        composite_set_contracts();
         codec_window_contracts();
         codec_topn_contracts();
         seeded_generator_contracts();

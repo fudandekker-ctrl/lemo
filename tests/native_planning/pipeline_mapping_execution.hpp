@@ -80,6 +80,45 @@ void verify_composite_ordered_distinct_execution(const fs::path &root,WorkerServ
     }
 }
 
+void verify_composite_set_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto l=root/"set-tuples-left.parquet",r=root/"set-tuples-right.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id FROM range(1024) t(i)) TO "+sql_string(l.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%32 END::BIGINT user_id FROM range(512) t(i)) TO "+sql_string(r.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},true},{2,"user_id",{},true}};
+    const auto left_sql="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"])";
+    for(bool empty:{false,true})for(bool candidates:{false,true})for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
+        TableCatalog tables{{"tuple_left",TableDefinition({l,l},schema)},{"tuple_right",TableDefinition({r},schema)}};
+        if(empty){tables.at("tuple_right").files.clear();tables.at("tuple_right").empty_source=true;}
+        auto query=test::scan_query_fixture("tuple_left",tables.at("tuple_left"));
+        auto right=test::scan_query_fixture("tuple_right",tables.at("tuple_right"));
+        auto relation=right.relational->relations.front();relation.id=2;query.relational->relations.push_back(relation);
+        right.native_blocks[0].inputs[0].source=2;
+        NativeQueryBlock operation;operation.kind=kind;operation.left=1;operation.right=2;
+        operation.output_schema=query.native_blocks[0].output_schema;
+        query.native_blocks={query.native_blocks[0],right.native_blocks[0],operation};query.native_root=3;
+        NativePlanningOptions options;options.state_aggregates=candidates;
+        const auto plan=compile_native_query(query,tables,7,options);const auto proof=expand_native_execution_regions_for_validation(plan);
+        if(!empty) {
+            const auto target=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==59;});
+            check(target!=proof.stages.end() && target->native_fragment->partitioning.keys.size()==4 && target->tasks.size()==7,
+                "Set retained single-column routing");
+            auto forged=proof;auto &bad=*std::find_if(forged.stages.begin(),forged.stages.end(),[&](const auto &stage){return stage.id==target->id;});
+            bad.tasks.pop_back();bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+            check(rejected,"Set tuple accepted incomplete bucket coverage");
+        }
+        const bool all=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::ExceptAll;
+        const bool intersect=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::IntersectDistinct;
+        const auto name="set-tuple-"+std::to_string(empty)+"-"+std::to_string(candidates)+"-"+std::to_string(unsigned(kind));
+        const auto persisted=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+        auto expected=rows(db,"SELECT * FROM "+left_sql+(intersect?" INTERSECT":" EXCEPT")+(all?" ALL ":" ")+
+            "SELECT * FROM read_parquet("+sql_string(r.string())+")"+(empty?" WHERE false":""));
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"Set tuple changed NULL/ALL multiplicities/empty-side results");
+    }
+}
+
 void verify_composite_window_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
     const auto file=root/"window-tuples.parquet";
     db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,"
@@ -149,6 +188,7 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     verify_composite_window_execution(root,first,second,db);
     verify_composite_distinct_execution(root,first,second,db);
     verify_composite_ordered_distinct_execution(root,first,second,db);
+    verify_composite_set_execution(root,first,second,db);
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

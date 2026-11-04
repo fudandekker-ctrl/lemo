@@ -63,6 +63,7 @@ void run_physical_contract_group(const std::string &group) {
         mapped_columns_contract();
     } else if (group == "distribution") {
         window_tuple_contract();
+        set_tuple_contract();
         aggregate_retained_hash_contract();
         retained_hash_contract();
         join_retained_hash_contract();

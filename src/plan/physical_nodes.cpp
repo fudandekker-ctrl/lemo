@@ -229,6 +229,13 @@ PhysicalKey distinct_routing_keys(const OrderedDistinctSpec &spec) {
     return {spec.keys.begin(),spec.keys.begin()+width};
 }
 
+PhysicalKey set_routing_keys(const SetSpec &spec,uint32_t side) {
+    if(!spec.hash)return {};
+    const auto width=spec.hash->key_types.size();
+    require(side<2 && width && spec.keys.size()==2*width,"Set routing tuple width");
+    return {spec.keys.begin()+side*width,spec.keys.begin()+(side+1)*width};
+}
+
 bool single_group_aggregate(const PhysicalNode &node) {
     switch(node.kind()) {
     case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;
@@ -704,12 +711,13 @@ void validate_parameters(const SetSpec &spec, const NodeDescription &node, Physi
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SetMode::Except), "invalid set mode");
     check_region(spec.comparison, node);check_buckets(spec.buckets);
     if(spec.hash) {
-        require(spec.keys.size()==2,"partitioned Set requires both routing keys");
-        for(size_t side=0;side<2;++side) {
-            require(spec.keys[side].output==node.inputs[side].producer &&
-                spec.keys[side].ordinal==spec.keys.front().ordinal,
-                "Set routing key differs from its input tuple");
-            check_hash(*spec.hash,{spec.keys[side]},node);
+        const auto left=set_routing_keys(spec,0);
+        for(uint32_t side=0;side<2;++side) {
+            const auto keys=set_routing_keys(spec,side);
+            for(size_t i=0;i<keys.size();++i)
+                require(keys[i].output==node.inputs[side].producer && keys[i].ordinal==left[i].ordinal,
+                    "Set routing key differs from its input tuple");
+            check_hash(*spec.hash,keys,node);
             require(node.inputs[side].domain==ConsumptionDomain::CoPartitioned,"Set requires complete co-partitioned groups");
         }
     } else {require(spec.keys.empty() && spec.buckets==1,"Single Set has distributed keys");check_complete_domain(node);}

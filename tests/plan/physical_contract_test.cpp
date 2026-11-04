@@ -550,6 +550,30 @@ void window_tuple_contract() {
     rejects([&]{(void)ordered_node.derive_output_properties({{0,input}});},"DISTINCT ON accepted prefix-only distribution");
 }
 
+void set_tuple_contract() {
+    auto left=columns(1,true),right=columns(3,true);
+    auto second=left[0];second.value=p::ValueId(2);second.type=duckdb::LogicalType::VARCHAR;left.push_back(second);
+    second=right[0];second.value=p::ValueId(4);second.type=duckdb::LogicalType::VARCHAR;right.push_back(second);
+    p::InputPort a;a.producer={p::NodeId(1),0};a.columns=left;a.bindings={{0,0,left[0].value},{1,1,left[1].value}};a.domain=p::ConsumptionDomain::CoPartitioned;
+    auto b=a;b.port=1;b.producer={p::NodeId(2),0};b.columns=right;b.bindings={{0,0,right[0].value},{1,1,right[1].value}};
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::NodeDescription description{p::NodeId(4),{a,b},{{0,p::DatasetId(4),left}},{region},{}};
+    p::SetSpec spec;spec.comparison=region;spec.buckets=3;
+    for(const auto &input:description.inputs)for(uint32_t i=0;i<2;++i)spec.keys.push_back({input.producer,i,input.columns[i].value});
+    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{left[0].type,left[1].type},{left[0].comparison,left[1].comparison}};
+    p::SetOperationNode node(description,spec);const auto demands=node.required_inputs();
+    check(demands.size()==2 && demands[0].distribution.keys.size()==2 && demands[1].distribution.keys.size()==2,"Set lost a routing tuple side");
+    p::ChildProperties children;
+    for(uint32_t side=0;side<2;++side) {
+        p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;input.partitioning.partitions=3;
+        input.partitioning.keys=p::set_routing_keys(spec,side);input.partitioning.hash=spec.hash;children.emplace(side,input);
+    }
+    (void)node.derive_output_properties(children);
+    children.at(1).partitioning.keys.resize(1);children.at(1).partitioning.hash->key_types.resize(1);children.at(1).partitioning.hash->comparisons.resize(1);
+    rejects([&]{(void)node.derive_output_properties(children);},"Set accepted a right-side tuple prefix");
+    spec.keys.back().ordinal=0;rejects([&]{p::SetOperationNode bad(description,spec);},"Set accepted mismatched tuple positions");
+}
+
 void aggregate_retained_hash_contract() {
     const auto fields=columns(1,true);
     p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type},{fields[0].comparison}};

@@ -331,6 +331,7 @@ struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionR
 struct UnionAllSpec {};
 enum class SetMode { Intersect, Except };
 struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison;
+    // Left tuple followed by the corresponding right tuple; width comes from hash.
     PhysicalKey keys; std::optional<HashContract> hash; uint32_t buckets=1; };
 enum class OrderScope { PartitionLocal, Global };
 struct OrderSpec { SortKeys keys; OrderScope scope = OrderScope::PartitionLocal; };
