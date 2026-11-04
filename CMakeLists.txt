@@ -68,8 +68,8 @@ find_package(CURL 7.75 REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Shared foundations and wire/value contracts.
 cspark_module(cspark_storage_base src/storage/uri.cpp src/storage/immutable_file.cpp
-  src/storage/fingerprint.cpp src/storage/s3_write.cpp src/storage/hdfs.cpp)
-target_link_libraries(cspark_storage_base PRIVATE CURL::libcurl)
+  src/storage/s3_write.cpp src/storage/hdfs.cpp)
+target_link_libraries(cspark_storage_base PUBLIC cspark_fingerprint PRIVATE CURL::libcurl)
 if(NOT APPLE)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   target_link_libraries(cspark_storage_base PRIVATE OpenSSL::Crypto)
@@ -113,7 +113,7 @@ target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVA
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/resource_configuration.cpp src/worker/task_runtime.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/resource_configuration.cpp src/worker/task_runtime.cpp src/worker/artifact_lifecycle.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/server.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/shuffle_window.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
@@ -225,7 +225,7 @@ if(BUILD_TESTING)
   set_tests_properties(transport_artifact_churn PROPERTIES TIMEOUT 90)
   add_test(NAME transport_artifact_cross_process COMMAND transport_rpc_test --artifact-cross-process-only)
   set_tests_properties(transport_artifact_cross_process PROPERTIES TIMEOUT 90)
-  add_executable(worker_node_test tests/worker/worker_test.cpp tests/worker/resource_configuration_contracts.cpp tests/worker/task_runtime_contracts.cpp)
+  add_executable(worker_node_test tests/worker/worker_test.cpp tests/worker/resource_configuration_contracts.cpp tests/worker/task_runtime_contracts.cpp tests/worker/artifact_lifecycle_contracts.cpp)
   target_link_libraries(worker_node_test PRIVATE cspark_worker cspark_entry)
   target_compile_options(worker_node_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME worker_node COMMAND worker_node_test)

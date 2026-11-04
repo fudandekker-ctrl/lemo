@@ -30,7 +30,7 @@ TaskRuntime::Accepted TaskRuntime::admit_locked(RemoteTask request,std::string c
         entry->artifacts = std::make_shared<AttemptArtifacts>();
         entry->canonical = std::move(canonical);
         if(pre_cancelled) {
-            entry->state_="cancelled";entry->cancelled_=true;entry->artifacts->cleanup_pending=true;
+            entry->state_="cancelled";entry->cancelled_=true;entry->artifacts->request_cleanup_locked();
 
             release_execution_locked(*entry);
         }
@@ -58,7 +58,7 @@ void TaskRuntime::cancel_entry_locked(AttemptReceipt &entry) {
     entry.cancelled_=true;
     if(entry.execution && entry.execution->executor)entry.execution->executor->request_stop();
     if(entry.state_=="queued") {
-        entry.state_="cancelled";entry.artifacts->cleanup_pending=true;
+        entry.state_="cancelled";entry.artifacts->request_cleanup_locked();
         release_execution_locked(entry);
     }
 }
@@ -73,7 +73,7 @@ TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
     if(entry.execution && entry.execution->executor)entry.execution->executor->request_stop();
     if(queued) {
         queue_.erase(std::remove(queue_.begin(),queue_.end(),found->second),queue_.end());
-        entry.state_="cancelled";entry.artifacts->cleanup_pending=true;
+        entry.state_="cancelled";entry.artifacts->request_cleanup_locked();
         release_execution_locked(entry);
     }
     return {"accepted",queued};
@@ -115,7 +115,7 @@ void TaskRuntime::fail_locked(AttemptReceipt &entry,Failure failure,const std::s
     entry.detail=detail;
 }
 void TaskRuntime::execution_exited_locked(AttemptReceipt &entry) {
-    entry.execution->executor.reset();entry.artifacts->cleanup_pending=true;release_execution_locked(entry);
+    entry.execution->executor.reset();entry.artifacts->request_cleanup_locked();release_execution_locked(entry);
 }
 void TaskRuntime::forget_cleaned_locked(const std::string &key) {
     const auto found=receipts_.find(key);

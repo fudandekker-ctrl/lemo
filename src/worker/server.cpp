@@ -10,6 +10,7 @@
 #include "staging_cleanup.hpp"
 #include "shuffle_inputs.hpp"
 #include "task_runtime.hpp"
+#include "artifact_lifecycle.hpp"
 #include "resource_configuration.hpp"
 #include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
@@ -133,38 +134,27 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::condition_variable task_ready;
     std::unique_ptr<worker_detail::ResourceConfiguration> resources;
     worker_detail::TaskRuntime attempts;
+    std::unique_ptr<worker_detail::ArtifactLifecycle> artifacts;
     std::chrono::steady_clock::time_point next_mark_cleanup{};
-    // Acquire under mutex; all source-file reads finish before destruction.
-    struct MetadataRead {
-        Impl *owner;std::shared_ptr<AttemptReceipt> entry;
-        ~MetadataRead() {
-            if(!entry)return;
-            try {
-                std::unique_lock<std::mutex> lock(owner->mutex);--entry->artifacts->metadata_readers;
-                const auto &query=entry->identity.query_id;
-                if(owner->attempts.closing_queries_locked().count(query))owner->reap_query(query,lock);
-            } catch (...) { /* Retain receipts/ownership for a close retry. */ }
-        }
-    };
     struct PinnedResultSource final : worker_detail::ResultSource {
-        MetadataRead reading;
-        PinnedResultSource(Impl *owner,std::shared_ptr<AttemptReceipt> entry,uint32_t index)
-            : reading{owner,{}} {
-            // Finish allocations before arming the pin: construction failure
-            // still owns the state lock and must not run a locking destructor.
-            block=entry->artifacts->output_blocks.at(index);
+        Impl *owner;
+        std::shared_ptr<AttemptReceipt> entry;
+        std::unique_ptr<worker_detail::ArtifactLifecycle::MetadataRead> reading;
+        PinnedResultSource(Impl *host,std::shared_ptr<AttemptReceipt> source,uint32_t index)
+            : owner(host),entry(std::move(source)) {
+            block=owner->artifacts->output_block_locked(entry->artifacts,index);
             log_context=entry->log_context;
-            reading.entry=std::move(entry);
+            reading=owner->artifacts->read_metadata_locked(entry->artifacts,entry->identity.query_id);
         }
         void check_cancelled() const override {
-            std::lock_guard<std::mutex> lock(reading.owner->mutex);
-            if(reading.owner->stopping || reading.entry->cancelled())throw Cancelled();
+            std::lock_guard<std::mutex> lock(owner->mutex);
+            if(owner->stopping || entry->cancelled())throw Cancelled();
         }
         bool valid_locked() const override {
-            const auto &owner=*reading.owner;
-            const auto found=owner.attempts.receipts_locked().find(remote_task_key(reading.entry->identity));
-            return !owner.stopping && found!=owner.attempts.receipts_locked().end() && found->second==reading.entry &&
-                reading.entry->state()=="succeeded" && !reading.entry->cancelled();
+            const auto &host=*owner;
+            const auto found=host.attempts.receipts_locked().find(remote_task_key(entry->identity));
+            return !host.stopping && found!=host.attempts.receipts_locked().end() && found->second==entry &&
+                entry->state()=="succeeded" && !entry->cancelled();
         }
     };
     // Called under the shared state lock. The returned pin leaves that lock
@@ -172,12 +162,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::unique_ptr<worker_detail::ResultSource> pin_result_source(const ResultManifest &manifest,uint32_t index) {
         const auto found=attempts.receipts_locked().find(remote_task_key(manifest.identity));
         if(found==attempts.receipts_locked().end() || found->second->state()!="succeeded" || found->second->cancelled() ||
-            !found->second->artifacts || !found->second->artifacts->result)
+            !found->second->artifacts || !found->second->artifacts->result_locked())
             throw NetworkError("result attempt unavailable");
-        require(encode_result_manifest(*found->second->artifacts->result)==encode_result_manifest(manifest),
+        require(encode_result_manifest(*found->second->artifacts->result_locked())==encode_result_manifest(manifest),
             "result manifest identity conflict");
         auto source=std::make_unique<PinnedResultSource>(this,found->second,index);
-        ++found->second->artifacts->metadata_readers;
         return source;
     }
     std::vector<std::thread> execution_threads;
@@ -219,6 +208,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             [] {return WorkerNode::environment_configuration();});
         node=std::make_unique<WorkerNode>(session_root,resources->status_locked().effective);
         resources->initialize();
+        artifacts=std::make_unique<worker_detail::ArtifactLifecycle>(session_root/"tasks",mutex,transport,
+            [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
+                log_error(key,phase,detail,context);
+            },
+            [this](const std::string &query,std::unique_lock<std::mutex> &lock) {
+                if(attempts.closing_queries_locked().count(query))reap_query(query,lock);
+            });
         results=std::make_unique<worker_detail::ResultStore>(session_root/"results",mutex,cleanup_mutex,stopping,transport,
             [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
                 return node->open_result(path.string(),descriptor,bytes,digest);
@@ -285,42 +281,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             cleanup.run([&] {log_error(key,state,detail,*entry->log_context);return true;});
         }
         attempts.release_execution_locked(*entry);
-        if (!entry->artifacts) return true;
-        if(whole_task) {
-            entry->artifacts->result.reset();
-            std::vector<MaterializedShuffleBlock>{}.swap(entry->artifacts->output_blocks);
-        }
-        const auto folder=session_root/"tasks"/key;
-        const auto path=whole_task?folder:folder/"inputs";
-        const auto error=cleanup.run([&] {return worker_detail::remove_private_files(path);});
-        if(error) {
-            entry->artifacts->cleanup_pending=true;
-            if(!entry->artifacts->cleanup_reported) {
-                entry->artifacts->cleanup_reported=true;
-                cleanup.run([&] {log_error(key,"cleanup_failed",path.string()+": "+error.message(),*entry->log_context);return true;});
-            }
-            return false;
-        }
-        if(entry->artifacts->cleanup_reported)
-            cleanup.run([&] {log_error(key,"cleanup_completed",path.string(),*entry->log_context);return true;});
-        entry->artifacts->staging_lease.reset();
-        entry->artifacts->cleanup_pending=false;entry->artifacts->cleanup_reported=false;
-        if (whole_task) entry->artifacts.reset();
-        return true;
+        return artifacts->remove_locked(key,entry->artifacts,whole_task,cleanup,*entry->log_context);
     }
+
     void reap_attempts(std::unique_lock<std::mutex> &lock) {
         std::vector<std::string> keys;
         for(const auto &item:attempts.receipts_locked())
-            if(item.second->artifacts && !item.second->is_active() && item.second->artifacts->cleanup_pending)keys.push_back(item.first);
+            if(item.second->artifacts && !item.second->is_active() && item.second->artifacts->cleanup_pending_locked())keys.push_back(item.first);
         worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
         if(!cleanup)return;
         for(const auto &key:keys) {
             const auto found=attempts.receipts_locked().find(key);if(found==attempts.receipts_locked().end())continue;
             const auto entry=found->second;
-            if(entry->is_active() || (entry->artifacts && entry->artifacts->metadata_readers))continue;
+            if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked()))continue;
             const bool whole=entry->state()!="succeeded" || entry->cancelled() || entry->registration_retired() ||
                 attempts.closing_queries_locked().count(entry->identity.query_id);
-            if(whole && !transport.erase_artifacts(key+"-port-"))continue;
+            if(whole && !artifacts->revoke_locked(key))continue;
             remove_attempt_files(key,entry,whole,cleanup);
         }
         cleanup.run([&] {return broadcast_cache->reap_failed();});
@@ -341,11 +317,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<std::string> keys;
         for(const auto &item:attempts.receipts_locked())if(cluster_managed &&
             (item.second->registration_retired() || item.second->registration!=cluster_registration) &&
-            !item.second->is_active() && (!item.second->artifacts || !item.second->artifacts->metadata_readers) && transport.erase_artifacts(item.first+"-port-"))keys.push_back(item.first);
+            !item.second->is_active() && (!item.second->artifacts || !item.second->artifacts->has_readers_locked()) && artifacts->revoke_locked(item.first))keys.push_back(item.first);
         for(const auto &key:keys) {
             auto it=attempts.receipts_locked().find(key);if(it==attempts.receipts_locked().end())continue;
             auto entry=it->second;
-            if(entry->is_active() || (entry->artifacts && entry->artifacts->metadata_readers))continue;
+            if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked()))continue;
             if(!remove_attempt_files(key,entry,true,cleanup))continue;
             pending_status.erase(key);attempts.forget_cleaned_locked(key);
         }
@@ -369,13 +345,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         bool drained=true;
         std::vector<std::string> keys;
         for(const auto &item:attempts.receipts_locked())if(item.second->identity.query_id==query) {
-            if(item.second->is_active() || !transport.erase_artifacts(item.first+"-port-") || (item.second->artifacts && item.second->artifacts->metadata_readers))drained=false;
+            if(item.second->is_active() || !artifacts->revoke_locked(item.first) || (item.second->artifacts && item.second->artifacts->has_readers_locked()))drained=false;
             else keys.push_back(item.first);
         }
         for(const auto &key:keys) {
             auto it=attempts.receipts_locked().find(key);if(it==attempts.receipts_locked().end())continue;
             auto entry=it->second;
-            if(entry->is_active() || (entry->artifacts && entry->artifacts->metadata_readers)) {drained=false;continue;}
+            if(entry->is_active() || (entry->artifacts && entry->artifacts->has_readers_locked())) {drained=false;continue;}
             if(!remove_attempt_files(key,entry,true,cleanup)) {drained=false;continue;}
             pending_status.erase(key);attempts.forget_cleaned_locked(key);
         }
@@ -497,32 +473,19 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 require(call.manifest.has_value(), "missing expected output");
                 const auto &expected = *call.manifest;
                 std::shared_ptr<AttemptReceipt> entry;
+                std::unique_ptr<worker_detail::ArtifactLifecycle::MetadataRead> reading;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     const auto found = attempts.receipts_locked().find(remote_task_key(expected.identity));
-                    require(!stopping && found != attempts.receipts_locked().end() && !found->second->cancelled() && found->second->state() == "succeeded" && found->second->artifacts && found->second->artifacts->result &&
-                        encode_result_manifest(*found->second->artifacts->result) == encode_result_manifest(expected), "output attempt unavailable");
-                    entry = found->second;++entry->artifacts->metadata_readers;
+                    require(!stopping && found != attempts.receipts_locked().end() && !found->second->cancelled() && found->second->state() == "succeeded" && found->second->artifacts && found->second->artifacts->result_locked() &&
+                        encode_result_manifest(*found->second->artifacts->result_locked()) == encode_result_manifest(expected), "output attempt unavailable");
+                    entry=found->second;
+                    reading=artifacts->read_metadata_locked(entry->artifacts,entry->identity.query_id);
                 }
-                MetadataRead reading{this,entry};
                 const auto check=[&] {
                     std::lock_guard<std::mutex> lock(mutex);if(stopping || entry->cancelled())throw Cancelled();
                 };
-                for (size_t i = 0; i < expected.outputs.size(); ++i) {
-                    const auto &file = expected.outputs[i];
-                    const auto &block = entry->artifacts->output_blocks.at(i);
-                    check();
-                    if(!file.rows && !file.bytes && block.file.empty()) {
-                        require(block.file.empty() && block.sha256==fingerprint_bytes("").sha256,"invalid empty Shuffle receipt");
-                        response.hashes.push_back(block.sha256);continue;
-                    }
-                    require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
-                        (block.segments ? validate_file_segments(*block.segments,std::filesystem::file_size(block.file))==file.bytes :
-                        (std::filesystem::file_size(block.file)>=block.offset+block.bytes &&
-                        (block.segmented || std::filesystem::file_size(block.file)==file.bytes))),"output size changed");
-                    require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
-                    response.hashes.push_back(block.sha256);
-                }
+                response.hashes=artifacts->output_hashes(*reading,expected,check);
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     const auto found = attempts.receipts_locked().find(remote_task_key(expected.identity));
@@ -541,7 +504,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (found == attempts.receipts_locked().end()) throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"unknown task attempt"});
             const auto &entry = *found->second;
             require(next_observation_sequence<UINT64_MAX,"Worker observation sequence exhausted");
-            response.status = {entry.state(), entry.executions(), entry.detail, entry.artifacts ? entry.artifacts->result : std::optional<ResultManifest>{}, entry.failed_input,
+            response.status = {entry.state(), entry.executions(), entry.detail, entry.artifacts ? entry.artifacts->result_locked() : std::optional<ResultManifest>{}, entry.failed_input,
                 ++next_observation_sequence};
             return response;
         }
@@ -841,17 +804,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
         if(largest_block>read_budget.staging_limit())throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
         staging_bytes=std::min(staging_bytes,std::max(largest_block,std::min<uint64_t>(read_budget.staging_limit(),64ULL*1024*1024)));
-        entry->artifacts->staging_lease = read_budget.reserve_staging(staging_bytes, check_cancel);
-        struct InputCleanup {
-            fs::path path;
-            std::shared_ptr<void> &lease;
-            const LogContext &context;
-            ~InputCleanup() {
-                // Failed deletion still consumes disk. Retain the lease in the
-                // deduplication entry until a later cleanup removes its files.
-                worker_detail::remove_staged_files(path, lease, context);
-            }
-        } input_cleanup{folder / "inputs", entry->artifacts->staging_lease,*entry->log_context};
+        auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,
+            read_budget.reserve_staging(staging_bytes,check_cancel),entry->log_context);
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
@@ -949,18 +903,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled()) throw Cancelled();
-            std::vector<ArtifactPublication> artifacts;
-            artifacts.reserve(result.outputs.size());
-            for (size_t i = 0; i < result.outputs.size(); ++i) {
-                auto &file = result.outputs[i];
-                const auto object = key + output_suffix(file.port, file.partition);
-                if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256,blocks[i].segments});
-                file.path = fs::path("/objects") / object;
-            }
-            if(!artifacts.empty())transport.publish_segments(artifacts);
-            entry->artifacts->output_blocks = std::move(blocks);
-            entry->artifacts->result = std::move(result);
+            artifacts->publish_locked(key,entry->artifacts,spec,std::move(result),std::move(blocks),entry->log_context);
             attempts.succeed_locked(*entry);
         }
     }
