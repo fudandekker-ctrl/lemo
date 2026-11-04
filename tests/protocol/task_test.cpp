@@ -454,6 +454,23 @@ int main() {
                 auto wrong=ranked;wrong.rank.reset();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=ranked;wrong.rank->functions[0].kind=NativeRankKind::Ntile;rejects([&]{validate_native_task_fragment(wrong);});
             }
+            for(bool hashed:{false,true}) {
+                auto scan=identity;scan.format_version=49;scan.state_codec=true;scan.window=true;
+                scan.window_frames=true;scan.window_values=true;scan.output_lineage.clear();
+                scan.partitioning={hashed?NativePartitionScope::HashWindow:NativePartitionScope::Single,{}};
+                if(hashed)scan.partitioning.keys={{scan.sources[0].port,scan.sources[0].schema[0].id}};
+                auto selected=task;selected.native_fragment=scan;selected.inputs.clear();selected.input_ports.clear();selected.table_output.reset();
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{scan.sources[0].port,{0}}};
+                for(bool sparse:{false,true}) {
+                    selected.sparse_shuffle=sparse;const auto wire=encode_task_spec(selected);
+                    require(required_task_protocol(selected)==60 && !task_protocol_compatible(selected,59),"state Window lost Task60 gate");
+                    require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire &&
+                        encode_task_spec(make_task_spec_snapshot(selected))==wire,"state Window protocol roundtrip");
+                    auto old=wire;old.replace(0,std::string("CSPARK_TASK 60").size(),"CSPARK_TASK 59");rejects([&]{(void)decode_task_spec(old);});
+                }
+                auto wrong=scan;wrong.state_codec=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=scan;wrong.partitioning={NativePartitionScope::RowLocal,{}};rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for(const bool codec:{false,true})for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
                 auto offset=identity;offset.format_version=codec?44:43;offset.output_lineage.clear();offset.state_codec=codec;
                 const auto port=offset.sources[0].port;

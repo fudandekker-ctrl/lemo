@@ -632,3 +632,9 @@ Remote10 的 BroadcastObject 增加 `empty_blocks`（protobuf 字段6）：仅�
 Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protocol` 外层字段；最低版本取实际计算能力和空块能力的最大值，不能用 Task57 包装更高计算后向旧 Worker 广告。旧 Task57 与计算6–56 的保存格式保持原样。Stage 图另证 Count/Apply 同一物化、摘要完整覆盖及 Range 排序来源，禁止排名阶段融合、变体、部分文件范围读取与表输出。
 
 排名窗口与整分区聚合窗口的分解、保留路径、上游依据见[全局窗口合同](../../work-items/native-global-window.md)。
+
+## Task60：原生聚合状态窗口
+
+格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
+
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。Worker inventory 与 Registry 支持上限同步至60，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
