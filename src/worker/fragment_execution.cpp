@@ -1,4 +1,5 @@
 #include "task_computation.hpp"
+#include "cspark/native_planning/offset.hpp"
 #include "shuffle_input_filesystem.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/executor/native_plan.hpp"
@@ -34,13 +35,14 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     std::vector<NativeFileInput> inputs;
     for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
     const auto native_schema = decode_duckdb_schema(task_native_fragment(spec)->output_schema);
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),runtime_inputs,&executor](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),runtime_inputs,&executor,partition = spec.identity.task_id](duckdb::Connection &connection) {
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
             const auto systems=fs.ListSubSystems();
             if(std::find(systems.begin(),systems.end(),"cspark_shuffle_inputs")==systems.end())
                 fs.RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
         });
+        if(fragment.offset)set_native_task_partition(connection,partition);
         return restore_native_task(connection, fragment, inputs);
     }};
     try {executor.query(plan, [&](duckdb_data_chunk chunk) {

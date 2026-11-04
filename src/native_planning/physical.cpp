@@ -11,6 +11,7 @@
 #include "window_limit.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "cspark/native_planning/range.hpp"
+#include "cspark/native_planning/offset.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/function/scalar/compressed_materialization_utils.hpp>
@@ -236,6 +237,7 @@ struct NativePlanningSession::Impl {
         bool partial_groups = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
+        std::optional<NativeOffsetContract> offset;
         std::optional<NativeTopNRole> topn;
         uint32_t probe = 0;
         std::vector<uint32_t> builds;
@@ -284,7 +286,7 @@ struct NativePlanningSession::Impl {
     }
     std::optional<std::vector<uint32_t>> wire_projection(const TaskProgram &program) const {
         if (program.sources.size() != 1 || program.hash_lineage || program.complete_aggregate ||
-            program.single_domain || program.partial_groups || program.broadcast || program.range || program.topn || !program.builds.empty()) return {};
+            program.single_domain || program.partial_groups || program.broadcast || program.offset || program.range || program.topn || !program.builds.empty()) return {};
         auto *node = program.body.root.get();
         auto wanted = node->GetColumnBindings();
         while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size() == 1) {
@@ -408,7 +410,8 @@ struct NativePlanningSession::Impl {
         body.types = body.root->types;
         NativeFragment fragment;
         PlanningTraceScope serialize_trace("planning.fragment_serialize");
-        if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
+        if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
+        else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
@@ -618,7 +621,7 @@ struct NativePlanningSession::Impl {
             node.kind() != p::PhysicalNodeKind::Generator && node.kind() != p::PhysicalNodeKind::SingleRegion &&
             node.kind() != p::PhysicalNodeKind::PartialAggregate && node.kind() != p::PhysicalNodeKind::MergeAggregate &&
             node.kind() != p::PhysicalNodeKind::FinalAggregate && node.kind() != p::PhysicalNodeKind::ClosedSubquery &&
-            node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeSummary && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
+            node.kind() != p::PhysicalNodeKind::Offset && node.kind() != p::PhysicalNodeKind::RangeBounds && node.kind() != p::PhysicalNodeKind::RangeSummary && node.kind() != p::PhysicalNodeKind::RangeRoute) return;
         require(node.description().regions.size() == 1, "computation snapshot requires one region");
         regions.at(node.description().regions.front().region).frozen_node = node.with_inputs(node.inputs());
     }
@@ -1817,6 +1820,7 @@ struct NativePlanningSession::Impl {
 #include "physical_private_states.inc"
 #include "physical_aggregate.inc"
 #include "physical_range.inc"
+#include "physical_offset.inc"
 #include "physical_generator.inc"
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
@@ -1935,6 +1939,9 @@ struct NativePlanningSession::Impl {
             return build_distributed_topn(op,draft,path);
         if (op.type == d::LogicalOperatorType::LOGICAL_LIMIT) {
             const auto &limit = op.Cast<d::LogicalLimit>();
+            if (!limit.unpruned_offset.IsValid() && limit.limit_val.Type()==d::LimitNodeType::UNSET &&
+                (limit.offset_val.Type()==d::LimitNodeType::UNSET || limit.offset_val.Type()==d::LimitNodeType::CONSTANT_VALUE))
+                return build_distributed_offset(op,draft,path);
             if (!limit.unpruned_offset.IsValid() && limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
                 (limit.offset_val.Type() == d::LimitNodeType::UNSET || limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE)) {
                 const auto count = limit.limit_val.GetConstantValue();
@@ -2080,6 +2087,19 @@ struct NativePlanningSession::Impl {
         require(request.node.outputs.size() == 1, "fragment request output arity differs");
         if (request.kind == p::PhysicalNodeKind::SharedBoundary || request.kind == p::PhysicalNodeKind::SharedRead)
             check_shared_request(request);
+        require((request.kind==p::PhysicalNodeKind::Offset)==bool(request.offset),"Offset request capability differs from selected kind");
+        if(request.range && request.range->role==NativeRangeRole::Sort) {
+            require(request.selected_node && request.kind==p::PhysicalNodeKind::Sort,"Range output proof requires selected Sort");
+            const auto &sort=dynamic_cast<const p::SortNode &>(*request.selected_node).parameters();
+            std::vector<NativeTopNKey> expected;
+            if(!request.public_result)for(const auto &key:sort.keys) {
+                const auto &columns=request.selected_node->outputs()[0].columns;
+                const auto found=std::find_if(columns.begin(),columns.end(),[&](const auto &column){return column.value==key.value.value;});
+                if(found==columns.end()){expected.clear();break;}
+                expected.push_back({static_cast<uint32_t>(found-columns.begin()),key.descending,key.nulls_first});
+            }
+            require(request.range->output_keys.empty() || request.range->output_keys==expected,"Range request changed retained output keys");
+        }
         check_union_request(request);
         validate_schema(request.output_schema);
         const auto expected_schema = p::physical_wire_schema(request.node.outputs.front().columns);
@@ -2175,6 +2195,15 @@ struct NativePlanningSession::Impl {
                     p::same_region_computation(*region.frozen_node,*request.selected_node),
                     "physical computation differs from frozen native region");
             }
+            if(request.offset) {
+                require(bool(request.selected_node),"Offset computation snapshot missing");
+                const auto &spec=dynamic_cast<const p::OffsetNode &>(*request.selected_node).parameters();
+                NativeOffsetContract expected;expected.role=static_cast<NativeOffsetRole>(spec.role);expected.offset=spec.offset;
+                expected.data_port=request.node.inputs[0].port;
+                if(spec.role==p::OffsetPhase::Apply)expected.metadata_port=request.node.inputs[1].port;
+                for(const auto &key:spec.order) {expected.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});expected.key_types.push_back(key.comparison.domain);}
+                require(expected==*request.offset,"Offset request changed selected phase/formula/order");
+            }
             check_range_request(request);
             require(region.info.node == request.node.id && region.info.outputs.front().dataset == request.node.outputs.front().dataset,
                 "fragment request region/output identity differs");
@@ -2231,6 +2260,7 @@ struct NativePlanningSession::Impl {
                 }
                 break;
             }
+            case p::PhysicalNodeKind::Offset: supported=actual==d::LogicalOperatorType::LOGICAL_PROJECTION;break;
             case p::PhysicalNodeKind::WindowGroupLimit: supported = actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
             case p::PhysicalNodeKind::PartitionLocal: supported = actual == d::LogicalOperatorType::LOGICAL_FILTER ||
                 actual == d::LogicalOperatorType::LOGICAL_PROJECTION; break;
@@ -2304,7 +2334,7 @@ struct NativePlanningSession::Impl {
                 register_native_fragment_source(*connection, typed_source);
                 result.ports.push_back({input.port, source.port}); inputs.push_back(std::move(source));
             }
-            const bool compound = request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
+            const bool compound = request.offset.has_value() || request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
                 request.kind == p::PhysicalNodeKind::PartialAggregate || request.kind == p::PhysicalNodeKind::MergeAggregate ||
                 request.kind == p::PhysicalNodeKind::FinalAggregate;
             register_native_state_functions(*connection);
@@ -2630,6 +2660,11 @@ struct NativePlanningSession::Impl {
                 program->partitioned_subquery=true;program->probe=native_port(*spec.stream_port);
                 for(const auto &input:request.node.inputs)if(input.port!=*spec.stream_port)program->builds.push_back(native_port(input.port));
             }
+        }
+        if(request.offset) {
+            program->offset=request.offset;
+            program->offset->data_port=native_port(program->offset->data_port);
+            if(program->offset->role==NativeOffsetRole::Apply)program->offset->metadata_port=native_port(program->offset->metadata_port);
         }
         if (request.range) {
             program->range = request.range;

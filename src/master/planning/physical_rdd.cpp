@@ -40,6 +40,8 @@ struct LowerContext : VisitContext {
                 const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(node).parameters();
                 dependency.replicated_input=spec.stream_port && input.port!=*spec.stream_port;
             }
+            if (node.kind() == PhysicalNodeKind::Offset && dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply)
+                dependency.replicated_input = input.port == node.inputs()[1].port;
             if (node.kind() == PhysicalNodeKind::RangeRoute)
                 dependency.replicated_input = input.port == node.inputs()[1].port;
             if (dependency_kind != DependencyKind::Narrow) dependency.exchange = node.id();
@@ -104,6 +106,16 @@ public:
     void visit(const GroupingSetsAggregateNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const WindowNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const WindowGroupLimitNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const OffsetNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        if (node.parameters().role == OffsetPhase::Prefix) {
+            require(c.parent(node).partitions == std::vector<uint32_t>{0}, "Offset count domain is not complete Single");
+            c.add(node,{0}); return;
+        }
+        if (node.parameters().role == OffsetPhase::Apply)
+            require(c.parent(node,1).partitions == std::vector<uint32_t>{0}, "Offset prefix domain is incomplete");
+        unary(node,context);
+    }
     void visit(const RangeSummaryNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const RangeBoundsNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const RangeRouteNode &node, VisitContext &context) override {

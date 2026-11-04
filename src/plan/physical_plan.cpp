@@ -111,6 +111,26 @@ void PhysicalPlan::validate() const {
     }
     for (const auto &entry : nodes_) {
         const auto &current = *entry.second;
+        if (current.kind() == PhysicalNodeKind::Offset &&
+            dynamic_cast<const OffsetNode &>(current).parameters().role == OffsetPhase::Apply) {
+            const auto &apply = dynamic_cast<const OffsetNode &>(current);
+            const auto exchange_parent = [&](OutputRef ref, ExchangeMode mode) -> OutputRef {
+                const auto *exchange = dynamic_cast<const ExchangeNode *>(&node(ref.node));
+                require(exchange && exchange->parameters().mode == mode && exchange->inputs().size() == 1,
+                    "Offset metadata exchange provenance differs");
+                return exchange->inputs()[0].producer;
+            };
+            const auto prefix_ref = exchange_parent(current.inputs()[1].producer,ExchangeMode::Broadcast);
+            const auto *prefix = dynamic_cast<const OffsetNode *>(&node(prefix_ref.node));
+            require(prefix && prefix->parameters().role == OffsetPhase::Prefix &&
+                prefix->parameters().offset == apply.parameters().offset, "Offset prefix phase/constant differs");
+            const auto count_ref = exchange_parent(prefix->inputs()[0].producer,ExchangeMode::Gather);
+            const auto *count = dynamic_cast<const OffsetNode *>(&node(count_ref.node));
+            require(count && count->parameters().role == OffsetPhase::Count &&
+                count->parameters().offset == apply.parameters().offset &&
+                count->inputs()[0].producer == apply.inputs()[0].producer,
+                "Offset count and slice must read the same materialized data");
+        }
         if (current.kind() == PhysicalNodeKind::Limit &&
             dynamic_cast<const LimitNode &>(current).parameters().role == SliceRole::LocalCandidate) {
             const auto &local = dynamic_cast<const LimitNode &>(current).parameters();

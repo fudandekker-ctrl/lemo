@@ -13,7 +13,7 @@ void assemble_execution_regions(LoweringResult &result, const PreparedPhysicalPl
     }
     for (const auto &trace : result.traces) {
         const auto kind = prepared.plan().node(trace.node).kind();
-        if (kind == PhysicalNodeKind::SharedBoundary) materialized.insert(trace.stage);
+        if (kind == PhysicalNodeKind::Offset || kind == PhysicalNodeKind::SharedBoundary) materialized.insert(trace.stage);
     }
     // An explicit output is a boundary. Multiple uses retain one evaluation;
     // this pass never duplicates a shared computation to eliminate a boundary.
@@ -23,6 +23,7 @@ void assemble_execution_regions(LoweringResult &result, const PreparedPhysicalPl
             materialized.count(parent.id) || consumers[parent.id].size() != 1) continue;
         const auto child_id = *consumers[parent.id].begin();
         const auto &child = *records.at(child_id);
+        if(materialized.count(child_id))continue;
         std::map<uint32_t, size_t> used;
         bool narrow = true;
         for (const auto &task : child.tasks) for (const auto &port : task.input_ports) {

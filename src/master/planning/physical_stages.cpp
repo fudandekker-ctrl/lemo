@@ -133,6 +133,16 @@ struct ComputationContext : VisitContext {
             for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
             return keys;
         };
+        if(node.kind()==PhysicalNodeKind::Offset) {
+            const auto &spec=dynamic_cast<const OffsetNode &>(node).parameters();
+            NativeOffsetContract offset;offset.role=static_cast<NativeOffsetRole>(spec.role);offset.offset=spec.offset;
+            offset.data_port=node.inputs()[0].port;
+            if(spec.role==OffsetPhase::Apply)offset.metadata_port=node.inputs()[1].port;
+            for(const auto &key:spec.order) {
+                offset.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});offset.key_types.push_back(key.comparison.domain);
+            }
+            r.offset=std::move(offset);
+        }
         if (node.kind() == PhysicalNodeKind::RangeBounds || node.kind() == PhysicalNodeKind::RangeSummary) {
             const auto &spec = node.kind() == PhysicalNodeKind::RangeBounds ? dynamic_cast<const RangeBoundsNode &>(node).parameters() : dynamic_cast<const RangeSummaryNode &>(node).parameters();
             r.range = NativeRangeContract{spec.algorithm == BoundsAlgorithm::LocalExtremaV1 ? NativeRangeRole::LocalBounds : spec.algorithm == BoundsAlgorithm::MergedExtremaV1 ? NativeRangeRole::MergedBounds : NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
@@ -164,6 +174,21 @@ struct ComputationContext : VisitContext {
                 node.kind()==PhysicalNodeKind::RangeSummary ? dynamic_cast<const RangeSummaryNode &>(node).parameters().order :
                 dynamic_cast<const SortNode &>(node).parameters().keys;
             r.range->key_type_identity=keys.front().comparison.domain;
+        }
+        bool offset_consumer=false;
+        for(const auto &entry:prepared.plan().nodes()) {
+            const auto *consumer=dynamic_cast<const OffsetNode *>(entry.second.get());
+            if(consumer && consumer->parameters().role==OffsetPhase::Apply &&
+                consumer->inputs()[0].producer==OutputRef{node.id(),node.outputs()[0].port})offset_consumer=true;
+        }
+        if(r.range && r.range->role==NativeRangeRole::Sort && offset_consumer) {
+            const auto &sort=dynamic_cast<const SortNode &>(node).parameters();
+            for(const auto &key:sort.keys) {
+                const auto &columns=node.outputs()[0].columns;
+                const auto found=std::find_if(columns.begin(),columns.end(),[&](const auto &column){return column.value==key.value.value;});
+                if(found==columns.end()){r.range->output_keys.clear();break;}
+                r.range->output_keys.push_back({static_cast<uint32_t>(found-columns.begin()),key.descending,key.nulls_first});
+            }
         }
         return r;
     }
@@ -199,6 +224,17 @@ struct ComputationContext : VisitContext {
                 request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
             require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
                 "native codec qualification differs from selected physical keys");
+        }
+        require(bool(request.offset)==bool(encoded.fragment.offset),"native codec changed Offset capability");
+        if(request.offset) {
+            auto expected=*request.offset;
+            const auto map_port=[&](uint32_t value) {
+                const auto found=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &port){return port.physical_port==value;});
+                require(found!=encoded.ports.end(),"Offset port mapping missing");return found->native_port;
+            };
+            expected.data_port=map_port(expected.data_port);
+            if(expected.role==NativeOffsetRole::Apply)expected.metadata_port=map_port(expected.metadata_port);
+            require(expected==*encoded.fragment.offset,"native codec changed selected Offset phase/formula/order");
         }
         if(request.kind==PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty())
             require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
@@ -637,7 +673,7 @@ public:
     COMPUTE(BroadcastJoin)
     COMPUTE(PartitionedNestedLoopJoin)
     COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
-    COMPUTE(RangeBounds) COMPUTE(RangeSummary) COMPUTE(RangeRoute)
+    COMPUTE(Offset) COMPUTE(RangeBounds) COMPUTE(RangeSummary) COMPUTE(RangeRoute)
     COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window) COMPUTE(WindowGroupLimit)
 #undef COMPUTE
     void visit(const ValuesNode &node, VisitContext &c) override {

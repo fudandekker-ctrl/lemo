@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v52（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v55（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -18,11 +18,11 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v52 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v55 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 52 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 55 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -61,6 +61,22 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 格式37要求 Task47；带原生 codec 的格式38要求 Task48。复用 MapPipeline scope 的 `probe_port/build_ports` 布局，保留闭合树实际包含的 subqueries、composition、window、values 等功能标志；去相关后的普通 Left Join/敏感聚合闭合区域不伪造 subqueries 标志。禁止 join_keys、TopN/Range 元数据、Hash 键、Broadcast 二元角色或输出 lineage 混用。codec 标志必须与格式38严格一致，所有来源恰好具有一个 probe 或完整 build 角色。
 
 该格式不借用格式22的普通 map-join lowering。Worker 从真实原生树重证唯一 row-local probe、来源不越域重读、完整 build 覆盖、确定性及保留外层行的 Join 方向；字段、codec 和 Delim 域仍逐项检查。旧格式15的 Single 约束、旧格式22的 join_keys 及功能限制不变；新叶嵌入 region 时提升整个 Task 的最低能力，低版本 Worker 在派发前拒绝。
+
+## RangeSort 输出字段证明
+
+原生格式45/Task55 在已有 RangeSort 合同上增加 `NativeRangeContract.output_keys`（protobuf 字段8；文本 `native_range_output_keys`）。`keys` 继续指排序输入位置，`output_keys` 指投影后的输出位置，不能把两者当成相同下标。Worker 沿真实投影、原生 codec 和 Order 来源逐键核对字段身份、方向与 NULL 顺序；位置、类型和原有完整 Range 输入校验保持不变。
+
+仅在 Offset 消费边界且全部排序键仍出现在中间输出中时选择此能力，末端公共裁列可以继续使用旧格式33。下游有序 Offset 要求 Apply 键与上游已证明的 output_keys 一致，而不是直接比较排序输入下标。格式45允许既有无损 codec 标志，并要求非空、完整的输出键合同；旧格式不得附带该字段。原生 region 可承接格式45并将最低 Task 能力提升为55，仍禁止嵌入 Offset 阶段。
+
+## 分布式 OFFSET-only
+
+原生格式43/Task53 和带原生值 codec 的格式44/Task54 携带独立 `NativeOffsetContract`：Count、Prefix、Apply 角色，原始 offset，数据端口、元数据端口及完整排序键/计算类型身份。文本 `native_offset` 与 protobuf `NativeTaskFragment.offset`（字段24）对应；每个键包含位置、方向、NULL 顺序和类型身份。格式与 offset 字段双向绑定，codec 与格式44严格相等，旧 Worker 不接收新能力。
+
+Count 为单来源 RowLocal，Prefix 为单来源 Single，Apply 为唯一数据 probe 加完整 metadata build 的 MapPipeline。三者不允许混入其他业务算子能力；Prefix 只允许已证明的 SUM ROWS 前缀窗口。这里的 ROWS 帧属于已有基础窗口族，不设置扩展 window_frames。MapPipeline 复用端口角色，不进入格式22的 map-join lowering。
+
+Worker 对真实原生树检查固定 COUNT(*)、任务身份回调、SUM 的参数/帧、跳过量算术公式、metadata 的本 Task 等值选择和原生无界 Limit。Apply 必须只返回原数据字段，有序消费必须显式按全部计算类型排序，不能比较 BLOB 运输信封。任务编号来自现有 TaskIdentity 的 task_id，经连接局部上下文提供；缺少上下文时报错，不默认为零。未携带新能力的原生树不得使用该内部函数。
+
+执行计划必须证明计数和截断读取相同已物化分区、计数及广播完整无重复、有序前缀与 Range 桶顺序一致。Offset 阶段不能嵌入格式26的 region，不能更换原生计算变体；数据与计数输入不接受部分文件范围。机制职责与保守边界见[物理设计](../../design/physical-plan.md#offset-only-的分区计数前缀)。
 
 ## Task 外壳兼容
 

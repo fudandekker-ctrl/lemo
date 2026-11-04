@@ -74,10 +74,23 @@ struct NativeRangeContract {
     // to data input; its bucket_column refers to output. Sort uses data input.
     std::vector<NativeTopNKey> keys;
     std::string key_type_identity; // Proven decoded comparison domain of the routing prefix.
+    std::vector<NativeTopNKey> output_keys; // Actual retained output positions, proved through projections.
 };
 inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b) {
     return a.role==b.role && a.buckets==b.buckets && a.data_port==b.data_port &&
-        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys && a.key_type_identity==b.key_type_identity;
+        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys && a.key_type_identity==b.key_type_identity && a.output_keys==b.output_keys;
+}
+enum class NativeOffsetRole { Count, Prefix, Apply };
+struct NativeOffsetContract {
+    NativeOffsetRole role = NativeOffsetRole::Count;
+    uint64_t offset = 0;
+    uint32_t data_port = 0, metadata_port = 0;
+    std::vector<NativeTopNKey> keys;
+    std::vector<std::string> key_types;
+};
+inline bool operator==(const NativeOffsetContract &a, const NativeOffsetContract &b) {
+    return a.role == b.role && a.offset == b.offset && a.data_port == b.data_port &&
+        a.metadata_port == b.metadata_port && a.keys == b.keys && a.key_types == b.key_types;
 }
 inline constexpr const char *native_fragment_build_id =
     "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-2";
@@ -111,6 +124,7 @@ struct NativeTaskFragment {
     bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict min/max range proof, terminal or intermediate.
     std::vector<NativeOutputLineage> output_lineage; // Format21/28: direct retained columns; 28 also carries a codec.
+    std::optional<NativeOffsetContract> offset;
 };
 // Exact owned-value equality; this does not establish protocol validity.
 inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {
@@ -127,7 +141,7 @@ inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeT
         a.set_operations == b.set_operations && a.window_values == b.window_values &&
         a.subqueries == b.subqueries && a.values == b.values && a.window_ranges == b.window_ranges &&
         a.generators == b.generators && a.partition_pairs == b.partition_pairs &&
-        a.join_keys == b.join_keys && a.range == b.range && a.output_lineage == b.output_lineage;
+        a.join_keys == b.join_keys && a.range == b.range && a.offset == b.offset && a.output_lineage == b.output_lineage;
 }
 // A Stage executes this whole graph as one native plan. Internal edges carry
 // values, not file coordinates; constituent contracts remain independently

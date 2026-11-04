@@ -417,6 +417,27 @@ public:
             c.output.ordering.keys = output_order(node, spec.keys);
         }
     }
+    void visit(const OffsetNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx); const auto &spec = node.parameters();
+        if (spec.role == OffsetPhase::Prefix) { complete(node,c); return; }
+        c.requirements = {any(node.inputs()[0].port)};
+        if (spec.role == OffsetPhase::Count) return;
+        auto metadata = any(node.inputs()[1].port);
+        metadata.distribution.kind = DistributionKind::Broadcast;
+        c.requirements.push_back(metadata);
+        if (c.children) {
+            require(distribution_satisfies(c.children->at(metadata.port),metadata.distribution), "Offset prefix is not replicated");
+            const auto &input = child(node,c);
+            if (!spec.order.empty() && !single(input)) {
+                const auto &range = input.partitioning;
+                require(range.kind == PartitioningKind::Range && range.keys.size() == 1 &&
+                    range.keys.front().value == spec.order.front().value.value && range.keys.front().output == spec.order.front().value.output && range.keys.front().ordinal == spec.order.front().value.ordinal && range.bounds && range.bucket_groups.empty() &&
+                    ordering_satisfies(input.ordering,{spec.order}), "ordered Offset lacks its complete Range sequence");
+            }
+            shared_layout(node,c);
+            c.output.ordering.keys = output_order(node,spec.order);
+        }
+    }
     void visit(const RangeSummaryNode &node, VisitContext &ctx) override { context(ctx).requirements = {any(node.inputs().front().port)}; }
     void visit(const RangeBoundsNode &node, VisitContext &ctx) override {
         auto &c = context(ctx); complete(node, c);

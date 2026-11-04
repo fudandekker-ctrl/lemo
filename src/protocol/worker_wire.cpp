@@ -115,12 +115,19 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value, bool ch
     for(const auto &lineage:value.output_lineage){auto *item=out.add_output_lineage();item->set_output(lineage.output);item->mutable_source()->set_port(lineage.source.port);item->mutable_source()->set_field(lineage.source.field);}
     out.set_state_codec(value.state_codec);out.set_composition(value.composition);out.set_window(value.window);out.set_window_frames(value.window_frames);out.set_any_join(value.any_join);out.set_set_operations(value.set_operations);out.set_window_values(value.window_values);out.set_subqueries(value.subqueries);out.set_values(value.values);out.set_window_ranges(value.window_ranges);out.set_generators(value.generators);out.set_join_keys(value.join_keys);out.set_partition_pairs(value.partition_pairs);
     if(value.topn){auto *topn=out.mutable_topn();topn->set_role(static_cast<wire::NativeTopNRoleValue>(value.topn->role));topn->set_limit(value.topn->limit);topn->set_offset(value.topn->offset);for(const auto &key:value.topn->keys)native_key_to_wire(key,*topn->add_keys());}
-    if(value.range){auto *range=out.mutable_range();range->set_role(static_cast<wire::NativeRangeRoleValue>(value.range->role));range->set_buckets(value.range->buckets);range->set_data_port(value.range->data_port);range->set_bounds_port(value.range->bounds_port);range->set_bucket_column(value.range->bucket_column);range->set_key_type_identity(value.range->key_type_identity);for(const auto &key:value.range->keys)native_key_to_wire(key,*range->add_keys());}
+    if(value.range){auto *range=out.mutable_range();range->set_role(static_cast<wire::NativeRangeRoleValue>(value.range->role));range->set_buckets(value.range->buckets);range->set_data_port(value.range->data_port);range->set_bounds_port(value.range->bounds_port);range->set_bucket_column(value.range->bucket_column);range->set_key_type_identity(value.range->key_type_identity);for(const auto &key:value.range->keys)native_key_to_wire(key,*range->add_keys());for(const auto &key:value.range->output_keys)native_key_to_wire(key,*range->add_output_keys());}
+    if (value.offset) {
+        auto *item = out.mutable_offset(); item->set_role(unsigned(value.offset->role));
+        item->set_offset(value.offset->offset); item->set_data_port(value.offset->data_port);
+        item->set_metadata_port(value.offset->metadata_port);
+        for (const auto &key : value.offset->keys) native_key_to_wire(key,*item->add_keys());
+        for (const auto &type : value.offset->key_types) item->add_key_types(type);
+    }
     return out;
 }
 NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
-    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>10000 || value.partitioning().build_ports_size()>127 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && value.range().keys_size()>10000))throw std::invalid_argument("native value budget exceeded");
+    if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>10000 || value.partitioning().build_ports_size()>127 || value.payload().size()>1024*1024 || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && (value.range().keys_size()>10000 || value.range().output_keys_size()>10000)))throw std::invalid_argument("native value budget exceeded");
     NativeTaskFragment out;out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
     for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
     for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));
@@ -131,7 +138,17 @@ NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     for(const auto &lineage:value.output_lineage()){if(!lineage.has_source())throw std::invalid_argument("native lineage missing source");out.output_lineage.push_back({lineage.output(),{lineage.source().port(),lineage.source().field()}});}
     out.state_codec=value.state_codec();out.composition=value.composition();out.window=value.window();out.window_frames=value.window_frames();out.any_join=value.any_join();out.set_operations=value.set_operations();out.window_values=value.window_values();out.subqueries=value.subqueries();out.values=value.values();out.window_ranges=value.window_ranges();out.generators=value.generators();out.join_keys=value.join_keys();out.partition_pairs=value.partition_pairs();
     if(value.has_topn()){const auto &item=value.topn();if(!wire::NativeTopNRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native TopN role");NativeTopNContract topn;topn.role=static_cast<NativeTopNRole>(item.role());topn.limit=item.limit();topn.offset=item.offset();for(const auto &key:item.keys())topn.keys.push_back(native_key_from_wire(key));out.topn=std::move(topn);}
-    if(value.has_range()){const auto &item=value.range();if(!wire::NativeRangeRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native Range role");NativeRangeContract range;range.role=static_cast<NativeRangeRole>(item.role());range.buckets=item.buckets();range.data_port=item.data_port();range.bounds_port=item.bounds_port();range.bucket_column=item.bucket_column();range.key_type_identity=item.key_type_identity();for(const auto &key:item.keys())range.keys.push_back(native_key_from_wire(key));out.range=std::move(range);}
+    if(value.has_range()){const auto &item=value.range();if(!wire::NativeRangeRoleValue_IsValid(item.role()))throw std::invalid_argument("invalid native Range role");NativeRangeContract range;range.role=static_cast<NativeRangeRole>(item.role());range.buckets=item.buckets();range.data_port=item.data_port();range.bounds_port=item.bounds_port();range.bucket_column=item.bucket_column();range.key_type_identity=item.key_type_identity();for(const auto &key:item.keys())range.keys.push_back(native_key_from_wire(key));for(const auto &key:item.output_keys())range.output_keys.push_back(native_key_from_wire(key));out.range=std::move(range);}
+    if (value.has_offset()) {
+        const auto &item = value.offset();
+        if (item.role() > 2 || item.keys_size() > 10000 || item.key_types_size() != item.keys_size())
+            throw std::invalid_argument("invalid native Offset dimensions");
+        NativeOffsetContract offset; offset.role = static_cast<NativeOffsetRole>(item.role());
+        offset.offset = item.offset(); offset.data_port = item.data_port(); offset.metadata_port = item.metadata_port();
+        for (const auto &key : item.keys()) offset.keys.push_back(native_key_from_wire(key));
+        for (const auto &type : item.key_types()) offset.key_types.push_back(type);
+        out.offset = std::move(offset);
+    }
     validate_native_task_fragment(out);return out;
 }
 }

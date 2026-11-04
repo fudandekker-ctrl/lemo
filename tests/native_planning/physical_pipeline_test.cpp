@@ -1929,10 +1929,12 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
         [](auto &spec) { ++*spec.limit; },"Limit count");
     auto offset_only=limit; offset_only.native_blocks[0].limit.reset();
-    reject_changed_computation<p::LimitNode>(offset_only,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { ++spec.offset; },"Limit offset");
-    reject_changed_computation<p::LimitNode>(offset_only,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { spec.role = p::SliceRole::LocalCandidate; },"Limit role",true,{},"invalid local Limit contract");
+    reject_changed_computation<p::OffsetNode>(offset_only,tables,p::PhysicalNodeKind::Offset,
+        [](auto &spec) { ++spec.offset; },"Offset bound");
+    reject_changed_computation<p::OffsetNode>(offset_only,tables,p::PhysicalNodeKind::Offset,
+        [](auto &spec) { spec.role=static_cast<p::OffsetPhase>(99); },"Offset phase",true,{},"invalid Offset phase");
+    reject_changed_computation<p::OffsetNode>(offset_only,tables,p::PhysicalNodeKind::Offset,
+        [](auto &spec) { ++spec.computation.region.value; },"Offset region",true);
     reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
         [](auto &spec, const p::NodeDescription &description) {
             const auto &input = description.inputs.front();

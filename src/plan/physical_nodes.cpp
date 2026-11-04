@@ -207,6 +207,11 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
             if (!same_key(left[i], right[i])) return false;
         return true;
     };
+    if (frozen.kind() == PhysicalNodeKind::Offset) {
+        const auto &a = dynamic_cast<const OffsetNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const OffsetNode &>(selected).parameters();
+        return a.role == b.role && a.offset == b.offset && a.computation == b.computation && same_order(a.order,b.order);
+    }
     if (frozen.kind() == PhysicalNodeKind::ClosedSubquery) {
         const auto &a = dynamic_cast<const ClosedSubqueryNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const ClosedSubqueryNode &>(selected).parameters();
@@ -639,6 +644,28 @@ void validate_parameters(const SetSpec &spec, const NodeDescription &node, Physi
 void validate_parameters(const OrderSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "Sort has no ordering"); check_order(spec.keys, node);
     require(static_cast<unsigned>(spec.scope) <= static_cast<unsigned>(OrderScope::Global), "invalid order scope");
+}
+void validate_parameters(const OffsetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(spec.role == OffsetPhase::Count || spec.role == OffsetPhase::Prefix || spec.role == OffsetPhase::Apply,
+        "invalid Offset phase");
+    check_region(spec.computation,node);
+    require(spec.offset <= uint64_t(INT64_MAX), "Offset exceeds signed row domain");
+    check_order(spec.order,node);
+    const bool apply = spec.role == OffsetPhase::Apply;
+    require(node.inputs.size() == (apply ? 2u : 1u), "Offset phase arity mismatch");
+    require(apply || spec.order.empty(), "Offset metadata phase carries business ordering");
+    require(node.inputs[0].domain == (spec.role == OffsetPhase::Prefix ? ConsumptionDomain::Complete : ConsumptionDomain::PerPartition),
+        "Offset input domain differs from phase");
+    if (apply) require(node.inputs[1].kind == InputKind::Metadata &&
+        node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "Offset prefix is not complete replicated metadata");
+    const auto metadata = [&](const Columns &columns) {
+        require(columns.size() == 2 && columns[0].type == duckdb::LogicalType::BIGINT &&
+            columns[1].type == duckdb::LogicalType::BIGINT && !columns[0].nullable && !columns[1].nullable,
+            "Offset metadata requires two non-NULL BIGINTs");
+    };
+    if (!apply) metadata(node.outputs.front().columns);
+    if (spec.role == OffsetPhase::Prefix) metadata(node.inputs[0].columns);
+    if (apply) metadata(node.inputs[1].columns);
 }
 void validate_parameters(const SliceSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_order(spec.required_order, node);

@@ -181,7 +181,8 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 [&](const InputPort &p) { return p.port == dependency.port; });
             require(input != node.inputs().end() && input->producer == dependency.producer, "input physical lineage differs");
             const auto &parent = graph.rdds.at(dependency.parent);
-            const bool replicated = (node.kind() == PhysicalNodeKind::BroadcastJoin &&
+            const bool replicated = (node.kind() == PhysicalNodeKind::Offset &&
+                dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply && dependency.port == node.inputs()[1].port) || (node.kind() == PhysicalNodeKind::BroadcastJoin &&
                 dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
                 (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin &&
                 dependency.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port) ||

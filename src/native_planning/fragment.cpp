@@ -6,6 +6,8 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include "cspark/native_planning/fragment.hpp"
+#include "cspark/native_planning/offset.hpp"
+#include <duckdb/planner/operator/logical_filter.hpp>
 #include "window_limit.hpp"
 #include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/state.hpp"
@@ -1341,8 +1343,22 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
     require(contract.bucket_column+1==data.types.size() && data.types.back()==d::LogicalType::BIGINT && order.orders.size()==contract.keys.size() && order.projection_map.empty(),"native range sort schema/order count");
     for(size_t i=0;i<order.orders.size();++i){const auto &actual=order.orders[i];const auto &key=contract.keys[i];require(key.column_index<contract.bucket_column && range_ref(*actual.expression,bindings[key.column_index],data.types[key.column_index]) && actual.type==(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING) && actual.null_order==(key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST),"native range actual sort key/flags");}
     for(const auto &binding:root.GetColumnBindings()){const auto output=range_output_key(root,binding);require(output && output->port==contract.data_port && output->field<contract.bucket_column,"native range bucket leaked to public output");}
+    if(!contract.output_keys.empty()) {
+        require(contract.output_keys.size()==contract.keys.size(),"native Range retained output key count");
+        const auto outputs=root.GetColumnBindings();
+        for(size_t i=0;i<contract.keys.size();++i) {
+            const auto &key=contract.output_keys[i];
+            require(key.column_index<outputs.size() && key.descending==contract.keys[i].descending && key.nulls_first==contract.keys[i].nulls_first,
+                "native Range retained output order flags");
+            const auto origin=range_output_key(root,outputs[key.column_index]);
+            if(!origin || origin->port!=contract.data_port || origin->field!=contract.keys[i].column_index)
+                throw std::invalid_argument("native Range retained output field identity differs: key="+std::to_string(i)+
+                    " expected="+std::to_string(contract.keys[i].column_index)+" actual="+(origin?std::to_string(origin->field):"missing"));
+        }
+    }
     return {NativePartitionScope::RangeSort,{}};
 }
+#include "fragment_offset.inc"
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 bool native_subquery_repeatable(d::LogicalOperator &root) {return repeatable_subquery(root);}
@@ -1396,6 +1412,14 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
     return result;
 }
 
+NativeFragment serialize_native_offset_fragment(d::Connection &connection,NativeLogicalPlan &plan,const NativeOffsetContract &offset) {
+    auto sources=native_fragment_sources(*plan.root);
+    auto canonical=native_offset_plan(connection,offset,sources);
+    auto result=serialize_fragment(connection,plan,{});
+    result.offset=offset;
+    connection.context->RunFunctionInTransaction([&] { result.partitioning=offset_partition(*plan.root,offset,canonical.root.get()); });
+    result.join_keys=false;return result;
+}
 NativeFragment serialize_native_fragment(d::Connection &connection,NativeLogicalPlan &plan) {return serialize_fragment(connection,plan,{});}
 namespace {
 bool partial_groups_graph(d::LogicalOperator &root) {
@@ -1567,6 +1591,7 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
     const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
     check_version();register_native_state_functions(connection);
+    if(fragment.offset)register_native_offset_functions(connection);
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
     require(!fragment.topn_codec_candidate || (fragment.topn && fragment.topn->role==NativeTopNRole::Local &&
@@ -1582,6 +1607,11 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     if(fragment.range && fragment.state_codec) {
         register_native_range_bucket(connection,d::LogicalType::HUGEINT);
         register_native_range_bucket(connection,d::LogicalType::UHUGEINT);
+    }
+    NativeLogicalPlan offset_canonical;
+    if(fragment.offset) {
+        std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);
+        offset_canonical=native_offset_plan(connection,*fragment.offset,sources);
     }
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
@@ -1647,7 +1677,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition=seeded_generator_contract(*root);
         }
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
-            if(subquery_map)actual_partition=*subquery_map;
+            if(fragment.offset)actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
+            else if(subquery_map)actual_partition=*subquery_map;
             else {
                 require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
                 actual_partition = map_contract(*root, fragment.partitioning->probe_port, fragment.partitioning->build_ports);
@@ -1673,6 +1704,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");
         if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range);}
+        require(bool(fragment.offset) || !offset_partition_functions(*root),"Offset task context requires explicit capability");
+        if(fragment.offset) actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {

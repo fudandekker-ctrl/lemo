@@ -321,6 +321,13 @@ struct SliceSpec {
     SliceRole role = SliceRole::GlobalFinal;
     SortKeys required_order; // Must be re-established after a Gather if necessary.
 };
+enum class OffsetPhase { Count, Prefix, Apply };
+struct OffsetSpec {
+    OffsetPhase role = OffsetPhase::Count;
+    RegionRef computation;
+    uint64_t offset = 0;
+    SortKeys order;
+};
 struct TopNSpec { OrderSpec order; SliceSpec slice; };
 enum class WindowFrameMode { Rows, Range, Groups };
 enum class FrameBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };

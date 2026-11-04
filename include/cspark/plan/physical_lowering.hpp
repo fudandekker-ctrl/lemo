@@ -45,6 +45,7 @@ struct FragmentRequest {
     std::optional<NativeTopNContract> topn;
     // Ports are physical input ports until the factory maps them to native ports.
     std::optional<NativeRangeContract> range;
+    std::optional<NativeOffsetContract> offset;
     std::vector<AggregateStateSignature> aggregate_states;
     std::optional<GroupingSetsSpec> grouping_sets;
     // Compile-time expansion only. Concatenate reads normalized branch output,

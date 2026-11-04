@@ -51,7 +51,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
     remember(std::move(info),std::move(body),logical_bindings);
 }
 std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                          const std::vector<uint32_t> &path) {
+                                          const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}) {
     if (op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY || buckets <= 1) return {};
     auto &original_order = op.Cast<d::LogicalOrder>();
     if (original_order.orders.empty() || op.children.size() != 1) return {};
@@ -61,7 +61,7 @@ std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhy
         (order.type != d::OrderType::ASCENDING && order.type != d::OrderType::DESCENDING) ||
         (order.null_order != d::OrderByNullType::NULLS_FIRST && order.null_order != d::OrderByNullType::NULLS_LAST)) return {};
     auto child_path = path; child_path.push_back(0);
-    const auto data_ref = build(*op.children.front(),draft,std::move(child_path));
+    const auto data_ref = existing_data ? *existing_data : build(*op.children.front(),draft,std::move(child_path));
     const auto key = value_ref(*order.expression,*op.children.front(),data_ref,draft);
     const auto key_type = order.expression->GetReturnType();
     const bool descending = order.type == d::OrderType::DESCENDING;

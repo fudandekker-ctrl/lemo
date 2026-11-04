@@ -1,4 +1,5 @@
 #include "cspark/native_planning/range.hpp"
+#include "cspark/native_planning/offset.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
@@ -585,6 +586,57 @@ void seeded_generator_contracts() {
         fails([&]{(void)serialize_native_seeded_generator_fragment(owner,plan);},"cannot reset global ordinality");
     }
 }
+void offset_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
+    NativeTaskSource data{1,"offset-data",{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},false}}};
+    NativeTaskSource metadata{2,"offset-prefix",{{1,"pid",{TypeKind::BigInt},false},{2,"skip",{TypeKind::BigInt},false}}};
+    register_native_fragment_source(owner,native_source_definition(data));
+    register_native_fragment_source(owner,native_source_definition(metadata));
+    for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
+        NativeOffsetContract contract;contract.role=role;contract.offset=4;contract.data_port=1;
+        std::vector<NativeTaskSource> sources{data};
+        if(role==NativeOffsetRole::Apply) {contract.metadata_port=2;contract.keys={{0,false,false}};
+            contract.key_types={"duckdb-v2.0.0:BIGINT"};sources.push_back(metadata);}
+        std::vector<NativeFragmentSource> definitions;for(const auto &source:sources)definitions.push_back(native_source_definition(source));
+        auto plan=native_offset_plan(owner,contract,definitions);
+        NativeFragment fragment;
+        try {fragment=serialize_native_offset_fragment(owner,plan,contract);}
+        catch(const std::exception &error) {throw std::runtime_error("Offset role "+std::to_string(unsigned(role))+": "+error.what());}
+        auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i){schema[i].nullable=false;schema[i].name=fragment.names[i];}
+        auto task=native_task_fragment(fragment,sources,schema);
+        require(task.offset && *task.offset==contract && native_task_protocol(task)==53,"Offset phase envelope lost proof");
+        auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
+        require(same_native_task_fragment(decoded,task),"Offset text roundtrip changed contract");
+        (void)restore_native_task_plan(receiver,task);
+        set_native_task_partition(receiver,7);
+        std::vector<NativeFragmentInput> inputs;
+        inputs.push_back({definitions[0],query(receiver,role==NativeOffsetRole::Prefix?
+            "SELECT * FROM (VALUES (2::BIGINT,3::BIGINT),(7::BIGINT,2::BIGINT),(9::BIGINT,8::BIGINT)) t(k,v)":
+            "SELECT * FROM (VALUES (5::BIGINT,50::BIGINT),(1::BIGINT,10::BIGINT),(3::BIGINT,30::BIGINT)) t(k,v)")});
+        if(role==NativeOffsetRole::Apply)inputs.push_back({definitions[1],query(receiver,"SELECT * FROM (VALUES (2::BIGINT,4::BIGINT),(7::BIGINT,1::BIGINT),(9::BIGINT,0::BIGINT)) t(pid,skip)")});
+        auto restored=restore_native_fragment(receiver,fragment,inputs);
+        auto actual=collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored))));
+        if(role==NativeOffsetRole::Count) {
+            require(actual==Rows{{"7","3"}},"Offset COUNT task identity/cardinality mismatch");
+            d::Connection missing(remote);register_native_fragment_source(missing,definitions[0]);
+            std::vector<NativeFragmentInput> no_context;no_context.push_back({definitions[0],query(missing,"SELECT 1::BIGINT AS k,2::BIGINT AS v")});
+            fails([&]{(void)run(missing,fragment,no_context);},"context missing");
+        }
+        if(role==NativeOffsetRole::Prefix) {std::sort(actual.begin(),actual.end());require(actual==Rows{{"2","4"},{"7","1"},{"9","0"}},"Offset prefix formula mismatch");}
+        if(role==NativeOffsetRole::Apply)require(actual==Rows{{"3","30"},{"5","50"}},"Offset local ordered truncation mismatch");
+        auto wrong=fragment;
+        if(role==NativeOffsetRole::Prefix) {
+            std::vector<NativeFragmentInput> many;many.push_back({definitions[0],query(receiver,"SELECT * FROM (VALUES (2::BIGINT,9223372036854775807::BIGINT),(7::BIGINT,9223372036854775807::BIGINT),(9::BIGINT,0::BIGINT)) t(k,v)")});
+            auto huge=run(receiver,fragment,many);
+            std::sort(huge.begin(),huge.end());require(huge==Rows{{"2","4"},{"7","0"},{"9","0"}},"Offset prefix overflowed signed 64-bit totals");
+            ++wrong.offset->offset;fails([&]{(void)restore_native_fragment(receiver,wrong,inputs);},"fixed formula");}
+        if(role==NativeOffsetRole::Apply) {wrong.offset->keys[0].descending=true;fails([&]{(void)restore_native_fragment(receiver,wrong,inputs);},"sort differs");}
+        auto old=task;old.format_version=2;old.offset.reset();old.window=false;old.window_frames=false;
+        bool rejected=false;try{(void)restore_native_task_plan(receiver,old);}catch(const std::exception &){rejected=true;}
+        require(rejected,"Offset body was admitted under an old capability");
+    }
+}
 void local_pipeline_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
@@ -876,6 +928,7 @@ int main() {
         codec_window_contracts();
         codec_topn_contracts();
         seeded_generator_contracts();
+        offset_contracts();
         local_pipeline_contracts();
         partial_group_contracts();
         set_partition_contracts();

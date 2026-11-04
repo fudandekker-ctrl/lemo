@@ -350,6 +350,55 @@ int main() {
                 auto wrong=selection;wrong.partitioning.keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=selection;wrong.composition=false;rejects([&]{validate_native_task_fragment(wrong);});
             }
+            for(const bool codec:{false,true})for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
+                auto offset=identity;offset.format_version=codec?44:43;offset.output_lineage.clear();offset.state_codec=codec;
+                const auto port=offset.sources[0].port;
+                const Schema metadata{{1,"partition",{},false},{2,"skip",{},false}};
+                offset.partitioning={role==NativeOffsetRole::Count?NativePartitionScope::RowLocal:
+                    role==NativeOffsetRole::Prefix?NativePartitionScope::Single:NativePartitionScope::MapPipeline,{}};
+                offset.offset=NativeOffsetContract{role,4,port,0,{},{}};
+                if(role==NativeOffsetRole::Prefix){offset.sources[0].schema=metadata;offset.window=true;}
+                if(role!=NativeOffsetRole::Apply)offset.output_schema=metadata;
+                else {
+                    offset.sources.push_back({2,"offset-metadata",metadata});offset.offset->metadata_port=2;
+                    offset.offset->keys={{0,false,false}};offset.offset->key_types={"duckdb-v2.0.0:BIGINT"};
+                    offset.partitioning.probe_port=port;offset.partitioning.build_ports={2};
+                }
+                auto selected=task;selected.native_fragment=offset;selected.inputs.clear();selected.input_ports.clear();
+                selected.output_ports={{0,OutputLayout::Single,1,0,0}};selected.table_output.reset();
+                for(const auto &source:offset.sources){TaskInput empty;empty.empty=true;
+                    const auto index=static_cast<uint32_t>(selected.inputs.size());selected.inputs.push_back(empty);selected.input_ports.push_back({source.port,{index}});}
+                check_fragment_size(offset);const auto wire=encode_task_spec(selected);const auto version=codec?54u:53u;
+                require(native_task_protocol(offset)==version && !task_protocol_compatible(selected,version-1),"Offset old Worker gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Offset text/protobuf roundtrip");
+                auto old=wire;const auto prefix="CSPARK_TASK "+std::to_string(version);old.replace(0,prefix.size(),"CSPARK_TASK 52");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=offset;wrong.offset.reset();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=offset;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=offset;wrong.partitioning.scope=NativePartitionScope::HashJoin;rejects([&]{validate_native_task_fragment(wrong);});
+                rejects([&]{(void)make_native_region({{{1,offset,{{port,0,port,{}}}}}},offset.sources);});
+            }
+            {
+                auto sorted=identity;sorted.format_version=45;sorted.output_lineage.clear();sorted.state_codec=false;
+                sorted.partitioning={NativePartitionScope::RangeSort,{}};const auto port=sorted.sources[0].port;
+                auto field=sorted.sources[0].schema[0];field.type={};
+                auto bucket=field;bucket.id=field.id+1;bucket.name="bucket";bucket.nullable=false;
+                sorted.sources[0].schema={field,bucket};sorted.output_schema={field};
+                sorted.range=NativeRangeContract{NativeRangeRole::Sort,3,port,0,1,{{0,false,false}},"duckdb-v2.0.0:BIGINT",{{0,false,false}}};
+                auto selected=task;selected.native_fragment=sorted;TaskInput empty;empty.empty=true;
+                selected.inputs={empty};selected.input_ports={{port,{0}}};selected.output_ports={{0,OutputLayout::Single,1,0,0}};
+                selected.table_output.reset();check_fragment_size(sorted);const auto wire=encode_task_spec(selected);
+                require(native_task_protocol(sorted)==55 && !task_protocol_compatible(selected,54),"Range output proof old Worker gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Range output proof text/protobuf roundtrip");
+                auto wrong=sorted;wrong.format_version=33;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.range->output_keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.range->output_keys[0].column_index=1;rejects([&]{validate_native_task_fragment(wrong);});
+                selected.native_fragment=make_native_region({{{1,sorted,{{port,0,port,{}}}}}},sorted.sources);
+                const auto nested=encode_task_spec(selected);
+                require(encode_task_spec(decode_task_spec(nested))==nested && required_task_protocol(selected)==55,"Range output proof region gate");
+            }
             {
                 auto summary=identity;summary.format_version=33;summary.output_lineage.clear();summary.state_codec=false;
                 summary.partitioning={NativePartitionScope::RowLocal,{}};

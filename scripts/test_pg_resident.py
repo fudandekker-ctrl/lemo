@@ -945,21 +945,40 @@ print(json.dumps(result))
                 ('nulls','SELECT id,label FROM business.items ORDER BY label NULLS FIRST,id DESC LIMIT 7 OFFSET 2',True,True),
                 ('duplicates','SELECT id FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) q ORDER BY id LIMIT 9 OFFSET 3',True,True),
                 ('middle_project','SELECT id+1 AS n,label FROM (SELECT * FROM business.items ORDER BY amount DESC,id) q WHERE id>3 ORDER BY n',True,False),
+                ('offset_unordered','SELECT id,label FROM business.items OFFSET 3',False,False),
+                ('offset_hidden','SELECT id FROM business.items ORDER BY label NULLS FIRST,id DESC OFFSET 7',True,False),
+                ('offset_duplicates','SELECT id FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) q ORDER BY id OFFSET 9',True,False),
+                ('offset_grouped','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k OFFSET 2',True,False),
+                ('offset_join','SELECT a.id,b.id FROM business.items a JOIN business.items b ON a.id=b.id ORDER BY a.id DESC,b.id OFFSET 4',True,False),
+                ('offset_non_equi','SELECT a.id,b.id FROM business.items a JOIN business.items b ON a.id<b.id WHERE a.id<3 AND b.id<6 ORDER BY b.id DESC,a.id OFFSET 4',True,False),
+                ('offset_middle_project','SELECT id,amount FROM (SELECT id,amount FROM business.items ORDER BY amount DESC,id) q WHERE id>3 OFFSET 4',True,False),
+                ('join_after_offset','SELECT COUNT(*) FROM (SELECT a.id AS k FROM business.items a JOIN business.items c ON a.id=c.id WHERE a.id<21 OFFSET 1) q JOIN business.items b ON q.k=b.id WHERE b.id<21',True,False),
+                ('zero_offset','SELECT id FROM business.items ORDER BY id OFFSET 0',True,False),
+                ('null_offset','SELECT id FROM business.items ORDER BY id OFFSET NULL',True,False),
+                ('empty_offset','SELECT id FROM business.items WHERE id<0 OFFSET 3',False,False),
+                ('offset_nested','SELECT id FROM (SELECT id FROM business.items ORDER BY id DESC OFFSET 3) q ORDER BY id LIMIT 5 OFFSET 2',True,True),
                 ('offset_only','SELECT id FROM business.items ORDER BY id OFFSET 3',True,False),
                 ('offset_past','SELECT id FROM business.items ORDER BY id OFFSET 100',True,False),
                 ('wide','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k LIMIT 3 OFFSET 1',True,True),
                 ('empty','SELECT id FROM business.items WHERE id<0 LIMIT 3',False,False),
                 ('zero','SELECT id FROM business.items LIMIT 0',False,False),
             ]
-            records=[]; executions=set(); workers=set()
+            records=[]; executions=set(); workers=set(); offset_executions=set(); offset_workers=set()
             for name,sql,ordered,candidate in scenarios:
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','top-n=off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
+                offset_stages=[stage for stage in described.split('stage ')[1:] if any('format '+str(version)+' scope 13' in stage for version in (43,44))]
+                if name.startswith('offset_') or name=='join_after_offset':
+                    assert any(sum(line.startswith('task ') for line in stage.splitlines())>=3 for stage in offset_stages),(name,described)
                 if candidate:
                     assert any('required_task_protocol '+str(version) in stage and sum(line.startswith('task ') for line in stage.splitlines())>=3 for stage in described.split('stage ')[1:] for version in (49,50)),(name,described)
                 output=execute_native(root/name,options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                if offset_stages:
+                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                    offset_executions.update((handle,int(stage.split()[0])) for stage in offset_stages)
+
                 if name=='unordered':
                     handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
                     for stage in described.split('stage ')[1:]:
@@ -978,7 +997,7 @@ print(json.dumps(result))
                         available.remove(row)
                 records.append({'name':name,'rows':len(actual),'candidate':candidate});print('PASS distributed-limit '+name,flush=True)
             deadline=time.monotonic()+5
-            while len(workers)<2:
+            while len(workers)<2 or len(offset_workers)<2:
                 for log in root.glob('worker-policy-*.log'):
                     for line in log.read_text().splitlines():
                         if not line.startswith('{'):continue
@@ -986,9 +1005,11 @@ print(json.dumps(result))
                         except json.JSONDecodeError:continue
                         if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
                             workers.add(event['worker_id'])
-                assert len(workers)==2 or time.monotonic()<deadline,workers
-                if len(workers)<2:time.sleep(.05)
-            (root/'distributed-limit-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'candidate_workers':sorted(workers)},indent=2)+'\n')
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in offset_executions:
+                            offset_workers.add(event['worker_id'])
+                assert (len(workers)==2 and len(offset_workers)==2) or time.monotonic()<deadline,(workers,offset_workers)
+                if len(workers)<2 or len(offset_workers)<2:time.sleep(.05)
+            (root/'distributed-limit-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'candidate_workers':sorted(workers),'offset_apply_workers':sorted(offset_workers)},indent=2)+'\n')
             return
         if args.case=='distributed-order':
             scenarios=[
