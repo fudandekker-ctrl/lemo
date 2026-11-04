@@ -411,6 +411,72 @@ void distribution_contracts() {
     fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
 }
 
+void preserved_join_lineage_contracts() {
+    using namespace cspark;
+    struct Scenario { const char *sql; bool right,semi,full; };
+    for (bool null_safe : {false,true}) for (const auto scenario : {
+            Scenario{"JOIN",false,false,false}, Scenario{"LEFT JOIN",false,false,false},
+            Scenario{"RIGHT JOIN",true,false,false}, Scenario{"SEMI JOIN",false,true,false},
+            Scenario{"ANTI JOIN",false,true,false}, Scenario{"RIGHT SEMI JOIN",true,true,false},
+            Scenario{"RIGHT ANTI JOIN",true,true,false}, Scenario{"FULL JOIN",false,false,true}}) {
+        d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
+        execute(owner,"PRAGMA disable_optimizer");
+        NativeTaskSource left{1,"preserved-left",{{1,"k",{TypeKind::BigInt},true}}};
+        NativeTaskSource right{2,"preserved-right",left.schema};
+        for (const auto &source : {left,right}) register_native_fragment_source(owner,native_source_definition(source));
+        const std::string select=scenario.semi?(scenario.right?"b.k":"a.k"):"a.k,b.k";
+        const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
+        const bool right_existence=scenario.right && scenario.semi;
+        const std::string body=std::string(right_existence?"JOIN":scenario.sql)+" cspark_fragment_input_2() b ON a.k"+equality+"b.k";
+        auto graph=plan_native_query(owner,parse(owner,"SELECT "+select+" FROM cspark_fragment_input_1() a "+body));
+        // RIGHT_SEMI/ANTI are optimizer-produced forms, not parser syntax.
+        if(right_existence) {
+            auto *join=graph.root.get();
+            while(join->children.size()==1) join=join->children.front().get();
+            require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN,"right existence fixture lost Join");
+            join->Cast<d::LogicalComparisonJoin>().join_type=std::string(scenario.sql)=="RIGHT SEMI JOIN"?
+                d::JoinType::RIGHT_SEMI:d::JoinType::RIGHT_ANTI;
+            graph.root->ResolveOperatorTypes();graph.types=graph.root->types;
+        }
+        if (scenario.full) {
+            fails([&]{(void)serialize_native_hash_lineage_fragment(owner,graph);},"no direct retained output");
+            continue;
+        }
+        const auto fragment=serialize_native_hash_lineage_fragment(owner,graph);
+        const bool inner=std::string(scenario.sql)=="JOIN";
+        require(fragment.preserved_join_lineage==!inner,"preserved Join capability not selected precisely");
+        require(fragment.output_lineage.size()==(inner?2u:1u),"Join advertised NULL-extended or missing lineage");
+        if (!inner) require(fragment.output_lineage.front().source.port==(scenario.right?2u:1u),
+            "Join lineage came from unpreserved side");
+        const auto sources=native_fragment_sources(*graph.root);
+        for(const auto &source:sources) register_native_fragment_source(receiver,source);
+        const std::string l="SELECT * FROM (VALUES (1::BIGINT),(2),(2),(NULL)) x(k)";
+        const std::string r="SELECT * FROM (VALUES (2::BIGINT),(3),(NULL)) x(k)";
+        const auto inputs=[&]{std::vector<NativeFragmentInput> values;
+            for(const auto &source:sources) values.push_back({source,query(receiver,source.port==1?l:r)});
+            return values;};
+        const auto run=[&](const NativeFragment &value){auto root=restore_native_fragment(receiver,value,inputs());
+            auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            auto values=collect(*result);std::sort(values.begin(),values.end());return values;};
+        const auto oracle=right_existence?"SELECT b.k FROM ("+r+") b "+
+            (std::string(scenario.sql)=="RIGHT SEMI JOIN"?"SEMI JOIN":"ANTI JOIN")+" ("+l+") a ON a.k"+equality+"b.k":
+            "SELECT "+select+" FROM ("+l+") a "+scenario.sql+" ("+r+") b ON a.k"+equality+"b.k";
+        auto expected=collect(*receiver.Query(oracle));std::sort(expected.begin(),expected.end());
+        require(run(fragment)==expected,"preserved Join proof changed unmatched/NULL/duplicate bag");
+        if(!inner) {
+            auto old=fragment;old.preserved_join_lineage=false;
+            fails([&]{(void)run(old);},"lineage differs");
+            auto forged=fragment;forged.output_lineage.front().source.port=scenario.right?1:2;
+            fails([&]{(void)run(forged);},"lineage differs");
+        }
+        if (!scenario.right || !scenario.semi) {
+            const uint32_t probe=scenario.right?2:1,build=scenario.right?1:2;
+            const auto broadcast=serialize_native_broadcast_fragment(owner,graph,{build,probe},true);
+            require(run(broadcast)==expected,"preserved broadcast proof changed result bag");
+        }
+    }
+}
+
 void join_key_capability_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -877,6 +943,7 @@ int main() {
         rejection_contracts();
         distribution_contracts();
         join_key_capability_contracts();
+        preserved_join_lineage_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
         codec_topn_contracts();

@@ -60,7 +60,7 @@ void broadcast_selection_contract() {
     rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
 }
 // Owned descriptors only: no files, native planning session or master builder.
-p::DraftPhysicalPlan join_plan() {
+p::DraftPhysicalPlan join_plan(p::JoinType type=p::JoinType::Inner) {
     p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
     std::vector<p::InputPort> inputs;
     for (uint64_t id : {1,2}) {
@@ -81,7 +81,7 @@ p::DraftPhysicalPlan join_plan() {
     }
     const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
     p::NodeDescription node{p::NodeId(3),inputs,{{0,p::DatasetId(3),inputs[0].columns}},{region},{}};
-    p::JoinSpec spec; spec.predicate = region; spec.buckets = 3;
+    p::JoinSpec spec; spec.type=type; spec.predicate = region; spec.buckets = 3;
     p::JoinKey key;
     key.left = {{p::NodeId(1),0},0,p::ValueId(1)};
     key.right = {{p::NodeId(2),0},0,p::ValueId(2)}; spec.keys = {key};
@@ -124,6 +124,16 @@ void hash_partitioning_selection_contract() {
         on.consumers == std::set<p::NodeId>{p::NodeId(3)}, "Hash reuse selected unsupported nodes");
     check(off.retained_outputs.empty() && off.consumers.empty(), "disabled Hash reuse retained choices");
     p::validate_hash_partitioning_reuse(draft.plan(),on);
+    for (auto type : {p::JoinType::Left,p::JoinType::Right,p::JoinType::LeftSemi,p::JoinType::LeftAnti,
+            p::JoinType::RightSemi,p::JoinType::RightAnti,p::JoinType::Full}) {
+        auto candidate=join_plan(type);
+        const auto choice=p::select_hash_partitioning_reuse(candidate.plan());
+        check(bool(choice.retained_outputs.count({p::NodeId(3),0}))==(type!=p::JoinType::Full),
+            "Hash reuse selected the wrong preserved-side Join type");
+        p::validate_hash_partitioning_reuse(candidate.plan(),choice);
+        check(p::select_hash_partitioning_reuse(candidate.plan(),false).retained_outputs.empty(),
+            "disabled Hash reuse selected preserved-side output");
+    }
     auto broadcast = p::optimize_physical_plan(draft.clone());
     const auto &join=dynamic_cast<const p::BroadcastJoinNode &>(broadcast.plan().node(p::NodeId(3)));
     p::OutputProperties probe,build;
