@@ -160,6 +160,15 @@ struct ParquetOutputWriter::Impl {
         function.copy_to_sink(context, *bind, *bucket.global, *bucket.local, chunk);
         bucket.rows += chunk.size();
     }
+    void flush_batch(size_t index) {
+        auto &bucket=buckets[index];
+        check_stopped();open(index);
+        const auto rows=bucket.pending.front()->Count();
+        auto prepared=function.prepare_batch(*connection.context,*bind,*bucket.global,std::move(bucket.pending.front()));
+        bucket.pending.pop_front();check_stopped();
+        function.flush_batch(*connection.context,*bind,*bucket.global,*prepared);
+        bucket.rows+=rows;check_stopped();
+    }
     void write(size_t index, d::DataChunk &chunk) {
         if (!buffered) { write_parquet(index, chunk); return; }
         check_stopped();
@@ -172,6 +181,10 @@ struct ParquetOutputWriter::Impl {
             // Native managed collections retain the only buffered copy. Append
             // releases pins, and finish transfers each native-sized row group.
             pending.back()->Append(slice);
+            // Direct files may interleave row groups across buckets. A single
+            // consolidated container must finish one contiguous bucket first.
+            if(!container && d::CopyFunctionBatchAnalyzer(*pending.back(),batch_rows,batch_bytes).MeetsFlushCriteria())
+                flush_batch(index);
         }
         check_stopped();
     }
@@ -229,18 +242,7 @@ struct ParquetOutputWriter::Impl {
         for (size_t index = 0; index < buckets.size(); ++index) {
             check_stopped();
             auto &bucket = buckets[index];
-            while (!bucket.pending.empty()) {
-                open(index);
-                const auto rows=bucket.pending.front()->Count();
-                // Native batch COPY transfers the collection to prepare_batch.
-                // Do not Scan/copy it into chunks and append a second collection.
-                auto prepared=function.prepare_batch(*connection.context,*bind,*bucket.global,std::move(bucket.pending.front()));
-                bucket.pending.pop_front();
-                check_stopped();
-                function.flush_batch(*connection.context,*bind,*bucket.global,*prepared);
-                bucket.rows+=rows;
-                check_stopped();
-            }
+            while (!bucket.pending.empty()) flush_batch(index);
             open(index); // Empty partitions still produce valid schema-bearing files.
             if (!buffered) function.copy_to_combine(context, *bind, *bucket.global, *bucket.local);
             check_stopped();

@@ -47,8 +47,8 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
                 writer.append(chunk);
                 ++completed;
                 if (completed%8==0) peak_temp=std::max(peak_temp,temporary_bytes(observer));
-                require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
-                    "buffered append created final files before drain");
+                if(consolidated)require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
+                    "consolidated append opened interleaved bucket files");
                 if (cancel) writer.request_stop();
                 return true;
             });
@@ -117,6 +117,8 @@ void native_row_group_contract(const fs::path &root) {
     const std::vector<fs::path> files{root/"group-0.parquet",root/"group-1.parquet",root/"group-2.parquet"};
     ParquetOutputWriter writer(executor,fields,files,0,false,false,PartitionWriteMode::Buffered);
     executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+    require(std::any_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path) && fs::file_size(path)>4;}),
+        "Direct buffered writer retained complete row groups until finish");
     const auto written=writer.finish();size_t bucket=0;
     while(bucket<written.size() && !written[bucket].rows)++bucket;
     require(bucket<written.size() && written[bucket].rows==280000,"row-group fixture lost rows");
@@ -224,7 +226,7 @@ int main() {
         require(fs::create_directory(root),"buffer test root exists");
         run_case(root,"in-memory",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,false);
         run_case(root,"spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false);
-        run_case(root,"skew-spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,true);
+        run_case(root,"skew-stream",131072,32ULL*1024*1024,256ULL*1024*1024,false,false,false,true);
         run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
         run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
         run_case(root,"container-spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
