@@ -21,15 +21,23 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks) {
     executor.check_stopped();
     const auto &fragment=*task_native_fragment(spec);
-    const bool sinks=is_native_region(fragment) && !decode_native_region(fragment).outputs.empty();
+    const auto computation=spec.computation_base?spec.computation_base:(is_native_region(fragment)?make_task_computation_base(fragment):nullptr);
+    const auto region=computation?computation->region():nullptr;
+    const bool sinks=region && !region->outputs.empty();
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
     for (const auto &output : spec.output_ports) {
-        auto leaf=native_output_fragment(fragment,output.port);
+        const NativeTaskFragment *leaf_ptr=&fragment;
+        if(region) {
+            const auto found=std::find_if(region->outputs.begin(),region->outputs.end(),[&](const auto &value){return value.port==output.port;});
+            if(!region->outputs.empty() && found==region->outputs.end())throw std::invalid_argument("unknown native region output port");
+            leaf_ptr=&region->nodes.at(region->outputs.empty()?region->nodes.size()-1:found->node-1).fragment;
+        }
+        const auto &leaf=*leaf_ptr;
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output));
-        leaves.emplace(output.port,std::move(leaf));
+        leaves.emplace(output.port,leaf);
     }
     executor.set_stop_handler([hdfs,writers,runtime_inputs] {
         if(runtime_inputs)runtime_inputs->request_stop();
@@ -70,7 +78,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     } writer_registration{executor, hdfs};
     std::vector<NativeFileInput> inputs;
     for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation](duckdb::Connection &connection) {
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
             const auto systems=fs.ListSubSystems();
@@ -83,7 +91,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             set_native_metadata(output,types);
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
-        auto root = restore_native_task(connection,fragment,inputs,outputs);
+        auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation);
         root->ResolveOperatorTypes();
         if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);
         return root;

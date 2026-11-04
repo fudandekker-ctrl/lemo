@@ -219,7 +219,7 @@ struct ParquetOutputWriter::Impl {
             const auto values = d::FlatVector::GetData<d::hash_t>(hashes);
             splitter->split_hashes(values, count);
         }
-        for (uint32_t index = 0; index < buckets.size(); ++index) {
+        for (auto index : splitter->active_partitions()) {
             check_stopped();
             const auto rows = splitter->selection(index);
             if (!rows.count) continue;

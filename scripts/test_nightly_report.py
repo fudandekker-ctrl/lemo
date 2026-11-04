@@ -1,0 +1,188 @@
+"""Isolated workflow fixtures; never connect to remote hosts or execute SQL."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from nightly_report import preview, retain, validate_config, write
+
+
+class NightlyReport(unittest.TestCase):
+    def fixture(self, root):
+        directory = root / 'runs/example'
+        directory.mkdir(parents=True)
+        config = {'main_commit':'fixture', 'queries':list(range(1,100)), 'rounds':[0,1,2,3], 'engines':['cspark','spark'],
+                  'nightly':{'time':'2026-11-04T12:00:00+08:00','series':'fixture','environment':{'host':'fixture'},'resources':{'cpu':2},'dataset':{'scale':10},'procedure':['fixture only'],
+                             'cohorts':{str(n):list(range(1,n+1)) for n in (65,91,99)}}}
+        items = []
+        for q in range(1,100):
+            item={'query':q}
+            for engine in ('cspark','spark'):
+                item[engine]=[{'round':r,'status':'failed' if q==99 else 'succeeded','seconds':100 if r==0 else (1 if engine=='cspark' else 2)} for r in range(4)]
+            for key in ('checks','oracle_checks'):
+                item[key]=[{'round':r,'comparison_ok':q!=99} for r in range(4)]
+            items.append(item)
+        write(directory/'comparison.json',{'status':'complete','main_commit':'fixture','groups':{'tpcds_sf10':items}})
+        write(directory/'nightly-config.json',config)
+        return directory, config
+
+    def test_preview_and_explicit_idempotent_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);directory,config=self.fixture(root)
+            report=preview(directory,config)
+            self.assertFalse((root/'docs').exists())
+            self.assertEqual(report['totals'][0]['cspark'],65)
+            self.assertEqual(report['totals'][2]['failed_queries'],1)
+            self.assertIn('<details>',(directory/'nightly.html').read_text())
+            retain(root,directory)
+            pending=root/'docs/testing/nightly-history/.pending-interrupted'
+            pending.mkdir()
+            write(pending/'nightly.json',dict(report,status='archived'))
+            retain(root,directory)
+            archive=root/'docs/testing/nightly-history'
+            self.assertEqual(len([p for p in archive.glob('*/nightly.json') if not p.parent.name.startswith('.')]),1)
+            self.assertEqual(len(json.loads((archive/'history.json').read_text())),1)
+            self.assertTrue((archive/'index.html').exists())
+
+    def test_partial_and_duplicate_rounds_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory,config=self.fixture(Path(temp))
+            partial=copy.deepcopy(config);partial['queries']=[23,30,59,81]
+            with self.assertRaises(ValueError):validate_config(partial)
+            raw=json.loads((directory/'comparison.json').read_text())
+            raw['groups']['tpcds_sf10'][0]['spark'][1]['round']=0
+            write(directory/'comparison.json',raw)
+            with self.assertRaises(ValueError):preview(directory,config)
+
+    def test_changed_preview_cannot_be_archived(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);directory,config=self.fixture(root)
+            report=preview(directory,config);report['totals'][0]['cspark']=0
+            write(directory/'nightly.json',report)
+            with self.assertRaises(ValueError):retain(root,directory)
+            self.assertFalse((root/'docs').exists())
+
+    def test_exact_comparison_preserves_duplicates_and_tie_keys(self):
+        from nightly_compare import normalize, compare
+        a=normalize([['1','a'],['1','b'],['1','a']],['BIGINT','VARCHAR'])
+        b=normalize([['1','b'],['1','a'],['1','a']],['BIGINT','VARCHAR'])
+        self.assertTrue(compare(a,b,True,[0])['comparison_ok'])
+        self.assertFalse(compare(a,b[:-1],False,None)['comparison_ok'])
+        self.assertFalse(compare(a,b,True,None)['comparison_ok'])
+        self.assertNotEqual(normalize([['0.1']],['DOUBLE'],True),normalize([['0.10000000000000002']],['DOUBLE'],True))
+
+    def test_temporary_auth_is_not_in_command_arguments(self):
+        from unittest.mock import patch
+        from nightly_remote import Remote
+        import subprocess
+        with tempfile.TemporaryDirectory() as temp:
+            auth=Path(temp)/'auth.json'
+            write(auth,{'user':'root','hosts':['fixture'],'password':'test-secret'})
+            auth.chmod(0o600)
+            with patch('nightly_remote.shutil.which',return_value='/fake/sshpass'), patch('nightly_remote.subprocess.run',return_value=subprocess.CompletedProcess([],0,'ok','')) as run:
+                remote=Remote({'host':'fixture','user':'root','auth_file':str(auth)})
+                remote.run(['hostname'])
+                args,kwargs=run.call_args
+                self.assertNotIn('test-secret',repr(args))
+                self.assertEqual(kwargs['env']['SSHPASS'],'test-secret')
+            auth.chmod(0o644)
+            with self.assertRaises(ValueError):Remote({'host':'fixture','user':'root','auth_file':str(auth)})
+
+    def test_prepare_only_does_not_execute_or_archive(self):
+        import io
+        from unittest.mock import patch, MagicMock
+        import nightly_remote
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);root.mkdir(exist_ok=True)
+            _,config=self.fixture(root)
+            deployment=MagicMock()
+            deployment.base='/owned/fixture'
+            deployment.remote.prefix=[];deployment.remote.options=[]
+            deployment.remote.target='root@fixture';deployment.remote.environment={}
+            deployment.cleanup.return_value=True
+            lock=MagicMock();lock.stdout=io.BytesIO(b'LOCKED\n')
+            site={'host':'fixture','remote_parent':'/owned'}
+            with patch.object(nightly_remote,'site_config',return_value=site), patch.object(nightly_remote,'preflight',return_value={'time':'fixture'}), patch.object(nightly_remote,'snapshot',return_value='fixture'), patch.object(nightly_remote,'make_config',return_value=config), patch.object(nightly_remote,'Deployment',return_value=deployment), patch.object(nightly_remote.subprocess,'Popen',return_value=lock):
+                directory=nightly_remote.workflow(root,prepare_only=True)
+            deployment.prepare.assert_called_once()
+            deployment.execute.assert_not_called()
+            deployment.cleanup.assert_called_once()
+            self.assertFalse((root/'docs').exists())
+            self.assertEqual(json.loads((directory/'state.json').read_text())['sql_executed'],False)
+
+    def test_site_and_fixed_sql_manifest(self):
+        import hashlib
+        from nightly_remote import site_config, ROOT
+        config=site_config()
+        self.assertEqual(config['host'],'172.18.128.194')
+        self.assertNotIn('password',config)
+        pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())['query_sha256']
+        self.assertEqual(len(pin),99)
+        # Some original SQLs are supplied by the pinned data bundle/extension.
+        # Preflight verifies all 99 on the host; validate checked-in overrides here.
+        for path in (ROOT/'scripts/tpcds/queries').glob('*.sql'):
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),pin[path.name])
+
+    def test_raw_evidence_to_preview_without_publishing(self):
+        import struct
+        from nightly_compare import assemble
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);directory,config=self.fixture(root)
+            for folder in ('results','spark-results','oracle'):
+                (directory/folder).mkdir()
+            for q in range(1,100):
+                ref={'status':'succeeded','types':['BIGINT'],'rows':[[str(q)]],'ordered':True,'order_keys':[0]}
+                write(directory/'oracle'/('q%d.json'%q),ref)
+                for r in range(4):
+                    prefix='q%d-r%d'%(q,r)
+                    for engine,folder in (('cspark','results'),('spark','spark-results')):
+                        write(directory/folder/(prefix+'-timing.json'),{'round':r,'status':'succeeded','seconds':100 if r==0 else 1 if engine=='cspark' else 2})
+                        write(directory/folder/(prefix+'-actual.json'),[[str(q)]])
+                    write(directory/'spark-results'/(prefix+'-schema.json'),{'fields':[{'name':'x','type':'long'}]})
+                    description=struct.pack('!H',1)+b'x\0'+struct.pack('!IhIhih',0,0,20,8,-1,0)
+                    (directory/'results'/(prefix+'-description.hex')).write_text(description.hex())
+            config['source_sha256']='fixture-source'
+            assemble(directory,config)
+            report=preview(directory,config)
+            self.assertTrue(all(r['oracle_checks'] and r['checks'] for r in report['queries']))
+            self.assertEqual(report['totals'][2]['spark'],198)
+            self.assertEqual(report['source_sha256'],'fixture-source')
+            self.assertFalse((root/'docs').exists())
+
+    def test_log_failure_does_not_prevent_owned_container_cleanup(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment=object.__new__(Deployment)
+            deployment.directory=Path(temp);deployment.run_id='fixture';deployment.owned=['owned-build']
+            state=[{'Config':{'Labels':{'cspark.nightly':'fixture'}}}]
+            deployment.docker=Mock(side_effect=[json.dumps(state),RuntimeError('logs EOF'),'removed'])
+            self.assertTrue(deployment.cleanup())
+            self.assertEqual(deployment.docker.call_args.args,('rm','-f','owned-build'))
+            outcome=json.loads((Path(temp)/'cleanup.json').read_text())[0]
+            self.assertTrue(outcome['removed'])
+            self.assertIn('logs EOF',outcome['log_error'])
+
+    def test_default_missing_artifact_never_prepares(self):
+        from unittest.mock import patch
+        import nightly_remote
+        with tempfile.TemporaryDirectory() as temp, patch.object(nightly_remote,'preflight') as preflight, patch.object(nightly_remote.Deployment,'prepare') as prepare:
+            with self.assertRaisesRegex(ValueError,'不会自动编译'):
+                nightly_remote.workflow(Path(temp))
+            prepare.assert_not_called()
+            preflight.assert_not_called()
+
+    def test_heartbeat_reports_and_failure_page(self):
+        import time
+        from nightly_remote import Progress
+        with tempfile.TemporaryDirectory() as temp:
+            directory=Path(temp)
+            with Progress(directory,interval=.01) as progress:
+                progress.stage='等待 cspark R1'
+                deadline=time.monotonic()+1
+                while time.monotonic()<deadline and json.loads((directory/'state.json').read_text())['status']!='等待 cspark R1':
+                    time.sleep(.02)
+                self.assertEqual(json.loads((directory/'state.json').read_text())['status'],'等待 cspark R1')
+                progress.update('失败：fixture')
+            self.assertIn('失败：fixture',(directory/'nightly.html').read_text())
+            self.assertFalse((directory/'history.json').exists())

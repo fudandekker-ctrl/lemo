@@ -1,0 +1,2406 @@
+{
+  "status": "complete",
+  "scale": 10,
+  "duckdb": "1.4.3",
+  "tables": [
+    {
+      "name": "call_center",
+      "fields": [
+        {
+          "name": "cc_call_center_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_call_center_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_rec_start_date",
+          "type": "DATE"
+        },
+        {
+          "name": "cc_rec_end_date",
+          "type": "DATE"
+        },
+        {
+          "name": "cc_closed_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_open_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_class",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_employees",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_sq_ft",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_hours",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_manager",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_mkt_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_mkt_class",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_mkt_desc",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_market_manager",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_division",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_division_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_company",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cc_company_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_street_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_street_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_street_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_suite_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_county",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_zip",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_country",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cc_gmt_offset",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "cc_tax_percentage",
+          "type": "DECIMAL(5,2)"
+        }
+      ],
+      "rows": 24,
+      "files": [
+        {
+          "file": "call_center/data_0.parquet",
+          "bytes": 9803,
+          "rows": 24,
+          "row_groups": 1,
+          "sha256": "d39f07a5ecb285835b6c29ddb64be860310cc9526cfad9ce540ab9d46977809a"
+        }
+      ],
+      "parquet_bytes": 9803
+    },
+    {
+      "name": "catalog_page",
+      "fields": [
+        {
+          "name": "cp_catalog_page_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cp_catalog_page_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cp_start_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cp_end_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cp_department",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cp_catalog_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cp_catalog_page_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cp_description",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cp_type",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 12000,
+      "files": [
+        {
+          "file": "catalog_page/data_0.parquet",
+          "bytes": 713437,
+          "rows": 12000,
+          "row_groups": 1,
+          "sha256": "ce76742b47c29faa2d6859cf35173490bd5b47cb8c28a70fe170f5db7133e28e"
+        }
+      ],
+      "parquet_bytes": 713437
+    },
+    {
+      "name": "catalog_returns",
+      "fields": [
+        {
+          "name": "cr_returned_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_returned_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_refunded_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_refunded_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_refunded_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_refunded_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_returning_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_returning_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_returning_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_returning_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_call_center_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_catalog_page_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_ship_mode_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_warehouse_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_reason_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_order_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_return_quantity",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cr_return_amount",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_return_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_return_amt_inc_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_fee",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_return_ship_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_refunded_cash",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_reversed_charge",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_store_credit",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cr_net_loss",
+          "type": "DECIMAL(7,2)"
+        }
+      ],
+      "rows": 1441224,
+      "files": [
+        {
+          "file": "catalog_returns/data_0.parquet",
+          "bytes": 29540220,
+          "rows": 368640,
+          "row_groups": 3,
+          "sha256": "c8cd822c79e400ad2bc3f3ef9a890519f454dd88f6380d50e2e0c23e2761b91e"
+        },
+        {
+          "file": "catalog_returns/data_1.parquet",
+          "bytes": 29525383,
+          "rows": 368640,
+          "row_groups": 3,
+          "sha256": "60782fbb1838c313b4bc5e8681a5ae1e03ffb783edc453900b79ee832de8c119"
+        },
+        {
+          "file": "catalog_returns/data_2.parquet",
+          "bytes": 29510738,
+          "rows": 368640,
+          "row_groups": 3,
+          "sha256": "75e801081a310aabdee9cccac8d81959d2196b98382613e918baf2dde839dfa0"
+        },
+        {
+          "file": "catalog_returns/data_3.parquet",
+          "bytes": 26928795,
+          "rows": 335304,
+          "row_groups": 3,
+          "sha256": "b8b4e7b4e4fd08eed0f62aa3cbd68688ff4c745b3e40e79be0629ac42f322fb9"
+        }
+      ],
+      "parquet_bytes": 115505136
+    },
+    {
+      "name": "catalog_sales",
+      "fields": [
+        {
+          "name": "cs_sold_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_sold_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_ship_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_bill_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_bill_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_bill_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_bill_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_ship_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_ship_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_ship_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_ship_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_call_center_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_catalog_page_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_ship_mode_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_warehouse_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_promo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_order_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_quantity",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cs_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_list_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_sales_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_ext_discount_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_ext_sales_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_ext_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_ext_list_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_ext_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_coupon_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_ext_ship_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_net_paid",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_net_paid_inc_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_net_paid_inc_ship",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_net_paid_inc_ship_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "cs_net_profit",
+          "type": "DECIMAL(7,2)"
+        }
+      ],
+      "rows": 14401261,
+      "files": [
+        {
+          "file": "catalog_sales/data_0.parquet",
+          "bytes": 267793403,
+          "rows": 3587821,
+          "row_groups": 30,
+          "sha256": "2cc69aeb9606d78dea69a54c7309f3e115239fc14d4eefad3bc87892cd40e3a1"
+        },
+        {
+          "file": "catalog_sales/data_1.parquet",
+          "bytes": 266184088,
+          "rows": 3563520,
+          "row_groups": 29,
+          "sha256": "7b302fe4ce509925fe3797efaa19ec492414bfc5f857ca4ad5de85d88adb1452"
+        },
+        {
+          "file": "catalog_sales/data_2.parquet",
+          "bytes": 266134421,
+          "rows": 3563520,
+          "row_groups": 29,
+          "sha256": "b90ee1071e28a01558664184b3fbc18eef4b78c43a96a298aa1930303b907f5a"
+        },
+        {
+          "file": "catalog_sales/data_3.parquet",
+          "bytes": 275113937,
+          "rows": 3686400,
+          "row_groups": 30,
+          "sha256": "d3a4e6c9021da5e039f1172c4a2ebce287d156d05eb3995726d0deb41b9a2e54"
+        }
+      ],
+      "parquet_bytes": 1075225849
+    },
+    {
+      "name": "customer",
+      "fields": [
+        {
+          "name": "c_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_customer_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_current_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_current_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_current_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_first_shipto_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_first_sales_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_salutation",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_first_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_last_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_preferred_cust_flag",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_birth_day",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_birth_month",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_birth_year",
+          "type": "BIGINT"
+        },
+        {
+          "name": "c_birth_country",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_login",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_email_address",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "c_last_review_date_sk",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": 500000,
+      "files": [
+        {
+          "file": "customer/data_0.parquet",
+          "bytes": 7501277,
+          "rows": 131360,
+          "row_groups": 2,
+          "sha256": "3446f0ca5665e1daa4d2bd93b057cc4cfcd6c41ff016513a1bfc2f86da0b51bf"
+        },
+        {
+          "file": "customer/data_1.parquet",
+          "bytes": 6932866,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "2f61689fe68df66c3ec715688bc11cd5328090c6d7fca5352285635976d5ea09"
+        },
+        {
+          "file": "customer/data_2.parquet",
+          "bytes": 6930083,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "3ee4e9034bd6f71715933aedd441093b6276fcd3f3f2c1cea5f8acfe4461f4e1"
+        },
+        {
+          "file": "customer/data_3.parquet",
+          "bytes": 6935095,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "2a683be0d567516a6b6e9ddce4692d60bd88e30d1699e6d7377670a9ee5adc75"
+        }
+      ],
+      "parquet_bytes": 28299321
+    },
+    {
+      "name": "customer_address",
+      "fields": [
+        {
+          "name": "ca_address_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ca_address_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_street_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_street_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_street_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_suite_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_county",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_zip",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_country",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ca_gmt_offset",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "ca_location_type",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 250000,
+      "files": [
+        {
+          "file": "customer_address/data_0.parquet",
+          "bytes": 146049,
+          "rows": 4240,
+          "row_groups": 1,
+          "sha256": "a052e5d9417c9cdfdd68452a733693537efda6a6ce002d590b72c127d6a40507"
+        },
+        {
+          "file": "customer_address/data_1.parquet",
+          "bytes": 2520514,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "2e928c23edbd59c80ebcd8e9c8fff02d2b38a04bed4f3c4823c04ff334e037b8"
+        },
+        {
+          "file": "customer_address/data_2.parquet",
+          "bytes": 2519911,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "ba42a5e7a5f953d450120a3480a40c3be3445aaa268785f0258c1d733bf2f3f6"
+        }
+      ],
+      "parquet_bytes": 5186474
+    },
+    {
+      "name": "customer_demographics",
+      "fields": [
+        {
+          "name": "cd_demo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cd_gender",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cd_marital_status",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cd_education_status",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cd_purchase_estimate",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cd_credit_rating",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "cd_dep_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cd_dep_employed_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "cd_dep_college_count",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": 1920800,
+      "files": [
+        {
+          "file": "customer_demographics/data_0.parquet",
+          "bytes": 1813338,
+          "rows": 446240,
+          "row_groups": 4,
+          "sha256": "a3823643378ab29137e5b0b225a9723a3b4be81dbd5b974e80d5a047d8163f61"
+        },
+        {
+          "file": "customer_demographics/data_1.parquet",
+          "bytes": 1996436,
+          "rows": 491520,
+          "row_groups": 4,
+          "sha256": "524a2ede7e353b2b7f1a730245479a3ef44a481135478e76ec71ae0cc71873f2"
+        },
+        {
+          "file": "customer_demographics/data_2.parquet",
+          "bytes": 1997185,
+          "rows": 491520,
+          "row_groups": 4,
+          "sha256": "ddd1f38cbb222b80af365c16637f1c27e46dafaea282553afdad129fd9213737"
+        },
+        {
+          "file": "customer_demographics/data_3.parquet",
+          "bytes": 1996455,
+          "rows": 491520,
+          "row_groups": 4,
+          "sha256": "2c6a78a5954c2f4f756e54d6c5387378f44ee89208f5929e8128191eba7b391e"
+        }
+      ],
+      "parquet_bytes": 7803414
+    },
+    {
+      "name": "date_dim",
+      "fields": [
+        {
+          "name": "d_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_date_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_date",
+          "type": "DATE"
+        },
+        {
+          "name": "d_month_seq",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_week_seq",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_quarter_seq",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_year",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_dow",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_moy",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_dom",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_qoy",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_fy_year",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_fy_quarter_seq",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_fy_week_seq",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_day_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_quarter_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_holiday",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_weekend",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_following_holiday",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_first_dom",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_last_dom",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_same_day_ly",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_same_day_lq",
+          "type": "BIGINT"
+        },
+        {
+          "name": "d_current_day",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_current_week",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_current_month",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_current_quarter",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "d_current_year",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 73049,
+      "files": [
+        {
+          "file": "date_dim/data_0.parquet",
+          "bytes": 1814672,
+          "rows": 73049,
+          "row_groups": 1,
+          "sha256": "56210fa1bf6038ed6eef151cef56e6c2addac1fdf7ad8fe20c192af3f136d796"
+        }
+      ],
+      "parquet_bytes": 1814672
+    },
+    {
+      "name": "household_demographics",
+      "fields": [
+        {
+          "name": "hd_demo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "hd_income_band_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "hd_buy_potential",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "hd_dep_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "hd_vehicle_count",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": 7200,
+      "files": [
+        {
+          "file": "household_demographics/data_0.parquet",
+          "bytes": 31279,
+          "rows": 7200,
+          "row_groups": 1,
+          "sha256": "da6204dc2abf8504ef66b708fe0007a6b42857c2b548fbe97d7c9108eab610ee"
+        }
+      ],
+      "parquet_bytes": 31279
+    },
+    {
+      "name": "income_band",
+      "fields": [
+        {
+          "name": "ib_income_band_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ib_lower_bound",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ib_upper_bound",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": 20,
+      "files": [
+        {
+          "file": "income_band/data_0.parquet",
+          "bytes": 820,
+          "rows": 20,
+          "row_groups": 1,
+          "sha256": "2754299d315da8ac5424bb94b4128b6dfc4b453bd680591c2f4444d5a0a20496"
+        }
+      ],
+      "parquet_bytes": 820
+    },
+    {
+      "name": "inventory",
+      "fields": [
+        {
+          "name": "inv_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "inv_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "inv_warehouse_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "inv_quantity_on_hand",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": 133110000,
+      "files": [
+        {
+          "file": "inventory/data_0.parquet",
+          "bytes": 175062907,
+          "rows": 32808960,
+          "row_groups": 267,
+          "sha256": "0f3cb4166bf7d6b6510c3b49e8178de4eee623add2cc913c70643ef5e3634d35"
+        },
+        {
+          "file": "inventory/data_1.parquet",
+          "bytes": 179633072,
+          "rows": 33669120,
+          "row_groups": 274,
+          "sha256": "ab340942dae0de593b0b32632b001d350605ea8bce78583e5c3374ddcd2da832"
+        },
+        {
+          "file": "inventory/data_2.parquet",
+          "bytes": 175704312,
+          "rows": 32931840,
+          "row_groups": 268,
+          "sha256": "bc94a93b934a24e5dfd225046c1a54c8d37248d5bba5c5481986b5830f922aec"
+        },
+        {
+          "file": "inventory/data_3.parquet",
+          "bytes": 179814413,
+          "rows": 33700080,
+          "row_groups": 275,
+          "sha256": "49f42b31c96b80698715bcddfcf92b7d72adb5c017d1dc3aaf19c1850b2622bf"
+        }
+      ],
+      "parquet_bytes": 710214704
+    },
+    {
+      "name": "item",
+      "fields": [
+        {
+          "name": "i_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "i_item_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_rec_start_date",
+          "type": "DATE"
+        },
+        {
+          "name": "i_rec_end_date",
+          "type": "DATE"
+        },
+        {
+          "name": "i_item_desc",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_current_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "i_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "i_brand_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "i_brand",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_class_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "i_class",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_category_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "i_category",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_manufact_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "i_manufact",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_size",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_formulation",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_color",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_units",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_container",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "i_manager_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "i_product_name",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 102000,
+      "files": [
+        {
+          "file": "item/data_0.parquet",
+          "bytes": 9771721,
+          "rows": 102000,
+          "row_groups": 1,
+          "sha256": "689e5ff774420f76afe6f846cd88f919e7e7695b151268abd70253c0647f37bd"
+        }
+      ],
+      "parquet_bytes": 9771721
+    },
+    {
+      "name": "promotion",
+      "fields": [
+        {
+          "name": "p_promo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "p_promo_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_start_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "p_end_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "p_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "p_cost",
+          "type": "DECIMAL(15,2)"
+        },
+        {
+          "name": "p_response_target",
+          "type": "BIGINT"
+        },
+        {
+          "name": "p_promo_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_dmail",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_email",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_catalog",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_tv",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_radio",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_press",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_event",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_demo",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_channel_details",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_purpose",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "p_discount_active",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 500,
+      "files": [
+        {
+          "file": "promotion/data_0.parquet",
+          "bytes": 31151,
+          "rows": 500,
+          "row_groups": 1,
+          "sha256": "8c7cef40fa3968c20ea70cc4ad6aaa6f47ef4cc8259113465aa79cced8295b40"
+        }
+      ],
+      "parquet_bytes": 31151
+    },
+    {
+      "name": "reason",
+      "fields": [
+        {
+          "name": "r_reason_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "r_reason_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "r_reason_desc",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 45,
+      "files": [
+        {
+          "file": "reason/data_0.parquet",
+          "bytes": 1609,
+          "rows": 45,
+          "row_groups": 1,
+          "sha256": "a80b977f09880ebb1b1b17ac45fbece8b9383956c3865ccf6a1b0c99d162079d"
+        }
+      ],
+      "parquet_bytes": 1609
+    },
+    {
+      "name": "ship_mode",
+      "fields": [
+        {
+          "name": "sm_ship_mode_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sm_ship_mode_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "sm_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "sm_code",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "sm_carrier",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "sm_contract",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 20,
+      "files": [
+        {
+          "file": "ship_mode/data_0.parquet",
+          "bytes": 1886,
+          "rows": 20,
+          "row_groups": 1,
+          "sha256": "53a984e35c3e81f8db3e5fc6e79cd7d52e393b8b7ecc32c97df255f056fdd445"
+        }
+      ],
+      "parquet_bytes": 1886
+    },
+    {
+      "name": "store",
+      "fields": [
+        {
+          "name": "s_store_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_store_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_rec_start_date",
+          "type": "DATE"
+        },
+        {
+          "name": "s_rec_end_date",
+          "type": "DATE"
+        },
+        {
+          "name": "s_closed_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_store_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_number_employees",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_floor_space",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_hours",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_manager",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_market_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_geography_class",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_market_desc",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_market_manager",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_division_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_division_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_company_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "s_company_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_street_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_street_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_street_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_suite_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_county",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_zip",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_country",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "s_gmt_offset",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "s_tax_percentage",
+          "type": "DECIMAL(5,2)"
+        }
+      ],
+      "rows": 102,
+      "files": [
+        {
+          "file": "store/data_0.parquet",
+          "bytes": 17006,
+          "rows": 102,
+          "row_groups": 1,
+          "sha256": "aaec9161916e4aa0a612f3bcbb109bb507d0ade9203c130f5de2cd040bd5defc"
+        }
+      ],
+      "parquet_bytes": 17006
+    },
+    {
+      "name": "store_returns",
+      "fields": [
+        {
+          "name": "sr_returned_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_return_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_store_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_reason_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_ticket_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_return_quantity",
+          "type": "BIGINT"
+        },
+        {
+          "name": "sr_return_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_return_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_return_amt_inc_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_fee",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_return_ship_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_refunded_cash",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_reversed_charge",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_store_credit",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "sr_net_loss",
+          "type": "DECIMAL(7,2)"
+        }
+      ],
+      "rows": 2877532,
+      "files": [
+        {
+          "file": "store_returns/data_0.parquet",
+          "bytes": 46201054,
+          "rows": 737280,
+          "row_groups": 6,
+          "sha256": "735895963521dbb36af1f6ccf48af26e66bd898cb8437e9e6a4a1ead7d975e6d"
+        },
+        {
+          "file": "store_returns/data_1.parquet",
+          "bytes": 46184728,
+          "rows": 737280,
+          "row_groups": 6,
+          "sha256": "e59c056aa4c6c127c75a8f95fd5a3232b4bc34076c7dd1653ca337d53e196237"
+        },
+        {
+          "file": "store_returns/data_2.parquet",
+          "bytes": 41810907,
+          "rows": 665692,
+          "row_groups": 6,
+          "sha256": "b75151a84742127757518eade5f57282745c6be073fc8f844057bbc8d081a605"
+        },
+        {
+          "file": "store_returns/data_3.parquet",
+          "bytes": 46210633,
+          "rows": 737280,
+          "row_groups": 6,
+          "sha256": "39de822359201f678a6c47164ff327cd96eb918dcbe197368a512de7ee0161c9"
+        }
+      ],
+      "parquet_bytes": 180407322
+    },
+    {
+      "name": "store_sales",
+      "fields": [
+        {
+          "name": "ss_sold_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_sold_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_store_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_promo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_ticket_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_quantity",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ss_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_list_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_sales_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_ext_discount_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_ext_sales_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_ext_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_ext_list_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_ext_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_coupon_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_net_paid",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_net_paid_inc_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ss_net_profit",
+          "type": "DECIMAL(7,2)"
+        }
+      ],
+      "rows": 28800991,
+      "files": [
+        {
+          "file": "store_sales/data_0.parquet",
+          "bytes": 359862326,
+          "rows": 7249920,
+          "row_groups": 59,
+          "sha256": "a380a1da915efaf6da9f1975be2d9461c985e4171d6f88f33bdd1680dc510710"
+        },
+        {
+          "file": "store_sales/data_1.parquet",
+          "bytes": 353767650,
+          "rows": 7127040,
+          "row_groups": 58,
+          "sha256": "e6de97e38bc71aba0193659f520af40124f7eb58af5df5d302627385d37b6ef8"
+        },
+        {
+          "file": "store_sales/data_2.parquet",
+          "bytes": 359766681,
+          "rows": 7249920,
+          "row_groups": 59,
+          "sha256": "c276bc7afda3e193c7bd26dda0a9ee1c717409c68c66aef869c0a04e8a38ab34"
+        },
+        {
+          "file": "store_sales/data_3.parquet",
+          "bytes": 356329862,
+          "rows": 7174111,
+          "row_groups": 59,
+          "sha256": "8f7e463f9c6a726a725b3b2a9dfdc0e69916bfb20ed12456bcf363f2e4a3c096"
+        }
+      ],
+      "parquet_bytes": 1429726519
+    },
+    {
+      "name": "time_dim",
+      "fields": [
+        {
+          "name": "t_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "t_time_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "t_time",
+          "type": "BIGINT"
+        },
+        {
+          "name": "t_hour",
+          "type": "BIGINT"
+        },
+        {
+          "name": "t_minute",
+          "type": "BIGINT"
+        },
+        {
+          "name": "t_second",
+          "type": "BIGINT"
+        },
+        {
+          "name": "t_am_pm",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "t_shift",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "t_sub_shift",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "t_meal_time",
+          "type": "VARCHAR"
+        }
+      ],
+      "rows": 86400,
+      "files": [
+        {
+          "file": "time_dim/data_0.parquet",
+          "bytes": 1129533,
+          "rows": 86400,
+          "row_groups": 1,
+          "sha256": "3ddb2d641b86f6d4fef03f45ac3e0896799103a57ed36b9f04d880d4d5760ce2"
+        }
+      ],
+      "parquet_bytes": 1129533
+    },
+    {
+      "name": "warehouse",
+      "fields": [
+        {
+          "name": "w_warehouse_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "w_warehouse_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_warehouse_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_warehouse_sq_ft",
+          "type": "BIGINT"
+        },
+        {
+          "name": "w_street_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_street_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_street_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_suite_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_county",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_zip",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_country",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "w_gmt_offset",
+          "type": "DECIMAL(5,2)"
+        }
+      ],
+      "rows": 10,
+      "files": [
+        {
+          "file": "warehouse/data_0.parquet",
+          "bytes": 3133,
+          "rows": 10,
+          "row_groups": 1,
+          "sha256": "efa999c754621ee6229c16db0b6456b5705cf6bbbc7f83adacfe5b897fd14549"
+        }
+      ],
+      "parquet_bytes": 3133
+    },
+    {
+      "name": "web_page",
+      "fields": [
+        {
+          "name": "wp_web_page_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_web_page_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "wp_rec_start_date",
+          "type": "DATE"
+        },
+        {
+          "name": "wp_rec_end_date",
+          "type": "DATE"
+        },
+        {
+          "name": "wp_creation_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_access_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_autogen_flag",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "wp_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_url",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "wp_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "wp_char_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_link_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_image_count",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wp_max_ad_count",
+          "type": "INTEGER"
+        }
+      ],
+      "rows": 200,
+      "files": [
+        {
+          "file": "web_page/data_0.parquet",
+          "bytes": 7398,
+          "rows": 200,
+          "row_groups": 1,
+          "sha256": "faf274fc9a76ad09fbd813b1bcbc0d29eb091b2171e434fcc678ff49c6c97066"
+        }
+      ],
+      "parquet_bytes": 7398
+    },
+    {
+      "name": "web_returns",
+      "fields": [
+        {
+          "name": "wr_returned_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_returned_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_refunded_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_refunded_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_refunded_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_refunded_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_returning_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_returning_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_returning_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_returning_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_web_page_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_reason_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_order_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_return_quantity",
+          "type": "BIGINT"
+        },
+        {
+          "name": "wr_return_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_return_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_return_amt_inc_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_fee",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_return_ship_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_refunded_cash",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_reversed_charge",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_account_credit",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "wr_net_loss",
+          "type": "DECIMAL(7,2)"
+        }
+      ],
+      "rows": 719222,
+      "files": [
+        {
+          "file": "web_returns/data_0.parquet",
+          "bytes": 19698030,
+          "rows": 245760,
+          "row_groups": 2,
+          "sha256": "5f64fcdf423a582ede82030b679e37c52dd2c9cfe24b5930e89167c12eb229bf"
+        },
+        {
+          "file": "web_returns/data_1.parquet",
+          "bytes": 9856434,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "5437d80e3c05a8843efc1e8b437fb335b508c943226becec5eec174b3a31dfad"
+        },
+        {
+          "file": "web_returns/data_2.parquet",
+          "bytes": 18305947,
+          "rows": 227702,
+          "row_groups": 2,
+          "sha256": "2529b4712b4b1a380b22f53c26efb3bd24b7b4f1a90e93c9a0b7de1ac1ffe293"
+        },
+        {
+          "file": "web_returns/data_3.parquet",
+          "bytes": 9848660,
+          "rows": 122880,
+          "row_groups": 1,
+          "sha256": "1c8f123f52dbf7f8704cddbc52524f69c3d2dfa454c84f3a7ac85608c24f63d6"
+        }
+      ],
+      "parquet_bytes": 57709071
+    },
+    {
+      "name": "web_sales",
+      "fields": [
+        {
+          "name": "ws_sold_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_sold_time_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_ship_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_item_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_bill_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_bill_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_bill_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_bill_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_ship_customer_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_ship_cdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_ship_hdemo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_ship_addr_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_web_page_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_web_site_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_ship_mode_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_warehouse_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_promo_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_order_number",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_quantity",
+          "type": "BIGINT"
+        },
+        {
+          "name": "ws_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_list_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_sales_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_ext_discount_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_ext_sales_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_ext_wholesale_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_ext_list_price",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_ext_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_coupon_amt",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_ext_ship_cost",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_net_paid",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_net_paid_inc_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_net_paid_inc_ship",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_net_paid_inc_ship_tax",
+          "type": "DECIMAL(7,2)"
+        },
+        {
+          "name": "ws_net_profit",
+          "type": "DECIMAL(7,2)"
+        }
+      ],
+      "rows": 7197566,
+      "files": [
+        {
+          "file": "web_sales/data_0.parquet",
+          "bytes": 133877113,
+          "rows": 1843200,
+          "row_groups": 15,
+          "sha256": "903fef1c6481b29268f0322f10fa53e16300015e845d4bce9d642b18d9ff342b"
+        },
+        {
+          "file": "web_sales/data_1.parquet",
+          "bytes": 130164634,
+          "rows": 1790846,
+          "row_groups": 15,
+          "sha256": "89f5d8e219f12cd8d3aa5f7b14d18803e7a0c0e38a90ad3129baf0aa6ad8331a"
+        },
+        {
+          "file": "web_sales/data_2.parquet",
+          "bytes": 124963238,
+          "rows": 1720320,
+          "row_groups": 14,
+          "sha256": "a9ac0c9e12403645e44319da2b4003b8c712f1ce1f7ee1d9217ae338adac89af"
+        },
+        {
+          "file": "web_sales/data_3.parquet",
+          "bytes": 133882032,
+          "rows": 1843200,
+          "row_groups": 15,
+          "sha256": "23ef1538e1d0236f80d529096cafbcaf009dd4d12c570edf7fab3ca296dc00ca"
+        }
+      ],
+      "parquet_bytes": 522887017
+    },
+    {
+      "name": "web_site",
+      "fields": [
+        {
+          "name": "web_site_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "web_site_id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_rec_start_date",
+          "type": "DATE"
+        },
+        {
+          "name": "web_rec_end_date",
+          "type": "DATE"
+        },
+        {
+          "name": "web_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_open_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "web_close_date_sk",
+          "type": "BIGINT"
+        },
+        {
+          "name": "web_class",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_manager",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_mkt_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "web_mkt_class",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_mkt_desc",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_market_manager",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_company_id",
+          "type": "BIGINT"
+        },
+        {
+          "name": "web_company_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_street_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_street_name",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_street_type",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_suite_number",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_city",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_county",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_state",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_zip",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_country",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "web_gmt_offset",
+          "type": "DECIMAL(5,2)"
+        },
+        {
+          "name": "web_tax_percentage",
+          "type": "DECIMAL(5,2)"
+        }
+      ],
+      "rows": 42,
+      "files": [
+        {
+          "file": "web_site/data_0.parquet",
+          "bytes": 11466,
+          "rows": 42,
+          "row_groups": 1,
+          "sha256": "eeb16702462eef47ae4895e25041b812d36734766f5f274aec2ba9a8839b2698"
+        }
+      ],
+      "parquet_bytes": 11466
+    }
+  ],
+  "extension_sha256": "0dc0c8fcdc401257a3dceeffc1675111beb6358913ab50ffd46bc24fb581ca02",
+  "extension_info": [
+    [
+      "v1.4.3",
+      ""
+    ]
+  ],
+  "query_sha256": {
+    "q01.sql": "4bb3e9f7f14954669ce4c685eda1caf89f112ce1bedb5c7275318fbfd73e97f2",
+    "q02.sql": "20de387d99e0ea6ef34cc333d29021862887e413fb29f492d6f4d79f86817d1c",
+    "q03.sql": "aa90e325656bd08a5ffab30ef660c6fce06e856c2f7975562e221562f5054c36",
+    "q04.sql": "97c5894b2651a60ffe18177af6072bc8afd0e50a8f0000699974da771ceeffd3",
+    "q05.sql": "228fb8f1a69c0899ced8c696d0da63ea1ac712eba99c77d85b490dd76038e84f",
+    "q06.sql": "5461b610eb2c3101167f3a0f18dc05fdccdef1763b46816a2b4105f1ebc070b9",
+    "q07.sql": "3a43a0860a86b6f0d6ee182d05b41b1b8422d267e8c35a3fc8d8f9907d406b98",
+    "q08.sql": "657f0e625b26009d6ec73d9d09ac32687209af63a3e9f78d2de777833216b5b9",
+    "q09.sql": "2ee44aea575f87c2eaa014b7091974475aa8949b0248e3ee674358b78ac4d386",
+    "q10.sql": "d4199508dbc233b3d7b877001645beeafb4699677b6efc1d7d464d653662d42b",
+    "q11.sql": "b9f6dee534ee5dc1c2693fd4d9668f6e8d7e52797ece829968861c4da14aa342",
+    "q12.sql": "4f31a294bbb2fb066e918361e86f524271871ceb635e10ac9afa9b72a068068b",
+    "q13.sql": "3146ad643f6bb4b9fcdf32fe77da440205653c3871003909cd728b0100fe437d",
+    "q14.sql": "a10708d77bfb2da2b7c2b2b876a51a5141641809af4ca243099faa6e9ea4f0f3",
+    "q15.sql": "7e7cc81e4eb44752d10c47af788a364f70bcd647d70b4329452c1b567929f833",
+    "q16.sql": "45049a2ecd9261d941812b4b52309be5454ea25281c3e0bca2b21f84502e7465",
+    "q17.sql": "311a7271a53d72e07acd829f09c2a17bc090d5af4773e7de399f066f94d8c35b",
+    "q18.sql": "ebc1e6cc069902abc3ac87b637b5b02e3f08f076cd3d9dd15303327e8c6b225c",
+    "q19.sql": "bb7638aa2f322ded77c8eb6e9f06ba8a9bd21fdb3ecb27e2acbe7da681e7ad39",
+    "q20.sql": "cad0d675d7acb5dae53950a38501b5ac2ce23e9fa3c95e1b606b6b2efd4d7b4e",
+    "q21.sql": "640f57dfc60d25f60171b9b6c6f2eada8083b5f4577858b9cc3c1c304ea83294",
+    "q22.sql": "935579b8b9b82fc3065f504af045e4e7e1e87185a26e7bc36a98bd3eee5ec1df",
+    "q23.sql": "ac14d74ed9b53d331bd88b6bd001183f273d1e4349b31557f2ab9ab59cbf3895",
+    "q24.sql": "6b037790df281c0b59a6dbb915b749d193b7f5848ec7bb477c0cac7ea0fe54f5",
+    "q25.sql": "e25301476c5ce8007b6cc94f72a1d62c898d9cbaac6b17bfb9528f24ac91edfc",
+    "q26.sql": "32d208d11cc5a1663528a81abd4168ec9c46c39e591ab5f80e37d0b98da190bb",
+    "q27.sql": "bb7928b546f36d99bad2d369ddfcef13d43b5b30ecb10a63e688628e876eb115",
+    "q28.sql": "231f3723e527b0a1855253f7e399b4b54c14e5bbdf49c2218416aaf6b533a28c",
+    "q29.sql": "30f64f3635410e873a06169215e382851c868f73319149a527adfbceb2434bc8",
+    "q30.sql": "b20d5113977e5936f53e7f2cb99eaeabbfa63c6d8fa98c8cf6629a06b10076e8",
+    "q31.sql": "37801a48a2277a3618d39b4bf621397b53da45d9b0f384f03b3f8a6532d53924",
+    "q32.sql": "19234afe1bcf1db9c9f07d1a86ecb164119a2d2b1a1f9a926f8dbec7f8258f2d",
+    "q33.sql": "947bbb2cd3db4fb94ea833e16c3330df368ade50a32cd74c62cf2915605f1150",
+    "q34.sql": "3765075f5566834c9e45be8b0d3728c4599f614306df0ded4cedae86daa3594c",
+    "q35.sql": "0ea20c6c2e25c56d1b256aaa531318661b907d839d2925d2bb48d3345346065d",
+    "q36.sql": "188c47bcba1bf229310ba36622c37c9c632af5f6950b83cb5fff29d59b8a732e",
+    "q37.sql": "f0c4d121766f5112a92cd2f6c14cec3ee28d689431e3d155ae521c53d9c80d21",
+    "q38.sql": "7c54ae009047285b53df3619392f87eab007197aaa39ebb3987e2a070759dad3",
+    "q39.sql": "a8b5c4867a595122e52f3823ceb116729c8ea4ad80cb446bab230982e96bd6be",
+    "q40.sql": "d30c0576b8e7de9b43f26f1fbd92381ed9eacbb2c0ad7ed343d651afba552fe1",
+    "q41.sql": "939a111a6503d3a9f75c03f7888224b2537ec04e669ddb9bb3a74ccc7649f93c",
+    "q42.sql": "5f5a73022aa2734b5c2a819332df5c288556ff3305b4da4e4c73dac3c5711a24",
+    "q43.sql": "aef363e3bb67d0772cd184a7e55b0a337443eda9785657bf70edb3b4c685f875",
+    "q44.sql": "b650f133b8f16088044d5feef737330ef0b9db1933a4ae8267d30d638a9bb64e",
+    "q45.sql": "907c83f62e210e564bd9c60bff4c8e9af5e7dcfb4ca6fccd946b22a55b0320f9",
+    "q46.sql": "0c87a152ab2e194901ef6e429c783011c76825a1e656bb4067729207196b07b3",
+    "q47.sql": "52a53fd26b6e8a4e0ef6bdc3f87799338f8c161af0b4cc31e23d68ca6072a9f3",
+    "q48.sql": "e5771c956d7a39aa0d5a4b399e58b35c613f947fce2e9301141273cd6e7bc41c",
+    "q49.sql": "cc63838caa7eff20a130494b4f8d12ec29de4b2b861bb84748ecd0edd01d7bb3",
+    "q50.sql": "449e3ce036d72f31578b049c4b15bbd50350e2ad39628ee7358f228683f7dceb",
+    "q51.sql": "a68ba235faf1fec5f70e6833c0de4b82c955f17cbff8173acd76b8945e0d9fea",
+    "q52.sql": "3f810b09d758dc10c6f7300fa740bcf64ad3f99725ccdeff770a25c6d682d30f",
+    "q53.sql": "5410b708d2de9a86b9ecb8579fa6b9d24c2a00c378524e9071c18871f63b5271",
+    "q54.sql": "9df16b46def919530282ddb7d18fb04d30c67424153f7a3c87f3d60565d977f4",
+    "q55.sql": "8d611e03883ec0d593aa5d5ffd42d02d028529fe72fd604147c4e34fb84192df",
+    "q56.sql": "c6a35d5f97cf87c2c059b17f0ec982614105ec19c2fc0a04c9326384f5fe4b0b",
+    "q57.sql": "3b72788cb9bd70911e7e4d1ab9bb2f5c47ce5b7f3bcaa1b004e200419de6c20e",
+    "q58.sql": "e1ca660c8b703f29d5124de6c4cf6e0f38ce1baeac56c08dd8c0201a2a6e56c3",
+    "q59.sql": "2137eef7a8171764cf930f56bfc119b1033502880f89e912c9486ebef0a1f794",
+    "q60.sql": "0771b160900b88ac2b3cd85da31a6393bb44f9c98f51bb6e688455cbad5c990a",
+    "q61.sql": "96069e73d3bae7d90a76eef2e5e40f2c441100096865cd42c3ee6068e631b7ac",
+    "q62.sql": "a9776da0805af03d8010367b0d7427563e6e91f33616346a7457e074a450f167",
+    "q63.sql": "30a83cd8e11a9d4b52d8c25694a2d578a187e1d75a8f32c3ac8fd12083a32ceb",
+    "q64.sql": "1948dcb9b0d4b108f5a7696d39332b292090128801b513884323fc4012df52d7",
+    "q65.sql": "ca2a5a2d0a80789388b7602c6ae1e32563db1172f88dd565bc7130e73b4d2d95",
+    "q66.sql": "a3a07df1572b10ca5da7db0170b54045ffbfc60f73afe1a40d4d83d4ba3d573f",
+    "q67.sql": "fd33ffe7f31cd116e8f1cc4077bbe927d462b4df94435507b3d49ee3ee40ecac",
+    "q68.sql": "05ecbb96a41f83b622813cf6fa981181788c166c5ee7a8ca16cdc41813b6d154",
+    "q69.sql": "70bf7fd5017ef9f43ee754f1da336c9fa5795c25b136efd937ec54d729ff06fb",
+    "q70.sql": "712e80802f24b111e09f3cd685f46e75202009524b132609781d02f703fb08c7",
+    "q71.sql": "f0cc9268e08c4b3d6eda5fdd65f318bce68d915b1226b52e1dd80b1354256064",
+    "q72.sql": "8646866ad7d1ba9e888b70c7f5ccf6480f8085475381b8ca747c85c0c409a744",
+    "q73.sql": "4d64a45158234f57a34486d58a5c9fb2586df3f6817788131cdb2b70ba78e987",
+    "q74.sql": "ce3c5bef42e6d8f44037afaee0802849888a47930053c7d5b28d8ba8ab1d4668",
+    "q75.sql": "f9159e82033688a3cd5fa499dc55ef3be66bc7ce447d6239068eb6bd15945c5d",
+    "q76.sql": "29ab90a722582024074888f0c398da7b0c766ec97da56facdf41ee95e3616bc0",
+    "q77.sql": "e4fff077e327e54143b705d9a3392b0dbca05bfaef67c9dbb4b305d438d05039",
+    "q78.sql": "f2842fed01b2936d5dddb0afefe84f4309147664930f97f38515aff7f2819416",
+    "q79.sql": "3e158c9089e06f5a801116469218c27e7fcaff705b2ceb4bba29b3dbe451f516",
+    "q80.sql": "b05ac664972bde94ddd71accee4f7b90b43e090c3f349a08c2eb3fcb644b6fee",
+    "q81.sql": "26d45470b157d9aad80709b7529a0ec5f97a31c216cc7342423461d4d4040880",
+    "q82.sql": "126d0bda5bf9fc9824caf6620cf393f1aa0e66446a16db51be4891ddea7b4d54",
+    "q83.sql": "a518b319097f0f9cde099e550b03dc020d075b886d052d326fcef75bea88e030",
+    "q84.sql": "2f8eedca3b710ecd4abcc5a3ee22b0a051ccd757fe6c31ce68d028e3c23e87bc",
+    "q85.sql": "09f2031d466106cfe8a42db595bf2184d0db3144f1d323b74556b02911bde766",
+    "q86.sql": "25014d455cbaf008a84a0c919cc6af8c502b7c147d69931bcf512e4634f4df16",
+    "q87.sql": "8fecb0293421f39bf53f420fed025d91b647af4e66d5d549b845e72d3e5f3fcd",
+    "q88.sql": "45cdbfbeace0830783132bd88c3b1c870d1f53690d13253b8abe05eb27cbd758",
+    "q89.sql": "3a53eb42db11990dc11cab4183724b9328af6285cc9181dfb797440ba116ff2a",
+    "q90.sql": "866f422328ea50014e2704a9514ea537f3d93376e3941d39859a293f4c1b67e6",
+    "q91.sql": "ba4bc7ae40d24da58abc28e13431e4526091c149b7b6b7fa5c3c2336624fef89",
+    "q92.sql": "b4fa45f2580bc30be6d3c1e0f9a968e55b9ff0e79a912f2d7a6050d5049b30bc",
+    "q93.sql": "b0346b477c8f528d3a948eb3fef746b68d0abfa3dbe1a96f4516b17c37e09059",
+    "q94.sql": "d6ee49b73dd7e24affd6973f95c2b77913a63789845ce81e6e373342db4e468f",
+    "q95.sql": "925f3944c0eeec6d675aef6599375671e06f1c320a90efbbdda89d5f91b6283c",
+    "q96.sql": "ef0fb7bd1cadb3d1d011b04506e6b537221b8836eb99715e229692d838fb346e",
+    "q97.sql": "431ef57c32e3d4fe8e9f675fc2dd3f8e43b75fa2fb78456c3e26b32721a263e4",
+    "q98.sql": "46e75e78e81a5d3bfb88da05b18b63a00e929042d8e8c2c075af3464d6cc1900",
+    "q99.sql": "ee7009261a59252e30d67def9e9fb58d350c54cd84c10df166c279f4a73df9c5"
+  },
+  "generation_seconds": 376.96282172203064,
+  "total_rows": 191500208,
+  "parquet_bytes": 4146509741,
+  "file_count": 53
+}
