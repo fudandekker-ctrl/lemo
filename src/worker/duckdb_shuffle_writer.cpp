@@ -59,7 +59,7 @@ std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *ha
     for (size_t i = 0; i < written.size(); ++i) {
         const auto partition = partitioned_output(port_.layout) ? static_cast<uint32_t>(i) : port_.partition;
         if (hashes) hashes->push_back(written[i].sha256);
-        if (blocks) blocks->push_back({written[i].file.empty()?std::filesystem::path{}:committed_/written[i].file.filename(),written[i].offset,written[i].bytes,written[i].segmented,written[i].sha256});
+        if (blocks) blocks->push_back({written[i].file.empty()?std::filesystem::path{}:committed_/written[i].file.filename(),written[i].offset,written[i].bytes,written[i].segmented,written[i].sha256,written[i].segments});
         result.push_back({partition,committed_ / files_[i].filename(),written[i].rows,written[i].bytes,port_.port});
     }
     return result;

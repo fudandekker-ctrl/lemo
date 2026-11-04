@@ -387,3 +387,5 @@ Worker 的 `src/worker/shuffle_inputs.{hpp,cpp}` 拥有进程内只读输入路�
 QueryService 的 `.query-logs` 仅由诊断队列持有至归档/回收完成，与 Query 数据、结果配额和执行状态分离；硬链接读取入口、回收拒收和故障语义见[日志设计](../design/master.md#运行事件日志格式)。物化的共享只读快照仅延长观察寿命，OutputTracker 的选中/失效权威不变。
 
 内部 Task 嵌套存储描述仍归 common/schema，DuckDB 类型适配归 duckdb/types，Task/Broadcast 文本与 Protobuf 编码各沿原协议模块维护；没有引入新的模块依赖。`validate_schema` 保持公共标量边界，`validate_storage_schema` 只用于内部中间产物。STRUCT 的递归向量适配及父 NULL 路由规范化归 native_planning/state，Parquet 嵌套读写和本地计算归固定 DuckDB。详见 [Task41](protocols/task.md#task41-internal-struct)。
+
+`common/file_segments.hpp` 只描述不可变逻辑字节到物理区间的索引与范围遍历，供输出文件适配、transport 和 Shuffle 读取复用；不含引擎、文件系统 I/O 或 Attempt 选择。实际物理读写、摘要及 reader 租约由各自原所有者承担。

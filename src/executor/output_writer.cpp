@@ -59,8 +59,8 @@ struct ParquetOutputWriter::Impl {
         }
         const bool keyed = !hash_columns.empty();
         container=std::move(backing);
-        buffered = (mode == PartitionWriteMode::Buffered || container) && keyed && files.size() > 1;
-        if(container && (!buffered || container->parent_path()!=files.front().parent_path()))
+        buffered = mode == PartitionWriteMode::Buffered && keyed && files.size() > 1;
+        if(container && (!keyed || files.size()<=1 || container->parent_path()!=files.front().parent_path()))
             throw std::invalid_argument("Shuffle container requires partitioned output in one private directory");
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
         if (files.empty() || files.size() > UINT32_MAX || (direct && hash_columns.size() != 1) || (!keyed && files.size() != 1) ||
@@ -181,9 +181,8 @@ struct ParquetOutputWriter::Impl {
             // Native managed collections retain the only buffered copy. Append
             // releases pins, and finish transfers each native-sized row group.
             pending.back()->Append(slice);
-            // Direct files may interleave row groups across buckets. A single
-            // consolidated container must finish one contiguous bucket first.
-            if(!container && d::CopyFunctionBatchAnalyzer(*pending.back(),batch_rows,batch_bytes).MeetsFlushCriteria())
+            // Both layouts flush native-sized row groups during append.
+            if(d::CopyFunctionBatchAnalyzer(*pending.back(),batch_rows,batch_bytes).MeetsFlushCriteria())
                 flush_batch(index);
         }
         check_stopped();
@@ -248,9 +247,11 @@ struct ParquetOutputWriter::Impl {
             check_stopped();
             const auto receipt = fingerprints->receipt(files[index]);
             const auto location=fingerprints->location(files[index]);
-            if (receipt.bytes+location.second != std::filesystem::file_size(location.first))
+            auto segments=fingerprints->segments(files[index]);
+            if(segments ? validate_file_segments(*segments,std::filesystem::file_size(location.first))!=receipt.bytes :
+                receipt.bytes+location.second!=std::filesystem::file_size(location.first))
                 throw std::runtime_error("output changed after fingerprint close");
-            result.push_back({bucket.rows,receipt.bytes,receipt.sha256,location.first,location.second,bool(container)});
+            result.push_back({bucket.rows,receipt.bytes,receipt.sha256,location.first,location.second,bool(container),std::move(segments)});
             bucket.local.reset(); bucket.global.reset();
         }
         connection.Commit();

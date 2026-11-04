@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/file_segments.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/common/partition_rows.hpp"
 #include <filesystem>
@@ -13,6 +14,7 @@ struct WrittenPartition {
     std::filesystem::path file;
     uint64_t offset = 0;
     bool segmented = false;
+    FileSegmentList segments;
 };
 // Task-local, single-threaded writer. Chunks are borrowed only during append.
 // Uses pinned DuckDB Parquet callbacks and Hash or validated direct Range buckets.

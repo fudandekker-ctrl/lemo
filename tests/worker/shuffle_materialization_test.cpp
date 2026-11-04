@@ -84,12 +84,13 @@ void sample(const fs::path &root, const std::string &mode, uint32_t buckets, uin
     std::vector<std::string> hashes;
     for (size_t i=0;i<blocks.size();++i) {
         const auto &block=blocks[i]; const auto &output=manifest.outputs[i];
-        const auto digest=block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes) : fingerprint_local_file(block.file);
+        const auto digest=block.segments ? fingerprint_local_segments(block.file,*block.segments) :
+            block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes) : fingerprint_local_file(block.file);
         require(block.sha256==digest.sha256,"materialized block fingerprint receipt mismatch");
         hashes.push_back(digest.sha256);
         identities<<output.partition<<':'<<output.rows<<':'<<block.bytes<<':'<<digest.sha256<<';';
         const auto key="block-"+std::to_string(i);
-        if(block.segmented) depot.publish_segment(key,block.file,block.offset,block.bytes);
+        if(block.segmented)depot.publish_segments({{key,block.file,block.offset,block.bytes,{}, {},block.segments}});
         else depot.publish(key,block.file);
         bytes+=block.bytes; files.insert(block.file);
     }
@@ -223,7 +224,7 @@ void external_cluster_contract(const fs::path &diagnostics) {
     std::cout<<"PASS external three-host Shuffle transport_bytes="<<after_bytes-before_bytes<<std::endl;
 }
 // Exercise the same fixed Join DAG locally when no external deployment is configured.
-void native_join_contract(const fs::path &root) {
+void native_join_contract(const fs::path &root,bool consolidated=false) {
     require(fs::create_directory(root), "native Join fixture exists");
     DuckDBExecutor executor((root/"spill").string());
     std::vector<fs::path> left, right;
@@ -233,7 +234,11 @@ void native_join_contract(const fs::path &root) {
             "(VALUES (1,10),(1,20),(NULL,NULL),(2,-5)) t(k,v)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
         (file < 3 ? left : right).push_back(path);
     }
-    WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+    const auto configured=std::getenv("CSPARK_SHUFFLE_STORAGE");
+    const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
+    setenv("CSPARK_SHUFFLE_STORAGE",consolidated?"consolidated":"direct",1);
+    WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
+    if(saved)setenv("CSPARK_SHUFFLE_STORAGE",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STORAGE");
     for (bool empty : {false, true}) {
         auto inputs = left;
         if (empty) {
@@ -388,6 +393,7 @@ int main(int argc,char **argv) {
         worker_policy_contract(root/"immediate-policy",false);
         worker_policy_contract(root/"partitioned-policy",true);
         native_join_contract(root/"native-join");
+        native_join_contract(root/"native-join-consolidated",true);
         external_cluster_contract(root/"external-cluster");
         // Keep measurements and fixtures for inspection; they belong to this run.
         std::cout<<"PASS direct/consolidated Shuffle equivalence and measurements; artifacts="<<root<<'\n';

@@ -175,6 +175,23 @@ int main(int argc,char **argv) {
             std::cout<<"PASS cross-process artifact_server fixed_endpoint="<<fixed.str()<<" incarnations=16 bytes=1329 timeout_ms=3000 download_first=1\n";fs::remove_all(root);return 0;
         }
         if(argc==2 && std::string(argv[1])=="--artifact-churn-only") {
+            {
+                NetworkServer mapped({"127.0.0.1",0},"127.0.0.1",root/"mapped");mapped.start();
+                const auto file=root/"mapped-bytes";{std::ofstream out(file);out<<"prefixABgapCDEtail";}
+                const auto parts=std::make_shared<const std::vector<FileSegment>>(std::vector<FileSegment>{{0,6,2},{2,11,3}});
+                mapped.publish_segments({{"mapped",file,0,5,{}, {},parts}});
+                FixtureClient(mapped.endpoint()).download("mapped",5,root/"mapped-result");
+                {std::ifstream in(root/"mapped-result");std::string value;in>>value;check(value=="ABCDE","scattered artifact download included gaps");}
+                auto local=mapped.acquire_local_artifact("mapped",5);
+                check(local && local->segments==parts && !mapped.erase_artifacts("mapped"),"scattered artifact did not retain its reader/index");
+                local.reset();check(mapped.erase_artifacts("mapped"),"scattered artifact reader did not drain");
+                for(const auto &invalid:std::vector<std::vector<FileSegment>>{{{0,6,2},{3,11,3}},{{0,600,5}}}) {
+                    bool rejected=false;
+                    try{mapped.publish_segments({{"invalid",file,0,5,{}, {},std::make_shared<const std::vector<FileSegment>>(invalid)}});}
+                    catch(const std::exception &){rejected=true;}
+                    check(rejected,"invalid scattered artifact index was admitted");
+                }
+            }
             std::set<std::string> endpoints;Endpoint reused;unsigned iterations=0;
             const auto contents=[](const fs::path &path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
             while(endpoints.size()<160 && iterations<512){

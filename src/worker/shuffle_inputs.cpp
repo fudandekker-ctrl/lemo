@@ -95,6 +95,10 @@ public:
             if(bytes<0 || offset>block.bytes || static_cast<uint64_t>(bytes)>block.bytes-offset)
                 throw std::runtime_error("Shuffle input read outside selected block");
             if(block.memory) {if(bytes)std::memcpy(buffer,block.memory.get()+offset,static_cast<size_t>(bytes));}
+            else if(block.local.segments)visit_file_segments(*block.local.segments,offset,static_cast<uint64_t>(bytes),
+                [&](uint64_t physical,uint64_t count,uint64_t copied) {
+                    local_->Read(*handle.file,static_cast<char *>(buffer)+copied,static_cast<int64_t>(count),physical);
+                });
             else local_->Read(*handle.file,buffer,bytes,block.local.offset+offset);
         } catch(const Cancelled &) {throw;}
         catch(const std::bad_alloc &) {throw;}

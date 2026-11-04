@@ -737,8 +737,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         response.hashes.push_back(block.sha256);continue;
                     }
                     require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
-                        std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
-                        (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
+                        (block.segments ? validate_file_segments(*block.segments,std::filesystem::file_size(block.file))==file.bytes :
+                        (std::filesystem::file_size(block.file)>=block.offset+block.bytes &&
+                        (block.segmented || std::filesystem::file_size(block.file)==file.bytes))),"output size changed");
                     require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
                     response.hashes.push_back(block.sha256);
                 }
@@ -1128,7 +1129,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 auto &file = result.outputs[i];
                 const auto object = key + output_suffix(file.port, file.partition);
                 if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256});
+                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256,blocks[i].segments});
                 file.path = fs::path("/objects") / object;
             }
             if(!artifacts.empty())transport.publish_segments(artifacts);

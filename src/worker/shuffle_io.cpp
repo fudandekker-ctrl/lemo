@@ -39,11 +39,11 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     if(!written_blocks.empty()) {
         if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
             throw std::runtime_error("incomplete direct Shuffle receipts");
-        std::map<std::filesystem::path,uint64_t> ends;
+        std::map<std::filesystem::path,std::vector<FileSegment>> spans;
         for(size_t i=0;i<written_blocks.size();++i) {
             check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
             if(empty_shuffle_output(spec,output)) {
-                if(!block.file.empty() || block.offset || block.bytes || block.segmented ||
+                if(!block.file.empty() || block.offset || block.bytes || block.segmented || block.segments ||
                     block.sha256!=fingerprint_bytes("").sha256 || block.sha256!=written_hashes[i])
                     throw std::runtime_error("invalid empty Shuffle receipt");
                 continue;
@@ -54,16 +54,25 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
                 !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
                 block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
                 throw std::runtime_error("invalid direct Shuffle receipt");
-            auto &end=ends[block.file];
-            if(end!=block.offset)throw std::runtime_error("Shuffle segments overlap or have gaps");
-            end+=block.bytes;
+            if(block.segments) {
+                if(!block.segmented || block.offset || validate_file_segments(*block.segments,std::filesystem::file_size(block.file))!=block.bytes)
+                    throw std::runtime_error("invalid scattered Shuffle receipt");
+                auto &parts=spans[block.file];parts.insert(parts.end(),block.segments->begin(),block.segments->end());
+            } else spans[block.file].push_back({0,block.offset,block.bytes});
             if(!block.segmented && (block.offset || block.file!=output.path))
                 throw std::runtime_error("invalid direct Shuffle file");
             if(block.segmented && mode!=MaterializedShuffleMode::Consolidated)
                 throw std::runtime_error("unexpected Shuffle container receipt");
         }
-        for(const auto &end : ends)if(std::filesystem::file_size(end.first)!=end.second)
-            throw std::runtime_error("direct Shuffle output missing or resized");
+        for(auto &file:spans) {
+            auto &parts=file.second;std::sort(parts.begin(),parts.end(),[](const auto &a,const auto &b){return a.offset<b.offset;});
+            uint64_t end=0;
+            for(const auto &part:parts) {
+                if(part.offset!=end || part.bytes>uint64_t(INT64_MAX)-end)throw std::runtime_error("Shuffle segments overlap or have gaps");
+                end+=part.bytes;
+            }
+            if(std::filesystem::file_size(file.first)!=end)throw std::runtime_error("direct Shuffle output missing or resized");
+        }
         return written_blocks;
     }
     // Legacy callers may still provide ordinary closed files. Consolidation is
@@ -181,8 +190,8 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
     try {
         auto local=server.acquire_local_artifact(request.source.key,request.source.bytes);
         if(!local)return {};
-        const auto actual=local->sha256.empty() ? fingerprint_local_segment(local->file,local->offset,local->bytes,check) :
-            FileFingerprint{local->bytes,local->sha256};
+        const auto actual=local->sha256.empty() ? (local->segments ? fingerprint_local_segments(local->file,*local->segments,check) :
+            fingerprint_local_segment(local->file,local->offset,local->bytes,check)) : FileFingerprint{local->bytes,local->sha256};
         if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
             throw ShuffleFetchFailure(request.input,"local Shuffle input digest differs from selected output");
         auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;block->local=std::move(*local);
