@@ -69,6 +69,17 @@ int main() {
             if(retried!=data.size())throw std::runtime_error("buffered stream retry changed selected bytes");
             candidate.stop();candidate.join();
         }
+        for(uint32_t partitions:{64u,4096u})for(unsigned distribution:{0u,1u,2u})for(bool dense:{false,true}) {
+            PartitionRowSplitter splitter(partitions,2048,dense);
+            std::vector<uint64_t> hashes(2048);
+            for(size_t i=0;i<hashes.size();++i)hashes[i]=distribution==1?0:distribution==2?i*2654435761ULL:i;
+            const auto start=std::chrono::steady_clock::now();
+            for(unsigned repeat=0;repeat<1000;++repeat)splitter.split_hashes(hashes.data(),hashes.size());
+            const auto micros=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+            uint64_t rows=0;for(auto id:splitter.active_partitions())rows+=splitter.selection(id).count;
+            if(rows!=hashes.size())throw std::runtime_error("measured routing lost rows");
+            std::cout<<"MEASURE routing partitions="<<partitions<<" distribution="<<distribution<<" dense_fallback="<<dense<<" batches=1000 elapsed_us="<<micros<<'\n';
+        }
         source.stop();source.join();fs::remove_all(root);
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}
 }
