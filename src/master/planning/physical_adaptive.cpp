@@ -111,14 +111,14 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     if(left.statistics.query_id!=right.statistics.query_id || left.statistics.plan_sha256!=right.statistics.plan_sha256)return {};
     const auto l=checked_blocks(plan,left,validated),rr=checked_blocks(plan,right,validated);
     std::map<Block,uint64_t> sizes=l;for(const auto &b:rr)require(sizes.emplace(b).second,"adaptive sources overlap");
-    const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},exchanges[2]{};
+    const Materialization *sources[2]{};uint32_t ports[2]{},parents[2]{},output_ports[2]{},exchanges[2]{};
     const auto &keys=region->second.keys;if(keys.size()!=2)return {};
     for(size_t side=0;side<2;++side) {
         ports[side]=keys[side].port;
         const auto port=std::find_if(sink.tasks.front().input_ports.begin(),sink.tasks.front().input_ports.end(),[&](const auto &p){return p.port==ports[side];});
         if(port==sink.tasks.front().input_ports.end() || port->kind!=PartitionReadKind::Shuffle || port->inputs.empty())return {};
         const auto &input=sink.tasks.front().inputs.at(port->inputs.front());if(!input.producer)return {};
-        parents[side]=input.producer->stage_id;exchanges[side]=port->exchange;
+        parents[side]=input.producer->stage_id;output_ports[side]=input.producer->port;exchanges[side]=port->exchange;
         sources[side]=parents[side]==left.statistics.stage_id?&left:parents[side]==right.statistics.stage_id?&right:nullptr;
         if(!sources[side])return {};
     }
@@ -128,7 +128,12 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         AdaptiveSourceBinding{right.statistics.stage_id,right.generation,right.statistics.selected}};
     auto &updated=stage(result.plan,id);updated.shuffle_reads.clear();updated.physical_read.reset();
     std::map<uint32_t,std::vector<uint32_t>> mapping;
-    uint64_t bytes[2]{};for(size_t side=0;side<2;++side)for(const auto &b:sources[side]->blocks)bytes[side]=add(bytes[side],b.output.bytes);
+    // Materialization is Stage-wide; an AQE Join input is one Exchange output.
+    // Other output ports can belong to different computations in the same Task.
+    uint64_t bytes[2]{};size_t block_counts[2]{};
+    for(size_t side=0;side<2;++side)for(const auto &b:sources[side]->blocks)if(b.output.port==output_ports[side]) {
+        bytes[side]=add(bytes[side],b.output.bytes);++block_counts[side];
+    }
     const auto public_columns=[](const physical::Columns &columns) {
         return std::none_of(columns.begin(),columns.end(),[](const auto &column){return column.role==physical::ValueRole::AggregateState || column.role==physical::ValueRole::NativeValue;});
     };
@@ -141,7 +146,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
         if(selected) {
             const size_t build=*selected==input_ports[0]?0:1,probe=1-build;
             std::map<uint32_t,std::vector<ProducerPartition>> maps;
-            for(const auto &b:sources[probe]->blocks)maps[b.producer.task_id].push_back({b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
+            for(const auto &b:sources[probe]->blocks)if(b.output.port==output_ports[probe])maps[b.producer.task_id].push_back({b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
             // Avoid replacing a partitioned Hash Join with strictly more
             // replicated input and no reduction in consumer work units.
             if(!maps.empty() && maps.size()<sink.tasks.size() && bytes[build]<=options.replication_bytes/maps.size()) {
@@ -154,13 +159,13 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
                 updated.native_fragment=encoded.fragment;updated.tasks.clear();uint32_t next=0;size_t input_count=0;
                 for(const auto &map:maps) {
-                    const auto count=map.second.size()+sources[build]->blocks.size();
+                    const auto count=map.second.size()+block_counts[build];
                     if(count>10000 || count>100000-input_count)return {};input_count+=count;
                     PlanTask task;task.id=next++;task.output_ports=sink.tasks.front().output_ports;
                     for(size_t side=0;side<2;++side) {
                         PlanInputPort port{ports[side],{},side==build?PartitionReadKind::Broadcast:PartitionReadKind::MapRange,exchanges[side]};
                         if(side==probe)for(const auto &ref:map.second)append_input(task,port,ref);
-                        else for(const auto &b:sources[build]->blocks)append_input(task,port,{b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
+                        else for(const auto &b:sources[build]->blocks)if(b.output.port==output_ports[build])append_input(task,port,{b.producer.stage_id,b.producer.task_id,b.output.partition,b.output.port});
                         task.input_ports.push_back(std::move(port));
                     }
                     if(task.inputs.size()>10000)return {};
@@ -188,7 +193,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     // Spark uses max(median*factor, threshold), with complete map-block ranges.
     std::map<uint32_t,uint64_t> bucket_sizes[2];uint64_t thresholds[2]{};
     for(size_t side=0;side<2;++side) {
-        for(const auto &b:sources[side]->blocks)bucket_sizes[side][b.output.partition]=add(bucket_sizes[side][b.output.partition],b.output.bytes);
+        for(const auto &b:sources[side]->blocks)if(b.output.port==output_ports[side])bucket_sizes[side][b.output.partition]=add(bucket_sizes[side][b.output.partition],b.output.bytes);
         std::vector<uint64_t> all;for(const auto &v:bucket_sizes[side])all.push_back(v.second);
         if(all.empty())return {};std::sort(all.begin(),all.end());
         const auto middle=all.size()/2;const auto median=all.size()%2?all[middle]:all[middle-1]+(all[middle]-all[middle-1])/2;
