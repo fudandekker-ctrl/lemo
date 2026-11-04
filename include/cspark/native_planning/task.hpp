@@ -10,12 +10,25 @@ Schema native_intermediate_schema(const duckdb::vector<duckdb::LogicalType> &typ
 NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema);
 NativeLogicalPlan restore_native_task_plan(duckdb::Connection &connection, const NativeTaskFragment &fragment);
+// Task-local preparation counters and immutable physical-file facts. No bound
+// plan, scan state or failure is shared between logical inputs.
+struct NativeFilePreparation {
+    struct File {
+        duckdb::vector<duckdb::Identifier> names;
+        duckdb::vector<duckdb::LogicalType> types;
+        std::optional<std::string> metadata;
+    };
+    uint64_t binds=0, schema_reads=0, metadata_reads=0;
+    std::map<std::shared_ptr<const void>,File,std::owner_less<std::shared_ptr<const void>>> files;
+};
 struct NativeFileInput {
     uint32_t port = 0;
     std::vector<std::string> locations;
     bool empty = false;
     std::vector<std::optional<ParquetReadRange>> ranges = {}; // Empty means whole files.
     uint32_t native_port = 0; // Task-local external input identity; never serialized.
+    std::shared_ptr<NativeFilePreparation> preparation = {};
+    std::vector<std::shared_ptr<const void>> physical_files = {}; // Verified immutable blocks only.
 };
 struct NativeTaskOutputSink {
     std::function<void(duckdb::DataChunk &)> append;

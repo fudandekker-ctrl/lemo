@@ -1,3 +1,4 @@
+#include <chrono>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "cspark/native_planning/state.hpp"
@@ -268,8 +269,15 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
             return collect(*result);
         };
         auto twice=expected;twice.insert(twice.end(),expected.begin(),expected.end());
-        require(fixed_files(fragment,{1,{good.string(),good.string()},false,{}})==twice,
-            "direct native scan changed multi-file bag");
+        auto preparation=std::make_shared<NativeFilePreparation>();
+        auto identity=std::make_shared<const char>(0);
+        NativeFileInput repeated{1,{good.string(),good.string()},false,{}};
+        repeated.preparation=preparation;repeated.physical_files={identity,identity};
+        const auto started=std::chrono::steady_clock::now();
+        require(fixed_files(fragment,repeated)==twice,"direct native scan changed multi-file bag");
+        std::cout<<"MEASURE native_prepare type="<<type.ToString()<<" logical_files=2 binds="<<preparation->binds
+            <<" schema_reads="<<preparation->schema_reads<<" metadata_reads="<<preparation->metadata_reads
+            <<" elapsed_us="<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<'\n';
         require(fixed_files(fragment,{1,{good.string(),good.string()},false,
             {ParquetReadRange{0,1},ParquetReadRange{1,2}}})==expected,
             "direct native scan range filter changed fixed file rows");
