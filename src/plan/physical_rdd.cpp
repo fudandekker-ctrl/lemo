@@ -29,7 +29,7 @@ bool same_range_order(const SortKeys &left, const SortKeys &right) {
         const auto &a = left[i]; const auto &b = right[i];
         if (a.value.value != b.value.value || a.descending != b.descending || a.nulls_first != b.nulls_first ||
             a.comparison.domain != b.comparison.domain || a.comparison.collation != b.comparison.collation ||
-            a.comparison.nulls_equal != b.comparison.nulls_equal || a.comparison.nans_equal != b.comparison.nans_equal)
+            a.comparison.nulls_equal != b.comparison.nulls_equal || a.comparison.nans_equal != b.comparison.nans_equal || a.comparison.decoded_type != b.comparison.decoded_type)
             return false;
     }
     return true;
@@ -218,11 +218,15 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 [&](const InputPort &p) { return p.port == dependency.port; });
             require(input != node.inputs().end() && input->producer == dependency.producer, "input physical lineage differs");
             const auto &parent = graph.rdds.at(dependency.parent);
-            const bool replicated = (node.kind() == PhysicalNodeKind::BroadcastJoin &&
+            const bool replicated = (node.kind() == PhysicalNodeKind::Offset &&
+                dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply && dependency.port == node.inputs()[1].port) || (node.kind() == PhysicalNodeKind::BroadcastJoin &&
                 dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
                 (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin &&
                 dependency.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port) ||
-                (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port);
+                (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port) ||
+                (node.kind()==PhysicalNodeKind::ClosedSubquery &&
+                dynamic_cast<const ClosedSubqueryNode &>(node).parameters().stream_port &&
+                dependency.port!=*dynamic_cast<const ClosedSubqueryNode &>(node).parameters().stream_port);
             require(dependency.replicated_input == replicated,
                 "replicated read marker differs from Broadcast Join build input");
             require(parent.output == dependency.producer && graph.outputs.at(input->producer) == dependency.parent,

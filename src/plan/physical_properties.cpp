@@ -8,7 +8,7 @@ void require(bool condition, const std::string &message) {
 }
 bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b) {
     return a.domain == b.domain && a.collation == b.collation &&
-        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
+        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal && a.decoded_type == b.decoded_type;
 }
 bool same_keys(const PhysicalKey &a, const PhysicalKey &b) {
     if (a.size() != b.size()) return false;
@@ -114,7 +114,11 @@ public:
         complete(node, context(ctx));
     }
     void visit(const GeneratorNode &node, VisitContext &ctx) override {
-        complete(node, context(ctx));
+        auto &c=context(ctx);
+        if (!node.parameters().partitioned_seed) {complete(node,c);return;}
+        c.requirements={any(node.inputs().front().port)};
+        if (c.children && single(child(node,c))) establish_single(c);
+        // Cardinality expansion does not establish Hash or output ordering.
     }
     void visit(const SingleJoinNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
     void visit(const GroupingSetsAggregateNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
@@ -134,7 +138,17 @@ public:
     }
     void visit(const DistinctNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
     void visit(const SetOperationNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
-    void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
+    void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override {
+        auto &c=context(ctx);const auto &spec=node.parameters();
+        if(!spec.stream_port) {complete(node,c);return;}
+        for(const auto &input:node.inputs()) {
+            auto r=any(input.port);
+            if(input.port!=*spec.stream_port)r.distribution.kind=DistributionKind::Broadcast;
+            c.requirements.push_back(r);
+            if(c.children)require(distribution_satisfies(c.children->at(input.port),r.distribution),"closed subquery build is not complete and replicated");
+        }
+        // Output belongs to the outer task domain, without a Hash/order claim.
+    }
     void visit(const SharedBoundaryNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
     void visit(const SharedReadNode &node, VisitContext &ctx) override { shared_layout(node, context(ctx)); }
     void visit(const UnionAllNode &node, VisitContext &ctx) override {
@@ -143,10 +157,15 @@ public:
         // Concatenated branch partitions have a new domain, no inherited layout or order.
     }
     void visit(const OrderedDistinctNode &node, VisitContext &ctx) override {
-        auto &c = context(ctx); complete(node, c);
-        c.requirements.front().ordering = node.parameters().selection_order;
-        if (c.children) require(ordering_satisfies(child(node, c).ordering, c.requirements.front().ordering),
-            "DISTINCT ON input lacks its selection order");
+        auto &c = context(ctx); set_groups(node,c);
+        // The keyed native DISTINCT_ON region retains order_by on FIRST itself;
+        // input-file order is not its selection proof. Legacy Single retains its
+        // stronger external ordering requirement.
+        if(!node.parameters().hash) {
+            c.requirements.front().ordering = node.parameters().selection_order;
+            if (c.children) require(ordering_satisfies(child(node, c).ordering, c.requirements.front().ordering),
+                "DISTINCT ON input lacks its selection order");
+        }
         // Native selection ordering is not a materialized output-order proof.
     }
     void visit(const WindowNode &node, VisitContext &ctx) override {
@@ -208,14 +227,26 @@ public:
     }
     void visit(const PartitionLocalNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
-        const auto &order = node.parameters().input_order;
+        const auto &spec = node.parameters();
+        const auto &order = spec.input_order;
         if (!order.empty()) {
-            auto requirement = one(node.inputs().front().port);
+            auto requirement = spec.partitioned_order ? any(node.inputs().front().port) : one(node.inputs().front().port);
             requirement.ordering = order;
             c.requirements = {std::move(requirement)};
-            if (c.children) require(single(child(node, c)) && ordering_satisfies(child(node, c).ordering, order),
+            if (c.children) require((spec.partitioned_order || single(child(node, c))) && ordering_satisfies(child(node, c).ordering, order),
                 "ordered local program lacks its complete input order");
-            establish_single(c);
+            if (spec.partitioned_order && c.children) {
+                auto layout = child(node,c).partitioning;
+                const auto &columns = node.outputs().front().columns;
+                for (auto &key : layout.keys) {
+                    if (std::none_of(columns.begin(),columns.end(),[&](const PhysicalColumn &column) { return column.value == key.value; })) {
+                        layout = {}; break;
+                    }
+                    key = output_value(node,key.value);
+                }
+                c.output.partitioning = std::move(layout);
+                retain_hash(node,child(node,c),c.output);
+            } else establish_single(c);
             if (c.children) c.output.ordering.keys = output_order(node, order);
         } else {
             c.requirements = {any(node.inputs().front().port)};
@@ -293,7 +324,7 @@ public:
             // move them between partitions. Retain a keyed layout only while
             // its original values and comparison semantics remain visible.
             for (auto &key : layout.keys) {
-                const auto &stream = node.inputs()[0];
+                const auto &stream = *std::find_if(node.inputs().begin(),node.inputs().end(),[&](const InputPort &input){return input.port==spec.stream_port;});
                 const auto binding = std::find_if(stream.bindings.begin(),stream.bindings.end(),
                     [&](const SlotBinding &slot) { return slot.source_ordinal == key.ordinal && slot.value == key.value; });
                 if (binding == stream.bindings.end()) { layout = {}; break; }
@@ -380,12 +411,34 @@ public:
         c.requirements = {spec.scope == OrderScope::Global ? one(node.inputs().front().port) : any(node.inputs().front().port)};
         if (c.children) {
             if (spec.scope == OrderScope::Global) require(single(child(node, c)), "global Sort requires Single input");
-            if (spec.scope == OrderScope::PartitionLocal && child(node, c).partitioning.kind == PartitioningKind::Range)
+            if (spec.scope == OrderScope::PartitionLocal)
                 shared_layout(node, c);
             else if (single(child(node, c))) establish_single(c);
             c.output.ordering.keys = output_order(node, spec.keys);
         }
     }
+    void visit(const OffsetNode &node, VisitContext &ctx) override {
+        auto &c = context(ctx); const auto &spec = node.parameters();
+        if (spec.role == OffsetPhase::Prefix) { complete(node,c); return; }
+        c.requirements = {any(node.inputs()[0].port)};
+        if (spec.role == OffsetPhase::Count) return;
+        auto metadata = any(node.inputs()[1].port);
+        metadata.distribution.kind = DistributionKind::Broadcast;
+        c.requirements.push_back(metadata);
+        if (c.children) {
+            require(distribution_satisfies(c.children->at(metadata.port),metadata.distribution), "Offset prefix is not replicated");
+            const auto &input = child(node,c);
+            if (!spec.order.empty() && !single(input)) {
+                const auto &range = input.partitioning;
+                require(range.kind == PartitioningKind::Range && range.keys.size() == 1 &&
+                    range.keys.front().value == spec.order.front().value.value && range.keys.front().output == spec.order.front().value.output && range.keys.front().ordinal == spec.order.front().value.ordinal && range.bounds && range.bucket_groups.empty() &&
+                    ordering_satisfies(input.ordering,{spec.order}), "ordered Offset lacks its complete Range sequence");
+            }
+            shared_layout(node,c);
+            c.output.ordering.keys = output_order(node,spec.order);
+        }
+    }
+    void visit(const RangeSummaryNode &node, VisitContext &ctx) override { context(ctx).requirements = {any(node.inputs().front().port)}; }
     void visit(const RangeBoundsNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
         if(node.parameters().phase==BoundsPhase::Partial)c.requirements={any(node.inputs().front().port)};
@@ -408,8 +461,16 @@ public:
     }
     void visit(const LimitNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
-        if (spec.role != SliceRole::GlobalFinal)
-            throw PhysicalCapabilityUnavailable("local candidate Limit is not connected");
+        if (spec.role == SliceRole::LocalCandidate) {
+            auto &c = context(ctx); auto r = any(node.inputs().front().port);
+            r.ordering = spec.required_order; c.requirements = {r};
+            if (c.children) {
+                require(ordering_satisfies(child(node,c).ordering,r.ordering), "local Limit lost its selected input order");
+                shared_layout(node,c);
+                c.output.ordering.keys = output_order(node,spec.required_order);
+            }
+            return;
+        }
         auto &c = context(ctx);
         auto r = one(node.inputs().front().port);
         r.ordering = spec.required_order;
@@ -423,8 +484,14 @@ public:
     }
     void visit(const TopNNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
-        if (spec.slice.role != SliceRole::GlobalFinal || spec.order.scope != OrderScope::Global)
-            throw PhysicalCapabilityUnavailable("local-candidate TopN is not connected");
+        if(spec.slice.role==SliceRole::LocalCandidate) {
+            auto &c=context(ctx);c.requirements={any(node.inputs().front().port)};
+            if(c.children) {
+                if(single(child(node,c)))establish_single(c);
+                c.output.ordering.keys=output_order(node,spec.order.keys);
+            }
+            return;
+        }
         auto &c = context(ctx); complete(node, c);
         if (c.children) c.output.ordering.keys = output_order(node, spec.order.keys);
     }

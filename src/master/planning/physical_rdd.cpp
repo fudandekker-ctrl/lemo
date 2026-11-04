@@ -38,6 +38,12 @@ struct LowerContext : VisitContext {
                 dependency.replicated_input = input.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port;
             if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin)
                 dependency.replicated_input = input.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port;
+            if(node.kind()==PhysicalNodeKind::ClosedSubquery) {
+                const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(node).parameters();
+                dependency.replicated_input=spec.stream_port && input.port!=*spec.stream_port;
+            }
+            if (node.kind() == PhysicalNodeKind::Offset && dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply)
+                dependency.replicated_input = input.port == node.inputs()[1].port;
             if (node.kind() == PhysicalNodeKind::RangeRoute)
                 dependency.replicated_input = input.port == node.inputs()[1].port;
             if (dependency_kind != DependencyKind::Narrow) dependency.exchange = node.id();
@@ -102,6 +108,17 @@ public:
     void visit(const GroupingSetsAggregateNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const WindowNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const WindowGroupLimitNode &node, VisitContext &context) override { unary(node, context); }
+    void visit(const OffsetNode &node, VisitContext &context) override {
+        auto &c = get(context);
+        if (node.parameters().role == OffsetPhase::Prefix) {
+            require(c.parent(node).partitions == std::vector<uint32_t>{0}, "Offset count domain is not complete Single");
+            c.add(node,{0}); return;
+        }
+        if (node.parameters().role == OffsetPhase::Apply)
+            require(c.parent(node,1).partitions == std::vector<uint32_t>{0}, "Offset prefix domain is incomplete");
+        unary(node,context);
+    }
+    void visit(const RangeSummaryNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const RangeBoundsNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const RangeRouteNode &node, VisitContext &context) override {
         auto &c = get(context);
@@ -109,7 +126,15 @@ public:
         c.add(node, c.parent(node, 0).partitions);
     }
     void visit(const ClosedSubqueryNode &node, VisitContext &context) override {
-        auto &c = get(context);
+        auto &c = get(context);const auto &spec=node.parameters();
+        if(spec.stream_port) {
+            const PhysicalRDD *stream=nullptr;
+            for(size_t side=0;side<node.inputs().size();++side) {
+                if(node.inputs()[side].port==*spec.stream_port)stream=&c.parent(node,side);
+                else require(c.parent(node,side).partitions==std::vector<uint32_t>{0},"closed subquery replica domain is incomplete");
+            }
+            require(stream,"closed subquery outer domain missing");c.add(node,stream->partitions);return;
+        }
         for (size_t side = 0; side < node.inputs().size(); ++side)
             require(c.parent(node, side).partitions == std::vector<uint32_t>{0},
                 "closed subquery requires complete Single parents");
@@ -118,8 +143,7 @@ public:
     void visit(const SharedBoundaryNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const SharedReadNode &node, VisitContext &context) override { unary(node, context); }
     void visit(const TopNNode &node, VisitContext &context) override {
-        if (node.parameters().slice.role != SliceRole::GlobalFinal || node.parameters().order.scope != OrderScope::Global)
-            throw PhysicalCapabilityUnavailable("local-candidate TopN partitions are not connected");
+
         unary(node, context);
     }
     void visit(const SingleJoinNode &node, VisitContext &context) override {
@@ -157,8 +181,10 @@ public:
     }
     void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &context) override {
         auto &c = get(context);
-        require(c.parent(node,1).partitions == std::vector<uint32_t>{0}, "non-equi replica domain is incomplete");
-        c.add(node,c.parent(node,0).partitions);
+        const auto &spec=node.parameters();
+        const size_t stream=node.inputs()[0].port==spec.stream_port?0:1, replica=1-stream;
+        require(c.parent(node,replica).partitions==std::vector<uint32_t>{0},"non-equi replica domain is incomplete");
+        c.add(node,c.parent(node,stream).partitions);
     }
     void visit(const BroadcastJoinNode &node, VisitContext &context) override {
         auto &c = get(context); const auto &spec = node.parameters();

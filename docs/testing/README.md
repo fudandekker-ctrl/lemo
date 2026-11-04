@@ -71,13 +71,9 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 层级、工程保障与资源分类已接入注册和统一入口；覆盖补齐、耗时优化及混合入口内部拆分后续逐步处理。测试清理和新增须取得与改动对应的运行证据，分类完成不构成所有产品承诺已有完整覆盖的声明。
 
-## 当前回归基线与待恢复入口（2026-11-02）
+## 当前回归基线与待恢复入口（2026-11-04）
 
-| 仍未恢复的入口 | 原因证据与最小修复方向 |
-|---|---|
-| `pg_native_subqueries`、`pg_aggregate_demand` | 求值域被选中后，`evaluation_closure` 对 scalar 守卫、内部类型与排序的证明不能承接实际 LP，返回能力拒绝而非原生执行错误。需按通用求值域资格逐项补齐证明，保留原生窗口、排序和 scalar COUNT/FIRST/CASE/error 的位置，不能全局放开校验或针对 SQL 特判 |
-| `pg_expression_exists` | ROLLUP 外的相关 scalar 子查询产生多个来源 occurrence，当前 GroupingSets 闭合区域要求唯一完整输入，实际 collect 不能证明。需区分分组输入域与分组后相关计算，保留合成 NULL、相关身份和基数错误，不能简单删除单输入校验 |
-| `pg_native_query_counts` | 已记录并后置的浮点 STRUCT 复合键问题，未改断言、未在本次 9 项复核中重跑 |
+`pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
 `hdfs_bridge` 的阻塞范围读取消问题在 2026-11-04 单独修复：停止桥接时关闭在途 socket 及监听入口，串行化 accept/close，并显式恢复已接收 socket 的阻塞模式。原绑定实现与新绑定实现均复现原 10 秒超时；macOS 上仅 shutdown 监听 socket 返回 ENOTCONN，仍允许后续连接等待。修复以原期限和故障场景复验，不放宽断言。结果证据见本次交付报告，不外推真实 HDFS 集群或其他平台。
 

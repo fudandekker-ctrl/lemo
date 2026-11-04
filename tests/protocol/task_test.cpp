@@ -306,6 +306,210 @@ int main() {
             }
 
             {
+                auto candidate=identity;candidate.format_version=32;candidate.state_codec=true;candidate.output_lineage.clear();
+                candidate.partitioning={NativePartitionScope::RowLocal,{}};
+                candidate.topn=NativeTopNContract{NativeTopNRole::Local,4,0,{{0,true,false}}};
+                check_fragment_size(candidate);
+                auto top_task=task;top_task.native_fragment=make_native_region({{{1,candidate,{{1,0,1,{}}}}}},candidate.sources);
+                TaskInput empty;empty.empty=true;top_task.inputs={empty};top_task.input_ports={{1,{0}}};
+                const auto wire=encode_task_spec(top_task);
+                require(native_task_protocol(*top_task.native_fragment)==42 && !task_protocol_compatible(top_task,41),
+                    "codec TopN lost its Task42 gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(top_task)))==wire,"codec TopN roundtrip changed fields");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 42").size(),"CSPARK_TASK 56");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=candidate;wrong.state_codec=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=candidate;wrong.topn->role=NativeTopNRole::Global;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=candidate;wrong.topn->offset=1;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for (const bool codec : {false,true}) {
+                auto generator=identity; generator.format_version=codec?42:41;
+                generator.output_lineage.clear(); generator.generators=true; generator.state_codec=codec;
+                generator.partitioning={NativePartitionScope::RowLocal,{}};
+                auto selected=task; selected.native_fragment=generator;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{generator.sources.front().port,{0}}};
+                const auto version=codec?52u:51u;const auto wire=encode_task_spec(selected);
+                require(native_task_protocol(generator)==version && !task_protocol_compatible(selected,version-1),"partitioned Generator capability gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"partitioned Generator roundtrip");
+                auto old=wire;const auto prefix="CSPARK_TASK "+std::to_string(version);
+                old.replace(0,prefix.size(),"CSPARK_TASK "+std::to_string(version-1));rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=generator;wrong.generators=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=generator;wrong.partitioning.scope=NativePartitionScope::Single;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=generator;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=generator;wrong.format_version=16;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for (const bool codec : {false,true}) {
+                auto local=identity; local.format_version=codec?40:39; local.state_codec=codec;
+                local.output_lineage.clear(); local.partitioning={NativePartitionScope::RowLocal,{}};
+                auto selected=task; selected.native_fragment=local;
+                TaskInput empty; empty.empty=true; selected.inputs={empty}; selected.input_ports={{local.sources.front().port,{0}}};
+                const auto version=codec?50u:49u; const auto wire=encode_task_spec(selected);
+                require(native_task_protocol(local)==version && !task_protocol_compatible(selected,version-1),"local pipeline version gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"local pipeline roundtrip");
+                auto old=wire; const auto prefix="CSPARK_TASK "+std::to_string(version);
+                old.replace(0,prefix.size(),"CSPARK_TASK "+std::to_string(version-1)); rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=local; wrong.partitioning.scope=NativePartitionScope::Single; rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=local; wrong.state_codec=!codec; rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=local; wrong.subqueries=true; rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=local; wrong.sources.push_back(local.sources.front()); wrong.sources.back().port=2;
+                rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(const bool codec:{false,true}) {
+                auto subquery=identity;subquery.format_version=codec?38:37;subquery.output_lineage.clear();
+                subquery.subqueries=true;subquery.state_codec=codec;
+                auto build=subquery.sources.front();build.port=2;build.identity+="-subquery-build";subquery.sources.push_back(build);
+                subquery.partitioning={NativePartitionScope::MapPipeline,{}};
+                subquery.partitioning.probe_port=subquery.sources.front().port;subquery.partitioning.build_ports={2};
+                auto selected_task=task;selected_task.native_fragment=subquery;
+                TaskInput empty;empty.empty=true;selected_task.inputs={empty,empty};
+                selected_task.input_ports={{subquery.sources.front().port,{0}},{2,{1}}};
+                const auto version=codec?48u:47u;const auto wire=encode_task_spec(selected_task);
+                require(native_task_protocol(subquery)==version && !task_protocol_compatible(selected_task,version-1),"partitioned subquery lost its capability gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected_task)))==wire,"partitioned subquery protocol roundtrip");
+                auto old=wire;const auto prefix="CSPARK_TASK "+std::to_string(version);
+                old.replace(0,prefix.size(),"CSPARK_TASK "+std::to_string(version-1));rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=subquery;wrong.format_version=22;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=subquery;wrong.join_keys=true;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=subquery;wrong.partitioning.probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=subquery;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
+                auto region=make_native_region({{{1,subquery,{{subquery.sources.front().port,0,subquery.sources.front().port,{}},{2,0,2,{}}}}}},subquery.sources);
+                require(native_task_protocol(region)==version && decode_native_region(region).nodes.front().fragment.format_version==subquery.format_version,
+                    "region hid partitioned subquery capability");
+            }
+            for(const bool codec:{false,true}) {
+                auto join=identity;join.format_version=codec?35:34;join.output_lineage.clear();join.state_codec=codec;
+                auto right=join.sources.front();right.port=2;right.identity+="-right";join.sources.push_back(right);
+                join.partitioning={NativePartitionScope::PartitionedNestedLoopJoin,{}};
+                join.partitioning.broadcast=NativeBroadcastJoin{2,join.sources.front().port};
+                join.any_join=true;
+                const auto wire=encode_native_task_fragment(join);
+                require(encode_native_task_fragment(decode_native_task_fragment(wire))==wire,"nested-loop extended protocol roundtrip");
+                auto region=make_native_region({{{1,join,{{join.sources.front().port,0,join.sources.front().port,{}},{2,0,2,{}}}}}},join.sources);
+                require(native_task_protocol(region)==(codec?45u:44u),"region hid extended nested-loop capability");
+                require(decode_native_region(region).nodes.front().fragment.format_version==join.format_version,"region rejected an extended nested-loop leaf");
+                auto wrong=join;wrong.partitioning.broadcast->probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=join;wrong.format_version=20;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            {
+                auto selection=identity;selection.format_version=36;selection.output_lineage.clear();
+                selection.composition=true;selection.state_codec=false;
+                const auto port=selection.sources.front().port;
+                selection.partitioning={NativePartitionScope::HashDistinct,{{port,selection.sources.front().schema.front().id}}};
+                auto selected_task=task;selected_task.native_fragment=selection;
+                TaskInput empty;empty.empty=true;selected_task.inputs={empty};selected_task.input_ports={{port,{0}}};
+                const auto wire=encode_task_spec(selected_task);
+                require(native_task_protocol(selection)==46 && !task_protocol_compatible(selected_task,45),"DISTINCT ON lost Task46 gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected_task)))==wire,"DISTINCT ON protocol roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 46").size(),"CSPARK_TASK 45");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=selection;wrong.partitioning.keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=selection;wrong.composition=false;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(const bool codec:{false,true})for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
+                auto offset=identity;offset.format_version=codec?44:43;offset.output_lineage.clear();offset.state_codec=codec;
+                const auto port=offset.sources[0].port;
+                const Schema metadata{{1,"partition",{},false},{2,"skip",{},false}};
+                offset.partitioning={role==NativeOffsetRole::Count?NativePartitionScope::RowLocal:
+                    role==NativeOffsetRole::Prefix?NativePartitionScope::Single:NativePartitionScope::MapPipeline,{}};
+                offset.offset=NativeOffsetContract{role,4,port,0,{},{}};
+                if(role==NativeOffsetRole::Prefix){offset.sources[0].schema=metadata;offset.window=true;}
+                if(role!=NativeOffsetRole::Apply)offset.output_schema=metadata;
+                else {
+                    offset.sources.push_back({2,"offset-metadata",metadata});offset.offset->metadata_port=2;
+                    offset.offset->keys={{0,false,false}};offset.offset->key_types={"duckdb-v2.0.0:BIGINT"};
+                    offset.partitioning.probe_port=port;offset.partitioning.build_ports={2};
+                }
+                auto selected=task;selected.native_fragment=offset;selected.inputs.clear();selected.input_ports.clear();
+                selected.output_ports={{0,OutputLayout::Single,1,0,0}};selected.table_output.reset();
+                for(const auto &source:offset.sources){TaskInput empty;empty.empty=true;
+                    const auto index=static_cast<uint32_t>(selected.inputs.size());selected.inputs.push_back(empty);selected.input_ports.push_back({source.port,{index}});}
+                check_fragment_size(offset);const auto wire=encode_task_spec(selected);const auto version=codec?54u:53u;
+                require(native_task_protocol(offset)==version && !task_protocol_compatible(selected,version-1),"Offset old Worker gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Offset text/protobuf roundtrip");
+                auto old=wire;const auto prefix="CSPARK_TASK "+std::to_string(version);old.replace(0,prefix.size(),"CSPARK_TASK 52");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=offset;wrong.offset.reset();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=offset;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=offset;wrong.partitioning.scope=NativePartitionScope::HashJoin;rejects([&]{validate_native_task_fragment(wrong);});
+                rejects([&]{(void)make_native_region({{{1,offset,{{port,0,port,{}}}}}},offset.sources);});
+            }
+            {
+                auto sorted=identity;sorted.format_version=45;sorted.output_lineage.clear();sorted.state_codec=false;
+                sorted.partitioning={NativePartitionScope::RangeSort,{}};const auto port=sorted.sources[0].port;
+                auto field=sorted.sources[0].schema[0];field.type={};
+                auto bucket=field;bucket.id=field.id+1;bucket.name="bucket";bucket.nullable=false;
+                sorted.sources[0].schema={field,bucket};sorted.output_schema={field};
+                sorted.range=NativeRangeContract{NativeRangeRole::Sort,3,port,0,1,{{0,false,false}},"duckdb-v2.0.0:BIGINT",{{0,false,false}}};
+                auto selected=task;selected.native_fragment=sorted;TaskInput empty;empty.empty=true;
+                selected.inputs={empty};selected.input_ports={{port,{0}}};selected.output_ports={{0,OutputLayout::Single,1,0,0}};
+                selected.table_output.reset();check_fragment_size(sorted);const auto wire=encode_task_spec(selected);
+                require(native_task_protocol(sorted)==55 && !task_protocol_compatible(selected,54),"Range output proof old Worker gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Range output proof text/protobuf roundtrip");
+                auto wrong=sorted;wrong.format_version=33;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.range->output_keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.range->output_keys[0].column_index=1;rejects([&]{validate_native_task_fragment(wrong);});
+                selected.native_fragment=make_native_region({{{1,sorted,{{port,0,port,{}}}}}},sorted.sources);
+                const auto nested=encode_task_spec(selected);
+                require(encode_task_spec(decode_task_spec(nested))==nested && required_task_protocol(selected)==55,"Range output proof region gate");
+            }
+            {
+                auto summary=identity;summary.format_version=33;summary.output_lineage.clear();summary.state_codec=false;
+                summary.partitioning={NativePartitionScope::RangePartialBounds,{}};
+                const auto port=summary.sources.front().port;
+                auto low=summary.sources.front().schema.front();low.id=1;low.name="low";low.nullable=true;
+                auto high=low;high.id=2;high.name="high";summary.output_schema={low,high};
+                summary.range=NativeRangeContract{NativeRangeRole::LocalBounds,3,port,0,0,{{0,false,true}},"duckdb-v2.0.0:BIGINT"};
+                auto sample_task=task;sample_task.native_fragment=summary;
+                TaskInput empty;empty.empty=true;sample_task.inputs={empty};sample_task.input_ports={{port,{0}}};
+                const auto wire=encode_task_spec(sample_task);
+                require(native_task_protocol(summary)==43 && !task_protocol_compatible(sample_task,42),"local extrema lost Task43 gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==wire,"local extrema protocol roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 43").size(),"CSPARK_TASK 42");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=summary;wrong.range->role=NativeRangeRole::MergedBounds;
+                rejects([&]{validate_native_task_fragment(wrong);});
+                auto codec=summary;codec.format_version=33;codec.state_codec=true;
+                codec.sources.front().schema.front().type={TypeKind::Blob};
+                for(auto &column:codec.output_schema)column.type={TypeKind::Blob};
+                sample_task.native_fragment=codec;
+                const auto typed=encode_task_spec(sample_task);
+                require(encode_task_spec(decode_task_spec(typed))==typed &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==typed,"typed Range protocol roundtrip");
+                codec.format_version=19;rejects([&]{validate_native_task_fragment(codec);});
+            }
+            {
+                auto groups=identity;groups.format_version=46;groups.state_codec=false;groups.output_lineage.clear();
+                groups.partitioning={NativePartitionScope::PartialGroups,{}};
+                check_fragment_size(groups);
+                auto grouped_task=task;grouped_task.native_fragment=make_native_region({{{1,groups,{{1,0,1,{}}}}}},groups.sources);
+                TaskInput empty;empty.empty=true;grouped_task.inputs={empty};grouped_task.input_ports={{1,{0}}};
+                const auto wire=encode_task_spec(grouped_task);
+                require(native_task_protocol(*grouped_task.native_fragment)==56 && !task_protocol_compatible(grouped_task,55),
+                    "local groups lost its old Worker gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(grouped_task)))==wire,"local groups roundtrip changed fields");
+                auto nested_groups = groups;
+                DataType group_type{TypeKind::InternalStruct};
+                group_type.child_names = {"key"}; group_type.children = {{TypeKind::BigInt}};
+                nested_groups.sources[0].schema[0].type = group_type;
+                nested_groups.output_schema[0].type = group_type;
+                const auto nested_region = make_native_region({{{1,nested_groups,{{1,0,1,{}}}}}},nested_groups.sources);
+                require(native_task_protocol(nested_region)==56,
+                    "nested storage masked the region leaf capability");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 56").size(),"CSPARK_TASK 55");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=groups;wrong.state_codec=true;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=groups;wrong.format_version=2;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=groups;wrong.partitioning.keys={{1,groups.sources.front().schema.front().id}};
+                rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            {
                 auto set=identity;set.format_version=30;set.composition=true;set.set_operations=true;
                 set.output_lineage.clear();set.state_codec=false;
                 auto right=set.sources.front();right.port=2;right.identity="set-right";set.sources.push_back(right);
@@ -319,7 +523,7 @@ int main() {
                     task_protocol_compatible(set_task,40),"HashSet lost its Task40 gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(set_task)))==wire,"HashSet text/protobuf roundtrip changed fields");
-                auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 40").size(),"CSPARK_TASK 39");
+                auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 55").size(),"CSPARK_TASK 39");
                 rejects([&]{(void)decode_task_spec(downgraded);});
                 auto legacy=set;legacy.format_version=11;rejects([&]{validate_native_task_fragment(legacy);});
                 auto missing=set;missing.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(missing);});
@@ -399,6 +603,8 @@ int main() {
         static_assert(static_cast<int>(NativePartitionScope::RangeRoute) == 10);
         static_assert(static_cast<int>(NativePartitionScope::PartialWindow) == 16);
         static_assert(static_cast<int>(NativePartitionScope::HashSet) == 17);
+        static_assert(static_cast<int>(NativePartitionScope::RangePartialBounds) == 18);
+        static_assert(static_cast<int>(NativePartitionScope::PartialGroups) == 19);
         static_assert(cspark::wire::NATIVE_PARTITION_HASH_SET == 17);
         static_assert(cspark::wire::NATIVE_PARTITION_RANGE_ROUTE == 10);
         require(!cspark::wire::NativePartitionScopeValue_IsValid(9),"retired protobuf scope is still declared");

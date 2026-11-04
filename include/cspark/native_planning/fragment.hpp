@@ -92,22 +92,39 @@ struct NativeFragment {
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
+    bool seeded_generator = false;
+    bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
+    bool partitioned_subquery = false;
+    bool ordered_distinct = false;
+    bool extended_nested_loop = false; // Task44: exact preserved-side or Cartesian contract.
+    bool topn_codec_candidate = false; // Wire format32; independent of the internal payload version.
+    std::optional<NativeOffsetContract> offset;
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
+// Logical child path to the only input whose row domain may be partitioned.
+std::optional<std::vector<uint32_t>> native_subquery_probe_path(duckdb::LogicalOperator &root);
+bool native_subquery_repeatable(duckdb::LogicalOperator &root);
 bool native_generator_graph(duckdb::LogicalOperator &root);
 bool native_grouped_union_graph(duckdb::LogicalOperator &root);
 bool native_generator_output_nonnull(duckdb::LogicalOperator &root, size_t ordinal);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 // State export describes a value, not a distributed Partial execution phase.
+NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
+NativeFragment serialize_native_partitioned_subquery_fragment(duckdb::Connection &,NativeLogicalPlan &,uint32_t,const std::vector<uint32_t> &);
+NativeFragment serialize_native_ordered_distinct_fragment(duckdb::Connection &,NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_nested_loop_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin);
 NativeFragment serialize_native_broadcast_fragment(duckdb::Connection &,NativeLogicalPlan &,NativeBroadcastJoin, bool retain_hash_lineage = false);
 NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t probe,
     const std::vector<uint32_t> &builds);
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
+NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
+
+NativeFragment serialize_native_offset_fragment(duckdb::Connection &, NativeLogicalPlan &, const NativeOffsetContract &);
 
 struct NativeFragmentInput {
     NativeFragmentSource source;

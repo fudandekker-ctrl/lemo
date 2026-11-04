@@ -7,7 +7,7 @@ void require(bool condition, const char *message) {
     if (!condition) throw InvalidPhysicalPlan(message);
 }
 bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b) {
-    return a.domain==b.domain && a.collation==b.collation && a.nulls_equal==b.nulls_equal && a.nans_equal==b.nans_equal;
+    return a.domain==b.domain && a.collation==b.collation && a.nulls_equal==b.nulls_equal && a.nans_equal==b.nans_equal && a.decoded_type==b.decoded_type;
 }
 bool same_key(const PhysicalValueRef &a, const PhysicalValueRef &b) {
     return a.output==b.output && a.ordinal==b.ordinal && a.value==b.value;

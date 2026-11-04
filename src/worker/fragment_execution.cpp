@@ -1,4 +1,5 @@
 #include "task_computation.hpp"
+#include "cspark/native_planning/offset.hpp"
 #include "shuffle_input_filesystem.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/executor/native_plan.hpp"
@@ -35,6 +36,19 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(hdfs)hdfs->request_stop();
         for (const auto &entry : writers) entry.second->request_stop();
     });
+    const auto set_native_metadata = [&](uint32_t output, const duckdb::vector<duckdb::LogicalType> &types) {
+        auto stored_types = types;
+        const auto &leaf = leaves.at(output);
+        if (leaf.range && leaf.range->role == NativeRangeRole::Route) {
+            const auto width = leaf.range->bucket_column;
+            if (types.size() != width+2) throw std::invalid_argument("Range writer native metadata width differs");
+            stored_types.resize(width);
+            stored_types.push_back(duckdb::LogicalType::BIGINT);
+        }
+        if (std::any_of(stored_types.begin(),stored_types.end(),native_value_codec_type))
+            writers.at(output)->set_file_metadata({{native_boundary_metadata_key,native_boundary_metadata(
+                std::vector<duckdb::LogicalType>(stored_types.begin(),stored_types.end()))}});
+    };
     const auto append = [&](uint32_t output, duckdb::DataChunk &native) {
         executor.check_stopped();
         const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
@@ -56,26 +70,22 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     } writer_registration{executor, hdfs};
     std::vector<NativeFileInput> inputs;
     for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&spec,sinks](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks](duckdb::Connection &connection) {
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
             const auto systems=fs.ListSubSystems();
             if(std::find(systems.begin(),systems.end(),"cspark_shuffle_inputs")==systems.end())
                 fs.RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
         });
+        if(fragment.offset)set_native_task_partition(connection,spec.identity.task_id);
         NativeTaskOutputFactory outputs;
         if(sinks) outputs=[&](uint32_t output,const auto &types) {
-            auto writer=writers.at(output);
-            if(std::any_of(types.begin(),types.end(),native_value_codec_type))
-                writer->set_file_metadata({{native_boundary_metadata_key,native_boundary_metadata(
-                    std::vector<duckdb::LogicalType>(types.begin(),types.end()))}});
+            set_native_metadata(output,types);
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,fragment,inputs,outputs);
         root->ResolveOperatorTypes();
-        if (!sinks && std::any_of(root->types.begin(), root->types.end(), [](const auto &type) { return native_value_codec_type(type); }))
-            writers.at(spec.output_ports.front().port)->set_file_metadata({{native_boundary_metadata_key,
-                native_boundary_metadata(std::vector<duckdb::LogicalType>(root->types.begin(), root->types.end()))}});
+        if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);
         return root;
 
     }};
