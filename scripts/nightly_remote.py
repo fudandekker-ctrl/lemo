@@ -304,14 +304,19 @@ class Deployment:
         # Image identity separates compiler/toolchain caches; runner still verifies pins.
         workspace = self.site['remote_parent']+'/cspark-nightly-build-'+self.site['images']['build'].split(':')[1]
         sync_script = inspect.getsource(sync_build_source)+chr(10)+'sync_build_source(*__import__("sys").argv[1:])'+chr(10)
-        self.remote.run(['python3','-c',sync_script,base,workspace],timeout=300)
+        marker = json.dumps({'owner':'cspark-nightly-build','version':1})
+        setup = ('if mkdir '+shlex.quote(workspace)+'; then printf %s '+shlex.quote(marker)+
+                 ' > '+shlex.quote(workspace+'/nightly-build-owner.json')+'; else test ! -L '+shlex.quote(workspace)+
+                 ' && test "$(cat '+shlex.quote(workspace+'/nightly-build-owner.json')+')" = '+shlex.quote(marker)+' || exit 1; fi; mkdir -p '+shlex.quote(workspace+'/source'))
+        self.remote.run(['sh','-c',setup])
         write(self.directory/'build-workspace.json',{'path':workspace,'image':self.site['images']['build'],
                                                    'mode':'incremental','source_sha256':config['source_sha256']})
         # Remove tracked files deleted in the source checkout: git reset recreates only index,
         # not worktree files; the archive is the sole filesystem snapshot.
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(workspace+'/source','/work/source',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site),network='none')
+                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site),network='none')
+        self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
         compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
