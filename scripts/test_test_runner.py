@@ -84,6 +84,45 @@ class Contracts(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'modified'):
                     iceberg.main(['--dependencies-only'])
 
+    def test_metadata_compiler_identity_preserves_cxx_driver_symlink(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = root / 'clang'
+            driver.write_bytes(b'compiler fixture')
+            driver.chmod(0o755)
+            cxx = root / 'clang++'
+            cxx.symlink_to(driver)
+            env = environment.Environment.__new__(environment.Environment)
+            env.args = SimpleNamespace(metadata_compiler=str(cxx), build_type='Debug', compiler_cache='off')
+            env.hudi = root / 'hudi'
+            identity = env.metadata_configuration()
+            self.assertEqual(identity['compiler'], str(cxx))
+            self.assertEqual(identity['compiler_sha256'], environment.digest(driver))
+
+    def test_metadata_configuration_replays_cache_reset_and_preserves_launcher(self):
+        import bootstrap_iceberg as iceberg
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            calls = []
+            def configure(command, **kwargs):
+                calls.append(command)
+                values = [value[2:] for value in command if value.startswith('-D')]
+                if len(calls) == 1:
+                    values = [value for value in values if value.startswith('CMAKE_CXX_COMPILER=')]
+                (build / 'CMakeCache.txt').write_text('\n'.join(
+                    value.split('=', 1)[0] + ':STRING=' + value.split('=', 1)[1] for value in values))
+                return Mock(returncode=0)
+            with patch.object(iceberg.subprocess, 'run', side_effect=configure):
+                iceberg.configure_metadata(build, '/compiler/clang++', 'Debug', build / 'hudi', '/bin/ccache')
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], calls[1])
+            self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=/bin/ccache', calls[-1])
+            with patch.object(iceberg.subprocess, 'run', return_value=Mock(returncode=0)):
+                with self.assertRaisesRegex(RuntimeError, 'discarded'):
+                    iceberg.configure_metadata(build, '/different/clang++', 'Release', None, '')
+
     def test_metadata_environment_never_configures_or_builds_project(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

@@ -69,11 +69,37 @@ def pinned_wheel(root):
     return wheels[key]
 
 
+def configure_metadata(build, compiler, build_type, hudi_bridge, compiler_launcher):
+    expected = {'CMAKE_BUILD_TYPE': build_type, 'CMAKE_CXX_COMPILER': compiler,
+                'CMAKE_C_COMPILER_LAUNCHER': compiler_launcher,
+                'CMAKE_CXX_COMPILER_LAUNCHER': compiler_launcher}
+    if hudi_bridge:
+        expected['CSPARK_HUDI_BRIDGE'] = str(hudi_bridge.resolve())
+    command = ['cmake', '-S', str(ROOT / 'services/catalog'), '-B', str(build), '-G', 'Ninja',
+               *['-D' + name + '=' + value for name, value in expected.items()]]
+    cache = build / 'CMakeCache.txt'
+    # CMake resets -D settings when changing compilers. Reapply once and verify.
+    for attempt in range(2):
+        result = subprocess.run(command, check=False)
+        values = {}
+        if cache.exists():
+            for line in cache.read_text().splitlines():
+                if '=' in line and ':' in line.split('=', 1)[0]:
+                    name, value = line.split('=', 1)
+                    values[name.split(':', 1)[0]] = value
+        matches = all(values.get(name) == value for name, value in expected.items())
+        if result.returncode == 0 and matches:
+            return
+        if matches or attempt:
+            raise RuntimeError('Metadata configuration failed or discarded requested settings; inspect ' + str(cache))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default=os.environ.get("CXX", "clang++"))
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--build-type", choices=["Debug", "Release", "RelWithDebInfo"], default="Release")
+    parser.add_argument("--compiler-launcher", default="", help="Verified runner compiler cache launcher")
     parser.add_argument("--configure-only", action="store_true")
     parser.add_argument("--build-dir", type=Path, help="Independent metadata build directory")
     parser.add_argument("--hudi-bridge", type=Path, help="Hudi launcher for this metadata build")
@@ -195,9 +221,7 @@ def main(argv=None):
     if compiler is None:
         parser.error('C++23 compiler not found: ' + args.compiler)
     build = (args.build_dir or deps / "metadata-build").resolve()
-    subprocess.run(["cmake", "-S", str(ROOT / "services/catalog"), "-B", str(build), "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=" + args.build_type, "-DCMAKE_CXX_COMPILER=" + compiler,
-                    *(["-DCSPARK_HUDI_BRIDGE=" + str(args.hudi_bridge.resolve())] if args.hudi_bridge else [])], check=True)
+    configure_metadata(build, compiler, args.build_type, args.hudi_bridge, args.compiler_launcher)
     if not args.configure_only:
         subprocess.run(["cmake", "--build", str(build), "-j", str(args.jobs)], check=True)
     print(f"Pinned iceberg-cpp {REVISION}; metadata build: {build}")

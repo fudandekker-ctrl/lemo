@@ -12,7 +12,7 @@ python3 scripts/prepare_dev.py
 
 C++/PG 主工程和独立 C++23 metadata 服务共用环境准备、项目构建和测试执行三个阶段：runner 的 `--environment-only` 只准备所选依赖（含 gRPC 安装），`--build-only` 只读核验依赖后配置和编译项目，`--execute-only` 只读核验依赖及构建回执后执行测试。后两种模式缺少或过期的依赖/制品会失败，不隐式补建；原 `--prepare-only` 和默认测试命令保留组合行为。各阶段通过既有校验和构建回执交接，不放宽来源、工具链或文件校验。
 
-metadata 的 Iceberg/Arrow 固定输入准备与校验归环境阶段，服务配置和编译归构建阶段，注册核验与 CTest 执行遵循相同 runner 流程。输入回执记录准备脚本、平台 wheel 清单和实际依赖内容摘要；构建和测试模式只读校验，缺失、过期或修改立即失败。metadata 构建继续使用专属 C++23 编译器与独立目录，构建回执记录编译器身份、构建类型、环境参数及服务/测试产物摘要；测试前拒绝源码、配置或产物变化。默认组合入口也调用这些相同实现，不保留环境准备时编译服务的分支。
+metadata 的 Iceberg/Arrow 固定输入准备与校验归环境阶段，服务配置和编译归构建阶段，注册核验与 CTest 执行遵循相同 runner 流程。输入回执记录准备脚本、平台 wheel 清单和实际依赖内容摘要；构建和测试模式只读校验，缺失、过期或修改立即失败。metadata 构建继续使用专属 C++23 编译器与独立目录，保留 `clang++` 驱动调用路径而非替换成链接目标 `clang`；切换编译器导致 CMake 丢弃参数时至多重放一次并核对构建类型、Hudi 路径和 compiler launcher。构建回执记录编译器身份、构建类型、环境参数及服务/测试产物摘要；测试前拒绝源码、配置或产物变化。默认组合入口也调用这些相同实现，不保留环境准备时编译服务的分支。
 
 ```sh
 python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --environment-only
@@ -233,7 +233,7 @@ CSPARK_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 ## 编译缓存与固定依赖复用
 
-默认 `--compiler-cache auto` 使用 PATH 中已有的 ccache 作为 C/C++ launcher；未安装时正常直编，`--compiler-cache ccache` 要求安装，`--compiler-cache off` 显式关闭。保留 ccache 默认的编译器、头文件、参数与工作目录校验，不设置 sloppiness、不忽略编译参数、不改用户全局缓存大小或清理规则。ccache 使用其原有缓存位置与容量配置；本入口不安装软件。
+默认 `--compiler-cache auto` 为主工程及独立 C++23 metadata 使用 PATH 中已有的 ccache 作为 C/C++ launcher；未安装时正常直编，`--compiler-cache ccache` 要求安装，`--compiler-cache off` 显式关闭。保留 ccache 默认的编译器、头文件、参数与工作目录校验，不设置 sloppiness、不忽略编译参数、不改用户全局缓存大小或清理规则。ccache 使用其原有缓存位置与容量配置；本入口不安装软件。
 
 runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，并将原因记录到 `build_cache.compiler_cache_status`；依赖包命中不代表编译缓存命中。首次制包在依赖下载/编译前统一检查平台重定位工具（Linux 的 patchelf；macOS 的 otool、install_name_tool、codesign）；需要构建 PG 时同时检查 make、patch、bison、flex，一次列出缺项。已有包命中和归档导入不要求制包工具。版本和编译器兼容性仍由既有工具链身份及上游 configure 校验，前置工具清单不证明网络、磁盘或整套构建一定成功。
 

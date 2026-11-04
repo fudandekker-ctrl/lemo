@@ -364,8 +364,12 @@ class Environment:
         executable = shutil.which(compiler)
         if not executable:
             raise EnvironmentError('C++23 compiler missing: ' + compiler)
-        path = str(Path(executable).resolve())
+        # argv[0] selects the C++ driver even when clang++ links to clang.
+        # Hash the actual bytes without replacing the invocation path.
+        path = str(Path(executable).absolute())
+        from build_cache import launcher
         return {'compiler': path, 'compiler_sha256': digest(path),
+                'compiler_launcher': launcher(self.args.compiler_cache),
                 'build_type': self.args.build_type, 'hudi_bridge': str(self.hudi / 'run'),
                 'environment': {name: os.environ.get(name, '') for name in
                                 ('CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET')}}
@@ -379,6 +383,7 @@ class Environment:
         self.bootstrap('bootstrap_iceberg.py', [
             '--no-prepare', '--configure-only', '--compiler', configuration['compiler'],
             '--build-type', self.args.build_type, '--build-dir', self.metadata,
+            '--compiler-launcher', configuration['compiler_launcher'],
             '--hudi-bridge', self.hudi / 'run'])
         self.command(['cmake', '--build', self.metadata, '-j', str(self.args.build_jobs)])
 
