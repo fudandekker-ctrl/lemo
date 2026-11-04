@@ -70,7 +70,7 @@ python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation o
 psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'
 ```
 
-新增签名的兼容部署应使用新的 `pg_frontend.py init` 目录并保留旧目录；`start` 不迁移已标记 bootstrapped 的数据库。LocalPlan v67 的边界守卫签名由新部署建立，旧 Worker 不接受 v67 计划。
+新增签名的兼容部署应使用新的 `pg_frontend.py init` 目录并保留旧目录；`start` 不迁移已标记 bootstrapped 的数据库。兼容签名由新部署建立，计划与 Worker 能力必须符合[当前协议](docs/reference/protocols/task.md)，不能沿用历史版本号判断兼容性。
 
 PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查询启动 PG。结果经 PG 原生协议返回。Catalog 配置、只读事务和缓存 Schema 策略见[常驻 frontend](docs/guides/deployment/frontend.md)。不承诺完整 PostgreSQL/JDBC 兼容或 PG 本地事务与业务表事务一体化。旧 SQL 集群入口仅在显式兼容模式使用，见[集群说明](docs/guides/deployment/cluster.md)。回环示例不证明物理多机、HA 或性能。
 
@@ -84,6 +84,6 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 - [工作规则](AGENTS.md)：开发代理必读、架构红线与交付要求。
 - [文档导航](docs/README.md)：按设计、接口、使用、研发和验证查找。
 - [测试规则](docs/testing/README.md)：环境预检、聚焦测试和最终回归选择。
-- [工作项与证据](docs/work-items/README.md)：固定制品的实施与验证记录。
+- [源码对照与取舍](docs/work-items/README.md)：仍有独立价值的上游机制、设计理由和历史反例。
 
 构建完成不等于所有集成项已配置或已通过；按测试规则核对实际注册集合，再选择验证。

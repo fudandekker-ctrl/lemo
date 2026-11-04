@@ -1,6 +1,6 @@
 # SQL 能力矩阵
 
-本页维护正常 NativeQuery 入口的实现范围和限制。核对日期：2026-11-02；源码基线 `84bfeb06`。本次沿 PG adapter、原生 builder、物理准备/展开、任务协议和局部执行接点做静态核对，未运行引擎测试或上游测试。源码接通、测试场景存在和固定制品运行通过分别判断；文末历史证据不作为当前 HEAD 的重新验收。
+本页维护正常 NativeQuery 入口的实现范围和限制。主体静态核对基线为 2026-11-02 的 `84bfeb06`；2026-11-04 在 `2a58026a` 上补核内部列式 I/O、UHUGEINT/STRUCT 边界及相关文档一致性。后一次补核不代表全表重新验收。源码接通、测试场景存在和固定制品运行通过分别判断；文末历史证据不作为当前 HEAD 的重新验收。
 
 设计见[总体架构](../design/README.md)，计算语义与兼容例外见[SQL 语义](../reference/sql-semantics.md)和[类型差异](../reference/type-semantics-differences.md)。签名未列出、类型组合或作用域未通过现有门禁的形态不能由相似能力自动开放。
 
@@ -23,7 +23,7 @@
 | 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
 | 显式 Partial / Merge / Final | `state_aggregates` 默认 true；按原生状态类型/合并及序列化回调证明选择 map Partial 和组内合并/Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete。只有键的 GROUP BY 使用局部分组及完整组归并；全局聚合只收集局部状态 | `physical_aggregate.cpp`、`NativePlanningOptions` |
 | DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 在物化目标键及比较域证明成立时按首键聚集完整组，由原生 ordered FIRST 选行；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
-| Sort / TopN / Limit / Offset | 终端完整排序默认使用分区极值摘要、Range Shuffle、桶内完整排序及桶序交付；未证明的中间形态保留 Single；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 保留完整 Global；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
+| Sort / TopN / Limit / Offset | 完整排序在 Range 合同证明成立时使用分区极值摘要、Range Shuffle、桶内完整排序及桶序交付；终端和中间排序的精确范围见下方 Range Sort；未证明形态保留 Single；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 保留完整 Global；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
 | Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。全输入累加序号、动态/相关参数及未知来源仍守既有资格；不增加一般 table function/SRF 准入 | `physical_generator.inc`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
 | Limit/Offset | 常量有限 N 使用各分区 N+offset 候选，完整全局消费后只执行一次 offset；排序候选保留全部原排序键。OFFSET-only 使用同一物化数据的分区计数前缀和局部截断，有序消费须证明完整 Range 顺序；动态/百分比和未证明求值域仍完整消费，非所有原始数据均可提前求值 | `physical.cpp::build_distributed_limit`、`physical_offset.inc`、`physical_closed.cpp` |
 | Range Sort | 终端及中间排序共用分布式路径；有序 Project/Filter 保留实际布局和键。`range_sort` 编译 API 默认 true；首键范围分发、桶内完整多键排序，支持隐藏键；仅 Gather 每个原分区的一行极值摘要。关闭保留合法 Single；极值路由不承诺均衡。私有宽整数按原生类型排序，codec 范围图须通过独立格式33/Task43证明 | `physical_range.cpp`、`NativePlanningOptions` |
@@ -33,7 +33,7 @@
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window.cpp` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_closed.cpp`、`physical_shared.cpp` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_closed.cpp` |
-| 内部状态和宽整数 | AggregateState 的可无损固定标量布局直接按列传输，完整构建/状态类型在 Parquet footer 逐文件校验；顶层 HUGEINT 用 UUID 固定 16 字节载体，UHUGEINT 与复杂状态保留 BLOB 信封（native-5 的 HUGEINT 路径仅静态核对，未编译/测试）；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_closed.cpp`、`physical.cpp` |
+| 内部状态和宽整数 | AggregateState 仅在布局可无损映射时按列传输；顶层 HUGEINT/UHUGEINT 使用 UUID 固定 16 字节载体，受限 STRUCT 递归使用原生嵌套列，真实类型/构建身份在 Parquet footer 核验。不支持布局拒绝逐值 BLOB 回退；可选部分聚合不合格时保留 Complete。内部角色不成为公开宽整数或一般嵌套类型能力，AggregateState 不能作键 | `state.cpp::native_boundary_storage_type`、`physical_aggregate.cpp`；布局、复制成本与源码依据由[聚合参考](../reference/aggregation.md#native-io-performance-audit)维护 |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
 
 上述 `physical*.cpp/inc` 未写目录者属于 [native_planning](../../src/native_planning/physical.cpp)；RDD/Stage 展开属于 [master/planning](../../src/master/planning/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。

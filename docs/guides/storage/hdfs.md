@@ -115,7 +115,7 @@ hdfs_bridge 测试现生成两个带字段 ID 的 Parquet 文件、真实 Avro m
 
 ## 远程取消与重试归属
 
-HDFS 任务及 HdfsFileIO.configure 将 DuckDB `http_retries` 设为 0：这层 HTTP 是本进程桥接服务，取消后桥接连接已经停止，httpfs 再次连接会延迟查询退出。Worker 的任务重试仍由调度器决定；此配置不是禁用分布式任务恢复。该设置属于整个执行器，混合 HDFS/S3 任务中的 HTTP 访问也不使用 httpfs 内部重试；纯 S3 路径不改变。
+HDFS 任务及 HdfsFileIO.configure 将 DuckDB `http_retries` 设为 0：这层 HTTP 是本进程桥接服务，取消后桥接连接已经停止，httpfs 再次连接会延迟查询退出。Worker 的任务重试仍由调度器决定；此配置不是禁用分布式任务恢复。该配置在每个 HDFS 任务连接及 FileIO 配置连接上设置，不能只初始化共享实例后缓存“已设置”：历史多连接实测表明其他连接仍可能保留默认重试值。混合 HDFS/S3 任务在该连接中的 HTTP 访问也不使用 httpfs 内部重试；纯 S3 路径不改变。
 
 新增独立进程测试在模拟 DataNode 记录 Worker 已进入停顿 OPEN 后，通过 NetworkClient.cancel 发送 RPC。验证重复取消可接受、3 秒窗口内进入 cancelled 并清除 attempt 目录、释放槽位；迟到的同一 attempt 提交保持 executions=1 且无结果，close_query 后再次提交被拒绝。恢复服务后，同一 Worker 的后续查询仍与基准一致。
 
