@@ -387,8 +387,21 @@ bool ClosedRegionBuilder::closed_input(d::LogicalOperator &root, bool full_input
                 // Ordinary PP materialization may split descendants into tasks, so
                 // demand must reach each expression. A private complete region
                 // retains the original internal demand/guard placement intact.
+                // CMHelper::CreateDefaultStatsAwareCast marks only optimizer-
+                // generated casts whose input domain was proven by native stats.
+                // Keep that cast unchanged; an ordinary user cast has no CM bind
+                // identity and still requires its original evaluation domain.
+                bool proven_compression_cast = false;
+                if (value.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION) {
+                    const auto &call = value.Cast<d::BoundFunctionExpression>();
+                    proven_compression_cast = d::CMUtils::GetExpressionType(call) == d::CMExpressionType::CAST &&
+                        call.GetChildren().size() == 1 &&
+                        call.GetChildren()[0]->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                        d::TypeIsIntegral(call.GetReturnType().InternalType()) &&
+                        d::TypeIsIntegral(call.GetChildren()[0]->GetReturnType().InternalType());
+                }
                 if(!demand && !retain_evaluation && !(private_intermediates && full_input) &&
-                    (value.IsVolatile() || value.CanThrow())) safe=false;
+                    (value.IsVolatile() || (value.CanThrow() && !proven_compression_cast))) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
                     const auto &ref=value.Cast<d::BoundColumnRefExpression>();
@@ -930,6 +943,10 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
                 }
             }
             const bool external_source = node.type == d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node);
+            // Native statistics may replace a complete build by a typed empty
+            // result. Reuse the existing EmptyNode input contract rather than
+            // losing the independent probe domain when that scan disappears.
+            const bool external_empty = node.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT;
             const bool external_shared = node.type == d::LogicalOperatorType::LOGICAL_CTE_REF &&
                 ctx_.has_shared(node.Cast<d::LogicalCTERef>().cte_index.index);
             // A state-producing CTE and every state-bearing descendant stay in
@@ -959,10 +976,10 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
             // input; private intermediate values remain inside native execution.
             const bool grouping_input=eligible && grouping && !subtree &&
                 closed_input(node,full_demand,true,true);
-            if (!retained_state && !retained_compression && (external_source || external_shared || subtree || grouping_input)) {
+            if (!retained_state && !retained_compression && (external_source || external_empty || external_shared || subtree || grouping_input)) {
                 auto source_path = path; source_path.insert(source_path.end(), position.begin(), position.end());
                 const auto producer = grouping_input ? closed_subquery(node,draft,source_path,nullptr,ClosedRegionKind::GroupingInput) :
-                    subtree ? ctx_.services.build(node,draft,source_path) : external_source ? ctx_.source(node, draft, source_path) :
+                    (subtree || external_empty) ? ctx_.services.build(node,draft,source_path) : external_source ? ctx_.source(node, draft, source_path) :
                     *ctx_.shared(node, draft, source_path);
                 auto proxy = ctx_.proxy(node);
                 leaves.push_back({std::move(position), producer, std::move(proxy),node.GetColumnBindings(),&node});

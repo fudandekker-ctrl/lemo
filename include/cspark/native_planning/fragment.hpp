@@ -24,12 +24,15 @@ struct NativeFragmentSource {
     std::vector<duckdb::LogicalType> types;
 };
 
+// Proven whole-input bounds keyed by physical column ordinal; connection-local only.
+using NativeSourceRanges = std::map<uint32_t, std::pair<duckdb::Value, duckdb::Value>>;
+
 std::string native_source_function(uint32_t port);
 // Register the fixed contract per connection; immutable functions may share a database.
 // Optional row estimates belong to this connection, not a fragment source wire field.
 // Missing estimates remain unknown. A proxy executes only after Task I/O binding.
 void register_native_fragment_source(duckdb::Connection &connection, const NativeFragmentSource &source,
-    std::optional<uint64_t> estimated_rows = {});
+    std::optional<uint64_t> estimated_rows = {}, const NativeSourceRanges &ranges = {});
 
 // Fixed-build native I/O layout is serialized once with the opaque payload.
 struct NativeFragmentLayout {
