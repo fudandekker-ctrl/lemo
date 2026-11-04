@@ -27,9 +27,9 @@ FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLL
 
 显式排序的整帧、顺序敏感且具备完整状态能力的聚合复用同一路径。DuckDB `combine(source,target)` 将 source 并入 target，因此左右拼接必须使用 `combine(right,left)`；既有累计扫描的 owner 前缀拼接一并按此方向修正。原生 owner 摘要及局部扫描继续按坐标排序。空帧由原聚合的原生空输入结果收尾，COUNT 的非空属性沿 COALESCE 证明保留。新路径要求完整消费证明、纯净参数/FILTER、已准入排序键和原生状态布局；关闭状态或 Range 优化、有限消费或资格不足仍保留合法原路径。没有新增执行节点、协议、状态算法或恢复权威。
 
-状态能力审查同时补齐原生 VARCHAR 状态列（例如字符串 MIN/MAX）的存储准入；引用原生列缓冲区及字符串堆，完整类型/构建身份仍由已有文件元数据校验。数值及已支持 STRUCT 状态沿原实现；资格由绑定后的完整状态类型、combine、成对导入/导出回调及列存储能力决定，不以聚合函数名替代证明。参数内 ORDER BY 的排序缓冲、DISTINCT 残留调用、LIST/BLOB 等未支持状态布局和缺少回调的调用保留完整聚合。没有扩展公开聚合函数集合或添加逐值序列化回退。
+状态能力审查同时补齐原生 VARCHAR 状态列（例如字符串 MIN/MAX）的存储准入；引用原生列缓冲区及字符串堆，完整类型/构建身份仍由已有文件元数据校验。数值及已支持 STRUCT 状态沿原实现；资格由绑定后的完整状态类型、combine、成对导入/导出回调及列存储能力决定，不以聚合函数名替代证明。参数内 ORDER BY 的排序缓冲、DISTINCT 残留调用、LIST 等未支持状态布局和缺少回调的调用保留完整聚合。没有扩展公开聚合函数集合或添加逐值序列化回退。
 
-实际读取固定 DuckDB v2.0.0 的 `window_segment_tree.cpp::WindowSegmentTreeLocalState::Evaluate/EvaluateLeaves/Combine`、`aggregate_export.cpp::AggregateStateCombine/CombineAggrBind`、`aggregate_state_serialization.cpp`，以及状态导出的 `test_state_export_string_agg.test`（验证 source/target 拼接方向）、`test_combine_aggr.test`、`minmax_export_state.test`、`test_state_export_struct.test`、`test_stddev_export_state.test`、`test_covar_export_state.test`、`bool_and_export_state.test`、`first_last_export_state.test` 和 `test_sorted_aggregate_state_types.test`。采用上游子帧有序拼接、原生状态及字符串所有权机制，分布式扫描仍沿本项目既有实现；未移植上游段树、排序缓冲或 spill。未检查 MIN/MAX 实现文件，不据其测试推断全部函数/类型组合都可导出。
+实际读取固定 DuckDB v2.0.0 的 `window_segment_tree.cpp::WindowSegmentTreeLocalState::Evaluate/EvaluateLeaves/Combine`、`aggregate_export.cpp::AggregateStateCombine/CombineAggrBind`、`aggregate_state_serialization.cpp`，以及状态导出的 `test_state_export_string_agg.test`（验证 source/target 拼接方向）、`test_combine_aggr.test`、`minmax_export_state.test`、`test_state_export_struct.test`、`test_stddev_export_state.test`、`test_covar_export_state.test`、`bool_and_export_state.test`、`first_last_export_state.test` 和 `test_sorted_aggregate_state_types.test`。采用上游子帧有序拼接、原生状态及字符串所有权机制，分布式扫描仍沿本项目既有实现；未移植上游段树、排序缓冲或 spill。后续 BLOB 状态补充已读取 MIN/MAX 实现文件，范围与剩余布局核查见[聚合状态参考](../reference/aggregation.md#已有入口的标量状态布局核查)；不据此推断全部函数/类型组合都可导出。
 
 **验证边界：本批仅实现与静态核对，按用户要求未构建、未运行项目或上游测试。** 已补后续 EXCLUDE、有序整帧、开关/有限消费、空输入/全 NULL、长字符串状态生命周期的回归夹具；下文旧报告验证的是此前制品，不覆盖本节新增改动。
 

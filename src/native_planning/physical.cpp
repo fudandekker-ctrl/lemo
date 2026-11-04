@@ -665,8 +665,10 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 else { spec.hash.key_types.push_back(column.type); spec.hash.comparisons.push_back(column.comparison); }
             }
             if(spec.keys.empty() && join.join_type==d::JoinType::OUTER && !join.conditions.empty() &&
-                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison() &&
-                    condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;}) &&
+                // The decomposition depends on complete native predicate evaluation,
+                // not on inequality: an equality without an admitted Hash key
+                // has the same unmatched-row ownership requirements.
+                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
                 !op.HasSideEffects() && !op.HasVolatileExpressions()) return partitioned_full_join(op,parents,draft,path);
             const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() &&
                 std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
@@ -988,6 +990,16 @@ bool builtin_bigint_add(const d::Expression &expression) {
             }
             return keys;
         };
+        // The first physical key identifies routing; all logical keys remain
+        // in the native computation and the physical key list. Reordering this
+        // metadata does not reorder output columns or DISTINCT ON selection.
+        const auto select_routing_key=[&](p::PhysicalKey &keys,uint32_t ordinal) {
+            const auto selected=std::find_if(keys.begin(),keys.end(),[&](const auto &value){
+                return value.output==parents.front() && value.ordinal==ordinal;
+            });
+            require(selected!=keys.end(),"routing key is outside the complete logical key set");
+            std::rotate(keys.begin(),selected,selected+1);
+        };
         p::PhysicalNodePtr node;
         if (type == d::LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
             p::ValuesSpec spec{ref, parents.empty() ? p::SeedMode::Independent : p::SeedMode::PerSeedRow,
@@ -1015,6 +1027,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 if (distinct.order_by) spec.selection_order = orders(distinct.order_by->orders);
                 const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
                 if(requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
+                    select_routing_key(spec.keys,*requirement.key_field);
                     spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
@@ -1023,8 +1036,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 p::DistinctSpec spec{std::move(keys),ref};
                 const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
                 if (requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
-                    require(!spec.keys.empty() && spec.keys.front().ordinal==*requirement.key_field,
-                        "Distinct distribution differs from its complete tuple");
+                    select_routing_key(spec.keys,*requirement.key_field);
                     spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
@@ -1043,12 +1055,14 @@ bool builtin_bigint_add(const d::Expression &expression) {
             if (requirements.size()==2 && requirements[0].kind==NativeDistributionKind::Hash &&
                 requirements[1].kind==NativeDistributionKind::Hash) {
                 for(size_t side=0;side<2;++side) {
-                    require(requirements[side].key_field && *requirements[side].key_field==0,"Set routing key differs between branches");
-                    const auto &column=draft.plan().output(parents[side]).columns.front();
-                    spec.keys.push_back({parents[side],0,column.value});
+                    require(requirements[side].key_field && requirements[side].key_field==requirements[0].key_field,
+                        "Set routing key differs between branches");
+                    const auto ordinal=*requirements[side].key_field;
+                    const auto &column=draft.plan().output(parents[side]).columns.at(ordinal);
+                    spec.keys.push_back({parents[side],ordinal,column.value});
                     description.inputs[side].domain=p::ConsumptionDomain::CoPartitioned;
                 }
-                spec.hash=hash(draft.plan().output(parents.front()).columns.front());spec.buckets=buckets;
+                spec.hash=hash(draft.plan().output(parents.front()).columns.at(spec.keys.front().ordinal));spec.buckets=buckets;
             }
             node=std::make_unique<p::SetOperationNode>(description,std::move(spec));
         } else if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
@@ -1081,8 +1095,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
             }
             const auto requirements=native_distribution_requirements(op,buckets).front().children.front();
             if (requirements.kind==NativeDistributionKind::Hash && requirements.key_field) {
-                require(!spec.partition_keys.empty() && spec.partition_keys.front().ordinal==*requirements.key_field,
-                    "native Window distribution key differs from frozen partition");
+                select_routing_key(spec.partition_keys,*requirements.key_field);
                 spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
                 spec.buckets=buckets;
                 description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
@@ -1696,8 +1709,8 @@ bool builtin_bigint_add(const d::Expression &expression) {
         }
         return result;
     }
-    void normalize(d::unique_ptr<d::LogicalOperator> &op) {
-        for (auto &child : op->children) normalize(child);
+    void normalize(d::unique_ptr<d::LogicalOperator> &op, bool keys_materialized=false) {
+        for (auto &child : op->children) normalize(child,keys_materialized);
         if(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const bool right=join.join_type==d::JoinType::RIGHT_SEMI || join.join_type==d::JoinType::RIGHT_ANTI;
@@ -1705,7 +1718,20 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 return condition.IsComparison() && condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
                     condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
             });
-            if(right && non_equi && !join.HasSideEffects() && !join.HasVolatileExpressions()) {
+            // Before key materialization only pure inequalities are known to
+            // need nested-loop execution. Afterwards mirror the actual Hash
+            // key admission, so safe equality expressions retain their Hash plan.
+            const bool unhashable=right && keys_materialized && !join.conditions.empty() &&
+                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
+                std::none_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){
+                    if(condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
+                        condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)return false;
+                    const auto &lhs=condition.GetLHS(),&rhs=condition.GetRHS();
+                    return lhs.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
+                        rhs.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
+                        lhs.GetReturnType()==rhs.GetReturnType() && native_join_hash_type(lhs.GetReturnType(),true);
+                });
+            if(right && (non_equi || unhashable) && !join.HasSideEffects() && !join.HasVolatileExpressions()) {
                 const auto before=join.GetColumnBindings();const auto types=join.types;
                 std::swap(join.children[0],join.children[1]);
                 std::swap(join.left_projection_map,join.right_projection_map);
@@ -2998,6 +3024,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             split_constant_generators(logical.root,*binder);
             defer_topn_payload(logical.root,*binder);
             materialize_keys(logical.root,*binder);
+            normalize(logical.root,true);
             logical.root->ResolveOperatorTypes();
             d::Planner::VerifyPlan(*connection->context,logical.root);
         });
