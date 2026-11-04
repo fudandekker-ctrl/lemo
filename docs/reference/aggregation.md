@@ -92,7 +92,7 @@ FILTER 保留组域，只将满足谓词的行计入聚合；参数表达式的�
 
 STRUCT 的源码依据为固定 DuckDB v2.0.0 的 `struct_vector.hpp/cpp`、`StructColumnWriter::Prepare/Write/FinalizeSchema`、`StructColumnReader::Read`、`vector_hash.cpp::StructLoopHash`，以及 `writer/write_struct.test` 和 `writer/parquet_empty_struct.test`。采用原生子列读写与父层 definition levels，不修改引擎内核。`StructLoopHash` 递归读取子列，因此 I/O 输出规范父 NULL 下的后代有效位；NULL STRUCT 与字段全部 NULL 的 STRUCT 可以 Hash 碰撞，但仍须保留不同的原生值。内部 Schema 增加受限递归描述，公共 Schema 继续拒绝该类型；见 [Task41](protocols/task.md#task41-internal-struct)。上述为源码依据，未执行上游测试；项目验证范围见原生状态路径及实际 runner 报告。
 
-VARCHAR/BLOB 状态准入复用原生列引用及字符串堆生命周期；BLOB 仅表示状态本身的原生二进制值，不提供通用 BLOB/LIST 状态信封。此次字符串 MIN/MAX 状态补充及顺序敏感窗口的源码依据、回退和未构建/未测试边界见[无界帧排除与有序状态](../work-items/native-global-window.md#无界聚合帧的排除与有序状态)。
+VARCHAR/BLOB 状态准入复用原生列引用及字符串堆生命周期；BLOB 仅表示状态本身的原生二进制值，不提供通用 BLOB/LIST 状态信封。字符串MIN/MAX状态和顺序敏感窗口的源码依据及回退边界见[无界帧排除与有序状态](../work-items/native-global-window.md#无界聚合帧的排除与有序状态)。
 
 ### 已有入口的标量状态布局核查
 
@@ -100,6 +100,6 @@ BLOB MIN/MAX 的导出状态保持 BLOB 列类型，现与 VARCHAR 一样经过�
 
 源码依据为固定 DuckDB **v2.0.0** `src/function/aggregate/distributive/minmax.cpp::MinMaxStringState/GetMinMaxOperator/StringMinMaxBase::Combine/Finalize`：`StateString<StateReturnType>` 保留 BLOB 返回类型，按原生字符串物理布局处理二进制值，空状态忽略、目标未设置时复制源。另读取 `aggregate_state_serialization.cpp::DeserializeField` 的 PRIMITIVE/OWNED 字符串分配与 NULL 分支，以及 `minmax_export_state.test` 的 BLOB 类型、空输入、全 NULL、长值和所有类型导出/导入对照。采用原生状态列与所有权机制，未迁移内核实现或引入新恢复机制，未执行上游测试。
 
-逐项比对当前公开 `native_aggregate_contract`、`decode_duckdb_type` 与状态存储准入：整型、无符号整型、浮点、DECIMAL、BOOLEAN、DATE/TIME/TIMESTAMP/TIMESTAMPTZ、UUID、VARCHAR/BLOB 的标量列均已有对应分支；HUGEINT/UHUGEINT 与受支持 STRUCT 继续沿既有专用列路径。此静态比对未发现另一个已公开标量类型被同类白名单遗漏，不等于证明所有函数/类型绑定都提供可合并状态。INTERVAL、BIT、额外时间精度、LIST/MAP/ARRAY 不是当前公开标量入口，不在本次扩展；残留 DISTINCT、参数内排序缓冲及缺少回调的调用继续完整聚合。
+逐项比对当前公开 `native_aggregate_contract`、`decode_duckdb_type` 与状态存储准入：整型、无符号整型、浮点、DECIMAL、BOOLEAN、DATE/TIME/TIMESTAMP/TIMESTAMPTZ、UUID、VARCHAR/BLOB 的标量列均已有对应分支；HUGEINT/UHUGEINT 与受支持 STRUCT 继续沿既有专用列路径。原比对遗漏了PhysicalColumn的AggregateState角色校验：其白名单缺少VARCHAR，导致MIN/MAX字符串状态在实际分阶段规划时拒绝，已补齐该分支；原生状态别名仍须先降为普通列存储，状态角色不能作Hash或排序键。此准入不证明所有函数/类型绑定都提供可合并状态。INTERVAL、BIT、额外时间精度、LIST/MAP/ARRAY 不是当前公开标量入口，不在本次扩展；残留 DISTINCT、参数内排序缓冲及缺少回调的调用继续完整聚合。
 
-本次未构建、未运行测试。已扩充 `native_state_codec` 夹具，覆盖 BLOB MIN/MAX 的内嵌 NUL、非 UTF-8、非内联长值、NULL/全 NULL/空输入、生产者销毁后跨实例恢复和 BLOB/VARCHAR 身份混用拒绝；这些是待执行场景，尚无本次运行证据，也没有性能结论。
+`native_state_codec`夹具覆盖 BLOB MIN/MAX 的内嵌 NUL、非 UTF-8、非内联长值、NULL/全 NULL/空输入、生产者销毁后跨实例恢复和 BLOB/VARCHAR 身份混用拒绝；实际Partial/Shuffle/Final还由聚合状态流水线覆盖VARCHAR长值、多文件/重复输入、NULL组、空/全NULL、开关回退及PG聚合入口；执行结果以对应runner报告为准，不据夹具存在宣称已验证全部函数，也没有生产性能结论。

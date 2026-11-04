@@ -55,6 +55,7 @@ void check_columns(const Columns &columns) {
             case duckdb::LogicalTypeId::TIMESTAMP:
             case duckdb::LogicalTypeId::TIMESTAMP_TZ:
             case duckdb::LogicalTypeId::UUID:
+            case duckdb::LogicalTypeId::VARCHAR:
             case duckdb::LogicalTypeId::BLOB:
             case duckdb::LogicalTypeId::STRUCT: scalar = true; break;
             default: break;

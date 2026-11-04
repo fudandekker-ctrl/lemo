@@ -39,6 +39,39 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
         }
         check(state_exchanges==1,"ordinary aggregation must have exactly one state Shuffle");
     }
+    // String MIN/MAX states remain native VARCHAR columns through actual
+    // Partial/Shuffle/Final planning, including non-inlined string heaps.
+    const auto text_a=root/"state-text-a.parquet",text_b=root/"state-text-b.parquet",text_null=root/"state-text-null.parquet";
+    db.query("COPY (SELECT k::BIGINT k,v::VARCHAR v FROM (VALUES (1,repeat('z',80)),(1,repeat('a',80)),"
+        "(NULL,repeat('m',80)),(2,NULL)) t(k,v)) TO "+sql_string(text_a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT k::BIGINT k,v::VARCHAR v FROM (VALUES (1,repeat('b',80)),(NULL,repeat('a',80)),"
+        "(2,NULL)) t(k,v)) TO "+sql_string(text_b.string())+" (FORMAT PARQUET)");
+    const auto text_source="read_parquet(["+sql_string(text_a.string())+","+sql_string(text_b.string())+"])";
+    db.query("COPY (SELECT k,NULL::VARCHAR v FROM "+text_source+") TO "+sql_string(text_null.string())+" (FORMAT PARQUET)");
+    const Schema text_schema{{1,"k",{},true},{2,"v",{TypeKind::Varchar},true}};
+    tables.emplace("state_text",TableDefinition({text_a,text_b},text_schema));
+    tables.emplace("state_text_null",TableDefinition({text_null,text_null},text_schema));
+    auto empty_text=TableDefinition({},text_schema);empty_text.empty_source=true;tables.emplace("state_text_empty",empty_text);
+    for(const auto &name:{std::string("state_text"),std::string("state_text_null"),std::string("state_text_empty")})for(bool grouped:{false,true}) {
+        auto query=test::scan_query_fixture(name,tables.at(name));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        auto &block=query.native_blocks.front();block.aggregation=true;
+        if(grouped)block.groups={key};
+        block.aggregates={{"min",{TypeKind::Varchar},{value}},{"max",{TypeKind::Varchar},{value}},{"count_star",{}, {}}};
+        std::vector<BoundProjection> outputs;
+        if(grouped)outputs.push_back({"k",key});
+        outputs.push_back({"lo",test::aggregate_reference({TypeKind::Varchar},1)});
+        outputs.push_back({"hi",test::aggregate_reference({TypeKind::Varchar},2)});
+        outputs.push_back({"n",test::aggregate_reference({},3,false)});test::query_outputs(query,outputs);
+        if(name!="state_text_empty")check(phase_count(query,true)>0,"VARCHAR state silently fell back to complete aggregation");
+        const auto source=name=="state_text_null"?"read_parquet(["+sql_string(text_null.string())+","+sql_string(text_null.string())+"])":text_source;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.state_aggregates=enabled;
+            scenarios.push_back({name+"-"+std::to_string(grouped)+"-"+std::to_string(enabled),query,
+                "SELECT "+std::string(grouped?"k,":"")+"min(v),max(v),count(*) FROM "+source+
+                    (name=="state_text_empty"?" WHERE false":"")+(grouped?" GROUP BY k":""),false,options});
+        }
+    }
     NativePlanningOptions disabled; disabled.state_aggregates=false;
     scenarios.push_back({"state_disabled_grouped",plain,
         "SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k",false,disabled});
