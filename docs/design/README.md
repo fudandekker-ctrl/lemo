@@ -1,6 +1,6 @@
 # cspark 总体架构
 
-本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[验证记录](../work-items/README.md)分别描述实现与证据。设计目标不代表已经实现。
+本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
 
 ## 目标与语义边界
 

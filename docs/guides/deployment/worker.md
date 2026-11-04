@@ -1,6 +1,6 @@
 # 单机 Worker：DuckDB 管理与任务执行
 
-功能契约见[Task 到达后的行为](../../design/worker.md#task-execution-contract)，组件和 engine 边界见[节点内执行架构](../../design/worker.md#task-execution-architecture)；实例模型见 [E02](../../work-items/E02-result.md)，生命周期与资源证据见 [E03](../../work-items/E03-result.md)。
+功能契约见[Task 到达后的行为](../../design/worker.md#task-execution-contract)，组件、实例模型与 engine 边界见[节点内执行架构](../../design/worker.md#task-execution-architecture)。本页维护资源配置和操作方法，运行结论以实际 runner 报告为准。
 
 ## 资源策略与在线管理
 
@@ -11,15 +11,15 @@
 查询配置：
 
 ```sh
-./build/cspark worker-resources 127.0.0.1:19091
+./build/test-runner/cspark worker-resources 127.0.0.1:19091
 ```
 
 更新使用完整目标配置、当前生效 revision 和唯一请求 ID；参数依次为 endpoint、revision、request ID、mode、slots、threads、memory bytes、spill bytes（shared 可用 default）、分段调度 0/1。例如从 revision 1 在线调整共享预算，再在 revision 2 切成固定配额：
 
 ```sh
-./build/cspark worker-resources 127.0.0.1:19091 1 tune-1 shared 2 4 512000000 1000000000 1
-./build/cspark worker-resources 127.0.0.1:19091
-./build/cspark worker-resources 127.0.0.1:19091 2 resize-2 shared 2 4 512000000 1000000000 0
+./build/test-runner/cspark worker-resources 127.0.0.1:19091 1 tune-1 shared 2 4 512000000 1000000000 1
+./build/test-runner/cspark worker-resources 127.0.0.1:19091
+./build/test-runner/cspark worker-resources 127.0.0.1:19091 2 resize-2 shared 2 4 512000000 1000000000 0
 ```
 
 后一个更新须等待前一个完成后提交；示例不表示两条更新可无等待连续执行。响应为 `CSPARK_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`；config 为有版本的 `CSPARK_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial`。`effective` 是最后核对的配置；unavailable 时不能据它推断当前实例仍可用。`confirmed_revision` 是 master 已确认的版本；独立 Worker 等于本地生效版本，托管 Worker 的配置整体确认需等心跳核对。历史幂等重放返回该请求回执，不冒充当前最新状态；读取当前状态用 get。
@@ -40,8 +40,8 @@ Worker 通过现有注册入口启动，不能作为 SQL 提交端，也不提�
 
 ```sh
 CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
-  ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-local
-./build/cspark worker-stats 127.0.0.1:19091
+  ./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-local
+./build/test-runner/cspark worker-stats 127.0.0.1:19091
 ```
 
 master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 经 PG frontend 或 master 的集群提交接口进入。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。

@@ -8,7 +8,7 @@
 
 ### 固定来源的直接查询节点
 
-来源解析继续核对固定 Schema、快照和文件/对象/空输入互斥；物理到逻辑列布局继续检查维度、唯一映射、类型及 NULL 性。连接级来源注册表持有物理合同和行数估计，连接级编译元信息只持有逻辑投影映射。查询 builder 直接构造 `TableFunctionRef`，固定限定到 `system.main` 的既有私有来源函数；外包 `SelectNode/SubqueryRef`，无布局时保持 `SELECT *`，有布局时按逻辑列序生成带明确内部来源别名的投影。外层 occurrence 继续使用原 block/input 别名和列别名，不创建临时视图，不复用可变 parsed/bound 子树。注册或构造节点不提前调用 Binder，正式关系绑定和完整校验保留；失败不发布执行图，重复端口注册及未注册来源仍拒绝。分析与执行共用该实现，不增加分析专用类型规则。
+来源解析继续核对固定 Schema、快照和文件/对象/空输入互斥；物理到逻辑列布局继续检查维度、唯一映射、类型及 NULL 性。连接级来源注册表持有物理合同、行数估计和[可靠列范围](../reference/optimizer-statistics.md#固定来源到-duckdb-的列范围交接)，连接级编译元信息只持有逻辑投影映射。查询 builder 直接构造 `TableFunctionRef`，固定限定到 `system.main` 的既有私有来源函数；外包 `SelectNode/SubqueryRef`，无布局时保持 `SELECT *`，有布局时按逻辑列序生成带明确内部来源别名的投影。外层 occurrence 继续使用原 block/input 别名和列别名，不创建临时视图，不复用可变 parsed/bound 子树。注册或构造节点不提前调用 Binder，正式关系绑定和完整校验保留；失败不发布执行图，重复端口注册及未注册来源仍拒绝。分析与执行共用该实现，不增加分析专用类型规则。
 
 依据项目固定 DuckDB **v2.0.0** 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）：`TableFunctionRelation::InitializeColumns`、`ProjectionRelation`/`CreateViewRelation`/`ViewRelation` 构造及 `Relation::CreateView` 会预绑定或进入元数据 DDL；采用其 parsed 表函数、投影和子查询节点表示，沿原 Binder 完成类型/作用域解析。已读 `bind_table_function.cpp`、`bind_subqueryref.cpp`、`bind_basetableref.cpp` 的别名、VIEW_BINDER 隔离与相关引用检查，以及 `table_view_alias.test`、`test_view_alias.test`、`test_correlated_subquery_cte.test` 的正反例。新内部投影不包含用户表达式/CTE，函数与内部列显式限定；现有用户词法树和物化 CTE 边界不变，不把普通子查询宣称为通用视图替代。未执行上游测试。此步不改变实例创建/销毁、`CreateEmpty`、实例池、协议或跨请求缓存。
 
@@ -158,7 +158,7 @@ LAG/LEAD 可将全局编号偏移后通过分布式等值 Left Join 查找目标
 
 新增格式39/Task49 与带无损 codec 的格式40/Task50，只承接明确选择的局部有序程序或局部 Limit。Worker 从实际树复核唯一固定来源、单子链、Project/Filter/Sort 与最多一次常量局部 Limit（offset=0），拒绝聚合、Join、Window、子查询及其他全局算子；旧格式的 Single 域校验保持。源、输出、计算类型与 codec 身份仍独立核对，编译器冻结 Spec 保护界限与字段。没有新增 DuckDB 内核算子、调度权威或恢复状态；失败仍沿已有 Task Attempt 重试及选中输出路径处理。
 
-实际阅读 Spark **v4.0.1** `sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala` 的 CollectLimitExec、LocalLimitExec、GlobalLimitExec，`SortExec.scala` 的 OrderedDistribution 和 outputPartitioning，及 `SortSuite.scala` 的排序后 Limit、全 NULL、多键与十进制用例。DuckDB **v2.0.0**（固定包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）实际阅读 `src/optimizer/limit_pushdown.cpp`、`src/execution/operator/helper/physical_limit.cpp`、`test/optimizer/limit_pushdown.test`：采用局部候选/最终 offset 分工、原生局部截断、offset 前 volatile 的保守位置及现有分布准备。保留差异是 cspark 使用已证明的极值范围路由，不迁入 Spark 的 RDD/JVM 或采样器；Spark SQL 的 OFFSET-only 仍采用 AllTuples；cspark 的计数前缀适配见下节。未运行上游套件，未审计其完整 spill/恢复；本项目验证以交付的具名场景为准。
+实际阅读 Spark **v4.0.1** `sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala` 的 CollectLimitExec、LocalLimitExec、GlobalLimitExec，`SortExec.scala` 的 OrderedDistribution 和 outputPartitioning，及 `SortSuite.scala` 的排序后 Limit、全 NULL、多键与十进制用例。DuckDB **v2.0.0**（固定包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）实际阅读 `src/optimizer/limit_pushdown.cpp`、`src/execution/operator/helper/physical_limit.cpp`、`test/optimizer/limit_pushdown.test`：采用局部候选/最终 offset 分工、原生局部截断、offset 前 volatile 的保守位置及现有分布准备。cspark 的现行采样边界见下文 Range 合同，不迁入 Spark 的 RDD/JVM；Spark SQL 的 OFFSET-only 仍采用 AllTuples；cspark 的计数前缀适配见下节。未运行上游套件，未审计其完整 spill/恢复；本项目验证以交付的具名场景为准。
 
 ### OFFSET-only 的分区计数前缀
 
@@ -177,6 +177,12 @@ Task 53/54 的协议及原生树证明见[Task 协议](../reference/protocols/ta
 资格来自实际原生树：仅穿过 Project/Filter，在保留外层行域的 Comparison/Any/Cross 或 Delim Join 下选择外层输入；Delim 按 `delim_flipped` 与 Join 类型核对哪侧可以承接输出，不能复制产生未匹配 build 行。重建后的外层必须只有一个 row-local 来源，且该来源在整个闭合图恰好出现一次；其余全部来源必须恰好对应声明的完整 build 端口。原生 DelimGet 的作用域、列数和类型继续由现有原生校验重证。外层全局聚合、窗口、排序、Limit 或 CTE owner 不能被当成 row-local 壳放行。
 
 MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行错误，Delim 在每个任务内缓存本分区外层行并建立去重相关域。相同相关键跨分区时可重复计算，因此原生区域要求确定性；普通易变函数及仅在单个 DuckDB query/transaction 内稳定的函数不取得跨任务资格，已在规划端折叠为常量的值不受影响。唯一异常是固定 DuckDB 的标量基数 error guard：必须同时匹配实际 builtin 回调与固定原生错误常量，且 guard 原样保留，不把它当作可提前执行的普通表达式。该判断识别固定内核 guard，不匹配业务 SQL、表名或列名。
+
+非关联标量子查询可在 LP→PP 时缩小为原生基数检查域：仅识别固定 DuckDB 的 `CASE count_star()>1 THEN error ELSE first END` 完整结构（字段绑定、常量、原生 error 身份、FIRST/COUNT 签名均核对），检查体仍是既有 ClosedSubquery；它须处于原生 Join 的右侧 build 输入。普通祖先沿原有 Join/Aggregate 路径降低，输出须具备合法物化类型。子查询输入仍限纯来源及 Filter/Project；Limit、Union、CTE owner、关联/Delim/Mark/Single、用户 CASE、易变及只在 query/transaction 内稳定的函数不获得该资格。`closed-input-pushdown=off` 关闭该选择及原有安全输入前置。
+
+可失败表达式由其原生 Project/Filter/Join 拥有，不能当作整棵查询必须完整执行的理由，也不移动成提前计算的输入。确定完整消费的输出保持原算子；消费未知或可能被跳过时，从该算子到其确定完整消费者之间记录 `NativeEvaluationDependency`。该约束属于 PP 编译证据，clone、策略替换和 Exchange 准备均保留。现有 region 编译器必须证明路径处于同一窄依赖内联原生树；在原子多输出合并前检查，不能以最终 Task 编号相同代替。不能满足时抛出专用规划拒绝，入口仅关闭这项可选标量边界候选后重新规划；其他规划、编码和运行错误不触发此回退。可失败连接键不取得提前 Shuffle 路由资格。约束不进入 Task 或线上协议，不新增执行阶段种类；多 Join 内联区域仍遵循现有 AQE 模板准入，不拆开内部求值路径。
+
+本项实际核对 Spark **v4.0.1** `execution/subquery.scala::PlanSubqueries/ScalarSubquery.updateResult`（独立子查询及 0/1/多行检查）、`SubquerySuite` 的基数和 NULL 场景，以及 `HashJoin::innerJoin` 的匹配后条件求值和 `JoinSuite` 的附加条件场景；DuckDB **v2.0.0** 固定归档的 `planner/binder/query_node/plan_subquery.cpp::PlanUncorrelatedSubquery`（FIRST/COUNT/CASE 和右侧标量输入）、`execution/operator/join/physical_join.cpp::BuildJoinPipelines`、`parallel/meta_pipeline.cpp::CreateChildMetaPipeline`（build 完成依赖）及 `test/sql/subquery/scalar/test_scalar_subquery.test`；另核对 `physical_hash_join.cpp::GetOperatorState` 的比较侧表达式求值和 `test_throwing_filter_pushdown.test` 的已过滤坏值/有限读取反例。采用局部语义边界及原生 build 依赖，适配既有 C++ PP/Exchange；不照搬 Spark Driver 收集、两行截断或字面量替换，未运行上游套件。本地验证入口为 `native_physical_boundaries/joins/errors` 的标量边界资格和双 Worker 对照；性能以单查询实测为准。
 
 去相关后的 SUM 等可能只剩普通 Left Join、共享 CTE 和聚合的 sensitive finalize 区域，不再有 MARK/SINGLE 标记。完全消费的这类闭合区域可使用同一外层归属证明；原有 aggregate-demand 家族证明仍检查，敏感聚合和所有激活消费者继续留在同一个原生任务体中，不能把可失败 finalize 提前物化。有限消费中的 scalar/Delim guard 则连同原始 Limit/共享消费者留在一个 `ClosedEvaluation` 内：完整闭合与固定 guard 证明通过才接纳，不将这种区域强拆为分区计算，也不改变 guard 的原生求值位置。
 
@@ -667,13 +673,15 @@ O07 的 JoinType 目录包含 Inner、Left/Right/Full、左右 Semi/Anti；每�
 
 Top-N 的 GlobalFinal 约束作用于它自己的完整输入域：单 Task、单完整 Gather/Single Narrow 输入；不要求它是查询末端，也不禁止其结果继续进入 Join 或其他 Exchange。固定 Spark v4.0.1 的 [limit.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 中 `TakeOrderedAndProjectExec.doExecute/outputPartitioning` 将 Top-N 汇成 SinglePartition，后继分布由 [EnsureRequirements.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 按消费者要求补齐；已读取 [TakeOrderedAndProjectSuite.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/execution/TakeOrderedAndProjectSuite.scala) 的空/单/多分区、非根节点和投影对照，并核对实现中的 offset 处理；未运行上游测试。cspark 继续使用自有 Stage/Task 与 DuckDB 片段，不引入 Spark JVM 或改动局部候选算法。`native_physical_pipeline` 验证两个子查询 Top-N 接 LEFT/INNER JOIN 的真实结果，并保留多 Task 和分区输入的拒绝反例；PG 正式入口由 resident 场景观察。
 
-完整 ORDER BY（包括中间排序）默认选择已证明的分布式 Range 路径；关闭 `range_sort` 保留合法完整 Single Sort。必要准备先保留隐藏键，并将末端恒等投影并入排序输入，保持公开字段绑定。多键使用首个完整排序键进行范围路由，桶内按全部键、方向与 NULL 顺序排序；首键相等的行进入同桶，因此后续键不会打破桶间词典序。准入仍要求已证明比较域和原生排序类型。中间 Range Sort 必须覆盖每个路由桶的全部生产者；下游要求完整全局顺序时，独立插入 Gather 后的必要排序，不能把局部顺序当作 Single。
+完整 ORDER BY（包括中间排序）默认选择分布式 Range 路径；关闭 `range_sort` 保留合法完整 Single Sort。必要准备保留隐藏键及完整字段身份。`SampledRangeV1` 按全部已证明的直接排序键、方向和 NULL 顺序形成 DuckDB 原生比较键；同一完整键进入同桶。桶内仍按原全部键执行 DuckDB Sort。中间 Range Sort 覆盖每个路由桶的全部生产者，下游必要排序由独立准备满足，不能把局部顺序当作 Single。
 
-边界计算为 `RangeBounds(Partial) → Gather 摘要 → RangeBounds(Final) → Broadcast`。每个原输入分区仅发布一行 MIN/MAX，空输入发布两列 NULL；全局仅合并摘要的 low/high 两个字段，不 Gather 原始数据或载荷。Route 与 Summary 引用同一已求值生产者，求值一次，不能重扫或重算易变来源。冻结 Spec 和 RDD/Task 校验共同核对 BoundsId、完整类型、原始键位置/比较域、逐分区唯一覆盖、摘要 MIN/MAX 的确切输入字段、全局摘要完整覆盖和广播身份；最后核对每个 Range 桶的所有生产者及逐桶唯一完整消费；作为结果时按桶序交付。旧单域 Bounds 模板的严格同袋证明继续保留，不通过删除来源校验接入摘要。
+阶段仍为 `RangeBounds(Partial) → Gather 样本 → RangeBounds(Final) → Broadcast`，再由原 Route、Range Exchange、Local Sort 消费。Partial 是普通 Task：同一个 DuckDB 原生全局聚合执行 `count(*)` 与 `arg_min(完整排序键, random(), 1024)`，以随机优先级保留至多1024个行 occurrence；只在聚合后展开有限样本，输出 `(BLOB 排序键, DOUBLE 权重)`，每个样本权重为原分区行数/实际样本数。空输入不产生样本，NULL及重复键经原生排序键正常参与；不缓冲全量业务数据或另造采样执行器。
 
-路由继续使用固定 `range.cpp::route_native_range_batch` 的 `ExistingNativeRangeV1`：参数为首键完整类型、极值、N、descending、nulls_first。N=1 全入桶0，NULL 按策略进入首/尾桶；数值/时间和文本/UUID/BLOB 使用既有浮点转换、共同前缀及非有限值分支。HUGEINT/UHUGEINT 先恢复原生类型，禁止按信封字节排序或缩窄为 DECIMAL。新 Range 图统一使用格式33/Task43，携带路由首键的完整计算比较域，并由 Worker 从真实树独立复核；计算保持原生类型，存储适配仅发生在 Task I/O；路由输出只准保留数据字段及已证明的极值，桶内排序投影只准保留直接字段；AggregateState 可作无损载荷，不能成为排序键。极值算法只决定单调桶划分，不承诺均衡、精确整数切点或消除同值热点。
+Final 是普通单 Task，Gather全部选中样本，原生按键合并权重、计算累计权重，并在累计权重跨越目标分位时选择严格递增边界。只在有限摘要上运行分组/窗口/list；对外使用至多N−1个BLOB字段的固定原生STRUCT及边界计数，不增加LIST公共协议或通用行序列化。Route与Partial必须引用同一个已求值生产者，保留共享求值、选中输出与代际失效；不能重新计算易变来源。Final保留一个广播行；桶数不因样本不足或重复键而改变，允许空桶。权重是行数估计，不能承诺字节均衡或消除相同完整键热点；最多10000个源分区时摘要行数上界为1024万，宽排序键仍有真实内存/传输成本。
 
-源码依据：实际读取 Spark **v4.0.1** [RangePartitioner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala) 的 sketch、determineBounds、getPartition，[ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 的排序键投影和 RangePartitioning，以及 [PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala) 的相同键、方向与桶界断言。固定 DuckDB **v2.0.0**（归档摘要同本页）实际读取 `minmax.cpp` 的类型状态和组合实现、`physical_order.cpp` 的 Sink/Combine/Finalize 及 `test_order_by.test` 的隐藏键与多列排序，并沿前述 codec 源码核对原生类型恢复。采用分区摘要、范围交换、原生局部排序及有序桶交付；本次保留既有极值路由而未移植 Spark 的加权采样、失衡分区重采样或 JVM，失败/重试/选中输出继续沿现有 Stage/Attempt 权威。上游套件未执行，未新增性能、物理多机或完整 spill/恢复验收。项目入口为 `pg_distributed_order`、`native_physical_ordering`、`native_physical_boundaries` 及 codec/Task 协议检查。
+路由只在Shuffle批次边界借用原生排序键和STRUCT边界，每批验证一次严格有序边界，再二分查桶；本地业务计算与排序仍归DuckDB。`create_sort_key`是DuckDB自身的有序比较表示，不是业务行传输信封，不用于代替Hash。它避免原极值插值的大整数double缩窄和字符串截断，但生成排序键及样本堆有CPU与内存成本。旧`ExistingNativeRangeV1`与格式19/33保留严格兼容解码，新边界阶段/Route使用格式52、Task63；Sort保留其既有完整键/输出字段证明。Worker从固定原生计算配方重建并比较实际树，包括计数、随机优先级、容量、权重、分组/窗口、边界和字段顺序；未通过该证明的UNNEST不取得新执行资格。Spec、完整摘要覆盖、广播身份、同一数据域及逐桶完整消费继续由各层校验。
+
+源码依据：实际读取Spark **v4.0.1** [RangePartitioner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala) 的sketch/determineBounds/getPartition，[ShuffleExchangeExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 的完整排序键投影，[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala) 的权重、失衡输入、空输入及边界测试。采用采样、权重和有序边界；Spark在Driver选边界，cspark沿既有Final Task完成。固定DuckDB **v2.0.0**（归档摘要同本页）实际读取`plan_sample.cpp`、`physical_reservoir_sample.cpp`及`reservoir_sample.test`，确认原生蓄水池接口不直接返回总体计数；经范围讨论，改用原生`arg_min_max.cpp`的有界N堆与count同遍历，另读`arg_min_max_n.test`、`create_sort_key.cpp`与`create_sort_key.test`核对类型/方向/NULL。未迁入Spark蓄水池、失衡重采样、JVM或AQE重切Range；未执行上游测试，未据此声明端到端性能、物理多机或完整spill/恢复验收。项目验证范围及实际报告以交付记录为准。
 
 #### 3.6.5 交换、共享与完整域区域
 
@@ -916,9 +924,11 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 | AQE coalesce | 保留运行时修订入口；未来可复用选择组件，安装和输出权威仍归既有运行时 |
 | Range/聚合阶段 | 保留当前显式实现选择及状态合同；不把实现能力描述成自动成本搜索 |
 
-Hash 复用选择记录准入已有 PartitionLocal / Inner HashJoin / Inner BroadcastJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
+Join 的路由键是左右有序对应的键元组。每个键位置的类型与比较域须兼容，两侧使用同一 Hash 合同及桶域；重复键 occurrence 不单边去重。实际路由在 Shuffle 批次边界组合原生 Hash，局部 Join 保留完整谓词。复合元组的构造和编码合同见[优化器参考](../reference/optimizer-framework.md#join-的复合等值键路由)，单键沿用选择不自动授予复合布局跨算子沿用。
 
-Inner BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码现有格式21的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Inner Join、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。Outer/Semi/Anti 的 Hash 传播、复合键和 AQE 桶域适配仍未扩展。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
+Hash 复用选择记录准入已有 PartitionLocal / 非 FULL 单键 HashJoin / 单键合法 BroadcastJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
+
+合法 BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码带能力门禁的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Join 的合法保留侧、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。HashJoin 的 LEFT/SEMI/ANTI 仅保留左侧，RIGHT/RIGHT_SEMI/RIGHT_ANTI 仅保留右侧；FULL 不保留多分区 Hash。片段版本和旧 Worker 拒绝边界见[Task 协议](../reference/protocols/task.md#保留侧-join-血缘格式50--task61)。复合键和 AQE 桶域适配仍未扩展。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
 
 ### PP 职责与 Spark 对照审视
 
@@ -1147,7 +1157,7 @@ DuckDB 实际读取 logical_expression_get、logical_distinct、logical_set_oper
 
 ### 10.8 GroupingSets 与闭合区域的派生输入依据
 
-Closed 冻结另实际读取固定 DuckDB v2.0.0 `plan_subquery.cpp` 的 scalar COUNT/FIRST/CASE error 和 MARK/SINGLE 构造，以及 `test_complex_correlated_subquery.test`。共享身份核对 `physical_cte.cpp` 的 consumer_idx、独立消费状态和共享 exchange 引用，以及 `annotated_and_auto_materialized.test`；只采用生产对象与消费 occurrence 分开的合同，跨 Task 保留 cspark 文件发布；同一 Task 的共享采用原生 CTE 生命周期，见[执行区域](#窄依赖与-mapreduce-执行区域)。Range 冻结沿本项目既有 ExistingNativeRangeV1 模板与第 10.7 节固定来源，不修改采样/路由算法。未运行上游测试，未重审完整 CTE finalize 或恢复。
+Closed 冻结另实际读取固定 DuckDB v2.0.0 `plan_subquery.cpp` 的 scalar COUNT/FIRST/CASE error 和 MARK/SINGLE 构造，以及 `test_complex_correlated_subquery.test`。共享身份核对 `physical_cte.cpp` 的 consumer_idx、独立消费状态和共享 exchange 引用，以及 `annotated_and_auto_materialized.test`；只采用生产对象与消费 occurrence 分开的合同，跨 Task 保留 cspark 文件发布；同一 Task 的共享采用原生 CTE 生命周期，见[执行区域](#窄依赖与-mapreduce-执行区域)。Range 冻结保持明确算法身份，现行采样边界及旧极值兼容见前述 Range 合同。未运行上游测试，未重审完整 CTE finalize 或恢复。
 
 固定 DuckDB v2.0.0 `pushdown_set_operation.cpp` 在 Union 中删除空 children，但保留单个存活 child 的 LogicalUnion；全部为空时另生成 LogicalEmptyResult。`plan_set_operation.cpp` 将当前 children 列表交给 PhysicalUnion。故 PP UnionAll 允许 1..N 个已保留输入，零输入仍拒绝；这是承接已优化 LP 的构造合同，不自行实现空分支裁剪规则，也不恢复已删除输入。
 

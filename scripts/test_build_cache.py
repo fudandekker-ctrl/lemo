@@ -133,7 +133,12 @@ class Contracts(unittest.TestCase):
                 patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(prepare_dev.main(), 0)
             commands = [call.args[0] for call in run.call_args_list]
-            self.assertEqual(commands[0][:-1], commands[1][:-1])
+            normalized = []
+            for command in commands:
+                command = list(command[:-1])
+                command[command.index('--report-dir') + 1] = '<phase-report>'
+                normalized.append(command)
+            self.assertTrue(all(command == normalized[0] for command in normalized))
             self.assertEqual([c[-1] for c in commands], ['--list', '--prepare-only'])
             self.assertIn('cspark_pg', commands[1])
             self.assertIn('cspark', commands[1])
@@ -258,3 +263,128 @@ class Contracts(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MetadataPackages(unittest.TestCase):
+    def fixture(self, root):
+        kit = root / 'kit'
+        kit.mkdir()
+        (kit / 'lib.a').write_bytes(b'fixed dependency')
+        external = root / 'runtime.dylib'
+        external.write_bytes(b'compiler runtime')
+        (kit / 'external-inputs.json').write_text(json.dumps({str(external): build_cache.sha(external)}))
+        expected = {'format': 1, 'cxx_standard': 23}
+        native_package.seal(kit, expected)
+        return kit, external, expected
+
+    def test_metadata_archive_relocates_and_verifies_external_runtime(self):
+        import metadata_package
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit, external, expected = self.fixture(root)
+            archive = root / 'kit.tar.gz'
+            native_package.export_archive(kit, archive)
+            destination = root / 'new-location'
+            destination.mkdir()
+            native_package.unpack(archive, destination, expected)
+            self.assertTrue(metadata_package.verify(destination, expected))
+            external.write_bytes(b'changed runtime')
+            self.assertFalse(metadata_package.verify(destination, expected))
+
+    def test_metadata_cache_hit_and_archive_import_never_build(self):
+        import metadata_package
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit, external, expected = self.fixture(root)
+            archive = root / 'kit.tar.gz'
+            native_package.export_archive(kit, archive)
+            args = SimpleNamespace(dependency_reuse='auto', build_jobs=2, metadata_dependency_cache=root / 'cache',
+                                   metadata_dependency_archive=archive)
+            env = SimpleNamespace(root=root / 'checkout', base=root / 'checkout/.deps', args=args)
+            with patch.object(metadata_package, 'identity', return_value=expected), \
+                 patch.object(metadata_package, 'checkouts', return_value=[env.root]), \
+                 patch.object(metadata_package, 'make_kit', side_effect=AssertionError('must not build')):
+                result = metadata_package.acquire(env, True)
+                self.assertEqual(env.metadata_package_info['status'], 'published')
+                self.assertEqual(build_cache.sha(Path(env.metadata_package_info['archive'])), build_cache.sha(archive))
+                self.assertEqual(metadata_package.acquire(env, False), result)
+                self.assertEqual(env.metadata_package_info['status'], 'hit')
+                with self.assertRaisesRegex(native_package.PackageError, 'changed'):
+                    external.write_bytes(b'changed runtime')
+                    metadata_package.acquire(env, False)
+
+    def test_service_source_does_not_invalidate_metadata_dependency_identity(self):
+        import metadata_package
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in metadata_package.RECIPES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('recipe fixture')
+            compiler = root / 'clang++'
+            compiler.write_bytes(b'compiler')
+            env = SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'),
+                                  metadata_configuration=lambda: {'compiler': str(compiler)})
+            with patch.object(build_cache, 'identity', return_value={'compilers': {}}), \
+                 patch.object(metadata_package, 'pinned_wheel', return_value={'platform': 'fixture'}), \
+                 patch.object(metadata_package.subprocess, 'check_output', return_value='fixture compiler'):
+                before = metadata_package.identity(env)
+                (root / 'services/catalog/main.cpp').write_text('changed service')
+                self.assertEqual(before, metadata_package.identity(env))
+                (root / 'cmake/MetadataDependencies.cmake').write_text('changed dependency recipe')
+                self.assertNotEqual(before, metadata_package.identity(env))
+
+
+    def test_parallel_verification_retains_permission_and_byte_checks(self):
+        import metadata_package
+        with tempfile.TemporaryDirectory() as tmp:
+            kit, external, expected = self.fixture(Path(tmp))
+            for jobs in (1, 4):
+                self.assertTrue(metadata_package.verify(kit, expected, jobs))
+            artifact = kit / 'lib.a'
+            original = artifact.read_bytes()
+            times = artifact.stat()
+            artifact.chmod(0o644)
+            artifact.write_bytes(b'x' * len(original))
+            import os
+            os.utime(artifact, ns=(times.st_atime_ns, times.st_mtime_ns))
+            artifact.chmod(0o444)
+            for jobs in (1, 4):
+                self.assertFalse(metadata_package.verify(kit, expected, jobs))
+
+    def test_packaging_recipe_changes_reuse_only_a_matching_local_toolchain_tree(self):
+        import metadata_package
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / 'checkout'
+            base = checkout / '.deps/test-runner'
+            cache = root / 'cache'
+            kit, external, expected = self.fixture(root)
+            expected.update(toolchain={'compilers': {'CC': ['/cc', 'sha', 'v'], 'CXX': ['/cxx', 'sha', 'v']},
+                                      'build_type': 'Debug', 'sources': {'scripts/grpc-sources.json': 'pins', 'cmake/GrpcSource.cmake': 'old policy'}},
+                            iceberg=['revision', 'sha'], arrow={'sha256': 'fixed'})
+            (kit / 'package.json').chmod(0o644)
+            (kit / 'package.json').unlink()
+            native_package.seal(kit, expected)
+            cache.mkdir()
+            old = cache / 'old-recipe'
+            kit.rename(old)
+            build = base / 'metadata-packaging/old-recipe'
+            build.mkdir(parents=True)
+            (build / 'CMakeCache.txt').write_text('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(checkout / 'cmake/metadata-dependencies')
+                                                + '\nCMAKE_C_COMPILER:STRING=/cc\nCMAKE_CXX_COMPILER:STRING=/cxx\nCMAKE_BUILD_TYPE:STRING=Debug')
+            env = SimpleNamespace(root=checkout, base=base,
+                                  args=SimpleNamespace(metadata_dependency_cache=cache, build_jobs=2))
+            new = dict(expected, recipe_sha256='changed packaging recipe')
+            selected, _, _ = metadata_package.build_workspace(env, new, 'new-recipe')
+            self.assertEqual(selected, build)
+            policy_change = dict(new, toolchain=dict(new['toolchain'], sources={
+                'scripts/grpc-sources.json': 'pins', 'cmake/GrpcSource.cmake': 'new download policy'}))
+            selected, _, _ = metadata_package.build_workspace(env, policy_change, 'policy-change')
+            self.assertEqual(selected, build)
+            incompatible = dict(new, toolchain={'compiler': 'different'})
+            selected, _, _ = metadata_package.build_workspace(env, incompatible, 'different-recipe')
+            self.assertNotEqual(selected, build)

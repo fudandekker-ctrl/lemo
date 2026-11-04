@@ -20,8 +20,10 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 ## 构建与固定依赖
 
 ```sh
-python3 scripts/bootstrap_iceberg.py --compiler /opt/homebrew/opt/llvm/bin/clang++
-cmake --build build
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --list
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --environment-only --prepare-timeout 2400 --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
+python3 scripts/prepare_dev.py
 ```
 
 - iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`；源码 SHA-256 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`。
@@ -32,12 +34,12 @@ cmake --build build
 - macOS 必须配套 LLVM libc++、libc++abi **和 libunwind**，避免系统 `_Unwind_Resume` 与新异常运行库混用；独立构建已显式选择同套运行库并包含错误路径探针。基础公共模块在此构建中重新编译，不直接链接主构建的 C++17 静态库。
 - 许可证、NOTICE 和来源见 [第三方记录](../../../services/catalog/THIRD_PARTY.md)。不升级 DuckDB 或 PG。
 
-主构建不会隐式下载或编译 C++23 依赖。先 provision 独立服务，再运行主构建，使 CTest 注册集成测试。只有 macOS ARM64 是本次实际验证平台；Linux wheel/工具链配置不是已完成 Linux 运行验证。
+首次没有匹配依赖包时需要编译第三方库；示例将单条准备命令期限设为 2400 秒，不改变测试期限。有匹配包时按完整内容校验复用，耗时取决于机器和存储。主构建不会隐式下载或编译 C++23 依赖。metadata 服务由上述 runner 选择独立准备和构建；主工程制品由 prepare_dev 准备，组合测试由 runner 登记，不依赖手工配置顺序。只有 macOS ARM64 是本次实际验证平台；Linux wheel/工具链配置不是已完成 Linux 运行验证。
 
 ## 启动和使用
 
 ```sh
-.deps/metadata-build/cspark-metadata 127.0.0.1:0 /absolute/store
+.deps/test-runner/metadata-build/cspark-metadata 127.0.0.1:0 /absolute/store
 ```
 
 标准输出返回 `metadata=HOST:PORT`。同一 root 只有一个进程持有服务锁，进程内串行裁决提交、放弃和回收。不是 HA 或多主写服务。
@@ -49,7 +51,7 @@ cmake --build build
 ```
 
 ```sh
-./build/cspark metadata-create HOST:PORT local.default.orders create-orders /absolute/schema.txt
+./build/test-runner/cspark metadata-create HOST:PORT local.default.orders create-orders /absolute/schema.txt
 ```
 
 Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常驻 master。TM 不执行 SQL。
@@ -57,7 +59,7 @@ Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常
 正常编译使用 `CSPARK_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:0 /absolute/master \
+./build/test-runner/cspark coordinator-serve 127.0.0.1:0 /absolute/master \
   --metadata HOST:PORT --catalog-table orders=local.default.orders \
   --frontend-role ROLE
 # 按既有 pg_frontend.py init/start/bind 流程绑定 business.orders。
@@ -70,22 +72,22 @@ frontend 取得固定 Schema/head，提交时 master 按同一 Catalog revision 
 Catalog 和 TM 仍在同一个 `cspark-metadata` 进程，使用同一 SQLite 数据库；管理回执单独存于 `ice_management`，不改写 TM 操作状态。管理 API 是 trusted-cluster 协议 v1 的新增命令，旧读写客户端保持可用；新客户端使用新增命令需要配套新服务。
 
 ```sh
-./build/cspark metadata-catalog HOST:PORT list
-./build/cspark metadata-catalog HOST:PORT create analytics create-analytics
-./build/cspark metadata-catalog HOST:PORT describe analytics
-./build/cspark metadata-namespace HOST:PORT create analytics sales create-sales owner=finance
-./build/cspark metadata-namespace HOST:PORT replace analytics sales set-properties owner=data 'comment=monthly facts'
-./build/cspark metadata-namespace HOST:PORT list analytics
-./build/cspark metadata-namespace HOST:PORT describe analytics sales
-./build/cspark metadata-create HOST:PORT analytics.sales.orders create-orders /absolute/schema.txt
-./build/cspark metadata-tables HOST:PORT analytics sales
-./build/cspark metadata-describe HOST:PORT analytics.sales.orders
-./build/cspark metadata-exists HOST:PORT analytics.sales.orders
-./build/cspark metadata-namespace HOST:PORT create analytics empty create-empty
-./build/cspark metadata-namespace HOST:PORT drop analytics empty drop-empty
-./build/cspark metadata-catalog HOST:PORT create scratch create-scratch
-./build/cspark metadata-catalog HOST:PORT rename scratch renamed rename-scratch
-./build/cspark metadata-catalog HOST:PORT drop renamed drop-scratch
+./build/test-runner/cspark metadata-catalog HOST:PORT list
+./build/test-runner/cspark metadata-catalog HOST:PORT create analytics create-analytics
+./build/test-runner/cspark metadata-catalog HOST:PORT describe analytics
+./build/test-runner/cspark metadata-namespace HOST:PORT create analytics sales create-sales owner=finance
+./build/test-runner/cspark metadata-namespace HOST:PORT replace analytics sales set-properties owner=data 'comment=monthly facts'
+./build/test-runner/cspark metadata-namespace HOST:PORT list analytics
+./build/test-runner/cspark metadata-namespace HOST:PORT describe analytics sales
+./build/test-runner/cspark metadata-create HOST:PORT analytics.sales.orders create-orders /absolute/schema.txt
+./build/test-runner/cspark metadata-tables HOST:PORT analytics sales
+./build/test-runner/cspark metadata-describe HOST:PORT analytics.sales.orders
+./build/test-runner/cspark metadata-exists HOST:PORT analytics.sales.orders
+./build/test-runner/cspark metadata-namespace HOST:PORT create analytics empty create-empty
+./build/test-runner/cspark metadata-namespace HOST:PORT drop analytics empty drop-empty
+./build/test-runner/cspark metadata-catalog HOST:PORT create scratch create-scratch
+./build/test-runner/cspark metadata-catalog HOST:PORT rename scratch renamed rename-scratch
+./build/test-runner/cspark metadata-catalog HOST:PORT drop renamed drop-scratch
 ```
 
 `replace` **整体替换** Namespace 用户属性，不是增量合并；不传属性即清空。内部 `exists` 和影响存储位置的 `location` 不允许设置。Catalog 描述包含稳定 ID、名称、固定类型 `sqlite-iceberg`、warehouse、配置版本和 managed 标志；不支持配置任意外部连接器。配置版本在 Catalog 改名时递增。最后一个 Catalog 不允许卸载，避免服务重启隐式重建默认目录。Catalog 有 Namespace、表或事务证据时拒绝改名/卸载；Namespace 有表或读写证据时拒绝删除，无级联操作。
@@ -109,9 +111,9 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 SQLite COMMIT 错误保守报告 Unknown，网络失去响应也不能解释为失败。恢复必须先查结果。在**服务独占 root、请求串行、先前执行已经退出**的边界下，SQLite 原子日志没有回执即可确认该候选未发布，允许复用封存文件由上游库重新提交；不是对外部远程 SQL 连接器作相同保证。候选对象各自预留、同步并确认，旧候选保守保留。
 
 ```sh
-./build/cspark metadata-resume HOST:PORT /absolute/original-write-job
-./build/cspark metadata-abort HOST:PORT /absolute/original-write-job
-./build/cspark metadata-reclaim HOST:PORT /absolute/original-write-job
+./build/test-runner/cspark metadata-resume HOST:PORT /absolute/original-write-job
+./build/test-runner/cspark metadata-abort HOST:PORT /absolute/original-write-job
+./build/test-runner/cspark metadata-reclaim HOST:PORT /absolute/original-write-job
 ```
 
 resume 不重跑 SQL。已有回执直接确认原结果；已封存数据不需要原 Worker/master 文件。计算未完成且无完整交接记录时明确拒绝恢复，可由调用方放弃该操作；不会生成新身份盲目追加。服务提交成功后即使描述或回包失败，结果仍以持久化回执为准。

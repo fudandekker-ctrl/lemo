@@ -14,7 +14,7 @@ from run_tests import positive
 from test_environment import default_jobs
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
@@ -22,29 +22,45 @@ def main():
     parser.add_argument('--dependency-cache', type=Path)
     parser.add_argument('--dependency-archive', type=Path)
     parser.add_argument('--dependencies-only', action='store_true', help='Prepare the independent dependency kit without compiling cspark')
-    args = parser.parse_args()
+    parser.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast')
+    parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
+    parser.add_argument('--jobs', type=positive, default=default_jobs()[0])
+    parser.add_argument('--report-dir', type=Path, help='Exact report directory for the requested phase/composition')
+    parser.add_argument('--prepare-timeout', type=positive, default=900)
+    for name in ('duckdb-root', 'pg-deps', 'grpc-prefix', 'cache-from', 'pg-source-archive'):
+        parser.add_argument('--' + name, type=Path)
+    args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     report = Path('runs/dev-prepare') / uuid.uuid4().hex[:12]
     command = [sys.executable, str(root / 'scripts/run_tests.py'),
                '--tests', 'module_boundaries', '--prepare-target', 'cspark',
                '--prepare-target', 'cspark_pg', '--build-jobs', str(args.build_jobs),
                '--build-type', args.build_type, '--dependency-reuse', args.dependency_reuse,
-               '--report-dir', str(report)]
-    for name in ('dependency_cache', 'dependency_archive'):
+               '--report-dir', str(report), '--jobs', str(args.jobs),
+               '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
+    for name in ('dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
+                 'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
             command += ['--' + name.replace('_', '-'), str(getattr(args, name))]
     if args.dependencies_only:
-        command += ['--native-package-only']
+        if args.phase == 'build':
+            parser.error('--dependencies-only cannot be combined with --phase build')
     # Preview and prepare the same explicit artifact set. No engine tests or
     # Python/Java oracle packages are pulled into daily development setup.
     started = time.monotonic()
-    for mode in ('--list', '--prepare-only'):
-        result = subprocess.run([*command, mode], cwd=root)
+    phase = 'environment' if args.dependencies_only else args.phase
+    modes = {'all': ['--prepare-only'],
+             'environment': ['--environment-only'], 'build': ['--build-only']}[phase]
+    for mode in ['--list', *modes]:
+        invocation = list(command)
+        invocation[invocation.index('--report-dir') + 1] = (str(args.report_dir)
+            if args.report_dir and mode != '--list' else str(report) + '-' + mode[2:])
+        result = subprocess.run([*invocation, mode], cwd=root)
         if result.returncode:
             return result.returncode
-    scope = 'Native dependencies' if args.dependencies_only else 'Daily C++/PG artifacts'
+    scope = 'Native dependencies' if phase == 'environment' else 'Daily C++/PG artifacts'
     print('%s ready in %.1fs' % (scope, time.monotonic() - started), flush=True)
-    path = root / report / 'report.json'
+    path = root / (args.report_dir or (str(report) + '-' + modes[-1][2:])) / 'report.json'
     if path.is_file():
         result = json.loads(path.read_text())
         package = result.get('native_package', {})

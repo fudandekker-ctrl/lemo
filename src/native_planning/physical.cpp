@@ -101,7 +101,7 @@ struct NativePlanningSession::Impl {
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
         bool window_group_limit = false;
-        bool partial_groups = false;
+        bool partial_groups = false, composite_join_keys = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeOffsetContract> offset;
@@ -190,6 +190,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
+        else if (program->composite_join_keys) fragment = serialize_native_composite_join_fragment(encoding,body,program->broadcast);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
             serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);
@@ -260,8 +261,13 @@ bool builtin_bigint_add(const d::Expression &expression) {
     std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
     native_query_detail::EvaluationDemands evaluation;
+    std::set<const d::LogicalOperator *> separable_scalar_ancestors;
+    std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
+    std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
+    bool scalar_boundary_separation = true;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
+        scalar_boundary_separation = options.scalar_boundary_separation;
         window_group_limit_selector = options.window_group_limit_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
@@ -654,7 +660,9 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 auto left = value_ref(lhs, *op.children[0], parents[0], draft);
                 auto right = value_ref(rhs, *op.children[1], parents[1], draft);
                 spec.keys.push_back({left, right, condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ? p::EqualityMode::Ordinary : p::EqualityMode::NotDistinct});
-                spec.hash = hash(draft.plan().output(left.output).columns[left.ordinal]); break;
+                const auto &column=draft.plan().output(left.output).columns[left.ordinal];
+                if(spec.keys.size()==1) spec.hash=hash(column);
+                else { spec.hash.key_types.push_back(column.type); spec.hash.comparisons.push_back(column.comparison); }
             }
             if(spec.keys.empty() && join.join_type==d::JoinType::OUTER && !join.conditions.empty() &&
                 std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison() &&
@@ -1395,7 +1403,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
-            std::vector<d::unique_ptr<d::Expression> *> join_keys(2,nullptr);
+            std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
             const auto local_key=[](const d::Expression &expression,d::LogicalOperator &child) {
                 if (expression.IsVolatile() || expression.CanThrow()) return false;
                 const auto bindings=child.GetColumnBindings();
@@ -1406,8 +1414,8 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 });
                 return local && referenced;
             };
-            // Select one eligible equality just as JoinSpec does. Its residual
-            // predicates remain native; no expression CSE or predicate pushdown.
+            // Materialize every safe local equality in its existing order.
+            // Residual predicates remain native; no expression CSE or predicate pushdown.
             for (auto &condition:join.conditions) {
                 if (join.join_type==d::JoinType::MARK || join.join_type==d::JoinType::SINGLE) break;
                 if (!condition.IsComparison() ||
@@ -1417,23 +1425,28 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 if (!left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
                     !native_join_hash_type(left->GetReturnType(),true) ||
                     !local_key(*left,*op->children[0]) || !local_key(*right,*op->children[1])) continue;
-                join_keys[0]=&left; join_keys[1]=&right; break;
+                join_keys[0].push_back(&left); join_keys[1].push_back(&right);
             }
             d::BindingReplacementGraph inputs;
             bool changed=false;
             for (size_t side=0;side<2;++side) {
-                auto *selected=join_keys[side];
-                if (!selected || (*selected)->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) continue;
+                if(std::none_of(join_keys[side].begin(),join_keys[side].end(),[](const auto *selected){
+                    return (*selected)->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF;
+                })) continue;
                 const auto original=op->children[side]->GetColumnBindings();
                 const auto types=op->children[side]->types;
                 const auto table=binder.GenerateTableIndex();
                 d::vector<d::unique_ptr<d::Expression>> expressions;
                 for (size_t i=0;i<original.size();++i)
                     expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i],original[i]));
-                auto &key=*selected; const auto type=key->GetReturnType();
-                const d::ColumnBinding slot(table,d::ProjectionIndex(expressions.size()));
-                expressions.push_back(std::move(key));
-                key=d::make_uniq<d::BoundColumnRefExpression>(type,slot);
+                for(auto *selected:join_keys[side]) {
+                    auto &key=*selected;
+                    if(key->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) continue;
+                    const auto type=key->GetReturnType();
+                    const d::ColumnBinding slot(table,d::ProjectionIndex(expressions.size()));
+                    expressions.push_back(std::move(key));
+                    key=d::make_uniq<d::BoundColumnRefExpression>(type,slot);
+                }
                 auto projection=d::make_uniq<d::LogicalProjection>(table,std::move(expressions));
                 projection->children.push_back(std::move(op->children[side]));projection->ResolveOperatorTypes();
                 const auto projected=projection->GetColumnBindings();
@@ -2007,6 +2020,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         return node->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && state_aggregate_eligible(node->Cast<d::LogicalAggregate>());
     }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
+        const auto output = build_node(op,draft,std::move(path));
+        built_outputs[&op] = output;
+        return output;
+    }
+    p::OutputRef build_node(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path) {
         if (path.size() > 256) unavailable("native region depth limit");
         if(op.type==d::LogicalOperatorType::LOGICAL_GET && op.children.empty()) {
             const auto sources=native_fragment_sources(op);
@@ -2059,7 +2077,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
              op.type==d::LogicalOperatorType::LOGICAL_UNION || op.type==d::LogicalOperatorType::LOGICAL_INTERSECT ||
              op.type==d::LogicalOperatorType::LOGICAL_EXCEPT) &&
             !owns_subquery_expression(op);
-        if (!subquery_consumer && native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+        if (!subquery_consumer && !separable_scalar_ancestors.count(&op) && native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
             ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER) ||
                 owns_subquery_expression(op)))
@@ -2245,14 +2263,14 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
             require(range.role == (spec.phase==p::BoundsPhase::Partial?NativeRangeRole::PartialBounds:
                 spec.phase==p::BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
-                range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
+                range.sampled==(spec.algorithm==p::BoundsAlgorithm::SampledRangeV1) && range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         } else {
             const auto &spec = dynamic_cast<const p::RangeRouteNode &>(*request.selected_node).parameters();
             const auto &columns = request.node.outputs[0].columns;
             const auto bucket = std::find_if(columns.begin(),columns.end(),[&](const p::PhysicalColumn &c) { return c.value == spec.bucket_output; });
             require(bucket != columns.end() && range.role == NativeRangeRole::Route && range.data_port == request.node.inputs[0].port &&
-                range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
+                range.sampled==spec.sampled && range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
                 "Range Route role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         }
@@ -2618,7 +2636,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     auto &query = proxy_queries[side];
                     replacements.push_back({info.inputs[side].proxy, std::move(query)});
                 }
-                rebind_native_fragment_inputs(*connection, body, replacements);
+                rebind_native_fragment_inputs(*connection, body, replacements,request.range && request.range->sampled);
             } else {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
@@ -2801,7 +2819,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(!request.public_result && body.root->types.size() == data_width + 2 &&
                 request.inputs.size() == 2 && request.inputs[1].columns.size() == 2,
                 "Range Route borrowed Bounds output dimensions differ");
-            for (size_t i = 0; i < 2; ++i)
+            if(request.range->sampled)require(body.root->types[data_width]==d::LogicalType::BLOB &&
+                body.root->types[data_width+1].EqualsIncludingCollation(computational_type(request.inputs[1].columns[0])),
+                "sampled Range key/boundary batch types differ");
+            else for (size_t i = 0; i < 2; ++i)
                 require(body.root->types[data_width+i].EqualsIncludingCollation(computational_type(request.inputs[1].columns[i])),
                     "Range Route borrowed Bounds computational type differs");
         }
@@ -2816,7 +2837,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         body.types = body.root->types; body.names.clear();
         for (size_t i = 0; i < (range_route ? data_width : request.output_schema.size()); ++i)
             body.names.emplace_back(request.output_schema[i].name);
-        if (range_route) { body.names.emplace_back("__range_low"); body.names.emplace_back("__range_high"); }
+        if (range_route) { body.names.emplace_back(request.range->sampled?"__range_key":"__range_low"); body.names.emplace_back(request.range->sampled?"__range_bounds":"__range_high"); }
         // Session proxy identities name immutable region templates. Wire ports
         // belong to this fragment only; rebuilding on a fresh connection keeps
         // port 1 reusable without replacing another template's source contract.
@@ -2839,7 +2860,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             local_inputs.push_back({original,
                 encoding_connection.TableFunction(native_source_function(port))->GetQueryNode()});
         }
-        rebind_native_fragment_inputs(encoding_connection, body, local_inputs);
+        rebind_native_fragment_inputs(encoding_connection, body, local_inputs,request.range && request.range->sampled);
         for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
         auto program = std::make_shared<TaskProgram>();
         program->body = std::move(body);
@@ -2868,6 +2889,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(request.partition_keys==expected,"set request changed selected partition keys");
         }
         program->hash_lineage = request.hash_lineage;
+        program->composite_join_keys=(request.kind==p::PhysicalNodeKind::HashPartitionedJoin ||
+            request.kind==p::PhysicalNodeKind::BroadcastJoin) && request.partition_keys.size()>2;
         program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();
         program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
@@ -3012,8 +3035,23 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         select_window_limits(*logical.root);
         closed_grouping_outputs=public_bindings;
         evaluation = native_query_detail::evaluation_demands(*logical.root);
+        if (scalar_boundary_separation) {
+            auto selection = closed_builder().separable_scalar_ancestors(*logical.root);
+            separable_scalar_ancestors = std::move(selection.ordinary);
+            native_inline_dependencies = std::move(selection.inline_dependencies);
+        }
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
+        std::vector<p::NativeEvaluationDependency> dependencies;
+        std::set<std::pair<p::NodeId,p::NodeId>> unique_dependencies;
+        for (const auto &edge : native_inline_dependencies) {
+            const auto producer = built_outputs.find(edge.first), consumer = built_outputs.find(edge.second);
+            if (producer == built_outputs.end() || consumer == built_outputs.end())
+                throw p::EvaluationBoundaryUnavailable("native evaluation path was absorbed by another computation");
+            const auto a = producer->second.node, b = consumer->second.node;
+            if (a != b && unique_dependencies.emplace(a,b).second) dependencies.push_back({a,b});
+        }
+        result.set_native_evaluation_dependencies(std::move(dependencies));
         p::ResultContract contract;
         contract.root = root;
         contract.ordering = semantic_order[root];

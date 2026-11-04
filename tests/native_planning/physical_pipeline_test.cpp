@@ -14,6 +14,7 @@
 #include "exchange_reuse_contracts.hpp"
 #include "exchange_reuse_recovery.hpp"
 #include "evaluation_demand_contracts.hpp"
+#include "scalar_boundary_contracts.hpp"
 #include "optimizer_input_audit.hpp"
 #include "source_statistics_contracts.hpp"
 #include "state_codec_contracts.hpp"
@@ -571,6 +572,69 @@ struct Scenario {
     NativePlanningOptions options;
     std::string expected_error = {};
 };
+// One uncorrelated scalar filter under an ordinary grouping. The right input
+// is selected by the fixture, never by SQL text/table-name recognition.
+NativeQuery scalar_boundary_query(const TableCatalog &tables, const std::string &rhs, bool finite = false) {
+    auto query = test::join_query_fixture(tables, "l", rhs);
+    auto inner = query.native_blocks[0];
+    inner.parent = 2;
+    inner.inputs = {inner.inputs[1]};
+    inner.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; inner.join_root = 1;
+    inner.filter = comparison_expression("=", bind_column(1,"r",inner.inputs[0].schema,"k"), integer_expression(1));
+    inner.projections = {{"n",bind_column(1,"r",inner.inputs[0].schema,"v")}};
+    inner.output_schema = {{1,"n",{TypeKind::BigInt},true}};
+    auto outer = query.native_blocks[0];
+    outer.inputs.resize(1); outer.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; outer.join_root = 1;
+    outer.subqueries = {{NativeQuerySubqueryKind::Scalar,1,{}}};
+    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    reference.name = "__cspark_native_subquery"; reference.integer = 1;
+    outer.filter = comparison_expression("=",test::query_column(query,1,"k"),std::make_shared<const BoundExpression>(reference));
+    const auto key = test::query_column(query,1,"k");
+    outer.aggregation = true; outer.groups = {key};
+    outer.aggregates = {{"sum",{TypeKind::Double},{cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})}}};
+    outer.projections = {{"k",key},{"total",test::aggregate_reference({TypeKind::Double},1)}};
+    outer.output_schema = {{1,"k",{TypeKind::BigInt},true},{2,"total",{TypeKind::Double},true}};
+    if (finite) { inner.has_slice = true; inner.limit = 1; }
+    query.native_blocks = {inner,outer}; query.native_root = 2; query.native_query_version = 20;
+    return query;
+}
+void verify_native_evaluation_dependencies(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query = test::scan_query_fixture("l",tables.at("l"));
+    test::query_outputs(query,{{"value",arithmetic_expression(ExpressionKind::Add,
+        test::query_column(query,1,"v"),integer_expression(1))}});
+    auto narrow = build_native_physical_query(query,tables);
+    p::NodeId source;
+    for (const auto &entry : narrow.plan.plan().nodes())
+        if (entry.second->kind() == p::PhysicalNodeKind::Source) source = entry.first;
+    const auto consumer = narrow.plan.plan().result().root.node;
+    check(bool(source) && source != consumer,"evaluation dependency fixture lost its real unary computation");
+    narrow.plan.set_native_evaluation_dependencies({{source,consumer}});
+    auto copy = narrow.plan.clone();
+    check(copy.plan().native_evaluation_dependencies().size() == 1,"clone dropped native evaluation dependency");
+    auto prepared = p::prepare_physical_plan(std::move(copy));
+    check(prepared.plan().native_evaluation_dependencies().size() == 1,"preparation dropped native evaluation dependency");
+    auto partitions = p::lower_physical_partitions(prepared);
+    const auto accepted = p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        return encode_native_region(*narrow.session,request);
+    });
+    check(!accepted.execution.stages.empty(),"native-inline dependency rejected an ordinary narrow region");
+    auto wide = build_native_physical_query(test::join_query_fixture(tables,"l","r"),tables);
+    p::NodeId join, parent;
+    for (const auto &entry : wide.plan.plan().nodes())
+        if (entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin) {
+            join = entry.first; parent = entry.second->inputs().front().producer.node;
+        }
+    check(bool(join) && bool(parent),"wide evaluation dependency fixture lost its Join");
+    wide.plan.set_native_evaluation_dependencies({{parent,join}});
+    auto checked = p::prepare_physical_plan(std::move(wide.plan));
+    auto shuffles = p::lower_physical_partitions(checked);
+    bool rejected = false; size_t encoded = 0;
+    try { (void)p::lower_physical_stages(checked,shuffles,[&](const p::FragmentRequest &request) {
+        ++encoded; return encode_native_region(*wide.session,request);
+    }); } catch (const p::EvaluationBoundaryUnavailable &) { rejected = true; }
+    check(rejected && !encoded,"unsafe evaluation boundary was not refused before native encoding/dispatch");
+}
 void verify_fragment_local_ports(const TableCatalog &tables) {
     namespace p = cspark::physical;
     auto query = test::scan_query_fixture("l", tables.at("l"));
@@ -1558,7 +1622,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
             dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
             build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
             dynamic_cast<const p::RangeBoundsNode &>(build.plan.plan().node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
-            "Range boundary construction gathers original rows instead of local extrema");
+            "Range boundary construction gathers original rows instead of local samples");
     }
     auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
     auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
@@ -1572,6 +1636,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
             forged = request; forged.range->key_type_identity += ":forged"; reject(forged);
             forged = request; forged.range->keys[0].column_index = 99; reject(forged);
             forged = request; forged.range->data_port += 17; reject(forged);
+            forged = request; forged.range->sampled=!forged.range->sampled; reject(forged);
             forged = request; forged.selected_node.reset(); reject(forged);
         }
         auto encoded=encode_native_region(*build.session,request);
@@ -2569,6 +2634,17 @@ void union_local_contracts(const TableCatalog &tables) {
     check(fragment.format_version==23 && native_task_protocol(fragment)==32 && fragment.partitioning.scope==NativePartitionScope::UnionLocal,
         "multi-input Union lost its versioned local proof");
     check(encode_native_task_fragment(decode_native_task_fragment(encode_native_task_fragment(fragment)))==encode_native_task_fragment(fragment),"Union fragment codec changed proof");
+    {
+        auto declared = fragment;
+        declared.state_codec = true;
+        const auto decoded = decode_native_task_fragment(encode_native_task_fragment(declared));
+        check(decoded.state_codec, "Union lost column boundary capability on wire");
+        bool rejected = false;
+        try { duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+            (void)restore_native_task_plan(connection, decoded); }
+        catch (const std::exception &) { rejected = true; }
+        check(rejected, "Union trusted a forged column boundary capability");
+    }
     for(unsigned mode=0;mode<3;++mode) {
         auto bad=fragment;
         if(mode==0)bad.format_version=6;
@@ -2866,6 +2942,7 @@ int main(int argc,char **argv) {
                 if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
+                    verify_composite_join_execution(root,first,second,db);
                     verify_broadcast_hash_retention(tables,root,first,second,db,left);
                 } else if(group=="adaptive-skew") {
                     verify_runtime_skew(root,first,second,db);
@@ -2925,6 +3002,8 @@ int main(int argc,char **argv) {
         if (pipeline_group == "joins") scenarios = make_pipeline_joins_scenarios(tables,root,db,left,right);
         else if (pipeline_group == "ordering") {
             verify_range_batch_contracts(db);
+            verify_sampled_range_batch_contracts(db);
+            verify_sampled_range_phases();
             scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
         }
         else if (pipeline_group == "global-window-state-exclude" || pipeline_group == "global-window-ordered-states")

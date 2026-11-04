@@ -60,6 +60,9 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
     for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")})for(bool suffix:{false,true}) {
         auto q=test::scan_query_fixture(source,tables.at(source));
         NativeQueryWindow w;w.function="sum";w.type={TypeKind::Decimal,38,0};w.arguments={test::query_column(q,1,"v")};
+        // ROWS with only k leaves distinct v peers unordered. A new legal
+        // Range layout may choose another peer order than the local oracle.
+        // Use a complete semantic order before comparing exact row bags.
         w.order={{test::query_column(q,1,"k"),false,false},{test::query_column(q,1,"v"),false,false}};
         w.start=suffix?NativeWindowBoundary::CurrentRow:NativeWindowBoundary::UnboundedPreceding;
         w.end=suffix?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;

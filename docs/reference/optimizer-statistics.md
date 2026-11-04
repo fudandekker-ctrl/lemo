@@ -20,12 +20,20 @@
 
 | 消费层 | 当前使用的信息 | 边界 |
 |---|---|---|
-| DuckDB 规划代理 | rows_known=true 的来源总行数 | 只提供 estimated cardinality，不提供分布或最大行数证明 |
+| DuckDB 规划代理 | rows_known=true 的来源总行数及可靠类型化列范围 | 行数仅为 estimated cardinality；列范围供原生优化器证明谓词/空 Join，不提供 NULL 性、分布或最大行数证明 |
 | 分布式 PhysicalPlan | 独立已知的 rows、stored bytes，以及匹配字段的 average_width | 按下节规则生成可选规模估计；不是 Hash 内存或网络流量保证 |
 | 自动广播 | 合法侧的可选规模 bytes | 未知侧不参与，关闭自动规则或没有合格候选时保持保守方案 |
 | AQE | 已验收、选中且代际有效的 Attempt 输出 rows/bytes | 不提供 Shuffle 列统计，不改变输出选择权威 |
 
-来源的 NDV、NULL、min/max、常见值等仍按来源合同保存和校验；当前原生桥接未将它们整体注册为 DuckDB 列统计，也未实现以这些指标为输入的通用关系选择率传播。直方图、联合 NDV、相关性和可合并 sketch 尚未实现。不能从统计字段存在推断 Filter 选择率、Join 中间 NDV、聚合组数或 CPU/I/O 成本已可估算。
+来源的 NDV、NULL、常见值等仍按来源合同保存和校验；当前原生桥接未将它们整体注册为 DuckDB 列统计，也未实现以这些指标为输入的通用关系选择率传播。直方图、联合 NDV、相关性和可合并 sketch 尚未实现。不能从统计字段存在推断 Filter 选择率、Join 中间 NDV、聚合组数或 CPU/I/O 成本已可估算。
+
+## 固定来源到 DuckDB 的列范围交接
+
+native_planning 在来源绑定时，按字段 ID、完整类型及物理列布局，将固定来源的可靠非 NULL 范围注册到当前编译连接的 TableFunction `statistics` 回调。仅接纳范围完整、`range_exact` 有效、证据可用且来源为 ParquetFooter/FullScan/Derived 的整袋统计；Unknown/Provided、部分或非法范围及未支持类型保持未知。当前范围类型沿 `statistics_valid_range`，不将浮点/DECIMAL 转成整数或 DOUBLE。范围不提供 NULL 性、精确计数或新的上界证明。
+
+DuckDB 原生优化器负责范围传播、谓词简化和永不匹配 Join 的空结果裁剪；桥接层不改 Join 条件、求值顺序或 AQE。统计属于固定输入的编译证据，不进入 NativeFragmentSource/Task 线协议；同一连接的计划复制保留它，其他连接和 schema-only 注册不取得其他连接的范围，冲突注册拒绝。已有来源快照/Schema 校验继续先于绑定，字段重排按实际物理序号交接，不能将整来源统计附给任意 Task 分片。
+
+实际核对固定 DuckDB v2.0.0 的 `TableFunction::statistics`、`StatisticsPropagator::PropagateStatistics(LogicalGet/LogicalJoin)`、`propagate_comparison.cpp`、`NumericStats::CreateUnknown/SetMin/SetMax`，以及 `statistics_early_join_range.test`、`statistics_join.test` 和 `test_throwing_filter_pushdown.test`。采用原生统计消费和空 Join 裁剪；保留 C++ 固定来源、连接状态和现有执行协议，未修改内核或运行上游套件。列范围也会激活原生整数压缩。已有闭合区域的输入准入仅对 `CMHelper::CreateDefaultStatsAwareCast` 产生、由 `CMUtils::GetExpressionType` 核对内部 bind/deserialize 身份、单个本层字段输入且输入输出均为整数的 CAST 认可其原生范围证明，保留计算原样，不将其误收成普通危险 CAST 的单任务域；用户显式 CAST、算术及其他 CM 变体不获得该资格。另实际核对 `compressed_materialization.cpp` 的统计感知 CAST 构造及 `compressed_materialization_utils.cpp` 的身份标记和禁止用户绑定路径。统计裁剪产生的类型化 EmptyResult 沿现有 EmptyNode 作为闭合区域的完整输入交接，保留 MARK 等子查询的原 probe 分区域，不将空 build 误作缺失输入或改写 Join。缺乏范围证明时，不承诺无匹配 Join 避免比较侧表达式溢出；真正执行的溢出仍由原生内核报告。
 
 ## 原生物理计划的统计交接
 

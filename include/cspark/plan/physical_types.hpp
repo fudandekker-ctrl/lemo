@@ -229,6 +229,15 @@ public:
     explicit PhysicalCapabilityUnavailable(const std::string &message)
         : std::logic_error("physical_capability_unavailable: " + message) {}
 };
+// Optional native-boundary selection was legal only if these computations stayed
+// in one native region. This refusal occurs before dispatch, never at runtime.
+class EvaluationBoundaryUnavailable : public PhysicalCapabilityUnavailable {
+public:
+    explicit EvaluationBoundaryUnavailable(const std::string &message) : PhysicalCapabilityUnavailable(message) {}
+};
+struct NativeEvaluationDependency {
+    NodeId producer, consumer;
+};
 
 struct SourceSpec { SourceId source; };
 struct EmptySpec {};
@@ -376,7 +385,7 @@ struct WindowGroupLimitSpec {
     SortKeys order;
     std::string function;
 };
-enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1 };
+enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1, SampledRangeV1 };
 enum class BoundsPhase { Direct, Partial, Final };
 struct BoundsSpec {
     BoundsId bounds;
@@ -385,7 +394,7 @@ struct BoundsSpec {
     BoundsAlgorithm algorithm = BoundsAlgorithm::ExistingNativeRangeV1;
     BoundsPhase phase = BoundsPhase::Direct;
 };
-struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; };
+struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; bool sampled = false; };
 struct SharedSpec { SharedId shared; bool complete_production = true; };
 struct SharedReadSpec { SharedId shared; uint64_t occurrence = 0; };
 enum class SingleRegionReason { SourceFree, ClosedEvaluation, ClosedNativeRegion };

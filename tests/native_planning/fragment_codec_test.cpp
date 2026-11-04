@@ -411,6 +411,130 @@ void distribution_contracts() {
     fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
 }
 
+void composite_join_contracts() {
+    using namespace cspark;
+    for(unsigned kind:{0u,1u,2u,3u}) for(bool null_safe:{false,true}) for(bool repeated:{false,true}) {
+        d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+        execute(owner,"PRAGMA disable_optimizer");
+        NativeTaskSource left{1,"tuple-left",{{1,"k",{TypeKind::BigInt},true},
+            {2,"v",{TypeKind::Varchar},true},{3,"p",{TypeKind::BigInt},true}}};
+        auto right=left;right.port=2;right.identity="tuple-right";
+        for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
+        const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
+        const std::string join=kind==1?" LEFT JOIN ":kind==2?" RIGHT JOIN ":kind==3?" FULL JOIN ":" JOIN ";
+        const auto condition="a.k=b.k AND a.v"+equality+"b.v AND a.p<=b.p"+(repeated?" AND a.k=b.p":"");
+        auto graph=plan_native_query(owner,parse(owner,"SELECT a.k,a.v,a.p AS lp,b.p AS rp FROM cspark_fragment_input_1() a"+
+            join+"cspark_fragment_input_2() b ON "+condition));
+        const auto fragment=serialize_native_composite_join_fragment(owner,graph);
+        require(fragment.composite_join_keys && fragment.partitioning->keys.size()==(repeated?6u:4u),
+            "composite Join lost ordered key tuples");
+        const auto legacy=serialize_native_fragment(owner,graph);
+        require(legacy.partitioning->keys.size()==2,"legacy Join format silently changed key interpretation");
+        const auto sources=native_fragment_sources(*graph.root);
+        for(const auto &source:sources)register_native_fragment_source(receiver,source);
+        const std::string l="SELECT * FROM (VALUES (1::BIGINT,'x',2::BIGINT),(1,'y',3),(1,NULL,4),(1,'x',2),(NULL,'x',5)) t(k,v,p)";
+        const std::string r="SELECT * FROM (VALUES (1::BIGINT,'x',2::BIGINT),(1,'x',7),(1,'y',1),(1,NULL,9),(NULL,'x',10)) t(k,v,p)";
+        const auto inputs=[&]{std::vector<NativeFragmentInput> values;for(const auto &source:sources)
+            values.push_back({source,query(receiver,source.port==1?l:r)});return values;};
+        const auto run=[&](const NativeFragment &value){auto root=restore_native_fragment(receiver,value,inputs());
+            auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            auto values=collect(*result);std::sort(values.begin(),values.end());return values;};
+        auto expected=collect(*receiver.Query("SELECT a.k,a.v,a.p,b.p FROM ("+l+") a"+join+"("+r+") b ON "+condition));
+        std::sort(expected.begin(),expected.end());
+        require(run(fragment)==expected,"composite Join changed NULL/residual/duplicate bag");
+        if(kind!=3) {
+            const auto roles=kind==2?NativeBroadcastJoin{1,2}:NativeBroadcastJoin{2,1};
+            const auto broadcast=serialize_native_composite_join_fragment(owner,graph,roles);
+            require(run(broadcast)==expected,"composite Broadcast Join changed bag");
+        }
+        auto wrong=fragment;wrong.composite_join_keys=false;
+        fails([&]{(void)run(wrong);},"Join capability mismatch");
+        const auto width=fragment.partitioning->keys.size()/2;
+        wrong=fragment;std::swap(wrong.partitioning->keys[width],wrong.partitioning->keys[width+1]);
+        fails([&]{(void)run(wrong);},"partition contract mismatch");
+        wrong=fragment;wrong.partitioning->keys.pop_back();
+        fails([&]{(void)run(wrong);},"partition contract mismatch");
+        auto output_schema=native_intermediate_schema(graph.types);
+        for(size_t i=0;i<output_schema.size();++i)output_schema[i].name=fragment.names[i];
+        auto wire=native_task_fragment(fragment,{left,right},std::move(output_schema));
+        require(wire.format_version==51 && native_task_protocol(wire)==62,"composite tuple lost Task62 gate");
+        const auto encoded=encode_native_task_fragment(wire);
+        require(encode_native_task_fragment(decode_native_task_fragment(encoded))==encoded,"composite tuple wire roundtrip");
+        auto forged=wire;std::swap(forged.partitioning.keys[width],forged.partitioning.keys[width+1]);
+        fails([&]{validate_native_task_fragment(forged);},"tuple position/type mismatch");
+        forged=wire;forged.format_version=17;
+        fails([&]{validate_native_task_fragment(forged);},"key count");
+        forged=wire;forged.partitioning.keys[width].port=1;
+        fails([&]{validate_native_task_fragment(forged);},"tuple sides overlap");
+    }
+}
+
+void preserved_join_lineage_contracts() {
+    using namespace cspark;
+    struct Scenario { const char *sql; bool right,semi,full; };
+    for (bool null_safe : {false,true}) for (const auto scenario : {
+            Scenario{"JOIN",false,false,false}, Scenario{"LEFT JOIN",false,false,false},
+            Scenario{"RIGHT JOIN",true,false,false}, Scenario{"SEMI JOIN",false,true,false},
+            Scenario{"ANTI JOIN",false,true,false}, Scenario{"RIGHT SEMI JOIN",true,true,false},
+            Scenario{"RIGHT ANTI JOIN",true,true,false}, Scenario{"FULL JOIN",false,false,true}}) {
+        d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
+        execute(owner,"PRAGMA disable_optimizer");
+        NativeTaskSource left{1,"preserved-left",{{1,"k",{TypeKind::BigInt},true}}};
+        NativeTaskSource right{2,"preserved-right",left.schema};
+        for (const auto &source : {left,right}) register_native_fragment_source(owner,native_source_definition(source));
+        const std::string select=scenario.semi?(scenario.right?"b.k":"a.k"):"a.k,b.k";
+        const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
+        const bool right_existence=scenario.right && scenario.semi;
+        const std::string body=std::string(right_existence?"JOIN":scenario.sql)+" cspark_fragment_input_2() b ON a.k"+equality+"b.k";
+        auto graph=plan_native_query(owner,parse(owner,"SELECT "+select+" FROM cspark_fragment_input_1() a "+body));
+        // RIGHT_SEMI/ANTI are optimizer-produced forms, not parser syntax.
+        if(right_existence) {
+            auto *join=graph.root.get();
+            while(join->children.size()==1) join=join->children.front().get();
+            require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN,"right existence fixture lost Join");
+            join->Cast<d::LogicalComparisonJoin>().join_type=std::string(scenario.sql)=="RIGHT SEMI JOIN"?
+                d::JoinType::RIGHT_SEMI:d::JoinType::RIGHT_ANTI;
+            graph.root->ResolveOperatorTypes();graph.types=graph.root->types;
+        }
+        if (scenario.full) {
+            fails([&]{(void)serialize_native_hash_lineage_fragment(owner,graph);},"no direct retained output");
+            continue;
+        }
+        const auto fragment=serialize_native_hash_lineage_fragment(owner,graph);
+        const bool inner=std::string(scenario.sql)=="JOIN";
+        require(fragment.preserved_join_lineage==!inner,"preserved Join capability not selected precisely");
+        require(fragment.output_lineage.size()==(inner?2u:1u),"Join advertised NULL-extended or missing lineage");
+        if (!inner) require(fragment.output_lineage.front().source.port==(scenario.right?2u:1u),
+            "Join lineage came from unpreserved side");
+        const auto sources=native_fragment_sources(*graph.root);
+        for(const auto &source:sources) register_native_fragment_source(receiver,source);
+        const std::string l="SELECT * FROM (VALUES (1::BIGINT),(2),(2),(NULL)) x(k)";
+        const std::string r="SELECT * FROM (VALUES (2::BIGINT),(3),(NULL)) x(k)";
+        const auto inputs=[&]{std::vector<NativeFragmentInput> values;
+            for(const auto &source:sources) values.push_back({source,query(receiver,source.port==1?l:r)});
+            return values;};
+        const auto run=[&](const NativeFragment &value){auto root=restore_native_fragment(receiver,value,inputs());
+            auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            auto values=collect(*result);std::sort(values.begin(),values.end());return values;};
+        const auto oracle=right_existence?"SELECT b.k FROM ("+r+") b "+
+            (std::string(scenario.sql)=="RIGHT SEMI JOIN"?"SEMI JOIN":"ANTI JOIN")+" ("+l+") a ON a.k"+equality+"b.k":
+            "SELECT "+select+" FROM ("+l+") a "+scenario.sql+" ("+r+") b ON a.k"+equality+"b.k";
+        auto expected=collect(*receiver.Query(oracle));std::sort(expected.begin(),expected.end());
+        require(run(fragment)==expected,"preserved Join proof changed unmatched/NULL/duplicate bag");
+        if(!inner) {
+            auto old=fragment;old.preserved_join_lineage=false;
+            fails([&]{(void)run(old);},"lineage differs");
+            auto forged=fragment;forged.output_lineage.front().source.port=scenario.right?1:2;
+            fails([&]{(void)run(forged);},"lineage differs");
+        }
+        if (!scenario.right || !scenario.semi) {
+            const uint32_t probe=scenario.right?2:1,build=scenario.right?1:2;
+            const auto broadcast=serialize_native_broadcast_fragment(owner,graph,{build,probe},true);
+            require(run(broadcast)==expected,"preserved broadcast proof changed result bag");
+        }
+    }
+}
+
 void join_key_capability_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -877,6 +1001,8 @@ int main() {
         rejection_contracts();
         distribution_contracts();
         join_key_capability_contracts();
+        preserved_join_lineage_contracts();
+        composite_join_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
         codec_topn_contracts();

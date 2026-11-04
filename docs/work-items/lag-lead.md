@@ -1,6 +1,6 @@
 # LAG / LEAD 基础能力与分支原始 LocalPlan v40
 
-main集成采用LocalPlan v45，保留main v40–v44类型编码；本文下述v40及测试结果属于来源分支原制品。旧分支v40窗口计划不能与main同版本类型计划混用，实际合并与未复验限制见[集成记录](operator-extension-main-integration.md)。
+main集成采用LocalPlan v45，保留main v40–v44类型编码；本文下述v40及测试结果属于来源分支原制品。旧分支v40窗口计划不能与main同版本类型计划混用，当前支持边界见[SQL 能力矩阵](../development/capabilities.md)，不能把来源制品结果当作后续重编号制品的重新验收。
 
 基线 `564030e`，分支 `codex/operator-extension`。沿 PG → adapter → C++ master → Worker/DuckDB 的原链路补齐基线九类公共类型上的 LAG/LEAD，不包含 FIRST_VALUE 等其他函数、性能优化或新公共类型。
 

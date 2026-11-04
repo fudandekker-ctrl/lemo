@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v59（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v62（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -18,11 +18,11 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v59 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v62 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v10 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 59 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 62 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -481,7 +481,7 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 
 固定构建 `cspark-native-13` 保留图格式19和既有 Range 角色/端口/桶域字段，明确区分两种输出：Route 的 DuckDB 图仅投影原始数据列及来自完整 Broadcast 的低/高边界两列；Shuffle Writer 消费该原生批次，以数据键和固定方向/NULL 合同批量生成 BIGINT 桶号。写出的 Schema 为原始数据列加末尾桶列，不写低/高边界列。`bucket_column` 表示 Writer 的输出槽位，不再指向 DuckDB 桶表达式。
 
-编译/恢复分别严格核对原生数据与边界列的来源绑定、类型、列序以及存储 Schema，禁止旧私有路由标量函数。Route 原生输出宽度为存储宽度加1，差异只能来自已声明的两列边界→一列桶号适配；不放宽其他片段的输出一致性。新固定 build 拒绝旧片段/文件混用。Bounds 仍为原生全局 MIN/MAX，Sort 仍在完整单桶域内由 DuckDB 排序；Shuffle/Attempt 发布及恢复合同不变。
+编译/恢复分别严格核对原生数据与边界列的来源绑定、类型、列序以及存储 Schema，禁止旧私有路由标量函数。Route 原生输出宽度为存储宽度加1，差异只能来自已声明的两列边界→一列桶号适配；不放宽其他片段的输出一致性。新固定 build 拒绝旧片段/文件混用。旧格式 Bounds 仍为原生全局 MIN/MAX，Sort 仍在完整单桶域内由 DuckDB 排序；Shuffle/Attempt 发布及恢复合同不变。
 
 <a id="retired-skew"></a>
 ### Task v27 / 图格式18（已退役）
@@ -514,7 +514,9 @@ ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选
 
 scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
 
-UnionLocal 可读取独立 Source，或经过完整父任务域覆盖/同 Task ID/单父分区证明的 Narrow 输入；后者用于含共享引用的逐分区 Union；父域可为输出域的子集，缺失分支显式使用带类型的空 Source，不能伪造父块或复制父求值。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
+格式23/24的 `state_codec` 是列边界类型适配能力，与 Union 分区能力正交，不表示 Union 执行聚合。生成、编解码和恢复须保留该标记；Worker 根据恢复后的实际原生树重新核对类型能力和 Union 结构。普通值与聚合状态列均沿现有列契约处理，不能仅凭该标记接纳不兼容的类型、状态布局或非法算子；Union 不解释或合并状态，不增加逐行编码或 Shuffle。native-14 构建围栏拒绝旧实现混用。设计对照 Spark v4.0.1 `UnionExec` 的行/列批次联合与 `UnionRDD` 的窄依赖；DuckDB 类型与状态布局继续由固定原生引擎拥有。
+
+UnionLocal 可读取独立 Source，或经过完整父任务域覆盖/同 Task ID/单父分区证明的 Narrow 输入；后者用于含共享引用的逐分区 Union；父域可为输出域的子集，缺失分支显式使用带类型的空 Source，不能伪造父块或复制父求值。不得以仅有相同分区数量替代父分区对应证明；固定 native-14 构建围栏拒绝旧 Worker 混用。
 
 ExecutionPlan 不接纳 read_group、Shuffle／Gather，也不据此接通任意共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。同域共享 Union 使用逐分区对应；其余 Union 保留逐分支拼域，Task 变体和恢复权威保持既有合同。
 
@@ -554,6 +556,18 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 
 区域图含1至128个计算（Union 的某个任务分支可只有根计算），外部端口与 payload 继续遵守既有128端口/1MiB上限。超过能力明确拒绝，不自动退回逐算子文件执行。执行失败重试整个区域分区任务，Exchange 失效沿已有选中输出与 FetchFailed 路径处理；不引入 master 重启恢复。
 
+
+### 复合 Join 元组格式51 / Task62
+
+格式51仅接纳普通 HashJoin 或合法 BroadcastJoin，两个来源、N≥2 个键对；`native_partition` 的键序列固定为 `[L0…L(N-1), R0…R(N-1)]`。每半段属于同一来源，两侧来源不同；左右同位置类型必须相同，顺序与重复 occurrence 都保留，总键数不超过10000。完整原生谓词载荷保留等值/NULL-safe 模式和残余条件。`join_keys=true`，可携带既有 state_codec，不混入 lineage、窗口、TopN、Range、子查询、生成器或集合能力。
+
+Worker 从实际固定原生树重新提取全部合格键，并与声明序列精确比较；漏键、换位、跨来源借键或类型不符均拒绝。Hash 分区计划逐输入核对完整有序 Shuffle 字段、桶数及实际桶归属，复合 Hash 输入不借用单键 Narrow 血缘。旧格式仍采用原单键解释；格式51必须使用 Task62，region 继承内部最高能力，低版本包装和旧 Worker 能力不足均拒绝。Remote10、Attempt 身份、输出选择、取消与恢复权威不变。
+
+### 保留侧 Join 血缘格式50 / Task61
+
+格式50沿用格式21/28的 `native_join_keys`、`native_lineage` 字段，可携带既有 `state_codec`。它仅扩展直接列血缘证明：INNER 两侧、LEFT/SEMI/ANTI 左侧、RIGHT/RIGHT_SEMI/RIGHT_ANTI 右侧；FULL 和补 NULL 的一侧不提供证明。Broadcast 还要求来源为 probe。Worker 从冻结原生树、实际输出绑定和类型重证全部血缘，不按声明猜测来源。格式21/28保持原 INNER 准入，不能通过降级版本获得新证明。
+
+格式50要求 Task61；region 的最低能力为内部片段能力的最大值。旧 Worker 能力不足时拒绝派发，伪造低 Task 版本及格式降级由解码或原生重证拒绝。仅执行定义新增能力门禁，Attempt 选择、Shuffle 桶身份、取消与恢复权威不变。单键 modulo 布局、键身份/比较/Hash 合同及独立复用开关仍按[优化器参考](../optimizer-framework.md#已有单键-hash-分区利用)维护。
 
 ## 格式28：内部值 codec 与 Hash lineage（Task38）
 
@@ -637,4 +651,13 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。Worker inventory 与 Registry 支持上限同步至60，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为63，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+
+
+## Task63：采样 Range 边界
+
+原生格式52独占`range.sampled=true`（Protobuf NativeRangeContract字段9），保留PartialBounds/FinalBounds/Route角色及既有来源、桶数、键、类型身份和codec字段。局部摘要为BLOB完整排序键及DOUBLE权重；最终输出为一个原生STRUCT边界列及BIGINT边界计数。STRUCT字段b1至b(N−1)均为BLOB，已选边界严格递增，未使用字段为尾部NULL。Route原生输出是业务数据＋原生比较键＋边界STRUCT；Shuffle writer输出仍为业务数据＋BIGINT桶号。有限样本内的LIST不跨Task边界。
+
+格式52叶子的原生计算载荷上限为2 MiB，文本十六进制按同一格式门禁解码，原生文本信封上限5 MiB；其他格式维持1 MiB载荷/3 MiB信封，整个Task仍受16 MiB上限约束，region保留自身既有预算。文本与Protobuf均拒绝超限或借旧格式携带大载荷。4096桶固定边界配方约1.25 MiB，此预算用于计算描述，不是样本数据额度。
+
+格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。新注册Worker上限Task63，旧Worker及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/physical-plan.md#364-顺序窗口与范围辅助)。

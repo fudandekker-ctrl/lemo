@@ -23,6 +23,188 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_independent_environment_build_and_execution_phases(self):
+        from unittest.mock import Mock
+        for mode, prepare_environment, build, execute in (
+                ('--environment-only', True, None, False),
+                ('--build-only', False, True, False),
+                ('--execute-only', False, False, True)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args = runner.parser().parse_args(['--tests', 'module_boundaries', mode])
+                instance = runner.Runner(root, args)
+                env = Mock(grpc_prefix='/verified/grpc')
+                env.identity.return_value = {}
+                del env.package_info
+                del env.metadata_package_info
+                selection = {'main': ['module_boundaries'], 'metadata': [], 'auxiliary': []}
+                with patch.object(instance, 'selection', return_value=({}, selection)), \
+                     patch.object(runner, 'features_for', return_value={'native'}), \
+                     patch.object(runner, 'require_tools', return_value={}), \
+                     patch.object(runner, 'Environment', return_value=env), \
+                     patch.object(instance, 'prepare_build') as prepare, \
+                     patch.object(instance, 'execute', return_value=True) as run, \
+                     patch.object(runner, 'source_fingerprint', return_value='fixture'):
+                    self.assertEqual(instance.run(), 0)
+                env.ensure.assert_called_once_with({'native'}, prepare=prepare_environment)
+                if build is None:
+                    prepare.assert_not_called()
+                else:
+                    self.assertEqual(prepare.call_args.kwargs['prepare'], build)
+                self.assertEqual(run.called, execute)
+
+    def test_metadata_input_checks_are_read_only_and_reject_tampering(self):
+        import bootstrap_iceberg as iceberg
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in iceberg.DEPENDENCY_SOURCES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixture')
+            deps = root / '.deps'
+            receipt = deps / 'metadata-inputs'
+            receipt.mkdir(parents=True)
+            wheel = {'filename': 'fixture-wheel.whl', 'url': 'fixture', 'sha256': 'fixture'}
+            outputs = ['../' + name for name in [*iceberg.DEPENDENCY_OUTPUTS, wheel['filename']]]
+            (deps / wheel['filename']).write_text('wheel fixture')
+            for name in iceberg.DEPENDENCY_OUTPUTS:
+                (deps / name).write_text('pinned fixture')
+            write_receipt(root, receipt, iceberg.DEPENDENCY_SOURCES, outputs)
+            before = {str(p): p.stat().st_mtime_ns for p in root.rglob('*')}
+            with patch.object(iceberg, 'ROOT', root), \
+                 patch.object(iceberg, 'pinned_wheel', return_value=wheel), \
+                 patch.object(iceberg.urllib.request, 'urlopen', side_effect=AssertionError('network forbidden')), \
+                 patch.object(iceberg.subprocess, 'run', side_effect=AssertionError('configuration forbidden')):
+                iceberg.main(['--check-only'])
+                self.assertEqual(before, {str(p): p.stat().st_mtime_ns for p in root.rglob('*')})
+                (deps / 'avro-source.tar.gz').write_text('modified')
+                with self.assertRaisesRegex(RuntimeError, 'modified'):
+                    iceberg.main(['--check-only'])
+                with self.assertRaisesRegex(RuntimeError, 'modified'):
+                    iceberg.main(['--no-prepare', '--configure-only'])
+                with self.assertRaisesRegex(RuntimeError, 'modified'):
+                    iceberg.main(['--dependencies-only'])
+
+    def test_metadata_compiler_identity_preserves_cxx_driver_symlink(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = root / 'clang'
+            driver.write_bytes(b'compiler fixture')
+            driver.chmod(0o755)
+            cxx = root / 'clang++'
+            cxx.symlink_to(driver)
+            env = environment.Environment.__new__(environment.Environment)
+            env.args = SimpleNamespace(metadata_compiler=str(cxx), build_type='Debug', compiler_cache='off')
+            env.hudi = root / 'hudi'
+            identity = env.metadata_configuration()
+            self.assertEqual(identity['compiler'], str(cxx))
+            self.assertEqual(identity['compiler_sha256'], environment.digest(driver))
+
+    def test_metadata_configuration_replays_cache_reset_and_preserves_launcher(self):
+        import bootstrap_iceberg as iceberg
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            calls = []
+            def configure(command, **kwargs):
+                calls.append(command)
+                values = [value[2:] for value in command if value.startswith('-D')]
+                if len(calls) == 1:
+                    values = [value for value in values if value.startswith('CMAKE_CXX_COMPILER=')]
+                (build / 'CMakeCache.txt').write_text('\n'.join(
+                    value.split('=', 1)[0] + ':STRING=' + value.split('=', 1)[1] for value in values))
+                return Mock(returncode=0)
+            with patch.object(iceberg.subprocess, 'run', side_effect=configure):
+                iceberg.configure_metadata(build, '/compiler/clang++', 'Debug', build / 'hudi', '/bin/ccache')
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], calls[1])
+            self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=/bin/ccache', calls[-1])
+            with patch.object(iceberg.subprocess, 'run', return_value=Mock(returncode=0)):
+                with self.assertRaisesRegex(RuntimeError, 'discarded'):
+                    iceberg.configure_metadata(build, '/different/clang++', 'Release', None, '')
+
+    def test_metadata_environment_never_configures_or_builds_project(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            env = environment.Environment.__new__(environment.Environment)
+            env.root = Path(tmp)
+            env.deps = env.root / '.deps'
+            env.base = env.deps / 'test-runner'
+            env.args = SimpleNamespace(cache_from=None)
+            env.cache_archives = Mock()
+            env.bootstrap = Mock()
+            env.command = Mock()
+            with patch('metadata_package.acquire', return_value=env.root / 'verified-kit') as acquire:
+                env.ensure({'metadata'}, prepare=True)
+                acquire.assert_called_once_with(env, True)
+                env.bootstrap.assert_not_called()
+                env.command.assert_not_called()
+                env.ensure({'metadata'}, prepare=False)
+                self.assertEqual(acquire.call_args.args, (env, False))
+
+    def test_development_entry_composes_independent_phases(self):
+        import prepare_dev
+        from unittest.mock import Mock
+        with patch.object(prepare_dev, 'default_jobs', return_value=(1, 1)), \
+             patch.object(prepare_dev.subprocess, 'run', return_value=Mock(returncode=0)) as run:
+            self.assertEqual(prepare_dev.main(['--jobs', '1']), 0)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([command[-1] for command in commands],
+                         ['--list', '--prepare-only'])
+        self.assertEqual(len({command[command.index('--report-dir') + 1] for command in commands}), 2)
+
+    @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja'), 'CMake/Ninja required')
+    def test_fast_link_retains_program_behavior_and_applies_only_to_apple_debug(self):
+        import os
+        import platform
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'main.cpp').write_text('int a(){return 17;} int b(){return 17;} int main(){return a()+b()==34?0:1;}')
+            (root / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.20)\nproject(link_fixture LANGUAGES CXX)\n'
+                'include("' + str(runner.ROOT / 'cmake/DevelopmentLinking.cmake') + '")\n'
+                'add_executable(probe main.cpp)\n'
+                'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/options-$<CONFIG>.txt" '
+                'CONTENT "$<JOIN:$<TARGET_PROPERTY:probe,LINK_OPTIONS>,;>")\n')
+            for config in ('Debug', 'Release'):
+                build = root / config
+                result = subprocess.run(['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja',
+                                         '-DCMAKE_BUILD_TYPE=' + config], text=True, capture_output=True,
+                                        env=dict(os.environ, CSPARK_FAST_DEBUG_LINK='ON'))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                options = (build / ('options-' + config + '.txt')).read_text()
+                self.assertEqual('-no_deduplicate' in options, platform.system() == 'Darwin' and config == 'Debug')
+                result = subprocess.run(['cmake', '--build', str(build), '-j', '1'], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(subprocess.run([str(build / 'probe')]).returncode, 0)
+
+    def test_configuration_cache_requires_exact_cache_and_recipe_bytes(self):
+        import project_build
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'CMakeLists.txt').write_text('project(fixture NONE)')
+            build = root / 'build'
+            build.mkdir()
+            cache = build / 'CMakeCache.txt'
+            cache.write_text('CMAKE_BUILD_TYPE:STRING=Debug')
+            (build / 'build.ninja').write_text('fixture')
+            command = ['cmake', '-S', root, '-B', build]
+            requested = project_build.signature(root, command)
+            self.assertFalse(project_build.matches(build, requested))
+            project_build.save(build, requested)
+            self.assertTrue(project_build.matches(build, requested))
+            cache.write_text('CMAKE_BUILD_TYPE:STRING=Release')
+            self.assertFalse(project_build.matches(build, requested))
+            cache.write_text('CMAKE_BUILD_TYPE:STRING=Debug')
+            (root / 'CMakeLists.txt').write_text('project(changed NONE)')
+            self.assertFalse(project_build.matches(build, project_build.signature(root, command)))
+
+    def test_metadata_only_selection_needs_no_native_execution_dependencies(self):
+        selection = {'main': [], 'metadata': ['metadata_runtime'], 'auxiliary': []}
+        self.assertEqual(runner.features_for(selection, {}), {'metadata'})
+
     def test_private_dependencies_preserve_linking_without_exporting_compile_requirements(self):
         cmake = (runner.ROOT / 'CMakeLists.txt').read_text()
         guards = '\n'.join(re.search(
@@ -568,6 +750,10 @@ cspark_label_tests(tooling ok bad)
                 return []
             def identity(self, features):
                 return {}
+            def metadata_configuration(self):
+                return {'fixture': True}
+            def build_metadata(self):
+                pass
         self.environment = patch('run_tests.Environment', EmptyEnvironment)
         self.environment.start(); self.addCleanup(self.environment.stop)
 
@@ -577,6 +763,80 @@ cspark_label_tests(tooling ok bad)
             instance = runner.Runner(self.root, args)
             result = instance.run()
         return result, instance
+
+    def test_metadata_independent_phase_lifecycle_and_artifact_guards(self):
+        service = self.root / 'services/catalog'
+        service.mkdir(parents=True)
+        (service / 'fixture.cpp').write_text('int main() { return 0; }')
+        (service / 'CMakeLists.txt').write_text(
+            'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture LANGUAGES CXX)\n'
+            'add_executable(cspark-metadata fixture.cpp)\n'
+            'add_executable(metadata_test fixture.cpp)\nenable_testing()\n'
+            'add_test(NAME metadata_runtime COMMAND metadata_test $<TARGET_FILE:cspark-metadata>)\n'
+            'set_tests_properties(metadata_runtime PROPERTIES LABELS "it;storage" PROCESSORS 1)\n')
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text().replace('cspark_label_tests(it\n)',
+                                                    'cspark_label_tests(it metadata_runtime\n)'))
+        dependency = self.root / 'environment-ready'
+        calls = []
+        class MetadataEnvironment:
+            def __init__(env, root, args, command):
+                env.root, env.args, env.command = root, args, command
+                env.grpc_prefix = '/fixture/prepared'
+                env.python = Path(sys.executable)
+                env.extensions = root / 'extensions'
+                env.metadata = root / 'metadata'
+            def ensure(env, features, prepare):
+                calls.append(('environment', prepare))
+                if prepare:
+                    dependency.touch()
+                elif not dependency.exists():
+                    raise runner.EnvironmentError('Metadata dependencies missing')
+            def identity(env, features):
+                return {'metadata': str(env.metadata)}
+            def cmake_arguments(env, features):
+                return []
+            def metadata_configuration(env):
+                return {'fixture': True, 'build_type': env.args.build_type}
+            def build_metadata(env):
+                calls.append(('build', True))
+                env.command(['cmake', '-S', service, '-B', env.metadata, '-G', 'Ninja'])
+                env.command(['cmake', '--build', env.metadata, '-j', str(env.args.build_jobs)])
+        def invoke(mode):
+            return self.invoke('--suite', 'it', '--tests', 'metadata_runtime', mode)
+        with patch('run_tests.Environment', MetadataEnvironment):
+            with self.assertRaisesRegex(runner.EnvironmentError, 'dependencies missing'):
+                invoke('--build-only')
+            self.assertFalse((self.root / 'metadata').exists())
+            invoke('--environment-only')
+            self.assertFalse((self.root / 'metadata').exists())
+            result, built = invoke('--build-only')
+            self.assertEqual(result, 0)
+            self.assertFalse(any('output-junit' in c['argv'] for c in built.report['commands']))
+            count = len(calls)
+            result, executed = invoke('--execute-only')
+            self.assertEqual(result, 0)
+            self.assertEqual(calls[count:], [('environment', False)])
+            self.assertFalse(any(c['argv'][0] == 'cmake' for c in executed.report['commands']))
+            self.assertEqual(executed.report['results'][0]['status'], 'passed')
+            binary = self.root / 'metadata/cspark-metadata'
+            original = binary.read_bytes()
+            binary.write_bytes(original + b'changed')
+            with self.assertRaisesRegex(runner.EnvironmentError, 'binary changed'):
+                invoke('--execute-only')
+            binary.write_bytes(original)
+            (service / 'fixture.cpp').write_text('int main() { return 1; }')
+            with self.assertRaisesRegex(runner.EnvironmentError, 'stale'):
+                invoke('--execute-only')
+
+    def test_no_change_build_reuses_configuration_and_recipe_change_reconfigures(self):
+        self.invoke('--tests', 'ok', '--build-only')
+        _, repeated = self.invoke('--tests', 'ok', '--build-only')
+        self.assertFalse(any(c['argv'][:2] == ['cmake', '-S'] for c in repeated.report['commands']))
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text() + '\n# changed configuration recipe\n')
+        _, changed = self.invoke('--tests', 'ok', '--build-only')
+        self.assertTrue(any(c['argv'][:2] == ['cmake', '-S'] for c in changed.report['commands']))
 
     def test_configuration_replays_options_after_cmake_cache_reset(self):
         original = runner.Runner.command
@@ -728,6 +988,7 @@ else:
             'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture NONE)\nenable_testing()\n'
             + 'file(WRITE "${CMAKE_BINARY_DIR}/iceberg_store" "#!%s\\nprint(1)\\n")\n' % sys.executable
             + 'file(CHMOD "${CMAKE_BINARY_DIR}/iceberg_store" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)\n'
+            + 'configure_file("${CMAKE_BINARY_DIR}/iceberg_store" "${CMAKE_BINARY_DIR}/cspark-metadata" COPYONLY)\n'
             + 'add_test(NAME iceberg_store COMMAND "${CMAKE_BINARY_DIR}/iceberg_store")\n'
             + 'set_tests_properties(iceberg_store PROPERTIES LABELS "it;table")\n')
         subprocess.run(['cmake', '-S', str(source), '-B', str(self.root / 'metadata'), '-G', 'Ninja'],

@@ -57,6 +57,6 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 
 角色按前端、元信息、计算节点分组；计算节点先 master 后 worker。同一角色按实例展示，分组不表示高可用。
 
-历史浏览器、PID、布局和范围回归结果见[控制台验证记录](../../history/console-validation-2026-10-23.md)。
+控制台验证通过 runner 选择 `console_resident`，先预览注册与所需环境；浏览器观测、查询语义及跨进程交接各按实际报告说明，不以服务已启动代替验收。
 
 控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `CSPARK_GRPC_PYTHON` 指向该制品的 CMake `generated` 目录（包含由同一 proto 生成的 `transport_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
