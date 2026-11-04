@@ -24,8 +24,15 @@ struct ComputationContext : VisitContext {
         // Only consumers that actually omit an Exchange need persisted lineage.
         // Ordinary terminal Joins keep their existing fragment/protocol contract.
         std::vector<OutputRef> pending;
-        for(const auto &entry:p.plan().nodes()) if(entry.second->kind()==PhysicalNodeKind::HashPartitionedJoin)
-            for(const auto &input:entry.second->inputs()) pending.push_back(input.producer);
+        for(const auto &entry:p.plan().nodes()) {
+            const auto &node=*entry.second;
+            if(node.kind()==PhysicalNodeKind::HashPartitionedJoin)
+                for(const auto &input:node.inputs()) pending.push_back(input.producer);
+            if(single_group_aggregate(node) && !node.inputs().empty() &&
+                p.plan().node(node.inputs().front().producer.node).kind()!=PhysicalNodeKind::Exchange &&
+                p.properties().at({node.id(),node.outputs().front().port}).partitioning.kind==PartitioningKind::Hash)
+                pending.push_back({node.id(),node.outputs().front().port});
+        }
         while(!pending.empty()) {
             const auto ref=pending.back();pending.pop_back();const auto &node=p.plan().node(ref.node);
             if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin &&

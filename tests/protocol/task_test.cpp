@@ -282,6 +282,20 @@ int main() {
                 rejects([&]{(void)decode_task_spec(old);});
                 auto bad=aggregate;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
                 bad=aggregate;bad.format_version=21;rejects([&]{validate_native_task_fragment(bad);});
+                if(codec) {
+                    auto partial=aggregate;partial.format_version=56;
+                    partial.partitioning={NativePartitionScope::PartialAggregate,{}};
+                    require(native_task_protocol(partial)==67 && same_native_task_fragment(partial,
+                        decode_native_task_fragment(encode_native_task_fragment(partial))),"partial aggregate lineage capability roundtrip");
+                    selected.native_fragment=partial;sparse_roundtrip(selected);
+                    auto wrapped=make_native_region({{{1,partial,{{source,0,source,{}}}}}},partial.sources);
+                    require(native_task_protocol(wrapped)==67,"region hid partial aggregate lineage capability");
+                    auto downgraded=encode_task_spec(selected);downgraded.replace(0,std::string("CSPARK_TASK 67").size(),"CSPARK_TASK 66");
+                    rejects([&]{(void)decode_task_spec(downgraded);});
+                    bad=partial;bad.format_version=54;rejects([&]{validate_native_task_fragment(bad);});
+                    bad=partial;bad.state_codec=false;rejects([&]{validate_native_task_fragment(bad);});
+                    bad=partial;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
+                }
             }
             for(bool codec:{false,true}) {
                 auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;

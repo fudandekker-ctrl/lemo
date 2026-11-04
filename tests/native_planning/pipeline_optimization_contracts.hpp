@@ -1,7 +1,48 @@
+// A grouped consumer can use an upstream Join's already proved bucket domain.
+void verify_aggregate_consumer_hash_reuse(const TableCatalog &tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    for(bool states:{false,true})for(bool computed:{false,true}) {
+        auto query=test::join_query_fixture(tables,"l","r");
+        query.native_query_version=20;
+        test::query_outputs(query,{{"key_alias",test::query_column(query,1,"k")}});
+        query.native_blocks.front().parent=2;
+        const auto inner_schema=query.native_blocks.front().output_schema;
+        NativeQueryBlock outer;outer.inputs={{0,1,"j",inner_schema}};
+        outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
+        const auto key=bind_column(1,"j",inner_schema,"key_alias");
+        const auto group=computed?arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)):key;
+        outer.aggregation=true;outer.groups={group};outer.aggregates={{"count_star",{}, {}}};
+        outer.projections={{"g",group},{"n",test::aggregate_reference({},1,false)}};
+        outer.output_schema={{1,"g",{},true},{2,"n",{},false}};
+        query.native_blocks.push_back(outer);query.native_root=2;
+        const auto right="read_parquet("+sql_string(tables.at("r").files.front().string())+")";
+        const auto sql="SELECT "+std::string(computed?"l.k+1":"l.k")+",count(*) FROM "+left+" l JOIN "+right+" r ON l.k=r.k GROUP BY 1";
+        auto expected=rows(db,sql);std::sort(expected.begin(),expected.end());
+        size_t baseline=0;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.auto_broadcast=false;options.state_aggregates=states;
+            options.reuse_hash_partitioning=enabled;options.exchange_reuse=false;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            size_t exchanges=0;for(const auto &stage:plan.stages)exchanges+=stage.exchanges.size();
+            if(!enabled)baseline=exchanges;
+            else if(computed)check(exchanges==baseline,"computed grouping key reused an unrelated Hash domain");
+            else check(exchanges<baseline,"same-key aggregate consumer retained a redundant Exchange");
+            const auto label="aggregate-consumer-"+std::to_string(states)+"-"+std::to_string(computed)+"-"+std::to_string(enabled);
+            const auto persisted=decode_plan(encode_plan(plan,label),label);
+            test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+            std::sort(actual.begin(),actual.end());check(actual==expected,"aggregate consumer reuse changed group counts");
+        }
+    }
+}
+
 // Ordinary one-key aggregate output can feed the same-key Hash Join directly.
 void verify_aggregate_hash_reuse(const TableCatalog &tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
     namespace p=physical;
+    verify_aggregate_consumer_hash_reuse(tables,root,first,second,db,left);
     for(bool states:{false,true}) for(unsigned shape=0;shape<3;++shape) {
         const bool aliases=shape==1,computed=shape==2;
         auto query=test::join_query_fixture(tables,"l","r",NativeJoinKind::Inner,aliases);
