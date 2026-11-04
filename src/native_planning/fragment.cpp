@@ -1398,14 +1398,20 @@ size_t range_functions(d::LogicalOperator &root) {
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;
 }
-std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding) {
+std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding, bool preserved_join) {
     using O=d::LogicalOperatorType;
     if(node.type==O::LOGICAL_COMPARISON_JOIN) {
-        if(node.Cast<d::LogicalComparisonJoin>().join_type!=d::JoinType::INNER) return {};
-        for(auto &child:node.children) {
+        const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
+        using J=d::JoinType;
+        for(size_t side=0;side<node.children.size();++side) {
+            const bool retained=type==J::INNER || (preserved_join &&
+                (side==0 ? (type==J::LEFT || type==J::SEMI || type==J::ANTI) :
+                    (type==J::RIGHT || type==J::RIGHT_SEMI || type==J::RIGHT_ANTI)));
+            if(!retained) continue;
+            auto &child=node.children[side];
             const auto bindings=child->GetColumnBindings();
             if(std::find(bindings.begin(),bindings.end(),binding)!=bindings.end())
-                return retained_source_key(*child,binding);
+                return retained_source_key(*child,binding,preserved_join);
         }
         return {};
     }
@@ -1416,17 +1422,17 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
         if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};
         const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
         if(ref.Depth())return {};
-        return retained_source_key(*node.children.at(0),ref.Binding());
+        return retained_source_key(*node.children.at(0),ref.Binding(),preserved_join);
     }
     if(node.type==O::LOGICAL_FILTER && node.children.size()==1)
-        return retained_source_key(*node.children[0],binding);
+        return retained_source_key(*node.children[0],binding,preserved_join);
     return source_key(node,binding);
 }
-std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}) {
+std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}, bool preserved_join = false) {
     std::vector<NativeOutputLineage> result;
     const auto bindings=root.GetColumnBindings();
     for(size_t i=0;i<bindings.size();++i)
-        if(const auto key=retained_source_key(root,bindings[i]))
+        if(const auto key=retained_source_key(root,bindings[i],preserved_join))
             if (!source_port || key->port == *source_port) result.push_back({static_cast<uint32_t>(i),*key});
     return result;
 }
@@ -1637,13 +1643,14 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
 NativeFragment serialize_native_hash_lineage_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     require(result.partitioning && (result.partitioning->scope==NativePartitionScope::RowLocal ||
-        result.partitioning->scope==NativePartitionScope::HashJoin),"Hash lineage requires local or Inner Join graph");
+        result.partitioning->scope==NativePartitionScope::HashJoin),"Hash lineage requires local or Hash Join graph");
     require(!result.composition && !result.window && !result.any_join && !result.set_operations &&
         !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
         !result.window_frames && !result.window_values && !result.window_ranges, "Hash lineage requires an ordinary graph");
     // Codec projections may carry private payload columns. Only unchanged direct
     // columns receive lineage; pack/unpack expressions are never identity proof.
-    result.output_lineage=retained_lineage(*plan.root);
+    result.output_lineage=retained_lineage(*plan.root,{},true);
+    result.preserved_join_lineage=result.output_lineage!=retained_lineage(*plan.root);
     require(!result.output_lineage.empty(),"Hash lineage has no direct retained output");
     return result;
 }
@@ -1664,8 +1671,9 @@ NativeFragment serialize_native_broadcast_fragment(d::Connection &connection,Nat
     require(!result.generators && !result.subqueries && !result.values && !result.any_join && !result.set_operations && !result.window && !result.composition && (!result.state_codec || retain_hash_lineage),"native Broadcast requires clean ordinary Join graph");
     result.partitioning=broadcast_contract(*plan.root,roles);result.join_keys=true;
     if (retain_hash_lineage) {
-        result.output_lineage=retained_lineage(*plan.root,roles.probe_port);
-        require(!result.output_lineage.empty(),"Broadcast Hash lineage requires direct Inner Join output");
+        result.output_lineage=retained_lineage(*plan.root,roles.probe_port,true);
+        result.preserved_join_lineage=result.output_lineage!=retained_lineage(*plan.root,roles.probe_port);
+        require(!result.output_lineage.empty(),"Broadcast Hash lineage requires direct preserved output");
     }
     return result;
 }
@@ -1910,7 +1918,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             std::optional<uint32_t> retained_port;
             if (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin)
                 retained_port=fragment.partitioning->broadcast->probe_port;
-            require(fragment.output_lineage==retained_lineage(*root,retained_port),
+            require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage),
                 "native output lineage differs from actual computation");
         }
         rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);

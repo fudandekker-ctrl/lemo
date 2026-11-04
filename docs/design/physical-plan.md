@@ -900,9 +900,9 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 | AQE coalesce | 保留运行时修订入口；未来可复用选择组件，安装和输出权威仍归既有运行时 |
 | Range/聚合阶段 | 保留当前显式实现选择及状态合同；不把实现能力描述成自动成本搜索 |
 
-Hash 复用选择记录准入已有 PartitionLocal / Inner HashJoin / Inner BroadcastJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
+Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 合法 BroadcastJoin 的输出及 HashJoin 消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
 
-Inner BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码现有格式21的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Inner Join、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。Outer/Semi/Anti 的 Hash 传播、复合键和 AQE 桶域适配仍未扩展。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
+合法 BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码带能力门禁的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Join 的合法保留侧、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。HashJoin 的 LEFT/SEMI/ANTI 仅保留左侧，RIGHT/RIGHT_SEMI/RIGHT_ANTI 仅保留右侧；FULL 不保留多分区 Hash。片段版本和旧 Worker 拒绝边界见[Task 协议](../reference/protocols/task.md#保留侧-join-血缘格式50--task61)。复合键和 AQE 桶域适配仍未扩展。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
 
 ### PP 职责与 Spark 对照审视
 

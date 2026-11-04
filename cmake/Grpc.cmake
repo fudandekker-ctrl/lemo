@@ -2,6 +2,13 @@ set(CSPARK_GRPC_PREFIX "" CACHE PATH "Verified gRPC install prepared by the test
 get_filename_component(CSPARK_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 if(CSPARK_GRPC_PREFIX)
   list(PREPEND CMAKE_PREFIX_PATH "${CSPARK_GRPC_PREFIX}")
+  # find_package otherwise prefers a still-existing *_DIR cached for an older
+  # prefix, even with PATHS/NO_DEFAULT_PATH. Keep one verified ABI per build.
+  foreach(package IN ITEMS Protobuf gRPC absl c-ares re2 utf8_range)
+    string(TOLOWER "${package}" package_directory)
+    set(${package}_DIR "${CSPARK_GRPC_PREFIX}/lib/cmake/${package_directory}"
+        CACHE PATH "Verified dependency package" FORCE)
+  endforeach()
   find_package(Protobuf CONFIG REQUIRED PATHS "${CSPARK_GRPC_PREFIX}/lib/cmake/protobuf" NO_DEFAULT_PATH)
   find_package(gRPC CONFIG REQUIRED PATHS "${CSPARK_GRPC_PREFIX}/lib/cmake/grpc" NO_DEFAULT_PATH)
   add_library(grpc++ ALIAS gRPC::grpc++)

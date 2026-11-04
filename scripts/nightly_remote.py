@@ -295,14 +295,15 @@ class Deployment:
 
     def build_step(self, build, command, mode):
         log = self.directory / ((mode + '-prepare.log') if mode in ('environment', 'build') else ('build-list.log' if mode == '--list' else 'build-prepare.log'))
+        report_directory = 'runs/dev-prepare/nightly-' + uuid.uuid4().hex
         try:
-            result = self.docker('exec', '-w', '/work/source', build, *command, mode, timeout=30000)
+            result = self.docker('exec', '-w', '/work/source', build, *command, mode,
+                                 '--report-dir', report_directory, timeout=30000)
         except Exception as error:
             log.write_text(str(error))
             try:
                 # Copy this invocation's runner evidence before removing its container.
-                latest = self.docker('exec', build, 'python3', '-c',
-                    "from pathlib import Path; print(max(Path('/work/source/runs/test-runner').glob('*/report.json'), key=lambda p:p.stat().st_mtime).parent)").strip()
+                latest = '/work/source/' + report_directory
                 files = self.docker('exec', build, 'ls', latest).splitlines()
                 evidence = self.directory / 'build-runner'
                 evidence.mkdir(exist_ok=True)
@@ -357,8 +358,8 @@ class Deployment:
                  '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
                  '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
-        for phase in ('environment', 'build'):
-            self.build_step(build, [*command, '--phase'], phase)
+        self.build_step(build, [*command, '--phase'], 'all')
+
         # Compare remote snapshot identity with the sending checkout before packaging.
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')

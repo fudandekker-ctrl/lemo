@@ -196,6 +196,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
+    result.preserved_join_lineage=fragment.format_version==50;
     result.output_lineage=fragment.output_lineage;
     for(auto &lineage:result.output_lineage) {
         const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
@@ -204,7 +205,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50) && fragment.state_codec);
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -277,7 +278,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
         result.state_codec=fragment.state_codec;
     }
     if(!fragment.output_lineage.empty()) {
-        result.format_version=fragment.state_codec?28:21;result.state_codec=fragment.state_codec;result.output_lineage=fragment.output_lineage;
+        result.format_version=fragment.preserved_join_lineage?50:fragment.state_codec?28:21;result.state_codec=fragment.state_codec;result.output_lineage=fragment.output_lineage;
         for(auto &lineage:result.output_lineage) {
             const auto source=std::find_if(result.sources.begin(),result.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
             if(source==result.sources.end() || lineage.source.field>=source->schema.size() || lineage.output>=result.output_schema.size())

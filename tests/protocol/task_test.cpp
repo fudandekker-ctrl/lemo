@@ -26,9 +26,11 @@ template<class F> void rejects(F action) {
     require(rejected, "unsupported task accepted");
 }
 void sparse_roundtrip(TaskSpec task) {
+    const auto expected=std::max(57u,required_task_protocol(task));
     task.sparse_shuffle=true;
     const auto wire=encode_task_spec(task);
-    require(required_task_protocol(task)==57 && !task_protocol_compatible(task,56),"sparse Shuffle lost Task57 gate");
+    require(required_task_protocol(task)==expected && !task_protocol_compatible(task,expected-1),
+        "sparse Shuffle lost required computation capability");
     require(encode_task_spec(decode_task_spec(wire))==wire &&
         encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==wire &&
         encode_task_spec(make_task_spec_snapshot(task))==wire,"sparse Shuffle changed wrapped computation");
@@ -248,6 +250,29 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            for (bool codec : {false,true}) {
+                auto retained=identity; retained.format_version=50; retained.state_codec=codec;
+                retained.partitioning={NativePartitionScope::RowLocal,{}};
+                retained.output_lineage={{retained.output_schema.front().id,
+                    {retained.sources.front().port,retained.sources.front().schema.front().id}}};
+                auto region=make_native_region({{{1,retained,{{retained.sources.front().port,0,1,{}}}}}},retained.sources);
+                auto selected=task; selected.native_fragment=region;
+                TaskInput empty; empty.empty=true; selected.inputs={empty}; selected.input_ports={{1,{0}}};
+                require(native_task_protocol(retained)==61 && native_task_protocol(region)==61 &&
+                    !task_protocol_compatible(selected,60) && task_protocol_compatible(selected,61),
+                    "preserved Join lineage accepted old Worker or hid region capability");
+                const auto wire=encode_task_spec(selected);
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,
+                    "preserved Join lineage text/protobuf roundtrip");
+                sparse_roundtrip(selected);
+                auto old=wire; old.replace(0,std::string("CSPARK_TASK 61").size(),"CSPARK_TASK 60");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=retained; wrong.output_lineage.clear();
+                rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=retained; wrong.partitioning.scope=NativePartitionScope::Single;
+                rejects([&]{validate_native_task_fragment(wrong);});
+            }
             {
                 // Wire capability fixture; actual payload/type proofs are exercised
                 // by native_fragment_codec and the production Worker restore.

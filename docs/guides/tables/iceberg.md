@@ -20,8 +20,9 @@ Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master�
 ## 构建与固定依赖
 
 ```sh
-python3 scripts/bootstrap_iceberg.py --compiler /opt/homebrew/opt/llvm/bin/clang++
-cmake --build build
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --environment-only --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
+python3 scripts/prepare_dev.py
 ```
 
 - iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`；源码 SHA-256 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`。

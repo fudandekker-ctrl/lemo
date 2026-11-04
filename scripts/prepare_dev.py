@@ -22,8 +22,10 @@ def main(argv=None):
     parser.add_argument('--dependency-cache', type=Path)
     parser.add_argument('--dependency-archive', type=Path)
     parser.add_argument('--dependencies-only', action='store_true', help='Prepare the independent dependency kit without compiling cspark')
+    parser.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast')
     parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
     parser.add_argument('--jobs', type=positive, default=default_jobs()[0])
+    parser.add_argument('--report-dir', type=Path, help='Exact report directory for the requested phase/composition')
     parser.add_argument('--prepare-timeout', type=positive, default=900)
     for name in ('duckdb-root', 'pg-deps', 'grpc-prefix', 'cache-from', 'pg-source-archive'):
         parser.add_argument('--' + name, type=Path)
@@ -35,7 +37,7 @@ def main(argv=None):
                '--prepare-target', 'cspark_pg', '--build-jobs', str(args.build_jobs),
                '--build-type', args.build_type, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
-               '--prepare-timeout', str(args.prepare_timeout)]
+               '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
     for name in ('dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
@@ -47,17 +49,18 @@ def main(argv=None):
     # Python/Java oracle packages are pulled into daily development setup.
     started = time.monotonic()
     phase = 'environment' if args.dependencies_only else args.phase
-    modes = {'all': ['--environment-only', '--build-only'],
+    modes = {'all': ['--prepare-only'],
              'environment': ['--environment-only'], 'build': ['--build-only']}[phase]
     for mode in ['--list', *modes]:
         invocation = list(command)
-        invocation[invocation.index('--report-dir') + 1] = str(report) + '-' + mode[2:]
+        invocation[invocation.index('--report-dir') + 1] = (str(args.report_dir)
+            if args.report_dir and mode != '--list' else str(report) + '-' + mode[2:])
         result = subprocess.run([*invocation, mode], cwd=root)
         if result.returncode:
             return result.returncode
     scope = 'Native dependencies' if phase == 'environment' else 'Daily C++/PG artifacts'
     print('%s ready in %.1fs' % (scope, time.monotonic() - started), flush=True)
-    path = root / (str(report) + '-' + modes[-1][2:]) / 'report.json'
+    path = root / (args.report_dir or (str(report) + '-' + modes[-1][2:])) / 'report.json'
     if path.is_file():
         result = json.loads(path.read_text())
         package = result.get('native_package', {})

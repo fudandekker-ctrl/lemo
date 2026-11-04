@@ -16,9 +16,9 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
         (void)plan.output(output);
         require(node.kind() == PhysicalNodeKind::PartitionLocal ||
             (node.kind() == PhysicalNodeKind::HashPartitionedJoin &&
-             dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type == JoinType::Inner) ||
+             dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&
-             dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.type == JoinType::Inner),
+             dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.type != JoinType::Full),
             "Hash partitioning reuse output is outside supported propagation");
     }
     for (const auto &consumer : selected.consumers)

@@ -145,7 +145,7 @@ class NightlyReport(unittest.TestCase):
         source=inspect.getsource(Deployment.prepare)
         self.assertIn("(base,'/snapshot',True)",source)
         self.assertIn("sync_script,'/snapshot','/build-cache'",source)
-        self.assertLess(source.index('scala.tools.nsc.Main'),source.index("for phase in ('environment', 'build')"))
+        self.assertLess(source.index('scala.tools.nsc.Main'),source.index("scripts/prepare_dev.py"))
 
     def test_site_and_fixed_sql_manifest(self):
         import hashlib
@@ -239,13 +239,17 @@ class NightlyReport(unittest.TestCase):
             deployment=object.__new__(Deployment)
             deployment.directory=Path(temp)
             deployment.docker=Mock(side_effect=[RuntimeError('configure failed'),
-                '/work/source/runs/test-runner/current', 'report.json\ncommand-003.log',
+                'report.json\ncommand-003.log',
                 '{"status":"environment-failure"}', 'CMake Error: missing pinned input\ndetails'])
             with self.assertRaisesRegex(RuntimeError, 'missing pinned input'):
                 deployment.build_step('build', ['runner'], '--prepare-only')
             self.assertTrue((Path(temp)/'build-prepare.log').exists())
             self.assertTrue((Path(temp)/'build-runner/report.json').exists())
             self.assertTrue((Path(temp)/'build-runner/command-003.log').exists())
+            invocation = deployment.docker.call_args_list[0].args
+            report_directory = invocation[invocation.index('--report-dir') + 1]
+            self.assertEqual(deployment.docker.call_args_list[1].args,
+                             ('exec', 'build', 'ls', '/work/source/' + report_directory))
 
     def test_report_separates_engine_failures_and_result_differences(self):
         with tempfile.TemporaryDirectory() as temp:
