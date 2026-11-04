@@ -222,6 +222,13 @@ PhysicalKey distinct_routing_keys(const DistinctSpec &spec) {
     return {spec.keys.begin(),spec.keys.begin()+width};
 }
 
+PhysicalKey distinct_routing_keys(const OrderedDistinctSpec &spec) {
+    if(!spec.hash)return {};
+    const auto width=spec.hash->key_types.size();
+    require(width && width<=spec.keys.size(),"DISTINCT ON routing tuple width");
+    return {spec.keys.begin(),spec.keys.begin()+width};
+}
+
 bool single_group_aggregate(const PhysicalNode &node) {
     switch(node.kind()) {
     case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;
@@ -680,7 +687,7 @@ void validate_parameters(const OrderedDistinctSpec &spec, const NodeDescription 
     check_keys(spec.keys, node); check_order(spec.selection_order, node);
     check_region(spec.computation, node); check_buckets(spec.buckets);
     if(spec.hash) {
-        check_hash(*spec.hash,{spec.keys.front()},node);
+        check_hash(*spec.hash,distinct_routing_keys(spec),node);
         require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"DISTINCT ON requires complete co-partitioned target groups");
     } else {require(spec.buckets==1,"Single DISTINCT ON has multiple buckets");check_complete_domain(node);}
 }

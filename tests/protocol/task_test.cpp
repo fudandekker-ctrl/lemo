@@ -282,6 +282,16 @@ int main() {
                 bad=distinct;bad.format_version=7;rejects([&]{validate_native_task_fragment(bad);});
                 bad=distinct;bad.set_operations=true;rejects([&]{validate_native_task_fragment(bad);});
                 bad=distinct;bad.partitioning.keys.resize(10001,bad.partitioning.keys.front());rejects([&]{validate_native_task_fragment(bad);});
+                auto ordered=distinct;ordered.format_version=58;
+                require(native_task_protocol(ordered)==69 && same_native_task_fragment(ordered,
+                    decode_native_task_fragment(encode_native_task_fragment(ordered))),"DISTINCT ON tuple capability roundtrip");
+                selected.native_fragment=ordered;sparse_roundtrip(selected);
+                const auto ordered_region=make_native_region({{{1,ordered,{{port,0,port,{}}}}}},ordered.sources);
+                require(native_task_protocol(ordered_region)==69,"region hid DISTINCT ON tuple capability");
+                old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 69").size(),"CSPARK_TASK 68");
+                rejects([&]{(void)decode_task_spec(old);});
+                bad=ordered;bad.format_version=36;rejects([&]{validate_native_task_fragment(bad);});
+
             }
             for(bool codec:{false,true}) {
                 auto aggregate=identity;aggregate.format_version=54;aggregate.state_codec=codec;

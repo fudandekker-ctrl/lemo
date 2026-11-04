@@ -845,17 +845,20 @@ void composite_distinct_contracts() {
     apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
     NativeTaskSource source{1,"tuple-distinct",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
-    for(bool reverse:{false,true}) {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT DISTINCT "+std::string(reverse?"v,k":"k,v")+" FROM "+native_source_function(1)+"()"));
-        const auto fragment=serialize_native_composite_distinct_fragment(owner,plan);
-        auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+    for(bool ordered:{false,true})for(bool reverse:{false,true}) {
+        const auto keys=std::string(reverse?"v,k":"k,v");
+        auto plan=plan_native_query(owner,parse(owner,"SELECT DISTINCT "+(ordered?"ON ("+keys+") ":"")+keys+
+            (ordered?",CAST(k AS HUGEINT) wide":"")+" FROM "+native_source_function(1)+"()"));
+        const auto fragment=ordered?serialize_native_ordered_distinct_fragment(owner,plan,true):serialize_native_composite_distinct_fragment(owner,plan);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{source},schema);
-        require(task.format_version==57 && native_task_protocol(task)==68 && task.partitioning.keys.size()==2,"Distinct tuple lost capability");
+        require(task.format_version==(ordered?58u:57u) && native_task_protocol(task)==(ordered?69u:68u) && task.partitioning.keys.size()==2,"Distinct tuple lost capability");
         (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
         auto bad=task;std::swap(bad.partitioning.keys[0],bad.partitioning.keys[1]);
         fails([&]{(void)restore_native_task_plan(receiver,bad);},"partition contract mismatch");
         bad=task;bad.partitioning.keys.resize(1);fails([&]{validate_native_task_fragment(bad);},"composite Distinct");
-        bad=task;bad.format_version=7;fails([&]{validate_native_task_fragment(bad);},"native partition key count");
+        bad=task;bad.format_version=ordered?36:7;fails([&]{validate_native_task_fragment(bad);},ordered?"partitioned DISTINCT ON":"native partition key count");
     }
     auto fallback=plan_native_query(owner,parse(owner,"SELECT DISTINCT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"()"));
     bool found=false;

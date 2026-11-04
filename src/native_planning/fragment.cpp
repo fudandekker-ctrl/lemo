@@ -1810,14 +1810,15 @@ NativeFragment serialize_native_partitioned_subquery_fragment(d::Connection &con
     result.partitioning=partitioned_subquery_contract(*plan.root,probe,builds);
     result.partitioned_subquery=true;return result;
 }
-NativeFragment serialize_native_ordered_distinct_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+NativeFragment serialize_native_ordered_distinct_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool composite_keys) {
     auto result=serialize_native_fragment(connection,plan);
     require(result.composition && !result.generators && !result.subqueries && !result.values && !result.any_join &&
         !result.set_operations && !result.window && !result.topn && !result.range && !result.join_keys,
         "DISTINCT ON requires an isolated native selection region");
-    result.partitioning=partition_contract(*plan.root,false,true);
+    result.partitioning=partition_contract(*plan.root,false,true,false,false,composite_keys);
     require(result.partitioning->scope==NativePartitionScope::HashDistinct,"DISTINCT ON target group proof missing");
-    result.ordered_distinct=true;
+    require(!composite_keys || result.partitioning->keys.size()>1,"composite DISTINCT ON requires multiple target keys");
+    result.ordered_distinct=true;result.composite_distinct_keys=composite_keys;
     return result;
 }
 NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeBroadcastJoin roles) {
@@ -2039,7 +2040,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.composition && fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct &&
                 !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations &&
                 !fragment.window && !fragment.topn && !fragment.range && !fragment.join_keys,"DISTINCT ON mixed capabilities");
-            actual_partition=partition_contract(*root,false,true);
+            actual_partition=partition_contract(*root,false,true,false,false,fragment.composite_distinct_keys);
         }
         const bool conservative_group=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single &&
             fragment.partitioning->keys.empty() && (actual_partition.scope==NativePartitionScope::HashAggregate || actual_partition.scope==NativePartitionScope::HashDistinct || actual_partition.scope==NativePartitionScope::HashWindow || actual_partition.scope==NativePartitionScope::HashSet);

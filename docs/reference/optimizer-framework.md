@@ -61,6 +61,10 @@ JoinSpec 按固定 DuckDB 优化后比较条件的顺序收集全部合格等值
 
 所有目标均为受支持的直接输入键时，普通DISTINCT沿完整有序元组路由；任一不支持项保留原单键/完整域回退，局部去重仍由DuckDB执行。没有新增执行阶段、逐行函数或编码层；同一完整元组仍须共置，不能解决单组热点。固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ReplaceDistinctWithAggregate`/`ReplaceOperatorSuite` 全列分组测试、`BaseAggregateExec`/`EnsureRequirements` 已读；固定DuckDB v2.0.0归档的 `plan_distinct.cpp`/`test_distinct.test` 保留每个distinct_target作为原生组。采用完整组共置，保留DuckDB原生Hash/CombineHash与比较；不迁入Spark一般表达式或DISTINCT ON选行规则。上游测试未执行。格式57/Task68、键顺序与桶域校验见[Task协议](protocols/task.md#task68普通-distinct-复合路由)。
 
+## DISTINCT ON 的完整目标元组路由
+
+DISTINCT ON 在完整目标元组可证明时使用多键Shuffle；目标以外的载荷不加入Hash，选行排序继续留在原生FIRST，不从文件顺序推断。隐藏排序字段、删除/重排公开列和原有宽载荷codec不改变目标键身份；不支持的目标保留单键/完整域。固定DuckDB v2.0.0归档的 `PhysicalPlanGenerator::CreatePlan(LogicalDistinct)` 对每个distinct_target建组、非目标列使用带原order_by的FIRST，以及 `test_distinct_on.test` 的多目标、隐藏排序列及别名用例已读。采用完整目标组共置，不迁移新的局部选行算法；Spark的batch Deduplicate/FIRST只作概念对照，不能等同DISTINCT ON排序语义，上游测试未执行。格式58/Task69见[Task协议](protocols/task.md#task69distinct-on-复合路由)。
+
 ## 已有单键 Hash 分区利用
 
 普通单组键聚合也可以作为既有 Hash 分布的消费者：Complete、Merge/Final 仍逐项要求当前键身份、固定引擎 Hash 合同和桶数完全满足，Partial 的 Any 输入不变。选择器只授权省略冗余 Exchange，prepare 独立满足必要分布；关闭复用保留保守 Exchange。Stage 从实际消费者沿 Narrow 祖先登记既有输出 lineage，Worker 和执行图校验继续重证，不借助节点名或相似表达式猜测。复合组键、桶组修订及计算替换键不进入本切片。依据固定 Spark4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BaseAggregateExec.requiredChildDistribution`、`EnsureRequirements.ensureDistributionAndOrdering` 及 PlannerSuite 的已有分布满足/不匹配和 SPARK-40086 测试；保留本项目精确键/桶域证明及 DuckDB Hash，不迁入 Spark 一般子集聚簇或 Murmur3。上游测试未执行。

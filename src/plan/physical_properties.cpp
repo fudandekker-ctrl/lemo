@@ -139,8 +139,8 @@ public:
         }
         if(c.children && single(child(node,c))) establish_single(c);
     }
-    void visit(const DistinctNode &node, VisitContext &ctx) override {
-        auto &c=context(ctx);const auto &spec=node.parameters();
+    template<class Node> static void distinct_groups(const Node &node, ContractContext &c) {
+        const auto &spec=node.parameters();
         if(!spec.hash){complete(node,c);return;}
         auto r=any(node.inputs().front().port);r.distribution.kind=DistributionKind::Clustered;
         r.distribution.keys=distinct_routing_keys(spec);r.distribution.hash=spec.hash;r.distribution.partitions=spec.buckets;
@@ -149,6 +149,7 @@ public:
         if(c.children && single(child(node,c)))establish_single(c);
     }
     void visit(const SetOperationNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
+    void visit(const DistinctNode &node, VisitContext &ctx) override {distinct_groups(node,context(ctx));}
     void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override {
         auto &c=context(ctx);const auto &spec=node.parameters();
         if(!spec.stream_port) {complete(node,c);return;}
@@ -168,7 +169,7 @@ public:
         // Concatenated branch partitions have a new domain, no inherited layout or order.
     }
     void visit(const OrderedDistinctNode &node, VisitContext &ctx) override {
-        auto &c = context(ctx); set_groups(node,c);
+        auto &c = context(ctx); distinct_groups(node,c);
         // The keyed native DISTINCT_ON region retains order_by on FIRST itself;
         // input-file order is not its selection proof. Legacy Single retains its
         // stronger external ordering requirement.

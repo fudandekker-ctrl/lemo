@@ -651,7 +651,7 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为68，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为69，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
 
 
 ## Task63：采样 Range 边界
@@ -688,3 +688,7 @@ Worker 重建原生树后重证无副作用/易变的 INNER comparison/Any 或 C
 ## Task68：普通 DISTINCT 复合路由
 
 格式57只接纳单来源普通HashDistinct的至少两个有序键；composition必须启用，允许混合类型、重复键和既有state_codec，禁止其他算子能力和输出lineage混用。Worker从实际完整DISTINCT目标/直接输入列重推全部键、顺序和来源，不能用目标子集冒充完整元组。旧格式7/30/36仍保留单键门禁；DISTINCT ON、集合与窗口不借此扩展。包含新叶子的region和稀疏包装提升到Task68，旧Worker明确拒绝；叶子1MiB、Task16MiB、Remote10不变，没有新执行阶段或中间编码。
+
+## Task69：DISTINCT ON 复合路由
+
+格式58接纳单来源DISTINCT ON、2–10000个有序目标键、composition及既有state_codec；禁止普通DISTINCT、其他算子能力及输出lineage混用。Worker恢复时按实际DISTINCT ON目标列表重证完整键序列/类型/来源，保留原生选行排序，不从公开输出列猜键。旧格式36仍只接纳单键，格式57不取得DISTINCT ON能力；Task69及region/稀疏包装不得降级，旧Worker拒绝。叶子1MiB、Task16MiB、Remote10不变；没有新阶段、编码或恢复状态。

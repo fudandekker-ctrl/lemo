@@ -52,6 +52,34 @@ void verify_composite_distinct_execution(const fs::path &root,WorkerServer &firs
     }
 }
 
+void verify_composite_ordered_distinct_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"ordered-distinct-tuples.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,i::BIGINT seq FROM range(1024) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},false},{2,"user_id",{},true},{3,"seq",{},false}};
+    TableCatalog tables{{"ordered_tuple",TableDefinition({file,file},schema)}};
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned shape=0;shape<3;++shape) {
+        auto query=test::scan_query_fixture("ordered_tuple",tables.at("ordered_tuple"));
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id"),seq=test::query_column(query,1,"seq");
+        const auto outputs=shape==0?std::vector<BoundProjection>{{"country",country},{"user_id",user},{"seq",seq}}:
+            shape==1?std::vector<BoundProjection>{{"seq",seq},{"user_id",user},{"country",country}}:std::vector<BoundProjection>{{"seq",seq}};
+        test::query_outputs(query,outputs);auto &block=query.native_blocks[0];
+        block.distinct_on={country,user};block.order={{country,false,false},{user,false,false},{seq,true,false}};
+        const auto plan=compile_native_query(query,tables,7);const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto target=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==58;});
+        check(target!=proof.stages.end() && target->native_fragment->partitioning.keys.size()==2 && target->tasks.size()==7,
+            "DISTINCT ON tuple retained a single routing key");
+        const auto name="ordered-distinct-tuple-"+std::to_string(shape);
+        const auto persisted=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+        auto expected=rows(db,"SELECT DISTINCT ON (country,user_id) "+std::string(shape==0?"country,user_id,seq":shape==1?"seq,user_id,country":"seq")+
+            " FROM "+source+" ORDER BY country NULLS LAST,user_id NULLS LAST,seq DESC NULLS LAST");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"DISTINCT ON tuple changed selected rows/hidden keys/output order");
+    }
+}
+
 void verify_composite_window_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
     const auto file=root/"window-tuples.parquet";
     db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,"
@@ -120,6 +148,7 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     const std::string &left, const std::string &right) {
     verify_composite_window_execution(root,first,second,db);
     verify_composite_distinct_execution(root,first,second,db);
+    verify_composite_ordered_distinct_execution(root,first,second,db);
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

@@ -205,7 +205,7 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             !distinct.distinct_targets.empty() && !op.HasSideEffects() && !op.HasVolatileExpressions() &&
             std::all_of(distinct.distinct_targets.begin(),distinct.distinct_targets.end(),[&](const auto &target){return bool(field(*op.children[0],*target));});
         if(full || ordered) {
-            if(full && composite_distinct_keys && distinct.distinct_targets.size()>1) {
+            if(composite_distinct_keys && distinct.distinct_targets.size()>1) {
                 std::vector<uint32_t> keys;
                 for(const auto &target:distinct.distinct_targets) {
                     const auto index=field(*op.children[0],*target);
