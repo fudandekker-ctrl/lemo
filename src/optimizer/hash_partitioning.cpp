@@ -12,6 +12,7 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
             join)
             result.consumers.insert(node.id());
         if (single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
+            ordinary_hash_window(node) ||
             (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&
              dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.keys.size() == 1 &&

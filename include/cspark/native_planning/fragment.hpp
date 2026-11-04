@@ -102,6 +102,7 @@ struct NativeFragment {
     bool composite_window_keys = false; // Format55 / Task66: exact ordered Window routing tuple.
     bool composite_join_reuse = false; // Format60 / Task71: proved inherited composite Hash domain.
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
+    bool window_lineage = false; // Format61 / Task72: original Window input columns only.
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
     bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
     bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
@@ -129,6 +130,7 @@ NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, Na
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);
 NativeFragment serialize_native_composite_distinct_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_composite_window_fragment(duckdb::Connection &, NativeLogicalPlan &);
+void attach_native_window_lineage(NativeFragment &, NativeLogicalPlan &);
 void attach_native_aggregate_lineage(NativeFragment &, NativeLogicalPlan &);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_subquery_fragment(duckdb::Connection &,NativeLogicalPlan &,uint32_t,const std::vector<uint32_t> &);

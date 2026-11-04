@@ -527,11 +527,23 @@ void window_tuple_contract() {
     for(uint32_t i=0;i<2;++i)spec.partition_keys.push_back({port.producer,i,fields[i].value});
     spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type,fields[1].type},{fields[0].comparison,fields[1].comparison}};
     p::WindowNode node(description,spec);
+    check(p::ordinary_hash_window(node),"ordinary Window lost output reuse eligibility");
+    auto private_desc=description;auto state=fields.front();state.value=p::ValueId(99);state.role=p::ValueRole::AggregateState;
+    private_desc.inputs.front().columns.push_back(state);private_desc.inputs.front().bindings.push_back({2,2,state.value});
+    private_desc.outputs.front().columns.push_back(state);
+    p::WindowNode private_node(private_desc,spec);
+    check(!p::ordinary_hash_window(private_node),"private state Window obtained ordinary output reuse grant");
     const auto requirement=node.required_inputs().front().distribution;
     check(requirement.keys.size()==2 && requirement.hash->key_types.size()==2,"Window discarded a tuple routing key");
     p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;input.partitioning.partitions=3;
     input.partitioning.keys=spec.partition_keys;input.partitioning.hash=spec.hash;
-    (void)node.derive_output_properties({{0,input}});
+    const auto inherited=node.derive_output_properties({{0,input}}).at(0);
+    check(inherited.partitioning.keys.size()==2 && inherited.partitioning.keys.front().output==p::OutputRef{p::NodeId(3),0} &&
+        inherited.ordering.keys.empty(),"Window erased Hash tuple or invented materialized ordering");
+    auto hidden=description;hidden.outputs.front().columns.pop_back();
+    p::WindowNode hidden_node(hidden,spec);
+    check(hidden_node.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "Window retained a partially visible tuple");
     input.partitioning.keys.resize(1);input.partitioning.hash->key_types.resize(1);input.partitioning.hash->comparisons.resize(1);
     rejects([&]{(void)node.derive_output_properties({{0,input}});},"Window tuple accepted prefix-only distribution");
     p::DistinctSpec distinct;distinct.comparison=region;distinct.buckets=3;

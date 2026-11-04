@@ -927,6 +927,36 @@ void composite_distinct_contracts() {
     require(found,"Distinct fallback fixture lost operator");
 }
 
+void window_lineage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"window-lineage",{{7,"k",{},true},{9,"v",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for(bool tuple:{false,true})for(bool wide:{false,true}) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT v AS renamed,k,"+std::string(wide?"sum(v)":"count(*)")+
+            " OVER (PARTITION BY k"+(tuple?",v":"")+" ORDER BY v ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) n FROM "+native_source_function(1)+"()"));
+        auto fragment=tuple?serialize_native_composite_window_fragment(owner,plan):serialize_native_fragment(owner,plan);
+        attach_native_window_lineage(fragment,plan);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==61 && native_task_protocol(task)==72 && task.output_lineage.size()==2 &&
+            task.partitioning.keys.size()==(tuple?2u:1u),"Window lost original-column proof/capability");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
+        auto wrong=task;wrong.output_lineage.front().source.field=7;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"lineage");
+        wrong=task;wrong.output_lineage.clear();fails([&]{validate_native_task_fragment(wrong);},"Window lineage");
+        wrong=task;wrong.format_version=tuple?55:29;fails([&]{validate_native_task_fragment(wrong);},tuple?"composite Window":"format29");
+        if(!wide) {
+            wrong=task;wrong.output_lineage.push_back({schema.back().id,{1,7}});
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"lineage");
+        }
+    }
+    auto only_window=plan_native_query(owner,parse(owner,"SELECT count(*) OVER (PARTITION BY k) n FROM "+native_source_function(1)+"()"));
+    auto fragment=serialize_native_fragment(owner,only_window);
+    fails([&]{attach_native_window_lineage(fragment,only_window);},"Window lineage");
+}
+
 void composite_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1222,6 +1252,7 @@ int main() {
         aggregate_lineage_contracts();
         codec_lineage_contracts();
         composite_window_contracts();
+        window_lineage_contracts();
         composite_distinct_contracts();
         composite_set_contracts();
         codec_window_contracts();

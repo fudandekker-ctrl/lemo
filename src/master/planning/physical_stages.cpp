@@ -41,7 +41,7 @@ struct ComputationContext : VisitContext {
         while(!pending.empty()) {
             const auto ref=pending.back();pending.pop_back();const auto &node=p.plan().node(ref.node);
             if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin &&
-               node.kind()!=PhysicalNodeKind::BroadcastJoin && !single_group_aggregate(node))continue;
+               node.kind()!=PhysicalNodeKind::BroadcastJoin && node.kind()!=PhysicalNodeKind::Window && !single_group_aggregate(node))continue;
             if(!hash_lineage_outputs.insert(ref).second)continue;
             for(const auto &input:node.inputs()) {
                 if(node.kind()==PhysicalNodeKind::BroadcastJoin && input.port!=

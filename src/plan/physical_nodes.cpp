@@ -236,6 +236,17 @@ PhysicalKey set_routing_keys(const SetSpec &spec,uint32_t side) {
     return {spec.keys.begin()+side*width,spec.keys.begin()+(side+1)*width};
 }
 
+bool ordinary_hash_window(const PhysicalNode &node) {
+    if(node.kind()!=PhysicalNodeKind::Window || !dynamic_cast<const WindowNode &>(node).parameters().hash)return false;
+    const auto state_column=[](const PhysicalColumn &column) {
+        return column.role==ValueRole::AggregateState || column.type.IsAggregateState() ||
+            (column.comparison.decoded_type && column.comparison.decoded_type->IsAggregateState());
+    };
+    for(const auto &input:node.inputs())if(std::any_of(input.columns.begin(),input.columns.end(),state_column))return false;
+    for(const auto &output:node.outputs())if(std::any_of(output.columns.begin(),output.columns.end(),state_column))return false;
+    return true;
+}
+
 bool single_group_aggregate(const PhysicalNode &node) {
     switch(node.kind()) {
     case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;

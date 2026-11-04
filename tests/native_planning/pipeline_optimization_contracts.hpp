@@ -245,6 +245,77 @@ void verify_composite_join_execution(const fs::path &root,WorkerServer &first,Wo
         }
 }
 
+void verify_window_hash_reuse(TableCatalog tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    tables.at("r")=tables.at("l");
+    tables.at("r").files.push_back(tables.at("r").files.front());
+    std::string right="read_parquet([";
+    for(size_t i=0;i<tables.at("r").files.size();++i)right+=(i?",":"")+sql_string(tables.at("r").files[i].string());
+    right+="])";
+    for(bool tuple:{false,true}) {
+        unsigned positive_reuses=0;
+        for(unsigned shape=0;shape<3;++shape)for(bool reverse:{false,true}) {
+            if(reverse && !tuple)continue;
+            auto query=test::scan_query_fixture("l",tables.at("l"));query.native_query_version=20;
+            const auto k=test::query_column(query,1,"k"),v=test::query_column(query,1,"v");
+            NativeQueryWindow call;call.function="count_star";call.type={};call.partitions={k};
+            if(tuple)call.partitions.push_back(v);
+            call.end=NativeWindowBoundary::UnboundedFollowing;
+            query.native_blocks.front().windows={call};
+            BoundExpression ref{ExpressionKind::Scalar,{},true};ref.name="__cspark_native_window";ref.integer=1;
+            const auto n=std::make_shared<const BoundExpression>(ref);
+            const auto projected=shape==1?arithmetic_expression(ExpressionKind::Add,k,integer_expression(1)):k;
+            test::query_outputs(query,{{"alias_k",projected},{"v",v},{"n",n}});
+            auto &inner=query.native_blocks.front();inner.parent=2;
+            TableDefinition fixed({},tables.at("r").schema);fixed.snapshot=tables.at("r").snapshot;
+            query.relational->relations.push_back({2,"r","r",fixed});
+            NativeQueryBlock outer;outer.inputs={{0,1,"w",inner.output_schema},{2,0,"r",fixed.schema}};
+            const auto wk=bind_column(1,"w",inner.output_schema,"alias_k"),wv=bind_column(1,"w",inner.output_schema,"v"),wn=bind_column(1,"w",inner.output_schema,"n");
+            const auto key=shape==2?wn:wk;
+            auto condition=comparison_expression("=",key,bind_column(2,"r",fixed.schema,"k"));
+            if(tuple) {
+                const auto other=comparison_expression("=",wv,bind_column(2,"r",fixed.schema,"v"));
+                condition=boolean_expression(ExpressionKind::And,reverse?std::vector<Expression>{other,condition}:std::vector<Expression>{condition,other});
+            }
+            outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,condition}};
+            outer.join_root=3;outer.projections={{"alias_k",wk},{"v",wv},{"n",wn}};outer.output_schema=inner.output_schema;
+            query.native_blocks.push_back(outer);query.native_root=2;
+            auto expected=rows(db,"SELECT w.alias_k,w.v,w.n FROM (SELECT k"+std::string(shape==1?"+1":"")+
+                " alias_k,v,count(*) OVER (PARTITION BY k"+(tuple?",v":"")+
+                " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) n FROM "+left+") w JOIN "+right+
+                " r ON w."+(shape==2?"n":"alias_k")+"=r.k"+(tuple?" AND w.v=r.v":""));
+            std::sort(expected.begin(),expected.end());size_t baseline=0;
+            for(bool enabled:{false,true}) {
+                NativePlanningOptions options;options.auto_broadcast=false;options.exchange_reuse=false;options.reuse_hash_partitioning=enabled;
+                options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+                options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+                const auto plan=compile_native_query(query,tables,3,options);
+                size_t exchanges=0;for(const auto &stage:plan.stages)exchanges+=stage.exchanges.size();
+                if(!enabled)baseline=exchanges;
+                else if(shape)check(exchanges==baseline,"computed/window-result key inherited input Hash");
+                else {
+                    check(exchanges==baseline || exchanges+1==baseline,"Window removed wrong Exchange count");
+                    if(exchanges<baseline) {
+                        ++positive_reuses;
+                        auto proof=expand_native_execution_regions_for_validation(plan);
+                        const auto window=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==61;});
+                        check(window!=proof.stages.end() && native_task_protocol(*window->native_fragment)==72,"Window reuse lost native proof");
+                        window->native_fragment->output_lineage.clear();bool rejected=false;
+                        try{validate_plan(proof);}catch(const std::exception &){rejected=true;}
+                        check(rejected,"Window reused an output without original-column proof");
+                    }
+                }
+                const auto label="window-hash-"+std::to_string(tuple)+std::to_string(shape)+std::to_string(reverse)+std::to_string(enabled);
+                const auto persisted=decode_plan(encode_plan(plan,label),label);
+                test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+                auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+                std::sort(actual.begin(),actual.end());check(actual==expected,"Window Hash reuse changed NULL/duplicate/frame results");
+            }
+        }
+        check(positive_reuses>0,"same-key Window retained all redundant exchanges");
+    }
+}
+
 // A complete ordered tuple survives a row-local Filter/alias projection.
 void verify_composite_hash_reuse(TableCatalog tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {

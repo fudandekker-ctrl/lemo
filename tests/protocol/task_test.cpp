@@ -341,6 +341,26 @@ int main() {
                     bad=partial;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
                 }
             }
+            for(bool codec:{false,true})for(bool tuple:{false,true}) {
+                auto window=identity;window.format_version=61;window.window=true;window.window_frames=true;window.state_codec=codec;
+                const auto source=window.sources.front().port,field=window.sources.front().schema.front().id;
+                window.partitioning={NativePartitionScope::HashWindow,{{source,field}}};
+                if(tuple)window.partitioning.keys.push_back({source,field});
+                window.output_lineage={{window.output_schema.front().id,{source,field}}};
+                auto selected=task;selected.native_fragment=window;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{source,{0}}};
+                require(native_task_protocol(window)==72 && !task_protocol_compatible(selected,71),"Window proof accepted old Worker");
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,window,{{source,0,source,{}}}}}},window.sources);
+                require(native_task_protocol(region)==72,"region hid Window proof capability");
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
+                require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Window proof protobuf roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 72").size(),"CSPARK_TASK 71");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=window;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=window;wrong.window=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=window;wrong.partitioning.scope=NativePartitionScope::RowLocal;rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for(bool codec:{false,true}) {
                 auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;
                 const auto left=tuple.sources.front();auto right=left;right.port=left.port+1;right.identity="tuple-right";

@@ -194,6 +194,7 @@ public:
                 require(distribution_satisfies(child(node,c),r.distribution),
                     "Window input splits a complete partition group");
                 if (single(child(node,c))) establish_single(c);
+                else retain_hash(node,child(node,c),c.output,true);
             }
             // DuckDB PhysicalWindow owns partition/order sorting. The frozen
             // WindowSpec and native region retain the full order and frame;

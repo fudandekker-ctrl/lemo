@@ -53,7 +53,7 @@ JoinSpec 按固定 DuckDB 优化后比较条件的顺序收集全部合格等值
 
 ## 普通 Window 的复合路由
 
-普通 Window 首选所有可证明分区键的有序元组；只有全组键均为支持的原生 Hash 直接列时启用，任意不支持项保留既有单键/完整域回退。它是完整窗口组之间的分布改进，不能拆分同一个热点窗口组；不扩展 DISTINCT/集合、复合布局沿用、窗口输出属性或 AQE。
+普通 Window 首选所有可证明分区键的有序元组；只有全组键均为支持的原生 Hash 直接列时启用，任意不支持项保留既有单键/完整域回退。它是完整窗口组之间的分布改进，不能拆分同一个热点窗口组；不扩展DISTINCT/集合或AQE；窗口输出沿用由独立证明合同覆盖，见下文。
 
 实际读取 Spark4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WindowExecBase.requiredChildDistribution、ClusteredDistribution.createPartitioning/areAllClusterKeysMatched，以及 DataFrameWindowFunctionsSuite 的 SPARK-38237（要求全部窗口分区键）、多规格窗口和 NaN/正负零分区键测试。采用完整元组共置和严格重证；保留 cspark 固定桶数及不支持类型的合法回退，局部排序由 DuckDB Window 自行负责，不复制 Spark 外部 Sort 或 Murmur3。已读固定 DuckDBv2.0.0 `vector_hash.cpp::VectorOperations::Hash/CombineHash`，复用已有 Shuffle 批次 writer，不新增逐行函数、数据编码或计算阶段。上游测试仅读取，未运行；错误、失败、恢复和取消继续沿既有 Task/Attempt 状态权威。
 
@@ -158,3 +158,9 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 ### 复合 Hash 沿用的上游依据与边界
 
 固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ShuffledJoin.requiredChildDistribution/outputPartitioning`、`basicPhysicalOperators.scala` 的Project/Filter属性传播、`EnsureRequirements` 及PlannerSuite的SPARK-33399/SPARK-33758别名与键不可见反例已读。采用完整键共置、合法保留侧和投影可见性规则；保留本项目精确有序键/固定DuckDBHash/桶数要求，不引入Spark一般表达式等价、子集键匹配或PartitioningCollection跨来源组合。DuckDB保有局部Join/Filter/Project和Hash；无新增执行阶段、逐行函数或状态编码。上游测试未运行；本项目验证范围由C02修复记录中的实际报告给出。
+
+### 普通 Hash Window 输出沿用
+
+已满足完整窗口分区组的普通Window保留输入普通Hash元组，要求全部路由键仍以相同ValueId/类型/比较语义可见；窗口结果列不充当输入键，删除或计算替换键失去本事实。选择器只授权不含AggregateState的普通Hash Window输出，不授予Window消费者省交换资格；内部combine_aggr状态窗口继续独立格式49。下游HashJoin/已支持单键聚合消费者仍独立满足键序、Hash和完整桶域，复用关闭保留Exchange；本项不宣称输出物化顺序。
+
+格式61/Task72用Worker从实际LogicalWindow重建的输入列映射证明输出来源，全图继续追溯真实Shuffle/Narrow域。固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的WindowExecBase输出保留child.partitioning，以及DataFrameWindowFunctionsSuite SPARK-38237完整键分布测试已读；固定DuckDB2.0.0 LogicalWindow::GetColumnBindings/ResolveTypes、plan_window.cpp原输入列/窗口附加列及test_basic_window.test已读。采用分布保留、完整组和原列身份约束；保留DuckDB局部排序/帧和本项目精确有序Hash键，不迁入Spark外部Sort、子集匹配或一般别名等价。上游测试未运行，无新阶段/值计算/编码层；执行恢复继续归既有Task/Attempt权威。
