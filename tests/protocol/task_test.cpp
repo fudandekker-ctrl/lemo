@@ -251,6 +251,22 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             for(bool codec:{false,true}) {
+                auto window=identity;window.format_version=55;window.state_codec=codec;window.window=true;window.window_frames=true;
+                const auto port=window.sources.front().port,field=window.sources.front().schema.front().id;
+                window.partitioning={NativePartitionScope::HashWindow,{{port,field},{port,field}}};
+                const auto wire=encode_native_task_fragment(window);
+                require(same_native_task_fragment(window,decode_native_task_fragment(wire)) && native_task_protocol(window)==66,"Window tuple text capability roundtrip");
+                auto selected=task;selected.native_fragment=window;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,window,{{port,0,port,{}}}}}},window.sources);
+                require(native_task_protocol(region)==66,"region hid composite Window capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 66").size(),"CSPARK_TASK 65");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=window;wrong.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=window;wrong.format_version=9;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(bool codec:{false,true}) {
                 auto aggregate=identity;aggregate.format_version=54;aggregate.state_codec=codec;
                 const auto source=aggregate.sources.front().port,field=aggregate.sources.front().schema.front().id;
                 aggregate.partitioning={NativePartitionScope::HashAggregate,{{source,field}}};

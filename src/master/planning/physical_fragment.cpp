@@ -68,7 +68,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
     }
     if (node.kind()==PhysicalNodeKind::Window) {
         const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();
-        if (spec.hash) r.partition_keys={{node.inputs().front().port,spec.partition_keys.front().ordinal}};
+        if (spec.hash) for(const auto &key:window_routing_keys(spec)) r.partition_keys.push_back({node.inputs().front().port,key.ordinal});
     }
     if (node.kind() == PhysicalNodeKind::PartialAggregate)
         r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;

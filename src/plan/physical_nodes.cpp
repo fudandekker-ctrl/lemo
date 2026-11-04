@@ -208,6 +208,13 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
     }
 }
 
+PhysicalKey window_routing_keys(const WindowSpec &spec) {
+    if(!spec.hash) return {};
+    const auto width=spec.hash->key_types.size();
+    require(width && width<=spec.partition_keys.size(),"Window routing tuple width");
+    return {spec.partition_keys.begin(),spec.partition_keys.begin()+width};
+}
+
 bool single_group_aggregate(const PhysicalNode &node) {
     switch(node.kind()) {
     case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;
@@ -767,7 +774,7 @@ void validate_parameters(const WindowSpec &spec, const NodeDescription &node, Ph
     check_buckets(spec.buckets);
     if (spec.hash) {
         require(!spec.partition_keys.empty(), "partitioned Window has no partition key");
-        check_hash(*spec.hash,{spec.partition_keys.front()},node);
+        check_hash(*spec.hash,window_routing_keys(spec),node);
         require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,
             "partitioned Window requires complete co-partitioned groups");
     } else {

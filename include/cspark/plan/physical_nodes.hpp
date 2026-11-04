@@ -101,6 +101,7 @@ bool same_hash_contract(const HashContract &, const HashContract &);
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected);
 // Scope of optional single-key aggregate output partitioning reuse.
 bool single_group_aggregate(const PhysicalNode &);
+PhysicalKey window_routing_keys(const WindowSpec &);
 bool distribution_satisfies(const OutputProperties &, const DistributionRequirement &);
 bool ordering_satisfies(const OrderingGuarantee &, const SortKeys &);
 

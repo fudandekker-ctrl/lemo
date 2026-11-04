@@ -651,7 +651,7 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为65，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为66，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
 
 
 ## Task63：采样 Range 边界
@@ -674,3 +674,9 @@ Worker 重建原生树后重证无副作用/易变的 INNER comparison/Any 或 C
 格式54复用 output_lineage 的输出字段到输入端口/字段映射，并保留 state_codec。仅单来源普通单键 HashAggregate（输入键恰为该映射）或已有 Hash 域的 PartialAggregate/PartialGroups 可携带本证明；不赋予未知输入 Hash，不接纳聚合结果列、GroupingSets、复合键或其他算子。Worker 从真实组 binding 与直接投影重证映射；全图沿选中输入追溯 Hash 合同、桶归属及完整覆盖，输出 Task 身份必须对应原桶。
 
 格式21/28/50保持原有 RowLocal/Join 范围。格式54及含该叶子的 region 最低 Task65，旧 Worker 明确拒绝，文本/Protobuf/sparse wrapper 均保留能力门禁。叶子1MiB、Task16MiB和Remote10不变，未新增执行阶段、数据编码或恢复状态。
+
+## Task66：普通 Window 复合路由
+
+原生格式55接纳单来源普通 HashWindow 的有序键元组（至少两项），逐项携带输入端口/字段，允许同一来源不同类型或重复键；完整逻辑分区键资格、顺序、类型和来源由 Worker 从实际 Window 树重新推导。旧单键格式的键数与端口约束不放宽。格式55保留既有 window/frame/value/range/state_codec 标志，禁止混合其他算子能力及输出沿用证明；combine_aggr 状态窗口继续独立使用格式49。
+
+完整元组对应真实 Shuffle 的相同键序列、类型/比较语义及桶域；全图拒绝键遗漏、重排、伪造与缺桶。region 取最高能力 Task66，文本、Protobuf与sparse包装同步，旧Worker及版本降级明确拒绝。叶子1MiB、Task16MiB、Remote10与既有恢复/取消机制不变。

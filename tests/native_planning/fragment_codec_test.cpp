@@ -839,6 +839,54 @@ void set_partition_contracts() {
     }
 
 }
+void composite_window_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    NativeTaskSource source{1,"tuple-window",{{7,"k",{},true},{9,"v",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for(const auto &sql:{
+        "SELECT count(*) OVER (PARTITION BY k,v ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM "+native_source_function(1)+"()",
+        "SELECT sum(v) OVER (PARTITION BY v,k ORDER BY k RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) AS n FROM "+native_source_function(1)+"()",
+        "SELECT row_number() OVER (PARTITION BY k,k,v ORDER BY v DESC NULLS FIRST) AS n FROM "+native_source_function(1)+"()"}) {
+        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto fragment=serialize_native_composite_window_fragment(owner,plan);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==55 && native_task_protocol(task)==66 && task.partitioning.keys.size()>1,"Window tuple lost capability");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
+        auto wrong=task;std::swap(wrong.partitioning.keys.front(),wrong.partitioning.keys.back());
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+        wrong=task;wrong.format_version=29;wrong.state_codec=true;
+        fails([&]{validate_native_task_fragment(wrong);},"native partition key count");
+        wrong=task;wrong.partitioning.keys.resize(1);
+        fails([&]{validate_native_task_fragment(wrong);},"composite Window requires");
+    }
+    for(bool all_unsupported:{false,true}) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT count(*) OVER (PARTITION BY wide,"+
+            std::string(all_unsupported?"CAST(v AS HUGEINT)":"v")+
+            ") n FROM (SELECT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"()) x"));
+        const auto requirements=native_distribution_requirements(*plan.root,3,false,false,true);
+        bool window=false;
+        for(const auto &entry:requirements) {
+            auto *op=plan.root.get();for(auto side:entry.path)op=op->children[side].get();
+            if(op->type!=d::LogicalOperatorType::LOGICAL_WINDOW)continue;
+            const auto &input=entry.children.front();window=true;
+            require(input.key_fields.empty() && (all_unsupported?input.kind==NativeDistributionKind::Single:
+                input.kind==NativeDistributionKind::Hash && input.key_field==1),"unsupported Window tuple lost legal fallback");
+        }
+        require(window,"fallback fixture lost Window");
+        const auto fragment=serialize_native_fragment(owner,plan);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto fallback=native_task_fragment(fragment,{source},schema);
+        require(fallback.format_version!=55 && fallback.partitioning.scope==(all_unsupported?NativePartitionScope::Single:NativePartitionScope::HashWindow),
+            "unsupported Window tuple acquired composite capability");
+        (void)restore_native_task_plan(receiver,fallback);
+    }
+}
+
 void codec_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
@@ -1085,6 +1133,7 @@ int main() {
         composite_join_contracts();
         aggregate_lineage_contracts();
         codec_lineage_contracts();
+        composite_window_contracts();
         codec_window_contracts();
         codec_topn_contracts();
         seeded_generator_contracts();

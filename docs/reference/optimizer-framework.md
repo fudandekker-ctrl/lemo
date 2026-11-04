@@ -51,6 +51,12 @@ JoinSpec 按固定 DuckDB 优化后比较条件的顺序收集全部合格等值
 
 实际阅读 Spark v4.0.1 `ExtractEquiJoinKeys`、`ShuffledJoin.requiredChildDistribution`、`ClusteredDistribution/HashPartitioning`、`EnsureRequirements`，以及 `PlannerSuite` 的 SPARK-24495、SPARK-27485：采用成对有序键序列、类型/布局兼容及重复键边界。保留 DuckDB Hash 与 NULL 语义，不复制 Spark Murmur3/NULL-safe 展开，也未迁移复合布局复用或为沿用重排键。DuckDB v2.0.0 固定归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 中已读 `vector_hash.cpp` 的 Hash/CombineHash、`hash_join_residual_predicates.test` 和 `hash_join_dictionary_probe.test`；采用原生批次 Hash 与局部完整谓词，失败仍由既有 Task/Attempt 路径报告，不增加恢复状态。上游测试仅读取，未执行。
 
+## 普通 Window 的复合路由
+
+普通 Window 首选所有可证明分区键的有序元组；只有全组键均为支持的原生 Hash 直接列时启用，任意不支持项保留既有单键/完整域回退。它是完整窗口组之间的分布改进，不能拆分同一个热点窗口组；不扩展 DISTINCT/集合、复合布局沿用、窗口输出属性或 AQE。
+
+实际读取 Spark4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WindowExecBase.requiredChildDistribution、ClusteredDistribution.createPartitioning/areAllClusterKeysMatched，以及 DataFrameWindowFunctionsSuite 的 SPARK-38237（要求全部窗口分区键）、多规格窗口和 NaN/正负零分区键测试。采用完整元组共置和严格重证；保留 cspark 固定桶数及不支持类型的合法回退，局部排序由 DuckDB Window 自行负责，不复制 Spark 外部 Sort 或 Murmur3。已读固定 DuckDBv2.0.0 `vector_hash.cpp::VectorOperations::Hash/CombineHash`，复用已有 Shuffle 批次 writer，不新增逐行函数、数据编码或计算阶段。上游测试仅读取，未运行；错误、失败、恢复和取消继续沿既有 Task/Attempt 状态权威。
+
 ## 已有单键 Hash 分区利用
 
 `NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。组合层调用 `select_hash_partitioning_reuse`，将带 PlanIdentity/SessionId 的输出与消费者选择记录放入 `PhysicalPreparationOptions::hash_reuse`；准备层先验证身份/准入，再从实际输入推导保证。直接调用底层 prepare 而不提供记录时采用保守准备，不隐式调用优化器。开关不改变任何算子的属性推导；关闭时对计算输出保留保守 Exchange，真实 HashExchange 的事实与必要检查保持生效。选择输出只表示可省略 Exchange 的范围，并不授予属性。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。

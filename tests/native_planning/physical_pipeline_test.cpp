@@ -37,6 +37,7 @@
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/output_writer.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"

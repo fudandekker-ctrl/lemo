@@ -100,7 +100,7 @@ struct NativePlanningSession::Impl {
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
-        bool window_group_limit = false;
+        bool window_group_limit = false, composite_window_keys = false;
         bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
@@ -184,6 +184,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
         else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
+        else if(program->composite_window_keys) fragment=serialize_native_composite_window_fragment(encoding,body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
         else if (program->local_pipeline) fragment = serialize_native_local_pipeline_fragment(encoding, body);
@@ -1094,10 +1095,19 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 const auto &other = expression->Cast<d::BoundWindowExpression>();
                 require(same_window_spec(window, other), "Window region contains unsplit specifications");
             }
-            const auto requirements=native_distribution_requirements(op,buckets).front().children.front();
+            const auto requirements=native_distribution_requirements(op,buckets,false,false,true).front().children.front();
             if (requirements.kind==NativeDistributionKind::Hash && requirements.key_field) {
-                select_routing_key(spec.partition_keys,*requirements.key_field);
-                spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                if(requirements.key_fields.size()>1) {
+                    const auto &columns=draft.plan().output(parents.front()).columns;
+                    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                    for(auto field:requirements.key_fields) {
+                        spec.hash->key_types.push_back(columns.at(field).type);
+                        spec.hash->comparisons.push_back(columns.at(field).comparison);
+                    }
+                } else {
+                    select_routing_key(spec.partition_keys,*requirements.key_field);
+                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                }
                 spec.buckets=buckets;
                 description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
             }
@@ -2902,7 +2912,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(bool(request.selected_node),"Window computation snapshot is missing");
             const auto &spec=dynamic_cast<const p::WindowNode &>(*request.selected_node).parameters();
             std::vector<NativeHashKey> expected;
-            if (spec.hash) expected={{request.node.inputs.front().port,spec.partition_keys.front().ordinal}};
+            if (spec.hash) for(const auto &key:p::window_routing_keys(spec)) expected.push_back({request.node.inputs.front().port,key.ordinal});
+            program->composite_window_keys=expected.size()>1;
             require(request.partition_keys==expected,"Window request changed selected partition key");
         }
         if (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation || request.kind==p::PhysicalNodeKind::OrderedDistinct) {

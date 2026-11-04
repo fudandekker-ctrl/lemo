@@ -177,7 +177,7 @@ public:
         if (spec.hash) {
             auto r=any(node.inputs().front().port);
             r.distribution.kind=DistributionKind::Clustered;
-            r.distribution.keys={spec.partition_keys.front()};
+            r.distribution.keys=window_routing_keys(spec);
             r.distribution.partitions=spec.buckets;
             r.distribution.hash=spec.hash;
             c.requirements={r};

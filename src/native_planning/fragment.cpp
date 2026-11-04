@@ -992,7 +992,7 @@ struct GroupedUnionProof {
     }
 };
 #include "fragment_window_limit.inc"
-NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false) {
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     std::set<uint32_t> union_ports; bool has_union = false;
@@ -1019,11 +1019,15 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     if(op->type==d::LogicalOperatorType::LOGICAL_WINDOW && op->children.size()==1) {
         ports.clear();
         if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
-        const auto demand=native_distribution_requirements(*op,1).front().children[0];
+        const auto demand=native_distribution_requirements(*op,1,false,false,composite_window_keys).front().children[0];
         if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
-        const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(*demand.key_field));
-        if(!key)return {};
-        return {NativePartitionScope::HashWindow,{*key}};
+        NativePartitionContract result{NativePartitionScope::HashWindow,{}};
+        const auto fields=composite_window_keys?demand.key_fields:std::vector<uint32_t>{*demand.key_field};
+        for(auto field:fields) {
+            const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(field));
+            if(!key)return {};result.keys.push_back(*key);
+        }
+        return result;
     }
     const bool partial=native_partial_aggregate(*op) && !filtered;
     if(partial) {
@@ -1732,6 +1736,15 @@ NativeFragment serialize_native_composite_join_fragment(d::Connection &connectio
     return result;
 }
 
+NativeFragment serialize_native_composite_window_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    auto result=serialize_native_fragment(connection,plan);
+    result.partitioning=partition_contract(*plan.root,false,false,false,true);
+    require(result.window && !result.state_window && result.partitioning->scope==NativePartitionScope::HashWindow && result.partitioning->keys.size()>1,
+        "composite Window requires a complete supported partition tuple");
+    result.composite_window_keys=true;
+    return result;
+}
+
 void attach_native_aggregate_lineage(NativeFragment &fragment,NativeLogicalPlan &plan) {
     require(fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashAggregate ||
         fragment.partitioning->scope==NativePartitionScope::PartialAggregate || fragment.partitioning->scope==NativePartitionScope::PartialGroups),
@@ -1936,7 +1949,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require((rank_proof && fragment.partitioning && *rank_proof==*fragment.partitioning) || bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
-             (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition))),"native window domain contract");
+             (fragment.partitioning->scope==NativePartitionScope::HashWindow && (fragment.composite_window_keys?fragment.partitioning->keys.size()>1:fragment.partitioning->keys.size()==1) && !fragment.composition))),"native window domain contract");
         require(bool(subquery_map) || !fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
             (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2) ||
@@ -1947,7 +1960,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.subqueries && !fragment.values && !fragment.generators, "local pipeline mixed capabilities");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
-        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys);
+        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);

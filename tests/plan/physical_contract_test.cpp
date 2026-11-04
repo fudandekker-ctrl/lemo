@@ -516,6 +516,26 @@ void mapped_columns_contract() {
             "public mapping overwrote an internal nonnull proof");
     }
 }
+void window_tuple_contract() {
+    auto fields=columns(1,true);auto second=fields.front();second.value=p::ValueId(2);second.type=duckdb::LogicalType::VARCHAR;
+    fields.push_back(second);
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::InputPort port;port.producer={p::NodeId(1),0};port.domain=p::ConsumptionDomain::CoPartitioned;
+    port.columns=fields;port.bindings={{0,0,fields[0].value},{1,1,fields[1].value}};
+    p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),fields}},{region},{}};
+    p::WindowSpec spec;spec.functions=region;spec.buckets=3;
+    for(uint32_t i=0;i<2;++i)spec.partition_keys.push_back({port.producer,i,fields[i].value});
+    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type,fields[1].type},{fields[0].comparison,fields[1].comparison}};
+    p::WindowNode node(description,spec);
+    const auto requirement=node.required_inputs().front().distribution;
+    check(requirement.keys.size()==2 && requirement.hash->key_types.size()==2,"Window discarded a tuple routing key");
+    p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;input.partitioning.partitions=3;
+    input.partitioning.keys=spec.partition_keys;input.partitioning.hash=spec.hash;
+    (void)node.derive_output_properties({{0,input}});
+    input.partitioning.keys.resize(1);input.partitioning.hash->key_types.resize(1);input.partitioning.hash->comparisons.resize(1);
+    rejects([&]{(void)node.derive_output_properties({{0,input}});},"Window tuple accepted prefix-only distribution");
+}
+
 void aggregate_retained_hash_contract() {
     const auto fields=columns(1,true);
     p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type},{fields[0].comparison}};

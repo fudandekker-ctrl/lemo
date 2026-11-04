@@ -1,8 +1,72 @@
 #pragma once
 // Included after the native query builders; each group owns a registered two-Worker fixture.
+void verify_composite_window_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"window-tuples.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,"
+        "i::BIGINT seq,(i%11)::BIGINT amount FROM range(1024) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},false},{2,"user_id",{},true},{3,"seq",{},false},{4,"amount",{},false}};
+    TableCatalog tables{{"window_tuple",TableDefinition({file,file},schema)}};
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned shape=0;shape<3;++shape) {
+        auto query=test::scan_query_fixture("window_tuple",tables.at("window_tuple"));
+        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id"),seq=test::query_column(query,1,"seq");
+        call.partitions=shape==1?std::vector<Expression>{user,country}:std::vector<Expression>{country,user};
+        if(shape==2)call.partitions.push_back(country);
+        call.order={{seq,shape==1,true}};
+        if(shape==1){call.start=NativeWindowBoundary::Preceding;call.start_offset=2;}
+        query.native_blocks.front().windows={call};
+        BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_window";reference.integer=1;
+        auto outputs=query.native_blocks.front().projections;outputs.push_back({"n",std::make_shared<const BoundExpression>(reference)});
+        test::query_outputs(query,outputs);
+        auto plan=compile_native_query(query,tables,7);
+        const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto window=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==55;});
+        check(window!=proof.stages.end() && window->native_fragment->partitioning.keys.size()>1,"multi-key Window retained a single routing key");
+        check(window->tasks.size()==7 && native_task_protocol(*window->native_fragment)==66,"Window tuple lost bucket/capability contract");
+        auto forged=proof;
+        auto &target=*std::find_if(forged.stages.begin(),forged.stages.end(),[&](const auto &stage){return stage.id==window->id;});
+        target.tasks.pop_back();bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Window tuple accepted incomplete bucket coverage");
+        test::RegisteredCoordinator coordinator(root/("window-tuple-"+std::to_string(shape)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(plan);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+        auto expected=rows(db,"SELECT *,count(*) OVER (PARTITION BY "+std::string(shape==1?"user_id,country":shape==2?"country,user_id,country":"country,user_id")+
+            " ORDER BY seq "+(shape==1?"DESC":"ASC")+" NULLS FIRST ROWS BETWEEN "+(shape==1?"2 PRECEDING":"UNBOUNDED PRECEDING")+" AND CURRENT ROW) n FROM "+source);
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());check(actual==expected,"Window tuple changed duplicate/NULL/frame results");
+        if(shape==0) {
+            // Feed exactly the selected Exchange tuple through the production batch writer.
+            const auto input=window->tasks.front().input_ports.front();
+            const PlanStage *producer=nullptr;const PlanExchange *exchange=nullptr;
+            for(const auto &stage:proof.stages)for(const auto &candidate:stage.exchanges)if(candidate.id==input.exchange){producer=&stage;exchange=&candidate;}
+            check(producer && exchange && exchange->key_fields.size()==2,"Window tuple has no actual multi-column Shuffle");
+            const auto fields=stage_output_schema(*producer,exchange->port);
+            check(fields.size()==schema.size(),"Window fixture source projection changed");
+            std::vector<size_t> tuple;
+            for(auto id:exchange->key_fields) {
+                auto field=std::find_if(fields.begin(),fields.end(),[&](const auto &f){return f.id==id;});
+                check(field!=fields.end(),"Window Exchange selected missing field");tuple.push_back(field-fields.begin());
+            }
+            unsigned nonempty[2]={};
+            for(unsigned mode=0;mode<2;++mode) {
+                const auto directory=root/(mode?"window-tuple-buckets":"window-prefix-buckets");fs::create_directory(directory);
+                std::vector<fs::path> files;for(unsigned i=0;i<7;++i)files.push_back(directory/(std::to_string(i)+".parquet"));
+                ParquetOutputWriter writer(db,fields,files,{},false,false,PartitionWriteMode::Buffered,mode?tuple:std::vector<size_t>{tuple.front()});
+                db.query("SELECT * FROM read_parquet("+sql_string(file.string())+")",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+                const auto written=writer.finish();uint64_t count=0;
+                for(size_t i=0;i<written.size();++i){nonempty[mode]+=written[i].rows!=0;count+=written[i].rows;}
+                check(count==1024,"Window tuple writer lost rows");
+            }
+            check(nonempty[0]==1 && nonempty[1]==7,"constant first Window key collapsed composite buckets");
+            std::cout<<"PASS Window routing: first-key nonempty=1, tuple nonempty=7, rows=1024"<<std::endl;
+        }
+    }
+}
+
 void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
+    verify_composite_window_execution(root,first,second,db);
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});
