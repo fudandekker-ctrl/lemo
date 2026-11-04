@@ -343,12 +343,11 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
 bool NetworkServer::erase_artifacts(const std::string &prefix) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     bool drained = true;
-    for (auto it = impl_->objects.begin(); it != impl_->objects.end();) {
-        if (it->first.compare(0, prefix.size(), prefix) == 0) {
-            it->second.retiring = true;
-            if (it->second.readers) { drained = false; ++it; }
-            else it = impl_->objects.erase(it);
-        } else ++it;
+    for (auto it = impl_->objects.lower_bound(prefix);
+         it != impl_->objects.end() && it->first.compare(0,prefix.size(),prefix)==0;) {
+        it->second.retiring = true;
+        if (it->second.readers) { drained = false; ++it; }
+        else it = impl_->objects.erase(it);
     }
     return drained;
 }

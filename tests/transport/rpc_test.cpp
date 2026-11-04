@@ -365,13 +365,17 @@ int main(int argc,char **argv) {
         try {server->publish_batch({{"batch-duplicate",source},{"batch-duplicate",source}});}
         catch (const std::exception &) {rejected=true;}
         check(rejected,"batch accepted duplicate keys");unavailable("batch-duplicate");
-        server->publish_batch({{"batch-first",source},{"batch-second",source}});
+        server->publish_batch({{"batch-first",source},{"batch-second",source},{"batch",source},{"batch0-other",source}});
         for (const auto &key : {"payload","batch-first","batch-second"}) {
             FixtureClient(endpoint).download(key,200000,root/(std::string(key)+"-verified"));
             check(fs::file_size(root/(std::string(key)+"-verified"))==200000,"batch changed existing or new artifact");
         }
         check(server->erase_artifacts("batch-"),"batch artifacts did not retire");
         unavailable("batch-first");unavailable("batch-second");
+        for(const auto &key:{"batch","batch0-other"}) {
+            FixtureClient(endpoint).download(key,200000,root/(std::string(key)+"-outside-prefix"));
+            check(fs::file_size(root/(std::string(key)+"-outside-prefix"))==200000,"prefix cleanup removed a neighboring key");
+        }
         for (unsigned i = 0; i < 128; ++i) {
             FixtureClient(endpoint, 3000).download("payload", 200000, root / "repeated");
             check(fs::file_size(root / "repeated") == 200000, "repeated download changed bytes");
