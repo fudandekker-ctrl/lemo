@@ -81,6 +81,7 @@ struct BroadcastInputLease {
     bool downloaded = false;
     std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
     std::shared_ptr<worker_detail::ShuffleInputBlock> local = {};
+    std::shared_ptr<const void> physical_identity=std::make_shared<const char>(0);
 };
 struct BroadcastObjectLease {
     std::vector<BroadcastInputLease> blocks;

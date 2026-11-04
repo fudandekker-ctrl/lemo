@@ -294,7 +294,7 @@ class Deployment:
         return all(v.get('removed') for v in outcomes)
 
     def build_step(self, build, command, mode):
-        log = self.directory / ('build-list.log' if mode == '--list' else 'build-prepare.log')
+        log = self.directory / ((mode + '-prepare.log') if mode in ('environment', 'build') else ('build-list.log' if mode == '--list' else 'build-prepare.log'))
         try:
             result = self.docker('exec', '-w', '/work/source', build, *command, mode, timeout=30000)
         except Exception as error:
@@ -352,22 +352,19 @@ class Deployment:
                                     '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
         (self.directory/'spark-compile.log').write_text(compiler_output)
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
-        # No dependency installation in shared paths; build PG against this snapshot's patch.
-        pg_digest=digest(root/'patches/postgresql/0001-portal-engine.patch')
-        pg='/work/source/.deps/test-runner/pg-'+pg_digest[:12]
-        self.docker('exec',build,'mkdir','-p',pg)
-        self.docker('exec',build,'cp','/pg-source.tar.bz2',pg+'/postgresql-17.4.tar.bz2')
-        command=['python3','scripts/run_tests.py','--tests','module_boundaries','--prepare-target','cspark','--prepare-target','cspark_pg',
-                 '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache','--build-type','Release',
+        # Environment and project build details belong to the supported preparation entry.
+        command=['python3','scripts/prepare_dev.py',
+                 '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
+                 '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
-        for mode in ('--list','--prepare-only'):
-            self.build_step(build, command, mode)
+        for phase in ('environment', 'build'):
+            self.build_step(build, [*command, '--phase'], phase)
         # Compare remote snapshot identity with the sending checkout before packaging.
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')
         write(self.directory/'build-receipt.json',receipt)
         self.docker('exec','-w','/work/source',build,'python3','scripts/deploy_cluster.py','pack','--source','/work/source',
-                    '--build','/work/source/build/test-runner','--pg-deps',pg,'--duckdb-root','/deps/duckdb','--output','/work/release.tar.gz',timeout=1800)
+                    '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz',timeout=1800)
         self.docker('exec',build,'tar','-xzf','/work/release.tar.gz','-C','/work/release',timeout=300)
         self.docker('exec',build,'chmod','-R','a+rX','/work/release')
         self.remote.run(['chmod','777',base,base+'/results',base+'/results/telemetry',base+'/logs',base+'/worker'])

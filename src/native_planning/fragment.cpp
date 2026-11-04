@@ -45,6 +45,8 @@
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
@@ -298,7 +300,35 @@ bool generators_graph(d::LogicalOperator &root) {
 }
 
 // Explicit first-slice surface, not a claim to support every native operator/CTE/Delim region.
-void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}, bool extended_nested_loop=true) {
+bool state_window_graph(const d::LogicalOperator &op) {
+    for(const auto &e:op.expressions)if(e->GetExpressionClass()==d::ExpressionClass::BOUND_WINDOW) {
+        const auto &w=e->Cast<d::BoundWindowExpression>();
+        if(w.AggregateFunction() && w.AggregateFunction()->GetName().GetIdentifierName()=="combine_aggr")return true;
+    }
+    for(const auto &child:op.children)if(state_window_graph(*child))return true;
+    return false;
+}
+void prove_state_windows(d::ClientContext &context,d::LogicalOperator &op) {
+    for(const auto &e:op.expressions)if(e->GetExpressionClass()==d::ExpressionClass::BOUND_WINDOW) {
+        const auto &w=e->Cast<d::BoundWindowExpression>();
+        if(!w.AggregateFunction() || w.AggregateFunction()->GetName().GetIdentifierName()!="combine_aggr")continue;
+        require(w.GetReturnType().IsAggregateState() && w.GetChildren().size()==1 &&
+            w.GetChildren()[0]->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
+            w.GetChildren()[0]->GetReturnType()==w.GetReturnType() && !w.Filter(),"state Window type/argument");
+        (void)native_boundary_storage_type(w.GetReturnType());
+        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,
+            d::QualifiedName("system","main",d::Identifier("combine_aggr")));
+        d::vector<std::pair<d::Identifier,d::unique_ptr<d::Expression>>> args;
+        args.emplace_back(d::Identifier(),w.GetChildren()[0]->Copy());
+        d::FunctionBinder binder(context);d::ErrorData error;
+        auto expected=binder.BindAggregateFunction(entry,std::move(args),error);
+        if(!expected)error.Throw();
+        require(*w.AggregateFunction()==expected->Function() &&
+            d::FunctionData::Equals(w.BindInfo().get(),expected->BindInfo().get()),"state Window native callback/bind proof");
+    }
+    for(auto &child:op.children)prove_state_windows(context,*child);
+}
+void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}, bool extended_nested_loop=true, bool state_window=false) {
     require(depth < 128, "native fragment depth limit");
     using K = d::LogicalOperatorType;
     switch (op.type) {
@@ -308,9 +338,9 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
         const auto domain_side=join.delim_flipped?1u:0u;
         d::vector<d::LogicalType> types;
         for(const auto &column:join.duplicate_eliminated_columns) {require(bool(column),"missing native Delim domain column");types.push_back(column->GetReturnType());}
-        validate_fragment(*op.children[domain_side],depth+1,domains,extended_nested_loop);
+        validate_fragment(*op.children[domain_side],depth+1,domains,extended_nested_loop,state_window);
         domains.push_back(std::move(types));
-        validate_fragment(*op.children[1-domain_side],depth+1,domains,extended_nested_loop);
+        validate_fragment(*op.children[1-domain_side],depth+1,domains,extended_nested_loop,state_window);
         return;
     }
     case K::LOGICAL_DELIM_GET: {
@@ -378,7 +408,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
                 window.WindowFunction()->GetName().GetIdentifierName();
             const auto public_name=name=="sum_no_overflow"?"sum":name=="rank_dense"?"dense_rank":
                 name=="count" && window.GetChildren().empty()?"count_star":name;
-            try {native_window_contract(public_name,window.GetChildren().size(),bool(window.Filter()));}
+            try {if(!(state_window && name=="combine_aggr"))native_window_contract(public_name,window.GetChildren().size(),bool(window.Filter()));}
             catch(const std::invalid_argument &error) {
                 throw std::invalid_argument(std::string(error.what())+": bound window "+name+" arguments="+
                     std::to_string(window.GetChildren().size()));
@@ -421,7 +451,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
     }
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }
-    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains,extended_nested_loop);
+    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains,extended_nested_loop,state_window);
 }
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
@@ -504,7 +534,7 @@ void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOpe
 std::string native_source_function(uint32_t port) { return "cspark_fragment_input_" + std::to_string(port); }
 
 std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &root) {
-    validate_fragment(root);
+    validate_fragment(root,0,{},true,state_window_graph(root));
     std::map<uint32_t, NativeFragmentSource> sources;
     std::function<void(d::LogicalOperator &)> visit = [&](d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
@@ -1468,7 +1498,9 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
     for (const auto &name : plan.names) result.names.push_back(name.GetIdentifierName());
     result.types.assign(plan.types.begin(), plan.types.end());
     connection.context->RunFunctionInTransaction([&] {
-        validate_fragment(*plan.root,0,{},extended_nested_loop);
+        result.state_window=state_window_graph(*plan.root);
+        validate_fragment(*plan.root,0,{},extended_nested_loop,result.state_window);
+        if(result.state_window)prove_state_windows(*connection.context,*plan.root);
         result.partitioning = partition_contract(*plan.root,true);
         result.state_codec = native_state_fragment(*plan.root);
         result.composition = composition_graph(*plan.root);
@@ -1681,7 +1713,7 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
         require(by_port.emplace(input.source.port, &input).second, "duplicate native fragment input");
     }
     connection.context->RunFunctionInTransaction([&] {
-        validate_fragment(*owned.root);
+        validate_fragment(*owned.root,0,{},true,state_window_graph(*owned.root));
         rebind_owned_sources(connection, owned.root, by_port, owned.types);
     });
 }
@@ -1718,7 +1750,14 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root);
+        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window);
+        require(state_window_graph(*root)==fragment.state_window,"state Window capability mismatch");
+        if(fragment.state_window) {
+            require(fragment.state_codec && fragment.window && fragment.partitioning &&
+                (fragment.partitioning->scope==NativePartitionScope::Single || fragment.partitioning->scope==NativePartitionScope::HashWindow),
+                "state Window complete partition scope");
+            prove_state_windows(*connection.context,*root);
+        }
         const auto actual_sources=native_fragment_sources(*root);
         require(actual_sources.size()==layout.sources.size(),"native I/O source count mismatch");
         for(size_t i=0;i<actual_sources.size();++i)check_source(actual_sources[i],layout.sources[i]);

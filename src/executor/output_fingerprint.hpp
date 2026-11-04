@@ -116,10 +116,13 @@ public:
                 state.check_cancelled();
                 if (state.aborted || offset!=state.bytes)
                     throw std::runtime_error("invalid output fingerprint write offset");
+                uint64_t physical=0;
                 if(state.container) {
                     auto &container=*state.container;std::lock_guard<std::mutex> guard(container.mutex);
+                    physical=container.bytes;
                     if(uint64_t(bytes)>uint64_t(INT64_MAX)-container.bytes)throw std::runtime_error("Shuffle container size overflow");
-                    local_->Write(*handle.inner,data,bytes,container.bytes);
+                    // Reserve disjoint physical ranges under the container lock;
+                    // the per-stream lock still orders native logical writes.
                     if(!state.segments.empty() && state.segments.back().offset+state.segments.back().bytes==container.bytes)
                         state.segments.back().bytes+=static_cast<uint64_t>(bytes);
                     else {
@@ -128,6 +131,7 @@ public:
                     }
                     container.bytes+=static_cast<uint64_t>(bytes);
                 }
+                if(state.container)local_->Write(*handle.inner,data,bytes,physical);
                 state.stream.append(data,static_cast<size_t>(bytes));
                 state.bytes+=static_cast<uint64_t>(bytes);
             }

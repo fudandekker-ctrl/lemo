@@ -37,6 +37,7 @@
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/result_modifier.hpp>
+#include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/planner.hpp>
@@ -764,6 +765,22 @@ bool builtin_bigint_add(const d::Expression &expression) {
         draft.add_node(std::move(node));
         if (type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             const auto join_type = op.Cast<d::LogicalComparisonJoin>().join_type;
+            if (join_type == d::JoinType::INNER) {
+                p::PhysicalEstimate estimate;
+                bool supported_inputs = true;
+                for (const auto &parent : parents) {
+                    const auto input = draft.plan().estimates().find(parent);
+                    supported_inputs &= input != draft.plan().estimates().end() &&
+                        (input->second.rows || input->second.row_upper || input->second.estimated_rows);
+                    if (input != draft.plan().estimates().end())
+                        estimate.average_widths.insert(input->second.average_widths.begin(),input->second.average_widths.end());
+                }
+                if (supported_inputs && op.has_estimated_cardinality)
+                    estimate = p::with_physical_cardinality(std::move(estimate),op.estimated_cardinality,
+                        draft.plan().output(result).columns,"duckdb-2.0.0/optimized-inner-join");
+                else estimate.bytes_unavailable = supported_inputs ? "missing-native-cardinality" : "missing-input-cardinality";
+                draft.set_estimate(result,std::move(estimate));
+            }
             // Spark SizeInBytesOnlyStatsPlanVisitor.visitJoin: Semi/Anti cannot
             // multiply the preserved side. Keep its size estimate, not its exact count.
             if (join_type == d::JoinType::SEMI || join_type == d::JoinType::ANTI ||
@@ -843,9 +860,15 @@ bool builtin_bigint_add(const d::Expression &expression) {
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
         cut_region(op, description, path); freeze_computation(*node); draft.add_node(std::move(node));
         const auto estimate = draft.plan().estimates().find(parent);
-        if (estimate != draft.plan().estimates().end())
-            draft.set_estimate(result, p::project_physical_estimate(estimate->second, parent_output.columns,
-                columns, op.type == d::LogicalOperatorType::LOGICAL_FILTER));
+        if (estimate != draft.plan().estimates().end()) {
+            auto output_estimate = p::project_physical_estimate(estimate->second,parent_output.columns,
+                columns,op.type == d::LogicalOperatorType::LOGICAL_FILTER);
+            if (op.type == d::LogicalOperatorType::LOGICAL_FILTER && estimate->second.estimated_rows &&
+                op.has_estimated_cardinality)
+                output_estimate = p::with_physical_cardinality(std::move(output_estimate),op.estimated_cardinality,
+                    columns,"duckdb-2.0.0/optimized-filter");
+            draft.set_estimate(result,std::move(output_estimate));
+        }
         return result;
     }
     p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
@@ -1718,7 +1741,9 @@ bool builtin_bigint_add(const d::Expression &expression) {
     }
 
     NativeRegionInput range_input(uint32_t port, p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
-        require(next_proxy && next_proxy <= 128, "Range proxy port exhausted");
+        // Session identities are remapped to 1..N independently for each
+        // encoded fragment. The wire input-count limit belongs to that boundary.
+        require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "Range proxy identity exhausted");
         NativeTaskSource source{next_proxy++, "physical-range-input-" + std::to_string(session.value) + "-" +
             std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
         auto proxy = native_source_definition(source);
@@ -1770,6 +1795,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
     remember(std::move(info),std::move(body),logical_bindings);
 }
 
+#include "physical_rewrite.inc"
 #include "physical_offset.inc"
 #include "physical_generator.inc"
 #include "physical_global_window.inc"
@@ -1812,10 +1838,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         return native_physical::build_range_sort(context, op, draft, path, existing_data);
     }
     std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                                    const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}) {
+                                                    const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data = {}, bool preserve_state = false) {
         native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
             [this](p::OutputRef parent, const p::DraftPhysicalPlan &draft) { return state_input(parent, draft); }};
-        return native_physical::build_state_aggregate(context, op, draft, path, existing_data);
+        return native_physical::build_state_aggregate(context, op, draft, path, existing_data, preserve_state);
     }
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
@@ -1887,6 +1913,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
     }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         if (path.size() > 256) unavailable("native region depth limit");
+        if(op.type==d::LogicalOperatorType::LOGICAL_GET && op.children.empty()) {
+            const auto sources=native_fragment_sources(op);
+            if(sources.size()==1){const auto found=rewrite_inputs.find(sources[0].port);
+                if(found!=rewrite_inputs.end())return rewritten_source(op,found->second,draft);}
+        }
         if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
             auto ranged = build_range_sort(op, draft, path);
             if (ranged) return *ranged;
@@ -1932,6 +1963,9 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         if (global_windows && op.type == d::LogicalOperatorType::LOGICAL_WINDOW) {
             if (auto result = build_global_aggregate_window(op,draft,path)) return *result;
             if (auto result = build_global_rank_window(op,draft,path)) return *result;
+            if (auto result = build_global_navigation_window(op,draft,path)) return *result;
+            if (auto result = build_global_bounded_window(op,draft,path)) return *result;
+            if (auto result = build_global_cumulative_window(op,draft,path)) return *result;
         }
         if (state_aggregates && op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             auto phased = build_state_aggregate(op, draft, path);
@@ -1953,6 +1987,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             }
         }
         const bool generator = op.type == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(op);
+        if(generator)if(auto result=build_seeded_generator_slices(op,draft,path))return *result;
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
             require(op.children.empty(), "source-free leaf has children");
@@ -2394,7 +2429,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                                     value.comparison.decoded_type && value.comparison.decoded_type->EqualsIncludingCollation(type);
                                 require((value.role == boundary_role(type) || bounds_metadata) &&
                                     value.type.EqualsIncludingCollation(native_boundary_storage_type(type)) &&
-                                    value.comparison.domain == comparison(type).domain, "state input signature differs");
+                                    value.comparison.domain == comparison(type).domain,
+                                    "state input signature differs at node "+std::to_string(request.node.id.value)+
+                                    " field "+value.name+" role "+std::to_string(unsigned(value.role))+
+                                    " storage "+value.type.ToString()+" expected "+native_boundary_storage_type(type).ToString()+
+                                    " comparison_equal "+std::to_string(value.comparison.domain==comparison(type).domain));
                             }
                         }
                     }

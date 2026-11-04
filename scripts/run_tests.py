@@ -229,6 +229,10 @@ def parser():
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
+    modes.add_argument('--environment-only', action='store_true', help='Prepare selected dependencies without configuring or building project targets')
+    modes.add_argument('--build-only', action='store_true', help='Build selected targets using verified existing dependencies')
+    modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
+    result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
     result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
@@ -364,6 +368,8 @@ class Runner:
         return commands, selection
 
     def prepare_build(self, environment, features, commands, selection, prepare):
+        if 'metadata' in features and prepare:
+            environment.build_metadata()
         script_tests_only = (not self.args.prepare_target and bool(selection['main'])
                              and set(selection['main']) <= SCRIPT_ONLY_MAIN)
         cache_launcher = build_cache.launcher(self.args.compiler_cache)
@@ -371,7 +377,7 @@ class Runner:
         if 'native' in features and hasattr(environment, 'grpc') and not script_tests_only and self.args.grpc_build == 'cached':
             reused_prefix = getattr(environment, 'grpc_prefix', '')
             dependency_prefix = str(reused_prefix or build_cache.grpc_package(self.root, environment.grpc,
-                self.args.build_type, self.args.build_jobs, cache_launcher, self.command, prepare))
+                self.args.build_type, self.args.build_jobs, cache_launcher, self.command, prepare and not self.args.build_only))
             if prepare and not reused_prefix:
                 # The verified install is the reusable artifact. Object files in
                 # this dedicated staging tree are redundant after installation.
@@ -442,6 +448,7 @@ class Runner:
                     or saved.get('script_tests_only', False) != script_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
+                    or ('metadata' in features and saved.get('metadata_configuration') != environment.metadata_configuration())
                     or any(saved.get('dependencies', {}).get(k) != v for k, v in desired.items())):
                 raise EnvironmentError('Prepared build/configuration is stale; use --prepare-only')
             registrations = saved['registration']
@@ -457,6 +464,11 @@ class Runner:
             if not path.is_file():
                 raise EnvironmentError('Prepared runtime artifact missing: ' + str(path))
             artifacts[str(path.resolve())] = digest(path)
+        if 'metadata' in features:
+            binary = environment.metadata / 'cspark-metadata'
+            if not binary.is_file():
+                raise EnvironmentError('Prepared metadata binary missing; run the build phase')
+            artifacts[str(binary.resolve())] = digest(binary)
         self.report['artifacts_sha256'] = artifacts
         if not prepare and any(saved.get('artifacts_sha256', {}).get(k) != v for k, v in artifacts.items()):
             raise EnvironmentError('Prepared binary changed; use --prepare-only')
@@ -468,6 +480,7 @@ class Runner:
                 'compiler_cache': cache_launcher,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
+                'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
                 'registration': registrations}, indent=2) + '\n')
         if selection['metadata']:
             if prepare:
@@ -532,7 +545,9 @@ class Runner:
     def run(self):
         if self.args.native_package_only and not (self.args.prepare_only or self.args.list):
             raise EnvironmentError('--native-package-only requires --prepare-only')
-        if self.args.prepare_target and not (self.args.prepare_only or self.args.list):
+        if self.args.nightly and (self.args.environment_only or self.args.build_only or self.args.execute_only):
+            raise EnvironmentError('nightly uses --prepare-only for explicit preparation and --nightly-prepared for execution')
+        if self.args.prepare_target and not (self.args.prepare_only or self.args.build_only or self.args.environment_only or self.args.list):
             raise EnvironmentError('--prepare-target requires --prepare-only')
         commands, selection = self.selection()
         if self.args.prepare_target and not selection['main']:
@@ -576,10 +591,19 @@ class Runner:
             print('Report: ' + str(self.output / 'report.json'), flush=True)
             try:
                 if features:
-                    environment.ensure(features, prepare=True)
+                    environment.ensure(features, prepare=not (self.args.build_only or self.args.execute_only))
                     self.report['dependencies'] = environment.identity(features)
                     if hasattr(environment, 'package_info'):
                         self.report['native_package'] = environment.package_info
+                if self.args.environment_only:
+                    if 'native' in features and self.args.grpc_build == 'cached' and not getattr(environment, 'grpc_prefix', ''):
+                        environment.grpc_prefix = str(build_cache.grpc_package(
+                            self.root, environment.grpc, self.args.build_type, self.args.build_jobs,
+                            build_cache.launcher(self.args.compiler_cache), self.command, True))
+                    self.report['dependencies'] = environment.identity(features)
+                    self.report['prepared_scope'] = 'environment'
+                    self.report['status'] = 'prepared'
+                    return 0
                 if self.args.native_package_only:
                     if not hasattr(environment, 'package_info'):
                         raise EnvironmentError('--native-package-only requires native selection and automatic package reuse without explicit dependency overrides')
@@ -587,9 +611,9 @@ class Runner:
                     self.report['status'] = 'prepared'
                     return 0
                 if needs_engine:
-                    self.prepare_build(environment, features, commands, selection, prepare=True)
+                    self.prepare_build(environment, features, commands, selection, prepare=not self.args.execute_only)
                 self.report['source_sha256'] = source_fingerprint(self.root)
-                if self.args.prepare_only:
+                if self.args.prepare_only or self.args.build_only:
                     self.report['status'] = 'prepared'
                     return 0
                 self.report['status'] = 'running'

@@ -77,6 +77,7 @@ struct NativeFragment {
     // In this internal graph signature key fields are source column positions.
     std::optional<NativePartitionContract> partitioning;
     bool state_codec = false;
+    bool state_window = false; // Explicit native combine_aggr Window capability.
     bool composition = false;
     bool window = false;
     bool window_frames = false;

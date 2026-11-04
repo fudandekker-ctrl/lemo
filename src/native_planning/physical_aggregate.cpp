@@ -101,7 +101,7 @@ public:
         return d::make_uniq<d::FunctionExpression>(d::Identifier(name), std::move(arguments));
     }
     NativeLogicalPlan state_consumer(const NativeRegionInput &input, size_t groups,
-            const d::vector<d::LogicalType> &state_types) {
+            const d::vector<d::LogicalType> &state_types, bool preserve_state) {
         auto query = d::make_uniq<d::SelectNode>();
         // TableFunction may bind its columns, so construct it before entering the
         // context transaction used by the explicit Binder below.
@@ -119,7 +119,7 @@ public:
                 combine.push_back(std::move(expression));
                 expression = state_function("combine_aggr", std::move(combine));
             }
-            {
+            if(!preserve_state) {
                 d::vector<d::unique_ptr<d::ParsedExpression>> consume;
                 consume.push_back(std::move(expression));
                 expression = state_function("finalize", std::move(consume));
@@ -194,7 +194,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
     return ctx_.services.relational(*final,{partial_ref},draft,path);
 }
     std::optional<p::OutputRef> run(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                                   const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
+                                                   const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data, bool preserve_state) {
         if (op.type != d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
         auto &aggregate = op.Cast<d::LogicalAggregate>();
         if (aggregate.expressions.empty()) return build_local_groups(aggregate,draft,path);
@@ -264,14 +264,20 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         remember_state(partial_description,std::move(partial),std::move(partial_input),partial_bindings, partial_spec.states, p::PhysicalNodeKind::PartialAggregate);
         auto partial_node = std::make_unique<p::PartialAggregateNode>(partial_description,partial_spec);
         ctx_.services.freeze(*partial_node); draft.add_node(std::move(partial_node));
-        // Final consumes the complete group domain and lets DuckDB combine and
-        // finalize in one native pipeline. No intermediate state output/Exchange.
+        // The complete group domain is either finalized or retained as a
+        // native MergeAggregate state for a subsequent associative scan.
         auto final_input = ctx_.input(partial_ref,draft);
-        auto final = state_consumer(final_input,groups,state_types);
-        require(final.root->types == op.types, "final state phase changed original aggregate types");
+        auto final = state_consumer(final_input,groups,state_types,preserve_state);
+        auto expected_types=op.types;
+        if(preserve_state)for(size_t i=0;i<state_types.size();++i)expected_types[groups+i]=state_types[i];
+        require(final.root->types==expected_types,"aggregate consumer changed its exact native result types");
         p::Columns final_columns;
         for (size_t i = 0; i < groups; ++i) final_columns.push_back(state_columns[i]);
         for (size_t i = groups; i < final_types.size(); ++i) {
+            if(preserve_state) {
+                auto column=state_columns[i];column.value=ctx_.services.value_id();
+                final_columns.push_back(column);continue;
+            }
             const auto name = aggregate.expressions[i-groups]->Cast<d::BoundAggregateExpression>()
                 .Function().GetName().GetIdentifierName();
             final_columns.push_back({ctx_.services.value_id(),"__aggregate_" + std::to_string(i-groups),
@@ -291,8 +297,16 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
             }
             final_spec.hash = std::move(contract);
         }
-        remember_state(final_description,std::move(final),std::move(final_input),op.GetColumnBindings(), final_spec.states, p::PhysicalNodeKind::FinalAggregate);
+        const auto result_bindings=preserve_state?final.root->GetColumnBindings():op.GetColumnBindings();
+        if(preserve_state)for(size_t i=0;i<final_spec.states.size();++i)
+            final_spec.states[i].state_columns={final_description.outputs[0].columns[groups+i]};
+        remember_state(final_description,std::move(final),std::move(final_input),result_bindings, final_spec.states,
+            preserve_state?p::PhysicalNodeKind::MergeAggregate:p::PhysicalNodeKind::FinalAggregate);
         const p::OutputRef result{final_description.id,0};
+        if(preserve_state) {
+            auto node=std::make_unique<p::MergeAggregateNode>(final_description,std::move(final_spec));
+            ctx_.services.freeze(*node);draft.add_node(std::move(node));return result;
+        }
         auto final_node = std::make_unique<p::FinalAggregateNode>(final_description,std::move(final_spec));
         ctx_.services.freeze(*final_node); draft.add_node(std::move(final_node));
         return result;
@@ -300,7 +314,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
 };
 }
 std::optional<p::OutputRef> build_state_aggregate(AggregateBuildContext &ctx, d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
-    return AggregateBuilder(ctx).run(op, draft, path, existing_data);
+        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data, bool preserve_state) {
+    return AggregateBuilder(ctx).run(op, draft, path, existing_data, preserve_state);
 }
 }

@@ -156,7 +156,9 @@ struct PropertyEvidence {
     std::string rule;
     std::vector<OutputRef> parents;
 };
+enum class PhysicalSizeBasis { Unknown, ScaledInput, KnownRows, EstimatedRows };
 struct PhysicalEstimate {
+    // Fixed-source count fact. Never fill from an optimizer cardinality.
     std::optional<uint64_t> rows;
     std::optional<uint64_t> bytes;
     std::string origin;
@@ -166,7 +168,15 @@ struct PhysicalEstimate {
     // Planning-only non-NULL payload lengths, keyed by owned value identity.
     // These remain estimates after filtering, never exact output facts.
     std::map<ValueId, double> average_widths;
+    // Planning-only point estimate, distinct from a count fact or upper bound.
+    std::optional<uint64_t> estimated_rows;
+    std::string cardinality_origin;
+    PhysicalSizeBasis size_basis = PhysicalSizeBasis::Unknown;
 };
+// Model output bytes from an independently supplied native cardinality. Keeps
+// count/storage facts separate; never creates a row upper bound.
+PhysicalEstimate with_physical_cardinality(PhysicalEstimate, uint64_t estimated_rows,
+    const Columns &output, std::string origin);
 // Spark 4.0.1 size-only unary propagation, with avgLen/type-default widths.
 // Known rows can supply a model size when bytes are absent. Unsupported types
 // and arithmetic overflow remain unknown. Rows are not re-estimated.

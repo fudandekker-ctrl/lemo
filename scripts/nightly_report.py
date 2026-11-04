@@ -150,6 +150,8 @@ def retain(root, directory):
                    if re.fullmatch(r'[0-9a-f]{64}', p.parent.name)]
         lines = ['# 已明确保留的 Nightly 测试', '', '| 测试时间 | 版本 | 系列 | 报告 |', '|---|---|---|---|']
         for ident, r in records:
+            # Refresh presentation only; archived evidence remains immutable.
+            (archive / ident / 'index.html').write_text(render(r))
             meta = r['metadata']
             safe = lambda v: str(v).replace('|','／').replace('\n',' ')
             lines.append('| %s | %s | %s | [报告](%s/index.html) |' % (safe(meta.get('time','未提供')),safe(r['main_commit']),safe(meta['series']),ident))

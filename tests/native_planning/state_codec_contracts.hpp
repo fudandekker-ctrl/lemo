@@ -1,3 +1,7 @@
+#include <duckdb/common/serializer/memory_stream.hpp>
+#include <duckdb/common/serializer/binary_serializer.hpp>
+#include <duckdb/common/serializer/binary_deserializer.hpp>
+#include <duckdb/common/extension_type_info.hpp>
 #include <chrono>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
@@ -131,6 +135,19 @@ inline void aggregate_state_contracts() {
             "different aggregate states share a PP identity");
         require(cspark::native_state_type_identity(average.type)==cspark::native_state_type_identity(pack_state(owner,"avg(v)").type),
             "same aggregate state changed its PP identity");
+        {
+            d::MemoryStream bytes;d::BinarySerializer::Serialize(average.type,bytes);
+            d::MemoryStream input(bytes.GetData(),bytes.GetPosition());
+            d::BinaryDeserializer decoder(input);decoder.Begin();
+            const auto restored=d::LogicalType::Deserialize(decoder);decoder.End();
+            require(restored.EqualsIncludingCollation(average.type) &&
+                cspark::native_state_type_identity(restored)==cspark::native_state_type_identity(average.type),
+                "native type roundtrip reordered state identity");
+            auto changed=d::make_uniq<d::ExtensionTypeInfo>(*average.type.GetExtensionInfo());
+            changed->properties["function_name"]=d::Value("count");
+            require(cspark::native_state_type_identity(average.type.WithExtensionInfo(std::move(changed)))!=
+                cspark::native_state_type_identity(average.type),"state identity discarded function metadata");
+        }
         require(cspark::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
             "scalar count state still uses a BLOB envelope");
         require(count.scalar.type() == d::LogicalType::BIGINT,
@@ -335,6 +352,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
 
 }
 inline void vector_batch_contracts() {
+    cspark::NativeBoundaryEncoder encoder;
     std::vector<d::unique_ptr<d::DataChunk>> batches;
     std::vector<Rows> expected;
     std::vector<d::LogicalType> types;
@@ -362,15 +380,22 @@ inline void vector_batch_contracts() {
             }
             expected.push_back(std::move(rows));
             types.clear();for(const auto &column:chunk->data)types.push_back(column.GetType());
-            batches.push_back(cspark::encode_native_boundary(*chunk));
+            auto &wrapped=encoder.encode(*chunk);
+            auto retained=d::make_uniq<d::DataChunk>();retained->InitializeEmpty(wrapped.GetTypes());retained->Reference(wrapped);
+            batches.push_back(std::move(retained));
         }
     }
     require(batches.size()>1,"I/O test did not cross native batches");
+    d::DataChunk reused_decoder_output;
+    d::unique_ptr<d::DataChunk> retained_decoder_output;
     for(size_t batch=0;batch<batches.size();++batch) {
         std::vector<uint64_t> columns;
         for(size_t column=0;column<types.size();++column)columns.push_back(column);
         cspark::NativeBoundaryDecoder decoder(types,columns,{cspark::native_boundary_metadata(types)});
-        auto decoded=decoder.decode(*batches[batch]);Rows actual;
+        decoder.decode_into(*batches[batch],reused_decoder_output);
+        auto decoded=d::make_uniq<d::DataChunk>();decoded->InitializeEmpty(reused_decoder_output.GetTypes());decoded->Reference(reused_decoder_output);
+        if(!batch){retained_decoder_output=d::make_uniq<d::DataChunk>();retained_decoder_output->InitializeEmpty(decoded->GetTypes());retained_decoder_output->Reference(*decoded);}
+        Rows actual;
         for(d::idx_t row=0;row<decoded->size();++row) {
             std::vector<std::string> values;
             for(d::idx_t col=0;col<decoded->ColumnCount();++col) {
@@ -391,6 +416,12 @@ inline void vector_batch_contracts() {
                 "verified Decoder projection changed native values");
         fails([&]{decoder.project({uint64_t(types.size())});},"projected column outside layout");
     }
+    require(bool(retained_decoder_output),"decoder did not retain a batch");
+    for(size_t column=0;column<types.size();++column) {
+        const auto value=retained_decoder_output->GetValue(column,0);
+        require((value.IsNull()?"<NULL>":value.ToString())==expected[0][0][column],"reused decoder overwrote a retained batch");
+    }
+
 }
 inline void borrowed_struct_children_contract() {
     d::child_list_t<d::LogicalType> fields;

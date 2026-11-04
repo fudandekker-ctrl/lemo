@@ -3,8 +3,8 @@
 #include <stdexcept>
 
 namespace cspark {
-PartitionRowSplitter::PartitionRowSplitter(uint32_t partitions, uint32_t max_rows)
-    : partitions_(partitions), max_rows_(max_rows) {
+PartitionRowSplitter::PartitionRowSplitter(uint32_t partitions, uint32_t max_rows, bool dense_fallback)
+    : partitions_(partitions), max_rows_(max_rows), dense_fallback_(dense_fallback) {
     if (!partitions || !max_rows) throw std::invalid_argument("partition splitter requires positive capacities");
     row_partitions_.resize(max_rows);
     rows_.resize(max_rows);
@@ -42,7 +42,23 @@ void PartitionRowSplitter::split_partitions(const int64_t *partitions, uint32_t 
 void PartitionRowSplitter::group(uint32_t count) {
     // Adapt DuckDB v2.0.0 PartitionedColumnData::BuildPartitionSel: count,
     // prefix offsets, then one stable selection vector. No payload copies.
-    std::sort(active_.begin(),active_.end());
+    bool ordered=true;
+    const auto used=active_.size();
+    if(dense_fallback_) {
+        const auto *ids=active_.data();
+        for(size_t i=1;i<used;++i)if(ids[i-1]>ids[i]){ordered=false;break;}
+    }
+    if(dense_fallback_ && ordered) {
+        // No sort or full-domain scan for already ordered first-touch buckets.
+    } else if(dense_fallback_ && used>partitions_/4) {
+        // offsets_ is scratch until prefix construction below. Fill plain row
+        // IDs without per-entry vector growth, then copy the stable sequence.
+        auto *begin=offsets_.data(),*out=begin;
+        const auto *counts=counts_.data();
+        for(uint32_t partition=0;partition<partitions_;++partition)
+            if(counts[partition])*out++=partition;
+        active_.assign(begin,out);
+    } else std::sort(active_.begin(),active_.end());
     uint32_t offset=0;
     for(auto partition:active_) {
         offsets_[partition]=offset;positions_[partition]=offset;

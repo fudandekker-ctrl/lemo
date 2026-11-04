@@ -145,7 +145,7 @@ class NightlyReport(unittest.TestCase):
         source=inspect.getsource(Deployment.prepare)
         self.assertIn("(base,'/snapshot',True)",source)
         self.assertIn("sync_script,'/snapshot','/build-cache'",source)
-        self.assertLess(source.index('scala.tools.nsc.Main'),source.index("for mode in ('--list','--prepare-only')"))
+        self.assertLess(source.index('scala.tools.nsc.Main'),source.index("for phase in ('environment', 'build')"))
 
     def test_site_and_fixed_sql_manifest(self):
         import hashlib

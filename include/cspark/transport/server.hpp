@@ -29,6 +29,7 @@ struct ServerOptions {
     unsigned rpc_threads = 6;
     unsigned lifecycle_threads = 2;
     size_t lifecycle_pending_limit = 32;
+    size_t artifact_read_bytes = 1024*1024; // Bounded disk read; wire messages remain <=64 KiB.
 };
 // gRPC transport with separate bounded control and artifact work pools. Handlers must be installed before start().
 struct ArtifactPublication {
