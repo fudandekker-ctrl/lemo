@@ -829,7 +829,10 @@ void set_partition_contracts() {
             "Distinct did not select its later legal target");
         auto later_types=later.types;
         for(auto &type:later_types)type=native_boundary_storage_type(type);
-        const auto later_task=native_task_fragment(encoded,{left},native_intermediate_schema(later_types));
+        auto later_schema=native_intermediate_schema(later_types);
+        for(size_t i=0;i<later_schema.size();++i)later_schema[i].name=encoded.names.at(i);
+        const auto later_task=native_task_fragment(encoded,{left},later_schema);
+        require(later_task.format_version==(ordered?36u:30u),"codec Distinct changed ordered selection capability");
         (void)restore_native_task_plan(receiver,later_task);
         auto forged=later_task;forged.partitioning.keys.front().field=7;
         fails([&]{(void)restore_native_task_plan(receiver,forged);},"partition contract mismatch");
@@ -858,7 +861,7 @@ void codec_window_contracts() {
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"format29 requires");
     auto later=plan_native_query(owner,parse(owner,
-        "SELECT SUM(v) OVER (PARTITION BY wide,v ORDER BY k) FROM "
+        "SELECT SUM(v) OVER (PARTITION BY wide,v ORDER BY k) AS total FROM "
         "(SELECT k,CAST(k AS HUGEINT) AS wide,v FROM "+native_source_function(1)+"()) x"));
     const auto encoded=serialize_native_fragment(owner,later);
     require(encoded.partitioning && encoded.partitioning->scope==NativePartitionScope::HashWindow &&

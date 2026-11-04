@@ -52,7 +52,7 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 
 数据端口、目标 Schema、分区编号、文件大小及摘要按相应格式校验。输出清单不授权表提交；表适配收到选中候选并确认原生提交后，才能报告写入成功。
 
-扩展分区 nested-loop Join 使用格式34/Task44（纯标量）或格式35/Task45（原生 codec 载荷），明确携带 streamed/build 端口；格式20/Task29的 Inner 非等值证明不变。分区 DISTINCT ON 使用格式36/Task46，要求单来源 HashDistinct 完整组和 composition 标志，Worker 复核实际 DISTINCT_ON 目标及原生选行区域。格式36不取得其他复合、窗口或子查询能力。嵌套 region 逐叶解码并提升到最高 Task 能力，禁止旧版本信封隐藏新叶节点。
+扩展分区 nested-loop Join 使用格式34/Task44（纯标量）或格式35/Task45（原生 codec 载荷），明确携带 streamed/build 端口；格式20/Task29的 Inner 非等值证明不变。分区 DISTINCT ON 使用格式36/Task46，要求单来源 HashDistinct 完整组和 composition 标志，Worker 复核实际 DISTINCT_ON 目标及原生选行区域。格式36不取得其他复合、窗口或子查询能力。格式36的 DISTINCT ON 标识优先于格式30的通用 codec-bearing HashDistinct；带原生宽类型时仍保留格式36及其 state_codec，不得降成普通完整元组去重。Worker 继续重证真实 DISTINCT ON 目标与来源。嵌套 region 逐叶解码并提升到最高 Task 能力，禁止旧版本信封隐藏新叶节点。
 
 ### Task v51/v52 逐种子生成器
 
@@ -668,3 +668,4 @@ Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格�
 原生格式53使用既有 `partition_pairs` 字段和 `PartitionedNestedLoopJoin` scope，要求两来源、空键列表及两个明确端口。原有 broadcast 角色槽在该格式中仅标明左右角色（probe 为左、build 为右），不声明完整复制；输入读取种类必须是 PartitionPairs。格式27仍只表示 Hash 桶内配对，不改变其键/桶校验。格式20/34/35仍要求完整复制，不能用旧版本冒充格式53。
 
 Worker 重建原生树后重证无副作用/易变的 INNER comparison/Any 或 Cross，以及来源角色；拒绝外连接、存在连接和混合能力。全图另证父输出域完整、无重复和无遗漏的配对。格式53沿用普通叶子的1 MiB预算；region取最高 Task 能力64，文本与Protobuf均沿公共校验，旧Worker拒绝。Task总预算16 MiB、Remote10和恢复权威不变。
+

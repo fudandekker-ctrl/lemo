@@ -299,7 +299,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if (fragment.state_codec && fragment.window && fragment.partitioning &&
         fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||
-        (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec))) result.format_version=30;
+        (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec && !fragment.ordered_distinct))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
     if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
