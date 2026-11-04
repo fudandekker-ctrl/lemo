@@ -31,6 +31,12 @@ int main() {
                 for (bool prepartitioned : {false, true}) {
                     if (prepartitioned) splitter.split_partitions(ids.data(), count);
                     else splitter.split_hashes(hashes.data(), count);
+                    uint32_t active_rows=0;
+                    for(auto partition:splitter.active_partitions()) {
+                        const auto selected=splitter.selection(partition);
+                        require(selected.count>0,"active bucket is empty");active_rows+=selected.count;
+                    }
+                    require(active_rows==count,"active bucket coverage differs");
                     std::vector<bool> seen(count, false);
                     uint32_t total = 0;
                     for (uint32_t partition = 0; partition < partitions; ++partition) {

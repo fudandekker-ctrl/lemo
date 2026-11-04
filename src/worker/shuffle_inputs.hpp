@@ -63,6 +63,7 @@ public:
     explicit ShuffleTaskInputs(std::shared_ptr<ShuffleInputStore> store):store(std::move(store)) {}
     ~ShuffleTaskInputs();
     void add(uint32_t input,const std::shared_ptr<ShuffleInputBlock> &block);
+    const std::shared_ptr<ShuffleInputBlock> &block(uint32_t input) const {return inputs.at(input).second;}
     bool contains(uint32_t input) const {return inputs.count(input);}
     const std::string &location(uint32_t input) const {return inputs.at(input).first;}
     void record_failure(uint32_t input,const std::string &message);

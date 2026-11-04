@@ -369,8 +369,9 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &, const Nativ
     std::map<d::TableIndex,uint32_t> * = nullptr);
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
-    const NativeTaskOutputFactory &outputs = {}) {
-    const auto region = decode_native_region(fragment);
+    const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr) {
+    const auto decoded = cached ? NativeTaskRegion{} : decode_native_region(fragment);
+    const auto &region = cached ? *cached : decoded;
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("cspark_execution_region_connections_v1");
     lifetime->connections.clear();
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
@@ -817,8 +818,11 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
 } // namespace
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const NativeTaskOutputFactory &outputs) {
-    if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs);
+    const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation) {
+    if(computation && &computation->fragment()!=&fragment && !same_native_task_fragment(computation->fragment(),fragment))
+        throw std::invalid_argument("native computation cache mismatch");
+    if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs,
+        computation?computation->region().get():nullptr);
     return restore_task_node(connection, fragment, inputs, {}, false);
 }
 } // namespace cspark

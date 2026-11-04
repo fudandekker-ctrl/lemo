@@ -218,6 +218,7 @@ def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
+    result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
@@ -546,7 +547,7 @@ class Runner:
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
-                     build_jobs=self.args.build_jobs)
+                     build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared)
             return 0
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])

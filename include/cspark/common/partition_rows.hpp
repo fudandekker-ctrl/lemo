@@ -21,11 +21,12 @@ public:
     // No sampling or range-bound computation; selected indices must be valid.
     void split_partitions(const int64_t *partitions, uint32_t count, const uint32_t *selection = nullptr);
     PartitionRowSelection selection(uint32_t partition);
+    const std::vector<uint32_t> &active_partitions() const {return active_;}
 private:
     void begin(const void *input, uint32_t count);
     void group(uint32_t count);
     uint32_t partitions_, max_rows_;
     bool ready_ = false;
-    std::vector<uint32_t> row_partitions_, rows_, offsets_, positions_;
+    std::vector<uint32_t> row_partitions_, rows_, offsets_, positions_, counts_, active_;
 };
 } // namespace cspark
