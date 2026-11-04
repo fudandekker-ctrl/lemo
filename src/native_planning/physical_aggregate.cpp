@@ -252,7 +252,7 @@ std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p
         for (size_t i = 0; i < state_types.size(); ++i) {
             p::PhysicalColumn column{ctx_.services.value_id(), "__state_" + std::to_string(i),
                 native_boundary_storage_type(state_types[i]),
-                native_boundary_storage_type(state_types[i]) != d::LogicalType::BLOB, p::ValueRole::AggregateState, comparison(state_types[i])};
+                true, p::ValueRole::AggregateState, comparison(state_types[i])};
             state_columns.push_back(column);
             const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
             d::vector<d::LogicalType> arguments;

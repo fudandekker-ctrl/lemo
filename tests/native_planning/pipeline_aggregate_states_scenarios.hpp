@@ -72,6 +72,38 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
                     (name=="state_text_empty"?" WHERE false":"")+(grouped?" GROUP BY k":""),false,options});
         }
     }
+    const auto blob_file=root/"state-binary.parquet";
+    db.query("COPY (SELECT k,CAST(v AS BLOB) v FROM "+text_source+") TO "+sql_string(blob_file.string())+" (FORMAT PARQUET)");
+    const Schema blob_schema{{1,"k",{},true},{2,"v",{TypeKind::Blob},true}};
+    tables.emplace("state_binary",TableDefinition({blob_file,blob_file},blob_schema));
+    auto empty_binary=TableDefinition({},blob_schema);empty_binary.empty_source=true;tables.emplace("state_binary_empty",empty_binary);
+    for(bool empty:{false,true})for(bool grouped:{false,true}) {
+        const std::string name=empty?"state_binary_empty":"state_binary";
+        auto query=test::scan_query_fixture(name,tables.at(name));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        auto &block=query.native_blocks.front();block.aggregation=true;if(grouped)block.groups={key};
+        block.aggregates={{"min",{TypeKind::Blob},{value}},{"max",{TypeKind::Blob},{value}},{"count_star",{}, {}}};
+        std::vector<BoundProjection> outputs;if(grouped)outputs.push_back({"k",key});
+        outputs.push_back({"lo",test::aggregate_reference({TypeKind::Blob},1)});
+        outputs.push_back({"hi",test::aggregate_reference({TypeKind::Blob},2)});
+        outputs.push_back({"n",test::aggregate_reference({},3,false)});test::query_outputs(query,outputs);
+        if(!empty) {
+            auto built=build_native_physical_query(query,tables);size_t binary_states=0;
+            for(const auto &entry:built.plan.plan().nodes())if(entry.second->kind()==physical::PhysicalNodeKind::PartialAggregate)
+                for(const auto &state:dynamic_cast<const physical::PartialAggregateNode &>(*entry.second).parameters().states)
+                    for(const auto &column:state.state_columns)if(column.type==duckdb::LogicalType::BLOB) {
+                        ++binary_states;check(column.nullable,"native BLOB MIN/MAX state falsely declared NOT NULL");
+                    }
+            check(binary_states==2,"binary MIN/MAX did not use native state phases");
+        }
+        const auto source="read_parquet(["+sql_string(blob_file.string())+","+sql_string(blob_file.string())+"])";
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.state_aggregates=enabled;
+            scenarios.push_back({name+"-"+std::to_string(grouped)+"-"+std::to_string(enabled),query,
+                "SELECT "+std::string(grouped?"k,":"")+"min(v),max(v),count(*) FROM "+source+
+                    (empty?" WHERE false":"")+(grouped?" GROUP BY k":""),false,options});
+        }
+    }
     NativePlanningOptions disabled; disabled.state_aggregates=false;
     scenarios.push_back({"state_disabled_grouped",plain,
         "SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k",false,disabled});

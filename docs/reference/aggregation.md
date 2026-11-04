@@ -32,7 +32,7 @@ DISTINCT 先建立完整去重域。AVG 合并原生 count/sum 状态，不平�
 有序聚合或不支持的存储布局保持原完整组 Hash/Gather。只有分组键的普通 GROUP BY 使用局部分组后完整组归并，
 不虚构状态。Final 在一个原生管道中合并并最终化，无独立 Merge 物化边界。
 
-局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的已准入标量状态（含原生 VARCHAR/BLOB）直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。
+局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的已准入标量状态（含原生 VARCHAR/BLOB）直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。 Partial导出状态列保守允许NULL；不能因存储类型是BLOB就推导非空，原生BLOB MIN/MAX的空/全NULL状态本身可以是NULL。最终业务COUNT等结果的非空证明独立于私有状态列。
 
 顶层 HUGEINT（含底层类型为 HUGEINT 的聚合状态）在 Task I/O 使用 UUID 作为内部固定 16 字节载体，按 Vector 引用交接；业务计算仍为 HUGEINT，不插入 SQL UUID cast 或自定义函数。UUID 仅描述文件中的存储布局，完整原生类型仍在 footer 逐文件校验，业务 UUID 不能冒充 HUGEINT。NULL 和选择向量随缓冲区保留。
 
