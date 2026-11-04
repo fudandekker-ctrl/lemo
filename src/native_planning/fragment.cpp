@@ -1,3 +1,5 @@
+#include <duckdb/storage/statistics/numeric_stats.hpp>
+#include <duckdb/storage/statistics/base_statistics.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
@@ -97,6 +99,7 @@ struct SourceInfo : d::TableFunctionInfo {
 struct SourceState : d::ClientContextState {
     std::map<uint32_t, NativeFragmentSource> sources;
     std::map<uint32_t, uint64_t> estimated_rows;
+    std::map<uint32_t, NativeSourceRanges> ranges;
     std::map<uint32_t,NativeInputFactory> readers;
 };
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
@@ -160,6 +163,21 @@ d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, c
             return d::make_uniq<d::NodeStatistics>(found->second);
     }
     return d::make_uniq<d::NodeStatistics>(); // Unknown, never an empty proxy table.
+}
+d::unique_ptr<d::BaseStatistics> source_statistics(d::ClientContext &context, const d::FunctionData *data,
+        d::column_t column) {
+    const auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    if (!state || !data) return nullptr;
+    const auto port = data->Cast<SourceData>().source.port;
+    const auto source = state->ranges.find(port);
+    if (source == state->ranges.end()) return nullptr;
+    const auto found = source->second.find(column);
+    if (found == source->second.end()) return nullptr;
+    auto stats = d::NumericStats::CreateUnknown(found->second.first.type());
+    d::NumericStats::SetMin(stats, found->second.first);
+    d::NumericStats::SetMax(stats, found->second.second);
+    // Bounds do not prove absence/presence of NULL or exact cardinality.
+    return stats.ToUnique();
 }
 void serialize_source(d::Serializer &serializer, const d::optional_ptr<d::FunctionData> data,
     const d::BoundTableFunction &) {
@@ -554,8 +572,15 @@ std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &ro
 }
 
 void register_native_fragment_source(d::Connection &connection, const NativeFragmentSource &source,
-        std::optional<uint64_t> estimated_rows) {
+        std::optional<uint64_t> estimated_rows, const NativeSourceRanges &ranges) {
     check_version(); validate_source(source);
+    for (const auto &entry : ranges) {
+        const auto &low = entry.second.first, &high = entry.second.second;
+        require(entry.first < source.types.size() && !low.IsNull() && !high.IsNull() &&
+            low.type().EqualsIncludingCollation(source.types[entry.first]) &&
+            high.type().EqualsIncludingCollation(source.types[entry.first]) && low <= high,
+            "native source range differs from its physical column");
+    }
     // A shared Worker database stores immutable function definitions; source contracts
     // belong to the task connection. Serialize only our registration DDL, never execution.
     static std::mutex registration_mutex;
@@ -572,6 +597,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
             return column<types.size() && !native_value_codec_type(types[column]);
         };
         function.cardinality = source_cardinality;
+        function.statistics = source_statistics;
         function.serialize = serialize_source; function.deserialize = deserialize_source;
         d::TableFunctionSet functions(function.name);functions.AddFunction(function);
         function.GetSignature()=d::FunctionSignature(d::vector<d::LogicalType>{d::LogicalType::BIGINT},function.GetSignature().GetReturnType());functions.AddFunction(std::move(function));
@@ -588,8 +614,12 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
         const auto previous_rows = state->estimated_rows.find(source.port);
         require(!estimated_rows || previous_rows == state->estimated_rows.end() ||
             previous_rows->second == *estimated_rows, "native source row estimate changed on this connection");
+        const auto previous_ranges = state->ranges.find(source.port);
+        require(ranges.empty() || previous_ranges == state->ranges.end() || previous_ranges->second == ranges,
+            "native source ranges changed on this connection");
         if (found == state->sources.end()) state->sources.emplace(source.port, source);
         if (estimated_rows) state->estimated_rows.emplace(source.port, *estimated_rows);
+        if (!ranges.empty()) state->ranges.emplace(source.port, ranges);
     });
 }
 

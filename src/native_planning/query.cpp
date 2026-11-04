@@ -851,12 +851,32 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
         require(!fixed.empty_source || fixed.statistics->rows == 0, "empty native source has nonzero row statistics");
         estimated_rows = fixed.statistics->rows;
     }
+    NativeSourceRanges ranges;
+    if (fixed.statistics) for (size_t index = 0; index < logical.schema.size(); ++index) {
+        const auto &field = logical.schema[index];
+        const auto found = fixed.statistics->columns.find(field.id);
+        if (found == fixed.statistics->columns.end()) continue;
+        const auto &column = found->second;
+        const auto &evidence = column.range_evidence;
+        if (column.type != field.type || !column.range_exact || !column.minimum || !column.maximum ||
+            evidence.unavailable != StatisticsUnavailable::None ||
+            (evidence.origin != StatisticsOrigin::ParquetFooter && evidence.origin != StatisticsOrigin::FullScan &&
+             evidence.origin != StatisticsOrigin::Derived) ||
+            !statistics_valid_range(field.type, *column.minimum, *column.maximum)) continue;
+        const auto position = layout ? layout->logical_to_physical[index] : index;
+        const auto type = decode_duckdb_type(field.type);
+        const auto bound = [&](int64_t value) {
+            return field.type.kind == TypeKind::Date ? d::Value::DATE(d::date_t(static_cast<int32_t>(value))) :
+                d::Value::BIGINT(value).DefaultCastAs(type);
+        };
+        ranges.emplace(static_cast<uint32_t>(position), std::make_pair(bound(*column.minimum), bound(*column.maximum)));
+    }
     QuerySourceState::Projection projection;
     if(layout)for(size_t index=0;index<logical.schema.size();++index)
         projection.emplace_back(physical.schema[layout->logical_to_physical[index]].name,logical.schema[index].name);
     auto sources=connection.context->registered_state->GetOrCreate<QuerySourceState>(query_sources_key);
     require(!sources->projections.count(physical.port),"native query source already registered");
-    register_native_fragment_source(connection,native_source_definition(physical),estimated_rows);
+    register_native_fragment_source(connection,native_source_definition(physical),estimated_rows,ranges);
     sources->projections.emplace(physical.port,std::move(projection));
     return physical;
 }
