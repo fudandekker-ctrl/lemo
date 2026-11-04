@@ -85,13 +85,14 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             if(std::find(systems.begin(),systems.end(),"cspark_shuffle_inputs")==systems.end())
                 fs.RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
         });
-        if(fragment.offset || fragment.rank)set_native_task_partition(connection,spec.identity.task_id);
+        if(fragment.rank)set_native_task_partition(connection,spec.identity.task_id);
         NativeTaskOutputFactory outputs;
         if(sinks) outputs=[&](uint32_t output,const auto &types) {
             set_native_metadata(output,types);
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation);
+        if(fragment.offset)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
         if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);
         return root;

@@ -800,6 +800,17 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     AdaptiveOptimizationOptions rules;
     check(select_adaptive_plan(plan,sink->id,view,nullptr,rules,&choice).has_value() &&
         choice.coalesce==AdaptiveCandidateResult::Selected,"coalesce selection diagnostic lost");
+    auto large_manifests = manifests;
+    for (auto &manifest : large_manifests) for (auto &output : manifest.outputs) output.bytes = 2*1024*1024;
+    OutputTracker large_materialization(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
+    cspark::test::register_outputs(large_materialization,large_manifests);
+    const auto &large_view = *large_materialization.complete(parent_id);
+    rules.coalesce_parallelism = 8;
+    check(!select_adaptive_plan(plan,sink->id,large_view,nullptr,rules,&choice),
+        "parallelism-first coalesce collapsed substantial partitions");
+    rules.coalesce_parallelism = 1;
+    check(select_adaptive_plan(plan,sink->id,large_view,nullptr,rules,&choice).has_value(),
+        "single-slot coalesce failed to combine substantial partitions");
     rules.coalesce=false;
     check(!select_adaptive_plan(plan,sink->id,view,nullptr,rules,&choice) &&
         choice.coalesce==AdaptiveCandidateResult::Disabled,"disabled coalesce diagnostic lost");

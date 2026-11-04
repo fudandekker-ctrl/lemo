@@ -48,6 +48,14 @@ bool TaskSchedulerQuery::supports_task_locked(const TaskSpec &spec) const {
             task_protocol_compatible(spec, worker.task_protocol);
     });
 }
+uint32_t TaskSchedulerQuery::default_parallelism_locked() const {
+    uint64_t slots = 0;
+    for (const auto &worker : backend_->workers()) {
+        if (worker.alive && worker.schedulable)
+            slots = std::min<uint64_t>(UINT32_MAX, slots + worker.slots);
+    }
+    return static_cast<uint32_t>(std::max<uint64_t>(1, slots));
+}
 bool TaskSchedulerQuery::uses_task_status_updates(size_t worker) const {
     return backend_->workers().at(worker).task_status_updates;
 }

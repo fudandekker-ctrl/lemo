@@ -98,7 +98,19 @@ void dispatch_pipeline_contract(const fs::path &) {
         hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
         return hooks;
     };
-    auto main=owner.create_query("pipeline-main",{},resources,callbacks(),std::make_unique<PipelineBackend>(replies));
+    auto backend = std::make_unique<PipelineBackend>(replies);
+    auto *capacity_backend = backend.get();
+    auto main=owner.create_query("pipeline-main",{},resources,callbacks(),std::move(backend));
+    {
+        auto lock = main->lock_state();
+        check(main->default_parallelism_locked()==10000,"AQE capacity lost live slots");
+        auto &workers = capacity_backend->workers();
+        workers[0].slots=8;workers[1].alive=false;workers[2].schedulable=false;
+        check(main->default_parallelism_locked()==10005,"AQE capacity included dead or draining workers");
+        workers[0].slots=UINT32_MAX;
+        check(main->default_parallelism_locked()==UINT32_MAX,"AQE capacity overflowed");
+        workers[0].slots=1;workers[1].alive=true;workers[2].schedulable=true;
+    }
     main->initialize();std::vector<RemoteTask> tasks;
     const auto seed=simulated_task("pipeline-main",1,0);
     const auto base=make_task_computation_base(*seed.spec.native_fragment);
@@ -110,6 +122,10 @@ void dispatch_pipeline_contract(const fs::path &) {
         while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"dispatch pipeline deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     };
     wait([&]{return slow.entered && replies->outstanding==32;});
+    {
+        auto lock = main->lock_state();
+        check(main->default_parallelism_locked()==10000,"busy slots reduced AQE planning capacity");
+    }
     check(replies->peak==32,"Query send share did not bound the pipeline");
     {std::lock_guard<std::mutex> lock(ledger);
         check(!reservations.count(remote_task_key({"pipeline-main",1,0,0})),"slow unprepared Task occupied a Worker slot");

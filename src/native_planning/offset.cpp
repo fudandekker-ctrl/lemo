@@ -16,6 +16,9 @@
 #include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <mutex>
 #include <stdexcept>
 namespace cspark {
@@ -59,6 +62,17 @@ bool native_task_partition_identity(const d::BoundFunctionExpression &call) {
     return function.GetName() == d::Identifier(partition_function) && callback && *callback == partition_id &&
         !call.BindInfo() && call.GetChildren().empty() && call.GetReturnType() == d::LogicalType::BIGINT &&
         function.GetStability() == d::FunctionStability::VOLATILE && !function.HasBindCallback() && !function.HasBindExpressionCallback();
+}
+void bind_native_task_partition(d::LogicalOperator &root,uint32_t id) {
+    const auto bind=[&](const auto &self,d::unique_ptr<d::Expression> &expression)->void {
+        if(expression->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION &&
+            native_task_partition_identity(expression->Cast<d::BoundFunctionExpression>())) {
+            expression=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(id));return;
+        }
+        d::ExpressionIterator::EnumerateChildren(*expression,[&](d::unique_ptr<d::Expression> &child){self(self,child);});
+    };
+    d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression){bind(bind,*expression);});
+    for(auto &child:root.children)bind_native_task_partition(*child,id);
 }
 NativeLogicalPlan native_offset_plan(d::Connection &connection, const NativeOffsetContract &contract,
         const std::vector<NativeFragmentSource> &sources) {

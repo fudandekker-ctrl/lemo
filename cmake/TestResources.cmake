@@ -2,7 +2,7 @@
 if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
   physical_optimizer log_record
-  worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
+  shuffle_io_measurement worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
   catalog catalog_gc catalog_service cluster_membership_scale cluster_registry
   console_diagnostics consumption dataset executor iceberg_store
   immutable_file internal_transaction master_control master_dispatch_pipeline master_control_callbacks master_control_status master_control_recovery metadata_runtime module_boundaries
