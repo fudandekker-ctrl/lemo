@@ -33,11 +33,15 @@
 
 Source 列裁剪和普通 Filter/Project 参照 Spark **v4.0.1** `SizeInBytesOnlyStatsPlanVisitor.visitUnaryNode` 与 `EstimationUtils.getSizePerRow`：以八字节通用行开销和类型宽度比例传递 `bytes` 估计，最小为一；这不是 logical bytes、实际传输或 Hash 内存保证。已有合法 VARCHAR/BLOB `average_width` 优先于类型默认宽度，字符串按 Spark 增加 12 字节对象开销；没有平均长度时 VARCHAR 使用 20、BLOB 使用 100。LIST/MAP 按一个元素/键值对、STRUCT 按字段和估计；DuckDB 固定 ARRAY 按已知元素数，UUID/无符号数/Time/INTERVAL 按本项目类型适配。默认长度不是实测列统计，不写回来源 `ColumnStatistics`。直接字段投影保留平均长度，表达式生成的新 ValueId 不继承输入字段平均长度。
 
-估计的回退顺序为：已有输入 bytes 按模型行宽比例折算；bytes 缺失但来源精确 rows 已知时，用 rows 乘投影后模型行宽（不填充 stored_bytes）；类型仍未覆盖时，纯字段子集/重排可保留未折算输入 bytes，新表达式或重复扩展保持未知；缺输入或算术溢出保持未知。Filter 不估计选择率，清除精确 rows，只保留 row_upper。Project 不改变行数。Semi/Anti Join 参照 Spark `visitJoin`，沿保留侧按输出列折算规模、保留行数上界，不声称所有输入行均匹配；包括 DuckDB 优化后的右侧保留实现。NDV、列分布及普通 Join/聚合/Union 的一般规模尚未传播。
+估计的回退顺序为：已有输入 bytes 按模型行宽比例折算；bytes 缺失但来源精确 rows 已知时，用 rows 乘投影后模型行宽（不填充 stored_bytes）；类型仍未覆盖时，纯字段子集/重排可保留未折算输入 bytes，新表达式或重复扩展保持未知；缺输入或算术溢出保持未知。Filter 不估计选择率，清除精确 rows，只保留 row_upper。Project 不改变行数。Semi/Anti Join 参照 Spark `visitJoin`，沿保留侧按输出列折算规模、保留行数上界，不声称所有输入行均匹配；包括 DuckDB 优化后的右侧保留实现。NDV、列分布及其他 Join/聚合/Union 的一般规模尚未传播。
+
+Inner Join 的点估计由固定 DuckDB 2.0.0 已优化 LP 提供，native_planning 仅在两个物理输入有行数事实、行数上界或已交接的点估计，并且对应原生节点的 `has_estimated_cardinality` 有效时交接；不调用 `EstimateCardinality` 的缺省递归估算，不重跑优化器。通用 `PhysicalEstimate.estimated_rows` 和 `cardinality_origin` 保存预计行数及来源，与 `rows`（固定来源已知计数）、`row_upper`（上界）、`stored_bytes`（实际固定来源存储大小）独立。Inner Join 输出不继承输入计数事实、上界或存储大小；对应输出字段沿用已有平均长度估计，再按预计行数乘统一输出行宽生成 `bytes`，最小为一。估计为零不证明空关系，类型不支持和溢出仍保留未知大小。`PhysicalSizeBasis` 区分输入大小折算、已知行数模型和预计行数模型；均不是 Hash 内存或实际传输字节保证。
+
+Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 Filter 清除父节点的点估计，若其原生节点有有效基数则交接新的点估计，否则仅保留保守的输入大小折算。已有 Source Filter 的 size-only 路径不增加手写选择率。统计按实际 `OutputRef` 绑定，只有语义对应的原生输出可交接，不给 Partial/Final 等展开节点套用同一个 LP 行数。初始 Broadcast 规则继续消费可选 `bytes`，不更改阈值、Join 顺序、AQE 或 Worker 协议。
 
 估计随 clone、必要准备保留；替换物理节点会使既有估计失效，必须重新建立。插入的 Exchange/Sort 不自动获得来源估计。统计不参与分布满足证明，不传入 Worker 协议，也不向 DuckDB Binder 声称零行。自动广播选择按可选估计 bytes 逐侧生成候选；默认开启，未知侧不参与。选择规则、阈值、显式优先与未应用物理改写的边界统一见[选择合同](optimizer-framework.md#初始自动广播的选择合同)。
 
-源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；该对照不表示实现了完整列分布估计器；实际广播转换由选择合同维护。
+源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；该对照不表示实现了完整列分布估计器；实际广播转换由选择合同维护。Inner Join 交接另核对 Spark v4.0.1 `JoinEstimation`、`EstimationUtils.getOutputSize` 及 `BasicStatsEstimationSuite` 的统计与基数分离、输出列宽模型；基数计算复用固定 DuckDB 2.0.0 的 `join_order/query_graph_manager.cpp::GenerateJoins`、`relation_manager.cpp` 及 `LogicalOperator` 的已优化标记，不迁移 Spark NDV/直方图公式，不把估计当作结果或分布证明。
 
 ## 广播判断的字节口径
 
