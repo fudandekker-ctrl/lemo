@@ -140,6 +140,10 @@ flowchart TD
 | [DuckDBExecutor 原生入口](../../src/executor/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
 | [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
 
+原生提交边界保留 Task 声明的完整输出列绑定。独立逻辑树的根尚无最终 Projection 时，`DuckDBExecutor` 在 `Submit` 前用原生列引用建立输出投影，表索引在整棵树的既有索引之外分配；已有根投影继续复用。局部优化可以增加辅助分组键或重写 Window，但结果必须仍是提交时选定的列、顺序和类型。批次宽度、类型及 NULL 合同检查保持严格，不在 Fetch 后截列，不关闭局部优化，也不引入新的物化或编码。
+
+依据固定 DuckDB 2.0.0 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `WindowSelfJoinOptimizer::OptimizeInternal`、`Binder::PlanSelectNode`、`Binder::Bind(LogicalPlanStatement)` 和 `plan_window.cpp`：分区全帧窗口可改为带辅助分组键的 Join，普通 SELECT 的最终投影承接列绑定重写；独立 Task 根须保留相同输出约束。已读 `test/sql/optimizer/test_window_self_join.test`、`test/sql/window/test_window_cse.test` 和窗口 Filter 下推测试；沿用其优化与 NULL 分区语义，只适配原生树直接提交边界，未修改 DuckDB 内核，未运行上游测试。
+
 Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文件或通用 serde。计算中间数据的传输和物化由 Shuffle Writer/Source 承担；它们消费和返回原生列批次。不得将逐值 pack/unpack 包装成 Task I/O 适配；原则见[单机 engine 边界](README.md#single-engine-execution-boundary)。最终结果和表输出沿各自既有合同交付。
 
 正常原生片段主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 查询接口仍用于配置和辅助读取；旧 computed 临时表物化仅保留在输出基准测试中，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。

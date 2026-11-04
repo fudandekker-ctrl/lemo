@@ -21,6 +21,8 @@
 #include <unistd.h>
 #include <optional>
 #include <algorithm>
+#include <cmath>
+#include <duckdb/common/types/data_chunk.hpp>
 
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -64,6 +66,26 @@ cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggrega
             next->children.push_back(std::move(root)); root = std::move(next);
         }
         return root;
+    }};
+}
+cspark::DuckDBPlan window_root(const std::string &path) {
+    return {[=](duckdb::Connection &connection) {
+        using namespace duckdb;
+        unique_ptr<LogicalOperator> root;
+        auto statements = connection.ExtractStatements("SELECT k, avg(k) OVER (PARTITION BY k % 3) FROM read_parquet(" +
+            cspark::sql_string(path) + ")");
+        connection.context->RunFunctionInTransaction([&] {
+            auto binder = Binder::CreateBinder(*connection.context);
+            auto bound = binder->Bind(*statements.front());
+            root = std::move(bound.plan);
+        });
+        require(root->type == LogicalOperatorType::LOGICAL_PROJECTION && root->children.size() == 1,
+                "window fixture final projection");
+        auto window = std::move(root->children.front());
+        window->ResolveOperatorTypes();
+        require(window->type == LogicalOperatorType::LOGICAL_WINDOW && window->types.size() == 2,
+                "window fixture must expose raw Task root");
+        return window;
     }};
 }
 // shape: balanced, right-deep, left-deep. The projection above the Union also
@@ -222,6 +244,29 @@ int main() {
             require(rejected,"output schema type mismatch accepted");
         }
         int64_t sum = 0;
+        {
+            cspark::Schema output{{1,"k",{cspark::TypeKind::BigInt},true},
+                                  {2,"average",{cspark::TypeKind::Double},true}};
+            size_t rows = 0;
+            executor.query(window_root(input), [&](duckdb_data_chunk chunk) {
+                cspark::validate_chunk(chunk, output);
+                auto &batch = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+                for (duckdb::idx_t row = 0; row < batch.size(); ++row) {
+                    if (batch.GetValue(0,row).IsNull()) {
+                        require(batch.GetValue(1,row).IsNull(), "NULL Window partition result");
+                    } else {
+                        const auto key = batch.GetValue(0,row).GetValue<int64_t>();
+                        // Each remainder has 3300 non-NULL input values.
+                        const double expected[] = {5000.01,4999.99,5000.0};
+                        require(std::abs(batch.GetValue(1,row).GetValue<double>() - expected[key % 3]) < 1e-8,
+                                "Window partition average value");
+                    }
+                    ++rows;
+                }
+                return true;
+            });
+            require(rows == 10000, "Window root row multiplicity");
+        }
         auto stats = executor.query(scan(input, 10), [&](duckdb_data_chunk chunk) {
             auto values = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
             for (idx_t i = 0; i < duckdb_data_chunk_get_size(chunk); ++i) sum += values[i];

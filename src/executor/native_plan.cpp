@@ -5,6 +5,12 @@
 #include <duckdb/main/client_config.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/main/query_result_stream.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <vector>
 
 namespace cspark {
 namespace {
@@ -12,6 +18,39 @@ bool contains_union(const duckdb::LogicalOperator &node) {
     if (node.type == duckdb::LogicalOperatorType::LOGICAL_UNION) return true;
     for (const auto &child : node.children) if (contains_union(*child)) return true;
     return false;
+}
+// SQL SELECT planning keeps a final projection above operators whose local
+// rewrites may add internal columns (e.g. WindowSelfJoinOptimizer). A Task may
+// instead supply that operator as its root. Keep its exported bindings just as
+// PlanSelectNode does, before Submit runs DuckDB's ordinary optimizer.
+duckdb::unique_ptr<duckdb::LogicalOperator> preserve_output_bindings(
+    duckdb::unique_ptr<duckdb::LogicalOperator> root) {
+    namespace d = duckdb;
+    if (root->type == d::LogicalOperatorType::LOGICAL_PROJECTION || root->types.empty()) return root;
+    const auto bindings = root->GetColumnBindings();
+    if (bindings.size() != root->types.size())
+        throw std::invalid_argument("native root output binding width mismatch");
+    d::idx_t next_index = 0;
+    auto remember_index = [&](d::TableIndex index) {
+        if (index.index == std::numeric_limits<d::idx_t>::max())
+            throw std::invalid_argument("native root table index exhausted");
+        next_index = std::max(next_index, index.index + 1);
+    };
+    std::vector<d::LogicalOperator *> pending{root.get()};
+    while (!pending.empty()) {
+        auto &node = *pending.back(); pending.pop_back();
+        for (const auto index : node.GetTableIndex()) remember_index(index);
+        // EmptyResult retains bindings even though it has no owned table index.
+        for (const auto &binding : node.GetColumnBindings()) remember_index(binding.table_index);
+        for (const auto &child : node.children) pending.push_back(child.get());
+    }
+    d::vector<d::unique_ptr<d::Expression>> expressions;
+    for (size_t index = 0; index < bindings.size(); ++index)
+        expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(root->types[index], bindings[index]));
+    auto projection = d::make_uniq<d::LogicalProjection>(d::TableIndex(next_index), std::move(expressions));
+    projection->children.push_back(std::move(root));
+    projection->ResolveOperatorTypes();
+    return projection;
 }
 // v1.4.3's ordered streaming collector can lose the last branch of a
 // right-nested Union: PhysicalUnion assigns the RHS batch index after building
@@ -80,6 +119,7 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
         root = plan.bind(connection);
         if (!root) throw std::invalid_argument("native plan binder returned no root");
         root->ResolveOperatorTypes();
+        root = preserve_output_bindings(std::move(root));
     } catch (const Cancelled &) { throw; }
     catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
     check();
