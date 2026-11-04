@@ -276,6 +276,21 @@ int main() {
                 "execution depended on local diagnostic plan paths");
         }
         {
+            std::shared_ptr<const ExecutionPlanValidation> compiler_proof;
+            PlanValidationReuse compiler_reuse;
+            (void)validate_plan_reusing(native_plan,nullptr,compiler_proof,compiler_reuse);
+            const auto adopted=make_plan_snapshot_from_validation(native_plan,"compiled-proof",compiler_proof);
+            require(adopted->validation_reuse().checked_stages==0,
+                "first snapshot repeated compiler validation");
+            const auto adopted_again=make_plan_snapshot_from_validation(native_plan,"compiled-proof",compiler_proof);
+            require(adopted->task_base(native_plan.stages[0].id,0)==adopted_again->task_base(native_plan.stages[0].id,0),
+                "compiler evidence did not retain immutable task bases");
+            auto changed_binding=native_plan;
+            changed_binding.stages.back().tasks.front().output_ports.front().port=127;
+            bool stale_rejected=false;
+            try {(void)make_plan_snapshot_from_validation(changed_binding,"compiled-proof",compiler_proof);}
+            catch(const std::exception &) {stale_rejected=true;}
+            require(stale_rejected,"compiler evidence authorized a changed invalid output");
             const auto base = make_plan_snapshot(native_plan,"validation-reuse");
             require(base->sha256()==fingerprint_bytes(encode_plan(native_plan,base->query())).sha256,
                 "in-memory plan identity differs from canonical plan encoding");

@@ -1,5 +1,37 @@
 #pragma once
 // Scenario construction and its coupled physical proofs share one behavior owner.
+void verify_offset_domains(const NativeQuery &query,const TableCatalog &tables) {
+    const auto plan=compile_native_query(query,tables,3);
+    check(std::count_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment && stage.native_fragment->offset;})==3,
+        "OFFSET-only did not select three explicit prefix phases");
+    const auto sorted=std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment &&
+        stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Sort;});
+    check(sorted!=plan.stages.end() && sorted->native_fragment->format_version==45 && !sorted->native_fragment->range->output_keys.empty(),
+        "Offset input lost its retained sorted-field proof");
+    {
+        auto bad=*sorted->native_fragment;
+        bad.range->output_keys[0].column_index=(bad.range->output_keys[0].column_index+1)%bad.output_schema.size();
+        duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);bool rejected=false;
+        try{(void)restore_native_task_plan(receiver,bad);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Worker accepted a forged Range output field identity");
+    }
+    const auto reject=[&](const auto &change) {
+        auto bad=plan;change(bad);bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Offset accepted inconsistent metadata/data/order provenance");
+    };
+    const auto phase=[](auto &value,NativeOffsetRole role)->auto & {
+        const auto found=std::find_if(value.stages.begin(),value.stages.end(),[&](const auto &stage){return stage.native_fragment &&
+            stage.native_fragment->offset && stage.native_fragment->offset->role==role;});
+        check(found!=value.stages.end(),"Offset phase missing");return *found;
+    };
+    reject([&](auto &bad){auto &count=phase(bad,NativeOffsetRole::Count);count.tasks[0].inputs[0].producer=count.tasks[1].inputs[0].producer;});
+    reject([&](auto &bad){auto &prefix=phase(bad,NativeOffsetRole::Prefix);prefix.tasks[0].input_ports[0].inputs.pop_back();});
+    reject([&](auto &bad){auto &prefix=phase(bad,NativeOffsetRole::Prefix);prefix.tasks[0].input_ports[0].inputs.push_back(prefix.tasks[0].input_ports[0].inputs[0]);});
+    reject([&](auto &bad){++phase(bad,NativeOffsetRole::Prefix).native_fragment->offset->offset;});
+    reject([&](auto &bad){auto &apply=phase(bad,NativeOffsetRole::Apply);apply.tasks.pop_back();});
+    reject([&](auto &bad){auto &apply=phase(bad,NativeOffsetRole::Apply);apply.native_fragment->offset->keys[0].descending=!apply.native_fragment->offset->keys[0].descending;});
+    reject([&](auto &bad){auto &apply=phase(bad,NativeOffsetRole::Apply);apply.tasks[0].inputs[0].range=ParquetReadRange{0,1};});
+}
 std::vector<Scenario> make_pipeline_ordering_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db, const std::string &left, const std::string &right) {
     std::vector<Scenario> scenarios;
     auto scan = test::scan_query_fixture("l", tables.at("l"));
@@ -12,6 +44,13 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(TableCatalog &tables, con
     auto range_query = scan;
     range_query.native_blocks[0].order = {{test::query_column(range_query,1,"v"),false,true}};
     scenarios.push_back({"range_sort", range_query, "SELECT * FROM " + left + " ORDER BY v NULLS FIRST", true, ranged});
+    auto hidden=sort;
+    test::query_outputs(hidden,{{"k",test::query_column(hidden,1,"k")}});
+    scenarios.push_back({"range_hidden_multikey",hidden,"SELECT k FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true});
+    NativePlanningOptions conservative;conservative.range_sort=false;
+    scenarios.push_back({"complete_sort_switch_off",sort,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true,conservative});
+    NativePlanningOptions no_partial;no_partial.state_aggregates=false;
+    scenarios.push_back({"range_without_aggregate_optimization",sort,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k",true,no_partial});
     for (const auto &field : {"v"}) {
         auto descending=scan;
         descending.native_blocks[0].order={{test::query_column(descending,1,field),true,false}};
@@ -45,8 +84,19 @@ std::vector<Scenario> make_pipeline_ordering_scenarios(TableCatalog &tables, con
     limit.native_blocks[0].has_slice = true;
     limit.native_blocks[0].limit = 3;
     limit.native_blocks[0].offset = 1;
+    verify_distributed_topn(limit,tables);
     scenarios.push_back({"ordered_limit", limit, "SELECT * FROM " + left +
         " ORDER BY v DESC NULLS FIRST,k LIMIT 3 OFFSET 1", true});
+    for(const uint64_t skip:{1u,3u,100u}) {
+        auto offset_only=sort;offset_only.native_blocks[0].has_slice=true;offset_only.native_blocks[0].limit.reset();offset_only.native_blocks[0].offset=skip;
+        if(skip==1)verify_offset_domains(offset_only,tables);
+        scenarios.push_back({"ordered_offset_"+std::to_string(skip),offset_only,"SELECT * FROM "+left+" ORDER BY v DESC NULLS FIRST,k OFFSET "+std::to_string(skip),true});
+    }
+    auto self_offset=test::join_query_fixture(tables,"l","l");
+    test::query_outputs(self_offset,{{"lk",test::query_column(self_offset,1,"k")},{"rk",test::query_column(self_offset,2,"k")}});
+    self_offset.native_blocks[0].order={{test::query_column(self_offset,1,"k"),true,false},{test::query_column(self_offset,2,"k"),false,false}};
+    self_offset.native_blocks[0].has_slice=true;self_offset.native_blocks[0].offset=1;
+    scenarios.push_back({"self_join_offset",self_offset,"SELECT a.k,b.k FROM "+left+" a JOIN "+left+" b ON a.k=b.k ORDER BY a.k DESC NULLS LAST,b.k ASC NULLS LAST OFFSET 1",true});
     auto unordered = scan;
     unordered.native_blocks[0].has_slice = true;
     unordered.native_blocks[0].limit = 2;

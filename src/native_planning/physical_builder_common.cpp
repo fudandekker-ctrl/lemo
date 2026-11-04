@@ -107,6 +107,7 @@ p::ValueRole boundary_role(const d::LogicalType &type) {
 p::ComparisonSemantics comparison(const d::LogicalType &type) {
     p::ComparisonSemantics result;
     result.domain = "duckdb-v2.0.0:" + (native_value_codec_type(type) ? native_value_type_identity(type) : type.ToString());
+    if (!type.IsAggregateState() && (type.id() == d::LogicalTypeId::HUGEINT || type.id() == d::LogicalTypeId::UHUGEINT)) result.decoded_type = type;
     if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
     result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
     return result;

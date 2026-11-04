@@ -43,14 +43,13 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     };
     const auto selected = physical::select_physical_exchange_reuse(prepared,partitioned,reuse,verify);
     std::map<physical::NodeId, physical::FragmentRequest> requests;
+    physical::PhysicalStageLoweringOptions lowering;
+    lowering.adaptive_coalesce = options.adaptive_coalesce;
+    lowering.describe_exchange_reuse = reuse.enabled;
     auto lowered = physical::lower_physical_stages(prepared, partitioned,
         [&](const physical::FragmentRequest &request) { requests.insert_or_assign(request.node.id,request); return encode_native_region(*build.session, request); },
-        physical::PhysicalStageLoweringOptions{options.adaptive_coalesce}, &selected, verify);
+        lowering, &selected, verify);
 
-    lowered.execution.strategy_reason += reuse.enabled ?
-        " / exchange-reuse applied=" + std::to_string(lowered.reused_exchanges.size()) +
-            " pruned-nodes=" + std::to_string(lowered.pruned_nodes.size()) :
-        " / exchange-reuse disabled";
     AdaptiveCompilationCallbacks callbacks;
     callbacks.select_broadcast = [optimizer](physical::JoinType type,const std::array<uint32_t,2> &ports,
         const std::array<std::optional<uint64_t>,2> &bytes,uint64_t threshold)->std::optional<uint32_t> {
@@ -70,7 +69,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     auto context = prepare_adaptive_physical_plan(
         std::make_shared<physical::PreparedPhysicalPlan>(std::move(prepared)),
         lowered, requests, std::move(callbacks));
-    CompiledQuery result(std::move(lowered.execution));result.adaptive=std::move(context);return result;
+    CompiledQuery result(std::move(lowered.execution));result.validation=std::move(lowered.validation);result.adaptive=std::move(context);return result;
 }
 } // namespace
 NativePlanningOptions native_entry_options(JoinStrategy strategy,

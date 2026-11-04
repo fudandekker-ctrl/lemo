@@ -39,7 +39,7 @@ master 调度选择有效 Attempt；Shuffle 提供布局及块访问，OutputTra
 
 Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶集合的成对读取，并证明键类型和哈希布局相容。仅取得一侧统计不足以授权双侧变换；两侧 generation 和选中 Attempt 均须进入决策及恢复核对。倾斜拆分还须表达被复制侧和配对关系，不能当作普通桶合并处理。
 
-中间 Shuffle 空桶使用 [Task42 显式空块](../reference/protocols/task.md#task42空-shuffle-块) 合同：完整发布仍覆盖每个桶，消费端仅对已选中的空块构造 typed empty，不创建空 Parquet、下载或额外逐行处理。最终结果与表写入继续遵循各自文件合同。
+中间 Shuffle 空桶使用 [Task57 显式空块](../reference/protocols/task.md#task57空-shuffle-块) 合同：完整发布仍覆盖每个桶，消费端仅对已选中的空块构造 typed empty，不创建空 Parquet、下载或额外逐行处理。最终结果与表写入继续遵循各自文件合同。
 
 ### 通用 Broadcast 对象、共享与生命周期
 
@@ -122,7 +122,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
-| 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task42 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及绑定/解码耗时；range 解析还会构造完整块结果集合 |
+| 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及绑定/解码耗时；range 解析还会构造完整块结果集合 |
 | 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 直接顺序写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |
 | 摘要重复读取 | 输出写入及下载接收时增量计算摘要；输出元数据服务复用闭合回执并检查文件边界，本地借用复用稳定文件身份和回执；独立结果保留仍重新扫描逻辑 payload | 多消费者、高扇出与宽块下的摘要 CPU/磁盘开销；不能为优化去掉选中摘要校验或用过期缓存遮蔽损坏 |
@@ -206,7 +206,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 <a id="shuffle-materialization"></a>
 ### 物化输出：逻辑块与物理容器
 
-物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件。显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。Single、表输出及单桶输出保留普通文件，空 Shuffle 桶沿 Task42 合同。
+物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件。显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。Single、表输出及单桶输出保留普通文件，空 Shuffle 桶沿 Task57 合同。
 
 `MaterializedShuffleBlock` 保存原逻辑长度、SHA256 及共享不可变段索引 `(logical_offset, physical_offset, bytes)`；段索引留在当前 Worker 进程代内，不进入任务或下载协议，不用于重启恢复。每个容器最多一百万段，连续物理写合并索引项；索引持有内存有成本，不把它描述为零开销。
 
@@ -218,6 +218,7 @@ Consolidated 的发布顺序为：
 
 固定 DuckDB v2.0.0 `ParquetWriter::FlushRowGroup/Finalize` 以逻辑文件偏移维护页和 footer；保留该实现，不改 Parquet 编码和引擎内存治理。固定 Spark v4.0.1 `IndexShuffleBlockResolver.getBlockData` 的逻辑块/物理位置分离提供身份依据，但其单一连续区间不能直接支持多个原生 Parquet 流穿插写出，因此本适配只扩展为物理段索引，不迁移 Spark sorter 或记录序列化。项目验证覆盖 finish 前写出、段跨界读取、摘要、完整发布、结果保留及失败清理；未执行上游测试。
 
+<a id="shuffle-writer-evolution"></a>
 ### Writer 架构与性能约束
 
 目标是减少正常路径重复读写和编解码，同时保持内存有界、完整输入域和原恢复边界。合并文件数不是独立优化目标。Direct 和 Consolidated 共用现有 Parquet Writer、逻辑桶与下游读取；没有数据支持时默认 Direct，不依据一个桶数阈值自动切换。Worker 启动配置见[部署指南](../guides/deployment/worker.md#shuffle-storage-policy)。

@@ -1,5 +1,6 @@
 #include "state_codec_contracts.hpp"
 #include "cspark/native_planning/range.hpp"
+#include "cspark/native_planning/offset.hpp"
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
@@ -8,6 +9,11 @@
 #include "cspark/native_planning/state.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/function/scalar_function.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -188,6 +194,26 @@ void values_runtime_contracts() {
         require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"optimized constant IN collection lost NULL/duplicate semantics across instances");
     }
     require(feature,"VALUES capability fixture was optimized away");
+}
+void partitioned_subquery_stability_contracts() {
+    // Context-stable functions are constant only within one DuckDB connection,
+    // not necessarily across this query's independent Worker task contexts.
+    for(const auto stability:{d::FunctionStability::CONSISTENT,d::FunctionStability::VOLATILE,d::FunctionStability::CONSISTENT_WITHIN_QUERY}) {
+        d::DuckDB database(nullptr);d::Connection connection(database);
+        cspark::register_native_fragment_source(connection,source_a());
+        cspark::register_native_fragment_source(connection,source_b());
+        execute(connection,"PRAGMA disable_optimizer");
+        connection.context->RunFunctionInTransaction([&] {
+            d::ScalarFunction function(d::Identifier("closed_region_identity"),{d::LogicalType::BIGINT},d::LogicalType::BIGINT,
+                d::ScalarFunction::UnaryFunction<int64_t,int64_t,TestIdentity>);
+            function.SetStability(stability);d::CreateScalarFunctionInfo info(std::move(function));
+            d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
+        });
+        auto plan=cspark::plan_native_query(connection,parse(connection,
+            "SELECT closed_region_identity(x.k),y.label FROM cspark_fragment_input_1() x CROSS JOIN cspark_fragment_input_2() y"));
+        require(bool(cspark::native_subquery_probe_path(*plan.root))==(stability==d::FunctionStability::CONSISTENT),
+            "closed region confused per-context stability with cross-task repeatability");
+    }
 }
 void roundtrip_contracts() {
     const std::string sql = "SELECT x.k AS renamed, x.v+1 AS adjusted, upper(y.label) AS tag "
@@ -419,6 +445,192 @@ void join_key_capability_contracts() {
     auto wrong=broadcast;wrong.partitioning->broadcast->build_port=wrong.partitioning->broadcast->probe_port;fails([&]{(void)execute_fragment(wrong);},"build/probe source mismatch");
     auto old_complete=fragment;old_complete.join_keys=false;old_complete.partitioning=NativePartitionContract{};require(execute_fragment(old_complete)==expected,"old complete-domain DOUBLE Join meaning changed");
 }
+void codec_topn_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"codec-topn",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    d::Parser parser(*owner.context);
+    parser.ParseQuery("SELECT k,v AS v FROM (SELECT k,CAST(v AS HUGEINT) AS v FROM "+
+        native_source_function(1)+"() ORDER BY k DESC LIMIT 3) q");
+    auto plan=plan_native_query(owner,std::move(parser.statements.front()));
+    const auto fragment=serialize_native_topn_fragment(owner,plan,NativeTopNRole::Local);
+    auto storage_types=plan.types;
+    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(storage_types);schema[0].name="k";schema[1].name="v";
+    auto task=native_task_fragment(fragment,{source},schema);
+    require(task.format_version==32 && task.state_codec && task.topn->role==NativeTopNRole::Local,
+        "local typed TopN lost its capability");
+    (void)restore_native_task_plan(receiver,task);
+    auto wrong=task;--wrong.topn->limit;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native Top-N graph contract mismatch");
+    wrong=task;wrong.format_version=5;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native Top-N graph shape");
+    NativeLogicalPlan reordered;
+    owner.context->RunFunctionInTransaction([&] {
+        reordered.root=plan.root->Copy(*owner.context);
+        require(reordered.root->type==d::LogicalOperatorType::LOGICAL_PROJECTION,"codec TopN fixture lost its output projection");
+        std::swap(reordered.root->expressions[0],reordered.root->expressions[1]);
+        reordered.root->ResolveOperatorTypes();reordered.types=reordered.root->types;reordered.names=plan.names;
+    });
+    fails([&]{(void)serialize_native_topn_fragment(owner,reordered,NativeTopNRole::Local);},"codec TopN changed payload identity");
+}
+void seeded_generator_contracts() {
+    using namespace cspark;
+    for (const bool codec : {false,true}) {
+        d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
+        execute(owner,"PRAGMA disable_optimizer");
+        NativeTaskSource source{1,"generator-seeds",{{1,"k",{TypeKind::BigInt},true}}};
+        register_native_fragment_source(owner,native_source_definition(source));
+        auto seed=plan_native_query(owner,parse(owner,"SELECT 1::BIGINT AS s,3::BIGINT AS e,1::BIGINT AS step,"+
+            std::string(codec?"k::HUGEINT":"k")+" AS payload FROM "+native_source_function(1)+"()"));
+        NativeLogicalPlan plan;
+        owner.context->RunFunctionInTransaction([&] {
+            auto binder=d::Binder::CreateBinder(*owner.context);
+            d::LogicalPlanStatement statement(std::move(seed.root));
+            auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
+            auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*owner.context,"system","main","generate_series");
+            auto function=entry.functions.GetFunctionByArguments(*owner.context,d::vector<d::LogicalType>(3,d::LogicalType::BIGINT));
+            auto get=d::make_uniq<d::LogicalGet>(binder->GenerateTableIndex(),d::BoundTableFunction(function),nullptr,
+                d::vector<d::LogicalType>(2,d::LogicalType::BIGINT),d::vector<d::Identifier>{"value","ordinality"});
+            get->AddColumnId(0); get->AddColumnId(1); get->ordinality_idx=1;
+            get->input_table_types=d::vector<d::LogicalType>(3,d::LogicalType::BIGINT); get->projected_input={3};
+            get->children.push_back(std::move(bound.plan));get->ResolveOperatorTypes();
+            const auto bindings=get->GetColumnBindings(); d::vector<d::unique_ptr<d::Expression>> fields;
+            for (size_t i=0;i<bindings.size();++i) {
+                d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(get->types[i],bindings[i]);
+                fields.push_back(std::move(value));plan.names.emplace_back("field"+std::to_string(i));
+            }
+            auto output=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(fields));
+            output->children.push_back(std::move(get));output->ResolveOperatorTypes();
+            plan.types=output->types;plan.root=std::move(output);
+        });
+        const auto fragment=serialize_native_seeded_generator_fragment(owner,plan);
+        auto storage_types=plan.types;
+    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(storage_types);
+        for (size_t i=0;i<schema.size();++i) schema[i].name=plan.names[i].GetIdentifierName();
+        auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==(codec?42u:41u) && task.state_codec==codec,"Generator codec/domain capability lost");
+        (void)restore_native_task_plan(receiver,task);
+        auto old=task;old.format_version=16;
+        fails([&]{(void)restore_native_task_plan(receiver,old);},"generators require complete Single domain");
+        owner.context->RunFunctionInTransaction([&] {
+            auto body=std::move(plan.root->children.front());auto &get=body->Cast<d::LogicalGet>();
+            get.projected_input.clear();get.children.front()->expressions.resize(3);body->ResolveOperatorTypes();
+            plan.root=std::move(body);plan.types=plan.root->types;plan.names={"value","ordinality"};
+        });
+        fails([&]{(void)serialize_native_seeded_generator_fragment(owner,plan);},"cannot reset global ordinality");
+    }
+}
+void offset_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
+    NativeTaskSource data{1,"offset-data",{{1,"k",{TypeKind::BigInt},false},{2,"v",{TypeKind::BigInt},false}}};
+    NativeTaskSource metadata{2,"offset-prefix",{{1,"pid",{TypeKind::BigInt},false},{2,"skip",{TypeKind::BigInt},false}}};
+    register_native_fragment_source(owner,native_source_definition(data));
+    register_native_fragment_source(owner,native_source_definition(metadata));
+    for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
+        NativeOffsetContract contract;contract.role=role;contract.offset=4;contract.data_port=1;
+        std::vector<NativeTaskSource> sources{data};
+        if(role==NativeOffsetRole::Apply) {contract.metadata_port=2;contract.keys={{0,false,false}};
+            contract.key_types={"duckdb-v2.0.0:BIGINT"};sources.push_back(metadata);}
+        std::vector<NativeFragmentSource> definitions;for(const auto &source:sources)definitions.push_back(native_source_definition(source));
+        auto plan=native_offset_plan(owner,contract,definitions);
+        NativeFragment fragment;
+        try {fragment=serialize_native_offset_fragment(owner,plan,contract);}
+        catch(const std::exception &error) {throw std::runtime_error("Offset role "+std::to_string(unsigned(role))+": "+error.what());}
+        auto storage_types=plan.types;
+    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(storage_types);for(size_t i=0;i<schema.size();++i){schema[i].nullable=false;schema[i].name=fragment.names[i];}
+        auto task=native_task_fragment(fragment,sources,schema);
+        require(task.offset && *task.offset==contract && native_task_protocol(task)==53,"Offset phase envelope lost proof");
+        auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
+        require(same_native_task_fragment(decoded,task),"Offset text roundtrip changed contract");
+        (void)restore_native_task_plan(receiver,task);
+        set_native_task_partition(receiver,7);
+        std::vector<NativeFragmentInput> inputs;
+        inputs.push_back({definitions[0],query(receiver,role==NativeOffsetRole::Prefix?
+            "SELECT * FROM (VALUES (2::BIGINT,3::BIGINT),(7::BIGINT,2::BIGINT),(9::BIGINT,8::BIGINT)) t(k,v)":
+            "SELECT * FROM (VALUES (5::BIGINT,50::BIGINT),(1::BIGINT,10::BIGINT),(3::BIGINT,30::BIGINT)) t(k,v)")});
+        if(role==NativeOffsetRole::Apply)inputs.push_back({definitions[1],query(receiver,"SELECT * FROM (VALUES (2::BIGINT,4::BIGINT),(7::BIGINT,1::BIGINT),(9::BIGINT,0::BIGINT)) t(pid,skip)")});
+        auto restored=restore_native_fragment(receiver,fragment,inputs);
+        auto actual=collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored))));
+        if(role==NativeOffsetRole::Count) {
+            require(actual==Rows{{"7","3"}},"Offset COUNT task identity/cardinality mismatch");
+            d::Connection missing(remote);register_native_fragment_source(missing,definitions[0]);
+            std::vector<NativeFragmentInput> no_context;no_context.push_back({definitions[0],query(missing,"SELECT 1::BIGINT AS k,2::BIGINT AS v")});
+            fails([&]{(void)run(missing,fragment,no_context);},"context missing");
+        }
+        if(role==NativeOffsetRole::Prefix) {std::sort(actual.begin(),actual.end());require(actual==Rows{{"2","4"},{"7","1"},{"9","0"}},"Offset prefix formula mismatch");}
+        if(role==NativeOffsetRole::Apply)require(actual==Rows{{"3","30"},{"5","50"}},"Offset local ordered truncation mismatch");
+        auto wrong=fragment;
+        if(role==NativeOffsetRole::Prefix) {
+            std::vector<NativeFragmentInput> many;many.push_back({definitions[0],query(receiver,"SELECT * FROM (VALUES (2::BIGINT,9223372036854775807::BIGINT),(7::BIGINT,9223372036854775807::BIGINT),(9::BIGINT,0::BIGINT)) t(k,v)")});
+            auto huge=run(receiver,fragment,many);
+            std::sort(huge.begin(),huge.end());require(huge==Rows{{"2","4"},{"7","0"},{"9","0"}},"Offset prefix overflowed signed 64-bit totals");
+            ++wrong.offset->offset;fails([&]{(void)restore_native_fragment(receiver,wrong,inputs);},"fixed formula");}
+        if(role==NativeOffsetRole::Apply) {wrong.offset->keys[0].descending=true;fails([&]{(void)restore_native_fragment(receiver,wrong,inputs);},"sort differs");}
+        auto old=task;old.format_version=2;old.offset.reset();old.window=false;old.window_frames=false;
+        bool rejected=false;try{(void)restore_native_task_plan(receiver,old);}catch(const std::exception &){rejected=true;}
+        require(rejected,"Offset body was admitted under an old capability");
+    }
+}
+void local_pipeline_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr); d::Connection owner(database),receiver(remote);
+    execute(owner,"PRAGMA disable_optimizer");
+    NativeTaskSource source{1,"local-slice",{{7,"k",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    const auto scan=native_source_function(1)+"()";
+    for (const auto &sql : {"SELECT k FROM "+scan+" LIMIT 5", "SELECT k+1 AS k FROM "+scan+" ORDER BY k DESC",
+        "SELECT k FROM "+scan+" ORDER BY k LIMIT 5",
+        "SELECT CAST(k AS HUGEINT) AS k FROM "+scan+" LIMIT 5"}) {
+        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto fragment=serialize_native_local_pipeline_fragment(owner,plan);
+        auto storage_types=plan.types;
+    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(storage_types); schema.front().name="k";
+        auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==(fragment.state_codec?40u:39u) && task.state_codec==fragment.state_codec && task.partitioning.scope==NativePartitionScope::RowLocal,"local pipeline lost proof");
+        (void)restore_native_task_plan(receiver,task);
+        auto wrong=task; wrong.format_version=fragment.state_codec?3:2; wrong.state_codec=false;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native fragment partition contract mismatch");
+    }
+    for (const auto &sql : {"SELECT k FROM "+scan+" LIMIT 5 OFFSET 1", "SELECT k FROM "+scan+" OFFSET 1",
+        "SELECT COUNT(*) FROM "+scan, "SELECT k FROM "+scan}) {
+        auto plan=plan_native_query(owner,parse(owner,sql)); bool rejected=false;
+        try {(void)serialize_native_local_pipeline_fragment(owner,plan);} catch(const std::invalid_argument &) {rejected=true;}
+        require(rejected,"local pipeline admitted unproved global body or nonzero offset");
+    }
+}
+void partial_group_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"local-groups",{{7,"k",{TypeKind::BigInt},true},{9,"v",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    auto grouped=[&](const std::string &sql) {
+        d::Parser parser(*owner.context);parser.ParseQuery(sql);
+        return plan_native_query(owner,std::move(parser.statements.front()));
+    };
+    auto plan=grouped("SELECT k,v FROM "+native_source_function(1)+"() GROUP BY k,v");
+    auto fragment=serialize_native_partial_groups_fragment(owner,plan);
+    auto storage_types=plan.types;
+    for (auto &type:storage_types) type=native_boundary_storage_type(type);
+    auto schema=native_intermediate_schema(storage_types);schema[0].name="k";schema[1].name="v";
+    auto task=native_task_fragment(fragment,{source},schema);
+    require(task.format_version==46 && task.partitioning.scope==NativePartitionScope::PartialGroups,"local group proof missing");
+    (void)restore_native_task_plan(receiver,task);
+    auto complete=task;complete.partitioning.scope=NativePartitionScope::Single;complete.format_version=2;
+    (void)restore_native_task_plan(receiver,complete);
+    auto count=grouped("SELECT k,count(*) AS n FROM "+native_source_function(1)+"() GROUP BY k");
+    fails([&]{(void)serialize_native_partial_groups_fragment(owner,count);},"invalid local grouping graph");
+    auto projected=grouped("SELECT k+1 AS k,v FROM "+native_source_function(1)+"() GROUP BY k,v");
+    fails([&]{(void)serialize_native_partial_groups_fragment(owner,projected);},"invalid local grouping graph");
+    const auto counted=serialize_native_fragment(owner,count);
+    auto forged=task;forged.payload=counted.payload;
+    fails([&]{(void)restore_native_task_plan(receiver,forged);},"invalid local grouping graph");
+}
 void set_partition_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -649,6 +861,7 @@ void optimizer_contract(){
 }
 int main() {
     try {
+        partitioned_subquery_stability_contracts();
         values_runtime_contracts();
         roundtrip_contracts();
         intermediate_batches_contract();
@@ -658,6 +871,11 @@ int main() {
         join_key_capability_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
+        codec_topn_contracts();
+        seeded_generator_contracts();
+        offset_contracts();
+        local_pipeline_contracts();
+        partial_group_contracts();
         set_partition_contracts();
         optimizer_contract();
         map_join_execution_contracts();

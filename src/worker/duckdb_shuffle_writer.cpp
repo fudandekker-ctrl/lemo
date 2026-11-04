@@ -1,4 +1,5 @@
 #include "cspark/worker/duckdb_shuffle_writer.hpp"
+#include "cspark/native_planning/state.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/worker/shuffle_io.hpp"
 #include <algorithm>
@@ -51,7 +52,10 @@ void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRang
     for(size_t i=0;i<width;++i)routed.data[i].Reference(input.data[i]);
     const auto &key=range.keys[0];
     route_native_range_batch(input,key.column_index,width,range.buckets,key.descending,key.nulls_first,routed.data[width]);
-    writer_->append(reinterpret_cast<duckdb_data_chunk>(&routed));
+    if (std::any_of(routed.data.begin(),routed.data.end(),[](const auto &value) { return native_value_codec_type(value.GetType()); })) {
+        auto storage = encode_native_boundary(routed);
+        writer_->append(reinterpret_cast<duckdb_data_chunk>(storage.get()));
+    } else writer_->append(reinterpret_cast<duckdb_data_chunk>(&routed));
 }
 std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes,std::vector<MaterializedShuffleBlock> *blocks) {
     const auto written = writer_->finish();

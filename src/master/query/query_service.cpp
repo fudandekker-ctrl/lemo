@@ -999,7 +999,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             hooks.trace_parent=q->trace_parent;
             auto execution=std::make_shared<NetworkCoordinator>(root/q->id,options,std::move(hooks),task_scheduler,root/".query-logs");
 
-            auto definition=make_plan_snapshot(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id());
+            auto definition=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),execution->query_id(),compiled.validation);
             const auto &plan=definition->plan();
 
             auto description=std::make_shared<const PlanDescription>(*definition);

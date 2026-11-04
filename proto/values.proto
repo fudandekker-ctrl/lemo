@@ -94,6 +94,7 @@ enum NativePartitionScopeValue {
   NATIVE_PARTITION_PARTIAL_WINDOW = 16;
   NATIVE_PARTITION_HASH_SET = 17;
   NATIVE_PARTITION_RANGE_PARTIAL_BOUNDS = 18;
+  NATIVE_PARTITION_PARTIAL_GROUPS = 19;
 }
 message NativeHashKey { uint32 port = 1; uint32 field = 2; }
 message NativeBroadcastJoin { uint32 build_port = 1; uint32 probe_port = 2; }
@@ -120,9 +121,19 @@ message NativeRangeContract {
   uint32 bounds_port = 4;
   uint32 bucket_column = 5;
   repeated NativeTopNKey keys = 6;
+  string key_type_identity = 7;
+  repeated NativeTopNKey output_keys = 8;
 }
 message NativeTaskSource { uint32 port = 1; string identity = 2; repeated ColumnField schema = 3; }
 message NativeOutputLineage { uint32 output = 1; NativeHashKey source = 2; }
+message NativeOffsetContract {
+  uint32 role = 1;
+  uint64 offset = 2;
+  uint32 data_port = 3;
+  uint32 metadata_port = 4;
+  repeated NativeTopNKey keys = 5;
+  repeated string key_types = 6;
+}
 message NativeTaskFragment {
   uint32 format_version = 1;
   string engine_version = 2;
@@ -147,6 +158,7 @@ message NativeTaskFragment {
   NativeRangeContract range = 21;
   repeated NativeOutputLineage output_lineage = 22;
   bool partition_pairs = 23;
+  NativeOffsetContract offset = 24;
 }
 message TaskSpec {
   TaskIdentity identity = 1;

@@ -186,7 +186,10 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             const auto index=field(*op.children[0],*target);
             full=full && index && fields.insert(index.value_or(0)).second;
         }
-        if(full) {
+        const bool ordered=distinct.distinct_type==duckdb::DistinctType::DISTINCT_ON &&
+            !distinct.distinct_targets.empty() && !op.HasSideEffects() && !op.HasVolatileExpressions() &&
+            std::all_of(distinct.distinct_targets.begin(),distinct.distinct_targets.end(),[&](const auto &target){return bool(field(*op.children[0],*target));});
+        if(full || ordered) {
             const auto &key=*distinct.distinct_targets[0];const auto &type=key.GetReturnType();const auto id=type.id();
             const bool supported=integral(type) || id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL ||
                 id==duckdb::LogicalTypeId::FLOAT || id==duckdb::LogicalTypeId::DOUBLE ||

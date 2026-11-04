@@ -13,7 +13,7 @@ void require(bool condition, const std::string &message) {
 bool same_value(const PhysicalColumn &a, const PhysicalColumn &b) {
     return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable && a.role == b.role &&
         a.comparison.domain == b.comparison.domain && a.comparison.collation == b.comparison.collation &&
-        a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal;
+        a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal && a.comparison.decoded_type == b.comparison.decoded_type;
 }
 } // namespace
 
@@ -111,6 +111,66 @@ void PhysicalPlan::validate() const {
     }
     for (const auto &entry : nodes_) {
         const auto &current = *entry.second;
+        if (current.kind() == PhysicalNodeKind::Offset &&
+            dynamic_cast<const OffsetNode &>(current).parameters().role == OffsetPhase::Apply) {
+            const auto &apply = dynamic_cast<const OffsetNode &>(current);
+            const auto exchange_parent = [&](OutputRef ref, ExchangeMode mode) -> OutputRef {
+                const auto *exchange = dynamic_cast<const ExchangeNode *>(&node(ref.node));
+                require(exchange && exchange->parameters().mode == mode && exchange->inputs().size() == 1,
+                    "Offset metadata exchange provenance differs");
+                return exchange->inputs()[0].producer;
+            };
+            const auto prefix_ref = exchange_parent(current.inputs()[1].producer,ExchangeMode::Broadcast);
+            const auto *prefix = dynamic_cast<const OffsetNode *>(&node(prefix_ref.node));
+            require(prefix && prefix->parameters().role == OffsetPhase::Prefix &&
+                prefix->parameters().offset == apply.parameters().offset, "Offset prefix phase/constant differs");
+            const auto count_ref = exchange_parent(prefix->inputs()[0].producer,ExchangeMode::Gather);
+            const auto *count = dynamic_cast<const OffsetNode *>(&node(count_ref.node));
+            require(count && count->parameters().role == OffsetPhase::Count &&
+                count->parameters().offset == apply.parameters().offset &&
+                count->inputs()[0].producer == apply.inputs()[0].producer,
+                "Offset count and slice must read the same materialized data");
+        }
+        if (current.kind() == PhysicalNodeKind::Limit &&
+            dynamic_cast<const LimitNode &>(current).parameters().role == SliceRole::LocalCandidate) {
+            const auto &local = dynamic_cast<const LimitNode &>(current).parameters();
+            require(root.root.node != current.id(), "local Limit cannot be the result");
+            auto producer = current.id();
+            bool gathered = false;
+            std::set<NodeId> seen;
+            while (true) {
+                require(seen.insert(producer).second, "cycle in local Limit consumer path");
+                const PhysicalNode *consumer = nullptr;
+                for (const auto &candidate : nodes_) for (const auto &input : candidate.second->inputs())
+                    if (input.producer.node == producer) {
+                        require(!consumer, "local Limit has multiple consumers"); consumer = candidate.second.get();
+                    }
+                require(consumer, "local Limit has no complete consumer");
+                if (consumer->kind() == PhysicalNodeKind::Exchange) {
+                    require(dynamic_cast<const ExchangeNode &>(*consumer).parameters().mode == ExchangeMode::Gather,
+                        "local Limit consumer must gather candidates");
+                    gathered = true;
+                } else if (consumer->kind() == PhysicalNodeKind::Sort) {
+                    require(gathered, "local Limit candidate reorder must follow its Gather");
+                } else {
+                    require(consumer->kind() == PhysicalNodeKind::Limit, "local Limit has no final slice");
+                    const auto &global = dynamic_cast<const LimitNode &>(*consumer).parameters();
+                    require(global.role == SliceRole::GlobalFinal && global.limit &&
+                        global.offset <= uint64_t(INT64_MAX) && *global.limit <= uint64_t(INT64_MAX)-global.offset &&
+                        *local.limit == *global.limit + global.offset && local.required_order.size() == global.required_order.size(),
+                        "local/final Limit bounds differ");
+                    for (size_t i=0;i<local.required_order.size();++i) {
+                        const auto &a=local.required_order[i], &b=global.required_order[i];
+                        require(a.value.value == b.value.value && a.descending == b.descending && a.nulls_first == b.nulls_first &&
+                            a.comparison.domain == b.comparison.domain && a.comparison.collation == b.comparison.collation &&
+                            a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal &&
+                            a.comparison.decoded_type == b.comparison.decoded_type, "local/final Limit ordering differs");
+                    }
+                    break;
+                }
+                producer = consumer->id();
+            }
+        }
         if (current.kind() == PhysicalNodeKind::RangeRoute) {
             const auto *route = dynamic_cast<const RangeRouteNode *>(&current);
             require(route != nullptr, "RangeRoute kind is not a RangeRouteNode");

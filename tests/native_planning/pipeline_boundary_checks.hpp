@@ -32,6 +32,7 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     verify_frozen_computation_contracts(tables);
     verify_local_computation_contracts(tables);
     verify_remaining_computation_contracts(tables);
+    verify_limit_distribution_contracts(tables);
     verify_range_computation_contracts(tables);
     reject_public_result_tampering(tables);
     reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);

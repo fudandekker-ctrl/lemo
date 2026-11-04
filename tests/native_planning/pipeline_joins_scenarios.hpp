@@ -2,6 +2,7 @@
 // Scenario construction and its coupled physical proofs share one behavior owner.
 std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
+    namespace p=cspark::physical;
     std::vector<Scenario> scenarios;
     const Schema schema{{1, "k", {}, true}, {2, "v", {}, true}};
     const auto nonnull_file = root / "nonnull.parquet";
@@ -60,6 +61,39 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
     verify_partitioned_non_equi(non_equi,tables);
     scenarios.push_back({"partitioned_non_equi_duplicates_nulls",non_equi,
         "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k"});
+    for(const auto kind:{NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+        auto outer=non_equi;outer.native_blocks[0].joins.back().kind=kind;
+        outer.native_blocks[0].joins.back().condition=comparison_expression("<",test::query_column(outer,1,"k"),test::query_column(outer,2,"k"));
+        const std::string label=kind==NativeJoinKind::Left?"LEFT":kind==NativeJoinKind::Right?"RIGHT":"FULL";
+        auto physical=build_native_physical_query(outer,tables);
+        bool distributed=false;
+        for(const auto &entry:physical.plan.plan().nodes()) {
+            check(entry.second->kind()!=p::PhysicalNodeKind::SingleJoin,"ordinary non-equi outer Join retained a Single implementation");
+            distributed=distributed || entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin;
+        }
+        check(distributed,"outer Join distributed contract not exercised");
+        scenarios.push_back({"partitioned_"+label,outer,"SELECT l.k,l.v,r.v FROM "+left+" l "+label+" JOIN "+right+" r ON l.k<r.k"});
+        auto any=outer;
+        any.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{
+            comparison_expression("<",test::query_column(any,1,"k"),test::query_column(any,2,"k")),
+            comparison_expression("=",arithmetic_expression(ExpressionKind::Add,test::query_column(any,1,"v"),test::query_column(any,2,"v")),integer_expression(110))});
+        scenarios.push_back({"partitioned_any_"+label,any,"SELECT l.k,l.v,r.v FROM "+left+" l "+label+" JOIN "+right+" r ON l.k<r.k OR l.v+r.v=110"});
+    }
+    for(const auto kind:{NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+        for(unsigned empty_mask=1;empty_mask<4;++empty_mask) {
+            auto query=test::join_query_fixture(tables,empty_mask&1?"empty":"l",empty_mask&2?"empty":"r");
+            query.native_blocks[0].joins.back().kind=kind;
+            query.native_blocks[0].joins.back().condition=comparison_expression("<",test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+            test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"lv",test::query_column(query,1,"v")},{"rv",test::query_column(query,2,"v")}});
+            const std::string label=kind==NativeJoinKind::Left?"LEFT":kind==NativeJoinKind::Right?"RIGHT":"FULL";
+            const auto l=empty_mask&1?"(SELECT * FROM "+left+" WHERE false)":left;
+            const auto r=empty_mask&2?"(SELECT * FROM "+right+" WHERE false)":right;
+            scenarios.push_back({"partitioned_"+label+"_empty_"+std::to_string(empty_mask),query,
+                "SELECT l.k,l.v,r.v FROM "+l+" l "+label+" JOIN "+r+" r ON l.k<r.k"});
+        }
+    }
+    auto cross=non_equi;cross.native_blocks[0].joins.back().condition=comparison_expression("=",integer_expression(1),integer_expression(1));
+    scenarios.push_back({"partitioned_cross",cross,"SELECT l.k,l.v,r.v FROM "+left+" l CROSS JOIN "+right+" r"});
     auto grouped_non_equi=non_equi;
     auto &non_equi_block=grouped_non_equi.native_blocks[0];non_equi_block.aggregation=true;
     const auto group_key=test::query_column(grouped_non_equi,1,"k");

@@ -127,7 +127,7 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
     auto sparse=local;sparse.spec.identity={"sparse-shuffle",1,0,0};
     sparse.spec.sparse_shuffle=true;sparse.spec.output_ports={{0,OutputLayout::Hash,16,0,1}};
     const auto replay=decode_remote_task(encode_remote_task(sparse));
-    require(replay.spec.sparse_shuffle && required_task_protocol(replay.spec)==42,"sparse capability lost in checkpoint");
+    require(replay.spec.sparse_shuffle && required_task_protocol(replay.spec)==57,"sparse capability lost in checkpoint");
     require(!task_protocol_compatible(sparse.spec,41),"old Worker accepted sparse Shuffle capability");
     const auto sparse_result=await_local(sparse);
     const auto sparse_hashes=client.output_hashes(worker.incarnation(),sparse_result);

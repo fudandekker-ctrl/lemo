@@ -46,6 +46,7 @@ struct FragmentRequest {
     std::optional<NativeTopNContract> topn;
     // Ports are physical input ports until the factory maps them to native ports.
     std::optional<NativeRangeContract> range;
+    std::optional<NativeOffsetContract> offset;
     std::vector<AggregateStateSignature> aggregate_states;
     std::optional<GroupingSetsSpec> grouping_sets;
     // Compile-time expansion only. Concatenate reads normalized branch output,
@@ -122,11 +123,13 @@ struct PhysicalStageTrace {
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;
+    std::optional<bool> describe_exchange_reuse;
 };
 struct LoweringResult {
     PlanIdentity identity;
     SessionId session;
     ExecutionPlan execution;
+    std::shared_ptr<const ExecutionPlanValidation> validation;
     ResultContract result;
     // Only materialized outputs have producer coordinates. An inline output is
     // consumed by the named Exchange writer inside the same map task.

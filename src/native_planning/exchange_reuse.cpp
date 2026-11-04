@@ -21,11 +21,16 @@ void require(bool condition, const char *message) {
     if (!condition) throw p::InvalidPhysicalPlan(message);
 }
 bool same_comparison(const p::ComparisonSemantics &a, const p::ComparisonSemantics &b) {
-    return a.domain == b.domain && a.collation == b.collation && a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
+    return a.domain == b.domain && a.collation == b.collation && a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal && a.decoded_type == b.decoded_type;
 }
 void comparison(std::ostream &out, const p::ComparisonSemantics &value) {
     out << std::quoted(value.domain) << ' ' << std::quoted(value.collation) << ' '
-        << value.nulls_equal << ' ' << value.nans_equal << ' ';
+        << value.nulls_equal << ' ' << value.nans_equal << ' ' << bool(value.decoded_type) << ' ';
+    if (value.decoded_type) {
+        d::MemoryStream stream;
+        d::BinarySerializer::Serialize(*value.decoded_type, stream);
+        out << std::quoted(std::string(reinterpret_cast<const char *>(stream.GetData()), stream.GetPosition())) << ' ';
+    }
 }
 template <class T> std::string fixed_value(const T &value) {
     d::MemoryStream stream;

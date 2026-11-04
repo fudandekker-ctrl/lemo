@@ -95,7 +95,7 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
@@ -113,7 +113,7 @@ target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVA
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/resource_configuration.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/server.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/shuffle_window.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
@@ -225,7 +225,7 @@ if(BUILD_TESTING)
   set_tests_properties(transport_artifact_churn PROPERTIES TIMEOUT 90)
   add_test(NAME transport_artifact_cross_process COMMAND transport_rpc_test --artifact-cross-process-only)
   set_tests_properties(transport_artifact_cross_process PROPERTIES TIMEOUT 90)
-  add_executable(worker_node_test tests/worker/worker_test.cpp)
+  add_executable(worker_node_test tests/worker/worker_test.cpp tests/worker/resource_configuration_contracts.cpp)
   target_link_libraries(worker_node_test PRIVATE cspark_worker cspark_entry)
   target_compile_options(worker_node_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME worker_node COMMAND worker_node_test)
@@ -367,8 +367,20 @@ if(BUILD_TESTING)
     set_tests_properties(pg_native_query_window_values PROPERTIES TIMEOUT 180)
     add_test(NAME pg_partitioned_window COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case partitioned-window)
     set_tests_properties(pg_partitioned_window PROPERTIES TIMEOUT 180)
+    add_test(NAME pg_distributed_subqueries COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-subqueries)
+    set_tests_properties(pg_distributed_subqueries PROPERTIES TIMEOUT 240)
     add_test(NAME pg_distributed_set_ops COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-set-ops)
     set_tests_properties(pg_distributed_set_ops PROPERTIES TIMEOUT 180)
+    add_test(NAME pg_distributed_order COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-order)
+    set_tests_properties(pg_distributed_order PROPERTIES TIMEOUT 240)
+    add_test(NAME pg_distributed_topn COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-topn)
+    set_tests_properties(pg_distributed_topn PROPERTIES TIMEOUT 240)
+    add_test(NAME pg_distributed_limit COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-limit)
+    set_tests_properties(pg_distributed_limit PROPERTIES TIMEOUT 240)
+    add_test(NAME pg_distributed_generators COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-generators)
+    set_tests_properties(pg_distributed_generators PROPERTIES TIMEOUT 240)
+    add_test(NAME pg_distributed_aggregates COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case distributed-aggregates)
+    set_tests_properties(pg_distributed_aggregates PROPERTIES TIMEOUT 240)
     add_test(NAME pg_native_query_scalars COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case native-query-scalars)
     set_tests_properties(pg_native_query_scalars PROPERTIES TIMEOUT 180)
     add_test(NAME pg_native_query_joins COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> --case native-query-joins)

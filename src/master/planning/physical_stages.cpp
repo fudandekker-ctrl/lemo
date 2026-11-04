@@ -424,7 +424,7 @@ public:
     COMPUTE(BroadcastJoin)
     COMPUTE(PartitionedNestedLoopJoin)
     COMPUTE(SharedBoundary) COMPUTE(SharedRead) COMPUTE(TopN)
-    COMPUTE(RangeBounds) COMPUTE(RangeRoute)
+    COMPUTE(Offset) COMPUTE(RangeBounds) COMPUTE(RangeSummary) COMPUTE(RangeRoute)
     COMPUTE(Distinct) COMPUTE(OrderedDistinct) COMPUTE(SetOperation) COMPUTE(Window) COMPUTE(WindowGroupLimit)
 #undef COMPUTE
     void visit(const ValuesNode &node, VisitContext &c) override {
@@ -499,7 +499,11 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         stage.physical_read.reset();
         stage.shuffle_reads = analyze_physical_shuffle_reads(result.execution, stage).groups;
     }
-    validate_plan(result.execution);
+    if (options.describe_exchange_reuse) result.execution.strategy_reason += *options.describe_exchange_reuse ?
+        " / exchange-reuse applied=" + std::to_string(result.reused_exchanges.size()) +
+            " pruned-nodes=" + std::to_string(result.pruned_nodes.size()) : " / exchange-reuse disabled";
+    PlanValidationReuse validation_reuse;
+    (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse);
     return result;
 }
 } // namespace cspark::physical

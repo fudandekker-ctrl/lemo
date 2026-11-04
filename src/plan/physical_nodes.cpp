@@ -11,7 +11,7 @@ void require(bool condition, const std::string &message) {
 }
 bool same_comparison(const ComparisonSemantics &a, const ComparisonSemantics &b) {
     return a.domain == b.domain && a.collation == b.collation &&
-        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal;
+        a.nulls_equal == b.nulls_equal && a.nans_equal == b.nans_equal && a.decoded_type == b.decoded_type;
 }
 bool same_column(const PhysicalColumn &a, const PhysicalColumn &b) {
     return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable &&
@@ -23,6 +23,7 @@ void check_columns(const Columns &columns) {
         require(column.type.IsComplete(), "invalid/incomplete value type");
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
+        require(!column.comparison.decoded_type || column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState || column.role == ValueRole::BoundsMetadata, "decoded computational type requires a private native role");
         if (column.role == ValueRole::NativeValue)
             require(column.type == duckdb::LogicalType::BLOB || column.type == duckdb::LogicalType::UUID ||
                 column.type.id() == duckdb::LogicalTypeId::STRUCT,
@@ -86,7 +87,13 @@ void check_keys(const PhysicalKey &keys, const NodeDescription &node) {
 void check_order(const SortKeys &keys, const NodeDescription &node) {
     for (const auto &key : keys) {
         const auto &column = check_ref(key.value, node);
-        require(column.role != ValueRole::AggregateState && column.role != ValueRole::NativeValue, "encoded native value is not an ordering key");
+        require(column.role != ValueRole::AggregateState, "aggregate state is not an ordering key");
+        if (column.role == ValueRole::NativeValue) {
+            const auto &type = column.comparison.decoded_type;
+            require((column.type.id() == duckdb::LogicalTypeId::BLOB || column.type.id() == duckdb::LogicalTypeId::UUID) && type &&
+                (type->id() == duckdb::LogicalTypeId::HUGEINT || type->id() == duckdb::LogicalTypeId::UHUGEINT),
+                "encoded native ordering key has no supported computational type proof");
+        }
         require(same_comparison(key.comparison, column.comparison), "sort comparison domain mismatch");
     }
 }
@@ -235,12 +242,22 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
             if (!same_key(left[i], right[i])) return false;
         return true;
     };
+    if (frozen.kind() == PhysicalNodeKind::Offset) {
+        const auto &a = dynamic_cast<const OffsetNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const OffsetNode &>(selected).parameters();
+        return a.role == b.role && a.offset == b.offset && a.computation == b.computation && same_order(a.order,b.order);
+    }
     if (frozen.kind() == PhysicalNodeKind::ClosedSubquery) {
         const auto &a = dynamic_cast<const ClosedSubqueryNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const ClosedSubqueryNode &>(selected).parameters();
         return a.mode == b.mode && a.computation == b.computation && same_keys(a.correlation,b.correlation) &&
             a.null_aware == b.null_aware && a.reject_multiple_rows == b.reject_multiple_rows &&
-            a.independent_evaluation == b.independent_evaluation;
+            a.independent_evaluation == b.independent_evaluation && a.stream_port==b.stream_port;
+    }
+    if (frozen.kind() == PhysicalNodeKind::RangeSummary) {
+        const auto &a = dynamic_cast<const RangeSummaryNode &>(frozen).parameters();
+        const auto &b = dynamic_cast<const RangeSummaryNode &>(selected).parameters();
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && same_order(a.order,b.order);
     }
     if (frozen.kind() == PhysicalNodeKind::RangeBounds) {
         const auto &a = dynamic_cast<const RangeBoundsNode &>(frozen).parameters();
@@ -367,7 +384,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const GeneratorNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const GeneratorNode &>(selected).parameters();
         return a.function == b.function && a.parameters == b.parameters && a.seed == b.seed &&
-            a.result_type.EqualsIncludingCollation(b.result_type) && a.inclusive_end == b.inclusive_end && a.ordinality == b.ordinality;
+            a.result_type.EqualsIncludingCollation(b.result_type) && a.inclusive_end == b.inclusive_end && a.partitioned_seed == b.partitioned_seed && a.ordinality == b.ordinality;
     }
     if (frozen.kind() == PhysicalNodeKind::SingleRegion) {
         const auto &a = dynamic_cast<const SingleRegionNode &>(frozen).parameters();
@@ -378,7 +395,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::PartitionLocal) {
         const auto &a = dynamic_cast<const PartitionLocalNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionLocalNode &>(selected).parameters();
-        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order)) return false;
+        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order) || a.partitioned_order != b.partitioned_order) return false;
         for (size_t i = 0; i < a.steps.size(); ++i)
             if (a.steps[i].kind != b.steps[i].kind || !(a.steps[i].computation == b.steps[i].computation)) return false;
         return true;
@@ -393,7 +410,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const OrderedDistinctNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const OrderedDistinctNode &>(selected).parameters();
         return a.computation == b.computation && same_keys(a.keys, b.keys) &&
-            same_order(a.selection_order, b.selection_order);
+            same_order(a.selection_order, b.selection_order) && a.buckets==b.buckets &&
+            bool(a.hash)==bool(b.hash) && (!a.hash || same_hash_contract(*a.hash,*b.hash));
     }
     if (frozen.kind() == PhysicalNodeKind::SetOperation) {
         const auto &a = dynamic_cast<const SetOperationNode &>(frozen).parameters();
@@ -405,6 +423,13 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a=dynamic_cast<const SortNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const SortNode &>(selected).parameters();
         return a.scope == b.scope && same_order(a.keys,b.keys);
+    }
+    if (frozen.kind() == PhysicalNodeKind::TopN) {
+        const auto &a=dynamic_cast<const TopNNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const TopNNode &>(selected).parameters();
+        return a.order.scope==b.order.scope && same_order(a.order.keys,b.order.keys) &&
+            a.slice.limit==b.slice.limit && a.slice.offset==b.slice.offset && a.slice.role==b.slice.role &&
+            same_order(a.slice.required_order,b.slice.required_order);
     }
     if (frozen.kind() == PhysicalNodeKind::Limit) {
         const auto &a=dynamic_cast<const LimitNode &>(frozen).parameters();
@@ -451,12 +476,16 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
     check_region(spec.parameters, node);
     require(static_cast<unsigned>(spec.seed) <= static_cast<unsigned>(SeedMode::PerSeedRow), "invalid seed mode");
     require(node.inputs.size() == (spec.seed == SeedMode::Independent ? 0u : 1u), "generator seed arity");
-    check_complete_domain(node);
+    if (spec.partitioned_seed)
+        require(spec.seed == SeedMode::PerSeedRow && node.inputs.size() == 1 &&
+            node.inputs.front().domain == ConsumptionDomain::PerPartition, "partitioned Generator seed domain");
+    else check_complete_domain(node);
     if (spec.ordinality) check_output_value(*spec.ordinality, node, ValueRole::Business);
 }
 void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.steps.empty(), "empty partition-local program");
-    require(node.inputs.front().domain == (spec.input_order.empty() ?
+    require(!spec.partitioned_order || !spec.input_order.empty(), "local ordered program has no order");
+    require(node.inputs.front().domain == (spec.input_order.empty() || spec.partitioned_order ?
         ConsumptionDomain::PerPartition : ConsumptionDomain::Complete), "local program input domain");
     if (!spec.input_order.empty()) {
         require(spec.steps.size() == 1, "ordered local program requires one unfused step");
@@ -531,12 +560,14 @@ void validate_parameters(const BroadcastJoinSpec &spec, const NodeDescription &n
         "broadcast side cannot preserve unmatched rows");
 }
 void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(spec.type == JoinType::Inner, "partitioned non-equi Join requires Inner");
+    const bool right=spec.type==JoinType::Right;
+    require(spec.type==JoinType::Inner || spec.type==JoinType::Cross || spec.type==JoinType::Left || right ||
+        spec.type==JoinType::LeftSemi || spec.type==JoinType::LeftAnti,"unsupported partitioned nested-loop Join semantics");
     check_region(spec.predicate,node);
-    require(spec.stream_port == node.inputs[0].port && spec.replicated_port == node.inputs[1].port &&
-        spec.stream_port != spec.replicated_port, "partitioned non-equi Join side mismatch");
-    require(node.inputs[0].domain == ConsumptionDomain::PerPartition &&
-        node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "partitioned non-equi Join domains");
+    require(spec.stream_port==node.inputs[right?1:0].port && spec.replicated_port==node.inputs[right?0:1].port &&
+        spec.stream_port!=spec.replicated_port,"partitioned nested-loop Join preserved side differs");
+    require(node.inputs[right?1:0].domain==ConsumptionDomain::PerPartition &&
+        node.inputs[right?0:1].domain==ConsumptionDomain::ReplicatedBuild,"partitioned nested-loop Join domains");
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);
@@ -546,13 +577,28 @@ void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node
 void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SubqueryMode::Delim), "invalid subquery mode");
     require(spec.independent_evaluation == node.inputs.empty(), "closed evaluation seed/input arity mismatch");
-    check_region(spec.computation, node); check_keys(spec.correlation, node); check_complete_domain(node);
+    check_region(spec.computation, node); check_keys(spec.correlation, node);
+    if(spec.stream_port) {
+        require(!spec.independent_evaluation && node.inputs.size()>=2,"partitioned subquery requires an outer and complete build inputs");
+        size_t streams=0;
+        for(const auto &input:node.inputs) {
+            const bool stream=input.port==*spec.stream_port;streams+=stream;
+            require(input.domain==(stream?ConsumptionDomain::PerPartition:ConsumptionDomain::ReplicatedBuild),"partitioned subquery input role differs");
+        }
+        require(streams==1,"partitioned subquery outer port missing");
+    }else check_complete_domain(node);
     if (spec.mode == SubqueryMode::Scalar || spec.mode == SubqueryMode::Single)
         require(spec.reject_multiple_rows, "scalar subquery must retain cardinality error");
 }
 void validate_parameters(const AggregateSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     check_region(spec.computation, node); check_keys(spec.groups, node);
-    if (kind != PhysicalNodeKind::CompleteAggregate || !spec.states.empty()) check_states(spec.states);
+    if (kind==PhysicalNodeKind::PartialAggregate && spec.states.empty()) {
+        require(!spec.groups.empty(), "local grouping requires nonempty keys");
+        require(node.outputs.front().columns.size()==spec.groups.size(), "local grouping has non-key output");
+        for(size_t i=0;i<spec.groups.size();++i)
+            require(node.outputs.front().columns[i].value==spec.groups[i].value &&
+                node.outputs.front().columns[i].role!=ValueRole::AggregateState,"local grouping changed key identity");
+    } else if (kind != PhysicalNodeKind::CompleteAggregate || !spec.states.empty()) check_states(spec.states);
     if (spec.groups.empty() && kind != PhysicalNodeKind::PartialAggregate) check_complete_domain(node);
     if (kind == PhysicalNodeKind::CompleteAggregate && !spec.groups.empty()) {
         check_buckets(spec.buckets);
@@ -601,7 +647,11 @@ void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, 
 void validate_parameters(const OrderedDistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "DISTINCT ON has no keys");
     check_keys(spec.keys, node); check_order(spec.selection_order, node);
-    check_region(spec.computation, node); check_complete_domain(node);
+    check_region(spec.computation, node); check_buckets(spec.buckets);
+    if(spec.hash) {
+        check_hash(*spec.hash,{spec.keys.front()},node);
+        require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"DISTINCT ON requires complete co-partitioned target groups");
+    } else {require(spec.buckets==1,"Single DISTINCT ON has multiple buckets");check_complete_domain(node);}
 }
 void validate_parameters(const UnionAllSpec &, const NodeDescription &node, PhysicalNodeKind) {
     const auto &output = node.outputs.front().columns;
@@ -630,15 +680,44 @@ void validate_parameters(const OrderSpec &spec, const NodeDescription &node, Phy
     require(!spec.keys.empty(), "Sort has no ordering"); check_order(spec.keys, node);
     require(static_cast<unsigned>(spec.scope) <= static_cast<unsigned>(OrderScope::Global), "invalid order scope");
 }
+void validate_parameters(const OffsetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(spec.role == OffsetPhase::Count || spec.role == OffsetPhase::Prefix || spec.role == OffsetPhase::Apply,
+        "invalid Offset phase");
+    check_region(spec.computation,node);
+    require(spec.offset <= uint64_t(INT64_MAX), "Offset exceeds signed row domain");
+    check_order(spec.order,node);
+    const bool apply = spec.role == OffsetPhase::Apply;
+    require(node.inputs.size() == (apply ? 2u : 1u), "Offset phase arity mismatch");
+    require(apply || spec.order.empty(), "Offset metadata phase carries business ordering");
+    require(node.inputs[0].domain == (spec.role == OffsetPhase::Prefix ? ConsumptionDomain::Complete : ConsumptionDomain::PerPartition),
+        "Offset input domain differs from phase");
+    if (apply) require(node.inputs[1].kind == InputKind::Metadata &&
+        node.inputs[1].domain == ConsumptionDomain::ReplicatedBuild, "Offset prefix is not complete replicated metadata");
+    const auto metadata = [&](const Columns &columns) {
+        require(columns.size() == 2 && columns[0].type == duckdb::LogicalType::BIGINT &&
+            columns[1].type == duckdb::LogicalType::BIGINT && !columns[0].nullable && !columns[1].nullable,
+            "Offset metadata requires two non-NULL BIGINTs");
+    };
+    if (!apply) metadata(node.outputs.front().columns);
+    if (spec.role == OffsetPhase::Prefix) metadata(node.inputs[0].columns);
+    if (apply) metadata(node.inputs[1].columns);
+}
 void validate_parameters(const SliceSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_order(spec.required_order, node);
     require(static_cast<unsigned>(spec.role) <= static_cast<unsigned>(SliceRole::GlobalFinal), "invalid slice role");
+    if (spec.role == SliceRole::LocalCandidate)
+        require(spec.limit && *spec.limit > 0 && *spec.limit <= uint64_t(INT64_MAX) && spec.offset == 0 &&
+            node.inputs.front().domain == ConsumptionDomain::PerPartition, "invalid local Limit contract");
     if (spec.limit) require(spec.offset <= std::numeric_limits<uint64_t>::max() - *spec.limit,
         "candidate limit+offset overflow");
 }
 void validate_parameters(const TopNSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     validate_parameters(spec.order, node, kind); validate_parameters(spec.slice, node, kind);
-    require(bool(spec.slice.limit), "TopN has no limit");
+    require(spec.slice.limit && *spec.slice.limit>0 && *spec.slice.limit<=uint64_t(INT64_MAX) &&
+        spec.slice.offset<=uint64_t(INT64_MAX)-*spec.slice.limit,"TopN has invalid candidate bounds");
+    if(spec.slice.role==SliceRole::LocalCandidate)
+        require(spec.slice.offset==0 && !spec.order.keys.empty() &&
+            node.inputs.front().domain==ConsumptionDomain::PerPartition,"invalid local TopN contract");
     require((spec.slice.role == SliceRole::GlobalFinal) == (spec.order.scope == OrderScope::Global),
         "TopN ordering/role mismatch");
 }
