@@ -754,9 +754,23 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const auto check_input=[weak_inputs] {
             const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
         };
+        // Task-private physical identity includes fallback and digest. Logical
+        // ports, ranges and multiplicity remain in the original TaskSpec.
+        using PhysicalKey=std::tuple<std::string,std::string,uint64_t,std::string,std::string,std::string>;
+        std::map<PhysicalKey,uint32_t> physical_inputs;
+        std::map<uint32_t,uint32_t> aliases;
+        for(uint32_t i=0;i<entry->execution->request.files.size();++i) {
+            const auto &input=spec.inputs[i];const auto &source=entry->execution->request.files[i];
+            if(input.empty || !input.uri.empty() || source.origin!=InputOrigin::ExchangeOutput ||
+                entry->execution->request.broadcast_inputs.count(i))continue;
+            const auto digest=entry->execution->request.input_sha256.at(i);
+            PhysicalKey key{source.owner.str(),source.key,source.bytes,source.fallback.str(),source.fallback_key,digest};
+            const auto inserted=physical_inputs.emplace(std::move(key),i);
+            if(!inserted.second){aliases.emplace(i,inserted.first->second);cached_inputs.insert(i);}
+        }
         for(size_t i=0;i<entry->execution->request.files.size();++i) {
             check_cancel();
-            const auto index=static_cast<uint32_t>(i);const auto &input=spec.inputs[i];
+            const auto index=static_cast<uint32_t>(i);if(aliases.count(index))continue;const auto &input=spec.inputs[i];
             const auto &source=entry->execution->request.files[i];
             if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput ||
                 entry->execution->request.broadcast_inputs.count(index))continue;
@@ -869,6 +883,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
             };
         }
+        for(const auto &alias:aliases) {
+            const auto index=alias.first,physical=alias.second;
+            const auto backing=runtime_inputs->block(physical);
+            auto input=std::make_shared<worker_detail::ShuffleInputBlock>(*backing);
+            input->await_ready=[backing,index,weak_inputs] {
+                try {if(backing->await_ready)backing->await_ready();}
+                catch(const ShuffleFetchFailure &error){
+                    if(auto inputs=weak_inputs.lock())inputs->record_failure(index,error.what());
+                    throw ShuffleFetchFailure(index,error.what());
+                }
+            };
+            if(backing->read_at)input->read_at=[backing,index](void *buffer,int64_t bytes,uint64_t offset) {
+                try {backing->read_at(buffer,bytes,offset);}
+                catch(const ShuffleFetchFailure &error){throw ShuffleFetchFailure(index,error.what());}
+            };
+            input->read_failed=[weak_inputs,index](const std::string &message) {
+                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+            };
+            runtime_inputs->add(index,input);
+        }
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -896,7 +930,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 // A selected-block fetch failure keeps its recovery identity,
                 // even if native binding reported a secondary file error.
                 const auto execution_error=std::current_exception();
-                check_cancel();memory_prefetch->finish();window->finish();std::rethrow_exception(execution_error);
+                check_cancel();
+                try {memory_prefetch->finish();window->finish();}
+                catch(const ShuffleFetchFailure &) {
+                    if(const auto failure=runtime_inputs->failure())throw ShuffleFetchFailure(failure->first,failure->second);
+                    throw;
+                }
+                std::rethrow_exception(execution_error);
             }
             memory_prefetch->finish();window->finish();
         }

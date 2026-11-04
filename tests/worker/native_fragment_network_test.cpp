@@ -257,7 +257,14 @@ void run(const fs::path &executable,const fs::path &root) {
         windowed.spec.inputs.assign(3,disk_consume.spec.inputs.front());windowed.files.assign(3,disk_consume.files.front());
         windowed.spec.input_ports.front().inputs={0,1,2};
         windowed.input_sha256={{0,produced_hashes[0]},{1,produced_hashes[0]},{2,produced_hashes[0]}};
+        const auto before_shared=left.stats().files_sent;
         disk.submit(disk_worker.incarnation,windowed);const auto windowed_result=success(disk_worker,windowed);
+        require(left.stats().files_sent==before_shared+1,"disk aliases downloaded the same selected block more than once");
+        auto memory_shared=windowed;memory_shared.spec.identity.stage_id=26;
+        const auto before_memory=left.stats().files_sent;
+        right.submit(second.incarnation,memory_shared);const auto memory_shared_result=success(second,memory_shared);
+        require(memory_shared_result.outputs[0].rows==3*consumed.outputs[0].rows &&
+            left.stats().files_sent==before_memory+1,"memory aliases lost multiplicity or repeated the download");
         require(windowed_result.outputs[0].rows==3*consumed.outputs[0].rows,
             "disk window rejected an input set larger than its budget or lost repeated inputs");
         const auto windowed_file=root/"windowed-result.parquet";
