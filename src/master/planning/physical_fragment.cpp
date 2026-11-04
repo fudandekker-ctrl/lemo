@@ -38,14 +38,13 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
     }
     if (node.kind() == PhysicalNodeKind::HashPartitionedJoin) {
         const auto &spec = dynamic_cast<const HashPartitionedJoinNode &>(node).parameters();
-        r.partition_keys = {{node.inputs()[0].port, spec.keys.front().left.ordinal},
-            {node.inputs()[1].port, spec.keys.front().right.ordinal}};
+        for(size_t side=0;side<2;++side) for(const auto &key:spec.keys)
+            r.partition_keys.push_back({node.inputs()[side].port,side?key.right.ordinal:key.left.ordinal});
     }
     if (node.kind() == PhysicalNodeKind::BroadcastJoin) {
         const auto &spec = dynamic_cast<const BroadcastJoinNode &>(node).parameters();
-        require(spec.join.keys.size() == 1, "Broadcast Join requires one selected key");
-        r.partition_keys = {{node.inputs()[0].port, spec.join.keys.front().left.ordinal},
-            {node.inputs()[1].port, spec.join.keys.front().right.ordinal}};
+        for(size_t side=0;side<2;++side) for(const auto &key:spec.join.keys)
+            r.partition_keys.push_back({node.inputs()[side].port,side?key.right.ordinal:key.left.ordinal});
         r.broadcast = PhysicalBroadcastPorts{spec.build_port, spec.probe_port};
     }
     if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {

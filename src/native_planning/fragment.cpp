@@ -958,7 +958,7 @@ struct GroupedUnionProof {
     }
 };
 #include "fragment_window_limit.inc"
-NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false) {
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     std::set<uint32_t> union_ports; bool has_union = false;
@@ -1039,15 +1039,19 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
     if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
-    const auto requirements = native_distribution_requirements(*op, 1,broad_join_keys).front();
+    const auto requirements = native_distribution_requirements(*op, 1,broad_join_keys,composite_join_keys).front();
     NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:join_aggregate?NativePartitionScope::HashJoinAggregate:NativePartitionScope::HashJoin, {}};
     for (size_t side = 0; side < 2; ++side) {
         const auto &requirement = requirements.children.at(side);
         if (requirement.kind != NativeDistributionKind::Hash || !requirement.key_field) return {};
         auto &child = *op->children[side];
-        auto key = source_key(child, child.GetColumnBindings().at(*requirement.key_field));
-        if (!key) return {};
-        result.keys.push_back(*key);
+        const auto fields=composite_join_keys?requirement.key_fields:std::vector<uint32_t>{*requirement.key_field};
+        if(fields.empty()) return {};
+        for(auto field:fields) {
+            auto key=source_key(child,child.GetColumnBindings().at(field));
+            if(!key) return {};
+            result.keys.push_back(*key);
+        }
     }
     return result;
 }
@@ -1075,7 +1079,7 @@ std::optional<NativePartitionContract> complete_export_contract(d::LogicalOperat
     }
     return contract;
 }
-NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadcastJoin roles) {
+NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadcastJoin roles,bool composite_join_keys=false) {
     auto *op=&root;while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     require(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op->children.size()==2,"native Broadcast requires ordinary equi Join");
     auto &join=op->Cast<d::LogicalComparisonJoin>();using J=d::JoinType;
@@ -1088,7 +1092,7 @@ NativePartitionContract broadcast_contract(d::LogicalOperator &root,NativeBroadc
     require(build_left ? (join.join_type==J::INNER || join.join_type==J::RIGHT) :
         (join.join_type==J::INNER || join.join_type==J::LEFT || join.join_type==J::SEMI || join.join_type==J::ANTI),
         "native Broadcast build side is illegal for this Join");
-    auto contract=partition_contract(root,true);require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()==2,"native Broadcast requires proven direct equi keys");
+    auto contract=partition_contract(root,true,false,composite_join_keys);require(contract.scope==NativePartitionScope::HashJoin && (composite_join_keys?contract.keys.size()>2:contract.keys.size()==2),"native Broadcast requires proven direct equi keys");
     contract.scope=NativePartitionScope::BroadcastJoin;contract.broadcast=roles;return contract;
 }
 // Spark narrow iterator composition: one partition-local spine, each Join's
@@ -1610,6 +1614,19 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
     return result;
 }
 
+NativeFragment serialize_native_composite_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,
+    std::optional<NativeBroadcastJoin> broadcast) {
+    auto result=serialize_native_fragment(connection,plan);
+    require(!result.composition && !result.window && !result.any_join && !result.set_operations &&
+        !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
+        !result.window_frames && !result.window_values && !result.window_ranges,"composite Join requires ordinary graph");
+    result.partitioning=broadcast?broadcast_contract(*plan.root,*broadcast,true):partition_contract(*plan.root,true,false,true);
+    require(result.partitioning->scope==(broadcast?NativePartitionScope::BroadcastJoin:NativePartitionScope::HashJoin) &&
+        result.partitioning->keys.size()>2,"composite Join key tuple proof missing");
+    result.composite_join_keys=true;result.join_keys=true;
+    return result;
+}
+
 NativeFragment serialize_native_hash_lineage_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     require(result.partitioning && (result.partitioning->scope==NativePartitionScope::RowLocal ||
@@ -1809,7 +1826,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.subqueries && !fragment.values && !fragment.generators, "local pipeline mixed capabilities");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
-        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys);
+        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);
@@ -1834,7 +1851,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             }
         } else if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin){
             require(fragment.join_keys && fragment.partitioning->broadcast.has_value(),"native Broadcast capability/roles missing");
-            actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast);
+            actual_partition=broadcast_contract(*root,*fragment.partitioning->broadcast,fragment.composite_join_keys);
         } else if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartitionedNestedLoopJoin) {
             require(fragment.partitioning->broadcast && !fragment.join_keys && !fragment.topn && !fragment.range &&
                 (!fragment.state_codec || fragment.extended_nested_loop) && !fragment.composition && !fragment.window && (!fragment.any_join || fragment.extended_nested_loop) &&
@@ -1848,7 +1865,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER &&
                 actual_partition.scope==NativePartitionScope::HashJoin && !fragment.join_keys,"partition pairs require ordinary Inner Hash domain");
         }
-        if(fragment.join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){
+        if(fragment.join_keys && !fragment.composite_join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");

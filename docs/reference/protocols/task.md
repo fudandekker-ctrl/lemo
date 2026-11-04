@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v61（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v62（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -18,11 +18,11 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v61 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v62 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v10 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 61 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 62 / Remote 10；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -557,6 +557,12 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 区域图含1至128个计算（Union 的某个任务分支可只有根计算），外部端口与 payload 继续遵守既有128端口/1MiB上限。超过能力明确拒绝，不自动退回逐算子文件执行。执行失败重试整个区域分区任务，Exchange 失效沿已有选中输出与 FetchFailed 路径处理；不引入 master 重启恢复。
 
 
+### 复合 Join 元组格式51 / Task62
+
+格式51仅接纳普通 HashJoin 或合法 BroadcastJoin，两个来源、N≥2 个键对；`native_partition` 的键序列固定为 `[L0…L(N-1), R0…R(N-1)]`。每半段属于同一来源，两侧来源不同；左右同位置类型必须相同，顺序与重复 occurrence 都保留，总键数不超过10000。完整原生谓词载荷保留等值/NULL-safe 模式和残余条件。`join_keys=true`，可携带既有 state_codec，不混入 lineage、窗口、TopN、Range、子查询、生成器或集合能力。
+
+Worker 从实际固定原生树重新提取全部合格键，并与声明序列精确比较；漏键、换位、跨来源借键或类型不符均拒绝。Hash 分区计划逐输入核对完整有序 Shuffle 字段、桶数及实际桶归属，复合 Hash 输入不借用单键 Narrow 血缘。旧格式仍采用原单键解释；格式51必须使用 Task62，region 继承内部最高能力，低版本包装和旧 Worker 能力不足均拒绝。Remote10、Attempt 身份、输出选择、取消与恢复权威不变。
+
 ### 保留侧 Join 血缘格式50 / Task61
 
 格式50沿用格式21/28的 `native_join_keys`、`native_lineage` 字段，可携带既有 `state_codec`。它仅扩展直接列血缘证明：INNER 两侧、LEFT/SEMI/ANTI 左侧、RIGHT/RIGHT_SEMI/RIGHT_ANTI 右侧；FULL 和补 NULL 的一侧不提供证明。Broadcast 还要求来源为 probe。Worker 从冻结原生树、实际输出绑定和类型重证全部血缘，不按声明猜测来源。格式21/28保持原 INNER 准入，不能通过降级版本获得新证明。
@@ -645,4 +651,4 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为61，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为62，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。

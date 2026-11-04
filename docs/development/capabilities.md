@@ -44,6 +44,7 @@
 |---|---|---|
 | 关系 RBO/CBO | 使用固定 DuckDB 内核；来源已知总行数交扫描 cardinality 回调，未知不置零。没有旧手写估计器、3～8 关系 DP Join 搜索或独立反馈模型 | `filter-pushdown`、`unused-columns`、`join-order`、`build-side-probe-side`、`top-n` 分别控制对应内核规则；两项会移除分布证明所需 Window 的内核优化固定禁用 |
 | 初始自动广播 | 消费可选估计 bytes，默认阈值 10 MiB；合格且合法侧中选较小，相等选右。私有状态/值信封等 codec 不支持形态保持 Hash | 默认开启；未知/超阈值/关闭自动选择保持 Hash，显式 Shuffle 优先；不代表运行时广播 |
+| Join 复合路由键 | 合格等值条件按左右对应顺序组成元组，允许混合类型和重复键；安全局部表达式可投影为隐藏键。完整 NULL/残余谓词仍由 DuckDB 执行，Hash 由原生批次组合 | 格式51 / Task62；旧格式保持单键。复合布局跨计算沿用与键重排优化尚未扩展 |
 | 已有 Hash 分布沿用 | 真正 HashExchange 经 Filter、直接列 Project、HashJoin 合法保留侧及 BroadcastJoin probe 传播单键证明（FULL 除外）；已有候选不是复合键。实际省 Exchange 仍核验字段、类型/Hash、桶域和 lineage | `reuse_hash_partitioning` 默认开启且独立；关闭保留必要交换与实际布局校验 |
 | 已有 Exchange 复用 | 同一编译会话的已有 Hash/Broadcast Exchange，在来源/范围/重复次数、受支持计算、字段和实际布局等价证明后安装代表引用并裁剪重复独占任务 | `exchange_reuse` 默认开启且独立；不支持 Gather、聚合/排序/窗口/共享 CTE、跨查询缓存或通用中间结果复用 |
 | 窄链与 Union 组合 | Stage lowering 已调用原生片段 composer，融合可证明的窄链及 Union 分支，计算后 Exchange 可直接由生产 writer 写出 | `narrow_pipeline` 默认开启；不跨必要 Shuffle 或未经证明的共享/求值边界，关闭仍生成合法保守计划 |

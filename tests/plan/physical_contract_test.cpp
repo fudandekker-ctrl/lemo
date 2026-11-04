@@ -568,6 +568,42 @@ void retained_hash_contract() {
     check(mapped.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
         "AQE mapping retained ordinary modulo guarantee");
 }
+void composite_join_properties_contract() {
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    auto left=columns(1,true),right=columns(3,true);
+    left.push_back(columns(2,true)[0]);right.push_back(columns(4,true)[0]);
+    left[1].type=right[1].type=duckdb::LogicalType::DOUBLE;
+    left[1].comparison.domain=right[1].comparison.domain="contract:DOUBLE";
+    p::InputPort l;l.port=0;l.producer={p::NodeId(1),0};l.columns=left;
+    l.bindings={{0,0,left[0].value},{1,1,left[1].value}};l.domain=p::ConsumptionDomain::CoPartitioned;
+    auto r=l;r.port=1;r.producer={p::NodeId(2),0};r.columns=right;
+    r.bindings={{0,0,right[0].value},{1,1,right[1].value}};
+    p::JoinSpec spec;spec.type=p::JoinType::Left;spec.predicate=region;spec.buckets=3;
+    spec.hash={"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+        {left[0].type,left[1].type},{left[0].comparison,left[1].comparison}};
+    for(uint32_t i=0;i<2;++i)spec.keys.push_back({{l.producer,i,left[i].value},{r.producer,i,right[i].value},p::EqualityMode::Ordinary});
+    p::NodeDescription desc{p::NodeId(3),{l,r},{{0,p::DatasetId(3),left}},{region},{}};
+    p::HashPartitionedJoinNode node(desc,spec);
+    p::ChildProperties children;
+    for(const auto &input:desc.inputs) {
+        auto &layout=children[input.port].partitioning;layout.kind=p::PartitioningKind::Hash;
+        layout.partitions=3;layout.hash=spec.hash;
+        for(uint32_t i=0;i<2;++i)layout.keys.push_back({input.producer,i,input.columns[i].value});
+    }
+    const auto requirements=node.required_inputs();
+    check(requirements[0].distribution.keys.size()==2 && requirements[0].distribution.key_match==p::KeyMatch::Exact,
+        "composite Join used single-key alternative requirement");
+    const auto properties=node.derive_output_properties(children).at(0);
+    check(properties.partitioning.keys.size()==2 && properties.partitioning.keys[1].value==left[1].value,
+        "composite Join lost preserved-side tuple facts");
+    auto bad=children;std::swap(bad[1].partitioning.keys[0],bad[1].partitioning.keys[1]);
+    rejects([&]{node.derive_output_properties(bad);},"composite Join accepted permuted right tuple");
+    bad=children;bad[1].partitioning.partitions=4;
+    rejects([&]{node.derive_output_properties(bad);},"composite Join accepted mismatched bucket counts");
+    desc.outputs[0].columns.pop_back();p::HashPartitionedJoinNode hidden(desc,spec);
+    check(hidden.derive_output_properties(children).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "composite Join retained a partially visible tuple");
+}
 void join_retained_hash_contract() {
     const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
     auto left=columns(1,true), right=columns(2,true);

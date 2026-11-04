@@ -49,7 +49,7 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
         const auto &spec = node.kind() == PhysicalNodeKind::HashPartitionedJoin ?
             dynamic_cast<const HashPartitionedJoinNode &>(node).parameters() :
             dynamic_cast<const BroadcastJoinNode &>(node).parameters().join;
-        input.type = spec.type; input.hash_keys_supported = spec.keys.size() == 1;
+        input.type = spec.type; input.hash_keys_supported = !spec.keys.empty();
         for (size_t side = 0; side < 2; ++side) {
             input.ports[side] = node.inputs()[side].port;
             const auto estimate = draft.plan().estimates().find(node.inputs()[side].producer);

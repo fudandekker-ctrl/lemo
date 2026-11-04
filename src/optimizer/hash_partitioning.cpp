@@ -8,10 +8,12 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
         const bool join = node.kind() == PhysicalNodeKind::HashPartitionedJoin;
-        if (join) result.consumers.insert(node.id());
+        if (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size()==1) result.consumers.insert(node.id());
         if (node.kind() == PhysicalNodeKind::PartitionLocal ||
-            (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
+            (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size() == 1 &&
+             dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&
+             dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.keys.size() == 1 &&
              dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.type != JoinType::Full))
             for (const auto &output : node.outputs()) result.retained_outputs.insert({node.id(), output.port});
     }

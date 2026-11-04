@@ -250,6 +250,29 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            for(bool codec:{false,true}) {
+                auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;
+                const auto left=tuple.sources.front();auto right=left;right.port=left.port+1;right.identity="tuple-right";
+                tuple.sources.push_back(right);
+                const NativeHashKey lk{left.port,left.schema.front().id},rk{right.port,right.schema.front().id};
+                tuple.partitioning={NativePartitionScope::HashJoin,{lk,lk,rk,rk}};
+                auto region=make_native_region({{{1,tuple,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},tuple.sources);
+                auto selected=task;selected.native_fragment=region;
+                TaskInput empty;empty.empty=true;selected.inputs={empty,empty};
+                selected.input_ports={{left.port,{0}},{right.port,{1}}};
+                require(required_task_protocol(selected)==62 && !task_protocol_compatible(selected,61),
+                    "composite Join accepted Worker below Task62");
+                const auto encoded=encode_task_spec(selected);
+                require(encode_task_spec(decode_task_spec(encoded))==encoded &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==encoded,
+                    "composite Join Task text/protobuf roundtrip");
+                sparse_roundtrip(selected);
+                auto old=encoded;old.replace(0,std::string("CSPARK_TASK 62").size(),"CSPARK_TASK 61");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=tuple;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=tuple;wrong.format_version=17;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=tuple;wrong.partitioning.keys.resize(10002,lk);rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for (bool codec : {false,true}) {
                 auto retained=identity; retained.format_version=50; retained.state_codec=codec;
                 retained.partitioning={NativePartitionScope::RowLocal,{}};
