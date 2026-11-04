@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/file_segments.hpp"
 #include "cspark/common/log_context.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <filesystem>
@@ -17,6 +18,7 @@ struct LocalArtifact {
     uint64_t offset=0,bytes=0;
     std::shared_ptr<void> hold; // Server must outlive this read lease.
     std::string sha256; // Optional receipt of a closed immutable published segment.
+    FileSegmentList segments;
 };
 struct ConnectionStats {
     uint64_t requests = 0;
@@ -36,6 +38,7 @@ struct ArtifactPublication {
     std::optional<uint64_t> bytes;
     std::shared_ptr<const LogContext> log_context = {};
     std::string sha256; // Caller owns the completed immutable payload and its receipt.
+    FileSegmentList segments;
 };
 class NetworkServer {
 public:

@@ -158,6 +158,7 @@ wire::TaskSpec to_wire(const TaskSpec &value) {
     result.set_operation(wire::TASKOPERATION_LOCALPLAN);
     for (const auto &item : value.inputs) *result.add_inputs() = to_wire(item);
     result.set_output_directory(value.output_directory.string());
+    result.set_sparse_shuffle(value.sparse_shuffle);
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
@@ -174,6 +175,7 @@ TaskSpec from_wire(const wire::TaskSpec &value) {
     if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
     for (const auto &item : value.inputs()) decoded.inputs.push_back(from_wire(item));
     decoded.output_directory = value.output_directory();
+    decoded.sparse_shuffle = value.sparse_shuffle();
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());
@@ -253,6 +255,10 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
             auto *block=out->add_blocks();block->set_input(b.input);*block->mutable_producer()=to_wire(b.producer);
             block->set_incarnation(b.incarnation);block->set_port(b.port);block->set_partition(b.partition);
         }
+        for(const auto &b:object.empty_blocks) {
+            auto *block=out->add_empty_blocks();block->set_input(b.input);*block->mutable_producer()=to_wire(b.producer);
+            block->set_incarnation(b.incarnation);block->set_port(b.port);block->set_partition(b.partition);
+        }
     }
     for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
@@ -272,10 +278,11 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
     }
     if(value.broadcasts_size()>128)throw std::invalid_argument("too many broadcast objects");
     for(const auto &object:value.broadcasts()) {
-        if(object.schema_size()>10000 || object.blocks_size()>10000)throw std::invalid_argument("broadcast object budget exceeded");
+        if(object.schema_size()>10000 || object.blocks_size()+object.empty_blocks_size()>10000)throw std::invalid_argument("broadcast object budget exceeded");
         BroadcastObject out;out.id=object.id();out.version=object.version();out.port=object.port();
         for(const auto &f:object.schema())out.schema.push_back(from_wire(f));
         for(const auto &b:object.blocks())out.blocks.push_back({b.input(),from_wire(b.producer()),b.incarnation(),b.port(),b.partition()});
+        for(const auto &b:object.empty_blocks())out.empty_blocks.push_back({b.input(),from_wire(b.producer()),b.incarnation(),b.port(),b.partition()});
         decoded.broadcasts.push_back(std::move(out));
     }
     decoded.registration = value.registration();

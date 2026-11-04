@@ -138,7 +138,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
                 require(input.path.empty() && !input.bytes && !input.empty, "invalid native object input");
                 continue;
             }
-            if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && !input.bytes, "invalid native empty input");
+            if (input.empty) require(input.path.empty() && !input.bytes, "invalid native empty input");
             else check_path(input.path);
         }
     }
@@ -834,7 +834,7 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(std::move(fragment),std::move(wire),protocol,std::move(parsed),std::move(children)));
 }
 
-uint32_t required_task_protocol(const TaskSpec &spec) {
+static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     const auto *fragment = task_native_fragment(spec);
     const auto protocol = spec.computation_base ? spec.computation_base->required_protocol() :
         (fragment ? native_task_protocol(*fragment) : 0u);
@@ -848,6 +848,12 @@ uint32_t required_task_protocol(const TaskSpec &spec) {
         return objects?std::max(17u,required):required;
     }
     throw std::invalid_argument("native task fragment required");
+}
+uint32_t required_task_protocol(const TaskSpec &spec) {
+    if(spec.sparse_shuffle || std::any_of(spec.input_ports.begin(),spec.input_ports.end(),[&](const auto &port) {
+        return port.inputs.size()>1 && std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto i){return i<spec.inputs.size() && spec.inputs[i].empty;});
+    }))return 57;
+    return ordinary_task_protocol(spec);
 }
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
     const auto *fragment = task_native_fragment(spec);
@@ -863,6 +869,10 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     if (spec.table_output) {
         out << "table_port " << spec.table_output->port << '\n';
         schema(out,"table_schema",spec.table_output->schema);
+    }
+    if(required_task_protocol(spec)==57) {
+        out << "sparse_shuffle " << spec.sparse_shuffle << '\n';
+        out << "computation_task_protocol " << ordinary_task_protocol(spec) << '\n';
     }
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
     if (include_computation) {
@@ -900,7 +910,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 56); require(version >= 6 && version != 27, "retired task version; supported native fragment required");
+    field(in, "CSPARK_TASK"); const auto wire_version = number(in, 57); auto version = wire_version; require(version >= 6 && version != 27, "retired task version; supported native fragment required");
     TaskSpec spec;
     spec.identity = identity(in);
     check_operation(in);
@@ -909,6 +919,11 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         if (table_intent) {
             field(in,"table_port"); TableOutput table; table.port = number(in,UINT32_MAX);
             table.schema = schema(in,"table_schema"); spec.table_output = std::move(table);
+        }
+        if(wire_version==57) {
+            field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
+            field(in,"computation_task_protocol");version=number(in,56);
+            require(version>=6 && version!=27,"invalid wrapped Task protocol");
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
         if (base) spec.computation_base = std::move(base);
@@ -979,7 +994,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     }
     end(in);
     check_spec(spec);
-    require(version==required_task_protocol(spec),"native input Task version mismatch");
+    require(version==ordinary_task_protocol(spec),"native input Task version mismatch");
+    require(wire_version==required_task_protocol(spec),"native wrapper Task version mismatch");
     return spec;
 }
 
@@ -1079,6 +1095,12 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     require(expected.empty(), "missing result output");
 }
 
+bool empty_shuffle_output(const TaskSpec &spec,const OutputFile &output) {
+    if(!spec.sparse_shuffle || spec.table_output || output.rows || output.bytes)return false;
+    return std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[&](const auto &port) {
+        return port.port==output.port && partitioned_output(port.layout) && port.buckets>1;
+    });
+}
 ResultManifest accept_result(const TaskSpec &spec) {
     check_spec(spec);
     auto result = read_result_manifest(spec.output_directory / "manifest.txt");
@@ -1086,6 +1108,7 @@ ResultManifest accept_result(const TaskSpec &spec) {
     validate_result_layout(spec, result);
     for (const auto &output : result.outputs) {
         require(output.path.parent_path() == spec.output_directory, "result file outside task output directory");
+        if(empty_shuffle_output(spec,output)) {require(!fs::exists(output.path),"empty Shuffle block has a payload");continue;}
         require(fs::is_regular_file(output.path) && fs::file_size(output.path) == output.bytes, "missing or resized result file");
     }
     return result;

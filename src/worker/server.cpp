@@ -89,7 +89,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=56; value.remote_protocol=9; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=57; value.remote_protocol=10; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -512,9 +512,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     const auto &file = expected.outputs[i];
                     const auto &block = entry->artifacts->output_blocks.at(i);
                     check();
+                    if(!file.rows && !file.bytes && block.file.empty()) {
+                        require(block.file.empty() && block.sha256==fingerprint_bytes("").sha256,"invalid empty Shuffle receipt");
+                        response.hashes.push_back(block.sha256);continue;
+                    }
                     require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
-                        std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
-                        (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
+                        (block.segments ? validate_file_segments(*block.segments,std::filesystem::file_size(block.file))==file.bytes :
+                        (std::filesystem::file_size(block.file)>=block.offset+block.bytes &&
+                        (block.segmented || std::filesystem::file_size(block.file)==file.bytes))),"output size changed");
                     require(block.bytes == file.bytes && block.sha256.size() == 64, "missing published output fingerprint");
                     response.hashes.push_back(block.sha256);
                 }
@@ -777,12 +782,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
         }
 
+        // These buffers already own their Worker memory reservation. Their
+        // fetches can overlap object preparation without acquiring disk quota.
+        std::vector<ShuffleReadRequest> memory_reads;
+        for(const auto &item:memory_inputs)memory_reads.push_back({item.first,entry->execution->request.files[item.first],{},
+            entry->execution->request.input_sha256.at(item.first),item.second});
+        auto memory_prefetch=std::make_shared<ShufflePrefetch>(std::move(memory_reads),read_budget,check_cancel);
+        for(const auto &item:memory_inputs)item.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(memory_prefetch),index=item.first] {
+            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
+        };
         {
-            for(const auto &object:entry->execution->request.broadcasts) {
-                auto lease=broadcast_cache->acquire(entry->execution->request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
-                    [this](const auto &request,const auto &check) {
-                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
-                    });
+            auto objects=broadcast_cache->acquire_many(entry->execution->request,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
+                [this](const auto &request,const auto &check) {
+                    return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                });
+            for(size_t object_index=0;object_index<objects.size();++object_index) {
+                const auto &object=entry->execution->request.broadcasts[object_index];auto &lease=objects[object_index];
                 if(!lease)continue;
                 for(size_t i=0;i<object.blocks.size();++i) {
                     const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
@@ -803,12 +818,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
 
         }
-        uint64_t staging_bytes = 0;
+        uint64_t staging_bytes=0,largest_block=0;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
             if (!entry->execution->request.spec.inputs[i].uri.empty() || entry->execution->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
             require(entry->execution->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
             staging_bytes += entry->execution->request.files[i].bytes;
+            largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
         }
+        if(largest_block>read_budget.staging_limit())throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
+        staging_bytes=std::min(staging_bytes,std::max(largest_block,std::min<uint64_t>(read_budget.staging_limit(),64ULL*1024*1024)));
         entry->artifacts->staging_lease = read_budget.reserve_staging(staging_bytes, check_cancel);
         struct InputCleanup {
             fs::path path;
@@ -826,19 +844,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             check_cancel();
             if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
             const auto digest = entry->execution->request.input_sha256.find(static_cast<uint32_t>(i));
-            const auto memory=memory_inputs.find(static_cast<uint32_t>(i));
-            if(memory!=memory_inputs.end()) {
-                reads.push_back({static_cast<uint32_t>(i),entry->execution->request.files[i],{},digest->second,memory->second});continue;
-            }
             if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
             spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
             reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
                 digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
         }
-        // Register every remote block before native binding. A file open waits
-        // for that block, not the whole Task's input set. Keep the downloader
-        // before execution handles and after InputCleanup in lifetime order.
-        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs=memory_inputs;
+        // Register every selected disk block before binding. Native logical
+        // handles may reopen/seek; physical reads pin a verified cache entry.
+        // The window drains before private files and their quota are reclaimed.
+        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs;
         for(const auto &read:reads)if(!read.memory) {
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
             block->local.file=read.destination;block->check_cancelled=check_input;
@@ -847,10 +861,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             };
             runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
         }
-        auto prefetch=std::make_shared<ShufflePrefetch>(std::move(reads),read_budget,check_cancel);
-        for(const auto &input:pending_inputs)input.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(prefetch),index=input.first] {
-            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
-        };
+        auto window=std::make_shared<worker_detail::ShuffleReadWindow>(std::move(reads),read_budget,staging_bytes,check_cancel);
+        for(const auto &input:pending_inputs) {
+            const auto weak=std::weak_ptr<worker_detail::ShuffleReadWindow>(window);const auto index=input.first;
+            input.second->await_ready=[weak,index] {auto read=weak.lock();if(!read)throw Cancelled();read->wait(index);};
+            input.second->read_at=[weak,index](void *buffer,int64_t bytes,uint64_t offset) {
+                auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
+            };
+        }
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -878,9 +896,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 // A selected-block fetch failure keeps its recovery identity,
                 // even if native binding reported a secondary file error.
                 const auto execution_error=std::current_exception();
-                check_cancel();prefetch->finish();std::rethrow_exception(execution_error);
+                check_cancel();memory_prefetch->finish();window->finish();std::rethrow_exception(execution_error);
             }
-            prefetch->finish();
+            memory_prefetch->finish();window->finish();
         }
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
         validate_result_layout(spec,result);
@@ -896,11 +914,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             for (size_t i = 0; i < result.outputs.size(); ++i) {
                 auto &file = result.outputs[i];
                 const auto object = key + output_suffix(file.port, file.partition);
-                artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256});
+                if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
+                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256,blocks[i].segments});
                 file.path = fs::path("/objects") / object;
             }
-            transport.publish_segments(artifacts);
+            if(!artifacts.empty())transport.publish_segments(artifacts);
             entry->artifacts->output_blocks = std::move(blocks);
             entry->artifacts->result = std::move(result);
             attempts.succeed_locked(*entry);

@@ -98,6 +98,7 @@ struct TaskSpec {
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
     std::shared_ptr<const TaskComputationBase> computation_base = {};
+    bool sparse_shuffle = false; // Task57: explicit empty Shuffle blocks and mixed empty inputs.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);
@@ -151,6 +152,7 @@ void write_result_manifest(const std::filesystem::path &path, const ResultManife
 ResultManifest read_result_manifest(const std::filesystem::path &path);
 
 // Match the exact dispatched attempt and require complete, uniquely partitioned files.
+bool empty_shuffle_output(const TaskSpec &spec,const OutputFile &output);
 ResultManifest accept_result(const TaskSpec &spec);
 
 } // namespace cspark

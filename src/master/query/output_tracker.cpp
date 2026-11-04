@@ -34,6 +34,11 @@ std::string metadata(const SelectedTaskOutput &value) {
     return out.str();
 }
 }
+size_t SelectedTaskOutput::output_index(uint32_t port,uint32_t partition) const {
+    const auto found=output_indices.find({port,partition});
+    require(found!=output_indices.end(),"unknown output port/partition");
+    return found->second;
+}
 OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(plan,query_,hash) {
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
@@ -61,12 +66,14 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
     for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");
     require(value.sources.size()==value.local.outputs.size(),"missing output locations");
+    value.output_indices.clear();
     for (size_t i=0;i<value.sources.size();++i) {
         const auto &source=value.sources[i];const auto &file=value.local.outputs[i];
         require(source.owner.str()==value.worker.endpoint.str() && source.key==remote_task_key(id)+
             output_suffix(file.port,file.partition) && source.bytes==file.bytes &&
             source.origin==InputOrigin::ExchangeOutput,"output location mismatch");
         require(source.fallback_key.empty() || source.fallback.port!=0,"missing fallback endpoint");
+        require(value.output_indices.emplace(std::make_pair(file.port,file.partition),i).second,"duplicate output port/partition");
     }
     const auto key=std::make_pair(id.stage_id,id.task_id);
     const auto prior=latest_.find(key);
@@ -119,11 +126,8 @@ std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &
     require(ready(ref.stage_id),"stage not ready for binding");
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};
-    const auto found=std::find_if(producer->local.outputs.begin(),producer->local.outputs.end(),
-        [&](const auto &file){return file.port==ref.port && file.partition==ref.partition;});
-    require(found!=producer->local.outputs.end(),"unknown output port/partition");
-    const auto index=static_cast<size_t>(found-producer->local.outputs.begin());
-    return TrackedOutputBlock{producer->local.identity,*found,producer->sources.at(index),producer->sha256.at(index),epoch_};
+    const auto index=producer->output_index(ref.port,ref.partition);
+    return TrackedOutputBlock{producer->local.identity,producer->local.outputs.at(index),producer->sources.at(index),producer->sha256.at(index),epoch_};
 }
 bool OutputTracker::invalidate(const TaskIdentity &id) {
     if (id.query_id!=query_) return false;
