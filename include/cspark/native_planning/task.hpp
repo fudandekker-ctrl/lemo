@@ -25,5 +25,5 @@ using NativeTaskOutputFactory = std::function<NativeTaskOutputSink(uint32_t,
 // Staged file/empty inputs only; no SQL generation or resolution of latest sources.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const NativeTaskOutputFactory &outputs = {});
+    const NativeTaskOutputFactory &outputs = {}, std::shared_ptr<const TaskComputationBase> computation = {});
 } // namespace cspark
