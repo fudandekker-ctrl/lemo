@@ -1,6 +1,6 @@
 # 旧 frontend/Planner/网络测试取舍（2026-10-28）
 
-基线 `01bf88de1baf6dd17c5edb6f7ef8ffe27734d8d9`，沿[私有编译器退役](private-planner-retirement.md)按实际断言取舍；其他未提交改动保留。不是删除整套网络/SQL 测试，也不将旧编译器拒绝当作当前产品支持边界。
+基线 `01bf88de1baf6dd17c5edb6f7ef8ffe27734d8d9`，本页保留旧测试退出时的断言取舍依据；当前选择与断言所有权见[测试规则](../testing/README.md)。不是删除整套网络/SQL 测试，也不将旧编译器拒绝当作当前产品支持边界。
 
 ## frontend：保留后端契约，删除旧编译器专属断言
 

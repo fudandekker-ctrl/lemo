@@ -229,7 +229,7 @@ previous/next 必须保持 request ID、table ID、名称及完整 Schema，预�
 
 该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。gRPC ABORTED 映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。
 
-实现与最初仅编译的验证边界见[T03 记录](../work-items/T03-append-retry.md)；后续组合制品的运行验收见[事务集成记录](../work-items/transactions-direct-integration.md)，两者按各自基线解释。
+事务重试及失败边界见[内部事务设计](../design/internal-transactions.md)；验证当前制品须按[测试规则](../testing/README.md)选择实际场景。
 
 ## 两层引用索引（T05）
 
@@ -249,4 +249,4 @@ C++ Store/Client 接口及类型化 `Catalog` 方法：
 
 原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。旧查询接口完整展开且最多 10000 项/1 MiB，超限报错指向新索引查询；旧 backfill 不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
 
-这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。实现与最初仅编译的边界见[T05 记录](../work-items/T05-reference-groups.md)，后续运行证据见[事务集成记录](../work-items/transactions-direct-integration.md)。
+这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。分层引用和升级边界见[内部事务设计](../design/internal-transactions.md)；旧阶段记录不作为当前制品运行证据。

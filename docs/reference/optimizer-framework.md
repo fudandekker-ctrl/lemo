@@ -2,7 +2,7 @@
 
 正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → cspark 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../src/native_planning/query.cpp)、[optimizer.cpp](../../src/native_planning/optimizer.cpp) 和 [编译组合](../../src/cli/sql_execution.cpp)。职责与配置见[规划复用设计](../design/duckdb-distributed-planning.md)及[集群配置](../guides/deployment/cluster.md)。
 
-旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当前实现与剩余验收见[原生规划跟踪](../work-items/native-planning-completion.md)。
+旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当时的固定上游阅读范围见[原生接入源码依据](../work-items/native-planning-completion.md)；当前支持范围见[能力矩阵](../development/capabilities.md)，运行验收须读取实际报告。
 
 必要物理属性准备与 RDD 展开由 master 负责；独立物理优化入口选择并安装初始广播 Join，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/physical-plan.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；当前计划通过内存观测接口或 EXPLAIN 查看，AQE 行为由所选输出统计、实际 Task 域及结果核对，不依赖内部阶段 trace 或服务端计划文件，不提供预计与实际逻辑节点的自动关联。
 ## 独立 PP 优化模块

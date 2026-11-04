@@ -62,7 +62,7 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 4. 公共表达式固定类型、CAST和结果Schema，master保持这些合同并决定分布；Worker核对原生绑定/输入/输出Schema。不能让Worker按同名SQL函数重新猜测语义。
 5. Task输出、Shuffle和最终Parquet必须无损保存所声明类型。ResultStream使用有类型Schema及规范结果单元格，PG构造原生Datum，再按客户端文本/二进制格式输出。传输文本不是业务类型降为VARCHAR的许可。
 
-UBIGINT最大值18446744073709551615超出BIGINT，必须完整进入Decimal(20,0)，不能经DOUBLE中转。PG外表只接受numeric(20,0)。该映射保证来源值精确，不保证后续PG表达式具有原始窄/无符号域的溢出行为；原生新整数算术、SUM/AVG和混型提升尚未开放。详细范围见[整数记录](../work-items/integer-types.md)。
+UBIGINT最大值18446744073709551615超出BIGINT，必须完整进入Decimal(20,0)，不能经DOUBLE中转。PG外表只接受numeric(20,0)。该映射保证来源值精确，不保证后续PG表达式具有原始窄/无符号域的溢出行为；表达式、SUM/AVG 和混型提升仍按 PG 映射、原生 Binder 与实际片段分别准入，不能由来源类型推导原始整数域的计算行为。详细范围见[整数记录](../work-items/integer-types.md)。
 
 ### NULL、空与二进制
 

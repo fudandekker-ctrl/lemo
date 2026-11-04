@@ -4,10 +4,10 @@
 
 ## 范围
 
-| 来源 | 本次入口 | 保证与限制 |
+| 来源 | 当前入口 | 保证与限制 |
 |---|---|---|
 | 普通 Parquet | 常驻 master 登记来源后通过 PG 查询 | 固定显式输入，执行 SELECT，生成结果；可发布到一个不存在的新文件。无表级 append/overwrite、快照或多文件事务承诺 |
-| Hudi | `hudi-create/read/sql/status/resume/abort` | Hudi 1.0.2、JDK 17、本地共享存储、无分区 COW/Parquet、固定 Schema、单写者、bulk insert；非 PG 直接 DML |
+| Hudi | 原生读取/写入适配 API，以及 `hudi-status/resume/abort` 管理命令 | Hudi 1.0.2、JDK 17、本地共享存储、无分区 COW/Parquet、固定 Schema、单写者、bulk insert；非 PG 直接 DML |
 
 Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行业务写入。独立 Spark 3.5.7 + Hudi 1.0.2 仅作为互操作测试 oracle。源版本调研基线为 `release-1.0.2` / `2abfbc14032ccf4aeb1dea34ed3a05cb1f9f00b3`；运行依赖使用 Maven 发布制品。
 
@@ -17,24 +17,17 @@ Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行�
 
 ## 准备
 
-先按仓库说明准备 DuckDB 和 patched PG；Hudi 单独 provision，不由查询或 CMake 下载：
+主工程使用 `python3 scripts/prepare_dev.py`。Hudi bridge 与互操作 oracle 由 runner 在所选环境阶段准备，不由查询或 CMake 下载。需要 JDK 17，路径按实际安装填写：
 
 ```sh
-python3 scripts/bootstrap_hudi.py --java-home /path/to/jdk17 --with-oracle
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
+python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --list
+python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --environment-only --prepare-timeout 2400 --java-home /path/to/jdk17
+python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --build-only --java-home /path/to/jdk17
 ```
 
-Maven 下载地址在 `services/hudi/settings.xml`，依赖版本在两个 `pom.xml`，Hudi JAR 的 SHA-256 在 `artifacts.json` 并于 provisioning 校验。传递依赖尚未完整锁定。生成内容只在 `.deps/hudi/`；运行时直接启动已编译 Java 类，不运行 Maven 或 provisioning Python。可通过 `CSPARK_HUDI_BRIDGE=/absolute/launcher` 指定同版本适配进程入口。两套 Java classpath 独立，避免 Spark 与纯 Java Writer 的依赖混用。
+Maven 地址在 `services/hudi/settings.xml`，版本在两个 `pom.xml`，核心 Hudi JAR 摘要由 `artifacts.json` 校验；传递依赖尚未完整锁定。runner 使用按源码摘要命名的 checkout 内独立安装，路径由构建回执记录；不再假定 `.deps/hudi/`。运行时启动已编译 Java 类，两套 classpath 独立，不运行 Maven 或 provisioning Python。已有部署可用 `CSPARK_HUDI_BRIDGE=/absolute/launcher` 指定匹配版本的适配入口。
 
-测试 oracle 可从已准备的固定 classpath 单独编译到一个新目录，不重新下载依赖或覆盖旧安装（JAVA_HOME 应指向 JDK 17）：
-
-```sh
-python3 scripts/build_hudi_oracle.py --java-home "$JAVA_HOME" --output build/hudi-oracle-local
-cmake -S . -B build -DCSPARK_HUDI_TEST_ORACLE="$PWD/build/hudi-oracle-local/oracle"
-```
-
-输出目录必须尚不存在，便于保留旧制品。脚本核对 JDK 17、Spark 3.5.7 和已锁定 Hudi JAR 摘要，写入源码/工具链/classpath provenance；传递依赖完整锁定限制仍与上文相同。需要 `--session` 的 oracle 调用方须使用重新构建的 Java classes。旧 `hudi_cow` / `hudi_distributed` SQL 编排测试入口已经退出；oracle 会话自检仍由统一测试入口登记。该配置只改变独立测试 oracle，不改变产品 Java writer。
+oracle 仅供互操作测试；`hudi_oracle_session` 自检只用受控进程替身核对会话所有权和超时，不启动 JVM，也不证明 Hudi 数据互操作。旧 `file_tables` / `hudi_cow` / `hudi_distributed` SQL 编排入口已退出，不能通过重新配置旧测试名恢复产品能力。保留的场景与测试选择见本页末尾及[统一入口](../../testing/runner.md)。
 
 正常 SELECT 编译仍使用 `CSPARK_FRONTEND_DSN`，PG 受控来源映射须与 `--alias`、Schema 匹配。历史私有编译路径已删除。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT。
 
@@ -75,12 +68,12 @@ Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永
 
 默认 `--write bulk-insert` 中，Worker 只生成计算结果；master 已选择有效输出并生成单个 `result.parquet` 后，适配进程把数据转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`。单次最多 100000 行，显式检查记录及全局错误。
 
-原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。Java 进程可直接运行 `.deps/hudi/run write TABLE OPDIR OP INPUT`，等待标准输入的一行 `commit`；CLI 自动发送该命令。查询成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
+原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。适配进程由匹配版本的 Hudi bridge launcher 启动，等待标准输入的一行 `commit`；原生 API 调用方负责该交接，不能据此推导已退役的 SQL 写入命令仍可用。查询成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
 
 ```sh
-./build/cspark hudi-status /absolute/orders /absolute/original-job/hudi-operation
-./build/cspark hudi-resume /absolute/orders /absolute/original-job/hudi-operation
-./build/cspark hudi-abort /absolute/orders /absolute/original-job/hudi-operation
+./build/test-runner/cspark hudi-status /absolute/orders /absolute/original-job/hudi-operation
+./build/test-runner/cspark hudi-resume /absolute/orders /absolute/original-job/hudi-operation
+./build/test-runner/cspark hudi-abort /absolute/orders /absolute/original-job/hudi-operation
 ```
 
 恢复先检查 active/archived timeline 的精确原生提交及附加身份。已提交则确认原结果；不会因为当前 head 已前进而再插入。无确定结果保留 `unresolved/Unknown`，不能凭本地状态或超时宣布失败。原生 completed rollback metadata 确认某次尝试已回滚时，status 可返回 `rolledback=INSTANT`，它不表示整个逻辑操作已放弃。
@@ -112,12 +105,13 @@ Hudi 管理 API 的操作 ID 不可在另一操作目录复用；表内登记永
 | HA、平台与资源 | 无协调端 HA；新路径验证仅 macOS ARM64 loopback；Java 内存不在 DuckDB 预算内 | 固定制品在 Linux/物理环境验收，明确进程所有权与资源管理；分别记录正确性和性能 |
 | 依赖与分发 | Hudi 核心制品有摘要检查，传递依赖未完整锁定 | 完整依赖锁定、可重放离线部署与第三方许可/分发核验 |
 
-原生引擎验证分层推进：当前以 Spark/Hudi 比较完整行多重集合，并检查固定旧视图、原生提交/回滚/归档证据和真实进程退出。扩展场景需要补充相应双向读写、冲突和维护检查；静态设计、构建成功及 loopback 测试均不能代替这些验证。合并说明见[本分支交接](../../work-items/open-table-merge-handoff.md)。
+原生引擎验证分层推进：当前以 Spark/Hudi 比较完整行多重集合，并检查固定旧视图、原生提交/回滚/归档证据和真实进程退出。扩展场景需要补充相应双向读写、冲突和维护检查；静态设计、构建成功及 loopback 测试均不能代替这些验证。
 
 ## 验证入口
 
 ```sh
-ctest --test-dir build -R '^(file_tables|hudi_cow|hudi_distributed)$' --output-on-failure
+python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --check-only --java-home /path/to/jdk17
+python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --execute-only --java-home /path/to/jdk17
 ```
 
 当前保留外部 Catalog 集成测试和 oracle 会话自检，具体注册条件以统一测试入口为准。旧 Hudi SQL 写入及分布式派发测试入口已删除；历史双 Worker、Spark/Hudi 互操作和故障注入证据见[原型交付](../../work-items/open-table-prototype.md)与[补强记录](../../work-items/open-table-hardening.md)，不能作为当前已删除链路的运行能力证明。
