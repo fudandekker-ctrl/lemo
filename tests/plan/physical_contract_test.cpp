@@ -552,7 +552,7 @@ void window_tuple_contract() {
     check(distinct_node.required_inputs().front().distribution.keys.size()==2,"Distinct discarded a tuple routing key");
     rejects([&]{(void)distinct_node.derive_output_properties({{0,input}});},"Distinct tuple accepted prefix-only distribution");
     input.partitioning.keys=distinct.keys;input.partitioning.hash=distinct.hash;
-    (void)distinct_node.derive_output_properties({{0,input}});
+    check(distinct_node.derive_output_properties({{0,input}}).at(0).partitioning.keys.size()==2,"Distinct erased existing tuple Hash");
     p::OrderedDistinctSpec ordered;ordered.computation=region;ordered.buckets=3;
     ordered.keys=distinct.keys;ordered.hash=distinct.hash;
     p::OrderedDistinctNode ordered_node(description,ordered);
@@ -580,7 +580,13 @@ void set_tuple_contract() {
         p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;input.partitioning.partitions=3;
         input.partitioning.keys=p::set_routing_keys(spec,side);input.partitioning.hash=spec.hash;children.emplace(side,input);
     }
-    (void)node.derive_output_properties(children);
+    const auto layout=node.derive_output_properties(children).at(0).partitioning;
+    check(layout.keys.size()==2 && layout.keys.front().output==p::OutputRef{p::NodeId(4),0},"Set erased left tuple Hash");
+    auto renamed=description;renamed.outputs.front().columns[0].value=p::ValueId(101);renamed.outputs.front().columns[1].value=p::ValueId(102);
+    p::SetOperationNode renamed_node(renamed,spec);
+    const auto rebound=renamed_node.derive_output_properties(children).at(0).partitioning;
+    check(rebound.keys.size()==2 && rebound.keys[0].value==p::ValueId(101) && rebound.keys[1].value==p::ValueId(102),
+        "Set mapped output by obsolete input ValueId instead of corresponding position");
     children.at(1).partitioning.keys.resize(1);children.at(1).partitioning.hash->key_types.resize(1);children.at(1).partitioning.hash->comparisons.resize(1);
     rejects([&]{(void)node.derive_output_properties(children);},"Set accepted a right-side tuple prefix");
     spec.keys.back().ordinal=0;rejects([&]{p::SetOperationNode bad(description,spec);},"Set accepted mismatched tuple positions");

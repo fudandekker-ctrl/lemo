@@ -253,6 +253,8 @@ DISTINCT ON 的全部目标键受支持时同样按完整有序目标元组路�
 
 INTERSECT/EXCEPT的ALL和DISTINCT使用同一完整对应元组路由合同：每侧2–5000个键，扁平keys的左半对应右半，复用已有Hash/CombineHash批次写出。双侧总键数保持10000上限，超出或类型不支持时保留原合法单键/完整域；不扩大载荷预算。节点内全部列NULL安全比较、ALL的ROW_NUMBER次数配对和最终去重仍归DuckDB，外层DISTINCT是独立区域，不并入Set片段。格式59/Task70、逐位置类型/来源与桶域校验见[Task70协议](../reference/protocols/task.md#task70intersectexcept-完整对应元组)。
 
+普通DISTINCT保留仍可见的完整输入Hash键；INTERSECT/EXCEPT按左输入对应位置原值重绑输出键，类型和比较域一致才保留普通桶Hash。原生组比较、ALL次数及NULL语义不变，不提供顺序。下游已有同键HashJoin/普通分组聚合消费者须有[格式63/Task74](../reference/protocols/task.md#task74普通-distinctset-输出分布证明)的原生来源证明并独立通过桶域校验；DISTINCT ON与UnionAll不借用本证明，Distinct/Set自身暂不消费已有计算Hash以省输入Exchange。
+
 
 
 
@@ -961,7 +963,7 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 Join 的路由键是左右有序对应的键元组。每个键位置的类型与比较域须兼容，两侧使用同一 Hash 合同及桶域；重复键 occurrence 不单边去重。实际路由在 Shuffle 批次边界组合原生 Hash，局部 Join 保留完整谓词。复合元组的构造和编码合同见[优化器参考](../reference/optimizer-framework.md#join-的复合等值键路由)，单键沿用选择不自动授予复合布局跨算子沿用。
 
-Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键合法 BroadcastJoin / 普通Hash Window及普通分组聚合的输出，以及HashJoin/普通分组聚合消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
+Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键合法 BroadcastJoin / 普通Hash Window、普通DISTINCT/Set及普通分组聚合的输出，以及HashJoin/普通分组聚合消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
 
 合法 BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码带能力门禁的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Join 的合法保留侧、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。HashJoin 的 LEFT/SEMI/ANTI 仅保留左侧，RIGHT/RIGHT_SEMI/RIGHT_ANTI 仅保留右侧；FULL 不保留多分区 Hash。片段版本和旧 Worker 拒绝边界见[Task 协议](../reference/protocols/task.md#保留侧-join-血缘格式50--task61)。复合HashJoin经格式60/Task71接通，复合Broadcast与AQE桶组仍不进入跨计算省交换，见[Task71](../reference/protocols/task.md#task71复合-hash-join-沿用)。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
 

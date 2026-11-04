@@ -102,6 +102,7 @@ struct NativeFragment {
     bool composite_window_keys = false; // Format55 / Task66: exact ordered Window routing tuple.
     bool composite_join_reuse = false; // Format60 / Task71: proved inherited composite Hash domain.
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
+    bool dedup_lineage = false; // Format63 / Task74: ordinary DISTINCT or left-valued Set output.
     bool window_lineage = false; // Format61 / Task72: original Window input columns only.
     bool composite_aggregate_lineage = false; // Format62 / Task73: complete ordinary grouping tuple proof.
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
@@ -131,6 +132,7 @@ NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, Na
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);
 NativeFragment serialize_native_composite_distinct_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_composite_window_fragment(duckdb::Connection &, NativeLogicalPlan &);
+void attach_native_dedup_lineage(NativeFragment &, NativeLogicalPlan &);
 void attach_native_window_lineage(NativeFragment &, NativeLogicalPlan &);
 void attach_native_aggregate_lineage(NativeFragment &, NativeLogicalPlan &, bool composite = false);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);

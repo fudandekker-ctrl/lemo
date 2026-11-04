@@ -138,6 +138,18 @@ public:
                 "set input splits a complete tuple group");
         }
         if(c.children && single(child(node,c))) establish_single(c);
+        else if(c.children) {
+            auto layout=child(node,c).partitioning;
+            const auto &columns=node.outputs().front().columns;
+            if(layout.kind!=PartitioningKind::Hash || !layout.hash || !layout.bucket_groups.empty())return;
+            for(size_t i=0;i<layout.keys.size();++i) {
+                const auto ordinal=layout.keys[i].ordinal;
+                if(ordinal>=columns.size() || !columns[ordinal].type.EqualsIncludingCollation(layout.hash->key_types.at(i)) ||
+                    !same_comparison(columns[ordinal].comparison,layout.hash->comparisons.at(i)))return;
+                layout.keys[i]={{node.id(),node.outputs().front().port},ordinal,columns[ordinal].value};
+            }
+            c.output.partitioning=std::move(layout);
+        }
     }
     template<class Node> static void distinct_groups(const Node &node, ContractContext &c) {
         const auto &spec=node.parameters();
@@ -149,7 +161,10 @@ public:
         if(c.children && single(child(node,c)))establish_single(c);
     }
     void visit(const SetOperationNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
-    void visit(const DistinctNode &node, VisitContext &ctx) override {distinct_groups(node,context(ctx));}
+    void visit(const DistinctNode &node, VisitContext &ctx) override {
+        auto &c=context(ctx);distinct_groups(node,c);
+        if(c.children && node.parameters().hash && !single(child(node,c)))retain_hash(node,child(node,c),c.output,true);
+    }
     void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override {
         auto &c=context(ctx);const auto &spec=node.parameters();
         if(!spec.stream_port) {complete(node,c);return;}

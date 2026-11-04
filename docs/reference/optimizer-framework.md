@@ -77,7 +77,7 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 `NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。组合层调用 `select_hash_partitioning_reuse`，将带 PlanIdentity/SessionId 的输出与消费者选择记录放入 `PhysicalPreparationOptions::hash_reuse`；准备层先验证身份/准入，再从实际输入推导保证。直接调用底层 prepare 而不提供记录时采用保守准备，不隐式调用优化器。开关不改变任何算子的属性推导；关闭时对计算输出保留保守 Exchange，真实 HashExchange 的事实与必要检查保持生效。选择输出只表示可省略 Exchange 的范围，并不授予属性。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
 
-从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project、HashJoin 的合法保留侧、BroadcastJoin 的 probe 及普通分组聚合传播。LEFT、LEFT SEMI/ANTI 保留左侧，RIGHT、RIGHT SEMI/ANTI 保留右侧；FULL 不推导多分区 Hash 保证。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
+从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project、HashJoin 的合法保留侧、BroadcastJoin的probe、普通分组聚合、普通DISTINCT及INTERSECT/EXCEPT输出传播。LEFT、LEFT SEMI/ANTI 保留左侧，RIGHT、RIGHT SEMI/ANTI 保留右侧；FULL 不推导多分区 Hash 保证。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
 
 实际省略 Exchange 的依赖链上，本地/Inner Join 片段携带格式21直接输出列来源证明，Task最低能力30；经过非 INNER 合法保留侧的证明使用格式50/Task61，Worker 从实际 Join 类型重新核验保留侧；旧格式21/28不接纳扩展证明；保存格式和 Protobuf 均保留它。Task校验沿来源和实际 Shuffle 读取追踪桶归属，Worker从原生树重新推导列来源，拒绝伪造字段、计算列或不支持算子的传播。关闭此优化不生成该附加证明；普通末端 Join 和旧任务最低能力不变。已有 AQE inspector 在恢复核验后保守拒绝带此证明的上游片段，不新增对省略 Shuffle 链的运行期改选。不新增 Stage 融合、中间结果等价复用、排序保证、FULL/非等值Join输出复用、build等价键扩展、Union、外部分桶或AQE桶域适配。属性事实、证明与策略边界详见[PP 职责对照](../design/physical-plan.md#pp-职责与-spark-对照审视)。
 
@@ -170,3 +170,11 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 格式62/Task73同时携带完整输入组键序列及直接组输出来源。对于PartialAggregate和PartialGroups，声明的是当前已证明的Hash输入域，不是把所有局部聚合升级为必须先Hash；未选复用的旧局部聚合继续Any输入、旧格式不变。Worker按实际普通LogicalAggregate重证组索引与直接输入，聚合结果索引和GroupingSets不能冒充组键；全图以完整元组追溯实际Shuffle/Narrow桶域。状态导出、combine、finalize继续使用固定DuckDB原生函数。
 
 沿用已读固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的BaseAggregateExec分布/输出映射、EnsureRequirements、PlannerSuite的聚合别名与分布测试；本次复读BaseAggregateExec及对应PlannerSuite路径。已读固定DuckDB2.0.0 LogicalAggregate::GetColumnBindings/ResolveTypes，组列与聚合结果属于不同binding域。采用完整组与合法输出属性保留；不引入Spark一般表达式等价、组键子集/重排匹配或改变DuckDB状态求值与失败/恢复权威。上游测试未执行，无新增阶段或中间状态编码。
+
+### 普通 DISTINCT 与 Set 输出沿用
+
+普通DISTINCT在全部既有路由键仍以直接列身份可见时保留输入普通Hash；INTERSECT/EXCEPT的ALL/DISTINCT从左输入同位置原值映射输出Hash键，输出ValueId可以不同，类型/比较域仍须精确匹配。双侧完整桶域、原生全部列比较与次数语义保持；不声明输出有序，不把UnionAll或DISTINCT ON纳入本证明。
+
+格式63/Task74仅接纳普通HashDistinct或HashSet，Worker从实际LogicalDistinct/LogicalSetOperation及投影重证来源；Set只允许左值来源，不能用右侧同类型列冒充。下游已有HashJoin/普通分组聚合消费者可在完整匹配时省交换，源Shuffle/Narrow仍独立追溯；Distinct/Set自身尚未加入省输入Exchange的消费者选择。复用关闭保留保守交换，桶组、无法证明的键序/别名仍不沿用。
+
+沿用已读固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的ReplaceDistinctWithAggregate/ReplaceIntersectWithSemiJoin/ReplaceExceptWithAntiJoin、BaseAggregateExec与ShuffledJoin保留侧，以及对应ReplaceOperatorSuite/DataFrameSetOperationsSuite。已读固定DuckDB2.0.0 LogicalDistinct保留child bindings、LogicalSetOperation生成新位置bindings、plan_distinct.cpp及plan_set_operation.cpp，采用原值来源和完整组/次数约束；保留DuckDB局部实现，不迁移Spark集合改写。上游测试未执行，无新阶段、I/O编码或恢复权威。

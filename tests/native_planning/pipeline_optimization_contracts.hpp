@@ -390,6 +390,69 @@ void verify_composite_aggregate_reuse(TableCatalog tables,const fs::path &root,
     }
 }
 
+void verify_dedup_hash_reuse(TableCatalog tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    const auto file=tables.at("l").files.front();tables.at("r")=TableDefinition({file,file},tables.at("l").schema);
+    const auto right="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned mode=0;mode<5;++mode)for(bool candidates:{false,true}) {
+        size_t largest_gain=0;
+        for(bool reverse:{false,true}) {
+            auto query=test::scan_query_fixture("l",tables.at("l"));query.native_query_version=20;
+            const std::string operation=mode==1?" INTERSECT ALL ":mode==2?" EXCEPT ALL ":mode==3?" INTERSECT ":" EXCEPT ";
+            uint32_t producer=1,source=2;
+            if(mode) {
+                auto other=test::scan_query_fixture("r",tables.at("r"));auto relation=other.relational->relations.front();relation.id=2;
+                query.relational->relations.push_back(relation);other.native_blocks.front().inputs.front().source=2;
+                NativeQueryBlock set;set.kind=mode==1?NativeQueryKind::IntersectAll:mode==2?NativeQueryKind::ExceptAll:
+                    mode==3?NativeQueryKind::IntersectDistinct:NativeQueryKind::ExceptDistinct;
+                set.left=1;set.right=2;set.output_schema=query.native_blocks.front().output_schema;set.parent=4;
+                query.native_blocks.front().parent=3;other.native_blocks.front().parent=3;
+                query.native_blocks.push_back(other.native_blocks.front());query.native_blocks.push_back(set);producer=3;source=3;
+            } else {query.native_blocks.front().distinct=true;query.native_blocks.front().parent=2;}
+            const auto schema=query.native_blocks.at(producer-1).output_schema;
+            TableDefinition fixed({},tables.at("l").schema);fixed.snapshot=tables.at("l").snapshot;
+            query.relational->relations.push_back({source,"l","t",fixed});
+            NativeQueryBlock outer;outer.inputs={{0,producer,"d",schema},{source,0,"t",fixed.schema}};
+            const auto k=bind_column(1,"d",schema,"k"),v=bind_column(1,"d",schema,"v");
+            const auto ck=test::join_key_fixture(k,bind_column(2,"t",fixed.schema,"k"),true);
+            const auto cv=test::join_key_fixture(v,bind_column(2,"t",fixed.schema,"v"),true);
+            outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,
+                boolean_expression(ExpressionKind::And,reverse?std::vector<Expression>{cv,ck}:std::vector<Expression>{ck,cv})}};
+            outer.join_root=3;outer.projections={{"k",k},{"v",v}};outer.output_schema=schema;query.native_blocks.push_back(outer);query.native_root=producer+1;
+            const auto data=mode?"SELECT k,v FROM "+left+operation+"SELECT k,v FROM "+right:"SELECT DISTINCT k,v FROM "+left;
+            auto expected=rows(db,"SELECT d.k,d.v FROM ("+data+") d JOIN "+left+" t ON d.k IS NOT DISTINCT FROM t.k AND d.v IS NOT DISTINCT FROM t.v");
+            std::sort(expected.begin(),expected.end());size_t baseline=0;
+            for(bool enabled:{false,true}) {
+                NativePlanningOptions options;options.auto_broadcast=false;options.exchange_reuse=false;options.state_aggregates=candidates;options.reuse_hash_partitioning=enabled;
+                options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+                const auto plan=compile_native_query(query,tables,3,options);
+                size_t exchanges=0;for(const auto &stage:plan.stages)exchanges+=stage.exchanges.size();
+                if(!enabled)baseline=exchanges;
+                else {
+                    check(exchanges<=baseline,"dedup output reuse added exchanges");largest_gain=std::max(largest_gain,baseline-exchanges);
+                    if(exchanges<baseline) {
+                        auto proof=expand_native_execution_regions_for_validation(plan);bool removed=false;
+                        for(auto &stage:proof.stages)if(stage.native_fragment->format_version==63) {
+                            auto &fragment=*stage.native_fragment;fragment.output_lineage.clear();
+                            fragment.format_version=fragment.partitioning.scope==NativePartitionScope::HashSet?
+                                (fragment.partitioning.keys.size()>2?59:30):(fragment.partitioning.keys.size()>1?57:7);
+                            removed=true;break;
+                        }
+                        bool rejected=false;try{validate_plan(proof);}catch(const std::exception &){rejected=true;}
+                        check(removed && rejected,"dedup inherited Hash accepted an unproved producer");
+                    }
+                }
+                const auto label="dedup-hash-"+std::to_string(mode)+std::to_string(candidates)+std::to_string(reverse)+std::to_string(enabled);
+                const auto persisted=decode_plan(encode_plan(plan,label),label);
+                test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+                auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+                std::sort(actual.begin(),actual.end());check(actual==expected,"dedup Hash reuse changed NULL/ALL multiplicities");
+            }
+        }
+        check(largest_gain>=1,"same-key dedup output retained all redundant exchanges");
+    }
+}
+
 // A complete ordered tuple survives a row-local Filter/alias projection.
 void verify_composite_hash_reuse(TableCatalog tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {

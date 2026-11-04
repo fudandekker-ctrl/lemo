@@ -13,6 +13,8 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
             result.consumers.insert(node.id());
         if (ordinary_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             ordinary_hash_window(node) ||
+            (node.kind()==PhysicalNodeKind::Distinct && dynamic_cast<const DistinctNode &>(node).parameters().hash.has_value()) ||
+            (node.kind()==PhysicalNodeKind::SetOperation && dynamic_cast<const SetOperationNode &>(node).parameters().hash.has_value()) ||
             (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&
              dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.keys.size() == 1 &&

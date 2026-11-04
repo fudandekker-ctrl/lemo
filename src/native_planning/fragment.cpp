@@ -1429,7 +1429,7 @@ size_t range_functions(d::LogicalOperator &root) {
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;
 }
-std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding, bool preserved_join, bool aggregate_lineage = false, bool window_lineage = false, bool composite_aggregate = false) {
+std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding, bool preserved_join, bool aggregate_lineage = false, bool window_lineage = false, bool composite_aggregate = false, bool dedup_lineage = false) {
     using O=d::LogicalOperatorType;
     if(node.type==O::LOGICAL_COMPARISON_JOIN) {
         const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
@@ -1442,7 +1442,7 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
             auto &child=node.children[side];
             const auto bindings=child->GetColumnBindings();
             if(std::find(bindings.begin(),bindings.end(),binding)!=bindings.end())
-                return retained_source_key(*child,binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate);
+                return retained_source_key(*child,binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate,dedup_lineage);
         }
         return {};
     }
@@ -1453,10 +1453,20 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
         if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};
         const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
         if(ref.Depth())return {};
-        return retained_source_key(*node.children.at(0),ref.Binding(),preserved_join,aggregate_lineage,window_lineage,composite_aggregate);
+        return retained_source_key(*node.children.at(0),ref.Binding(),preserved_join,aggregate_lineage,window_lineage,composite_aggregate,dedup_lineage);
     }
     if(node.type==O::LOGICAL_FILTER && node.children.size()==1)
-        return retained_source_key(*node.children[0],binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate);
+        return retained_source_key(*node.children[0],binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate,dedup_lineage);
+    if(dedup_lineage && node.type==O::LOGICAL_DISTINCT && node.children.size()==1) {
+        if(node.Cast<d::LogicalDistinct>().distinct_type==d::DistinctType::DISTINCT_ON)return {};
+        return retained_source_key(*node.children.front(),binding,false,false,false,false,true);
+    }
+    if(dedup_lineage && (node.type==O::LOGICAL_INTERSECT || node.type==O::LOGICAL_EXCEPT) && node.children.size()==2) {
+        const auto &set=node.Cast<d::LogicalSetOperation>();
+        if(binding.table_index!=set.table_index || binding.column_index.GetIndexUnsafe()>=set.column_count)return {};
+        const auto left=node.children.front()->GetColumnBindings();
+        return retained_source_key(*node.children.front(),left.at(binding.column_index.GetIndexUnsafe()),false,false,false,false,true);
+    }
     if(window_lineage && node.type==O::LOGICAL_WINDOW && node.children.size()==1) {
         const auto bindings=node.children.front()->GetColumnBindings();
         if(std::find(bindings.begin(),bindings.end(),binding)==bindings.end())return {};
@@ -1480,11 +1490,11 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
     }
     return source_key(node,binding);
 }
-std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}, bool preserved_join = false, bool aggregate_lineage = false, bool window_lineage = false, bool composite_aggregate = false) {
+std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}, bool preserved_join = false, bool aggregate_lineage = false, bool window_lineage = false, bool composite_aggregate = false, bool dedup_lineage = false) {
     std::vector<NativeOutputLineage> result;
     const auto bindings=root.GetColumnBindings();
     for(size_t i=0;i<bindings.size();++i)
-        if(const auto key=retained_source_key(root,bindings[i],preserved_join,aggregate_lineage,window_lineage,composite_aggregate))
+        if(const auto key=retained_source_key(root,bindings[i],preserved_join,aggregate_lineage,window_lineage,composite_aggregate,dedup_lineage))
             if (!source_port || key->port == *source_port) result.push_back({static_cast<uint32_t>(i),*key});
     return result;
 }
@@ -1794,6 +1804,15 @@ NativeFragment serialize_native_composite_window_fragment(d::Connection &connect
         "composite Window requires a complete supported partition tuple");
     result.composite_window_keys=true;
     return result;
+}
+
+void attach_native_dedup_lineage(NativeFragment &fragment,NativeLogicalPlan &plan) {
+    require(fragment.partitioning && fragment.composition && !fragment.ordered_distinct &&
+        (fragment.partitioning->scope==NativePartitionScope::HashDistinct || fragment.partitioning->scope==NativePartitionScope::HashSet) &&
+        !fragment.window && !fragment.join_keys && !fragment.any_join && !fragment.subqueries && !fragment.values && !fragment.generators &&
+        !fragment.topn && !fragment.range,"dedup lineage requires ordinary DISTINCT or Set");
+    fragment.output_lineage=retained_lineage(*plan.root,{},false,false,false,false,true);
+    require(!fragment.output_lineage.empty(),"dedup lineage has no visible original column");fragment.dedup_lineage=true;
 }
 
 void attach_native_window_lineage(NativeFragment &fragment,NativeLogicalPlan &plan) {
@@ -2111,7 +2130,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             std::optional<uint32_t> retained_port;
             if (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin)
                 retained_port=fragment.partitioning->broadcast->probe_port;
-            require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage,fragment.aggregate_lineage,fragment.window_lineage,fragment.composite_aggregate_lineage),
+            require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage,fragment.aggregate_lineage,fragment.window_lineage,fragment.composite_aggregate_lineage,fragment.dedup_lineage),
                 "native output lineage differs from actual computation");
         }
         rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);

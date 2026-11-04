@@ -16,6 +16,8 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
         (void)plan.output(output);
         require(ordinary_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             ordinary_hash_window(node) ||
+            (node.kind()==PhysicalNodeKind::Distinct && dynamic_cast<const DistinctNode &>(node).parameters().hash.has_value()) ||
+            (node.kind()==PhysicalNodeKind::SetOperation && dynamic_cast<const SetOperationNode &>(node).parameters().hash.has_value()) ||
             (node.kind() == PhysicalNodeKind::HashPartitionedJoin &&
              dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&

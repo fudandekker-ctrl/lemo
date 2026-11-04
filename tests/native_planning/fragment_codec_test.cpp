@@ -927,6 +927,64 @@ void composite_distinct_contracts() {
     require(found,"Distinct fallback fixture lost operator");
 }
 
+void dedup_lineage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource left{1,"dedup-left",{{7,"k",{},true},{9,"v",{},true}}};auto right=left;right.port=2;right.identity="dedup-right";
+    for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
+    for(unsigned mode=0;mode<5;++mode) {
+        const std::string operation=mode==1?" INTERSECT ALL ":mode==2?" EXCEPT ALL ":mode==3?" INTERSECT ":" EXCEPT ";
+        auto plan=plan_native_query(owner,parse(owner,mode==0?"SELECT DISTINCT v,k FROM "+native_source_function(1)+"()":
+            "SELECT v,k FROM "+native_source_function(1)+"()"+operation+"SELECT v,k FROM "+native_source_function(2)+"()"));
+        if(mode) {
+            while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
+                require(plan.root->children.size()==1,"Set lineage fixture lost operation");auto child=std::move(plan.root->children.front());plan.root=std::move(child);
+            }
+            plan.types=plan.root->types;
+        }
+        auto fragment=mode?serialize_native_composite_set_fragment(owner,plan):serialize_native_composite_distinct_fragment(owner,plan);
+        attach_native_dedup_lineage(fragment,plan);
+        auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto sources=mode?std::vector<NativeTaskSource>{left,right}:std::vector<NativeTaskSource>{left};
+        const auto task=native_task_fragment(fragment,sources,schema);
+        require(task.format_version==63 && native_task_protocol(task)==74 && task.output_lineage.size()==2 &&
+            task.output_lineage.front().source==NativeHashKey{1,9},"dedup output lost original left-column identity");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
+        auto wrong=task;wrong.output_lineage.front().source.field=7;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"lineage");
+        wrong=task;wrong.output_lineage.clear();fails([&]{validate_native_task_fragment(wrong);},"dedup lineage");
+        wrong=task;wrong.format_version=mode?59:57;fails([&]{validate_native_task_fragment(wrong);},"composite");
+        if(mode) {
+            wrong=task;wrong.output_lineage.front().source.port=2;
+            fails([&]{validate_native_task_fragment(wrong);},"dedup lineage");
+        }
+    }
+    {
+        d::DuckDB wide_db(nullptr),wide_remote(nullptr);d::Connection wide(wide_db),wide_receiver(wide_remote);
+        NativeFragmentSource a{1,"dedup-wide-left",{"k","v"},{d::LogicalType::HUGEINT,d::LogicalType::BIGINT}};
+        auto b=a;b.port=2;b.identity="dedup-wide-right";
+        for(const auto &source:{a,b})register_native_fragment_source(wide,source);
+        NativeTaskSource wa{1,a.identity,{{7,"k",{TypeKind::Uuid},true},{9,"v",{},true}}};auto wb=wa;wb.port=2;wb.identity=b.identity;
+        for(bool set:{false,true}) {
+            auto graph=plan_native_query(wide,parse(wide,set?"SELECT k,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT k,v FROM "+native_source_function(2)+"()":
+                "SELECT DISTINCT k,v FROM "+native_source_function(1)+"()"));
+            if(set)while(graph.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT) {
+                require(graph.root->children.size()==1,"wide Set fixture lost operation");auto child=std::move(graph.root->children.front());graph.root=std::move(child);
+            }
+            graph.types=graph.root->types;auto encoded=serialize_native_fragment(wide,graph);attach_native_dedup_lineage(encoded,graph);
+            auto storage=graph.types;for(auto &type:storage)type=native_boundary_storage_type(type);
+            auto schema=native_intermediate_schema(storage);for(size_t i=0;i<schema.size();++i)schema[i].name=encoded.names[i];
+            const auto task=native_task_fragment(encoded,set?std::vector<NativeTaskSource>{wa,wb}:std::vector<NativeTaskSource>{wa},schema);
+            require(task.state_codec && task.partitioning.keys.size()==(set?2u:1u) && task.output_lineage.size()==2,
+                "wide payload lost legal scalar-route output proof");
+            (void)restore_native_task_plan(wide_receiver,task);
+        }
+    }
+    auto ordered=plan_native_query(owner,parse(owner,"SELECT DISTINCT ON(k,v) k,v FROM "+native_source_function(1)+"()"));
+    auto encoded=serialize_native_ordered_distinct_fragment(owner,ordered,true);
+    fails([&]{attach_native_dedup_lineage(encoded,ordered);},"ordinary DISTINCT or Set");
+}
+
 void window_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1299,6 +1357,7 @@ int main() {
         codec_lineage_contracts();
         composite_window_contracts();
         window_lineage_contracts();
+        dedup_lineage_contracts();
         composite_distinct_contracts();
         composite_set_contracts();
         codec_window_contracts();

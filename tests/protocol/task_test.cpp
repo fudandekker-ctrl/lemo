@@ -341,6 +341,27 @@ int main() {
                     bad=partial;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
                 }
             }
+            for(bool set:{false,true})for(bool tuple:{false,true}) {
+                auto dedup=identity;dedup.format_version=63;dedup.composition=true;dedup.set_operations=set;
+                const auto left=dedup.sources.front();const NativeHashKey key{left.port,left.schema.front().id};
+                std::vector<NativeHashKey> keys{key};if(tuple)keys.push_back(key);
+                if(set) {
+                    auto right=left;right.port=left.port+1;right.identity="dedup-right";dedup.sources.push_back(right);
+                    const auto width=keys.size();for(size_t i=0;i<width;++i)keys.push_back({right.port,key.field});
+                }
+                dedup.partitioning={set?NativePartitionScope::HashSet:NativePartitionScope::HashDistinct,keys};
+                dedup.output_lineage={{dedup.output_schema.front().id,key}};
+                auto selected=task;selected.native_fragment=dedup;TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{left.port,{0}}};
+                if(set){selected.inputs.push_back(empty);selected.input_ports.push_back({dedup.sources.back().port,{1}});}
+                require(native_task_protocol(dedup)==74 && !task_protocol_compatible(selected,73),"dedup proof accepted old Worker");sparse_roundtrip(selected);
+                std::vector<NativeExecutionRegionInput> inputs;for(const auto &source:dedup.sources)inputs.push_back({source.port,0,source.port,{}});
+                auto region=make_native_region({{{1,dedup,inputs}}},dedup.sources);require(native_task_protocol(region)==74,"region hid dedup proof");
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"dedup protobuf roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 74").size(),"CSPARK_TASK 73");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=dedup;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=dedup;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for(auto scope:{NativePartitionScope::HashAggregate,NativePartitionScope::PartialAggregate,NativePartitionScope::PartialGroups}) {
                 auto aggregate=identity;aggregate.format_version=62;aggregate.state_codec=scope==NativePartitionScope::PartialAggregate;
                 const NativeHashKey key{aggregate.sources.front().port,aggregate.sources.front().schema.front().id};
