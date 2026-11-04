@@ -11,6 +11,10 @@ struct AdaptiveOptimizationOptions {
     bool broadcast = true;
     bool skew = true;
     uint64_t target_bytes = 64ULL * 1024 * 1024;
+    // Planning capacity, supplied from the scheduler's live eligible registrations.
+    // Busy slots still count; this is not a resource reservation or free-slot count.
+    uint32_t coalesce_parallelism = 1;
+    uint64_t coalesce_min_bytes = 1024 * 1024;
     uint64_t broadcast_bytes = 1024 * 1024;
     uint64_t replication_bytes = 256ULL * 1024 * 1024;
     uint32_t skew_factor = 5;

@@ -63,6 +63,8 @@ public:
     // Caller holds lock_state() (or owns a quiescent Query). Capability only:
     // occupied slots do not disqualify a compatible live registration.
     bool supports_task_locked(const TaskSpec &spec) const;
+    // Live schedulable capacity, including occupied slots; caller holds lock_state().
+    uint32_t default_parallelism_locked() const;
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
     // Fence selections and retire in-flight work for superseded Stage rounds.
