@@ -208,6 +208,16 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
     }
 }
 
+bool single_group_aggregate(const PhysicalNode &node) {
+    switch(node.kind()) {
+    case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;
+    case PhysicalNodeKind::PartialAggregate: return dynamic_cast<const PartialAggregateNode &>(node).parameters().groups.size()==1;
+    case PhysicalNodeKind::MergeAggregate: return dynamic_cast<const MergeAggregateNode &>(node).parameters().groups.size()==1;
+    case PhysicalNodeKind::FinalAggregate: return dynamic_cast<const FinalAggregateNode &>(node).parameters().groups.size()==1;
+    default: return false;
+    }
+}
+
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
     const bool broadcast_conversion = frozen.kind() == PhysicalNodeKind::HashPartitionedJoin &&
         selected.kind() == PhysicalNodeKind::BroadcastJoin;

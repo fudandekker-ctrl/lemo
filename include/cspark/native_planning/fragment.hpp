@@ -98,6 +98,7 @@ struct NativeFragment {
     std::vector<NativeOutputLineage> output_lineage;
     bool seeded_generator = false;
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
+    bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
     bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
     bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
     bool partitioned_subquery = false;
@@ -121,6 +122,7 @@ NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {});
+void attach_native_aggregate_lineage(NativeFragment &, NativeLogicalPlan &);
 NativeFragment serialize_native_hash_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_partitioned_subquery_fragment(duckdb::Connection &,NativeLogicalPlan &,uint32_t,const std::vector<uint32_t> &);
 NativeFragment serialize_native_ordered_distinct_fragment(duckdb::Connection &,NativeLogicalPlan &);

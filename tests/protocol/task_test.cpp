@@ -251,6 +251,23 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             for(bool codec:{false,true}) {
+                auto aggregate=identity;aggregate.format_version=54;aggregate.state_codec=codec;
+                const auto source=aggregate.sources.front().port,field=aggregate.sources.front().schema.front().id;
+                aggregate.partitioning={NativePartitionScope::HashAggregate,{{source,field}}};
+                aggregate.output_lineage={{aggregate.output_schema.front().id,{source,field}}};
+                const auto wire=encode_native_task_fragment(aggregate);
+                require(same_native_task_fragment(aggregate,decode_native_task_fragment(wire)) && native_task_protocol(aggregate)==65,"aggregate text capability roundtrip");
+                auto selected=task;selected.native_fragment=aggregate;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{source,{0}}};
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,aggregate,{{source,0,source,{}}}}}},aggregate.sources);
+                require(native_task_protocol(region)==65,"region hid aggregate output capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 65").size(),"CSPARK_TASK 64");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto bad=aggregate;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
+                bad=aggregate;bad.format_version=21;rejects([&]{validate_native_task_fragment(bad);});
+            }
+            for(bool codec:{false,true}) {
                 auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;
                 const auto left=tuple.sources.front();auto right=left;right.port=left.port+1;right.identity="tuple-right";
                 tuple.sources.push_back(right);

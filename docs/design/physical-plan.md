@@ -31,6 +31,8 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 <a id="分区非等值-inner-join"></a>
 ### 分区非等值与任意条件 Join
 
+普通单组键聚合可保留已有 Hash 输出保证，前提是输入路由键就是该组键且输出保留相同值身份、类型、比较域及完整桶域。组内聚合不移动输入桶，Partial 不凭局部哈希表推断全局 Hash。是否省略后续 Exchange 仍由独立复用选择决定；首批消费者为同键 Hash Join，原生聚合输出证明和关闭回退边界见[Hash 沿用](../reference/optimizer-framework.md#已有单键-hash-分区利用)。
+
 `PartitionedNestedLoopJoinNode`（O29）让保留侧沿已有 RDD 分区域执行，另一侧完整复制；Right 交换 streamed/build 角色。Inner/Cross、Left/Right、Semi/Anti 与 Full 分解的精确合同、上游依据及容量差异见[非等值与任意条件 Join](#非等值与任意条件-joindistinct-on)。原生 codec 重证实际类型、来源和角色，全图拒绝 streamed 桶重复、build 缺块或角色交换。原有格式20/Task29仍限于普通非等值 Inner；扩展能力通过独立格式和 Task 门禁接入，见[Task 协议](../reference/protocols/task.md)。恢复、取消及 Attempt 选择权威不变，不能由此推断跨 Join 融合或巨大 build 状态问题已经解决。
 
 普通确定性 INNER/CROSS 可选择双侧分区配对（`cartesian`）：输出域为父分区数 P×Q，按父域顺序用除法/取余定位左右输入，支持非连续父分区编号。两侧要求 Any/PerPartition，输出不继承 keyed layout 或顺序。可选优化器在右侧已有大小估计且满足自动广播门限时保留完整复制；显式 BroadcastRight 也保留旧路径，禁用自动广播或估计未知时采用配对。任务数沿用 10000 上限，超出明确拒绝，不放宽容量限制。LEFT/RIGHT/FULL/SEMI/ANTI 不进入配对。

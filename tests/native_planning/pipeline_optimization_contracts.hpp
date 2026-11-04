@@ -1,3 +1,70 @@
+// Ordinary one-key aggregate output can feed the same-key Hash Join directly.
+void verify_aggregate_hash_reuse(const TableCatalog &tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    namespace p=physical;
+    for(bool states:{false,true}) for(unsigned shape=0;shape<3;++shape) {
+        const bool aliases=shape==1,computed=shape==2;
+        auto query=test::join_query_fixture(tables,"l","r",NativeJoinKind::Inner,aliases);
+        auto joined=query.native_blocks.front();
+        auto aggregate=test::scan_query_fixture("l",tables.at("l")).native_blocks.front();
+        const auto key=bind_column(1,aggregate.inputs.front().alias,aggregate.inputs.front().schema,"k");
+        aggregate.aggregation=true;aggregate.groups={key};aggregate.aggregates={{"count_star",{}, {}}};
+        const std::string name=aliases?"renamed_key":"k";
+        aggregate.projections={{name,key},{"n",test::aggregate_reference({},1,false)}};
+        aggregate.output_schema={{1,name,{},true},{2,"n",{},false}};
+        joined.inputs.front()={0,1,"g",aggregate.output_schema};
+        const auto group_key=bind_column(1,"g",aggregate.output_schema,name);
+        const auto count=bind_column(1,"g",aggregate.output_schema,"n");
+        const auto right_key=bind_column(2,joined.inputs[1].alias,joined.inputs[1].schema,"k");
+        const auto value=bind_column(2,joined.inputs[1].alias,joined.inputs[1].schema,"v");
+        const auto join_key=computed?arithmetic_expression(ExpressionKind::Add,group_key,integer_expression(1)):group_key;
+        joined.joins.back().condition=test::join_key_fixture(join_key,right_key,aliases);
+        joined.projections={{"k",group_key},{"n",count},{"v",value}};
+        joined.output_schema={{1,"k",{},true},{2,"n",{},false},{3,"v",{},true}};
+        query.native_blocks={aggregate,joined};query.native_root=2;
+        const auto right="read_parquet("+sql_string(tables.at("r").files.front().string())+")";
+        const auto sql="SELECT g.k,g.n,r.v FROM (SELECT k,count(*) n FROM "+left+" GROUP BY k) g JOIN "+right+
+            " r ON "+std::string(computed?"g.k+1":"g.k")+(aliases?" IS NOT DISTINCT FROM ":"=")+"r.k";
+        auto expected=rows(db,sql);std::sort(expected.begin(),expected.end());
+        size_t previous_exchanges=0;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.auto_broadcast=false;options.state_aggregates=states;
+            options.reuse_hash_partitioning=enabled;options.exchange_reuse=false;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            const auto proof=expand_native_execution_regions_for_validation(plan);
+            size_t exchanges=0;bool lineage=false;
+            for(const auto &stage:plan.stages)exchanges+=stage.exchanges.size();
+            for(const auto &stage:proof.stages)lineage|=stage.native_fragment->format_version==54;
+            if(!enabled)previous_exchanges=exchanges;
+            else if(computed) check(exchanges==previous_exchanges && !lineage,"computed Join key incorrectly inherited aggregate Hash");
+            else check(exchanges+1==previous_exchanges && lineage,"aggregate output retained a redundant Hash Exchange");
+            check(enabled || !lineage,"disabled reuse emitted aggregate lineage");
+            const auto label="aggregate-hash-"+std::to_string(states)+"-"+std::to_string(shape)+"-"+std::to_string(enabled);
+            test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+            const auto output=coordinator.execute(plan);
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");std::sort(actual.begin(),actual.end());
+            check(actual==expected,"aggregate Hash reuse changed NULL/duplicate/alias result");
+            if(enabled && !computed) {
+                const auto found=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==54;});
+                check(found!=proof.stages.end(),"missing aggregate proof stage");
+                const auto &fragment=*found->native_fragment;
+                check(native_task_protocol(fragment)==65,"aggregate proof lost Task65");
+                const auto wire=encode_plan(plan,"aggregate-proof");
+                (void)decode_plan(wire,"aggregate-proof");
+                auto reject=[&](auto mutate,const char *message) {
+                    auto bad=proof;auto &stage=*std::find_if(bad.stages.begin(),bad.stages.end(),[&](const auto &stage){return stage.id==found->id;});
+                    mutate(stage);bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}check(rejected,message);
+                };
+                reject([](auto &stage){stage.native_fragment->output_lineage.clear();},"aggregate accepted missing output proof");
+                reject([](auto &stage){stage.tasks.front().partition_id=999;},"aggregate accepted foreign bucket identity");
+                if(found->tasks.size()>1)reject([](auto &stage){stage.tasks.pop_back();},"aggregate accepted missing bucket owner");
+            }
+        }
+    }
+}
+
 // Included inside the physical pipeline fixture namespace.
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {

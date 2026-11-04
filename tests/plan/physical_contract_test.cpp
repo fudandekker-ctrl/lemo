@@ -516,6 +516,38 @@ void mapped_columns_contract() {
             "public mapping overwrote an internal nonnull proof");
     }
 }
+void aggregate_retained_hash_contract() {
+    const auto fields=columns(1,true);
+    p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type},{fields[0].comparison}};
+    p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;
+    input.partitioning.partitions=3;input.partitioning.hash=hash;
+    input.partitioning.keys={{{p::NodeId(1),0},0,fields[0].value}};
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::InputPort port;port.producer={p::NodeId(1),0};port.columns=fields;port.bindings={{0,0,fields[0].value}};
+    p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),fields}},{region},{}};
+    p::AggregateSpec spec;spec.computation=region;spec.groups=input.partitioning.keys;spec.hash=hash;spec.buckets=3;
+    p::CompleteAggregateNode complete(description,spec);
+    auto result=complete.derive_output_properties({{0,input}}).at(0);
+    check(result.partitioning.kind==p::PartitioningKind::Hash && result.partitioning.partitions==3 &&
+        result.partitioning.keys.front().output==p::OutputRef{p::NodeId(3),0},"complete aggregate lost existing Hash");
+    p::PartialAggregateNode partial(description,spec);
+    check(partial.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Hash,"partial aggregate lost existing Hash");
+    auto different_count=input;different_count.partitioning.partitions=4;
+    check(partial.derive_output_properties({{0,different_count}}).at(0).partitioning.partitions==4,"aggregate rewrote actual bucket count");
+    auto different_hash=input;different_hash.partitioning.hash->algorithm="another_hash";
+    rejects([&]{(void)complete.derive_output_properties({{0,different_hash}});},"aggregate ignored incompatible Hash contract");
+    p::OutputProperties unknown;
+    check(partial.derive_output_properties({{0,unknown}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"partial aggregate manufactured Hash");
+    auto grouped=input;grouped.partitioning.bucket_groups={{0,{0,1}}};
+    check(partial.derive_output_properties({{0,grouped}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"aggregate accepted grouped bucket reuse");
+    auto changed=description;changed.outputs.front().columns.front().value=p::ValueId(99);
+    p::CompleteAggregateNode missing(changed,spec);
+    check(missing.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"aggregate retained deleted key");
+    changed=description;changed.outputs.front().columns.front().comparison.collation="different";
+    p::CompleteAggregateNode comparison(changed,spec);
+    check(comparison.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"aggregate retained changed comparison");
+}
+
 void retained_hash_contract() {
     const auto fields = columns(1,true);
     p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",

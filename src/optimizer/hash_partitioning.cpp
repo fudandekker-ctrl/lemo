@@ -9,7 +9,7 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
         const auto &node = *entry.second;
         const bool join = node.kind() == PhysicalNodeKind::HashPartitionedJoin;
         if (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size()==1) result.consumers.insert(node.id());
-        if (node.kind() == PhysicalNodeKind::PartitionLocal ||
+        if (single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size() == 1 &&
              dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&

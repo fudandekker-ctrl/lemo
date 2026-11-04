@@ -101,7 +101,7 @@ struct NativePlanningSession::Impl {
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
         bool window_group_limit = false;
-        bool partial_groups = false, composite_join_keys = false;
+        bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeOffsetContract> offset;
@@ -198,6 +198,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
         else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
         else fragment = serialize_native_fragment(encoding, body);
+        if(program->aggregate_lineage) attach_native_aggregate_lineage(fragment,body);
         if (program->single_domain) fragment.partitioning = NativePartitionContract{};
         auto result = native_task_fragment(fragment, program->sources, program->output_schema);
         return result;
@@ -2919,7 +2920,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             }
             require(request.partition_keys==expected,"set request changed selected partition keys");
         }
-        program->hash_lineage = request.hash_lineage;
+        program->aggregate_lineage = request.hash_lineage && request.selected_node && p::single_group_aggregate(*request.selected_node);
+        program->hash_lineage = request.hash_lineage && !program->aggregate_lineage;
         program->composite_join_keys=(request.kind==p::PhysicalNodeKind::HashPartitionedJoin ||
             request.kind==p::PhysicalNodeKind::BroadcastJoin) && request.partition_keys.size()>2;
         program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();
