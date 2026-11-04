@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/native_planning/fragment.hpp"
+#include <duckdb/common/types/data_chunk.hpp>
 
 namespace cspark {
 // Private Shuffle storage views of native columns; no per-value serde.
@@ -10,6 +11,16 @@ bool native_value_codec_type(const duckdb::LogicalType &type);
 duckdb::LogicalType native_boundary_storage_type(const duckdb::LogicalType &type);
 inline constexpr const char *native_boundary_metadata_key = "cspark.native_io.v1";
 std::string native_boundary_metadata(const std::vector<duckdb::LogicalType> &types);
+// Reuses wrapper/type descriptors only. Each owned conversion buffer is fresh;
+// previously referenced batches keep their original buffers.
+class NativeBoundaryEncoder {
+public:
+    duckdb::DataChunk &encode(duckdb::DataChunk &input);
+private:
+    bool prepared_=false;
+    duckdb::vector<duckdb::LogicalType> native_types_,storage_types_;
+    duckdb::DataChunk output_;
+};
 // Verifies full types (function/arguments included) and build once per file.
 class NativeBoundaryDecoder {
 public:
@@ -18,8 +29,9 @@ public:
     // Projection shares the already verified identity; no file metadata serde.
     NativeBoundaryDecoder project(const std::vector<uint64_t> &columns) const;
     duckdb::unique_ptr<duckdb::DataChunk> decode(duckdb::DataChunk &input) const;
+    void decode_into(duckdb::DataChunk &input,duckdb::DataChunk &output) const;
 private:
-    std::vector<duckdb::LogicalType> types_;
+    std::vector<duckdb::LogicalType> types_,storage_types_;
     bool verified_ = false;
 };
 std::string native_value_type_identity(const duckdb::LogicalType &type);

@@ -206,6 +206,12 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     require(reloaded && reloaded->blocks[0].downloaded,"unpersist made broadcast invalid");
     auto next=object;next.blocks[0].producer.attempt_id++;next.version=broadcast_version(task,next);
     auto disk=cache.acquire(task,next,budget,memory,[]{});
+    {
+        auto alias=cache.acquire(task,next,budget,memory,[]{});
+        require(disk && alias && disk->blocks[0].physical_identity==alias->blocks[0].physical_identity &&
+            disk->blocks[0].physical_identity!=reloaded->blocks[0].physical_identity,
+            "disk broadcast lost shared physical identity or aliased another version");
+    }
     require(disk && !disk->blocks[0].memory && !disk->blocks[0].path.empty(),"memory pressure did not use shared disk");
     auto disk_again=cache.acquire(task,next,budget,memory,[]{});
     require(disk_again && disk_again->blocks[0].path==disk->blocks[0].path,"disk broadcast was downloaded twice");

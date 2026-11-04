@@ -11,7 +11,13 @@
 
 GlobalRank 独立物理规格冻结阶段、数据宽度、函数/NTILE 常量、完整排序键及计算类型。格式47/48 对应 Task58/59，空块外层能力取与计算能力的最大值，不能降级到 Task57；Worker 重建固定阶段模板并核对实际原生树、来源、表达式、回调、帧和类型。执行计划还校验摘要完整覆盖、分区身份、同一物化来源与 Range 顺序。阶段间禁止流水线融合，不准计算变体、表输出或部分文件范围读取。
 
-滑动/累计聚合帧、带显式排序且依赖顺序的聚合、不可合并聚合、DISTINCT 窗口聚合、动态/NULL/非正 NTILE 和未证明的键/求值形态保留原路径。特别是没有把普通全局 Window 的 Single 要求改成 RowLocal。未实现全局任意帧窗口。
+有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 新增逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
+
+LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值；Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
+
+具备原生状态导出/合并能力的累计/后缀聚合（UNBOUNDED PRECEDING 到 CURRENT ROW 或反向后缀）采用原生状态扫描：按唯一行位置或完整 peer 组导出原生聚合状态，owner 内以原生 combine_aggr Window 扫描，owner 摘要通过原生有序 combine_aggr 按坐标合并，只保留每分片一份状态，摘要前缀/后缀广播后由原生 combine/finalize 收尾，再按唯一位置/peer 身份与原数据分布式连接。ROWS 不混淆并列行位置；RANGE/GROUPS 不拆 peer。格式49、Task60 单独准入原生状态 Window，Worker 重新绑定 combine_aggr 并核对状态类型、直接输入、回调与 bind data；仍限 Single 或完整 HashWindow 域，旧格式不接纳状态 Window。
+
+带偏移的无界累计帧、带数值/日历偏移的 RANGE、带显式排序且依赖顺序的整分区聚合、不可合并整分区聚合、动态/NULL/非正 NTILE 和未证明的键/求值形态保留原路径。DISTINCT 窗口聚合及 IGNORE NULLS 尚非当前 PG 前端支持面，不能归类为已有 SQL 的单机分布式缺口。特别是没有把普通全局 Window 的 Single 要求改成 RowLocal。未声称支持全局任意帧窗口，带偏移 RANGE 及动态边界仍需单独证明。
 
 ## 实际检查的上游依据
 
@@ -19,7 +25,10 @@ DuckDB **v2.0.0**，本地固定源包 SHA256 `7e89053255046bfb26afbd7f524a2fb84
 
 - `src/function/window/window_rank_function.cpp` 与 `window_rownumber_function.cpp`：peer、rank、dense_rank、percent_rank、cume_dist、NTILE 的编号语义；浮点转换顺序与整数除法/余数桶分配均保留。
 - `src/function/window/window_aggregate_function.cpp`、`window_aggregate_states.cpp`、`window_segment_tree.cpp`：整分区常量聚合与帧状态由原生窗口实现负责。
+- `src/function/aggregate/sorted_aggregate_function.cpp::FunctionBinder::BindSortedAggregate` 与 `window_segment_tree.cpp::WindowSegmentTreePart`：原生有序聚合与 order-sensitive 左右段状态合并。owner 摘要由已完整合并的坐标状态按原坐标排序生成，不能任意合并来自不同文件的 order-sensitive owner 部分状态。
 - `src/function/scalar/system/aggregate_export.cpp`：原生状态导出、合并与最终化；BoundWindow 序列化没有可直接借用的 EXPORT_STATE 模式恢复，因而不向窗口内核强塞该模式。
+- `src/function/window/window_value_function.cpp::LeadLagIndex`：固定正/负偏移与溢出饱和处理；`src/function/scalar/create_sort_key.cpp::CreateSortKeyBind`：完整多列排序修饰和原生有序键；`test/sql/window/test_window_rows.test` 的有限 ROWS 边界。
+- `src/common/types.cpp::LogicalType::WithExtensionInfo` 与 `src/include/duckdb/common/extension_type_info.hpp`：扩展属性是无序映射。类型身份对这些属性执行确定顺序重建后仍使用原生序列化，完整保留 modifiers/属性，并验证原生类型等价，避免 Copy/Deserialize 的属性排列变化误报类型不同；不跳过比较或存储校验。
 - `src/planner/expression/bound_window_expression.cpp`：完整 Window 规格与 Copy/Equals。
 - `test/sql/window/test_rank.test`、`test_dense_rank.test`、`test_rank_orderby.test`、`test_ntile.test`、`test_empty_frames.test`、`test_window_constant_aggregate.test`。
 
@@ -33,10 +42,14 @@ Spark **v4.0.1** 官方源文件：
 
 ## 验证
 
-合并主线后的交付验证：`20261104T052131Z-63a0a309` 中 14 项通过：Task 协议、typed_execution、原生片段、全局窗口、物理/分布合同、已有排序/聚合状态/分区窗口/COUNT、Worker Shuffle、Registry 与模块边界。文档检查的6个契约测试通过，276份 Markdown 无错误或待复核提示。新增 PG 场景的 NULL NTILE 测试最初误用 bigint 参数，前端在函数解析阶段拒绝；改为 PG 的 integer 参数后，仅补跑 `pg_global_windows`，报告 `20261104T052445Z-33adb82b` 通过，不重跑已通过的引擎检查。
+本批代码在三分区、双 Worker 环境对照固定 DuckDB，未运行性能或上游完整套件，迭代期间没有同步主线。
 
-`native_global_windows` 的9个场景对照固定 DuckDB，覆盖整分区 COUNT/SUM、私有宽整数收尾、空/全 NULL 输入和有序/无序排名；同时检查四阶段选择、Worker 公式篡改拒绝及摘要/数据/顺序来源。Task 协议覆盖四个阶段、格式47/48、sparse 标志、文本/protobuf/共享快照往返及降级拒绝。PG 的19个场景分别检查前端结果与三分区、双 Worker 原生执行，包括 FILTER、全帧排序、并列/分数排名、NTILE 大桶/动态/NULL、聚合与排名混用、过滤消费者、空/单行与滑动帧保留路径。性能、上游完整套件和未准入窗口算法不属于本次验证范围。
+- `20261104T065124Z-564e92f3`：PG 全局窗口33个场景、模块边界与文档检查通过。覆盖有限 ROWS、空帧、排除当前行、GROUPS/TIES、当前 RANGE peer、SUM/COUNT/FILTER 前缀、MIN/MAX 后缀、AVG 与 GROUPS 后缀、固定/动态/NULL/负/零导航偏移及默认值，并实际检查分布式阶段能力，不只比较单机结果。
+- `20261104T064858Z-ac774392`：原生窗口27个场景及 PG 窗口通过，含原始排名、空输入/全 NULL、有限帧与原生状态前缀/后缀；状态 Window 叶子精确展开检查两阶段、Task60 与旧格式拒绝。最终导航查找路径由上一份 PG 报告覆盖。
+- `20261104T064048Z-86042a1f`：native_state_codec、Task 协议及原生窗口通过。状态类型复制/反序列化身份保持、不同函数属性不得共享身份；状态 Window 的文本/protobuf/不可变快照往返、sparse 包装、能力降级拒绝通过。该报告中 PG 停在融合后格式的测试断言，已按实际 Task 能力修正，并由后续 PG 执行报告补齐。
+- `20261104T064323Z-39ed3dc0`：原生聚合状态、片段 codec、typed_execution 与模块边界通过，覆盖规范化类型身份的已有交互；PG 的 order-sensitive AVG 准入缺口随后由原生有序 owner 摘要修复并补验。
+- `20261104T063045Z-34923e95`：Registry、Worker Shuffle、物理/分布合同与序列场景通过，复用这些不受后续 Window 内部构造影响的证据。序列含固定范围、投影 seed、表达式 seed、负步长、空/NULL、ordinality、极值端点、聚合消费者与双 Worker 执行。
 
-最终 push 前同步主线的文件生命周期、私有输入别名复用及不可变计算缓存变更后，仅补验直接受影响的 `native_global_windows` 与 `pg_global_windows`；报告 `20261104T052829Z-309c86b4` 两项通过，其余验证复用上述结果。
+初次验证的用例问题（公开 SUM 收尾、PG 不接纳列运算的序列参数、融合后的格式断言）和状态身份顺序/owner 摘要顺序问题均已修正；新增类型身份夹具的编译错误在运行前修复。没有通过扩大 wire 输入数或放松 Window 完整域校验消除失败。
 
-push 的快进检查又遇到主线并发更新；最终同步保留排名原有 Task 上下文绑定，OFFSET 使用主线新增的证明后常量绑定。排名路径语义未改，复用上述执行证据；最终同步只补构建与静态检查，不再次运行引擎回归。
+当前并未证明全局任意帧、数值/日历偏移 RANGE、带偏移的无界累计帧、任意 FIRST/LAST/NTH 全局帧或含可失败/易变参数的改写。已支持 SQL 的剩余形态保留原合法路径；前端尚未支持的 DISTINCT/IGNORE NULLS 窗口另行归类。

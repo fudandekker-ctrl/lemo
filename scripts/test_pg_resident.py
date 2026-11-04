@@ -889,6 +889,8 @@ print(json.dumps(result))
             scenarios=[
                 ('seed_rows','SELECT id,generate_series(1,3) AS v FROM business.items',True),
                 ('seed_negative','SELECT id,generate_series(5,-2,-3) AS v FROM business.items',True),
+                ('seed_expression','SELECT id,generate_series(CASE WHEN 1=1 THEN 2 ELSE 4 END,20,2) AS v FROM business.items',True),
+                ('seed_expression_reverse','SELECT id,generate_series(20,COALESCE(NULL::integer,2),-3) AS v FROM business.items',True),
                 ('wide_seeds','SELECT k,n,generate_series(1,2) AS v FROM (SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5) q',True),
                 ('seed_empty','SELECT id,generate_series(5,1,1) AS v FROM business.items',True),
                 ('seed_null','SELECT id,generate_series(NULL::bigint,3) AS v FROM business.items',True),
@@ -1412,7 +1414,21 @@ print(json.dumps(result))
                 ('rank_empty','SELECT id,RANK() OVER (ORDER BY id) AS n FROM business.items WHERE id<0'),
                 ('aggregate_singleton','SELECT id,SUM(amount) OVER () AS n FROM business.items WHERE id=1'),
                 ('fraction_singleton','SELECT id,PERCENT_RANK() OVER (ORDER BY id) AS p,CUME_DIST() OVER (ORDER BY id) AS c FROM business.items WHERE id=1'),
-                ('sliding_retained','SELECT id,SUM(amount) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items'),
+                ('sliding','SELECT id,SUM(amount) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items'),
+                ('bounded_both','SELECT id,MIN(amount) OVER (ORDER BY amount DESC NULLS FIRST,id ROWS BETWEEN 2 PRECEDING AND 3 FOLLOWING) AS n FROM business.items'),
+                ('bounded_empty','SELECT id,COUNT(*) OVER (ORDER BY id ROWS BETWEEN 4 FOLLOWING AND 2 FOLLOWING) AS n FROM business.items'),
+                ('bounded_exclude','SELECT id,SUM(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING EXCLUDE CURRENT ROW) AS n FROM business.items'),
+                ('navigation','SELECT id,LAG(amount,4,-1) OVER (ORDER BY id) AS p,LEAD(amount,-2,-1) OVER (ORDER BY id) AS n FROM business.items'),
+                ('navigation_dynamic','SELECT id,LAG(amount,CASE WHEN active THEN 1 ELSE 3 END,-1) OVER (ORDER BY id) AS p,LEAD(amount,CASE WHEN active THEN NULL::integer ELSE -2 END,-1) OVER (ORDER BY id) AS n FROM business.items'),
+                ('navigation_null','SELECT id,LAG(amount,NULL::integer,-1) OVER (ORDER BY id) AS p,LEAD(amount,0,-1) OVER (ORDER BY id) AS n FROM business.items'),
+                ('bounded_groups','SELECT id,COUNT(*) OVER (ORDER BY amount%30 DESC NULLS FIRST GROUPS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS n FROM business.items'),
+                ('bounded_groups_ties','SELECT id,SUM(amount) OVER (ORDER BY amount%30 GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) AS n FROM business.items'),
+                ('bounded_range_peers','SELECT id,COUNT(*) OVER (ORDER BY amount%30 RANGE BETWEEN CURRENT ROW AND CURRENT ROW) AS n FROM business.items'),
+                ('cumulative_rows','SELECT id,SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s,COUNT(amount) FILTER(WHERE active) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS n FROM business.items'),
+                ('cumulative_suffix','SELECT id,MIN(amount) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS s,MAX(amount) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS m FROM business.items'),
+                ('cumulative_range','SELECT id,SUM(amount) OVER (ORDER BY amount%30 DESC NULLS FIRST) AS s,COUNT(*) OVER (ORDER BY amount%30 DESC NULLS FIRST) AS n FROM business.items'),
+                ('cumulative_groups','SELECT id,AVG(amount::double precision) OVER (ORDER BY amount%30 GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS s FROM business.items'),
+                ('bounded_values','SELECT id,FIRST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS f,LAST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS l,NTH_VALUE(amount,2) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS n FROM business.items'),
             ]
             records=[]
             for name,sql in scenarios:
@@ -1422,8 +1438,10 @@ print(json.dumps(result))
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                if name in ('rank_peers','fractional','row_number','ntile','unordered','all_peers','consumer','mixed_aggregate_rank'):
+                if name in ('bounded_groups','bounded_groups_ties','bounded_range_peers','sliding','bounded_both','bounded_empty','bounded_exclude','navigation','navigation_dynamic','navigation_null','bounded_values','rank_peers','fractional','row_number','ntile','unordered','all_peers','consumer','mixed_aggregate_rank'):
                     assert sum(line.startswith(('format 47 ','format 48 ')) for line in described.splitlines())>=4,(name,described)
+                if name.startswith('cumulative_'):
+                    assert sum(line=='required_task_protocol 60' for line in described.splitlines())>=2,(name,described)
                 output=execute_native(root/(name+'-distributed'),options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 observed=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()

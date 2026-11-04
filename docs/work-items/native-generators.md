@@ -82,3 +82,9 @@ TABLE_PARAMETER_FUNCTION与bind_operator：Binder先绑定完整seed SubqueryExp
 以上完成本批选定范围，不是全部旧能力矩阵、所有生成器类型、生产多机或容量验收。
 整体M2旧矩阵审计、M5/M6/M7及main合并前最终门槛仍保留。
 未迁移的SRF范围仍明确拒绝。
+
+## 动态 seed 的元素位置切片
+
+在已物化 seed 上用原生 HUGEINT 整数算术按元素位置拆为最多八个连续子区间，各子区间仍由 DuckDB v2.0.0 的同一个 generate_series 实现执行。原 seed 只构建一次，投影携带原输入字段、seed 身份和已消费位置；每 seed ordinality 加位置偏移，全局 ordinality 则按 seed/元素位置调用已有分布式编号。NULL、零步长、空方向与超出 BIGINT 编号域的参数交给原生 slice 0，其他切片为空。只准入原生规范参数/投影布局，不修改 seeded_generator 的完整输入和逐 seed 编号证明。
+
+本次补充实际读取固定 DuckDB v2.0.0 的 `src/function/table/range.cpp::GenerateRangeParameters`、`src/execution/operator/projection/physical_tableinout_function.cpp::Execute/GetOperatorState` 与 `src/planner/operator/logical_get.cpp::GetColumnBindings`：保留 inclusive 区间、原生参数错误和携带投影逐 seed 重置编号的语义。沿用已有 Spark RangeExec 元素位置拆分方向，不声称迁移 Spark 的运行时或恢复机制。验证见 `20261104T063045Z-34923e95` 的 pg_distributed_generators：16个场景通过，包含表达式 seed、逐 seed 投影、连续 ordinality、正/负方向、极值、空/NULL 与双 Worker。全局窗口/类型身份的后续修复不改变该序列制品路径；未证明的布局与前端参数形态仍保留原准入。

@@ -2632,6 +2632,17 @@ void union_local_contracts(const TableCatalog &tables) {
     check(fragment.format_version==23 && native_task_protocol(fragment)==32 && fragment.partitioning.scope==NativePartitionScope::UnionLocal,
         "multi-input Union lost its versioned local proof");
     check(encode_native_task_fragment(decode_native_task_fragment(encode_native_task_fragment(fragment)))==encode_native_task_fragment(fragment),"Union fragment codec changed proof");
+    {
+        auto declared = fragment;
+        declared.state_codec = true;
+        const auto decoded = decode_native_task_fragment(encode_native_task_fragment(declared));
+        check(decoded.state_codec, "Union lost column boundary capability on wire");
+        bool rejected = false;
+        try { duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+            (void)restore_native_task_plan(connection, decoded); }
+        catch (const std::exception &) { rejected = true; }
+        check(rejected, "Union trusted a forged column boundary capability");
+    }
     for(unsigned mode=0;mode<3;++mode) {
         auto bad=fragment;
         if(mode==0)bad.format_version=6;

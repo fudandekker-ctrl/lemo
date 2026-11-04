@@ -90,7 +90,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=59; value.remote_protocol=10; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=60; value.remote_protocol=10; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -790,7 +790,17 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                         };
                         runtime_inputs->add(index,std::move(input));
-                    } else spec.inputs[index].path=block.path;
+                    } else {
+                        auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                        input->physical_identity=block.physical_identity;
+                        input->bytes=entry->execution->request.files.at(index).bytes;
+                        input->local.file=block.path;input->local.bytes=input->bytes;input->local.hold=block.hold;
+                        input->check_cancelled=check_input;
+                        input->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        runtime_inputs->add(index,std::move(input));
+                    }
                     cached_inputs.insert(index);broadcast_leases.push_back(std::move(block));
                 }
             }

@@ -101,9 +101,9 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 |---|---|---|
 | ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 全局外层操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
-| Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 全输入连续 ordinality 且不是可切分单种子常量范围时仍完整域；动态/相关参数沿既有前端准入，不复制整个生成器 |
+| Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 规范物化 seed 可按元素位置切片，连续 ordinality 通过同源位置恢复；未证明布局保留完整域。动态/相关参数沿既有前端准入 |
 | GroupingSets 残余闭合状态图 | 默认 independent grouping-sets 已展开共享输入与独立分组分支；保守开关、静态展开预算外及未证明私有状态闭合域仍 Single | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
-| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；整分区可合并聚合和已证明排名采用显式分布式分解；其他无分区 Window 保留 AllTuples，见 [全局窗口](../work-items/native-global-window.md) |
+| 无 PARTITION BY Window、全局聚合最终合并、源无输入标量 | 必要全局语义或单种子；不等于原始输入都需要 Gather | 全局聚合先局部状态再合并已实现；整分区/累计可合并聚合、有限 ROWS/GROUPS/当前 peer 和已证明排名采用显式分布式分解；未证明无分区 Window 保留 AllTuples，见 [全局窗口](../work-items/native-global-window.md) |
 | 易变/可失败 ClosedEvaluation 与未证明类型域 | `SingleRegion` 的求值次数、错误、精确类型与来源保护 | 先建立需求/来源证明，不能以取消校验代替算法 |
 
 核对参考包括实际读取的 Spark v4.0.1 `limit.scala::CollectLimitExec`（局部候选再全局 offset）、`WindowExecBase::requiredChildDistribution`，以及 DuckDB v2.0.0 `limit_pushdown.cpp`（offset 与 volatile 限制）、`range.cpp` 的逐输入种子状态。该清单是源码范围核对，不声称通用分布式 Apply、范围生成器切分或任意 Window 已实现；对应未实现目标需要独立合同和验证，不能作为同一门禁放开。
@@ -112,7 +112,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 `GeneratorSpec.partitioned_seed` 只选择已经物化的单种子输入端口，每个种子行由且仅由其所属分区消费。输入为 PerPartition，RDD 沿该父分区域展开；输出不自动宣称 Hash 或顺序。Worker 格式41/Task51（带无损 codec 为42/Task52）从实际树重证唯一固定来源、固定三 BIGINT 内置 generate_series、参数/列/类型、投影映射及原生序号语义，不接纳任意 table function、Join、Window、子查询或混合能力。冻结 Spec 同时保护 seed 模式、分区域、函数身份、inclusive_end、结果类型与 ordinality 字段。
 
-DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子从1开始；不带载荷时在整个输入持续累加。前者可以逐种子分区，后者不能按文件/Task 随意重置，保留完整域。没有 ordinality 的内置整数序列可按种子独立展开。NULL、零步长、方向不匹配和有限求值的原生错误/空行规则不改变。
+DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子从1开始；不带载荷时在整个输入持续累加。前者可以逐种子分区；后者不能按文件/Task 随意重置，规范输入通过唯一 seed/元素位置恢复全局编号，未证明布局保留完整域。没有 ordinality 的内置整数序列可按种子独立展开。NULL、零步长、方向不匹配和有限求值的原生错误/空行规则不改变。
 
 对精确证明为单个 DummyScan 加纯常量投影链的常量序列，编译器按元素序号切分 `[0,count)`。使用 DuckDB HUGEINT 中间算术计算闭区间端点及正/负步长，保持末端不可整除、INT64_MIN/MAX 和空范围语义；总行数须符合既有有符号行数准入。每个分片仍由原生 range 执行，UnionAll 拼接袋；带序号时在局部1起始值上加精确的已消费元素数，恢复原单种子连续序号。保留原公开绑定/类型，为分片生成不同内部绑定。静态展开最多16片，且不超过请求分区数与实际行数；仅在全查询32个逻辑节点的静态展开预算内分配新分支，复杂查询保留原树，以保留既有128代理端口预算；没有新运行时状态、数据源协议或恢复权威。无法证明为单种子常量时不套用切片。
 
@@ -128,7 +128,9 @@ DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子�
 
 `GlobalRankSpec`/O33 明确 Local、Count、Prefix、Apply 四阶段。先按完整排序键建立 Range 顺序，Local 用原生窗口产生局部行号、排名、dense rank 与 peer 结束编号；Count 与 Apply 引用同一物化，Prefix 只汇总分区行数/组数。没有 ORDER BY 时按既有分区序列编号，并保持无序行袋语义。每阶段冻结函数、常量、类型与来源，Worker 重证固定模板，执行计划核对完整摘要、相同数据和排序域；不修改普通 Window 的完整域校验。格式47/48 与 Task58/59 隔离新能力。窗口本身不声明全局结果排序。
 
-源码依据、差异与范围见[全局窗口工作项](../work-items/native-global-window.md)。滑动/累计聚合帧、DISTINCT/不可合并聚合与未证明的动态形态仍走原路径；这不是任意 Window 的分布式实现。
+LAG/LEAD 可将全局编号偏移后通过分布式等值 Left Join 查找目标行，保留动态/NULL 偏移及默认值规则。有界 ROWS/GROUPS 与仅当前 peer 的 RANGE 通过完整逻辑 owner 分区及边界重叠输入执行；累计/后缀可合并聚合使用原生状态 Window、每 owner 状态摘要和按位置/peer 回接。状态 Window 为格式49/Task60，重绑证明原生状态类型与回调，不改变一般 Window 的完整输入要求。会话代理身份不占用单片段 wire 输入预算；编码后的每片段最多128输入限制保持不变。动态 seed 切片沿用同一物化源，原生参数与输出编号边界见生成器工作项。
+
+源码依据、差异与验证范围见[全局窗口工作项](../work-items/native-global-window.md)。带偏移 RANGE、动态帧及未证明的函数/求值形态仍走原路径；这不是任意 Window 的分布式实现。
 
 ### 有限 Limit、Offset 与中间排序
 
