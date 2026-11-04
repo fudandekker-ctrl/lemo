@@ -36,15 +36,13 @@ void task_runtime_contracts() {
     check(running->state()=="cancelled" && running->failed_input==3 && running->detail=="bad input",
         "cancellation lost fetch identity or terminal outcome");
     runtime.execution_exited_locked(*running);
-    check(runtime.active_locked().empty() && running->artifacts->cleanup_pending && runtime.receipts_locked().count(key),
+    check(runtime.active_locked().empty() && running->artifacts->cleanup_pending_locked() && runtime.receipts_locked().count(key),
         "execution exit discarded cleanup ownership or replay receipt");
     rejects([&] {runtime.forget_cleaned_locked(key);});
     check(!runtime.admit_locked(task,"canonical",gate,context).inserted,"terminal replay used new admission");
     // Reader/file lifetime remains independent of the execution slot. Failed
     // cleanup leaves artifacts attached and therefore cannot acknowledge removal.
-    running->artifacts->metadata_readers=1;
     rejects([&] {runtime.forget_cleaned_locked(key);});
-    running->artifacts->metadata_readers=0;
     running->artifacts.reset();runtime.forget_cleaned_locked(key);
     check(!runtime.receipts_locked().count(key),"successful cleanup retained receipt");
     gate.resource_ready=false;
@@ -103,7 +101,7 @@ void task_runtime_contracts() {
     TaskRuntime stopping;
     auto queued_stop=stopping.admit_locked(task,"shutdown",gate,context).entry;
     stopping.shutdown_locked();
-    check(queued_stop->state()=="cancelled" && queued_stop->artifacts->cleanup_pending && stopping.active_locked().empty(),
+    check(queued_stop->state()=="cancelled" && queued_stop->artifacts->cleanup_pending_locked() && stopping.active_locked().empty(),
         "shutdown lost queued cleanup responsibility");
     gate.stopping=true;
     rejects([&] {stopping.admit_locked(task,"shutdown",gate,context);});

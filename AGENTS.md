@@ -56,3 +56,6 @@ This file defines how agents work in this repository. Project architecture, inte
 
 - 用户说“跑 nightly test”时，按 [Nightly 流程](docs/testing/runner.md#nightly-测试与显式归档)执行 `python3 scripts/run_tests.py --nightly --list`、配置预检，再运行 `--nightly`。固定为 SF10、完整 99 SQL、双引擎、R0 预热及 R1–R3；不得用 4 条修复验证代替。默认使用仓库内置远程站点与驱动，无需每次另写脚本；配置或认证失效先报告缺项，不复用旧结果或擅自更换规模。
 - 跑完展示 `nightly.html`，报告 SQL 实际结果；运行成功不自动归档。只有用户明确说“保存 / 保留 / 归档”该次结果，才执行 `--retain-nightly <该次目录>`，纳入测试文档、历史和趋势。运行授权不包含保存授权；失败、预检、局部结果不伪装成完整 nightly。
+
+- Nightly 的测试启动授权不包含构建授权。默认 `--nightly` 只消费已核验的现成制品；缺少制品或源码不匹配时停止并说明，不自动编译。只有用户明确要求准备/构建才使用 `--nightly --prepare-only`。
+- 测试启动后必须保持本轮任务活跃，持续等待进程终态；约每 60 秒读取状态并在聊天中同步阶段、进度与异常，不能以“已启动”结束回复，不能让用户再询问进度。工具返回 session/cell ID 表示仍在运行，继续等待；不要用后台启动加最终回复替代跟进。完成或失败后主动核对实际结果、清理状态，打开报告并发送可点击的报告链接与结论；失败/中断也必须链接状态报告。不得用旧测试报告代替本次报告。只有用户明确要求脱离跟进时才交接运行。

@@ -6,7 +6,7 @@ Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与
 
 ## Worker 内部职责与依赖边界
 
-按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；结果保留、资源配置和 Task/Attempt 状态管理已分别拥有独立组件，`WorkerServer::Impl` 仍承担执行驱动、普通产物清理等组合职责，不能把目标表视为全部完成。
+按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；结果保留、资源配置、Task/Attempt 状态和普通产物生命周期已分别拥有独立组件，`WorkerServer::Impl` 仍承担执行驱动及查询/注册清理协调等组合职责，不能把目标表视为全部完成。
 
 | 职责 | 拥有的状态与决策 | 交接约束 |
 |---|---|---|
@@ -22,7 +22,7 @@ Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与
 
 保留新结果时，Task 所有者在已有状态锁内核验成功 Attempt 与完整 manifest，交出 `ResultSource`。该句柄持有源文件读者资格，提供锁外取消检查与锁内身份复核；结果模块完成摘要检查和硬链接/段提取后，在状态锁外销毁句柄。重复 hold 先核验既有租约，故普通 Task 已回收仍可重放成功 hold。已交付结果不随普通 Query 关闭或注册退役撤销。
 
-结果保留借用原 Worker 状态锁与清理互斥量，保留原维护线程和停止顺序；不同时重写锁模型。释放先撤销新传输读取，再等待既有传输读者退出，关闭游标并删除文件；删除失败保留记录与额度。游标打开及关闭均在状态锁外进行。资源配置与 Attempt 状态管理的边界分别见[资源配置控制器](#资源配置控制器的实现边界)和[Task/Attempt 运行时](#taskattempt-运行时与普通产物的交接)；普通产物清理、执行驱动及其余数据服务仍由原组合层协作。
+结果保留借用原 Worker 状态锁与清理互斥量，保留原维护线程和停止顺序；不同时重写锁模型。释放先撤销新传输读取，再等待既有传输读者退出，关闭游标并删除文件；删除失败保留记录与额度。游标打开及关闭均在状态锁外进行。资源配置与 Attempt 状态管理的边界分别见[资源配置控制器](#资源配置控制器的实现边界)和[Task/Attempt 运行时](#taskattempt-运行时与普通产物的交接)；普通产物由 [ArtifactLifecycle](#普通产物生命周期与清理交接) 管理，执行驱动与各所有者的清理协调仍由原组合层负责。
 
 源码依据为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 `lockForReading/lockForWriting/removeBlock` 和 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、移除须持写锁断言，以及 [TaskResultGetter.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 的间接结果获取、丢失处理和消费后删除。保留读者退出先于删除、结果载荷独立持有的约束；cspark 延续原显式租约、Parquet 文件和有界批次协议，不复制 JVM 锁、线程池或结果序列化。未执行上游测试。
 
@@ -113,12 +113,28 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 接纳、实际派发和退出分别推进：派发才增加执行计数；运行中取消只标记并中断对应连接，计算及辅助 I/O 退出后才释放执行占用。取消先于提交的标记仍保留原 120 秒窗口，预取消任务建立 cancelled 回执但不占槽或入队。CancelTask 不改写已发布成功；显式 Query 关闭和注册退役仍可标记其普通产物不可继续保留，终态本身不回退。服务侧状态通知沿原时点发出，继续共用 inventory/status 观察序号，运行时不建立第二条序号或状态通道。
 
-`AttemptArtifacts` 独立描述普通文件、输出元数据、元信息读者及暂存持有。运行时在执行退出或队列取消时请求清理；原 Worker 维护线程仍通过 CleanupClaim 在状态锁内撤销新读者、非阻塞取得清理资格，锁外进行缓存回收和文件 I/O。执行槽、文件/预算和去重回执分别退出：文件删除失败或读者未排空时保留产物记录及额度；仅普通产物确认退出后，清理所有者才调用运行时的回执回收接口。查询关闭在全部普通产物及缓存排空后确认完成，取消标记过期不能丢弃正在进行的清理责任。已交付结果继续由 ResultStore 独立持有，不随普通 Attempt 的执行占用一起释放。
+`AttemptArtifacts` 独立描述普通文件、输出元数据、元信息读者及暂存持有。运行时在执行退出或队列取消时请求清理；原 Worker 维护线程仍协调各所有者，通过 CleanupClaim 在状态锁内撤销新读者、非阻塞取得清理资格，缓存回收和 ArtifactLifecycle 的文件删除在锁外进行。执行槽、文件/预算和去重回执分别退出：文件删除失败或读者未排空时保留产物记录及额度；仅普通产物确认退出后，清理所有者才调用运行时的回执回收接口。查询关闭在全部普通产物及缓存排空后确认完成，取消标记过期不能丢弃正在进行的清理责任。已交付结果继续由 ResultStore 独立持有，不随普通 Attempt 的执行占用一起释放。
 
 本切片将队列状态收归运行时，但执行线程的创建、等待、执行适配及 join 次序保留在 Worker 组合层。DuckDB 仍拥有局部计算与资源；未添加 Task 数据编码或新的物化边界。
 
 上游核对为 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Executor.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/executor/Executor.scala)：launchTask 登记 runningTasks、消费 killMarks，killTask 处理先到取消，TaskRunner.run 的 finally 退出运行登记；并阅读 [ExecutorSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 中取消/FetchFailure 竞态与 numRunningTasks 退出、RUNNING→KILLED/FAILED 通知断言。采用运行登记随执行退出、取消覆盖提交竞态的约束；保留 cspark 已有精确 canonical 回执、120 秒标记、显式关闭与独立清理机制，不复制 Spark 的 10 秒 TTL、JVM 线程池或 TaskReaper。未运行上游套件。
 
+
+#### 普通产物生命周期与清理交接
+
+`worker_detail::ArtifactLifecycle`（`cspark_worker` 内部）拥有普通 Attempt 的发布元数据、元信息读者计数、暂存额度持有和删除重试状态。`AttemptArtifacts` 是随回执交接的共享句柄，字段由生命周期组件私有管理；TaskRuntime 只通过 request_cleanup 提出清理需求。沿用 TaskRuntime 的唯一 Attempt 身份账本，不另建任务身份或执行状态权威。
+
+元信息读取在 Worker 状态锁内取得不可复制的 MetadataRead，快照物理块后交给 ResultStore 的源读者也持有同类资格。资格销毁必须在状态锁外，由生命周期组件重新取得原锁、减少读者计数，再调用原查询清理协调入口；异常沿既有维护线程重试。元信息指纹检查继续按原规则验证文件/段大小与已发布摘要，不增加全文件重算。传输读者仍由 transport 的 revoke/drain 保护。
+
+执行中的私有输入使用 InputCleanup 持有暂存租约；此路径沿原执行者独占约束在 Worker 状态锁外安装持有，守卫的位置仍晚于暂存预留、早于下载与原生读者。下载、计算及相关读者先退出，守卫再删除私有输入；删除失败记录原诊断并保留租约。执行退出由 TaskRuntime 请求后续清理，不能因执行槽已释放就提前归还磁盘额度。
+
+查询关闭、注册退役和维护扫描继续由 Worker 组合层协调。执行退出、元信息读者排空及传输撤销/排空的检查时点和顺序不变；清理仍在原 Worker 状态锁内非阻塞取得同一 CleanupClaim，再通过 claim.run 释放状态锁进行删除。生命周期组件接管文件 I/O、首次失败/恢复诊断和重试状态：删除失败保留句柄及额度，重复失败不重复刷该诊断；成功删除输入仅释放相应持有，保留成功输出；全任务删除成功后才清空普通产物句柄，允许 TaskRuntime 确认回执退出。广播缓存保持自己的所有者与原回收顺序。
+
+ResultStore 的保留文件、游标和消费租约不进入普通产物删除范围。普通输入/输出与已交付结果分别拥有自己的持有，关闭查询或退役注册不撤销已交付结果；源持有仅覆盖普通文件到独立结果保留的交接。本切片不添加状态锁、清理线程、消费协议或 Task 数据编码，不改变 DuckDB 计算/内存/spill 的归属。
+
+ResultStore 创建/删除整文件硬链接后，新普通本地读者按[传输契约](../reference/protocols/transport.md)处理 ctime 单独变化：保留读者保护，在传输锁外核验已发布区间摘要，成功后恢复无扫描快路径。验收覆盖硬链接交接及释放后新建普通读者、保留期间撤销/排空，以及普通产物删除后独立消费租约仍有效。此处的稳定文件摘要核验是 cspark 原有文件指纹机制的复用，不声称来自 Spark 的 inode 校验实现。
+
+源码对照为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 lockForReading/lockForWriting/removeBlock，以及 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、删除需要写锁及删除后阻塞调用返回 None 的断言。保留读者退出先于删除的约束，延续 cspark 的共享状态锁、CleanupClaim、物理删除后归还额度及显式重试，不复制 JVM 块锁或后台线程。未执行上游测试。
 
 TaskRuntime 拥有请求去重、排队和状态转换，WorkerServer 驱动执行及候选发布；WorkerNode 提供实例与连接，Task 执行适配只处理本次固定工作。不能以一个 DuckDB 连接的生命周期代替整个 Attempt。
 
@@ -153,8 +169,9 @@ flowchart TD
 
 | 组件与源码 | 持有的状态与交接 |
 |---|---|
-| [TaskRuntime](../../src/worker/task_runtime.cpp) | 保存规范请求回执、准入账本、队列和状态；普通产物通过独立 AttemptArtifacts 记录交接，不以连接退出代替产物清理 |
-| [WorkerServer](../../src/worker/server.cpp) | 组合接入、执行驱动和清理；执行线程通过运行时取得工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
+| [TaskRuntime](../../src/worker/task_runtime.cpp) | 保存规范请求回执、准入账本、队列和状态；普通产物通过独立 AttemptArtifacts 句柄交接给 ArtifactLifecycle，不以连接退出代替产物清理 |
+| [ArtifactLifecycle](../../src/worker/artifact_lifecycle.cpp) | 拥有元信息读者、暂存持有、普通产物发布与删除重试状态；通过现有清理 claim 进行锁外 I/O |
+| [WorkerServer](../../src/worker/server.cpp) | 组合接入、执行驱动及各所有者的清理协调；执行线程通过运行时取得工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
 | [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；所有 Task 连接使用同一实例。它不重新选择分布式目标 |
 | [execute_task](../../src/worker/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
 | [execute_fragment](../../src/worker/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |

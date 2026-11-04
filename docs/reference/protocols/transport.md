@@ -46,6 +46,8 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
 
+本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；ctime 单独变化（如结果保留硬链接的创建/删除）则先取得原有 reader，在传输锁外复用稳定文件指纹检查已发布区间摘要，成功后更新登记戳。核验中变化或摘要不匹配仍拒绝并释放 reader，不绕过撤销/排空；未变化的后续获取保留无扫描快路径。指纹实现由独立 `cspark_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。
+
 `connection_stats()` 返回请求次数、活跃控制 handler、活跃文件流；不再声称观测真实 TCP accept 数或 idle socket。`Transport.Stats` 以整数成员返回 files_sent/bytes_sent/executions。
 
 当前使用内部明文 gRPC，没有新增 TLS、对端认证或自动服务发现。incarnation/registration 是业务围栏，不是密码学身份。TLS 部署策略不在此次传输替换范围内。

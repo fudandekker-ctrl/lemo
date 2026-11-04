@@ -1,0 +1,44 @@
+#pragma once
+#include "cspark/common/file_segments.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <stdexcept>
+#include <string_view>
+
+namespace cspark {
+struct FileFingerprint {
+    uint64_t bytes;
+    std::string sha256;
+};
+// Incremental fingerprint of an ordered byte stream. Not copyable or thread safe.
+// A receipt is usable only after the caller successfully closes its output.
+class FingerprintStream {
+public:
+    FingerprintStream();
+    ~FingerprintStream();
+    FingerprintStream(const FingerprintStream &) = delete;
+    FingerprintStream &operator=(const FingerprintStream &) = delete;
+    void append(const void *data, size_t bytes);
+    FileFingerprint finish();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+// Fingerprint deterministic metadata before reserving/publishing its immutable object.
+FileFingerprint fingerprint_bytes(std::string_view bytes);
+// Streams a stable regular file using bounded memory; rejects symlink/FIFO inputs.
+FileFingerprint fingerprint_local_file(const std::filesystem::path &path);
+// Checks before opening, before each at-most-64 KiB read (including EINTR
+// retries), and before returning. Callback exceptions propagate unchanged.
+// This does not interrupt a filesystem read already in progress.
+FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
+                                      const std::function<void()> &check_cancelled);
+// Hash one exact immutable segment, with the same stability/cancellation checks.
+FileFingerprint fingerprint_local_segment(const std::filesystem::path &path, uint64_t offset, uint64_t bytes,
+                                         const std::function<void()> &check_cancelled = {});
+FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,const std::vector<FileSegment> &segments,
+    const std::function<void()> &check_cancelled = {});
+} // namespace cspark

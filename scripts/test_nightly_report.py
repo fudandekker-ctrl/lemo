@@ -162,3 +162,27 @@ class NightlyReport(unittest.TestCase):
             outcome=json.loads((Path(temp)/'cleanup.json').read_text())[0]
             self.assertTrue(outcome['removed'])
             self.assertIn('logs EOF',outcome['log_error'])
+
+    def test_default_missing_artifact_never_prepares(self):
+        from unittest.mock import patch
+        import nightly_remote
+        with tempfile.TemporaryDirectory() as temp, patch.object(nightly_remote,'preflight') as preflight, patch.object(nightly_remote.Deployment,'prepare') as prepare:
+            with self.assertRaisesRegex(ValueError,'不会自动编译'):
+                nightly_remote.workflow(Path(temp))
+            prepare.assert_not_called()
+            preflight.assert_not_called()
+
+    def test_heartbeat_reports_and_failure_page(self):
+        import time
+        from nightly_remote import Progress
+        with tempfile.TemporaryDirectory() as temp:
+            directory=Path(temp)
+            with Progress(directory,interval=.01) as progress:
+                progress.stage='等待 cspark R1'
+                deadline=time.monotonic()+1
+                while time.monotonic()<deadline and json.loads((directory/'state.json').read_text())['status']!='等待 cspark R1':
+                    time.sleep(.02)
+                self.assertEqual(json.loads((directory/'state.json').read_text())['status'],'等待 cspark R1')
+                progress.update('失败：fixture')
+            self.assertIn('失败：fixture',(directory/'nightly.html').read_text())
+            self.assertFalse((directory/'history.json').exists())
