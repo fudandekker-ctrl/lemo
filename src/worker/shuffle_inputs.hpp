@@ -19,12 +19,13 @@ class ShuffleStagingError : public std::runtime_error {public:using std::runtime
 class ShuffleReadWindow {
 public:
     ShuffleReadWindow(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
-        uint64_t capacity,std::function<void()> check_cancelled);
+        uint64_t capacity,std::function<void()> check_cancelled,size_t descriptor_limit=64);
     ~ShuffleReadWindow();
     void wait(uint32_t input);
     void read(uint32_t input,void *buffer,int64_t bytes,uint64_t offset);
     void finish();
     uint64_t resident_bytes() const;
+    uint64_t descriptor_opens() const;
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };

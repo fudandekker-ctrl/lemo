@@ -9,28 +9,52 @@
 #include <thread>
 #include <unistd.h>
 #include <cerrno>
+#include <list>
+#include <sys/stat.h>
 
 namespace cspark::worker_detail {
 struct ShuffleReadWindow::Impl {
+    struct Descriptor {
+        int fd=-1;struct stat identity{};
+        explicit Descriptor(const std::filesystem::path &path) {
+            fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0)throw ShuffleStagingError("cannot open verified Shuffle cache file");
+            if(::fstat(fd,&identity)!=0 || !S_ISREG(identity.st_mode)) {
+                ::close(fd);fd=-1;throw ShuffleStagingError("invalid Shuffle cache descriptor");
+            }
+        }
+        ~Descriptor(){if(fd>=0)::close(fd);}
+    };
     struct Entry {
         ShuffleReadRequest request;
         bool loading=false,resident=false,verified=false;
-        uint64_t last_used=0;
+        bool idle=false;
+        std::list<Entry *>::iterator idle_position{},descriptor_position{};
+        std::shared_ptr<Descriptor> descriptor;
         size_t readers=0;
     };
     struct Pin {
         Impl &owner;Entry &entry;bool active=false;
-        Pin(Impl &owner,Entry &entry):owner(owner),entry(entry),active(true) {++entry.readers;}
+        Pin(Impl &owner,Entry &entry):owner(owner),entry(entry),active(true) {
+            if(entry.idle){owner.active.splice(owner.active.end(),owner.idle,entry.idle_position);entry.idle=false;}
+            ++entry.readers;
+        }
         Pin(const Pin &)=delete;
         Pin(Pin &&other) noexcept:owner(other.owner),entry(other.entry),active(other.active) {other.active=false;}
         ~Pin() {
             if(!active)return;
-            {std::lock_guard<std::mutex> lock(owner.mutex);--entry.readers;}
+            {std::lock_guard<std::mutex> lock(owner.mutex);
+                if(!--entry.readers && entry.resident) {
+                    owner.idle.splice(owner.idle.end(),owner.active,entry.idle_position);entry.idle=true;
+                }
+            }
             owner.changed.notify_all();
         }
     };
     ShuffleReadBudget &budget;
-    uint64_t capacity,used=0,clock=0;
+    uint64_t capacity,used=0,opens=0;
+    size_t descriptor_limit;
+    std::list<Entry *> idle,active,descriptors;
     std::map<uint32_t,Entry> entries;
     mutable std::mutex mutex;
     std::condition_variable changed;
@@ -38,32 +62,44 @@ struct ShuffleReadWindow::Impl {
     std::function<void()> check_cancelled;
     std::exception_ptr failure;
     std::thread loader;
-    Impl(ShuffleReadBudget &budget,uint64_t capacity,std::function<void()> check)
-        :budget(budget),capacity(capacity),check_cancelled(std::move(check)) {}
+    Impl(ShuffleReadBudget &budget,uint64_t capacity,std::function<void()> check,size_t limit)
+        :budget(budget),capacity(capacity),descriptor_limit(limit),check_cancelled(std::move(check)) {}
     void check() const {if(stopped)throw Cancelled();if(check_cancelled)check_cancelled();}
+    std::shared_ptr<Descriptor> file_for(Entry &entry) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if(entry.descriptor)return entry.descriptor;
+        auto file=std::make_shared<Descriptor>(entry.request.destination);++opens;
+        if(!descriptor_limit)return file;
+        if(descriptors.size()>=descriptor_limit) {
+            const auto victim=std::find_if(descriptors.begin(),descriptors.end(),[](const auto *value){return !value->readers;});
+            if(victim==descriptors.end())return file; // Active reads retain their own bounded-lifetime handles.
+            (*victim)->descriptor.reset();descriptors.erase(victim);
+        }
+        descriptors.push_back(&entry);entry.descriptor_position=std::prev(descriptors.end());entry.descriptor=file;
+        return file;
+    }
     Pin acquire(uint32_t input) {
         check();std::unique_lock<std::mutex> lock(mutex);auto &entry=entries.at(input);
         for(;;) {
             lock.unlock();check();lock.lock();
             if(failure)std::rethrow_exception(failure);
             if(entry.resident) {
-                entry.last_used=++clock;return Pin(*this,entry);
+                return Pin(*this,entry);
             }
             if(entry.loading){changed.wait_for(lock,std::chrono::milliseconds(10));continue;}
             if(entry.request.source.bytes>capacity-used) {
-                auto victim=entries.end();
-                for(auto it=entries.begin();it!=entries.end();++it)if(it->second.resident && !it->second.readers &&
-                    (victim==entries.end() || it->second.last_used<victim->second.last_used))victim=it;
-                if(victim==entries.end()){changed.wait_for(lock,std::chrono::milliseconds(10));continue;}
-                std::error_code error;std::filesystem::remove(victim->second.request.destination,error);
+                if(idle.empty()){changed.wait_for(lock,std::chrono::milliseconds(10));continue;}
+                auto &victim=*idle.front();
+                std::error_code error;std::filesystem::remove(victim.request.destination,error);
                 if(error)throw ShuffleStagingError("cannot evict Shuffle input: "+error.message());
-                victim->second.resident=false;used-=victim->second.request.source.bytes;continue;
+                if(victim.descriptor){descriptors.erase(victim.descriptor_position);victim.descriptor.reset();}
+                active.splice(active.end(),idle,victim.idle_position);victim.idle=false;victim.resident=false;used-=victim.request.source.bytes;continue;
             }
             entry.loading=true;used+=entry.request.source.bytes;lock.unlock();
             try {
                 auto permit=ShuffleReader{}.fetch(input,entry.request.source,entry.request.destination,[this]{check();},&budget,
                     entry.request.expected_sha256);
-                check();lock.lock();entry.loading=false;entry.resident=true;entry.verified=true;entry.last_used=++clock;
+                check();lock.lock();entry.loading=false;entry.resident=true;entry.verified=true;
                 changed.notify_all();return Pin(*this,entry);
             } catch(...) {
                 const auto error=std::current_exception();if(!lock.owns_lock())lock.lock();
@@ -74,13 +110,16 @@ struct ShuffleReadWindow::Impl {
     }
 };
 ShuffleReadWindow::ShuffleReadWindow(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
-        uint64_t capacity,std::function<void()> check):impl_(std::make_unique<Impl>(budget,capacity,std::move(check))) {
-    impl_->check();uint64_t total=0;
+        uint64_t capacity,std::function<void()> check,size_t descriptor_limit):impl_(std::make_unique<Impl>(budget,capacity,std::move(check),descriptor_limit)) {
+    impl_->check();if(descriptor_limit>64)throw std::invalid_argument("Shuffle descriptor cache limit exceeds 64");uint64_t total=0;
     for(auto &request:requests) {
         if(request.memory || !request.source.bytes || request.source.bytes>capacity || request.source.bytes>UINT64_MAX-total)
             throw ShuffleStagingError("Shuffle block exceeds disk window capacity");
         total+=request.source.bytes;const auto input=request.input;
-        if(!impl_->entries.emplace(input,Impl::Entry{std::move(request)}).second)throw std::invalid_argument("duplicate window input");
+        const auto inserted=impl_->entries.emplace(input,Impl::Entry{std::move(request)});
+        if(!inserted.second)throw std::invalid_argument("duplicate window input");
+        impl_->active.push_back(&inserted.first->second);
+        inserted.first->second.idle_position=std::prev(impl_->active.end());
     }
     // Small working sets keep prefetch overlap. Larger sets are demand-driven:
     // speculative loading must not occupy the only slot needed by a native read.
@@ -101,12 +140,16 @@ void ShuffleReadWindow::read(uint32_t input,void *buffer,int64_t bytes,uint64_t 
     auto pin=impl_->acquire(input);const auto &request=pin.entry.request;
     if(bytes<0 || offset>request.source.bytes || static_cast<uint64_t>(bytes)>request.source.bytes-offset)
         throw ShuffleStagingError("Shuffle window read outside selected block");
-    struct Descriptor {int fd;~Descriptor(){if(fd>=0)::close(fd);}} file{::open(request.destination.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW)};
-    if(file.fd<0)throw ShuffleStagingError("cannot open verified Shuffle cache file");
+    auto file=impl_->file_for(pin.entry);
+    struct stat current{};
+    if(::lstat(request.destination.c_str(),&current)!=0 || !S_ISREG(current.st_mode) ||
+        current.st_dev!=file->identity.st_dev || current.st_ino!=file->identity.st_ino ||
+        current.st_size!=file->identity.st_size)
+        throw ShuffleStagingError("verified Shuffle cache identity changed");
     uint64_t done=0;
     while(done<static_cast<uint64_t>(bytes)) {
         impl_->check();ssize_t count;
-        do {impl_->check();count=::pread(file.fd,static_cast<char *>(buffer)+done,
+        do {impl_->check();count=::pread(file->fd,static_cast<char *>(buffer)+done,
             static_cast<size_t>(std::min<uint64_t>(1024*1024,static_cast<uint64_t>(bytes)-done)),static_cast<off_t>(offset+done));}
         while(count<0 && errno==EINTR);
         if(count<=0)throw ShuffleStagingError("short verified Shuffle cache read");
@@ -122,5 +165,6 @@ void ShuffleReadWindow::finish() {
     }
     impl_->check();
 }
+uint64_t ShuffleReadWindow::descriptor_opens() const {std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->opens;}
 uint64_t ShuffleReadWindow::resident_bytes() const {std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->used;}
 } // namespace cspark::worker_detail
