@@ -34,6 +34,7 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'nightly_report': ('tooling', 'test_nightly_report.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
     'http_observer': ('tooling', 'test_http_observer.py'),
@@ -216,6 +217,8 @@ def positive(value):
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
+    result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
     result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
@@ -539,6 +542,12 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
+        if self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG'):
+            from nightly_remote import workflow
+            # The built-in path owns its isolated remote build and evidence.
+            workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
+                     build_jobs=self.args.build_jobs)
+            return 0
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:
@@ -602,10 +611,34 @@ class Runner:
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.retain_nightly:
+        if args.nightly or args.tests or args.list or args.check_only or args.prepare_only:
+            print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)
+            return 2
+        from nightly_report import retain
+        try:
+            retain(ROOT, args.retain_nightly)
+            return 0
+        except (OSError, ValueError, KeyError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
+    if args.nightly:
+        if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
+            print('nightly owns the full test selection', file=sys.stderr)
+            return 2
+        args.tests = ['tpcds_remote']
+        if not args.list and os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG'):
+            from nightly_report import read, validate_config
+            try:
+                validate_config(read(os.environ['CSPARK_TPCDS_REMOTE_CONFIG']))
+            except (OSError, ValueError, KeyError) as error:
+                print('Nightly configuration error: ' + str(error), file=sys.stderr)
+                return 2
+        os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         return Runner(ROOT, args).run()
-    except (EnvironmentError, build_cache.BuildCacheError, OSError, ValueError) as error:
+    except (EnvironmentError, build_cache.BuildCacheError, OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         print('Environment/selection error: ' + str(error), file=sys.stderr)
         return 2
     except KeyboardInterrupt:

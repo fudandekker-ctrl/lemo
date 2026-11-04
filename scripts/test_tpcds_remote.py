@@ -24,6 +24,10 @@ class RemoteTpcds(unittest.TestCase):
         self.assertTrue(directory.is_relative_to((ROOT / 'runs').resolve()))
         driver = (directory / config['driver']).resolve()
         self.assertTrue(driver.is_relative_to(directory))
+        if os.environ.get('CSPARK_NIGHTLY_PREVIEW') == '1':
+            from nightly_report import validate_config
+            validate_config(config)
+            self.assertFalse((directory / 'comparison.json').exists(), 'nightly output must be fresh')
         subprocess.run([sys.executable, str(driver)], cwd=ROOT, check=True)
         report = json.loads((directory / 'comparison.json').read_text())
         self.assertEqual(report['status'], 'complete')
@@ -35,3 +39,8 @@ class RemoteTpcds(unittest.TestCase):
             for engine in engines:
                 self.assertEqual({row['round'] for row in item[engine]}, rounds)
         self.assertTrue((directory / 'report.html').is_file())
+
+        if os.environ.get('CSPARK_NIGHTLY_PREVIEW') == '1':
+            from nightly_report import preview, write
+            write(directory / 'nightly-config.json', config)
+            preview(directory, config)

@@ -1,0 +1,104 @@
+"""Container-local PG client for the fixed nightly workload."""
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+import traceback
+
+sys.path.insert(0, '/work/source/scripts')
+from test_pg_custom_scan import Client
+
+P = Path('/work')
+CONFIG = json.loads((P / 'run.json').read_text())
+OUT = P / 'results'
+BINARY = P / 'release/bin/cspark'
+MASTER = CONFIG['master_endpoint']
+
+
+def command(args):
+    result = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError(result.stdout + result.stderr)
+    return result.stdout
+
+
+def idle():
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        import shlex
+        rows = [shlex.split(x) for x in command([BINARY, 'cluster-members', MASTER]).splitlines()[1:]]
+        if len(rows) == 2 and all(x[4] == 'alive' and x[-2:] == ['0', '0'] for x in rows):
+            return
+        time.sleep(.5)
+    raise RuntimeError('Workers did not become idle')
+
+
+def write(path, data):
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def main():
+    front, sock = OUT / 'frontend', OUT / 'socket'
+    password = OUT / 'password'
+    password.write_text(secrets.token_urlsafe(24) + '\n')
+    password.chmod(0o600)
+    script = P / 'release/scripts/pg_frontend.py'
+    command(['python3', script, 'init', front, '--master', MASTER, '--deps', P / 'release/pg',
+             '--module', P / 'release/lib/cspark_pg.so', '--socket-dir', sock,
+             '--port', '56058', '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+    started = False
+    try:
+        command(['python3', script, 'start', front])
+        started = True
+        client = Client(sock / '.s.PGSQL.56058')
+        client.socket.settimeout(360)
+        def query(sql):
+            rows, errors, _, _ = client.query(sql)
+            if errors:
+                raise RuntimeError(str(errors))
+            return rows
+        query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16; CREATE SCHEMA business; SET search_path TO business,pg_catalog,public")
+        for table in CONFIG['manifest']['tables']:
+            name = table['name']
+            # Manifest names are validated identifiers by the controller.
+            ddl = query("SELECT pg_catalog.cspark_source_ddl('business','" + name + "','" + name + "')")[0][0]
+            query(ddl)
+        idle()
+        (P / 'cspark.ready').write_text('ready')
+        for round_id in range(4):
+            while not (P / ('turn-cspark-%d' % round_id)).exists():
+                time.sleep(.25)
+            for q in range(1, 100):
+                idle()
+                sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
+                before = time.time()
+                start = time.perf_counter()
+                rows, errors, description, _ = client.query(sql)
+                elapsed = time.perf_counter() - start
+                status = 'succeeded' if not errors else 'timeout' if any(e.get('C') == '57014' for e in errors) else 'failed'
+                prefix = OUT / ('q%d-r%d' % (q, round_id))
+                write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
+                      'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors})
+                write(Path(str(prefix) + '-actual.json'), rows)
+                if description:
+                    Path(str(prefix) + '-description.hex').write_text(description.hex())
+                print(q, round_id, status, elapsed, flush=True)
+            idle()
+            (P / ('cspark-round%d.done' % round_id)).write_text('complete')
+    finally:
+        if started:
+            command(['python3', script, 'stop', front])
+        password.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except BaseException:
+        (P / 'harness-error').write_text(traceback.format_exc())
+        raise
