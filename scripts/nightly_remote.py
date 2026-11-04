@@ -5,6 +5,7 @@ container or a remote directory. Preparation builds but does not submit SQL.
 """
 from datetime import datetime, timezone
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive'):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb'):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -91,6 +92,11 @@ class Remote:
         Path(target).write_bytes(self.run(['cat',source],binary=True,timeout=300))
 
 
+def java_mounts(site):
+    return [(site['java'],'/java',True),
+            (site['java_tzdb'],'/usr/share/javazi-1.8/tzdb.dat',True)]
+
+
 def preflight(site):
     remote=Remote(site)
     expected=read(ROOT/'scripts/nightly/dataset.json')
@@ -108,9 +114,9 @@ def preflight(site):
                input='\n'.join(sha+'  queries/'+name for name,sha in sql_pins.items())+'\n',timeout=60)
     pins=read(ROOT/'scripts/grpc-sources.json')
     remote.run(['sh','-c','cd '+shlex.quote(site['grpc_archives'])+' && sha256sum -c -'],input='\n'.join(p['sha256']+'  '+p['archive'] for p in pins)+'\n',timeout=120)
-    hashes=remote.run(['sha256sum',site['java']+'/bin/java',site['oracle_python']+'/_duckdb.abi3.so',site['pg_archive']]).splitlines()
+    hashes=remote.run(['sha256sum',site['java']+'/bin/java',site['oracle_python']+'/_duckdb.abi3.so',site['pg_archive'],site['java_tzdb']]).splitlines()
     from bootstrap_pg import SHA256
-    if [line.split()[0] for line in hashes] != [site['java_sha256'],site['oracle_module_sha256'],SHA256]:
+    if [line.split()[0] for line in hashes] != [site['java_sha256'],site['oracle_module_sha256'],SHA256,site['java_tzdb_sha256']]:
         raise ValueError('Java/oracle/PG archive checksum mismatch')
     release=remote.run(['cat',site['spark']+'/RELEASE'])
     if not release.startswith('Spark 3.5.2 (git revision bb7846dd487)'):
@@ -137,6 +143,48 @@ def preflight(site):
            'spark_jars_sha256':jars,'dataset_sha256':site['dataset_manifest_sha256']}
     print('Nightly remote preflight OK: data, images, fixed archives, capacity and ports; no containers/SQL started',flush=True)
     return facts
+
+
+def sync_build_source(snapshot, workspace):
+    """Synchronize only manifested sources; retain this nightly's deps and Ninja state."""
+    import hashlib
+    import json
+    from pathlib import Path
+    import shutil
+    snapshot, workspace = Path(snapshot), Path(workspace)
+    marker = workspace / 'nightly-build-owner.json'
+    owner = {'owner': 'cspark-nightly-build', 'version': 1}
+    if workspace.is_symlink():
+        raise ValueError('nightly build workspace must not be a symlink')
+    if workspace.exists():
+        if json.loads(marker.read_text()) != owner:
+            raise ValueError('unowned nightly build workspace')
+    else:
+        workspace.mkdir()
+        marker.write_text(json.dumps(owner))
+    source = workspace / 'source'
+    source.mkdir(exist_ok=True)
+    manifest = json.loads((snapshot / 'source-manifest.json').read_text())
+    previous = workspace / 'source-manifest.json'
+    old = json.loads(previous.read_text()) if previous.exists() else {}
+    for name in set(old) | set(manifest):
+        relative = Path(name)
+        if (relative.is_absolute() or '..' in relative.parts or
+                relative.parts[0] in ('.deps', 'build', 'runs', '.git') or
+                not (source / relative).resolve().is_relative_to(source.resolve())):
+            raise ValueError('unsafe cached source path: ' + name)
+    for name in old.keys() - manifest.keys():
+        (source / name).unlink(missing_ok=True)
+    for name, checksum in manifest.items():
+        incoming, target = snapshot / 'source' / name, source / name
+        if hashlib.sha256(incoming.read_bytes()).hexdigest() != checksum:
+            raise ValueError('snapshot source checksum mismatch: ' + name)
+        if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == checksum:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(incoming, target)
+        target.chmod(incoming.stat().st_mode)
+    previous.write_text(json.dumps(manifest, sort_keys=True))
 
 
 def snapshot(root,directory):
@@ -249,16 +297,27 @@ class Deployment:
         base=self.base
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
         self.remote.run(['mkdir',base+'/source',base+'/release',base+'/logs',base+'/results',base+'/spark-results',base+'/oracle',base+'/classes',base+'/events',base+'/conf',base+'/worker',base+'/results/telemetry',base+'/spark-local',base+'/spark-work'])
-        for file in ('source.tar.gz','source.bundle'):
+        for file in ('source.tar.gz','source.bundle','source-manifest.json'):
             self.remote.upload(self.directory/file,base+'/'+file)
         self.remote.run(['tar','-xzf',base+'/source.tar.gz','-C',base+'/source'],timeout=300)
+        # The host-wide nightly lock protects this dedicated incremental workspace.
+        # Image identity separates compiler/toolchain caches; runner still verifies pins.
+        workspace = self.site['remote_parent']+'/cspark-nightly-build-'+self.site['images']['build'].split(':')[1]
+        sync_script = inspect.getsource(sync_build_source)+chr(10)+'sync_build_source(*__import__("sys").argv[1:])'+chr(10)
+        self.remote.run(['python3','-c',sync_script,base,workspace],timeout=300)
+        write(self.directory/'build-workspace.json',{'path':workspace,'image':self.site['images']['build'],
+                                                   'mode':'incremental','source_sha256':config['source_sha256']})
         # Remove tracked files deleted in the source checkout: git reset recreates only index,
         # not worktree files; the archive is the sole filesystem snapshot.
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True),(self.site['java'],'/java',True)],network='none')
+                          [(base,'/work',False),(workspace+'/source','/work/source',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site),network='none')
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
+        compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
+                                    '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
+        (self.directory/'spark-compile.log').write_text(compiler_output)
+        self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         # No dependency installation in shared paths; build PG against this snapshot's patch.
         pg_digest=digest(root/'patches/postgresql/0001-portal-engine.patch')
         pg='/work/source/.deps/test-runner/pg-'+pg_digest[:12]
@@ -283,10 +342,6 @@ class Deployment:
              'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':self.site['oracle_module_sha256']}
         write(self.directory/'run.json',run)
         self.remote.upload(self.directory/'run.json',base+'/run.json')
-        compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
-                                    '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
-        (self.directory/'spark-compile.log').write_text(compiler_output)
-        self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         self.remote.download(base+'/release/manifest.json',self.directory/'release-manifest.json')
         write(self.directory/'prepared-artifacts.json', {'spark_jar_sha256':self.remote.run(['sha256sum',base+'/full-runner.jar']).split()[0]})
         self.docker('rm','-f',build)
@@ -309,7 +364,7 @@ class Deployment:
         # The client waits for two registered idle Workers before signalling ready.
         self.docker('exec','-d',control,'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
         self.wait('cspark.ready',180,[control,*workers])
-        sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),(s['java'],'/java',True)]
+        sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
         se={'JAVA_HOME':'/java','SPARK_HOME':'/spark','SPARK_CONF_DIR':b+'/conf','HADOOP_CONF_DIR':b+'/conf','SPARK_LOCAL_IP':s['host'],'SPARK_LOCAL_DIRS':b+'/spark-local','SPARK_WORKER_DIR':b+'/spark-work','SPARK_SCALA_VERSION':'2.12','SPARK_DAEMON_JAVA_OPTS':'-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1'}
         endpoint='spark://'+s['host']+':'+str(s['ports']['spark_master'])
         sc=self.launch('spark-control',s['images']['spark'],['/java/bin/java','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.master.Master','--host',s['host'],'--port',str(s['ports']['spark_master']),'--webui-port',str(s['ports']['spark_master_ui'])],r['control_cpus'],r['control_memory'],sm,se)

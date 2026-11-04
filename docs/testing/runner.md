@@ -247,6 +247,8 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的显式制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
+nightly 专用增量工作区保留固定依赖和 Ninja 状态，以构建镜像摘要分目录，由主机互斥锁保护，不复用其他活动 checkout。
+
 ```sh
 python3 scripts/run_tests.py --nightly --list
 python3 scripts/run_tests.py --nightly --check-only
@@ -269,6 +271,8 @@ python3 scripts/run_tests.py --retain-nightly runs/<本次观测目录>
 ### 默认远程环境与认证
 
 `--nightly --list` 只读核对注册；`--nightly --check-only` 先核验已登记制品与当前构建输入一致，再经 SSH 校验 SF10 每个 Parquet、固定依赖归档、Spark JAR、Java、oracle 模块、镜像 ID、端口和当前容量，不创建容器或运行 SQL。`--prepare-only` 新建远端目录，打包当前 checkout（含未提交源码），远端通过同一 runner 准备与构建；PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建，产出校验过的发布包，不执行任何查询。正式运行只核验和复制现成制品，不调用构建；双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器；失败保留必要证据，不停止别人的进程。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
+
+Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一只读挂载；Scala 驱动先于 C++ 构建编译，环境故障尽早失败。
 
 默认认证配置位于本机 `~/.config/cspark/nightly-auth.json`，权限必须为 0600；通过 `sshpass -e` 向 SSH 提供口令，不把口令放入命令参数、站点配置、源码快照或报告。主机密钥必须已经在本机 known_hosts 中确认。`CSPARK_NIGHTLY_SITE` 可选择独立站点文件；其 `identity_file` 可替代 `auth_file` 使用 SSH 密钥认证。默认站点为当前环境提供固定依赖位置；依赖迁移需要更新站点并通过预检，不能自动使用未核验路径。
 
