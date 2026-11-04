@@ -318,11 +318,12 @@ public:
         auto &c = context(ctx); const auto &spec = node.parameters();
         auto stream = any(spec.stream_port);
         auto replica = any(spec.replicated_port);
-        replica.distribution.kind = DistributionKind::Broadcast; replica.distribution.partitions = 1;
+        if (!spec.cartesian) { replica.distribution.kind = DistributionKind::Broadcast; replica.distribution.partitions = 1; }
         c.requirements = {stream,replica};
         if (c.children) {
             for (const auto &r : c.requirements)
                 require(distribution_satisfies(c.children->at(r.port),r.distribution), "non-equi Join input layout mismatch");
+            if (spec.cartesian) { c.output.partitioning = {}; return; }
             auto layout = c.children->at(spec.stream_port).partitioning;
             // Inner matching can duplicate/filter streamed rows, but does not
             // move them between partitions. Retain a keyed layout only while

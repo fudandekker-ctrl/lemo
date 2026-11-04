@@ -147,7 +147,7 @@ struct NativeTaskFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
-    bool partition_pairs = false; // Complete Cartesian block-pair domain for ordinary Inner Join.
+    bool partition_pairs = false; // Format27: Hash-bucket Inner pairs; format53: global INNER/CROSS partition pairs.
     bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict min/max range proof, terminal or intermediate.
     std::vector<NativeOutputLineage> output_lineage; // Format21/28: direct retained columns; 28 also carries a codec.

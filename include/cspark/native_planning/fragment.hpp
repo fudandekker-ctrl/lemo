@@ -91,7 +91,7 @@ struct NativeFragment {
     bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
-    bool partition_pairs = false; // Complete Cartesian block-pair domain for ordinary Inner Join.
+    bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
     bool join_keys = false; // Format17 ordinary Join qualification (Broadcast/broad).
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};

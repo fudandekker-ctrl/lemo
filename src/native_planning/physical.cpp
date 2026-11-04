@@ -2167,6 +2167,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             }
             require(request.range->output_keys.empty() || request.range->output_keys==expected,"Range request changed retained output keys");
         }
+        if(request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
+            require(request.selected_node && request.partition_pairs==
+                dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*request.selected_node).parameters().cartesian,
+                "Cartesian request differs from selected distribution");
+        }
         check_union_request(request);
         if (request.public_result) validate_schema(request.output_schema);
         else validate_storage_schema(request.output_schema);
@@ -2987,7 +2992,7 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
     auto &state = owner.state();
     std::lock_guard<std::mutex> guard(state.copy_mutex);
     auto result=state.encode(request);
-    if(request.partition_pairs){result.fragment.partition_pairs=true;result.fragment.format_version=27;}
+    if(request.partition_pairs){result.fragment.partition_pairs=true;result.fragment.format_version=request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin?53:27;}
     validate_native_task_fragment(result.fragment);return result;
 }
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,

@@ -42,6 +42,7 @@ struct PhysicalRDD {
     OutputRef output;
     DatasetId dataset;
     std::vector<uint32_t> partitions;
+    bool cartesian_inputs = false; // Ordinal quotient/remainder mapping to two parent domains.
     bool concatenated_inputs = false; // UnionAll: ordered branch domains, not same-ID narrow reads.
     bool partition_local_union = false; // Same-ID narrow Union; absent branch partitions are typed empty inputs.
     std::optional<SourceId> source;

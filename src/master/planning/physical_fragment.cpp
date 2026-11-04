@@ -50,6 +50,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
     if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
         const auto &spec = dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
         r.broadcast = PhysicalBroadcastPorts{spec.replicated_port,spec.stream_port};
+        r.partition_pairs=spec.cartesian;
     }
     if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
         const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
@@ -252,7 +253,8 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
     if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
         require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
-            encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
+            encoded.fragment.partitioning.keys.empty() && encoded.fragment.partition_pairs==request.partition_pairs &&
+            (!request.partition_pairs || encoded.fragment.format_version==53), "native codec changed non-equi distribution");
         if(request.kind==PhysicalNodeKind::ClosedSubquery) {
             const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(*request.selected_node).parameters();
             if(spec.stream_port) {

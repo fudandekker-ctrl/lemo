@@ -74,12 +74,13 @@ public:
     }
 };
 
-inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std::filesystem::path &root) {
+inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std::filesystem::path &root,
+        const std::set<uint32_t> &fixed_producers = {}) {
     using Fault = ExchangeRecoveryWorker::Fault;
-    // Select a real Exchange producer from the compiled graph. With reuse on,
-    // multiple logical input ports/consumers resolve to these same coordinates.
-    std::set<uint32_t> exchange_producers;
-    for (const auto &stage : plan.stages) for (const auto &exchange : stage.exchanges)
+    // Select an Exchange producer, or caller-selected fanout producers (Cartesian).
+    // Multiple consumers must repair the same selected output only once.
+    std::set<uint32_t> exchange_producers=fixed_producers;
+    if(fixed_producers.empty()) for (const auto &stage : plan.stages) for (const auto &exchange : stage.exchanges)
         if (exchange.kind==ExchangeKind::Hash || exchange.kind==ExchangeKind::Broadcast)
             exchange_producers.insert(stage.id);
     std::map<std::pair<uint32_t,uint32_t>, unsigned> uses;

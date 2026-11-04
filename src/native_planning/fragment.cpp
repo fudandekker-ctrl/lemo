@@ -1962,7 +1962,12 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.partition_pairs) {
             auto *join=root.get();
             while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER) && join->children.size()==1)join=join->children.front().get();
-            require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER &&
+            if(actual_partition.scope==NativePartitionScope::PartitionedNestedLoopJoin) {
+                const bool cross=join->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+                const bool inner=(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || join->type==d::LogicalOperatorType::LOGICAL_ANY_JOIN) &&
+                    join->Cast<d::LogicalJoin>().join_type==d::JoinType::INNER;
+                require((cross || inner) && !fragment.join_keys,"Cartesian requires pure Inner/Cross domain");
+            } else require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER &&
                 actual_partition.scope==NativePartitionScope::HashJoin && !fragment.join_keys,"partition pairs require ordinary Inner Hash domain");
         }
         if(fragment.join_keys && !fragment.composite_join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){

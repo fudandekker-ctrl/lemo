@@ -353,7 +353,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const PartitionedNestedLoopJoinNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionedNestedLoopJoinNode &>(selected).parameters();
         return a.type == b.type && a.predicate == b.predicate && a.stream_port == b.stream_port &&
-            a.replicated_port == b.replicated_port;
+            a.replicated_port == b.replicated_port; // Cartesian is a separately validated distribution choice.
     }
     if (frozen.kind() == PhysicalNodeKind::SingleJoin) {
         const auto &a = dynamic_cast<const SingleJoinNode &>(frozen).parameters();
@@ -570,10 +570,11 @@ void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDe
     require(spec.type==JoinType::Inner || spec.type==JoinType::Cross || spec.type==JoinType::Left || right ||
         spec.type==JoinType::LeftSemi || spec.type==JoinType::LeftAnti,"unsupported partitioned nested-loop Join semantics");
     check_region(spec.predicate,node);
+    require(!spec.cartesian || spec.type==JoinType::Inner || spec.type==JoinType::Cross,"Cartesian requires Inner/Cross");
     require(spec.stream_port==node.inputs[right?1:0].port && spec.replicated_port==node.inputs[right?0:1].port &&
         spec.stream_port!=spec.replicated_port,"partitioned nested-loop Join preserved side differs");
     require(node.inputs[right?1:0].domain==ConsumptionDomain::PerPartition &&
-        node.inputs[right?0:1].domain==ConsumptionDomain::ReplicatedBuild,"partitioned nested-loop Join domains");
+        node.inputs[right?0:1].domain==(spec.cartesian?ConsumptionDomain::PerPartition:ConsumptionDomain::ReplicatedBuild),"partitioned nested-loop Join domains");
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);

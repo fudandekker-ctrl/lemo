@@ -456,6 +456,21 @@ int main() {
                 auto region=make_native_region({{{1,join,{{join.sources.front().port,0,join.sources.front().port,{}},{2,0,2,{}}}}}},join.sources);
                 require(native_task_protocol(region)==(codec?45u:44u),"region hid extended nested-loop capability");
                 require(decode_native_region(region).nodes.front().fragment.format_version==join.format_version,"region rejected an extended nested-loop leaf");
+                auto pairs=join;pairs.format_version=53;pairs.partition_pairs=true;
+                const auto pair_wire=encode_native_task_fragment(pairs);
+                require(same_native_task_fragment(decode_native_task_fragment(pair_wire),pairs) && native_task_protocol(pairs)==64,
+                    "Cartesian format/Task capability roundtrip");
+                auto pair_task=task;pair_task.native_fragment=pairs;
+                TaskInput empty_pair;empty_pair.empty=true;pair_task.inputs={empty_pair,empty_pair};
+                pair_task.input_ports={{pairs.sources.front().port,{0}},{2,{1}}};
+                sparse_roundtrip(pair_task);
+                auto downgrade=encode_task_spec(pair_task);
+                downgrade.replace(0,std::string("CSPARK_TASK 64").size(),"CSPARK_TASK 63");
+                rejects([&]{(void)decode_task_spec(downgrade);});
+                auto pair_region=make_native_region({{{1,pairs,{{pairs.sources.front().port,0,pairs.sources.front().port,{}},{2,0,2,{}}}}}},pairs.sources);
+                require(native_task_protocol(pair_region)==64,"region hid Cartesian capability");
+                auto invalid_pairs=pairs;invalid_pairs.partition_pairs=false;rejects([&]{validate_native_task_fragment(invalid_pairs);});
+                invalid_pairs=pairs;invalid_pairs.format_version=34;rejects([&]{validate_native_task_fragment(invalid_pairs);});
                 auto wrong=join;wrong.partitioning.broadcast->probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=join;wrong.format_version=20;rejects([&]{validate_native_task_fragment(wrong);});
             }

@@ -651,7 +651,7 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为63，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为64，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
 
 
 ## Task63：采样 Range 边界
@@ -661,3 +661,10 @@ Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格�
 格式52叶子的原生计算载荷上限为2 MiB，文本十六进制按同一格式门禁解码，原生文本信封上限5 MiB；其他格式维持1 MiB载荷/3 MiB信封，整个Task仍受16 MiB上限约束，region保留自身既有预算。文本与Protobuf均拒绝超限或借旧格式携带大载荷。4096桶固定边界配方约1.25 MiB，此预算用于计算描述，不是样本数据额度。
 
 格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。新注册Worker上限Task63，旧Worker及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/physical-plan.md#364-顺序窗口与范围辅助)。
+
+
+## Task64：INNER/CROSS 分区配对
+
+原生格式53使用既有 `partition_pairs` 字段和 `PartitionedNestedLoopJoin` scope，要求两来源、空键列表及两个明确端口。原有 broadcast 角色槽在该格式中仅标明左右角色（probe 为左、build 为右），不声明完整复制；输入读取种类必须是 PartitionPairs。格式27仍只表示 Hash 桶内配对，不改变其键/桶校验。格式20/34/35仍要求完整复制，不能用旧版本冒充格式53。
+
+Worker 重建原生树后重证无副作用/易变的 INNER comparison/Any 或 Cross，以及来源角色；拒绝外连接、存在连接和混合能力。全图另证父输出域完整、无重复和无遗漏的配对。格式53沿用普通叶子的1 MiB预算；region取最高 Task 能力64，文本与Protobuf均沿公共校验，旧Worker拒绝。Task总预算16 MiB、Remote10和恢复权威不变。
