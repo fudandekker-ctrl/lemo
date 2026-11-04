@@ -29,7 +29,7 @@ struct ComputationContext : VisitContext {
         while(!pending.empty()) {
             const auto ref=pending.back();pending.pop_back();const auto &node=p.plan().node(ref.node);
             if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin &&
-               node.kind()!=PhysicalNodeKind::BroadcastJoin)continue;
+               node.kind()!=PhysicalNodeKind::BroadcastJoin && !single_group_aggregate(node))continue;
             if(!hash_lineage_outputs.insert(ref).second)continue;
             for(const auto &input:node.inputs()) {
                 if(node.kind()==PhysicalNodeKind::BroadcastJoin && input.port!=
@@ -115,6 +115,7 @@ struct ComputationContext : VisitContext {
                         parent.partitions.size() == 1 && parent.partitions.count(0),
                         "replicated input requires one complete Broadcast domain");
                 input(task, port.native_port, parent, reads.front().partition);
+                if(rdd.cartesian_inputs) task.input_ports.back().kind=PartitionReadKind::PartitionPairs;
             }
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};

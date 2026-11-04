@@ -480,13 +480,13 @@ class Progress:
 def prepared_input(root, path=None):
     pointer = Path(path) if path else root/'runs/nightly/prepared.json'
     if not pointer.exists():
-        raise ValueError('没有已登记的制品；不会自动编译。请明确授权 --nightly --prepare-only，或用 --nightly-prepared 指定已准备目录')
+        raise ValueError('没有已登记的制品；执行阶段不会自动编译。请先运行 --nightly --prepare-only，再预检并运行；用户要求跑 nightly 已包含必要构建授权，无需再次确认。也可用 --nightly-prepared 指定已准备目录')
     directory = pointer if pointer.is_dir() else Path(read(pointer)['directory'])
     if not directory.is_dir():
-        raise ValueError('准备目录不存在；不会自动编译')
+        raise ValueError('准备目录不存在；请先运行 --nightly --prepare-only，或指定有效的 --nightly-prepared 目录；执行阶段不会自动编译')
     state = read(directory/'state.json')
     if state.get('status') != 'prepared':
-        raise ValueError('制品尚未准备完成；不会自动编译')
+        raise ValueError('制品尚未准备完成；请核对准备报告，完成 --nightly --prepare-only 后再运行；执行阶段不会自动编译')
     manifest = read(directory/'source-manifest.json')
     # Require exact build inputs; report-only changes do not require recompilation.
     prefixes = ('src/', 'include/', 'cmake/', 'proto/', 'patches/')
@@ -494,7 +494,7 @@ def prepared_input(root, path=None):
     actual_names = {str(p.relative_to(root)) for name in prefixes for p in (root/name).rglob('*') if p.is_file()}
     actual_names.add('CMakeLists.txt')
     if set(expected) != actual_names or any(digest(root/k)!=v for k,v in expected.items()):
-        raise ValueError('制品源码与当前构建输入不一致；不会自动重编译，请明确准备新制品')
+        raise ValueError('制品源码与当前构建输入不一致；请先运行 --nightly --prepare-only，再预检并运行；执行阶段不隐式重编译')
     return directory, state
 
 

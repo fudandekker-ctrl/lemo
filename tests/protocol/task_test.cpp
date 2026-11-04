@@ -251,6 +251,23 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             for(bool codec:{false,true}) {
+                auto aggregate=identity;aggregate.format_version=54;aggregate.state_codec=codec;
+                const auto source=aggregate.sources.front().port,field=aggregate.sources.front().schema.front().id;
+                aggregate.partitioning={NativePartitionScope::HashAggregate,{{source,field}}};
+                aggregate.output_lineage={{aggregate.output_schema.front().id,{source,field}}};
+                const auto wire=encode_native_task_fragment(aggregate);
+                require(same_native_task_fragment(aggregate,decode_native_task_fragment(wire)) && native_task_protocol(aggregate)==65,"aggregate text capability roundtrip");
+                auto selected=task;selected.native_fragment=aggregate;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{source,{0}}};
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,aggregate,{{source,0,source,{}}}}}},aggregate.sources);
+                require(native_task_protocol(region)==65,"region hid aggregate output capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 65").size(),"CSPARK_TASK 64");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto bad=aggregate;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
+                bad=aggregate;bad.format_version=21;rejects([&]{validate_native_task_fragment(bad);});
+            }
+            for(bool codec:{false,true}) {
                 auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;
                 const auto left=tuple.sources.front();auto right=left;right.port=left.port+1;right.identity="tuple-right";
                 tuple.sources.push_back(right);
@@ -456,6 +473,21 @@ int main() {
                 auto region=make_native_region({{{1,join,{{join.sources.front().port,0,join.sources.front().port,{}},{2,0,2,{}}}}}},join.sources);
                 require(native_task_protocol(region)==(codec?45u:44u),"region hid extended nested-loop capability");
                 require(decode_native_region(region).nodes.front().fragment.format_version==join.format_version,"region rejected an extended nested-loop leaf");
+                auto pairs=join;pairs.format_version=53;pairs.partition_pairs=true;
+                const auto pair_wire=encode_native_task_fragment(pairs);
+                require(same_native_task_fragment(decode_native_task_fragment(pair_wire),pairs) && native_task_protocol(pairs)==64,
+                    "Cartesian format/Task capability roundtrip");
+                auto pair_task=task;pair_task.native_fragment=pairs;
+                TaskInput empty_pair;empty_pair.empty=true;pair_task.inputs={empty_pair,empty_pair};
+                pair_task.input_ports={{pairs.sources.front().port,{0}},{2,{1}}};
+                sparse_roundtrip(pair_task);
+                auto downgrade=encode_task_spec(pair_task);
+                downgrade.replace(0,std::string("CSPARK_TASK 64").size(),"CSPARK_TASK 63");
+                rejects([&]{(void)decode_task_spec(downgrade);});
+                auto pair_region=make_native_region({{{1,pairs,{{pairs.sources.front().port,0,pairs.sources.front().port,{}},{2,0,2,{}}}}}},pairs.sources);
+                require(native_task_protocol(pair_region)==64,"region hid Cartesian capability");
+                auto invalid_pairs=pairs;invalid_pairs.partition_pairs=false;rejects([&]{validate_native_task_fragment(invalid_pairs);});
+                invalid_pairs=pairs;invalid_pairs.format_version=34;rejects([&]{validate_native_task_fragment(invalid_pairs);});
                 auto wrong=join;wrong.partitioning.broadcast->probe_port=2;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=join;wrong.format_version=20;rejects([&]{validate_native_task_fragment(wrong);});
             }

@@ -829,7 +829,10 @@ void set_partition_contracts() {
             "Distinct did not select its later legal target");
         auto later_types=later.types;
         for(auto &type:later_types)type=native_boundary_storage_type(type);
-        const auto later_task=native_task_fragment(encoded,{left},native_intermediate_schema(later_types));
+        auto later_schema=native_intermediate_schema(later_types);
+        for(size_t i=0;i<later_schema.size();++i)later_schema[i].name=encoded.names.at(i);
+        const auto later_task=native_task_fragment(encoded,{left},later_schema);
+        require(later_task.format_version==(ordered?36u:30u),"codec Distinct changed ordered selection capability");
         (void)restore_native_task_plan(receiver,later_task);
         auto forged=later_task;forged.partitioning.keys.front().field=7;
         fails([&]{(void)restore_native_task_plan(receiver,forged);},"partition contract mismatch");
@@ -858,7 +861,7 @@ void codec_window_contracts() {
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"format29 requires");
     auto later=plan_native_query(owner,parse(owner,
-        "SELECT SUM(v) OVER (PARTITION BY wide,v ORDER BY k) FROM "
+        "SELECT SUM(v) OVER (PARTITION BY wide,v ORDER BY k) AS total FROM "
         "(SELECT k,CAST(k AS HUGEINT) AS wide,v FROM "+native_source_function(1)+"()) x"));
     const auto encoded=serialize_native_fragment(owner,later);
     require(encoded.partitioning && encoded.partitioning->scope==NativePartitionScope::HashWindow &&
@@ -870,6 +873,44 @@ void codec_window_contracts() {
     fails([&]{(void)restore_native_task_plan(receiver,wrong_later);},"partition contract mismatch");
 
 }
+void aggregate_lineage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"aggregate-lineage",{{7,"k",{},true},{9,"v",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for(bool wide:{false,true}) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT k AS renamed,"+std::string(wide?"sum(v)":"count(*)")+
+            " AS total FROM "+native_source_function(1)+"() GROUP BY k"));
+        auto fragment=serialize_native_fragment(owner,plan);attach_native_aggregate_lineage(fragment,plan);
+        require(fragment.output_lineage.size()==1 && fragment.output_lineage.front().output==0 &&
+            fragment.output_lineage.front().source.field==0,"aggregate proof included a computed aggregate output");
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==54 && native_task_protocol(task)==65,"aggregate output proof capability missing");
+        const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
+        (void)restore_native_task_plan(receiver,decoded);
+        auto wrong=task;wrong.partitioning.keys.front().field=9;wrong.output_lineage.front().source.field=9;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+        if(!wide) {
+            wrong=task;wrong.output_lineage.front().output=2;
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native output lineage differs");
+        }
+        wrong=task;wrong.format_version=wide?28:21;
+        fails([&]{validate_native_task_fragment(wrong);},"native lineage scope");
+    }
+    for(const auto &sql:{"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v",
+                        "SELECT k,count(*) n FROM "+native_source_function(1)+"() GROUP BY GROUPING SETS ((k),())"}) {
+        auto unsupported=plan_native_query(owner,parse(owner,sql));
+        auto encoded=serialize_native_fragment(owner,unsupported);
+        bool rejected=false;try{attach_native_aggregate_lineage(encoded,unsupported);}catch(const std::exception &){rejected=true;}
+        require(rejected,"aggregate proof admitted multi-key or synthetic NULL groups");
+    }
+    auto local=plan_native_query(owner,parse(owner,"SELECT k FROM "+native_source_function(1)+"()"));
+    auto fragment=serialize_native_fragment(owner,local);
+    fails([&]{attach_native_aggregate_lineage(fragment,local);},"requires ordinary grouped aggregate");
+}
+
 void codec_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
@@ -1042,6 +1083,7 @@ int main() {
         join_key_capability_contracts();
         preserved_join_lineage_contracts();
         composite_join_contracts();
+        aggregate_lineage_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
         codec_topn_contracts();

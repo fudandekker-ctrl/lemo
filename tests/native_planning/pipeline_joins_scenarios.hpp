@@ -72,11 +72,30 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
     scenarios.push_back({"full_join_nonnull_input_null_extension",full_null_extended,
         "SELECT coalesce(l.k,r.k),CASE WHEN l.k IS NOT NULL THEN l.k ELSE r.k END FROM read_parquet("+
         sql_string(nonnull_left.string())+") l FULL JOIN read_parquet("+sql_string(nonnull_right.string())+") r ON l.k=r.k"});
+    NativePlanningOptions pair_options;pair_options.auto_broadcast=false;
     auto non_equi=test::join_query_fixture(tables,"l","r");
     non_equi.native_blocks[0].joins.back().condition=comparison_expression("<>",
         test::query_column(non_equi,1,"k"),test::query_column(non_equi,2,"k"));
     test::query_outputs(non_equi,{{"k",test::query_column(non_equi,1,"k")},
         {"lv",test::query_column(non_equi,1,"v")},{"rv",test::query_column(non_equi,2,"v")}});
+    verify_cartesian_partitions(non_equi,tables);
+    {
+        auto many=tables;many.at("l").files.resize(101,many.at("l").files.front());many.at("r").files.resize(101,many.at("r").files.front());
+        auto candidate=build_native_physical_query(non_equi,many);
+        p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
+        candidate.plan=p::optimize_physical_plan(std::move(candidate.plan),options);
+        auto prepared=p::prepare_physical_plan(std::move(candidate.plan));
+        bool rejected=false;try{(void)p::lower_physical_partitions(prepared);}catch(const p::InvalidPhysicalPlan &error){rejected=std::string(error.what()).find("pair count exceeds 10000")!=std::string::npos;}
+        check(rejected,"Cartesian exceeded existing Task budget");
+    }
+
+    tables.emplace("pair_right",TableDefinition(std::vector<fs::path>(3,tables.at("r").files.front()),schema));
+    auto six_pairs=test::join_query_fixture(tables,"l","pair_right");
+    six_pairs.native_blocks[0].joins.back().condition=comparison_expression("<>",test::query_column(six_pairs,1,"k"),test::query_column(six_pairs,2,"k"));
+    test::query_outputs(six_pairs,{{"k",test::query_column(six_pairs,1,"k")},{"lv",test::query_column(six_pairs,1,"v")},{"rv",test::query_column(six_pairs,2,"v")}});
+    verify_cartesian_partitions(six_pairs,tables);
+    scenarios.push_back({"cartesian_six_pairs",six_pairs,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN ("+"SELECT * FROM "+right+" UNION ALL SELECT * FROM "+right+" UNION ALL SELECT * FROM "+right+") r ON l.k<>r.k",false,pair_options});
     verify_partitioned_non_equi(non_equi,tables);
     scenarios.push_back({"partitioned_non_equi_duplicates_nulls",non_equi,
         "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<>r.k"});
@@ -111,8 +130,23 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
                 "SELECT l.k,l.v,r.v FROM "+l+" l "+label+" JOIN "+r+" r ON l.k<r.k"});
         }
     }
+    auto any_inner=non_equi;
+    any_inner.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{
+        comparison_expression("<",test::query_column(any_inner,1,"k"),test::query_column(any_inner,2,"k")),
+        comparison_expression("=",arithmetic_expression(ExpressionKind::Add,test::query_column(any_inner,1,"v"),test::query_column(any_inner,2,"v")),integer_expression(110))});
+    verify_cartesian_partitions(any_inner,tables);
+    scenarios.push_back({"cartesian_any_inner",any_inner,"SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<r.k OR l.v+r.v=110",false,pair_options});
+    auto computed=non_equi;
+    computed.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::And,{
+        comparison_expression("<",arithmetic_expression(ExpressionKind::Add,test::query_column(computed,1,"k"),test::query_column(computed,1,"v")),
+            arithmetic_expression(ExpressionKind::Add,test::query_column(computed,2,"k"),test::query_column(computed,2,"v"))),
+        comparison_expression("<>",test::query_column(computed,1,"v"),test::query_column(computed,2,"v"))});
+    verify_cartesian_partitions(computed,tables);
+    scenarios.push_back({"cartesian_computed_predicate",computed,"SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k+l.v<r.k+r.v AND l.v<>r.v",false,pair_options});
     auto cross=non_equi;cross.native_blocks[0].joins.back().condition=comparison_expression("=",integer_expression(1),integer_expression(1));
     scenarios.push_back({"partitioned_cross",cross,"SELECT l.k,l.v,r.v FROM "+left+" l CROSS JOIN "+right+" r"});
+    verify_cartesian_partitions(cross,tables);
+    scenarios.push_back({"cartesian_cross",cross,"SELECT l.k,l.v,r.v FROM "+left+" l CROSS JOIN "+right+" r",false,pair_options});
     auto grouped_non_equi=non_equi;
     auto &non_equi_block=grouped_non_equi.native_blocks[0];non_equi_block.aggregation=true;
     const auto group_key=test::query_column(grouped_non_equi,1,"k");
@@ -127,12 +161,18 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
     test::query_outputs(repeated_source,{{"k",test::query_column(repeated_source,1,"k")},
         {"lv",test::query_column(repeated_source,1,"v")},{"rv",test::query_column(repeated_source,2,"v")}});
     verify_partitioned_non_equi(repeated_source,tables);
+    verify_cartesian_partitions(repeated_source,tables);
+    NativePlanningOptions cartesian_options;cartesian_options.auto_broadcast=false;
+    scenarios.push_back({"cartesian_repeated_source",repeated_source,
+        "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+left+" r ON l.k<>r.k",false,cartesian_options});
     scenarios.push_back({"partitioned_non_equi_repeated_source",repeated_source,
         "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+left+" r ON l.k<>r.k"});
     auto null_distinct=non_equi;
     null_distinct.native_blocks[0].joins.back().condition=scalar_expression("distinct_from",
         {test::query_column(null_distinct,1,"k"),test::query_column(null_distinct,2,"k")});
     verify_partitioned_non_equi(null_distinct,tables);
+    verify_cartesian_partitions(null_distinct,tables);
+    scenarios.push_back({"cartesian_null_distinct",null_distinct,"SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k IS DISTINCT FROM r.k",false,pair_options});
     scenarios.push_back({"partitioned_non_equi_null_distinct",null_distinct,
         "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k IS DISTINCT FROM r.k"});
     for(const auto &side:{std::string("left"),std::string("right")}) {
@@ -142,7 +182,7 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         test::query_outputs(empty_join,{{"k",test::query_column(empty_join,1,"k")},
             {"lv",test::query_column(empty_join,1,"v")},{"rv",test::query_column(empty_join,2,"v")}});
         scenarios.push_back({"partitioned_non_equi_empty_"+side,empty_join,
-            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<r.k WHERE false"});
+            "SELECT l.k,l.v,r.v FROM "+left+" l JOIN "+right+" r ON l.k<r.k WHERE false",false,pair_options});
     }
     auto zero_non_equi=non_equi;zero_non_equi.native_blocks[0].has_slice=true;zero_non_equi.native_blocks[0].limit=0;
     scenarios.push_back({"partitioned_non_equi_zero",zero_non_equi,

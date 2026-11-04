@@ -43,6 +43,22 @@ DraftPhysicalPlan optimize_physical_plan(DraftPhysicalPlan draft, const Physical
     std::vector<PhysicalNodePtr> replacements;
     for (const auto &entry : draft.plan().nodes()) {
         const auto &node = *entry.second;
+        if (node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin) {
+            auto spec=dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
+            if(spec.type!=JoinType::Inner && spec.type!=JoinType::Cross) continue;
+            const auto &right=node.inputs()[1];
+            const auto estimate=estimates.find(right.producer);
+            const bool small=options.auto_broadcast && options.auto_broadcast_threshold_bytes>=0 &&
+                estimate!=estimates.end() && estimate->second.bytes &&
+                *estimate->second.bytes<=static_cast<uint64_t>(options.auto_broadcast_threshold_bytes);
+            spec.cartesian=options.join_policy!=JoinSelectionPolicy::BroadcastRight &&
+                (options.join_policy==JoinSelectionPolicy::Shuffle || !small);
+            auto description=node.description();
+            for(auto &port:description.inputs) port.domain=spec.cartesian || port.port==spec.stream_port?
+                ConsumptionDomain::PerPartition:ConsumptionDomain::ReplicatedBuild;
+            replacements.push_back(std::make_unique<PartitionedNestedLoopJoinNode>(std::move(description),spec));
+            continue;
+        }
         if (node.kind() != PhysicalNodeKind::HashPartitionedJoin &&
             node.kind() != PhysicalNodeKind::BroadcastJoin) continue;
         BroadcastSelectionInput input;

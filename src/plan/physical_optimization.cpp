@@ -14,7 +14,7 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
     for (const auto &output : selected.retained_outputs) {
         const auto &node = plan.node(output.node);
         (void)plan.output(output);
-        require(node.kind() == PhysicalNodeKind::PartitionLocal ||
+        require(single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             (node.kind() == PhysicalNodeKind::HashPartitionedJoin &&
              dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size() == 1 &&
              dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||

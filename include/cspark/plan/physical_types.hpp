@@ -292,6 +292,7 @@ struct PartitionedNestedLoopJoinSpec {
     JoinType type = JoinType::Inner;
     RegionRef predicate;
     uint32_t stream_port = 0, replicated_port = 1;
+    bool cartesian = false; // INNER/CROSS: each left/right partition pair exactly once.
 };
 struct SingleJoinSpec { JoinType type = JoinType::Inner; std::optional<RegionRef> predicate; };
 enum class SubqueryMode { Scalar, Mark, Single, Delim };

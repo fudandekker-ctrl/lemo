@@ -198,6 +198,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     }
     result.composite_join_keys=fragment.format_version==51;
     result.preserved_join_lineage=fragment.format_version==50;
+    result.aggregate_lineage=fragment.format_version==54;
     result.output_lineage=fragment.output_lineage;
     for(auto &lineage:result.output_lineage) {
         const auto source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &s){return s.port==lineage.source.port;});
@@ -206,7 +207,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54) && fragment.state_codec);
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -214,7 +215,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     result.local_pipeline=fragment.format_version==39 || fragment.format_version==40;
     result.partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
     result.ordered_distinct=fragment.format_version==36;
-    result.extended_nested_loop=fragment.format_version==34 || fragment.format_version==35;
+    result.extended_nested_loop=fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53;
     result.composition=fragment.composition;
     result.window=fragment.window;
     result.window_frames=fragment.window_frames;
@@ -295,17 +296,18 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::UnionLocal) result.format_version = 23;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::GroupedUnionLocal) result.format_version = 24;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartialWindow) result.format_version = 25;
-    if(fragment.partition_pairs){result.partition_pairs=true;result.format_version=27;}
+    if(fragment.partition_pairs){result.partition_pairs=true;result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin?53:27;}
     if (fragment.state_codec && fragment.window && fragment.partitioning &&
         fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||
-        (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec))) result.format_version=30;
+        (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec && !fragment.ordered_distinct))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
     if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
     if(fragment.offset) {result.format_version=fragment.state_codec?44:43;result.state_codec=fragment.state_codec;result.offset=fragment.offset;result.rank=fragment.rank;}
     if(fragment.rank){result.format_version=fragment.state_codec?48:47;result.state_codec=fragment.state_codec;result.rank=fragment.rank;}
     if(fragment.state_window){result.format_version=49;result.state_codec=fragment.state_codec;}
+    if(fragment.aggregate_lineage) result.format_version=54;
     validate_native_task_fragment(result);
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
     const auto width=route?result.output_schema.size()-1:result.output_schema.size();
