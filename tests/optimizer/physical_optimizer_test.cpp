@@ -140,8 +140,9 @@ void hash_partitioning_selection_contract() {
     }
     auto tuple=join_plan(p::JoinType::Inner,2);
     const auto tuple_choice=p::select_hash_partitioning_reuse(tuple.plan());
-    check(tuple_choice.retained_outputs.empty() && tuple_choice.consumers.empty(),
-        "composite Join silently enabled tuple reuse");
+    check(tuple_choice.retained_outputs.count({p::NodeId(3),0}) && tuple_choice.consumers.count(p::NodeId(3)),
+        "composite Hash Join lost tuple reuse selection");
+    p::validate_hash_partitioning_reuse(tuple.plan(),tuple_choice);
     const auto tuple_broadcast=p::optimize_physical_plan(tuple.clone());
     check(tuple_broadcast.plan().node(p::NodeId(3)).kind()==p::PhysicalNodeKind::BroadcastJoin,
         "composite Join lost automatic broadcast eligibility");

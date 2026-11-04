@@ -26,8 +26,13 @@ struct ComputationContext : VisitContext {
         std::vector<OutputRef> pending;
         for(const auto &entry:p.plan().nodes()) {
             const auto &node=*entry.second;
-            if(node.kind()==PhysicalNodeKind::HashPartitionedJoin)
+            if(node.kind()==PhysicalNodeKind::HashPartitionedJoin) {
                 for(const auto &input:node.inputs()) pending.push_back(input.producer);
+                if(dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size()>1 &&
+                    std::any_of(node.inputs().begin(),node.inputs().end(),[&](const auto &input) {
+                        return p.plan().node(input.producer.node).kind()!=PhysicalNodeKind::Exchange;
+                    }))pending.push_back({node.id(),node.outputs().front().port});
+            }
             if(single_group_aggregate(node) && !node.inputs().empty() &&
                 p.plan().node(node.inputs().front().producer.node).kind()!=PhysicalNodeKind::Exchange &&
                 p.properties().at({node.id(),node.outputs().front().port}).partitioning.kind==PartitioningKind::Hash)

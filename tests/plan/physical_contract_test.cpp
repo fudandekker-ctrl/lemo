@@ -694,6 +694,18 @@ void composite_join_properties_contract() {
     const auto properties=node.derive_output_properties(children).at(0);
     check(properties.partitioning.keys.size()==2 && properties.partitioning.keys[1].value==left[1].value,
         "composite Join lost preserved-side tuple facts");
+    auto local_input=l;local_input.producer={p::NodeId(3),0};local_input.domain=p::ConsumptionDomain::PerPartition;
+    p::NodeDescription local_desc{p::NodeId(4),{local_input},{{0,p::DatasetId(4),left}},{region},{}};
+    for(auto kind:{p::LocalStepKind::Filter,p::LocalStepKind::Project}) {
+        p::LocalRegionSpec local_spec;local_spec.steps={{kind,region}};
+        p::PartitionLocalNode local(local_desc,local_spec);
+        check(local.derive_output_properties({{0,properties}}).at(0).partitioning.keys.size()==2,
+            "local region erased retained tuple");
+        auto hidden_desc=local_desc;hidden_desc.outputs.front().columns.pop_back();
+        p::PartitionLocalNode hidden_local(hidden_desc,local_spec);
+        check(hidden_local.derive_output_properties({{0,properties}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+            "partial tuple retained complete Hash proof");
+    }
     auto bad=children;std::swap(bad[1].partitioning.keys[0],bad[1].partitioning.keys[1]);
     rejects([&]{node.derive_output_properties(bad);},"composite Join accepted permuted right tuple");
     bad=children;bad[1].partitioning.partitions=4;

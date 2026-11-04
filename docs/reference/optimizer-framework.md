@@ -47,7 +47,7 @@ JoinSpec 按固定 DuckDB 优化后比较条件的顺序收集全部合格等值
 
 必要准备对两侧使用完整有序键元组、同一 Hash 合同和桶数；逐项类型可不同，但左右同位置必须相同。Shuffle writer 沿既有批次边界调用 DuckDB `VectorOperations::Hash` 后按顺序 `CombineHash`，不拼接字符串、不引入逐行 UDF 或新 Task I/O 编码。Join 保留侧可声明完整元组事实，删除任一必要键不能保留该元组保证；FULL 不推导多分区 Hash。自动/显式广播保留原合法侧和大小策略，支持同一复合比较图；关闭自动广播仍能选择合法 Shuffle。
 
-复合布局暂不进入跨计算输出的可选 Hash 沿用，也不扩展单键 AQE 广播/热点修订资格；选择器与选择校验均拒绝复合 Join 的沿用记录，非完整输入的复合 Hash Join 分区域必须由显式 Shuffle 证明，单键沿用继续独立工作。格式51/Task62 与 Worker 的完整元组重证见[Task 协议](protocols/task.md#复合-join-元组格式51--task62)。
+复合 HashJoin 可在独立 Hash 沿用开关下消费已有完整有序元组，并保留合法侧输出的元组事实；Filter/直接列 Project 保留全部键时继续传播。格式60/Task71分别证明实际原生键元组、输出来源以及沿真实 Shuffle/Narrow 链的共同桶域，见[Task协议](protocols/task.md#task71复合-hash-join-沿用)。格式51/Task62仍只接显式Shuffle/合法Broadcast，复合Broadcast输出、AQE桶组、跨来源混合元组和含歧义重复值槽的初始Exchange不取得新省交换资格。未改变单键AQE广播/热点修订资格。
 
 实际阅读 Spark v4.0.1 `ExtractEquiJoinKeys`、`ShuffledJoin.requiredChildDistribution`、`ClusteredDistribution/HashPartitioning`、`EnsureRequirements`，以及 `PlannerSuite` 的 SPARK-24495、SPARK-27485：采用成对有序键序列、类型/布局兼容及重复键边界。保留 DuckDB Hash 与 NULL 语义，不复制 Spark Murmur3/NULL-safe 展开，也未迁移复合布局复用或为沿用重排键。DuckDB v2.0.0 固定归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 中已读 `vector_hash.cpp` 的 Hash/CombineHash、`hash_join_residual_predicates.test` 和 `hash_join_dictionary_probe.test`；采用原生批次 Hash 与局部完整谓词，失败仍由既有 Task/Attempt 路径报告，不增加恢复状态。上游测试仅读取，未执行。
 
@@ -154,3 +154,7 @@ AQE 候选接纳与后续派发共用每个 Stage/variant 的不可变 `StageTas
 ### 分布式 TopN 候选
 
 `distributed-topn` 默认开启，选择分区内 N+offset 候选与最终完整 TopN；关闭只省略该候选，保留合法全局计算及必要准备。它独立于 DuckDB 的 `top-n` 关系改写，后者关闭后不再假定实际树含 TopN；也不扩充窗口排名或 WITH TIES 的资格。字段、数量、作用域及版本合同见[物理设计](../design/physical-plan.md#topn-的局部候选与最终选择)。
+
+### 复合 Hash 沿用的上游依据与边界
+
+固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ShuffledJoin.requiredChildDistribution/outputPartitioning`、`basicPhysicalOperators.scala` 的Project/Filter属性传播、`EnsureRequirements` 及PlannerSuite的SPARK-33399/SPARK-33758别名与键不可见反例已读。采用完整键共置、合法保留侧和投影可见性规则；保留本项目精确有序键/固定DuckDBHash/桶数要求，不引入Spark一般表达式等价、子集键匹配或PartitioningCollection跨来源组合。DuckDB保有局部Join/Filter/Project和Hash；无新增执行阶段、逐行函数或状态编码。上游测试未运行；本项目验证范围由C02修复记录中的实际报告给出。

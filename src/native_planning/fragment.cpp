@@ -1732,7 +1732,7 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
 }
 
 NativeFragment serialize_native_composite_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,
-    std::optional<NativeBroadcastJoin> broadcast) {
+    std::optional<NativeBroadcastJoin> broadcast,bool inherited_domain) {
     auto result=serialize_native_fragment(connection,plan);
     require(!result.composition && !result.window && !result.any_join && !result.set_operations &&
         !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
@@ -1741,6 +1741,11 @@ NativeFragment serialize_native_composite_join_fragment(d::Connection &connectio
     require(result.partitioning->scope==(broadcast?NativePartitionScope::BroadcastJoin:NativePartitionScope::HashJoin) &&
         result.partitioning->keys.size()>2,"composite Join key tuple proof missing");
     result.composite_join_keys=true;result.join_keys=true;
+    if(inherited_domain) {
+        require(!broadcast,"composite Hash reuse requires an ordinary Hash Join");
+        result.output_lineage=retained_lineage(*plan.root,{},true);
+        result.preserved_join_lineage=true;result.composite_join_reuse=true;
+    }
     return result;
 }
 

@@ -245,6 +245,99 @@ void verify_composite_join_execution(const fs::path &root,WorkerServer &first,Wo
         }
 }
 
+// A complete ordered tuple survives a row-local Filter/alias projection.
+void verify_composite_hash_reuse(TableCatalog tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    tables.at("r")=tables.at("l");
+    tables.at("r").files.push_back(tables.at("r").files.front());
+    const auto &files=tables.at("r").files;
+    std::string right="read_parquet([";
+    for(size_t i=0;i<files.size();++i)right+=(i?",":"")+sql_string(files[i].string());
+    right+="])";
+    struct Scenario {NativeJoinKind kind;bool right,computed;bool permuted=false;};
+    unsigned scenario_id=0;
+    for(const auto scenario:std::vector<Scenario>{{NativeJoinKind::Inner,false,false},
+            {NativeJoinKind::Inner,true,false},{NativeJoinKind::Left,false,false},
+            {NativeJoinKind::Right,true,false},{NativeJoinKind::Full,false,false},
+            {NativeJoinKind::Inner,false,true},{NativeJoinKind::Left,false,false,true}}) {
+        auto query=test::join_query_fixture(tables,"l","r",scenario.kind);
+        query.native_query_version=20;
+        auto &inner=query.native_blocks.front();inner.parent=2;
+        inner.joins.back().condition=boolean_expression(ExpressionKind::And,{
+            comparison_expression("=",test::query_column(query,1,"k"),test::query_column(query,2,"k")),
+            comparison_expression("=",test::query_column(query,1,"v"),test::query_column(query,2,"v"))});
+        const auto side=scenario.right?2u:1u;
+        auto retained=test::query_column(query,side,"k");
+        if(scenario.computed)retained=arithmetic_expression(ExpressionKind::Add,retained,integer_expression(1));
+        test::query_outputs(query,{{"renamed_k",retained},{"renamed_v",test::query_column(query,side,"v")}});
+        if(scenario.kind!=NativeJoinKind::Full)
+            inner.filter=comparison_expression(">",test::query_column(query,side,"v"),integer_expression(0));
+        TableDefinition fixed({},tables.at("r").schema);fixed.snapshot=tables.at("r").snapshot;
+        query.relational->relations.push_back({3,"r","t",fixed});
+        NativeQueryBlock outer;outer.inputs={{0,1,"j",inner.output_schema},{3,0,"t",fixed.schema}};
+        const auto k=bind_column(1,"j",inner.output_schema,"renamed_k"),v=bind_column(1,"j",inner.output_schema,"renamed_v");
+        outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+            {0,1,2,NativeJoinKind::Inner,boolean_expression(ExpressionKind::And,{
+                comparison_expression("=",k,bind_column(2,"t",fixed.schema,"k")),
+                comparison_expression("=",v,bind_column(2,"t",fixed.schema,"v"))})}};
+        if(scenario.permuted)outer.joins.back().condition=boolean_expression(ExpressionKind::And,{
+            comparison_expression("=",v,bind_column(2,"t",fixed.schema,"v")),
+            comparison_expression("=",k,bind_column(2,"t",fixed.schema,"k"))});
+        outer.join_root=3;outer.projections={{"renamed_k",k},{"renamed_v",v}};outer.output_schema=inner.output_schema;
+        query.native_blocks.push_back(outer);query.native_root=2;
+        const std::string chosen=scenario.right?"r":"l";
+        const std::string key=chosen+".k"+(scenario.computed?"+1":"");
+        const std::string join=scenario.kind==NativeJoinKind::Left?" LEFT JOIN ":scenario.kind==NativeJoinKind::Right?" RIGHT JOIN ":
+            scenario.kind==NativeJoinKind::Full?" FULL JOIN ":" JOIN ";
+        auto expected=rows(db,"SELECT "+key+","+chosen+".v FROM "+left+" l"+join+right+
+            " r ON l.k=r.k AND l.v=r.v JOIN "+right+" t ON ("+key+")=t.k AND "+chosen+".v=t.v"+
+            (scenario.kind==NativeJoinKind::Full?"":" WHERE "+chosen+".v>0"));
+        std::sort(expected.begin(),expected.end());
+        size_t baseline=0;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.auto_broadcast=false;options.exchange_reuse=false;options.reuse_hash_partitioning=enabled;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            size_t exchanges=0;for(const auto &stage:plan.stages)for(const auto &exchange:stage.exchanges)exchanges+=exchange.kind==ExchangeKind::Hash;
+            const bool allowed=!scenario.computed && !scenario.permuted;
+            if(!enabled)baseline=exchanges;
+            // Downstream predicates may simplify an outer Join. Only the actual
+            // proved preserved side can remove an Exchange, never the SQL label.
+            else if(scenario.kind!=NativeJoinKind::Inner)
+                check(exchanges==baseline || (allowed && exchanges+1==baseline),
+                    "preserved-side tuple crossed an unproved layout");
+            else check(exchanges+(allowed?1:0)==baseline,"composite inherited Hash removed wrong Exchange count: scenario="+
+                std::to_string(scenario_id)+" actual="+std::to_string(exchanges)+" baseline="+std::to_string(baseline));
+            const bool reuse=enabled && exchanges<baseline;
+            auto expanded=expand_native_execution_regions_for_validation(plan);
+            const auto proof=std::find_if(expanded.stages.begin(),expanded.stages.end(),[](const auto &stage){
+                return stage.native_fragment->format_version==60 && !stage.native_fragment->output_lineage.empty();});
+            if(enabled && reuse) {
+                check(proof!=expanded.stages.end(),"reused tuple lost native output proof");
+                auto missing=expanded;
+                for(auto &stage:missing.stages)if(stage.id==proof->id)stage.native_fragment->output_lineage.clear();
+                bool rejected=false;try{validate_plan(missing);}catch(const std::exception &){rejected=true;}
+                check(rejected,"composite inherited read accepted missing producer proof");
+                auto wrong=expanded;bool changed=false;
+                for(auto &stage:wrong.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
+                    if(port.kind==PartitionReadKind::Narrow) {
+                        for(auto index:port.inputs)task.inputs[index].producer->task_id=(task.inputs[index].producer->task_id+1)%3;
+                        changed=true;
+                    }
+                rejected=false;try{validate_plan(wrong);}catch(const std::exception &){rejected=true;}
+                check(changed && rejected,"composite inherited read accepted rotated bucket owners");
+            }
+            const auto label="tuple-reuse-"+std::to_string(scenario_id)+"-"+std::to_string(enabled);
+            const auto persisted=decode_plan(encode_plan(plan,label),label);
+            test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+            std::sort(actual.begin(),actual.end());check(actual==expected,"tuple reuse changed NULL/duplicate bag");
+        }
+        ++scenario_id;
+    }
+}
+
 void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     namespace p=physical;

@@ -3002,6 +3002,7 @@ int main(int argc,char **argv) {
                 if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
+                    verify_composite_hash_reuse(tables,root,first,second,db,left);
                     verify_aggregate_hash_reuse(tables,root,first,second,db,left);
                     verify_composite_join_execution(root,first,second,db);
                     verify_broadcast_hash_retention(tables,root,first,second,db,left);

@@ -193,7 +193,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
-        else if (program->composite_join_keys) fragment = serialize_native_composite_join_fragment(encoding,body,program->broadcast);
+        else if (program->composite_join_keys) fragment = serialize_native_composite_join_fragment(encoding,body,program->broadcast,program->hash_lineage);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
             serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);

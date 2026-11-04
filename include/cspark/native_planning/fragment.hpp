@@ -100,6 +100,7 @@ struct NativeFragment {
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
     bool composite_window_keys = false; // Format55 / Task66: exact ordered Window routing tuple.
+    bool composite_join_reuse = false; // Format60 / Task71: proved inherited composite Hash domain.
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
     bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
@@ -124,7 +125,7 @@ NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, Na
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
-    std::optional<NativeBroadcastJoin> broadcast = {});
+    std::optional<NativeBroadcastJoin> broadcast = {},bool inherited_domain = false);
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);
 NativeFragment serialize_native_composite_distinct_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_composite_window_fragment(duckdb::Connection &, NativeLogicalPlan &);

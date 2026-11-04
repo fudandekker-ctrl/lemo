@@ -456,6 +456,21 @@ void composite_join_contracts() {
             const auto broadcast=serialize_native_composite_join_fragment(owner,graph,roles);
             require(run(broadcast)==expected,"composite Broadcast Join changed bag");
         }
+        const auto inherited=serialize_native_composite_join_fragment(owner,graph,{},true);
+        require(run(inherited)==expected,"inherited composite Join changed bag");
+        auto inherited_schema=native_intermediate_schema(graph.types);
+        for(size_t i=0;i<inherited_schema.size();++i)inherited_schema[i].name=inherited.names[i];
+        const auto inherited_wire=native_task_fragment(inherited,{left,right},inherited_schema);
+        require(inherited_wire.format_version==60 && native_task_protocol(inherited_wire)==71 &&
+            (kind==3?inherited_wire.output_lineage.empty():!inherited_wire.output_lineage.empty()),
+            "composite inherited domain lost preserved-side proof/capability");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(inherited_wire)));
+        if(!inherited_wire.output_lineage.empty()) {
+            auto forged=inherited_wire;forged.output_lineage.front().source.field=999;
+            fails([&]{(void)restore_native_task_plan(receiver,forged);},"lineage");
+            forged=inherited_wire;forged.format_version=51;
+            fails([&]{validate_native_task_fragment(forged);},"composite Join");
+        }
         auto wrong=fragment;wrong.composite_join_keys=false;
         fails([&]{(void)run(wrong);},"Join capability mismatch");
         const auto width=fragment.partitioning->keys.size()/2;

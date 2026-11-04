@@ -360,6 +360,21 @@ int main() {
                 sparse_roundtrip(selected);
                 auto old=encoded;old.replace(0,std::string("CSPARK_TASK 62").size(),"CSPARK_TASK 61");
                 rejects([&]{(void)decode_task_spec(old);});
+                for(bool proof:{false,true}) {
+                    auto inherited=tuple;inherited.format_version=60;
+                    if(proof)inherited.output_lineage={{inherited.output_schema.front().id,lk}};
+                    auto wrapped=make_native_region({{{1,inherited,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},inherited.sources);
+                    selected.native_fragment=wrapped;
+                    require(required_task_protocol(selected)==71 && !task_protocol_compatible(selected,70),"inherited tuple accepted old Worker");
+                    sparse_roundtrip(selected);
+                    const auto wire=encode_task_spec(selected);
+                    require(encode_task_spec(decode_task_spec(wire))==wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"inherited tuple text/protobuf roundtrip");
+                    auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 71").size(),"CSPARK_TASK 70");
+                    rejects([&]{(void)decode_task_spec(downgraded);});
+                    auto wrong=inherited;wrong.partitioning.scope=NativePartitionScope::BroadcastJoin;
+                    rejects([&]{validate_native_task_fragment(wrong);});
+                }
                 auto wrong=tuple;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=tuple;wrong.format_version=17;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=tuple;wrong.partitioning.keys.resize(10002,lk);rejects([&]{validate_native_task_fragment(wrong);});

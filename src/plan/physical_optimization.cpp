@@ -16,7 +16,6 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
         (void)plan.output(output);
         require(single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             (node.kind() == PhysicalNodeKind::HashPartitionedJoin &&
-             dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size() == 1 &&
              dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&
              dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.keys.size() == 1 &&
@@ -25,9 +24,8 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
     }
     for (const auto &consumer : selected.consumers)
         require(single_group_aggregate(plan.node(consumer)) ||
-            (plan.node(consumer).kind() == PhysicalNodeKind::HashPartitionedJoin &&
-             dynamic_cast<const HashPartitionedJoinNode &>(plan.node(consumer)).parameters().keys.size()==1),
-            "Hash partitioning reuse consumer requires a single-key Hash Join or aggregate");
+            plan.node(consumer).kind() == PhysicalNodeKind::HashPartitionedJoin,
+            "Hash partitioning reuse consumer requires a Hash Join or single-key aggregate");
 }
 void validate_window_group_limit_selection(const std::vector<WindowGroupLimitCandidate> &candidates,
     const std::vector<WindowGroupLimitCandidate> &selected) {

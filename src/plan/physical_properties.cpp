@@ -257,14 +257,14 @@ public:
                     key = output_value(node,key.value);
                 }
                 c.output.partitioning = std::move(layout);
-                retain_hash(node,child(node,c),c.output);
+                retain_hash(node,child(node,c),c.output,true);
             } else establish_single(c);
             if (c.children) c.output.ordering.keys = output_order(node, order);
         } else {
             c.requirements = {any(node.inputs().front().port)};
             if (c.children) {
                 if (single(child(node, c))) establish_single(c);
-                else retain_hash(node, child(node, c), c.output);
+                else retain_hash(node, child(node, c), c.output,true);
             }
         }
         // Hash retention does not imply ordering or a file-read guarantee.

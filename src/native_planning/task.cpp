@@ -196,11 +196,12 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.composite_join_keys=fragment.format_version==51;
+    result.composite_join_keys=fragment.format_version==51 || fragment.format_version==60;
+    result.composite_join_reuse=fragment.format_version==60;
     result.composite_window_keys=fragment.format_version==55;
     result.composite_distinct_keys=fragment.format_version==57 || fragment.format_version==58;
     result.composite_set_keys=fragment.format_version==59;
-    result.preserved_join_lineage=fragment.format_version==50;
+    result.preserved_join_lineage=fragment.format_version==50 || fragment.format_version==60;
     result.aggregate_lineage=fragment.format_version==54 || fragment.format_version==56;
     result.output_lineage=fragment.output_lineage;
     for(auto &lineage:result.output_lineage) {
@@ -210,7 +211,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59 || fragment.format_version==60) && fragment.state_codec);
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -314,6 +315,7 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.composite_window_keys) result.format_version=55;
     if(fragment.composite_distinct_keys) result.format_version=fragment.ordered_distinct?58:57;
     if(fragment.composite_set_keys) result.format_version=59;
+    if(fragment.composite_join_reuse) result.format_version=60;
     validate_native_task_fragment(result);
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
     const auto width=route?result.output_schema.size()-1:result.output_schema.size();
