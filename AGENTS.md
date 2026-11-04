@@ -9,6 +9,12 @@ This file defines how agents work in this repository. Project architecture, inte
 - Use the [document index](docs/README.md) to find authoritative information. Historical work items and past authorizations do not authorize new work.
 - Batch independent read-only checks; perform dependent or risky operations in sequence.
 
+## 从核查到实现的范围确认
+
+- 用户要求查看、梳理、评估或逐项检查时，默认先做只读核查，不自行转入实现、重构、构建或测试。逐项说明源码依据、当前行为与已支持范围、已确认缺口及尚未核实的问题，并提出最小可独立交付的实现范围、涉及模块和必要验证。不得把设计目标或静态判断写成已实现、已验证的能力。
+- 核查结论与实现授权分开。先提交上述结论和最小范围，等用户确认后再实现；若用户已明确确认同一范围，不重复索要确认。“通用实现”“补齐能力”等目标不授权顺带完成整个功能家族或相邻能力。确认后的范围内，调用方、实现、校验、测试和文档应按完整行为边界成批修改，不为每个普通配套改动重新询问。
+- 实现中发现需要新增执行阶段、修改公共协议，或连带补齐其他能力时，先说明必要性、源码或复现依据、影响、最小替代方案，以及对原范围和验证成本的变化，讨论并取得用户对扩展范围的确认后再实施。不能以实现方便、顺手修复或追求完整为由自行扩大；可以独立交付的后续项明确列出，不自动纳入本次工作。
+
 ## Open-source implementation evidence
 
 - Before implementing new operators, optimizer rules, scheduling, Shuffle, resource management, recovery or table-format capabilities, or fixing mechanism-level problems, inspect the existing project call chain, data structures, invariants and tests, then inspect the corresponding pinned upstream source and tests before editing implementation code.
