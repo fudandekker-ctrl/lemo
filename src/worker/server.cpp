@@ -1001,12 +1001,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
         }
 
+        // These buffers already own their Worker memory reservation. Their
+        // fetches can overlap object preparation without acquiring disk quota.
+        std::vector<ShuffleReadRequest> memory_reads;
+        for(const auto &item:memory_inputs)memory_reads.push_back({item.first,entry->execution->request.files[item.first],{},
+            entry->execution->request.input_sha256.at(item.first),item.second});
+        auto memory_prefetch=std::make_shared<ShufflePrefetch>(std::move(memory_reads),read_budget,check_cancel);
+        for(const auto &item:memory_inputs)item.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(memory_prefetch),index=item.first] {
+            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
+        };
         {
-            for(const auto &object:entry->execution->request.broadcasts) {
-                auto lease=broadcast_cache->acquire(entry->execution->request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
-                    [this](const auto &request,const auto &check) {
-                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
-                    });
+            auto objects=broadcast_cache->acquire_many(entry->execution->request,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
+                [this](const auto &request,const auto &check) {
+                    return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                });
+            for(size_t object_index=0;object_index<objects.size();++object_index) {
+                const auto &object=entry->execution->request.broadcasts[object_index];auto &lease=objects[object_index];
                 if(!lease)continue;
                 for(size_t i=0;i<object.blocks.size();++i) {
                     const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
@@ -1050,10 +1060,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             check_cancel();
             if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
             const auto digest = entry->execution->request.input_sha256.find(static_cast<uint32_t>(i));
-            const auto memory=memory_inputs.find(static_cast<uint32_t>(i));
-            if(memory!=memory_inputs.end()) {
-                reads.push_back({static_cast<uint32_t>(i),entry->execution->request.files[i],{},digest->second,memory->second});continue;
-            }
             if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
             spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
             reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
@@ -1062,7 +1068,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         // Register every remote block before native binding. A file open waits
         // for that block, not the whole Task's input set. Keep the downloader
         // before execution handles and after InputCleanup in lifetime order.
-        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs=memory_inputs;
+        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs;
         for(const auto &read:reads)if(!read.memory) {
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
             block->local.file=read.destination;block->check_cancelled=check_input;
@@ -1103,9 +1109,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 // A selected-block fetch failure keeps its recovery identity,
                 // even if native binding reported a secondary file error.
                 const auto execution_error=std::current_exception();
-                check_cancel();prefetch->finish();std::rethrow_exception(execution_error);
+                check_cancel();memory_prefetch->finish();prefetch->finish();std::rethrow_exception(execution_error);
             }
-            prefetch->finish();
+            memory_prefetch->finish();prefetch->finish();
         }
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
         validate_result_layout(spec,result);

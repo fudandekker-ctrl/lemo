@@ -345,6 +345,38 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
     } catch(...) {leave();throw;}
 }
 
+std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_many(const RemoteTask &task,
+        ShuffleReadBudget &budget,std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+        const std::function<void()> &check_cancelled,const LogContext &context,const LocalShuffleInputResolver &local) {
+    check_cancelled();
+    std::vector<std::optional<BroadcastObjectLease>> result(task.broadcasts.size());
+    if(result.empty())return result;
+    if(result.size()==1) {
+        result[0]=acquire(task,task.broadcasts[0],budget,std::move(memory),check_cancelled,context,local);return result;
+    }
+    std::atomic<size_t> next{0};std::atomic<bool> stopped{false};
+    std::exception_ptr failure,launch_failure;
+    const auto check=[&] {if(stopped)throw Cancelled();check_cancelled();};
+    const auto parent=current_rpc_trace_parent();
+    std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size()));
+    try {
+        for(size_t worker=0;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back([&] {
+            RpcTraceContext trace(parent);
+            try {
+                for(;;) {
+                    check();const auto index=next.fetch_add(1);if(index>=result.size())break;
+                    result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
+                }
+            } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
+        });
+    } catch(...) {launch_failure=std::current_exception();stopped=true;}
+    for(auto &worker:workers)worker.join();
+    check_cancelled();
+    if(launch_failure)std::rethrow_exception(launch_failure);
+    if(failure)std::rethrow_exception(failure);
+    return result;
+}
+
 // Compatibility for explicit block-cache users. Production Broadcast domains
 // use the complete descriptor overload above; legacy reads never gain a new
 // output authority or cross-query reuse.

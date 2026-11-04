@@ -94,6 +94,11 @@ public:
         ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
         const std::function<void()> &check_cancelled, const LogContext &log_context = {},
         const LocalShuffleInputResolver &local = {});
+    // Bounded object preparation; preserves each object's atomic ready/lease contract.
+    std::vector<std::optional<BroadcastObjectLease>> acquire_many(const RemoteTask &task,
+        ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+        const std::function<void()> &check_cancelled, const LogContext &log_context = {},
+        const LocalShuffleInputResolver &local = {});
     // Nonblocking: false means active readers/loading/deletion still drain.
     // Unpersist preserves validity; destroy fences this exact object version.
     bool unpersist(const std::string &query, const std::string &id, const std::string &version);

@@ -218,6 +218,22 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     auto old=cache.acquire(task,object,budget,memory,[]{});require(bool(old),"destroy crossed materialization versions");
     old.reset();reloaded.reset();require(cache.release_query("object-query") && memory->used()==0,"query did not release broadcasts");
     {
+        BroadcastInputCache parallel(directory/"broadcast-parallel",0);
+        auto parallel_task=task;auto another=object;another.id=std::string(64,'b');
+        another.version=broadcast_version(parallel_task,another);parallel_task.broadcasts={object,another};
+        std::atomic<unsigned> entered{0};
+        const auto together=[&](const ShuffleReadRequest &request,const std::function<void()> &check) {
+            ++entered;const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(entered<2) {
+                check();require(std::chrono::steady_clock::now()<deadline,"broadcast objects were prepared serially");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return borrow_local_shuffle_input(producer,request,check);
+        };
+        auto joined=parallel.acquire_many(parallel_task,budget,memory,[]{},{},together);
+        require(joined.size()==2 && joined[0] && joined[1] && joined[0]->blocks[0].local && joined[1]->blocks[0].local,
+            "parallel broadcast preparation lost local leases");
+        joined.clear();require(parallel.release_query("object-query"),"parallel object preparation retained readers");
         producer.publish_segments({{"local-payload",payload,0,proof.bytes,{},proof.sha256}});
         auto local_task=task;local_task.files[0].key="local-payload";
         auto local_object=object;local_object.version=broadcast_version(local_task,local_object);
