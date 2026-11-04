@@ -377,27 +377,62 @@ struct NetworkCoordinator::Impl {
             // is validated and installed against its own complete source pair.
             const auto &initial = find_stage(id);
             std::set<std::pair<uint32_t,uint32_t>> source_groups;
+            std::map<std::pair<uint32_t,uint32_t>,uint64_t> source_bytes;
+            std::map<uint32_t,const PlanTask *> initial_tasks;
+            for (const auto &task : initial.tasks) initial_tasks.emplace(task.id,&task);
             for (const auto &read : initial.shuffle_reads) {
                 if (read.revision || read.tasks.size() < 2) continue;
-                const auto task = std::find_if(initial.tasks.begin(),initial.tasks.end(),[&](const auto &t){return t.id == read.tasks.front();});
+                const auto *task = initial_tasks.at(read.tasks.front());
                 std::set<uint32_t> sources;
                 for (const auto &input : read.inputs) {
                     const auto port = std::find_if(task->input_ports.begin(),task->input_ports.end(),[&](const auto &p){return p.port == input.port;});
                     sources.insert(task->inputs.at(port->inputs.front()).producer->stage_id);
                 }
-                if (!sources.empty() && sources.size() <= 2) source_groups.emplace(*sources.begin(),sources.size()==2 ? *sources.rbegin() : UINT32_MAX);
+                if (!sources.empty() && sources.size() <= 2) {
+                    const auto key = std::make_pair(*sources.begin(),sources.size()==2 ? *sources.rbegin() : UINT32_MAX);
+                    source_groups.insert(key);
+                    // Count only this read domain's selected Shuffle ports, once
+                    // per partition; broadcast and unrelated output ports do not
+                    // consume its parallelism budget.
+                    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> counted;
+                    for (auto task_id : read.tasks) {
+                        const auto &task = *initial_tasks.at(task_id);
+                        for (const auto &input : read.inputs) {
+                            const auto &port = *std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==input.port;});
+                            for (auto index : port.inputs) {
+                                const auto &ref = *task.inputs.at(index).producer;
+                                if (!counted.emplace(ref.stage_id,ref.port,ref.partition).second) continue;
+                                const auto *materialized = outputs->materialization(ref.stage_id);
+                                if (!materialized) continue; // No candidate can use an incomplete source.
+                                const auto found = materialized->statistics.port_partitions.find({ref.port,ref.partition});
+                                check(found!=materialized->statistics.port_partitions.end(),"missing coalesce partition statistics");
+                                check(found->second.stored_bytes<=UINT64_MAX-source_bytes[key],"coalesce group size overflow");
+                                source_bytes[key] += found->second.stored_bytes;
+                            }
+                        }
+                    }
+                }
             }
             if(physical_plan && physical_plan->regions.count(id) && source_groups.empty() && !initial.tasks.empty()) {
                 std::set<uint32_t> sources;
                 for(const auto &input:initial.tasks.front().inputs)if(input.producer)sources.insert(input.producer->stage_id);
                 if(sources.size()==2)source_groups.emplace(*sources.begin(),*sources.rbegin());
             }
-            const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary) {
+            uint32_t parallelism;
+            {
+                auto lock = task_scheduler->lock_state();
+                parallelism = task_scheduler->default_parallelism_locked();
+            }
+            std::vector<uint64_t> group_sizes;
+            for (const auto &group : source_groups) group_sizes.push_back(source_bytes[group]);
+            const auto budgets = coalesce_group_parallelism(group_sizes,parallelism);
+            const auto prepare_one = [&](const Materialization *read_source, const Materialization *read_secondary, uint32_t group_parallelism) {
             const auto &sink = find_stage(id);
             if (!sink.native_fragment || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) {return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
+            adaptive_rules.coalesce_parallelism = group_parallelism;
             if(read_source && read_secondary && physical_plan && physical_plan->regions.count(id)) {
                 materialized=read_source;secondary=read_secondary;
             } else if (!sink.shuffle_reads.empty()) {
@@ -463,14 +498,16 @@ struct NetworkCoordinator::Impl {
             task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
 
             };
-            if (source_groups.empty()) prepare_one(nullptr,nullptr);
+            size_t group_index = 0;
+            if (source_groups.empty()) prepare_one(nullptr,nullptr,parallelism);
             else for (const auto &sources : source_groups) {
+                const auto group_parallelism = budgets.at(group_index++);
                 const auto *left = outputs->materialization(sources.first);
                 const auto *right = sources.second == UINT32_MAX ? nullptr : outputs->materialization(sources.second);
                 if (!left || (sources.second != UINT32_MAX && !right)) {
                      continue;
                 }
-                prepare_one(left,right);
+                prepare_one(left,right,group_parallelism);
             }
 
         };

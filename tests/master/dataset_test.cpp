@@ -171,6 +171,20 @@ void native_range_contracts() {
 int main() {
     try {
 
+        constexpr uint64_t mib = 1024 * 1024;
+        check(coalesce_group_parallelism({90,10},16) == std::vector<uint32_t>({14,2}));
+        check(coalesce_group_parallelism({0,0},16) == std::vector<uint32_t>({16,16}));
+        check(coalesce_group_parallelism({UINT64_MAX,UINT64_MAX},16) == std::vector<uint32_t>({8,8}));
+        check(coalesce_shuffle_targets({32*mib},64*mib,mib,16) == std::vector<uint64_t>({2*mib}));
+        check(coalesce_shuffle_targets({32*mib},64*mib,mib,4) == std::vector<uint64_t>({8*mib}));
+        check(coalesce_shuffle_targets({mib,0},64*mib,mib,16) == std::vector<uint64_t>({mib,mib}));
+        check(coalesce_shuffle_targets({1024*mib},64*mib,mib,1) == std::vector<uint64_t>({64*mib}));
+        check(coalesce_shuffle_targets({UINT64_MAX},UINT64_MAX,1,2) == std::vector<uint64_t>({uint64_t(1)<<63}));
+        check(coalesce_shuffle_boundaries(std::vector<uint64_t>(16,2*mib),2*mib,mib).size()==17);
+        rejects([&] { coalesce_shuffle_targets({1},0,1,1); });
+        rejects([&] { coalesce_shuffle_targets({1},1,0,1); });
+        rejects([&] { coalesce_group_parallelism({1},0); });
+
         check(coalesce_shuffle_boundaries({10,0,90,20,0},100,0) == std::vector<uint32_t>({0,3,5}));
         check(coalesce_shuffle_boundaries({0,0,0},100,0) == std::vector<uint32_t>({0,3}));
         check(coalesce_shuffle_boundaries({100,110,100},100,0) == std::vector<uint32_t>({0,1,2,3}));

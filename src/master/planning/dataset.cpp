@@ -60,6 +60,36 @@ bool remap_consumer_chain(const ExecutionPlan &plan, AdaptiveResultPlan &result)
     return true;
 }
 }
+// Spark 4.0.1 CoalesceShufflePartitions + ShufflePartitionsUtil: divide the
+// parallelism budget by independent-group size, then bound each target by the
+// advisory and minimum sizes. Integer arithmetic also handles uint64 limits.
+std::vector<uint32_t> coalesce_group_parallelism(const std::vector<uint64_t> &group_bytes, uint32_t parallelism) {
+    require(parallelism > 0, "zero coalesce parallelism");
+    unsigned __int128 total = 0;
+    for (auto size : group_bytes) total += size;
+    std::vector<uint32_t> budgets;
+    for (auto size : group_bytes) {
+        const auto share = total ? (static_cast<unsigned __int128>(size) * parallelism + total / 2) / total : parallelism;
+        budgets.push_back(static_cast<uint32_t>(std::max<uint64_t>(1, static_cast<uint64_t>(share))));
+    }
+    return budgets;
+}
+
+std::vector<uint64_t> coalesce_shuffle_targets(const std::vector<uint64_t> &group_bytes,
+    uint64_t advisory_bytes, uint64_t minimum_bytes, uint32_t parallelism) {
+    require(advisory_bytes > 0 && minimum_bytes > 0 && parallelism > 0,
+        "invalid parallelism-first coalesce policy");
+    const auto budgets = coalesce_group_parallelism(group_bytes,parallelism);
+    std::vector<uint64_t> targets;
+    for (size_t index = 0; index < group_bytes.size(); ++index) {
+        const auto size = group_bytes[index];
+        const auto partitions = budgets[index];
+        const auto per_task = size / partitions + (size % partitions != 0);
+        targets.push_back(std::max(minimum_bytes, std::min(advisory_bytes, per_task)));
+    }
+    return targets;
+}
+
 // Spark 4.0.1 ShufflePartitionsUtil.coalescePartitions (without skew).
 // Keep empty physical Parquet blocks in the adjacent interval: their headers
 // and complete selected-output coverage are part of cspark's read contract.
@@ -90,7 +120,7 @@ std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &s
 }
 
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason, const ValidatedAdaptivePlan *validated) {
+    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason, const ValidatedAdaptivePlan *validated, uint32_t parallelism, uint64_t minimum_bytes) {
     if(validated)require(validated->matches(plan,producer.statistics.query_id),"adaptive input differs from validated state");
     else validate_plan(plan);
     auto skip = [&](const char *value) -> std::optional<AdaptiveResultPlan> { if (reason) *reason = value; return {}; };
@@ -132,7 +162,11 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     std::map<uint32_t,std::vector<uint32_t>> merges;
     std::set<uint32_t> removed;
     bool changed = false;
-    for (auto &read : updated.shuffle_reads) {
+    struct ReadSizes { size_t index; std::vector<uint64_t> bytes; };
+    std::vector<ReadSizes> groups;
+    std::vector<uint64_t> group_bytes;
+    for (size_t index = 0; index < updated.shuffle_reads.size(); ++index) {
+        const auto &read = updated.shuffle_reads[index];
         if (read.revision || read.tasks.size() < 2) continue;
         bool applicable = true, uses_primary = false;
         std::vector<uint64_t> bytes;
@@ -153,7 +187,18 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             bytes.push_back(size);
         }
         if (!applicable || !uses_primary) continue;
-        const auto splits = coalesce_shuffle_boundaries(bytes,target_bytes,std::min<uint64_t>(target_bytes,1024*1024));
+        uint64_t total = 0;
+        for (auto size : bytes) {
+            require(size <= UINT64_MAX - total, "coalesce group statistics overflow");
+            total += size;
+        }
+        group_bytes.push_back(total);
+        groups.push_back({index, std::move(bytes)});
+    }
+    const auto targets = coalesce_shuffle_targets(group_bytes,target_bytes,minimum_bytes,parallelism);
+    for (size_t index = 0; index < groups.size(); ++index) {
+        auto &read = updated.shuffle_reads[groups[index].index];
+        const auto splits = coalesce_shuffle_boundaries(groups[index].bytes,targets[index],minimum_bytes);
         if (splits.size() == read.tasks.size()+1) continue;
         const auto old_tasks = read.tasks, old_boundaries = read.boundaries;
         read.tasks.clear(); read.boundaries.clear(); read.boundaries.push_back(0); read.revision = 1;
@@ -231,9 +276,9 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
 }
 
 std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &producer, uint64_t target_bytes, const ValidatedAdaptivePlan *validated) {
+    const Materialization &producer, uint64_t target_bytes, const ValidatedAdaptivePlan *validated, uint32_t parallelism, uint64_t minimum_bytes) {
     const auto general = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id == stage_id;});
-    if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes,nullptr,validated);
+    if (general != plan.stages.end() && !general->shuffle_reads.empty()) return coalesce_shuffle_reads(plan,stage_id,producer,nullptr,target_bytes,nullptr,validated,parallelism,minimum_bytes);
     if(validated)require(validated->matches(plan,producer.statistics.query_id),"adaptive input differs from validated state");
     else validate_plan(plan);
     for (const auto &stage : plan.stages) if (stage.table_output) return {};
@@ -295,7 +340,13 @@ std::optional<AdaptiveResultPlan> coalesce_stage_partitions(const ExecutionPlan 
             }
             partition_bytes.push_back(size);
         }
-        const auto boundaries = coalesce_shuffle_boundaries(partition_bytes, target_bytes, std::min<uint64_t>(target_bytes, 1024 * 1024));
+        uint64_t total = 0;
+        for (auto size : partition_bytes) {
+            require(size <= UINT64_MAX - total, "coalesce group statistics overflow");
+            total += size;
+        }
+        const auto target = coalesce_shuffle_targets({total},target_bytes,minimum_bytes,parallelism).front();
+        const auto boundaries = coalesce_shuffle_boundaries(partition_bytes, target, minimum_bytes);
         physical_splits.insert(boundaries.begin(), boundaries.end());
         // Select the physical read revision before expanding its Task domain.
         auto &read = *std::find_if(result.plan.stages.begin(), result.plan.stages.end(),
@@ -342,8 +393,8 @@ std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan
     if (!options.coalesce) return {};
     const auto consumer = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage; });
     auto decision = consumer != plan.stages.end() && !consumer->shuffle_reads.empty() ?
-        coalesce_shuffle_reads(plan, stage, left, right, 64ULL*1024*1024, &trace.coalesce_reason,validated) :
-        right ? std::nullopt : coalesce_stage_partitions(plan, stage, left,64ULL*1024*1024,validated);
+        coalesce_shuffle_reads(plan, stage, left, right, options.target_bytes, &trace.coalesce_reason,validated,options.coalesce_parallelism,options.coalesce_min_bytes) :
+        right ? std::nullopt : coalesce_stage_partitions(plan, stage, left,options.target_bytes,validated,options.coalesce_parallelism,options.coalesce_min_bytes);
     trace.coalesce = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
     return decision;
 }
