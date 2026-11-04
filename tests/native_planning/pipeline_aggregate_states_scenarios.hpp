@@ -2,6 +2,88 @@
 // Scenario construction and its coupled physical proofs share one behavior owner.
 std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db, const std::string &left) {
     std::vector<Scenario> scenarios;
+    check(NativePlanningOptions{}.state_aggregates && PhysicalBuildOptions{}.state_aggregates,
+        "partial aggregation must be enabled by default");
+    const auto phase_count = [&](const NativeQuery &query, bool enabled) {
+        PhysicalBuildOptions options; options.state_aggregates=enabled;
+        auto built=build_native_physical_query(query,tables,options);
+        size_t count=0;
+        for(const auto &entry:built.plan.plan().nodes())
+            count += entry.second->kind()==physical::PhysicalNodeKind::PartialAggregate;
+        return count;
+    };
+    auto plain=aggregate_query(tables.at("l"),true);
+    check(phase_count(plain,true)>0 && phase_count(plain,false)==0,
+        "partial aggregation switch did not preserve the conservative plan");
+    // Ordinary aggregation has exactly two computational phases. Preparing
+    // the complete Final domain introduces only one state Exchange.
+    for (const bool grouped : {false,true}) {
+        namespace p=physical;
+        auto query=aggregate_query(tables.at("l"),grouped);
+        auto built=build_native_physical_query(query,tables);
+        size_t partial=0,final=0;
+        for(const auto &entry:built.plan.plan().nodes()) {
+            partial += entry.second->kind()==p::PhysicalNodeKind::PartialAggregate;
+            final += entry.second->kind()==p::PhysicalNodeKind::FinalAggregate;
+            check(entry.second->kind()!=p::PhysicalNodeKind::MergeAggregate,
+                "ordinary aggregation materialized a separate Merge phase");
+        }
+        check(partial==1 && final==1,"ordinary aggregation lost Partial/Final phases");
+        auto prepared=p::prepare_physical_plan(std::move(built.plan));
+        size_t state_exchanges=0;
+        for(const auto &entry:prepared.plan().nodes()) {
+            if(entry.second->kind()!=p::PhysicalNodeKind::Exchange) continue;
+            const auto &columns=entry.second->outputs().front().columns;
+            state_exchanges += std::any_of(columns.begin(),columns.end(),
+                [](const auto &column){return column.role==p::ValueRole::AggregateState;});
+        }
+        check(state_exchanges==1,"ordinary aggregation must have exactly one state Shuffle");
+    }
+    NativePlanningOptions disabled; disabled.state_aggregates=false;
+    scenarios.push_back({"state_disabled_grouped",plain,
+        "SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k",false,disabled});
+    for(const auto &name:{std::string("stddev_samp"),std::string("sum")}) {
+        auto unsupported=plain;
+        unsupported.native_blocks[0].aggregates[0].function=name;
+        unsupported.native_blocks[0].aggregates[0].distinct=name=="sum";
+        (void)phase_count(unsupported,true); // DuckDB may expose supported inner aggregates.
+        scenarios.push_back({"state_conservative_"+name,unsupported,
+            "SELECT k,"+name+"("+(name=="sum"?"DISTINCT ":"")+"v::DOUBLE) FROM "+left+" GROUP BY k"});
+    }
+    auto filtered=plain;
+    filtered.native_blocks[0].aggregates[0].filter=comparison_expression(
+        ">",test::query_column(filtered,1,"v"),integer_expression(10));
+
+    scenarios.push_back({"state_conservative_filter",filtered,
+        "SELECT k,sum(v::DOUBLE) FILTER (WHERE v>10) FROM "+left+" GROUP BY k"});
+    auto having=plain;
+    having.native_blocks[0].having=comparison_expression(
+        ">",test::aggregate_reference({TypeKind::Double},1),cast_expression(integer_expression(15),{TypeKind::Double}));
+    scenarios.push_back({"state_having_after_merge",having,
+        "SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k HAVING sum(v::DOUBLE)>15"});
+    for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")}) {
+        auto counted=aggregate_query(tables.at(source),true);
+        counted.relational->relations[0].table=source;
+        auto &block=counted.native_blocks[0];
+        const auto key=test::query_column(counted,1,"k"),value=test::query_column(counted,1,"v");
+        block.aggregates={{"count",{TypeKind::BigInt},{value}},{"count_star",{TypeKind::BigInt},{}}};
+        const auto n=test::aggregate_reference({TypeKind::BigInt},1),all=test::aggregate_reference({TypeKind::BigInt},2);
+        test::query_outputs(counted,{{"k",key},{"n",n},{"all",all}});
+        std::string input=left;
+        if(source=="allnull")input="read_parquet("+sql_string((root/"allnull.parquet").string())+")";
+        if(source=="empty")input="(SELECT * FROM "+left+" WHERE false) empty_input";
+        scenarios.push_back({"state_count_"+source,counted,
+            "SELECT k,count(v),count(*) FROM "+input+" GROUP BY k"});
+        auto global=counted;global.native_blocks[0].groups.clear();
+        test::query_outputs(global,{{"n",n},{"all",all}});
+        scenarios.push_back({"state_global_count_"+source,global,
+            "SELECT count(v),count(*) FROM "+input});
+        if(source=="l") {
+            block.having=comparison_expression(">",all,integer_expression(2));
+            scenarios.push_back({"state_count_having_after_merge",counted,
+                "SELECT k,count(v),count(*) FROM "+input+" GROUP BY k HAVING count(*)>2"});
+        }
+    }
     const auto empty = tables.at("empty");
     auto empty_aggregate = aggregate_query(empty,false);
     empty_aggregate.relational->relations[0].table = "empty";
@@ -78,7 +160,7 @@ std::vector<Scenario> make_pipeline_aggregate_states_scenarios(TableCatalog &tab
             merge |= entry.second->kind()==physical::PhysicalNodeKind::MergeAggregate;
             final |= entry.second->kind()==physical::PhysicalNodeKind::FinalAggregate;
         }
-        check(partial && merge && final,"default aggregation did not select its native state phases");
+        check(partial && !merge && final,"default aggregation did not select its native state phases");
         auto prepared=physical::prepare_physical_plan(std::move(selected.plan));
         for(const auto &entry:prepared.plan().nodes())if(entry.second->kind()==physical::PhysicalNodeKind::Exchange) {
             const auto &exchange=dynamic_cast<const physical::ExchangeNode &>(*entry.second);

@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -15,6 +16,7 @@ struct LocalArtifact {
     std::filesystem::path file;
     uint64_t offset=0,bytes=0;
     std::shared_ptr<void> hold; // Server must outlive this read lease.
+    std::string sha256; // Optional receipt of a closed immutable published segment.
 };
 struct ConnectionStats {
     uint64_t requests = 0;
@@ -33,6 +35,7 @@ struct ArtifactPublication {
     uint64_t offset = 0;
     std::optional<uint64_t> bytes;
     std::shared_ptr<const LogContext> log_context = {};
+    std::string sha256; // Caller owns the completed immutable payload and its receipt.
 };
 class NetworkServer {
 public:

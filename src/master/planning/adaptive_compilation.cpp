@@ -1,5 +1,4 @@
 #include "cspark/master/adaptive_compilation.hpp"
-#include "cspark/common/planning_trace.hpp"
 
 namespace cspark {
 std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
@@ -37,7 +36,6 @@ std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
         return found == encoders.end() ? fallback(request) : found->second(request);
     };
     for (auto it = context->regions.begin(); it != context->regions.end();) {
-        PlanningTraceScope check_trace("planning.aqe_template_check");
         const auto encoded = context->encode(it->second.request);
         if (!same_native_task_fragment(encoded.fragment, it->second.original))
             it = context->regions.erase(it);

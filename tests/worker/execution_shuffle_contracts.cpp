@@ -1,4 +1,5 @@
 #include "execution_fixture.hpp"
+#include "../../src/worker/shuffle_inputs.hpp"
 
 namespace cspark::test::worker_contracts {
 void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
@@ -40,7 +41,277 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
     while(!client.close_query(worker.incarnation(),task.spec.identity.query_id)) {
         require(std::chrono::steady_clock::now()<deadline,"failed Shuffle input cleanup did not drain");std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    producer.publish("broadcast-good",selected);
+    task.spec.identity={"broadcast-worker",2,0,0};task.files[0].key="broadcast-good";
+    task.broadcast_inputs=task.input_sha256;
+    BroadcastObject object;object.id=std::string(64,'a');object.port=task.spec.input_ports[0].port;
+    object.schema=task.spec.native_fragment->sources[0].schema;
+    object.blocks={{0,{"broadcast-worker",1,0,0},producer.incarnation(),0,0}};
+    object.version=broadcast_version(task,object);task.broadcasts={object};
+    const auto run=[&](uint32_t attempt,const char *expected) {
+        task.spec.identity.attempt_id=attempt;client.submit(worker.incarnation(),task);
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            const auto status=client.status(worker.incarnation(),task.spec.identity);
+            if(terminal_task_status(status.state)) {
+                if(status.state!=expected)throw std::runtime_error("Worker broadcast attempt "+std::to_string(attempt)+" expected "+expected+" got "+status.state+": "+status.detail);
+                if(status.state=="fetch_failed")require(status.failed_input==0,"broadcast failure lost original input");
+                break;
+            }
+            require(std::chrono::steady_clock::now()<until,"broadcast Worker task did not finish");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    run(0,"succeeded");
+    require(producer.erase_artifacts("broadcast-good"),"producer fixture did not retire");
+    run(1,"succeeded"); // Real Worker consumes the shared memory payload with no source left.
+    const auto drain=[&](bool destroy) {
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!client.broadcast_lifecycle(worker.incarnation(),"broadcast-worker",object.id,object.version,destroy)) {
+            require(std::chrono::steady_clock::now()<until,"object lifecycle did not drain");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    drain(false);run(2,"fetch_failed");
+    producer.publish("broadcast-good",selected);run(3,"succeeded");
+    drain(true);run(4,"failed");
+    auto legacy=task;legacy.spec.identity.attempt_id=5;legacy.broadcasts.clear();
+    bool legacy_rejected=false;
+    try {client.submit(worker.incarnation(),legacy);}catch(const std::exception &){legacy_rejected=true;}
+    require(legacy_rejected,"legacy block request bypassed object retirement");
+
+    bool stale=false;
+    try {client.broadcast_lifecycle("stale-incarnation","broadcast-worker",object.id,object.version,false);}
+    catch(const std::exception &){stale=true;}
+    require(stale,"broadcast lifecycle ignored incarnation fence");
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!client.close_query(worker.incarnation(),"broadcast-worker")) {
+        require(std::chrono::steady_clock::now()<until,"broadcast query did not close");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
+void broadcast_object_contract(const std::filesystem::path &directory) {
+    const auto payload=directory/"broadcast-object-payload";
+    {std::ofstream out(payload);out << "shared-payload";}
+    const auto proof=fingerprint_local_file(payload);
+    NetworkServer producer({"127.0.0.1",0},"127.0.0.1",directory/"broadcast-object-source");
+    producer.publish("payload",payload);producer.start();
+    RemoteTask task;task.spec.identity.query_id="object-query";
+    task.files={{producer.endpoint(),"payload",proof.bytes,{},{},InputOrigin::ExchangeOutput}};
+    task.input_sha256={{0,proof.sha256}};
+    BroadcastObject object;object.id=std::string(64,'a');object.blocks={{0,{"object-query",1,0,0},"incarnation",0,0}};
+    object.version=broadcast_version(task,object);
+    ShuffleReadBudget budget(1024,1,1);
+    auto memory=std::make_shared<worker_detail::ShuffleInputStore>(proof.bytes,"broadcast-object");
+    BroadcastInputCache cache(directory/"broadcast-objects",proof.bytes);
+    auto a=cache.acquire(task,object,budget,memory,[]{});
+    auto b=cache.acquire(task,object,budget,memory,[]{});
+    require(a && b && a->blocks[0].memory && a->blocks[0].memory==b->blocks[0].memory && memory->used()==proof.bytes,
+        "broadcast memory copies did not share one reservation");
+    require(std::string(a->blocks[0].memory->memory.get(),proof.bytes)=="shared-payload","broadcast memory bytes differ");
+    require(!cache.unpersist("object-query",object.id,object.version),"unpersist ignored readers");
+    a.reset();b.reset();require(cache.reap_failed() && memory->used()==0,"unpersist retained shared memory");
+    auto reloaded=cache.acquire(task,object,budget,memory,[]{});
+    require(reloaded && reloaded->blocks[0].downloaded,"unpersist made broadcast invalid");
+    auto next=object;next.blocks[0].producer.attempt_id++;next.version=broadcast_version(task,next);
+    auto disk=cache.acquire(task,next,budget,memory,[]{});
+    require(disk && !disk->blocks[0].memory && !disk->blocks[0].path.empty(),"memory pressure did not use shared disk");
+    auto disk_again=cache.acquire(task,next,budget,memory,[]{});
+    require(disk_again && disk_again->blocks[0].path==disk->blocks[0].path,"disk broadcast was downloaded twice");
+    const auto path=disk->blocks[0].path;
+    require(!cache.destroy("object-query",next.id,next.version),"destroy ignored active disk readers");
+    bool refused=false;try {cache.acquire(task,next,budget,memory,[]{});}catch(const std::runtime_error &e){refused=std::string(e.what())=="broadcast object version retired";}
+    require(refused && std::filesystem::exists(path),"destroy reopened object or deleted live payload");
+    disk.reset();disk_again.reset();require(cache.reap_failed() && !std::filesystem::exists(path),"destroy did not drain disk");
+    // Destroy is exact-version scoped; an earlier valid version is unaffected.
+    auto old=cache.acquire(task,object,budget,memory,[]{});require(bool(old),"destroy crossed materialization versions");
+    old.reset();reloaded.reset();require(cache.release_query("object-query") && memory->used()==0,"query did not release broadcasts");
+    {
+        BroadcastInputCache complete(directory/"broadcast-complete",proof.bytes);
+        auto multi=task;multi.files.push_back(task.files[0]);multi.input_sha256.emplace(1,std::string(64,'0'));
+        auto whole=object;whole.blocks.push_back({1,{"object-query",1,1,0},"incarnation",0,0});
+        whole.version=broadcast_version(multi,whole);bool failed=false;
+        try {complete.acquire(multi,whole,budget,memory,[]{});}catch(const ShuffleFetchFailure &e){failed=e.input==1;}
+        require(failed,"partially loaded broadcast was published");
+        require(complete.reap_failed() && memory->used()==0,"partial failure leaked payload reservations");
+        auto empty=object;empty.blocks.clear();empty.version=broadcast_version(task,empty);
+        auto lease=complete.acquire(task,empty,budget,memory,[]{});
+        require(lease && lease->blocks.empty(),"typed empty broadcast was not ready");
+        require(complete.release_query("object-query"),"empty broadcast did not clean");
+    }
+    {
+        BroadcastInputCache aliases(directory/"broadcast-array-ownership",0);
+        auto lease=aliases.acquire(task,object,budget,memory,[]{});
+        require(lease && lease->blocks[0].memory,"array ownership fixture did not load");
+        auto bytes=lease->blocks[0].memory->memory;lease.reset();
+        require(aliases.unpersist("object-query",object.id,object.version),"array fixture could not evict its cache entry");
+        require(memory->used()==proof.bytes && !memory->allocate(1) && std::string(bytes.get(),proof.bytes)=="shared-payload",
+            "shared byte array outlived its memory quota");
+        std::weak_ptr<char[]> observer=bytes;
+        bytes.reset();require(observer.expired() && memory->used()==0,
+            "final shared array owner did not return memory while a weak reference remained");
+    }
+    {
+        const auto root=directory/"broadcast-mixed-cleanup",saved=directory/"broadcast-mixed-saved";
+        BroadcastInputCache mixed(root,proof.bytes);
+        auto multi=task;multi.files.push_back(task.files[0]);multi.input_sha256[1]=proof.sha256;
+        auto whole=object;whole.blocks.push_back({1,{"object-query",1,1,0},"incarnation",0,0});
+        whole.version=broadcast_version(multi,whole);
+        auto lease=mixed.acquire(multi,whole,budget,memory,[]{});
+        require(lease && lease->blocks[0].memory && !lease->blocks[1].memory,"mixed budget fixture did not use both media");
+        lease.reset();std::filesystem::rename(root,saved);std::filesystem::create_symlink(root.filename(),root);
+        require(!mixed.release_query("object-query") && memory->used()==proof.bytes,
+            "failed mixed payload deletion returned memory before disk cleanup");
+        require(!mixed.acquire(task,next,budget,{},[]{}),"failed mixed deletion returned disk quota");
+        std::filesystem::remove(root);std::filesystem::rename(saved,root);
+        require(mixed.reap_failed() && memory->used()==0,"mixed deletion retry retained quotas");
+        auto retry=mixed.acquire(task,next,budget,{},[]{});require(bool(retry),"mixed cleanup did not return disk capacity");
+        retry.reset();require(mixed.release_query("object-query"),"mixed cleanup fixture did not finish");
+    }
+    {
+        // Idle memory must be reusable even with disk caching disabled. The
+        // complete admission is recomputed after eviction, not kept as disk.
+        BroadcastInputCache idle(directory/"broadcast-idle-memory",0);
+        auto first=idle.acquire(task,object,budget,memory,[]{});
+        require(first && first->blocks[0].memory,"memory eviction fixture did not load");first.reset();
+        auto second=idle.acquire(task,next,budget,memory,[]{});
+        require(second && second->blocks[0].memory && memory->used()==proof.bytes,
+            "idle memory was not reclaimed/reconsidered before private fallback");
+        second.reset();require(idle.release_query("object-query") && memory->used()==0,"idle memory leaked quota");
+    }
+    {
+        // The cancellation callback is outside the cache lock. After the
+        // unlocked eviction another object may consume the entire disk budget.
+        BroadcastInputCache racing(directory/"broadcast-admission-race",proof.bytes);
+        auto first=racing.acquire(task,object,budget,{},[]{});first.reset();
+        std::promise<void> evicted,resume;auto ready=evicted.get_future();auto gate=resume.get_future().share();
+        auto second=std::async(std::launch::async,[&] {
+            unsigned checks=0;
+            return racing.acquire(task,next,budget,{},[&] {
+                if(++checks==2) {
+                    evicted.set_value();
+                    require(gate.wait_for(std::chrono::seconds(5))==std::future_status::ready,"admission race gate deadline");
+                }
+            });
+        });
+        require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"eviction did not yield admission");
+        auto third_version=next;third_version.blocks[0].producer.attempt_id++;
+        third_version.version=broadcast_version(task,third_version);
+        auto third=racing.acquire(task,third_version,budget,{},[]{});
+        resume.set_value();auto competing=second.get();
+        require(third && !competing,"admission reused stale capacity after unlocked eviction");
+        third.reset();require(racing.release_query("object-query"),"racing admission retained disk quota");
+    }
+    {
+        BroadcastInputCache racing(directory/"broadcast-retirement-race",proof.bytes);
+        auto first=racing.acquire(task,object,budget,{},[]{});first.reset();
+        unsigned checks=0;bool refused=false;
+        try {racing.acquire(task,next,budget,{},[&] {
+            if(++checks==2)racing.destroy("object-query",next.id,next.version);
+        });}catch(const std::runtime_error &e){refused=std::string(e.what())=="broadcast object version retired";}
+        require(refused,"retirement during unlocked eviction admitted a private fallback");
+        require(racing.release_query("object-query"),"retirement race did not clean");
+    }
+    {
+        BroadcastInputCache full(directory/"broadcast-retirement-budget",0);
+        // Fill the documented identity bound, leaving one admitted empty object.
+        for(unsigned i=0;i<4095;++i)
+            require(full.destroy("object-query",fingerprint_bytes("retired-"+std::to_string(i)).sha256,object.version),
+                "retirement fixture did not reserve identity");
+        auto empty=object;empty.blocks.clear();empty.version=broadcast_version(task,empty);
+        auto lease=full.acquire(task,empty,budget,{},[]{});require(bool(lease),"last identity was not admitted");
+        require(full.destroy("object-query",empty.id,empty.version),"full identity budget prevented admitted object retirement");
+        bool refused=false;try {full.acquire(task,empty,budget,{},[]{});}
+        catch(const std::runtime_error &e){refused=std::string(e.what())=="broadcast object version retired";}
+        require(refused && !full.acquire(task,object,budget,{},[]{}),"retirement lost its fence or exceeded identity budget");
+        require(full.release_query("object-query"),"full retirement ledger did not clean");
+    }
+    {
+        BroadcastInputCache idle(directory/"broadcast-idle",proof.bytes);
+        auto first=idle.acquire(task,object,budget,{},[]{});const auto old_path=first->blocks[0].path;first.reset();
+        auto second=idle.acquire(task,next,budget,{},[]{});
+        require(second && !std::filesystem::exists(old_path),"capacity pressure did not evict idle copy");
+        second.reset();require(idle.release_query("object-query"),"idle cache did not clean");
+    }
+    {
+        BroadcastInputCache loading(directory/"broadcast-loading",proof.bytes);
+        auto permit=budget.reserve_read(producer.endpoint(),[]{});
+        std::atomic<bool> cancel{false};std::promise<void> first_waiting,second_waiting;
+        auto first_ready=first_waiting.get_future(),second_ready=second_waiting.get_future();
+        auto first=std::async(std::launch::async,[&] {
+            unsigned checks=0;
+            try {loading.acquire(task,object,budget,memory,[&] {
+                if(++checks==2)first_waiting.set_value();if(cancel)throw Cancelled();
+            });return false;}catch(const Cancelled &){return true;}
+        });
+        require(first_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"first demand did not wait");
+        auto alias=task;alias.files.resize(8);alias.files[7]=task.files[0];alias.input_sha256={{7,proof.sha256}};
+        auto aliased=object;aliased.blocks[0].input=7;
+        require(broadcast_version(alias,aliased)==object.version,"routing index entered broadcast version");
+        auto second=std::async(std::launch::async,[&] {
+            unsigned checks=0;return loading.acquire(alias,aliased,budget,memory,[&] {if(++checks==2)second_waiting.set_value();});
+        });
+        require(second_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"second demand did not wait");
+        cancel=true;require(first.get(),"first demand cancellation was lost");permit.reset();
+        auto surviving=second.get();require(surviving && surviving->blocks[0].memory,"first cancellation killed shared loader");
+        surviving.reset();require(loading.release_query("object-query"),"shared loader retained memory");
+    }
+    for(bool retire:{false,true}) {
+        BroadcastInputCache loading(directory/(retire?"broadcast-retire-loading":"broadcast-cancel-all"),proof.bytes);
+        auto permit=budget.reserve_read(producer.endpoint(),[]{});
+        std::atomic<bool> cancelled{false};std::promise<void> waiting;auto ready=waiting.get_future();
+        auto demand=std::async(std::launch::async,[&] {
+            unsigned checks=0;
+            try {loading.acquire(task,object,budget,memory,[&] {
+                if(++checks==2)waiting.set_value();if(cancelled)throw Cancelled();
+            });return false;}
+            catch(const Cancelled &){return !retire;}
+            catch(const std::runtime_error &e){return retire && std::string(e.what())=="broadcast object version retired";}
+        });
+        require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"last demand did not wait");
+        if(retire)require(!loading.destroy("object-query",object.id,object.version),"destroy did not account for active load");
+        else cancelled=true;
+        // Abandonment/retirement must cancel a loader waiting on the owner
+        // permit; the test deliberately retains that permit until it exits.
+        const bool exited=demand.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+        if(!exited)permit.reset();
+        require(exited && demand.get(),"last cancellation/retirement lost its outcome");
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!loading.reap_failed()) {
+            require(std::chrono::steady_clock::now()<until,"abandoned loader did not return quotas");
+            std::this_thread::yield();
+        }
+        require(memory->used()==0,"abandoned shared loader retained memory");permit.reset();
+        if(!retire) {
+            auto retry=loading.acquire(task,object,budget,memory,[]{});
+            require(retry && retry->blocks[0].memory,"cancelled demand invalidated broadcast");
+        }
+        require(loading.release_query("object-query"),"last demand did not clean");
+    }
+    {
+        // A failed shared load reports each waiter's original input index.
+        BroadcastInputCache loading(directory/"broadcast-failure",proof.bytes);
+        auto bad=task;bad.files[0].key="missing";
+        auto permit=budget.reserve_read(producer.endpoint(),[]{});
+        std::promise<void> waiting;auto ready=waiting.get_future();
+        auto first=std::async(std::launch::async,[&] {
+            unsigned checks=0;try {loading.acquire(bad,object,budget,{},[&]{if(++checks==2)waiting.set_value();});}
+            catch(const ShuffleFetchFailure &e){return e.input;}return UINT32_MAX;
+        });
+        require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"failure demand did not wait");
+        auto alias=bad;alias.files.resize(8);alias.files[7]=bad.files[0];alias.input_sha256={{7,proof.sha256}};
+        auto aliased=object;aliased.blocks[0].input=7;
+        std::promise<void> joined;auto joined_ready=joined.get_future();
+        auto second=std::async(std::launch::async,[&] {
+            unsigned checks=0;try {loading.acquire(alias,aliased,budget,{},[&]{if(++checks==2)joined.set_value();});}
+            catch(const ShuffleFetchFailure &e){return e.input;}return UINT32_MAX;
+        });
+        require(joined_ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"failure follower did not join");
+        permit.reset();require(first.get()==0 && second.get()==7,"shared failure lost per-consumer input identity");
+        require(loading.reap_failed(),"failed object did not clean");
+    }
+}
+
 void reader_contract(const std::filesystem::path &directory) {
     using namespace cspark;
     {
@@ -113,7 +384,7 @@ void reader_contract(const std::filesystem::path &directory) {
         lease.reset();
         std::vector<ShuffleReadRequest> verified{{31,mirrored,directory/"verified-batch",expected}};
         unsigned successes=0;
-        reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input,uint64_t,bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
+        reader.fetch_many(verified,single_owner,[]{},[&](uint32_t input, bool ok){require(input==31 && ok,"mirror batch reported primary corruption as final failure");++successes;});
         require(successes==1 && fingerprint_local_file(verified[0].destination).sha256==expected,"verified batch did not recover mirror");
         mirrored.fallback_key="corrupt";bool rejected=false;
         try {reader.fetch(32,mirrored,directory/"both-corrupt",[]{},&single_owner,expected);}
@@ -155,22 +426,22 @@ void reader_contract(const std::filesystem::path &directory) {
     for (uint32_t i = 0; i < 6; ++i) requests.push_back({i, file, directory/("prefetch-"+std::to_string(i))});
     std::mutex completion_mutex;
     std::set<uint32_t> completed;
-    reader.fetch_many(requests, budget, []{}, [&](uint32_t input, uint64_t, bool succeeded) {
+    reader.fetch_many(requests, budget, []{}, [&](uint32_t input, bool succeeded) {
         if (succeeded) { std::lock_guard<std::mutex> lock(completion_mutex); completed.insert(input); }
     });
     require(completed.size() == requests.size(), "prefetch lost a completed logical input");
     file.key = "missing";
     failed = false;
-    try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, uint64_t, bool){}); }
+    try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, bool){}); }
     catch (const ShuffleFetchFailure &error) { failed = error.input == 17; }
     require(failed, "prefetch lost FetchFailed input identity");
     file.key = "block";
     const auto digest = fingerprint_local_file(source).sha256;
-    reader.fetch_many({{19, file, directory/"digest-good", digest}}, budget, []{}, [](uint32_t, uint64_t, bool){});
+    reader.fetch_many({{19, file, directory/"digest-good", digest}}, budget, []{}, [](uint32_t, bool){});
     failed = false; bool accepted = false;
     try {
         reader.fetch_many({{20, file, directory/"digest-bad", std::string(64, 'a')}}, budget, []{},
-            [&](uint32_t, uint64_t, bool success) { accepted |= success; });
+            [&](uint32_t, bool success) { accepted |= success; });
     } catch (const ShuffleFetchFailure &error) { failed = error.input == 20; }
     require(failed && !accepted, "broadcast digest mismatch was counted as a successful input");
     {
@@ -213,20 +484,11 @@ void reader_contract(const std::filesystem::path &directory) {
         const auto saved_root=directory/"broadcast-cleanup-saved";
         BroadcastInputCache cache(cache_root,file.bytes);
         const ShuffleReadRequest request{22,file,{},digest};
-        unsigned checks=0;
-        bool cancelled=false;
-        try {
-            cache.acquire("failed-cache-query",request,budget,[&] {
-                if(++checks==2) {
-                    // The entry exists now. Block its deletion independently of
-                    // user privileges, then restore access for maintenance.
-                    std::filesystem::rename(cache_root,saved_root);
-                    std::filesystem::create_symlink(cache_root.filename(),cache_root);
-                    throw Cancelled();
-                }
-            });
-        } catch(const Cancelled &) {cancelled=true;}
-        require(cancelled && !cache.reap_failed(),"failed cache deletion lost its retry owner");
+        auto held=cache.acquire("failed-cache-query",request,budget,[]{});
+        require(bool(held),"cleanup fixture did not load");held.reset();
+        std::filesystem::rename(cache_root,saved_root);
+        std::filesystem::create_symlink(cache_root.filename(),cache_root);
+        require(!cache.release_query("failed-cache-query"),"failed cache deletion lost its retry owner");
         require(!cache.acquire("other-cache-query",request,budget,[]{}),
             "failed cache deletion prematurely returned capacity");
         std::filesystem::remove(cache_root);
@@ -246,15 +508,21 @@ void reader_contract(const std::filesystem::path &directory) {
         const auto destination = directory/"hash-cancelled-transfer";
         RemoteFile hashed = file; hashed.key = "large-block"; hashed.bytes = 200000;
         unsigned validation_checks = 0;
+        const auto partial=std::filesystem::path(destination.string()+".download");
         bool hash_cancelled = false, success_reported = false;
         try {
             reader.fetch_many({{23, hashed, destination, fingerprint_local_file(large).sha256}}, budget, [&] {
-                if (std::filesystem::exists(destination) && ++validation_checks == 4) throw Cancelled();
-            }, [&](uint32_t, uint64_t, bool success) { success_reported |= success; });
+                // Digest now advances with incoming bytes. Cancel while the
+                // private download has data, before rename or success reporting.
+                if (std::filesystem::exists(partial) && std::filesystem::file_size(partial)>0) {
+                    ++validation_checks;throw Cancelled();
+                }
+            }, [&](uint32_t, bool success) { success_reported |= success; });
         } catch (const Cancelled &) { hash_cancelled = true; }
-        require(hash_cancelled && !success_reported && validation_checks == 4,
+        require(hash_cancelled && !success_reported && validation_checks &&
+            !std::filesystem::exists(destination) && !std::filesystem::exists(partial),
             "Shuffle checksum ignored mid-stream cancellation or reported success");
-        // fetch_many has joined and unwound the successful download's lease.
+        // fetch_many has joined and unwound the interrupted download's lease.
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto reclaimed = budget.reserve_read(depot.endpoint(), [&] {
             if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("cancelled checksum retained read quota");
@@ -272,38 +540,16 @@ void reader_contract(const std::filesystem::path &directory) {
     require(cancelled && !std::filesystem::exists(interrupted) &&
         !std::filesystem::exists(interrupted.string()+".download"), "cancelled partial transfer leaked a file");
 }
-class TimingReply final : public cspark::wire::Worker::CallbackService {
-    cspark::NetworkServer &server_;
-public:
-    cspark::wire::WorkerTimings value;
-    explicit TimingReply(cspark::NetworkServer &server) : server_(server) { server_.add_service(this); }
-    ~TimingReply() { server_.stop(); server_.join(); }
-    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *context,
-        const cspark::wire::Empty *, cspark::wire::WorkerTimings *reply) override {
-        return server_.dispatch(context,[this,reply] { *reply=value; });
-    }
-};
+
 void shuffle_contract(const std::filesystem::path &directory) {
     using namespace cspark;
     namespace fs = std::filesystem;
     const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
     DuckDBExecutor executor(instance);
+    broadcast_object_contract(directory);
     reader_contract(directory);
     normal_shuffle_digest_contract(executor,directory);
-        // Current typed Worker RPC: parallel classified sums may exceed wall
-        // time, but remain bounded by the production client's four-reader limit.
-        for (unsigned scenario=0;scenario<4;++scenario) {
-            NetworkServer timings({"127.0.0.1",0},"127.0.0.1",directory/("timings-"+std::to_string(scenario)));
-            TimingReply reply(timings);
-            reply.value.set_completed_attempts(1); reply.value.set_total_ns(10);
-            reply.value.set_input_fetch_ns(2); reply.value.set_task_execute_ns(8);
-            reply.value.set_source_fetch_ns(scenario==1 ? 41 : 30);
-            if(scenario==2)reply.value.set_publication_ns(1);
-            if(scenario==3)reply.value.set_unknown_fetch_ns(11);
-            timings.start();bool accepted=false;
-            try { NetworkClient(timings.endpoint()).timings(); accepted=true; } catch(const std::exception &) {}
-            require(accepted==(scenario==0),"parallel fetch timing bounds validation");
-        }
+
 }
 
 }

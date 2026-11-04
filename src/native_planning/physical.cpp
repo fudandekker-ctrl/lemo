@@ -1,4 +1,3 @@
-#include "cspark/common/planning_trace.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/optimizer.hpp"
 #include "cspark/native_planning/runtime.hpp"
@@ -9,6 +8,9 @@
 #include "cte_scopes.hpp"
 #include "evaluation_demand.hpp"
 #include "window_limit.hpp"
+#include "physical_builder.hpp"
+#include "physical_closed.hpp"
+#include "physical_window.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "cspark/native_planning/range.hpp"
 #include "cspark/native_planning/offset.hpp"
@@ -76,147 +78,10 @@ namespace {
 namespace d = duckdb;
 namespace p = physical;
 #include "independent_grouping.inc"
-void require(bool condition, const std::string &message) {
-    if (!condition) throw p::InvalidPhysicalPlan(message);
-}
-[[noreturn]] void unavailable(const std::string &message) {
-    throw p::PhysicalCapabilityUnavailable("native physical session: " + message);
-}
-bool intrinsic_nonnull(const d::Expression &expression) {
-    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT)
-        return !expression.Cast<d::BoundConstantExpression>().GetValue().IsNull();
-    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION) {
-        const auto &function = expression.Cast<d::BoundFunctionExpression>();
-        const auto name = function.Function().GetName().GetIdentifierName();
-        const auto &children = function.GetChildren();
-        if ((name == "greatest" || name == "least") && expression.GetReturnType().IsNumeric()) {
-            for (const auto &child : children)
-                if (child->GetReturnType() == expression.GetReturnType() && intrinsic_nonnull(*child)) return true;
-        }
-        if (name == "concat_ws" && expression.GetReturnType() == d::LogicalType::VARCHAR && !children.empty())
-            return children.front()->GetReturnType() == d::LogicalType::VARCHAR && intrinsic_nonnull(*children.front());
-    }
-    if (expression.GetReturnType() != d::LogicalType::BOOLEAN) return false;
-    const auto type = expression.GetExpressionType();
-    if (d::BoundComparisonExpression::IsComparison(expression))
-        return type == d::ExpressionType::COMPARE_DISTINCT_FROM || type == d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
-    if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_OPERATOR && type == d::ExpressionType::OPERATOR_NOT) {
-        const auto &children = expression.Cast<d::BoundOperatorExpression>().GetChildren();
-        return children.size() == 1 && intrinsic_nonnull(*children.front());
-    }
-    return false;
-}
-// Checked BIGINT addition either produces a non-NULL value or throws. Match
-// the actual pinned builtin callback; a name or DEFAULT_NULL_HANDLING alone
-// does not prove that non-NULL inputs cannot produce NULL.
-bool builtin_bigint_add(const d::Expression &expression) {
-    if (expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION || expression.GetReturnType()!=d::LogicalType::BIGINT) return false;
-    const auto &call=expression.Cast<d::BoundFunctionExpression>();
-    if (call.Function().GetName().GetIdentifierName()!="+" || call.GetChildren().size()!=2) return false;
-    for (const auto &child : call.GetChildren()) if (child->GetReturnType()!=d::LogicalType::BIGINT) return false;
-    static const auto builtin=[] {
-        d::DuckDB database(nullptr); d::Connection connection(database); d::shared_ptr<const d::ScalarFunction> function;
-        connection.context->RunFunctionInTransaction([&] {
-            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,"system","main","+");
-            function=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT,d::LogicalType::BIGINT});
-        }); return function;
-    }();
-    using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
-    const auto actual=call.Function().GetFunctionCallback(),expected=builtin->GetFunctionCallback();
-    const auto a=actual.target<Callback>(),b=expected.target<Callback>();
-    return a && b && *a==*b;
-}
-bool builtin_integer_narrowing(const d::Expression &expression) {
-    if (!d::BoundCastExpression::IsCast(expression)) return false;
-    const auto &cast = expression.Cast<d::BoundFunctionExpression>();
-    if (!d::BoundCastExpression::HasValidBindData(cast) || d::BoundCastExpression::IsTryCast(cast) ||
-        d::BoundCastExpression::SourceType(cast) != d::LogicalType::BIGINT ||
-        cast.GetReturnType() != d::LogicalType::INTEGER) return false;
-    static const auto builtin = [] {
-        d::CastFunctionSet casts; d::GetCastFunctionInput input;
-        return casts.GetCastFunction(d::LogicalType::BIGINT, d::LogicalType::INTEGER, input);
-    }();
-    const auto &bound = d::BoundCastExpression::GetBoundCast(cast);
-    return bound.Equals(builtin) && !bound.GetCastData() && !bound.HasInitLocalState();
-}
-bool window_nonnull(const d::BoundWindowExpression &window) {
-    const auto &type = window.GetReturnType();
-    const auto &aggregate = window.AggregateFunction();
-    if (aggregate && type == d::LogicalType::BIGINT) {
-        const auto name = aggregate->GetName().GetIdentifierName();
-        if (name == "count" || name == "count_star") return true;
-    }
-    const auto &ranking = window.WindowFunction();
-    if (!ranking) return false;
-    const auto name = ranking->GetName().GetIdentifierName();
-    return (ranking->window_enum == d::ExpressionType::WINDOW_ROW_NUMBER && name == "row_number" && type == d::LogicalType::BIGINT) ||
-        (type == d::LogicalType::DOUBLE &&
-         ((ranking->window_enum == d::ExpressionType::WINDOW_PERCENT_RANK && name == "percent_rank") ||
-          (ranking->window_enum == d::ExpressionType::WINDOW_CUME_DIST && name == "cume_dist")));
-}
-uint64_t compilation_identity() {
-    static std::atomic<uint64_t> next{1};
-    auto value = next.load();
-    for (;;) {
-        if (value == std::numeric_limits<uint64_t>::max())
-            throw std::overflow_error("physical compilation identity exhausted");
-        if (next.compare_exchange_weak(value, value + 1)) return value;
-    }
-}
+using namespace native_physical;
 template <class Id> Id allocate_id(uint64_t &next) {
     require(next && next < std::numeric_limits<uint64_t>::max(), "physical identity exhausted");
     return Id(next++);
-}
-NativePlanningOptions binding_options(const PhysicalBuildOptions &options) {
-    NativePlanningOptions result;
-    result.optimizer = options.optimizer;
-    result.source_layout = options.source_layout;
-    result.join_strategy = JoinStrategy::Shuffle;
-    // No source partitioner, Join selector or Stage policy belongs to W02.
-    return result;
-}
-
-// Region closure decisions must know whether an exposed edge can be
-// materialized. Keep this capability check separate from in-memory typing.
-void check_materialized_types(const d::vector<d::LogicalType> &types) {
-    for (const auto &type : types) (void)encode_duckdb_type(type);
-}
-// Private states have a typed native identity but a codec envelope on task wires.
-d::vector<d::LogicalType> boundary_types(d::LogicalOperator &op) {
-    auto types = op.types;
-    for (auto &type : types) if (native_value_codec_type(type)) type = d::LogicalType::BLOB;
-    return types;
-}
-p::ValueRole boundary_role(const d::LogicalType &type) {
-    return type.IsAggregateState() ? p::ValueRole::AggregateState :
-        native_value_codec_type(type) ? p::ValueRole::NativeValue : p::ValueRole::Business;
-}
-p::ComparisonSemantics comparison(const d::LogicalType &type) {
-    p::ComparisonSemantics result;
-    result.domain = "duckdb-v2.0.0:" + (native_value_codec_type(type) ? native_value_type_identity(type) : type.ToString());
-    if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
-    if (native_value_codec_type(type) && !type.IsAggregateState()) result.decoded_type = type;
-    result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
-    return result;
-}
-const p::PhysicalColumn &bound_column(const d::vector<d::ColumnBinding> &bindings,
-        d::ColumnBinding binding, const p::Columns &columns) {
-    require(bindings.size() == columns.size(), "native/physical binding width mismatch");
-    for (size_t i = 0; i < bindings.size(); ++i) if (bindings[i] == binding) return columns[i];
-    throw p::InvalidPhysicalPlan("native column reference is outside its declared input");
-}
-NativeLogicalPlan native_plan(d::unique_ptr<d::LogicalOperator> root, const p::Columns &columns) {
-    require(bool(root), "missing region logical plan");
-    // Copy deserializes the operator tree; derived output types must be
-    // resolved before checking or saving the region signature.
-    root->ResolveOperatorTypes();
-    require(root->types.size() == columns.size(), "region output width mismatch");
-    NativeLogicalPlan result;
-    result.types = root->types;
-    for (size_t i = 0; i < columns.size(); ++i)
-        result.names.emplace_back(columns[i].name.empty() ? "__physical_" + std::to_string(i) : columns[i].name);
-    result.root = std::move(root);
-    return result;
 }
 } // namespace
 
@@ -248,11 +113,11 @@ struct NativePlanningSession::Impl {
             return column.type;
         const auto cached = computational_types.find(column.value);
         const auto prove = [&](const d::LogicalType &type) {
-            require((column.role != p::ValueRole::NativeValue && !column.comparison.decoded_type) ||
-                (column.comparison.decoded_type && column.comparison.decoded_type->EqualsIncludingCollation(type) &&
-                 column.comparison.domain == comparison(type).domain && (column.role == boundary_role(type) || column.role==p::ValueRole::BoundsMetadata)),
-                "private value computational type proof differs for " + column.name + ": " + type.ToString() +
-                    " versus " + (column.comparison.decoded_type ? column.comparison.decoded_type->ToString() : "missing"));
+            if (column.role == p::ValueRole::AggregateState) return type;
+            require(column.comparison.domain == comparison(type).domain &&
+                (!column.comparison.decoded_type || column.comparison.decoded_type->EqualsIncludingCollation(type)) &&
+                (column.role == boundary_role(type) || column.role == p::ValueRole::BoundsMetadata),
+                "private value computational type proof differs for " + column.name + ": " + type.ToString());
             return type;
         };
         if (cached != computational_types.end()) return prove(cached->second);
@@ -284,132 +149,34 @@ struct NativePlanningSession::Impl {
         body.names = program.body.names; body.types = program.body.types;
         return body;
     }
-    std::optional<std::vector<uint32_t>> wire_projection(const TaskProgram &program) const {
-        if (program.sources.size() != 1 || program.hash_lineage || program.complete_aggregate ||
-            program.single_domain || program.partial_groups || program.broadcast || program.offset || program.range || program.topn || !program.builds.empty()) return {};
-        auto *node = program.body.root.get();
-        auto wanted = node->GetColumnBindings();
-        while (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size() == 1) {
-            // All expressions must be direct references, including unused ones:
-            // this must never erase computation, failures or row selection.
-            for (const auto &expression : node->expressions)
-                if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
-                    expression->Cast<d::BoundColumnRefExpression>().Depth()) return {};
-            const auto outputs = node->GetColumnBindings();
-            for (auto &binding : wanted) {
-                const auto found = std::find(outputs.begin(), outputs.end(), binding);
-                require(found != outputs.end(), "projection lineage binding missing");
-                binding = node->expressions.at(found - outputs.begin())->Cast<d::BoundColumnRefExpression>().Binding();
-            }
-            node = node->children.front().get();
-        }
-        if (node->type != d::LogicalOperatorType::LOGICAL_GET || !node->children.empty()) return {};
-        auto &get = node->Cast<d::LogicalGet>();
-        if (get.table_filters.HasFilters() || !get.expressions.empty()) return {};
-        const auto sources = native_fragment_sources(get);
-        if (sources.size() != 1 || sources.front().port != program.sources.front().port) return {};
-        const auto available = get.GetColumnBindings();
-        std::vector<uint32_t> slots;
-        for (size_t i = 0; i < wanted.size(); ++i) {
-            require(std::find(available.begin(), available.end(), wanted[i]) != available.end(),
-                "projection source binding missing");
-            const auto index = wanted[i].column_index.GetIndexUnsafe();
-            if (index >= get.GetColumnIds().size()) return {};
-            const auto &column = get.GetColumnIds()[index];
-            if (!column.HasPrimaryIndex() || column.IsVirtualColumn() || column.HasChildren()) return {};
-            const auto slot = column.GetPrimaryIndex();
-            if (slot >= program.sources.front().schema.size() ||
-                program.output_schema.at(i).type != program.sources.front().schema[slot].type ||
-                !program.body.types[i].EqualsIncludingCollation(sources.front().types[slot])) return {};
-            slots.push_back(static_cast<uint32_t>(slot));
-        }
-        return slots;
-    }
+bool builtin_bigint_add(const d::Expression &expression) {
+    if (expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION || expression.GetReturnType()!=d::LogicalType::BIGINT) return false;
+    const auto &call=expression.Cast<d::BoundFunctionExpression>();
+    if (call.Function().GetName().GetIdentifierName()!="+" || call.GetChildren().size()!=2) return false;
+    for (const auto &child : call.GetChildren()) if (child->GetReturnType()!=d::LogicalType::BIGINT) return false;
+    static const auto builtin=[] {
+        d::DuckDB database(nullptr); d::Connection connection(database); d::shared_ptr<const d::ScalarFunction> function;
+        connection.context->RunFunctionInTransaction([&] {
+            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,"system","main","+");
+            function=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT,d::LogicalType::BIGINT});
+        }); return function;
+    }();
+    using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
+    const auto actual=call.Function().GetFunctionCallback(),expected=builtin->GetFunctionCallback();
+    const auto a=actual.target<Callback>(),b=expected.target<Callback>();
+    return a && b && *a==*b;
+}
     NativeTaskFragment materialize(const std::shared_ptr<TaskProgram> &program) {
-        PlanningTraceScope materialize_trace("planning.fragment_materialize");
-        auto body = trace_planning_call("planning.fragment_copy",[&]{return copy_program(*program);});
-        PlanningTraceScope connection_trace("planning.fragment_connection");
+        auto body = copy_program(*program);
         d::Connection encoding(*database);
-        register_native_state_functions(encoding);
-        connection_trace.stop();
-        const auto forwarded = wire_projection(*program);
-        if (forwarded) {
-            // A carrier projection preserves the existing envelope verbatim.
-            // DuckDB's reference projection forwards vectors without decoding.
-            const auto &source = program->sources.front();
-            register_native_fragment_source(encoding, native_source_definition(source));
-            auto query = encoding.TableFunction(native_source_function(source.port))->GetQueryNode();
-            auto &select = query->Cast<d::SelectNode>(); select.select_list.clear();
-            for (size_t i = 0; i < forwarded->size(); ++i) {
-                auto expression = state_column(source.schema.at(forwarded->at(i)).name);
-                expression->SetAlias(program->body.names.at(i));
-                select.select_list.push_back(std::move(expression));
-            }
-            encoding.context->RunFunctionInTransaction([&] {
-                auto binder = d::Binder::CreateBinder(*encoding.context);
-                auto bound = binder->Bind(*query);
-                body.root = std::move(bound.plan); body.root->ResolveOperatorTypes();
-                body.names = std::move(bound.names); body.types = body.root->types;
-                d::Planner::VerifyPlan(*encoding.context, body.root);
-            });
-        } else {
-            const auto typed_sources = native_fragment_sources(*body.root);
-            std::vector<NativeFragmentInput> replacements;
-            for (const auto &source : program->sources) {
-                const auto typed = std::find_if(typed_sources.begin(), typed_sources.end(),
-                    [&](const auto &value) { return value.port == source.port; });
-                require(typed != typed_sources.end(), "Task program source missing");
-                register_native_fragment_source(encoding, native_source_definition(source));
-                auto query = encoding.TableFunction(native_source_function(source.port))->GetQueryNode();
-                auto &select = query->Cast<d::SelectNode>();
-                select.select_list.clear();
-                require(typed->types.size() == source.schema.size(), "Task input boundary width differs");
-                for (size_t i = 0; i < source.schema.size(); ++i) {
-                    d::unique_ptr<d::ParsedExpression> expression = state_column(source.schema[i].name);
-                    if (native_value_codec_type(typed->types[i])) {
-                        require(source.schema[i].type.kind == TypeKind::Blob, "private Task input is not a transport envelope");
-                        d::vector<d::unique_ptr<d::ParsedExpression>> args;
-                        args.push_back(std::move(expression));
-                        args.push_back(d::ConstantExpression::FromValue(d::Value::TYPE(typed->types[i])));
-                        expression = state_function(typed->types[i].IsAggregateState() ? native_state_unpack : native_value_unpack,
-                            std::move(args));
-                    }
-                    expression->SetAlias(d::Identifier(typed->names[i]));
-                    select.select_list.push_back(std::move(expression));
-                }
-                replacements.push_back({*typed, std::move(query)});
-            }
-            rebind_native_fragment_inputs(encoding, body, replacements);
-            if (std::any_of(body.root->types.begin(), body.root->types.end(),
-                    [](const auto &type) { return native_value_codec_type(type); })) {
-                encoding.context->RunFunctionInTransaction([&] {
-                    auto binder = d::Binder::CreateBinder(*encoding.context);
-                    const auto bindings = body.root->GetColumnBindings();
-                    d::FunctionBinder functions(*encoding.context);
-                    d::vector<d::unique_ptr<d::Expression>> expressions;
-                    for (size_t i = 0; i < bindings.size(); ++i) {
-                        d::unique_ptr<d::Expression> expression = d::make_uniq<d::BoundColumnRefExpression>(body.root->types[i], bindings[i]);
-                        if (native_value_codec_type(body.root->types[i])) {
-                            auto &codec = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*encoding.context,
-                                d::QualifiedName("system", "main", d::Identifier(body.root->types[i].IsAggregateState() ?
-                                    native_state_pack : native_value_pack)));
-                            d::vector<d::unique_ptr<d::Expression>> args; args.push_back(std::move(expression));
-                            d::ErrorData error;
-                            expression = functions.BindScalarFunction(codec, std::move(args), error, false, binder.get());
-                            if (!expression) error.Throw();
-                        }
-                        expressions.push_back(std::move(expression));
-                    }
-                    auto projection = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), std::move(expressions));
-                    projection->children.push_back(std::move(body.root)); projection->ResolveOperatorTypes();
-                    body.root = std::move(projection);
-                    d::Planner::VerifyPlan(*encoding.context, body.root);
-                });
-            }
-        }
+
+        // Computation payloads retain native types. Shuffle owns column storage;
+        // never inject scalar codecs into this plan.
+        const auto typed_sources=native_fragment_sources(*body.root);
+        for(const auto &source:typed_sources)register_native_fragment_source(encoding,source);
+
         body.types = body.root->types;
         NativeFragment fragment;
-        PlanningTraceScope serialize_trace("planning.fragment_serialize");
         if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
         else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
@@ -430,7 +197,32 @@ struct NativePlanningSession::Impl {
         auto result = native_task_fragment(fragment, program->sources, program->output_schema);
         return result;
     }
-    #include "physical_window_limit.inc"
+    native_physical::WindowLimitSelections window_limits;
+    p::WindowGroupLimitSelector window_group_limit_selector;
+    void select_window_limits(d::LogicalOperator &op) {
+        window_limits = native_physical::select_window_limits(op, window_group_limit_selector, &Impl::same_window_spec);
+    }
+    p::OutputRef window_candidates(d::LogicalOperator &op, p::OutputRef parent, p::DraftPhysicalPlan &draft,
+                                  const std::vector<uint32_t> &path, const native_physical::WindowLimitCandidate &candidate) {
+        native_physical::WindowBuildContext context{*connection,
+            [this] { return allocate_id<p::ValueId>(next_value); },
+            [this](d::LogicalOperator &op, const std::vector<p::OutputRef> &parents, p::Columns columns, p::DraftPhysicalPlan &draft) {
+                return describe(op, parents, std::move(columns), draft);
+            },
+            [this](d::LogicalOperator &op, const p::NodeDescription &description, const std::vector<uint32_t> &path) {
+                cut_region(op, description, path);
+            },
+            [this](p::RegionRef ref, const std::function<void(NativeRegionInfo &, NativeLogicalPlan &)> &edit) {
+                auto &region = regions.at(ref.region);
+                require(ref.session == session && !region.frozen_node, "cannot edit a foreign or frozen native Region");
+                edit(region.info, region.plan);
+            },
+            [this](const p::PhysicalNode &node) { freeze_computation(node); },
+            [this](const d::Expression &expression, d::LogicalOperator &child, p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
+                return value_ref(expression, child, parent, draft);
+            }};
+        return native_physical::build_window_candidates(context, op, parent, draft, path, candidate);
+    }
     p::PlanIdentity identity{p::PlanId(compilation_identity()), 0};
     p::SessionId session{compilation_identity()};
     // Destruction order: regions/logical plan, connection, then database.
@@ -447,6 +239,8 @@ struct NativePlanningSession::Impl {
     uint64_t next_region = 1, next_node = 1, next_dataset = 1, next_value = 1, next_source = 1;
     uint32_t next_proxy = 1;
     mutable std::mutex copy_mutex;
+    std::unique_ptr<native_physical::ClosedRegionBuilder> closed_regions_;
+    std::unique_ptr<native_physical::SharedRegionBuilder> shared_regions_;
     uint32_t buckets = 2;
     JoinStrategy join_strategy = JoinStrategy::Shuffle;
     bool range_sort = false;
@@ -818,7 +612,7 @@ struct NativePlanningSession::Impl {
                     types[i], false, boundary_role(op.types[i]), comparison(op.types[i])});
             for (size_t i = 0; i < columns.size(); ++i) if (op.types[i].IsAggregateState())
                 aggregate_spec.states.push_back({"v2.0.0", native_state_type_identity(op.types[i]),
-                    std::string("CSPARK_STATE_1:") + native_fragment_build_id, {}, {columns[i]}});
+                    std::string("CSPARK_NATIVE_IO_1:") + native_fragment_build_id, {}, {columns[i]}});
             aggregate_spec.buckets = buckets;
             if (!grouping_sets && !aggregate_spec.groups.empty()) {
                 p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};
@@ -1815,13 +1609,209 @@ struct NativePlanningSession::Impl {
             top.offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
             unavailable("TopN scan pruning/dynamic filter or oversized slice");
     }
-#include "physical_shared.inc"
-#include "physical_subquery.inc"
-#include "physical_private_states.inc"
-#include "physical_aggregate.inc"
-#include "physical_range.inc"
+    native_physical::SharedRegionBuilder &shared_builder() {
+        if (!shared_regions_) shared_regions_ = std::make_unique<native_physical::SharedRegionBuilder>(
+            native_physical::SharedBuildContext{region_build_services(),
+                [this](p::ValueId value, const d::LogicalType &type) {
+                    const auto inserted = computational_types.emplace(value, type);
+                    require(inserted.second || inserted.first->second.EqualsIncludingCollation(type),
+                        "CTE occurrence changes computational type");
+                }});
+        return *shared_regions_;
+    }
+    std::optional<p::OutputRef> build_shared(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+                                           const std::vector<uint32_t> &path) {
+        return shared_builder().build(op, draft, path);
+    }
+
+    native_physical::ClosedRegionBuilder &closed_builder() {
+        if (!closed_regions_) closed_regions_ = std::make_unique<native_physical::ClosedRegionBuilder>(
+            native_physical::ClosedBuildContext{*connection, buckets, closed_input_pushdown,
+            evaluation, closed_grouping_outputs, region_build_services(),
+            [this](uint64_t index) { return shared_builder().contains(index); },
+            [this](d::LogicalOperator &op, p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
+                return source(op, draft, path);
+            },
+            [this](d::LogicalOperator &op, p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
+                return build_shared(op, draft, path);
+            },
+            [this](d::LogicalOperator &op) {
+                require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "closed subquery proxy identity exhausted");
+                NativeFragmentSource proxy;
+                proxy.port = next_proxy++;
+                proxy.identity = "physical-closed-input-" + std::to_string(session.value) + "-" + std::to_string(proxy.port);
+                for (size_t i = 0; i < op.types.size(); ++i) {
+                    proxy.names.push_back("__physical_input_" + std::to_string(i));
+                    proxy.types.push_back(op.types[i]);
+                }
+                register_native_fragment_source(*connection, proxy);
+                return proxy;
+            },
+            [this](p::RegionRef ref, p::GroupingSetsSpec spec) { regions.at(ref.region).info.grouping_sets = std::move(spec); }});
+        return *closed_regions_;
+    }
+
+    bool owns_subquery_expression(d::LogicalOperator &op) {
+        return closed_builder().owns_subquery_expression(op);
+    }
+    bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false,
+                  bool preserve_scalar_guards = false, bool retain_evaluation = false) {
+        return closed_builder().closed_input(root, full_input, private_intermediates, preserve_scalar_guards, retain_evaluation);
+    }
+    bool evaluation_closure(d::LogicalOperator &op) {
+        return closed_builder().evaluation_closure(op);
+    }
+    bool independent_ordered(d::LogicalOperator &root) {
+        return closed_builder().independent_ordered(root);
+    }
+    bool private_aggregate_family(d::LogicalOperator &op) {
+        return closed_builder().private_aggregate_family(op);
+    }
+    bool compressed_aggregate_family(d::LogicalOperator &op) {
+        return closed_builder().compressed_aggregate_family(op);
+    }
+    bool global_aggregate_finalize_family(d::LogicalOperator &op) {
+        return closed_builder().global_aggregate_finalize_family(op);
+    }
+    bool grouped_aggregate_finalize_family(d::LogicalOperator &op) {
+        return closed_builder().grouped_aggregate_finalize_family(op);
+    }
+    bool needs_aggregate_demand_closure(d::LogicalOperator &op) {
+        return closed_builder().needs_aggregate_demand_closure(op);
+    }
+    bool normalize_aggregate_demand_scope(d::unique_ptr<d::LogicalOperator> &root) {
+        return closed_builder().normalize_aggregate_demand_scope(root);
+    }
+    bool aggregate_demand_closure(d::LogicalOperator &op) {
+        return closed_builder().aggregate_demand_closure(op);
+    }
+    p::OutputRef closed_subquery(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+                             const std::vector<uint32_t> &path,
+                             const NativeQueryBlock *grouping = nullptr,
+                             native_physical::ClosedRegionKind kind = native_physical::ClosedRegionKind::Subquery) {
+        return closed_builder().closed_subquery(op, draft, path, grouping, kind);
+    }
+    p::OutputRef build_closed_grouping(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+                                    const std::vector<uint32_t> &path, const NativeQueryBlock &block) {
+        return closed_builder().build_closed_grouping(op, draft, path, block);
+    }
+    bool private_grouping_state_family(d::LogicalOperator &root) {
+        return closed_builder().private_grouping_state_family(root);
+    }
+
+
+    NativeRegionInput state_input(p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
+        // Query-wide proxy identities are normalized to bounded Task-local ports
+        // during encoding, just like ordinary native regions.
+        require(next_proxy && next_proxy < std::numeric_limits<uint32_t>::max(), "state region proxy identity exhausted");
+        NativeTaskSource source{next_proxy++, "physical-state-input-" + std::to_string(session.value) + "-" +
+            std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
+        auto proxy = native_source_definition(source);
+        const auto &columns = draft.plan().output(parent).columns;
+        for (size_t i = 0; i < columns.size(); ++i) proxy.types[i] = computational_type(columns[i]);
+        register_native_fragment_source(*connection, proxy);
+        return {0, parent, std::move(proxy)};
+    }
+
+    NativeRegionInput range_input(uint32_t port, p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
+        require(next_proxy && next_proxy <= 128, "Range proxy port exhausted");
+        NativeTaskSource source{next_proxy++, "physical-range-input-" + std::to_string(session.value) + "-" +
+            std::to_string(next_region), p::physical_wire_schema(draft.plan().output(parent).columns)};
+        auto proxy = native_source_definition(source);
+        const auto &columns=draft.plan().output(parent).columns;
+        for(size_t i=0;i<columns.size();++i)proxy.types[i]=computational_type(columns[i]);
+        register_native_fragment_source(*connection, proxy);
+        return {port,parent,std::move(proxy)};
+    }
+
+p::NodeDescription range_description(const std::vector<p::OutputRef> &parents, p::Columns columns,
+        const p::DraftPhysicalPlan &draft, bool computation) {
+    p::NodeDescription description;
+    description.id = allocate_id<p::NodeId>(next_node);
+    description.outputs = {output(std::move(columns))};
+    if (computation) description.regions = {region_id()};
+    description.logical.reason = "explicit ExistingNativeRangeV1 phase";
+    for (size_t side = 0; side < parents.size(); ++side) {
+        p::InputPort input; input.port = static_cast<uint32_t>(side); input.producer = parents[side];
+        input.columns = draft.plan().output(parents[side]).columns;
+        for (size_t i = 0; i < input.columns.size(); ++i)
+            input.bindings.push_back({static_cast<uint32_t>(i),static_cast<uint32_t>(i),input.columns[i].value});
+        description.inputs.push_back(std::move(input));
+    }
+    return description;
+}
+void remember_range(const p::NodeDescription &description, NativeLogicalPlan body,
+        std::vector<NativeRegionInput> inputs, const d::vector<d::ColumnBinding> &logical_bindings) {
+    NativeRegionInfo info{description.regions.front(),description.id,
+        description.outputs,std::move(inputs),{}};
+    for (const auto &input : info.inputs) {
+        d::LogicalOperator *proxy = nullptr;
+        std::function<void(d::LogicalOperator &)> find_proxy = [&](d::LogicalOperator &op) {
+            if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+                const auto sources = native_fragment_sources(op);
+                if (sources.size() == 1 && sources.front().port == input.proxy.port) {
+                    require(!proxy, "Range proxy occurs more than once"); proxy = &op;
+                }
+            }
+            for (auto &child : op.children) find_proxy(*child);
+        };
+        find_proxy(*body.root); require(proxy, "Range region has no declared input proxy");
+        const auto bindings = proxy->GetColumnBindings();
+        const auto &columns = description.inputs.at(input.port).columns;
+        require(bindings.size() == columns.size(), "Range input proxy width differs");
+        for (size_t i = 0; i < columns.size(); ++i)
+            info.bindings.push_back({info.ref,{input.producer,static_cast<uint32_t>(i),columns[i].value},
+                bindings[i],NativeBindingDirection::Input,input.port,static_cast<uint32_t>(i)});
+    }
+    remember(std::move(info),std::move(body),logical_bindings);
+}
+
 #include "physical_offset.inc"
 #include "physical_generator.inc"
+    native_physical::RegionBuildServices region_build_services() {
+        return {
+            [this] { return allocate_id<p::NodeId>(next_node); },
+            [this] { return allocate_id<p::ValueId>(next_value); },
+            [this] { return region_id(); },
+            [this](p::Columns columns) { return output(std::move(columns)); },
+            [this](NativeRegionInfo info, NativeLogicalPlan plan, const d::vector<d::ColumnBinding> &bindings) {
+                remember(std::move(info), std::move(plan), bindings);
+            },
+            [this](const p::PhysicalNode &node) { freeze_computation(node); },
+            [this](d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path) {
+                return build(op, draft, std::move(path));
+            },
+            [this](const d::Expression &expression, d::LogicalOperator &child, p::OutputRef parent,
+                   const p::DraftPhysicalPlan &draft) { return value_ref(expression, child, parent, draft); },
+            [this](d::LogicalOperator &op, const std::vector<p::OutputRef> &parents, p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) { return relational(op, parents, draft, path); }
+        };
+    }
+    std::optional<p::OutputRef> build_range_sort(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+                                               const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data={}) {
+        native_physical::RangeBuildContext context{*connection, buckets, region_build_services(),
+            [this](uint32_t port, p::OutputRef parent, const p::DraftPhysicalPlan &draft) {
+                return range_input(port, parent, draft);
+            },
+            [this](d::LogicalOperator &op, const std::vector<p::OutputRef> &parents, const p::DraftPhysicalPlan &draft) {
+                return inherited_columns(op, parents, draft);
+            },
+            [this](p::OutputRef output, p::SortKeys keys, const p::Columns &columns) {
+                semantic_order[output] = remap_order(std::move(keys), output, columns);
+            },
+            [this](NativeRegionInfo info, NativeLogicalPlan plan) {
+                require(info.ref.session == session, "foreign Range route region");
+                const auto id = info.ref.region;
+                require(regions.emplace(id, Region{std::move(info), std::move(plan)}).second,
+                    "duplicate Range route region");
+            }};
+        return native_physical::build_range_sort(context, op, draft, path, existing_data);
+    }
+    std::optional<p::OutputRef> build_state_aggregate(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+                                                    const std::vector<uint32_t> &path) {
+        native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
+            [this](p::OutputRef parent, const p::DraftPhysicalPlan &draft) { return state_input(parent, draft); }};
+        return native_physical::build_state_aggregate(context, op, draft, path);
+    }
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
         const auto &top=op.Cast<d::LogicalTopN>();
@@ -1850,8 +1840,7 @@ struct NativePlanningSession::Impl {
         freeze_computation(*node);draft.add_node(std::move(node));
         // Local candidates have one explicit, complete global consumer even
         // when the current input happens to have only one physical partition.
-        auto gather=shared_description(candidate,draft.plan().output(candidate).columns,draft,
-            p::InputKind::Data,"TopN candidate gather");
+        auto gather=range_description({candidate},draft.plan().output(candidate).columns,draft,false);
         p::ExchangeSpec exchange;exchange.mode=p::ExchangeMode::Gather;exchange.buckets=1;
         const p::OutputRef gathered{gather.id,0};
         draft.add_node(std::make_unique<p::ExchangeNode>(std::move(gather),std::move(exchange)));
@@ -1886,6 +1875,11 @@ struct NativePlanningSession::Impl {
         // Global OFFSET is applied exactly once, after gathering bounded candidates.
         return relational(op,{candidate},draft,path);
     }
+    bool phased_finalize_family(d::LogicalOperator &op) {
+        if(!state_aggregates)return false;
+        auto *node=&op;while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION && node->children.size()==1)node=node->children[0].get();
+        return node->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && state_aggregate_eligible(node->Cast<d::LogicalAggregate>());
+    }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         if (path.size() > 256) unavailable("native region depth limit");
         if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
@@ -1901,20 +1895,20 @@ struct NativePlanningSession::Impl {
         }
         // Optimizer-generated state cascades use ordinary typed PP boundaries.
         if (private_aggregate_family(op))
-            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, false, false, true);
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::PrivateAggregate);
         const auto demand = evaluation.outputs.find(&op);
         if (demand != evaluation.outputs.end() &&
             demand->second.kind == native_query_detail::DemandKind::Complete &&
             needs_aggregate_demand_closure(op) && aggregate_demand_closure(op))
-            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, true);
-        if (global_aggregate_finalize_family(op) && !phased_finalize_family(op))
-            return closed_subquery(op, draft, path, nullptr, false, false, false, false, true);
-        if (grouped_aggregate_finalize_family(op) && !phased_finalize_family(op))
-            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, true);
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::AggregateDemand);
+        if (global_aggregate_finalize_family(op) && (!state_aggregates || !state_aggregate_subtree_eligible(op)))
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::GlobalAggregateFinalize);
+        if (grouped_aggregate_finalize_family(op) && (!state_aggregates || !state_aggregate_subtree_eligible(op)))
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::GroupedAggregateFinalize);
         if (evaluation.closures.count(&op)) {
             if (!evaluation_closure(op))
                 unavailable("evaluation demand cannot be closed at this materialization boundary");
-            return closed_subquery(op, draft, path, nullptr, false, false, true);
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::Evaluation);
         }
         // A self-contained subquery root owns its local CTE producers and
         // consumers. Do not materialize their dummy/VALUES seeds as external
@@ -1923,7 +1917,7 @@ struct NativePlanningSession::Impl {
             closed_input(op, true, true, true))
             return closed_subquery(op, draft, path);
         if (path.empty() && independent_ordered(op))
-            return closed_subquery(op, draft, path, nullptr, false, false, false, false, false, false, false, true);
+            return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::IndependentOrdered);
         if (auto shared = build_shared(op, draft, path)) return *shared;
         if (native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
@@ -1960,7 +1954,7 @@ struct NativePlanningSession::Impl {
             for (size_t i = 0; i < types.size(); ++i) columns.push_back({allocate_id<p::ValueId>(next_value),
                 "__seed_" + std::to_string(i), types[i], nullable, op.type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN ?
                     p::ValueRole::RowWitness : (row_witnesses.count(op.GetColumnBindings()[i]) ?
-                        p::ValueRole::RowWitness : p::ValueRole::Business), comparison(op.types[i])});
+                        p::ValueRole::RowWitness : boundary_role(op.types[i])), comparison(op.types[i])});
             auto description = describe(op, {}, std::move(columns), draft);
             const p::OutputRef result{description.id, 0};
             cut_region(op, description, path);
@@ -2037,10 +2031,19 @@ struct NativePlanningSession::Impl {
             require(!request.union_phase,"Union phase attached to another computation"); return;
         }
         require(request.union_phase && request.selected_node && request.selected_node->kind() == request.kind &&
-            request.selected_node->id() == request.node.id && request.inputs.size() == 1 && request.node.regions.empty(),
+            request.selected_node->id() == request.node.id && request.inputs.size() == (*request.union_phase==p::UnionFragmentPhase::PartitionLocal?request.selected_node->inputs().size():1) && request.node.regions.empty(),
             "Union computation requires an explicit selected phase");
-        const auto &input = request.inputs.front();
         const auto &selected = *request.selected_node;
+        if(*request.union_phase==p::UnionFragmentPhase::PartitionLocal) {
+            for(size_t i=0;i<request.inputs.size();++i) require(
+                request.inputs[i].port==selected.inputs()[i].port &&
+                request.inputs[i].producer==selected.inputs()[i].producer &&
+                same_columns(request.inputs[i].columns,selected.inputs()[i].columns) &&
+                same_slots(request.inputs[i].bindings,selected.inputs()[i].bindings),"local Union input differs");
+            require(same_columns(request.node.outputs[0].columns,selected.outputs()[0].columns),"local Union output differs");
+            return;
+        }
+        const auto &input = request.inputs.front();
         require(request.node.outputs[0].dataset == selected.outputs()[0].dataset &&
             same_columns(request.node.outputs[0].columns,selected.outputs()[0].columns),"Union output differs from selected computation");
         const auto branch = std::find_if(selected.inputs().begin(),selected.inputs().end(),
@@ -2063,9 +2066,10 @@ struct NativePlanningSession::Impl {
         if (request.kind != p::PhysicalNodeKind::RangeBounds && request.kind != p::PhysicalNodeKind::RangeSummary && request.kind != p::PhysicalNodeKind::RangeRoute) return;
         require(request.selected_node && request.range,"Range computation contract is missing");
         const auto &range = *request.range; p::SortKeys keys; uint32_t buckets;
-        if (request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeSummary) {
-            const auto &spec = request.kind == p::PhysicalNodeKind::RangeBounds ? dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters() : dynamic_cast<const p::RangeSummaryNode &>(*request.selected_node).parameters();
-            require(range.role == (spec.algorithm == p::BoundsAlgorithm::LocalExtremaV1 ? NativeRangeRole::LocalBounds : spec.algorithm == p::BoundsAlgorithm::MergedExtremaV1 ? NativeRangeRole::MergedBounds : NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
+        if (request.kind == p::PhysicalNodeKind::RangeBounds) {
+            const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
+            require(range.role == (spec.phase==p::BoundsPhase::Partial?NativeRangeRole::PartialBounds:
+                spec.phase==p::BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
                 range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         } else {
@@ -2101,7 +2105,8 @@ struct NativePlanningSession::Impl {
             require(request.range->output_keys.empty() || request.range->output_keys==expected,"Range request changed retained output keys");
         }
         check_union_request(request);
-        validate_schema(request.output_schema);
+        if (request.public_result) validate_schema(request.output_schema);
+        else validate_storage_schema(request.output_schema);
         const auto expected_schema = p::physical_wire_schema(request.node.outputs.front().columns);
         std::vector<uint32_t> result_slots(request.output_schema.size());
         require(request.public_result ? request.result_bindings.size() == result_slots.size() :
@@ -2292,7 +2297,7 @@ struct NativePlanningSession::Impl {
                 "SourceId references another region proxy");
             result.fragment.sources = {found->proxy}; result.ports = {{0, found->proxy.port}};
         } else {
-            require(request.inputs.size() == (request.kind == p::PhysicalNodeKind::UnionAll ? 1 : request.node.inputs.size()), "fragment input dimensions");
+            require(request.inputs.size() == (request.kind == p::PhysicalNodeKind::UnionAll && request.union_phase!=p::UnionFragmentPhase::PartitionLocal ? 1 : request.node.inputs.size()), "fragment input dimensions");
             std::vector<NativeTaskSource> inputs;
             for (size_t side = 0; side < request.inputs.size(); ++side) {
                 const auto &input = request.inputs[side];
@@ -2337,7 +2342,7 @@ struct NativePlanningSession::Impl {
             const bool compound = request.offset.has_value() || request.range.has_value() || (!request.node.regions.empty() && get(request.node.regions.front()).info.source_leaf_inputs) || request.kind == p::PhysicalNodeKind::ClosedSubquery ||
                 request.kind == p::PhysicalNodeKind::PartialAggregate || request.kind == p::PhysicalNodeKind::MergeAggregate ||
                 request.kind == p::PhysicalNodeKind::FinalAggregate;
-            register_native_state_functions(*connection);
+
             d::vector<d::unique_ptr<d::QueryNode>> proxy_queries;
             for (size_t side = 0; side < inputs.size(); ++side) {
                 const auto &input = request.inputs[side];
@@ -2363,7 +2368,7 @@ struct NativePlanningSession::Impl {
                         if (frozen != info.bindings.end()) {
                             const auto &type = info.inputs.at(side).proxy.types.at(frozen->ordinal);
                             if (native_value_codec_type(type))
-                                require((value.role == boundary_role(type) || (request.range && value.role==p::ValueRole::BoundsMetadata && value.comparison.decoded_type && *value.comparison.decoded_type==type)) && value.type.id() == d::LogicalTypeId::BLOB &&
+                                require(value.role == boundary_role(type) && value.type.EqualsIncludingCollation(native_boundary_storage_type(type)) &&
                                     value.comparison.domain == comparison(type).domain, "state input signature differs");
                         }
                     }
@@ -2422,13 +2427,24 @@ struct NativePlanningSession::Impl {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
                 d::vector<d::ColumnBinding> materialized_bindings;
-                if (body.root) {
+                const bool local_union=request.kind==p::PhysicalNodeKind::UnionAll && request.union_phase==p::UnionFragmentPhase::PartitionLocal;
+                if(local_union) {
+                    d::vector<d::unique_ptr<d::LogicalOperator>> children;
+                    for(auto &query:proxy_queries) {
+                        auto child=d::Binder::CreateBinder(*connection->context,binder.get());
+                        auto bound=child->Bind(*query);children.push_back(std::move(bound.plan));
+                    }
+                    body.root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),request.output_schema.size(),
+                        std::move(children),d::LogicalOperatorType::LOGICAL_UNION,true);
+                    body.root->ResolveOperatorTypes();
+                }
+                if (!local_union && body.root) {
                     d::LogicalPlanStatement statement(std::move(body.root));
                     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement)); body.root = std::move(bound.plan);
                     require(body.root->children.size() == inputs.size(), "fragment root child arity differs");
                     materialized_bindings = body.root->GetColumnBindings();
                 }
-                for (size_t side = 0; side < inputs.size(); ++side) {
+                for (size_t side = 0; !local_union && side < inputs.size(); ++side) {
                     const auto &input = request.inputs[side];
                     auto &query = proxy_queries[side];
                     auto child_binder = d::Binder::CreateBinder(*connection->context, binder.get());
@@ -2517,10 +2533,12 @@ struct NativePlanningSession::Impl {
             }
             result.fragment.sources = std::move(inputs);
         }
-        require(bool(body.root) && body.root->types.size() == expected_schema.size(), "encoded output width differs");
+        const bool range_route = request.range && request.range->role == NativeRangeRole::Route;
+        const auto data_width = range_route ? expected_schema.size() - 1 : expected_schema.size();
+        require(bool(body.root) && body.root->types.size() == (range_route ? data_width + 2 : data_width), "encoded output width differs");
         const auto types = boundary_types(*body.root);
         body.names.clear(); body.types = body.root->types;
-        for (size_t i = 0; i < expected_schema.size(); ++i) {
+        for (size_t i = 0; i < data_width; ++i) {
             require(types[i].EqualsIncludingCollation(decode_duckdb_type(expected_schema[i].type)), "encoded output type differs");
             body.names.emplace_back(expected_schema[i].name);
         }
@@ -2590,7 +2608,9 @@ struct NativePlanningSession::Impl {
                      *request.node.outputs.front().columns.at(i).comparison.decoded_type==body.root->types[i])),
                     "private aggregate state cannot be a public result");
         body.types = body.root->types; body.names.clear();
-        for (const auto &field : request.output_schema) body.names.emplace_back(field.name);
+        for (size_t i = 0; i < (range_route ? data_width : request.output_schema.size()); ++i)
+            body.names.emplace_back(request.output_schema[i].name);
+        if (range_route) { body.names.emplace_back("__range_low"); body.names.emplace_back("__range_high"); }
         // Session proxy identities name immutable region templates. Wire ports
         // belong to this fragment only; rebuilding on a fresh connection keeps
         // port 1 reusable without replacing another template's source contract.
@@ -2800,7 +2820,7 @@ struct NativePlanningSession::Impl {
                 // Reject an unrepresentable native result before comparing its
                 // public signature; never coerce HUGEINT into a nominal Decimal.
                 // Check the native result before an internal codec can hide
-                // its type behind a BLOB carrier in the physical columns.
+                // its type behind a storage carrier in the physical columns.
                 require(encode_duckdb_type(logical.types.at(i)) == public_schema->at(i).type &&
                     encode_duckdb_type(column.type) == public_schema->at(i).type,
                     "public output type differs from native region: " + column.name + " actual=" + column.type.ToString() +
@@ -2847,7 +2867,6 @@ NativePhysicalBuild::NativePhysicalBuild(std::unique_ptr<NativePlanningSession> 
         "native session and owned physical plan identities differ");
 }
 p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, const p::FragmentRequest &request) {
-    PlanningTraceScope encode_trace("planning.native_encode");
     auto &state = owner.state();
     std::lock_guard<std::mutex> guard(state.copy_mutex);
     auto result=state.encode(request);
@@ -2857,22 +2876,19 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,
                                                const PhysicalBuildOptions &options) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
-    trace_planning_call("planning.query_validate",[&]{validate_native_query(query);});
+    validate_native_query(query);
     if (query.native_query_version < 9)
         unavailable("owned scoped native Query is required; no historical adapter");
-    auto session = trace_planning_call("planning.database_init",[&]{return std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));});
+    auto session = std::unique_ptr<NativePlanningSession>(new NativePlanningSession(options));
     auto &state = session->state();
-    PlanningTraceScope sources_trace("planning.source_bind");
     const auto sources = native_query_detail::bind_sources(*state.connection, query, fixed, binding_options(options));
     for (const auto &source : sources) state.import_source(source, fixed.at(source.identity));
-    sources_trace.stop();
-    PlanningTraceScope ast_trace("planning.query_tree");
+
     auto statement = d::make_uniq<d::SelectStatement>();
     statement->node = native_query_detail::build_query(*state.connection, query);
-    ast_trace.stop();
+
     state.logical = plan_native_query(*state.connection, std::move(statement));
     if (state.independent_grouping_sets) {
-        PlanningTraceScope grouping_trace("planning.grouping_sets_rewrite");
         state.connection->context->RunFunctionInTransaction([&] {
             auto binder = d::Binder::CreateBinder(*state.connection->context);
             d::LogicalPlanStatement rebound(std::move(state.logical.root));
@@ -2895,7 +2911,7 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     grouping(*state.logical.root);
     // A rewritten cascade is already an ordinary CTE/aggregate/Union graph.
     if (!root_block.grouping_sets.empty() && native_grouping_sets) state.closed_grouping = root_block;
-    auto plan = trace_planning_call("planning.physical_build",[&]{return state.finish(&root_block.output_schema);});
+    auto plan = state.finish(&root_block.output_schema);
     return {std::move(session), std::move(plan)};
 }
 } // namespace cspark

@@ -1,14 +1,35 @@
+#include "cspark/transport/rpc_trace.hpp"
 #include "cspark/common/query_trace.h"
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/transport/server.hpp"
 #include "grpc_detail.hpp"
 #include <iostream>
+#include <sys/stat.h>
 
 namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
+struct FileStamp {
+    uint64_t device=0,inode=0,bytes=0;
+    int64_t modified=0,modified_ns=0,changed=0,changed_ns=0;
+    bool operator==(const FileStamp &other) const {
+        return device==other.device && inode==other.inode && bytes==other.bytes &&
+            modified==other.modified && modified_ns==other.modified_ns && changed==other.changed && changed_ns==other.changed_ns;
+    }
+};
+FileStamp file_stamp(const fs::path &path) {
+    struct stat value{};
+    require(::lstat(path.c_str(),&value)==0 && S_ISREG(value.st_mode),"published artifact is not a regular file");
+#ifdef __APPLE__
+    const auto modified=value.st_mtimespec,changed=value.st_ctimespec;
+#else
+    const auto modified=value.st_mtim,changed=value.st_ctim;
+#endif
+    return {uint64_t(value.st_dev),uint64_t(value.st_ino),uint64_t(value.st_size),
+        modified.tv_sec,modified.tv_nsec,changed.tv_sec,changed.tv_nsec};
+}
 // Callback reactions never perform blocking role or disk operations.
 ServerOptions checked_options(ServerOptions options) {
     require(options.connection_limit > 0 && options.connection_limit <= 131072 && options.pending_limit > 0 &&
@@ -76,7 +97,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; };
+    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
@@ -112,7 +133,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         std::function<void()> work,bool lifecycle_work=false) {
         auto *reactor = context->DefaultReactor();
         auto &pool = lifecycle_work ? lifecycle : controls;
-        if (stopping || !pool.submit([this, context, reactor, work = std::move(work)] {
+        if (stopping || !pool.submit([this, context, reactor, work = std::move(work), trace = server_rpc_trace_parent(context)] {
+            RpcTraceContext trace_context(trace);
             ++active;
             grpc::Status status;
             if (context->IsCancelled()) status = {grpc::StatusCode::CANCELLED, "request cancelled before dispatch"};
@@ -156,30 +178,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         wire::ArtifactChunk chunk;
         bool held = false;
         std::atomic<bool> cancelled{false};
-        bool trace=false;
-        std::shared_ptr<const LogContext> log_context;
-        void trace_phase(const char *phase) const noexcept {
-            if(!trace)return;
-            capture_log([&] {
-                LogRecord record("transport", "artifact_server", "DEBUG", "artifact_stream_phase");
-                if(log_context)record.context(*log_context);
-                if(!log_context || log_context->incarnation.empty())record.field("incarnation", owner.session);
-                record.field("message", "").field("phase", phase).field("endpoint", owner.address.str())
-                    .field("key", key.substr(0,128)).field("server_incarnation", owner.session)
-                    .field("steady_ms", static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count()));
-                emit_log(std::clog, std::move(record));
-            });
-        }
         FileStream(Impl &server, const wire::ArtifactRequest &request)
             : owner(server), key(request.key()), remaining(request.expected_bytes()), total(remaining) {
-            trace=cspark_query_trace_enabled();
-            if(trace) {
-                std::lock_guard<std::mutex> lock(owner.mutex);
-                const auto found=owner.objects.find(key);
-                if(found!=owner.objects.end())log_context=found->second.log_context;
-            }
-            trace_phase("entry");
             if (owner.active_files.fetch_add(1) >= 36 || owner.stopping) {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "too many artifact streams or stopping"});
                 return;
@@ -191,7 +191,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "file dispatch queue full"});
         }
         void next(bool initial) {
-            if(initial)trace_phase("first_dispatch");
+
             try {
                 if (cancelled || owner.stopping) {
                     Finish({grpc::StatusCode::CANCELLED, "artifact transfer cancelled"}); return;
@@ -257,6 +257,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     void start() {
         require(!stopping && !server, "server already started or stopped");
         grpc::ServerBuilder builder;
+        install_rpc_trace(builder);
         builder.SetMaxReceiveMessageSize(static_cast<int>(metadata_limit + 1024));
         builder.SetMaxSendMessageSize(static_cast<int>(metadata_limit + 1024));
         // Each advertised endpoint identifies exactly one live incarnation.
@@ -327,7 +328,10 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
         const auto size = fs::file_size(file.file);
         require(file.offset <= size && file.offset <= uint64_t(INT64_MAX) &&
             file.bytes.value_or(size) <= size-file.offset, "invalid published segment bounds");
-        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context}).second,
+        require(file.sha256.empty() || (file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos),
+            "invalid immutable artifact receipt");
+        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context,
+            file.sha256,file.sha256.empty()?FileStamp{}:file_stamp(file.file)}).second,
             "duplicate artifact key in batch");
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -356,13 +360,14 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     const auto &object=found->second;
     const auto size=object.bytes ? *object.bytes : fs::file_size(object.file);
     require(size==expected_bytes,"local artifact size differs");
+    if(!object.sha256.empty())require(file_stamp(object.file)==object.stamp,"immutable local artifact changed after publication");
     // Allocate before incrementing readers; destruction only releases an admitted lease.
     struct Lease {
         Impl *owner;std::string key;bool admitted=false;
         ~Lease(){if(admitted)owner->release_reader(key);}
     };
     auto lease=std::make_shared<Lease>();lease->owner=impl_.get();lease->key=key;
-    LocalArtifact result{object.file,object.offset,size,lease};
+    LocalArtifact result{object.file,object.offset,size,lease,object.sha256};
     ++found->second.readers;lease->admitted=true;return result;
 }
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {

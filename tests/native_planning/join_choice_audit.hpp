@@ -187,11 +187,6 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     for (const auto &entry:fs::directory_iterator(master_root))
         if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)master_session=entry.path();
     check(!master_session.empty(),"resident audit session not found");
-    const auto total_timings = [&] {
-        const auto a = NetworkClient(first.endpoint()).timings(), b = NetworkClient(second.endpoint()).timings();
-        return std::array<uint64_t,3>{{a.source_bytes+b.source_bytes,a.exchange_bytes+b.exchange_bytes,
-            a.completed_attempts+b.completed_attempts}};
-    };
     const auto wait_idle = [&] {
         const auto deadline = Clock::now()+std::chrono::seconds(5);
         while (!first.inventory_value().active_attempts.empty() || !second.inventory_value().active_attempts.empty()) {
@@ -200,12 +195,12 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         }
     };
     std::ofstream measurements(evidence / "measurements.csv");
-    measurements << "sample,mode,warmup,execute_wall_ns,logical_source_read_bytes,logical_exchange_read_bytes_including_cache_hits,completed_attempts,coordinator_attempts,fetch_failed,failed,planned_tasks,result_rows,matched\n";
+    measurements << "sample,mode,warmup,execute_wall_ns,coordinator_attempts,fetch_failed,failed,planned_tasks,result_rows,matched\n";
     const std::array<unsigned,8> order{{0,1,0,1,1,0,0,1}};
     for (size_t sample = 0; sample < order.size(); ++sample) {
         const auto mode = order[sample]; const auto name = mode ? "shuffle" : "auto";
         wait_idle();
-        const auto before = total_timings(); const auto start = Clock::now();
+        const auto start = Clock::now();
         const auto id = client.submit_plan(3,name,query);
         const auto job = master_session / id;
         const auto deadline = Clock::now()+std::chrono::milliseconds(execution_options.task_timeout_ms);
@@ -221,7 +216,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         const auto output = root/(id+"-result.parquet");
         client.download(artifact.key(),artifact.bytes(),output);
         const auto duration = ns(Clock::now()-start);
-        wait_idle(); const auto after = total_timings();
+        wait_idle();
         std::set<std::string> attempts, fetch_failed, failed;
         std::ifstream events(job/"events.log"); std::string line;
         while(std::getline(events,line)) {
@@ -235,11 +230,10 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         std::sort(actual.begin(),actual.end());
         const bool matched = actual == expected;
         measurements << sample << ',' << name << ',' << (sample<2) << ',' << duration << ','
-            << after[0]-before[0] << ',' << after[1]-before[1] << ',' << after[2]-before[2] << ','
             << attempts.size() << ',' << fetch_failed.size() << ',' << failed.size() << ',' << plans[mode].tasks << ','
             << actual.size() << ',' << matched << '\n'; measurements.flush();
         check(matched,"Auto/Shuffle audit differs from independent DuckDB oracle");
-        for(const std::string file:{"coordinator-timings.json","events.log","task-timings.log","cleanup.log"})
+        for(const std::string file:{"events.log","cleanup.log"})
             if(fs::exists(job/file))fs::copy_file(job/file,evidence/("sample-"+std::to_string(sample)+"-"+file));
         client.release_query(id);
     }

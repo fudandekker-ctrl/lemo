@@ -1,3 +1,4 @@
+#include "cspark/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
 #include <cstring>
 #include "cspark/protocol/log_context.hpp"
@@ -12,10 +13,15 @@
 #include <sstream>
 #include <iomanip>
 #include <fstream>
+#include <set>
+#include <tuple>
 #include "cspark/common/cancellation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
+namespace {
+void fetch_memory(const ShuffleReadRequest &, ShuffleReadBudget &, const std::function<void()> &);
+}
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value) {
     if (value == "direct") return MaterializedShuffleMode::Direct;
     if (value == "consolidated") return MaterializedShuffleMode::Consolidated;
@@ -23,108 +29,60 @@ MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value
 }
 std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec &spec,
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
-    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context) {
+    MaterializedShuffleMode mode, ShuffleMaterializationMetrics *metrics, const std::vector<std::string> &written_hashes, const LogContext &log_context,
+    const std::vector<MaterializedShuffleBlock> &written_blocks) {
     if (metrics) *metrics = {};
     check_cancelled();
     if (mode != MaterializedShuffleMode::Direct && mode != MaterializedShuffleMode::Consolidated)
         throw std::invalid_argument("invalid Shuffle storage mode");
     validate_result_layout(spec, manifest);
+    if(!written_blocks.empty()) {
+        if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
+            throw std::runtime_error("incomplete direct Shuffle receipts");
+        std::map<std::filesystem::path,uint64_t> ends;
+        for(size_t i=0;i<written_blocks.size();++i) {
+            check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
+            if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
+                block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
+                block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+                !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
+                block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
+                throw std::runtime_error("invalid direct Shuffle receipt");
+            auto &end=ends[block.file];
+            if(end!=block.offset)throw std::runtime_error("Shuffle segments overlap or have gaps");
+            end+=block.bytes;
+            if(!block.segmented && (block.offset || block.file!=output.path))
+                throw std::runtime_error("invalid direct Shuffle file");
+            if(block.segmented && mode!=MaterializedShuffleMode::Consolidated)
+                throw std::runtime_error("unexpected Shuffle container receipt");
+        }
+        for(const auto &end : ends)if(std::filesystem::file_size(end.first)!=end.second)
+            throw std::runtime_error("direct Shuffle output missing or resized");
+        return written_blocks;
+    }
+    // Legacy callers may still provide ordinary closed files. Consolidation is
+    // performed only by the writer, never by copying completed Parquet payloads.
+    if(mode==MaterializedShuffleMode::Consolidated && !is_table_output(manifest) &&
+        std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &port) {
+            return partitioned_output(port.layout) && port.buckets>1;
+        }))throw std::runtime_error("Consolidated Shuffle requires writer segment receipts");
     std::vector<MaterializedShuffleBlock> blocks;
-    std::map<uint32_t, std::vector<size_t>> ports;
     if (!written_hashes.empty() && written_hashes.size() != manifest.outputs.size())
-        throw std::runtime_error("incomplete written output fingerprints");
-    for (const auto &output : manifest.outputs) {
-        if (output.path.parent_path() != spec.output_directory ||
+        throw std::runtime_error("Shuffle output digest count differs from manifest");
+    for(const auto &output : manifest.outputs) {
+        check_cancelled();
+        if(output.path.parent_path()!=spec.output_directory ||
             !std::filesystem::is_regular_file(std::filesystem::symlink_status(output.path)) ||
-            std::filesystem::file_size(output.path) != output.bytes)
+            std::filesystem::file_size(output.path)!=output.bytes)
             throw std::runtime_error("materialized output missing or resized");
-        const auto hash = written_hashes.empty() ? fingerprint_local_file(output.path,check_cancelled).sha256 :
-            written_hashes.at(blocks.size());
-        if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
+        const auto hash=written_hashes.empty()?fingerprint_local_file(output.path,check_cancelled).sha256:written_hashes.at(blocks.size());
+        if(hash.size()!=64 || hash.find_first_not_of("0123456789abcdef")!=std::string::npos)
             throw std::runtime_error("invalid written output fingerprint");
-        blocks.push_back({output.path, 0, output.bytes, false, hash});
+        blocks.push_back({output.path,0,output.bytes,false,hash});
     }
-    if (mode == MaterializedShuffleMode::Direct || is_table_output(manifest)) return blocks;
-    for (const auto &port : spec.output_ports) {
-        if (!partitioned_output(port.layout) || port.buckets < 2) continue;
-        for (size_t i = 0; i < manifest.outputs.size(); ++i)
-            if (manifest.outputs[i].port == port.port) ports[port.port].push_back(i);
-    }
-    if (ports.empty()) return blocks;
-    const auto staging = spec.output_directory.parent_path() / "shuffle.tmp";
-    const auto committed = spec.output_directory.parent_path() / "shuffle";
-    if (std::filesystem::exists(committed) || !std::filesystem::create_directory(staging))
-        throw std::runtime_error("Shuffle container already exists");
-    struct Cleanup {
-        std::filesystem::path path;
-        LogContext context;
-        ~Cleanup() {
-            const auto error=worker_detail::remove_private_files(path);
-            if(error)worker_detail::log_cleanup_error(path,error,context);
-        }
-    } cleanup{staging,log_context};
-    const auto identity=task_log_context(spec.identity);
-    cleanup.context.query_id=identity.query_id;cleanup.context.stage_id=identity.stage_id;
-    cleanup.context.task_id=identity.task_id;cleanup.context.attempt_id=identity.attempt_id;
-    char buffer[65536];
-    for (auto &[port, indices] : ports) {
-        std::sort(indices.begin(), indices.end(), [&](auto a, auto b) {
-            return manifest.outputs[a].partition < manifest.outputs[b].partition;
-        });
-        const auto name = "port-" + std::to_string(port) + ".data";
-        std::ofstream out(staging / name, std::ios::binary);
-        if (!out) throw std::runtime_error("cannot create Shuffle container");
-        uint64_t offset = 0;
-        for (auto index : indices) {
-            check_cancelled();
-            const auto &output = manifest.outputs[index];
-            if (output.bytes > uint64_t(INT64_MAX) - offset)
-                throw std::runtime_error("Shuffle container size overflow");
-            std::ifstream in(output.path, std::ios::binary);
-            if (!in) throw std::runtime_error("cannot open Shuffle block");
-            FingerprintStream copied_hash;
-            auto remaining = output.bytes;
-            while (remaining) {
-                check_cancelled();
-                const auto count = static_cast<std::streamsize>(std::min<uint64_t>(remaining, sizeof(buffer)));
-                in.read(buffer, count);
-                if (in.gcount() != count) throw std::runtime_error("Shuffle block truncated during consolidation");
-                out.write(buffer, count);
-                if (!out) throw std::runtime_error("cannot write Shuffle container");
-                copied_hash.append(buffer,static_cast<size_t>(count));
-                if (metrics) {
-                    if (static_cast<uint64_t>(count) > UINT64_MAX - metrics->copied_bytes)
-                        throw std::runtime_error("Shuffle copy metric overflow");
-                    metrics->copied_bytes += static_cast<uint64_t>(count);
-                }
-                remaining -= static_cast<uint64_t>(count);
-            }
-            if (in.peek() != EOF) throw std::runtime_error("Shuffle block grew during consolidation");
-            const auto receipt = copied_hash.finish();
-            if (receipt.sha256 != blocks[index].sha256)
-                throw std::runtime_error("Shuffle block changed during consolidation");
-            blocks[index] = {committed / name, offset, output.bytes, true, receipt.sha256};
-            offset += output.bytes;
-        }
-        out.close();
-        if (!out || std::filesystem::file_size(staging / name) != offset)
-            throw std::runtime_error("incomplete Shuffle container");
-    }
-    check_cancelled();
-    std::filesystem::rename(staging, committed);
-    // No object key is visible yet. Failure here fails the whole Attempt; query
-    // cleanup owns the renamed container and any remaining candidate files.
-    for (const auto &[port, indices] : ports) {
-        (void)port;
-        for (auto index : indices) {
-            check_cancelled();
-            if (!std::filesystem::remove(manifest.outputs[index].path))
-                throw std::runtime_error("Shuffle candidate disappeared during consolidation");
-        }
-    }
-    check_cancelled();
     return blocks;
 }
+
 namespace {
 struct ReadLease {
     std::function<void()> release;
@@ -134,115 +92,250 @@ struct ReadLease {
 }
 struct BroadcastInputCache::Impl {
     struct Entry {
-        std::string query;
-        LogContext log_context;
-        std::filesystem::path path;
-        uint64_t bytes = 0;
-        bool loading = true, ready = false, removing = false, cleanup_reported = false;
+        std::string query, id, version;
+        LogContext context;
+        std::filesystem::path directory;
+        std::vector<BroadcastInputLease> blocks;
+        uint64_t disk_bytes = 0;
+        size_t demands = 0;
+        bool loading = true, ready = false, removing = false, evicting = false, cleanup_reported = false;
+        std::atomic<bool> cancelled{false};
+        std::exception_ptr failure;
+        std::optional<size_t> failed_block;
         std::condition_variable changed;
+        std::thread loader;
+        ~Entry() { if(loader.joinable())loader.join(); }
     };
+    using Key = std::tuple<std::string,std::string,std::string>;
     std::filesystem::path root;
-    LogContext log_context;
+    LogContext context;
     uint64_t capacity, used = 0, next = 0;
+    bool stopping = false;
     std::mutex mutex;
-    std::map<std::string, std::shared_ptr<Entry>> entries;
-    Impl(std::filesystem::path directory, uint64_t bytes, LogContext context)
-        : root(std::filesystem::absolute(directory).lexically_normal()), log_context(std::move(context)), capacity(bytes) {
+    std::map<Key,std::shared_ptr<Entry>> entries;
+    std::set<Key> retired;
+    Impl(std::filesystem::path directory, uint64_t bytes, LogContext log_context)
+        : root(std::filesystem::absolute(directory).lexically_normal()), context(std::move(log_context)), capacity(bytes) {
         std::filesystem::create_directories(root.parent_path());
-        if (!std::filesystem::create_directory(root)) throw std::invalid_argument("broadcast cache requires a new private directory");
+        if(!std::filesystem::create_directory(root))throw std::invalid_argument("broadcast cache requires a new private directory");
     }
     ~Impl() {
-        const auto error=worker_detail::remove_private_files(root);
-        if(error)worker_detail::log_cleanup_error(root,error,log_context);
-    }
-    bool release(const std::optional<std::string> &query);
-};
-BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t bytes, LogContext log_context)
-    : impl_(std::make_unique<Impl>(std::move(root), bytes, std::move(log_context))) {}
-BroadcastInputCache::~BroadcastInputCache() = default;
-std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
-    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context) {
-    check_cancelled();
-    const bool valid=request.source.origin==InputOrigin::ExchangeOutput && request.expected_sha256.size()==64 &&
-        request.expected_sha256.find_first_not_of("0123456789abcdef")==std::string::npos;
-    if (query.empty() || !valid)throw std::invalid_argument("input cache requires selected Exchange block proof");
-    std::ostringstream identity;
-    identity << std::quoted(query) << ' ' << std::quoted(request.source.owner.str()) << ' ' << std::quoted(request.source.key)
-        << ' ' << request.source.bytes << ' ' << request.expected_sha256;
-    const auto key = identity.str();
-    std::shared_ptr<Impl::Entry> entry;
-    {
-        std::unique_lock<std::mutex> lock(impl_->mutex);
-        const auto existing = impl_->entries.find(key);
-        if (existing != impl_->entries.end()) {
-            if(existing->second->removing)return {};
-            entry = existing->second;
-            while (entry->loading) {
-                lock.unlock(); check_cancelled(); lock.lock();
-                if (entry->loading) entry->changed.wait_for(lock, std::chrono::milliseconds(50));
-            }
-            lock.unlock(); check_cancelled();
-            if (!entry->ready) return {};
-            return BroadcastInputLease{entry->path, entry, false};
-        }
-        // Bypass instead of waiting while queries retain other cache entries.
-        if (!impl_->capacity || request.source.bytes > impl_->capacity - impl_->used || impl_->entries.size() >= 4096 || impl_->next == UINT64_MAX) return {};
-        entry = std::make_shared<Impl::Entry>(); entry->query = query; entry->bytes = request.source.bytes;
-        entry->log_context=log_context;entry->log_context.query_id=query;
-        // Shared query cache has no unique consuming Stage/Task/Attempt.
-        entry->log_context.stage_id.reset();entry->log_context.task_id.reset();
-        entry->log_context.attempt_id.reset();entry->log_context.stage_round.reset();
-        entry->path = impl_->root / std::to_string(impl_->next++) / "data.parquet";
-        impl_->entries.emplace(key, entry); impl_->used += entry->bytes;
-    }
-    try {
-        std::filesystem::create_directories(entry->path.parent_path());
-        if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
-        auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget, request.expected_sha256);
-        check_cancelled();
-    } catch (...) {
-        const auto error=worker_detail::remove_private_files(entry->path.parent_path());
-        if(error)worker_detail::log_cleanup_error(entry->path.parent_path(),error,entry->log_context);
         {
-            std::lock_guard<std::mutex> lock(impl_->mutex);
-            entry->loading = false; entry->cleanup_reported=bool(error);
-            if (!error) { impl_->used -= entry->bytes; impl_->entries.erase(key); }
+            std::lock_guard<std::mutex> lock(mutex);stopping=true;
+            for(auto &item:entries)item.second->cancelled=true;
         }
-        entry->changed.notify_all();
-        throw;
+        // No loader outlives the read budget, cache, or payload reservations.
+        for(auto &item:entries)if(item.second->loader.joinable())item.second->loader.join();
+        entries.clear();
+        const auto error=worker_detail::remove_private_files(root);
+        if(error)worker_detail::log_cleanup_error(root,error,context);
     }
-    {
-        std::lock_guard<std::mutex> lock(impl_->mutex); entry->loading = false; entry->ready = true;
+    size_t identity_count() const {
+        // A resident retired object and its tombstone are one identity. Reserve
+        // its retirement slot at admission, so a full cache can still destroy it.
+        return entries.size()+std::count_if(retired.begin(),retired.end(),
+            [&](const auto &key) {return !entries.count(key);});
     }
-    entry->changed.notify_all();
-    return BroadcastInputLease{entry->path, entry, true};
-}
-bool BroadcastInputCache::Impl::release(const std::optional<std::string> &query) {
-    std::unique_lock<std::mutex> lock(mutex);
-    bool released = true;
-    std::vector<std::string> keys;
-    for(const auto &item:entries)if(query ? item.second->query==*query : (!item.second->loading && !item.second->ready))keys.push_back(item.first);
-    for(const auto &key:keys) {
-        auto it=entries.find(key);if(it==entries.end())continue;
-        if(it->second->loading || it->second->removing || it->second.use_count()!=1) {released=false;continue;}
+    bool erase(const Key &key, std::unique_lock<std::mutex> &lock) {
+        auto it=entries.find(key);if(it==entries.end())return true;
+        if(it->second->loading || it->second->removing || it->second.use_count()!=1)return false;
         auto entry=it->second;entry->removing=true;
         lock.unlock();
-        const auto error=worker_detail::remove_private_files(entry->path.parent_path());
+        const auto error=worker_detail::remove_private_files(entry->directory);
+        if(error && !entry->cleanup_reported)worker_detail::log_cleanup_error(entry->directory,error,entry->context);
         lock.lock();
-        if(error) {
-            entry->removing=false;released=false;
-            if(!entry->cleanup_reported) {
-                entry->cleanup_reported=true;
-                lock.unlock();worker_detail::log_cleanup_error(entry->path.parent_path(),error,entry->log_context);lock.lock();
-            }
-            continue;
-        }
-        used-=entry->bytes;entries.erase(key);
+        if(error) {entry->removing=false;entry->cleanup_reported=true;return false;}
+        used-=entry->disk_bytes;entries.erase(key);return true;
     }
-    return released;
+    bool release(const std::optional<std::string> &query) {
+        std::unique_lock<std::mutex> lock(mutex);
+        std::vector<Key> keys;
+        for(auto &item:entries)if(query ? item.second->query==*query : item.second->evicting) {
+            item.second->evicting=true;
+            if(query)item.second->cancelled=true;
+            keys.push_back(item.first);
+        }
+        bool done=true;
+        for(const auto &key:keys)if(!erase(key,lock))done=false;
+        // The server has already fenced this query and drained its Attempts.
+        if(query && done)for(auto it=retired.begin();it!=retired.end();) {
+            if(std::get<0>(*it)==*query)it=retired.erase(it);else ++it;
+        }
+        return done;
+    }
+};
+BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t bytes, LogContext context)
+    : impl_(std::make_unique<Impl>(std::move(root),bytes,std::move(context))) {}
+BroadcastInputCache::~BroadcastInputCache() = default;
+
+std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTask &task, const BroadcastObject &object,
+    ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+    const std::function<void()> &check_cancelled, const LogContext &context) {
+    check_cancelled();
+    if(task.spec.identity.query_id.empty() || object.id.empty() || object.version!=broadcast_version(task,object))
+        throw std::invalid_argument("broadcast object requires selected content identity");
+    std::vector<ShuffleReadRequest> requests;
+    for(const auto &block:object.blocks) {
+        const auto &source=task.files.at(block.input);
+        const auto &digest=task.input_sha256.at(block.input);
+        if(source.origin!=InputOrigin::ExchangeOutput || digest.size()!=64 || digest.find_first_not_of("0123456789abcdef")!=std::string::npos)
+            throw std::invalid_argument("broadcast object requires selected Exchange block proof");
+        requests.push_back({block.input,source,{},digest});
+    }
+    const Impl::Key key{task.spec.identity.query_id,object.id,object.version};
+    std::shared_ptr<Impl::Entry> entry;
+    bool created=false;
+    {
+        std::unique_lock<std::mutex> lock(impl_->mutex);
+        if(impl_->stopping)throw Cancelled();
+        if(impl_->retired.count(key))throw std::runtime_error("broadcast object version retired");
+        while(true) {
+            if(impl_->stopping)throw Cancelled();
+            if(impl_->retired.count(key))throw std::runtime_error("broadcast object version retired");
+            const auto found=impl_->entries.find(key);
+            if(found!=impl_->entries.end()) {
+                if(found->second->evicting || found->second->removing)return {};
+                entry=found->second;
+                break;
+            }
+            if(impl_->next==UINT64_MAX)return {};
+            const bool metadata_full=impl_->identity_count()>=4096;
+            if(std::count_if(impl_->entries.begin(),impl_->entries.end(),
+                [](const auto &item){return item.second->loading;})>=64)return {};
+            if(!metadata_full) {
+                entry=std::make_shared<Impl::Entry>();entry->query=task.spec.identity.query_id;
+                entry->id=object.id;entry->version=object.version;entry->context=context;entry->context.query_id=entry->query;
+                entry->context.stage_id.reset();entry->context.task_id.reset();entry->context.attempt_id.reset();entry->context.stage_round.reset();
+                entry->directory=impl_->root/std::to_string(impl_->next++);
+                for(size_t i=0;i<requests.size();++i) {
+                    BroadcastInputLease block;
+                    if(memory)block.memory=memory->allocate(requests[i].source.bytes);
+                    if(!block.memory) {
+                        if(requests[i].source.bytes>UINT64_MAX-entry->disk_bytes)throw std::runtime_error("broadcast byte count overflow");
+                        entry->disk_bytes+=requests[i].source.bytes;
+                        block.path=entry->directory/(std::to_string(i)+".parquet");
+                    }
+                    entry->blocks.push_back(std::move(block));
+                }
+            }
+            const bool disk_full=entry && entry->disk_bytes>impl_->capacity-impl_->used;
+            const bool wants_memory=entry && memory && std::any_of(entry->blocks.begin(),entry->blocks.end(),
+                [](const auto &block){return !block.memory;});
+            const auto victim=std::find_if(impl_->entries.begin(),impl_->entries.end(),[&](const auto &item) {
+                const auto &value=item.second;
+                if(value->loading || value->evicting || value->removing || value.use_count()!=1)return false;
+                if(metadata_full)return !impl_->retired.count(item.first);
+                if(disk_full)return value->disk_bytes>0 || (wants_memory && std::any_of(value->blocks.begin(),value->blocks.end(),
+                    [](const auto &block){return bool(block.memory);}));
+                return wants_memory && std::any_of(value->blocks.begin(),value->blocks.end(),
+                    [](const auto &block){return bool(block.memory);});
+            });
+            if(victim!=impl_->entries.end()) {
+                const auto old=victim->first;
+                victim->second->evicting=true;
+                // Drop tentative memory reservations before deleting an idle
+                // copy. erase performs IO unlocked: restart every check after it,
+                // including retirement, same-key admission and both quotas.
+                entry.reset();
+                impl_->erase(old,lock);
+                lock.unlock();check_cancelled();lock.lock();
+                continue;
+            }
+            if(metadata_full || disk_full)return {};
+            impl_->entries.emplace(key,entry);impl_->used+=entry->disk_bytes;created=true;
+            break;
+        }
+        ++entry->demands;
+        if(created) {
+            auto *state=impl_.get();auto *value=entry.get();
+            try {
+                entry->loader=std::thread([state,value,requests=std::move(requests),&budget] {
+                    std::exception_ptr failure;std::optional<size_t> failed;
+                    const auto check=[value] {if(value->cancelled)throw Cancelled();};
+                    try {
+                        for(size_t i=0;i<requests.size();++i) {
+                            check();auto request=requests[i];request.memory=value->blocks[i].memory;
+                            request.destination=value->blocks[i].path;
+                            try {
+                                if(request.memory)fetch_memory(request,budget,check);
+                                else {
+                                    std::filesystem::create_directories(value->directory);
+                                    auto permit=ShuffleReader{}.fetch(request.input,request.source,request.destination,check,&budget,request.expected_sha256);
+                                }
+                            } catch(const ShuffleFetchFailure &) {failed=i;throw;}
+                        }
+                        check();
+                    } catch(...) {failure=std::current_exception();}
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    value->failure=failure;value->failed_block=failed;value->loading=false;value->ready=!failure;
+                    if(failure)value->evicting=true;
+                    value->changed.notify_all();
+                });
+            } catch(...) {
+                --entry->demands;impl_->used-=entry->disk_bytes;impl_->entries.erase(key);throw;
+            }
+        }
+    }
+    // Each caller owns its demand, not the loader. Cancelling the first caller
+    // cannot cancel a load still needed by another waiter.
+    const auto leave=[&] {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if(!--entry->demands && entry->loading) {entry->cancelled=true;entry->evicting=true;}
+    };
+    try {
+        std::unique_lock<std::mutex> lock(impl_->mutex);
+        while(entry->loading) {
+            lock.unlock();check_cancelled();lock.lock();
+            if(entry->loading)entry->changed.wait_for(lock,std::chrono::milliseconds(20));
+        }
+        lock.unlock();check_cancelled();lock.lock();
+        if(impl_->retired.count(key))throw std::runtime_error("broadcast object version retired");
+        const auto failure=entry->failure;const auto failed=entry->failed_block;
+        if(failure) {
+            lock.unlock();
+            if(failed) {
+                try {std::rethrow_exception(failure);}catch(const ShuffleFetchFailure &error) {
+                    throw ShuffleFetchFailure(object.blocks.at(*failed).input,error.what());
+                }
+            }
+            std::rethrow_exception(failure);
+        }
+        BroadcastObjectLease result;
+        for(auto block:entry->blocks) {block.hold=entry;block.downloaded=created;result.blocks.push_back(std::move(block));}
+        lock.unlock();leave();return result;
+    } catch(...) {leave();throw;}
 }
-bool BroadcastInputCache::release_query(const std::string &query) { return impl_->release(query); }
-bool BroadcastInputCache::reap_failed() { return impl_->release(std::nullopt); }
+
+// Compatibility for explicit block-cache users. Production Broadcast domains
+// use the complete descriptor overload above; legacy reads never gain a new
+// output authority or cross-query reuse.
+std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
+    ShuffleReadBudget &budget, const std::function<void()> &check, const LogContext &context) {
+    if(request.input>=10000)throw std::invalid_argument("broadcast input index exceeds budget");
+    RemoteTask task;task.spec.identity.query_id=query;task.files.resize(request.input+1);
+    task.files[request.input]=request.source;task.input_sha256.emplace(request.input,request.expected_sha256);
+    BroadcastObject object;object.id=fingerprint_bytes(request.source.owner.str()+" "+request.source.key).sha256;
+    object.blocks.push_back({request.input,{query,0,0,0},"legacy",0,0});object.version=broadcast_version(task,object);
+    auto lease=acquire(task,object,budget,{},check,context);
+    if(!lease)return {};return std::move(lease->blocks.front());
+}
+bool BroadcastInputCache::unpersist(const std::string &query, const std::string &id, const std::string &version) {
+    std::unique_lock<std::mutex> lock(impl_->mutex);const Impl::Key key{query,id,version};
+    const auto found=impl_->entries.find(key);
+    if(found!=impl_->entries.end())found->second->evicting=true;
+    return impl_->erase(key,lock);
+}
+bool BroadcastInputCache::destroy(const std::string &query, const std::string &id, const std::string &version) {
+    std::unique_lock<std::mutex> lock(impl_->mutex);const Impl::Key key{query,id,version};
+    if(!impl_->retired.count(key) && !impl_->entries.count(key) && impl_->identity_count()>=4096)
+        throw std::runtime_error("broadcast retirement budget exceeded");
+    impl_->retired.insert(key);
+    const auto found=impl_->entries.find(key);
+    if(found!=impl_->entries.end()) {found->second->evicting=true;found->second->cancelled=true;}
+    return impl_->erase(key,lock);
+}
+bool BroadcastInputCache::release_query(const std::string &query) {return impl_->release(query);}
+bool BroadcastInputCache::reap_failed() {return impl_->release(std::nullopt);}
 
 ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads, uint32_t reads_per_owner)
     : staging_limit_(staging_bytes), read_limit_(concurrent_reads), owner_limit_(std::min(reads_per_owner,concurrent_reads)) {
@@ -299,9 +392,11 @@ std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &sou
     check_cancelled();
     const auto download = [&](const Endpoint &owner, const std::string &key) {
         auto lease = budget ? budget->reserve_read(owner,check_cancelled) : std::shared_ptr<void>{};
-        RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled);
+        FingerprintStream fingerprint;
+        RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled,
+            [&](const char *data,size_t bytes){if(!expected_sha256.empty())fingerprint.append(data,bytes);});
         if (!expected_sha256.empty()) {
-            const auto actual = fingerprint_local_file(destination, check_cancelled);
+            const auto actual = fingerprint.finish();
             check_cancelled();
             if (actual.bytes != source.bytes || actual.sha256 != expected_sha256) {
                 std::error_code ignored; std::filesystem::remove(destination, ignored);
@@ -341,29 +436,27 @@ void fetch_memory(const ShuffleReadRequest &request,ShuffleReadBudget &budget,co
 }
 }
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
-    const std::function<void()> &check_cancelled, const std::function<void(uint32_t, uint64_t, bool)> &finished) const {
+    const std::function<void()> &check_cancelled, const std::function<void(uint32_t, bool)> &finished) const {
     std::atomic<size_t> next{0};
     std::atomic<bool> stopped{false};
     std::mutex failure_mutex;
     std::exception_ptr failure;
     const auto check = [&] { check_cancelled(); if (stopped.load()) throw Cancelled(); };
+    const auto trace_parent=current_rpc_trace_parent();
     const auto run = [&] {
+        RpcTraceContext trace_context(trace_parent);
         try {
             while (true) {
                 check();
                 const auto index = next.fetch_add(1);
                 if (index >= requests.size()) return;
                 const auto &request = requests[index];
-                const auto start = std::chrono::steady_clock::now();
-                const auto elapsed = [&] {
-                    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
-                };
                 try {
                     if(request.memory)fetch_memory(request,budget,check);
                     else {auto lease = fetch(request.input, request.source, request.destination, check, &budget, request.expected_sha256);}
                 }
-                catch (...) { finished(request.input, elapsed(), false); throw; }
-                finished(request.input, elapsed(), true);
+                catch (...) { if(finished)finished(request.input, false); throw; }
+                if(finished)finished(request.input, true);
             }
         } catch (...) {
             std::lock_guard<std::mutex> lock(failure_mutex);
@@ -381,5 +474,57 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
     for (auto &reader : readers) reader.join();
     if (failure) std::rethrow_exception(failure);
     check_cancelled();
+}
+struct ShufflePrefetch::Impl {
+    mutable std::mutex mutex;
+    mutable std::condition_variable changed;
+    std::map<uint32_t,bool> ready;
+    std::exception_ptr failure;
+    bool done=false;
+    std::atomic<bool> stopped{false};
+    std::function<void()> check_cancelled;
+    std::thread loader;
+    void check() const {if(stopped)throw Cancelled();if(check_cancelled)check_cancelled();}
+};
+ShufflePrefetch::ShufflePrefetch(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
+        std::function<void()> check_cancelled):impl_(std::make_unique<Impl>()) {
+    impl_->check_cancelled=std::move(check_cancelled);
+    for(const auto &request:requests)if(!impl_->ready.emplace(request.input,false).second)
+        throw std::invalid_argument("duplicate prefetched Shuffle input");
+    if(requests.empty()) {impl_->done=true;return;}
+    const auto trace_parent=current_rpc_trace_parent();
+    impl_->loader=std::thread([state=impl_.get(),requests=std::move(requests),&budget,trace_parent] {
+        RpcTraceContext trace_context(trace_parent);
+        try {
+            ShuffleReader{}.fetch_many(requests,budget,[state]{state->check();},[state](uint32_t input,bool success) {
+                if(success) {
+                    {std::lock_guard<std::mutex> lock(state->mutex);state->ready.at(input)=true;}
+                    state->changed.notify_all();
+                }
+            });
+        } catch(...) {std::lock_guard<std::mutex> lock(state->mutex);state->failure=std::current_exception();}
+        {std::lock_guard<std::mutex> lock(state->mutex);state->done=true;}
+        state->changed.notify_all();
+    });
+}
+ShufflePrefetch::~ShufflePrefetch() {
+    impl_->stopped=true;
+    if(impl_->loader.joinable())impl_->loader.join();
+}
+void ShufflePrefetch::wait(uint32_t input) const {
+    auto &state=*impl_;std::unique_lock<std::mutex> lock(state.mutex);
+    if(!state.ready.count(input))throw std::invalid_argument("unknown prefetched Shuffle input");
+    while(!state.ready.at(input) && !state.done) {
+        lock.unlock();state.check();lock.lock();
+        state.changed.wait_for(lock,std::chrono::milliseconds(10));
+    }
+    if(state.failure)std::rethrow_exception(state.failure);
+    const bool ready=state.ready.at(input);lock.unlock();state.check();
+    if(!ready)throw std::runtime_error("Shuffle input was not fetched");
+}
+void ShufflePrefetch::finish() {
+    if(impl_->loader.joinable())impl_->loader.join();
+    impl_->check();
+    if(impl_->failure)std::rethrow_exception(impl_->failure);
 }
 } // namespace cspark

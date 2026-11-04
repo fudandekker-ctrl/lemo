@@ -42,7 +42,7 @@ def start(args,directory,label):
     log=directory/'process.log'
     with log.open('w') as out:
         proc=subprocess.Popen(list(map(str,args)),stdout=out,stderr=subprocess.STDOUT,
-                              env=dict(os.environ,CSPARK_QUERY_TRACE='1',CSPARK_QUERY_TRACE_DIR=str(root/'traces')))
+                              env=dict(os.environ,CSPARK_QUERY_TRACE='1'))
     children.append(proc)
     def endpoint():
         assert proc.poll() is None,log.read_text()
@@ -116,8 +116,6 @@ try:
     wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
     finish(address,'before-join')
     initial_job=next((root/'fixture').glob('session-*/'+query_id(address,'before-join')))
-    initial_control=json.loads((initial_job/'coordinator-timings.json').read_text())['control']
-    assert initial_control['phases']['result_status']['calls']==2,initial_control
     previous=query_id(address,'before-join')
     cli('cluster-submit',address,'new-submission','--native-query',fixture_query,'--principal','fast')
     assert query_id(address,'new-submission')!=previous
@@ -183,8 +181,6 @@ try:
         assert len(selected)==count and len({row['task'] for row in selected})==count,selected
         assert all(row['stage_round']>0 for row in selected),selected
         assert not (job/'stages.log').exists() and not (job/'stage-rounds').exists()
-        control=json.loads((job/'coordinator-timings.json').read_text())['control']
-        assert control['phases']['result_status']['calls']==count,control
     wait(lambda: all(m['reserved']==0 for m in members(address)))
     # Cancel a waiting query and verify the next query can use the released queue.
     cli('cluster-submit',address,'queue-head','--native-query',fixture_query,'--principal','slow-many')
@@ -218,7 +214,7 @@ try:
     assert lost,events
     assert all(row['incarnation']==old['inc'] and row['registration']==old['registration'] and
                row['worker_id']==old['id'] for row in lost),lost
-    assert {row['request_id'] for row in events}=={'parallel-a','parallel-b'},events
+    assert {row['request_id'] for row in events}=={query_id(address,label) for label in ('parallel-a','parallel-b')},events
     assert all(not any(all(e[k]==old_attempt[k] for k in ('query_id','task','worker')) and e['state']=='selected' for e in events) for old_attempt in lost),events
     assert any(e['state']=='selected' and e['attempt_id']==1 for e in events),events
     wait(lambda: all(m['reserved']==0 for m in members(address) if m['state']=='alive'))

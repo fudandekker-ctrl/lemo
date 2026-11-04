@@ -1,7 +1,8 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
-#include "../../src/worker/shuffle_inputs.hpp"
+#include "../../src/worker/shuffle_input_filesystem.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include <cstring>
 #include <fstream>
 #include "../../src/worker/cancellation_marks.hpp"
@@ -41,8 +42,8 @@ int main() {
             namespace fs=std::filesystem;
             const auto file=directory/"segment.bin";{std::ofstream out(file);out<<"xxABCyy";}
             NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"local-artifacts");
-            server.publish_segment("selected",file,2,3);
-            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact),"local output missing");
+            server.publish_segments({{"selected",file,2,3,{},std::string(64,'a')}});
+            auto artifact=server.acquire_local_artifact("selected",3);require(bool(artifact) && artifact->sha256==std::string(64,'a'),"local output lost its immutable receipt");
             auto store=std::make_shared<worker_detail::ShuffleInputStore>(0,"local-segment");
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=3;block->local=std::move(*artifact);artifact.reset();
             auto inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(store);inputs->add(0,block);
@@ -52,6 +53,41 @@ int main() {
             require(!server.erase_artifacts("selected") && !server.acquire_local_artifact("selected",3),"local reader did not fence artifact deletion");
             inputs.reset();block.reset();require(!server.erase_artifacts("selected"),"active local handle lost its lease");
             handle.reset();require(server.erase_artifacts("selected"),"local handle close did not drain artifact lease");
+            server.publish_segments({{"changed",file,2,3,{},std::string(64,'a')}});
+            {std::ofstream changed(file);changed<<"xxBADyy";}
+            bool rejected=false;try {server.acquire_local_artifact("changed",3);}catch(const std::exception &){rejected=true;}
+            require(rejected,"modified local artifact reused its old checksum receipt");
+        }
+
+        {
+            const auto file=directory/"prefetch-source";{std::ofstream out(file);out<<"ready";}
+            NetworkServer fast({"127.0.0.1",0},"127.0.0.1",directory/"fast");
+            NetworkServer slow({"127.0.0.1",0},"127.0.0.1",directory/"slow");
+            fast.publish("block",file);slow.publish("block",file);fast.start();slow.start();
+            ShuffleReadBudget reads(100,2,1);
+            auto held=reads.reserve_read(slow.endpoint(),[]{});
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            const auto check=[&]{if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("prefetch retained whole-Task barrier");};
+            const auto digest=fingerprint_local_file(file).sha256;
+            ShufflePrefetch prefetch({{0,{fast.endpoint(),"block",5},directory/"fast-copy",digest},
+                {1,{slow.endpoint(),"block",5},directory/"slow-copy",digest}},reads,check);
+            prefetch.wait(0);
+            require(std::filesystem::exists(directory/"fast-copy") && !std::filesystem::exists(directory/"slow-copy"),
+                "ready Shuffle block waited for unrelated blocked input");
+            held.reset();prefetch.finish();prefetch.wait(1);
+            require(std::filesystem::file_size(directory/"slow-copy")==5,"prefetch finish did not drain selected inputs");
+            // An abandoned/cancelled query must not leave a reader waiting for
+            // an owner permit while its staging directory is being destroyed.
+            held=reads.reserve_read(slow.endpoint(),check);
+            {ShufflePrefetch abandoned({{2,{slow.endpoint(),"block",5},directory/"abandoned",digest}},reads,check);}
+            held.reset();
+            bool failed=false;
+            try {
+                ShufflePrefetch invalid({{7,{fast.endpoint(),"block",5},directory/"bad-prefetch",std::string(64,'0')}},reads,check);
+                invalid.wait(7);
+            } catch(const ShuffleFetchFailure &error) {failed=error.input==7;}
+            require(failed && !std::filesystem::exists(directory/"bad-prefetch"),"prefetch exposed unverified input or lost failure identity");
+            fast.stop();slow.stop();fast.join();slow.join();
         }
 
         {

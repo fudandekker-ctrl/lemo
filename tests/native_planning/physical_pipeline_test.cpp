@@ -1,7 +1,7 @@
+#include "cspark/native_planning/range.hpp"
 #include "cspark/common/async_log.hpp"
 #include <regex>
 #include "cspark/optimizer/physical.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include <sstream>
 #include "../selected_output_fixture.hpp"
 #include "../expression_builders.hpp"
@@ -36,6 +36,7 @@
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/native_planning/task.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/native_plan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/worker/server.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
@@ -47,6 +48,7 @@
 #include <cstdlib>
 #include <iostream>
 #include "cspark/master/planning.hpp"
+#include "../../src/master/planning/physical_compilation.hpp"
 #include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -65,7 +67,181 @@ void check(bool value, const std::string &message) {
 }
 // These fixtures have no business BLOBs. Every codec must belong to an
 // external file column; a typed internal edge must contribute no codecs.
+// Exercise the compiler boundary without native encoding or schedulable Tasks.
+void verify_execution_region_planning(const TableCatalog &tables) {
+    namespace p = physical;
+    namespace c = physical::compilation;
+    auto query = test::scan_query_fixture("l", tables.at("l"));
+    auto native = build_native_physical_query(query, tables);
+    auto prepared = p::prepare_physical_plan(std::move(native.plan));
+    c::PhysicalComputationPlan graph;
+    graph.identity = prepared.plan().identity();
+    graph.session = prepared.plan().session();
+    graph.execution.result_stage = 2;
+    c::PhysicalComputation parent; parent.id = 1;
+    for (uint32_t id : {10U, 20U}) {
+        c::ComputationPartition partition; partition.id = id;
+        parent.partitions.push_back(std::move(partition));
+    }
+    c::PhysicalComputation child; child.id = 2;
+    for (uint32_t id : {20U, 10U}) {
+        c::ComputationPartition partition;
+        partition.id = static_cast<uint32_t>(child.partitions.size());
+        PlanInput input; input.producer = ProducerPartition{1, id, 0, 0};
+        partition.inputs.push_back(std::move(input));
+        partition.input_ports.push_back({7, {0}, PartitionReadKind::Narrow, 0});
+        child.partitions.push_back(std::move(partition));
+    }
+    graph.computations.push_back(std::move(parent));
+    graph.computations.push_back(std::move(child));
+    {
+        auto foreign = graph; ++foreign.identity.revision;
+        bool rejected = false;
+        try { (void)c::plan_execution_regions(std::move(foreign), prepared); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "Region planning accepted another physical revision");
+    }
+    static_assert(!std::is_copy_constructible<c::ExecutionRegionPlan>::value, "selected Region graph must have one owner");
+    static_assert(!std::is_copy_constructible<c::CompiledExecutionPlan>::value, "compiled templates must have one owner");
+    for (unsigned variant : {0U, 1U, 2U, 3U}) {
+        auto invalid = graph;
+        if (variant == 2) {
+            PlanInput back; back.producer = ProducerPartition{2, 0, 0, 0};
+            invalid.computations[0].partitions[0].inputs.push_back(back);
+            invalid.computations[0].partitions[0].input_ports.push_back({0, {0}, PartitionReadKind::Narrow, 0});
+        } else if (variant == 3) invalid.computations[1].id = 1;
+        else if (variant == 1) invalid.computations[1].partitions[0].inputs[0].producer->stage_id = 99;
+        else invalid.computations[1].partitions[0].input_ports[0].inputs = {9};
+        bool rejected = false;
+        try { (void)c::plan_execution_regions(std::move(invalid), prepared); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "Region planning accepted an invalid input graph before encoding");
+    }
+    auto selected = c::plan_execution_regions(graph, prepared);
+    check(selected.owner(1) == 2 && selected.groups().size() == 1,
+        "one-to-one permuted partitions did not form one execution region");
+    graph.computations[1].partitions[1].inputs[0].producer->task_id = 20;
+    check(c::plan_execution_regions(graph, prepared).groups().size() == 2,
+        "duplicated parent evaluation crossed the execution region boundary");
+    graph.computations[1].partitions[1].inputs[0].producer->task_id = 10;
+    graph.computations[0].exchanges.push_back({1, 0, ExchangeKind::Gather, 1, 0});
+    check(c::plan_execution_regions(graph, prepared).groups().size() == 2,
+        "execution region crossed an explicit Exchange writer");
+    // Verify the encoder cannot change the request's public/port contracts.
+    const auto source = std::find_if(prepared.plan().nodes().begin(), prepared.plan().nodes().end(),
+        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::Source; });
+    check(source != prepared.plan().nodes().end(), "compiler fixture has no Source");
+    const auto request = c::make_fragment_request(prepared, *source->second);
+    for (bool bad_port : {false, true}) {
+        bool rejected = false;
+        try {
+            c::compile_fragment(request, [&](const p::FragmentRequest &actual) {
+                auto encoded = encode_native_region(*native.session, actual);
+                if (bad_port) ++encoded.ports.front().native_port;
+                else encoded.fragment.output_schema.front().name = "forged";
+                return encoded;
+            });
+        } catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "native compiler changed its selected output or port contract");
+    }
+}
+NativeQuery shared_union_fixture(const TableCatalog &tables, unsigned mode=0) {
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    if(mode==1)test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"v",cast_expression(test::query_column(query,1,"v"),{TypeKind::Double})}});
+    if(mode>=2)test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"v",arithmetic_expression(ExpressionKind::Add,
+        test::query_column(query,1,"v"),integer_expression(INT64_MAX))}});
+    query.native_blocks.front().materialized=true;
+    NativeQueryBlock branch;branch.inputs={{0,1,"s",query.native_blocks.front().output_schema}};
+    branch.joins={{1,0,0,NativeJoinKind::Inner,{}}};branch.join_root=1;
+    branch.output_schema=query.native_blocks.front().output_schema;
+    for(const auto &field:branch.output_schema)branch.projections.push_back({field.name,bind_column(1,"s",branch.output_schema,field.name)});
+    query.native_blocks.push_back(branch);query.native_blocks.push_back(branch);
+    NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=2;combined.right=3;
+    combined.output_schema=branch.output_schema;query.native_blocks.push_back(combined);query.native_root=4;
+    if(mode==3) {
+        NativeQueryBlock limited=branch;limited.inputs.front().query=4;limited.has_slice=true;limited.limit=0;
+        query.native_blocks.push_back(limited);query.native_root=5;
+    }
+    return query;
+}
+NativeQuery mixed_shared_union_fixture(const TableCatalog &tables,unsigned mode=0) {
+    auto query=shared_union_fixture(tables,mode==3?2:mode);
+    // ((shared UNION ALL independent) UNION ALL shared): the middle Union
+    // used to renumber partitions and split one shared producer across Tasks.
+    auto independent=query.native_blocks.front();independent.materialized=false;
+    auto branch=query.native_blocks[2];query.native_blocks[2]=independent;
+    query.native_blocks.push_back(branch);
+    auto combined=query.native_blocks[3];combined.left=4;combined.right=5;
+    query.native_blocks.push_back(combined);query.native_root=6;
+    if(mode==3) {
+        branch.inputs.front().query=6;branch.has_slice=true;branch.limit=0;
+        query.native_blocks.push_back(branch);query.native_root=7;
+    }
+    return query;
+}
+void verify_shared_union_execution(const TableCatalog &tables,const fs::path &root,
+        WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    for(unsigned mode:{0u,1u,2u,3u,4u,5u,6u,7u}) {
+        auto query=mode>=4?mixed_shared_union_fixture(tables,mode-4):shared_union_fixture(tables,mode);auto plan=compile_native_query(query,tables,3);
+        if(mode==1 || mode==5) {
+            // Inject a native volatile producer into this compiled topology.
+            // NativeQuery's public scalar whitelist need not grow for a fixture.
+            duckdb::DuckDB database(nullptr);duckdb::Connection compiler(database);size_t changed=0;
+            for(auto &stage:plan.stages) {
+                const auto rewrite=[&](NativeTaskFragment &fragment) {
+                    auto region=decode_native_region(fragment);
+                    for(auto &node:region.nodes) if(!changed && node.fragment.sources.size()==1 && node.fragment.sources[0].schema.size()==2 && node.fragment.output_schema.size()==2 &&
+                        node.fragment.output_schema[1].type.kind==TypeKind::Double &&
+                        node.fragment.sources[0].schema[1].type.kind==TypeKind::BigInt) {
+                        const auto &source=node.fragment.sources[0];register_native_fragment_source(compiler,native_source_definition(source));
+                        auto body=plan_native_query(compiler,test::state_codec_contracts::parse(compiler,
+                            "SELECT "+sql_identifier(source.schema[0].name)+" AS "+sql_identifier(node.fragment.output_schema[0].name)+
+                            ",random() AS "+sql_identifier(node.fragment.output_schema[1].name)+" FROM "+native_source_function(source.port)+"()"));
+                        node.fragment=native_task_fragment(serialize_native_fragment(compiler,body),node.fragment.sources,node.fragment.output_schema);++changed;
+                    }
+                    fragment=make_native_region(std::move(region),fragment.sources);
+                };
+                rewrite(*stage.native_fragment);for(auto &variant:stage.native_variants)rewrite(variant);
+            }
+            check(changed==1,"shared Union volatile fixture did not identify one producer");validate_plan(plan);
+        }
+        if(mode<2 || mode==4 || mode==5)check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "shared Union retained an ordinary intermediate file");
+        test::RegisteredCoordinator coordinator(root/("shared-union-"+std::to_string(mode)),{first.endpoint(),second.endpoint()});
+        bool failed=false;
+        try {
+            const auto output=coordinator.execute(plan);
+            check(mode!=2 && mode!=6,"consumed shared Union suppressed producer overflow");
+            const auto scan="read_parquet("+sql_string(output.string())+")";
+            check(db.query("SELECT * FROM "+scan).rows==(mode==3 || mode==7?0u:mode>=4?21u:14u),"shared Union changed bag multiplicity");
+            if(mode==1)check(db.query("SELECT v FROM "+scan+" GROUP BY v HAVING count(*)<>2").rows==0,
+                "shared Union evaluated random() separately in each branch");
+            if(mode==5)check(db.query("SELECT v FROM "+scan+" WHERE v<>trunc(v) GROUP BY v HAVING count(*)<>2").rows==0 &&
+                db.query("SELECT * FROM "+scan+" WHERE v<>trunc(v)").rows==14,
+                "mixed shared Union reevaluated its volatile producer or changed independent input");
+        } catch(const std::exception &error) {
+            if(mode!=2 && mode!=6)throw;
+            const std::string message=error.what();check(message.find("Overflow")!=std::string::npos || message.find("overflow")!=std::string::npos,
+                "shared Union returned an unrelated failure");failed=true;
+        }
+        check(failed==(mode==2 || mode==6),"shared Union changed demand/error semantics");
+        if(mode==0 || mode==4) {
+            DuckDBExecutor cancelled((root/("shared-union-cancel-"+std::to_string(mode))).string());size_t batches=0;bool stopped=false;
+            const auto fragment=*plan.stages.front().native_fragment;
+            check(fragment.sources.size()==(mode==4?2u:1u),"shared Union cancellation source domain changed");
+            DuckDBPlan native{[&](duckdb::Connection &connection) {
+                std::vector<NativeFileInput> inputs;
+                for(const auto &source:fragment.sources)inputs.push_back({source.port,{tables.at("l").files.front().string()},false,{}});
+                return restore_native_task(connection,fragment,inputs);
+            }};
+            try {cancelled.query(native,[&](duckdb_data_chunk) {++batches;cancelled.request_stop();return true;});}
+            catch(const Cancelled &) {stopped=true;}
+            check(stopped && batches==1,"shared Union ignored cancellation during output consumption");
+        }
+    }
+}
 void verify_default_execution_regions(const TableCatalog &tables) {
+    verify_execution_region_planning(tables);
     auto scan = test::scan_query_fixture("l",tables.at("l"));
     const auto k = test::query_column(scan,1,"k"), v = test::query_column(scan,1,"v");
     test::query_outputs(scan,{{"k",k},{"next",arithmetic_expression(ExpressionKind::Add,v,integer_expression(1))}});
@@ -77,23 +253,61 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     {
         auto multiple=tables;
         multiple.at("l").files.resize(4,multiple.at("l").files.front());
-        const char *old=std::getenv("CSPARK_QUERY_TRACE");
-        const std::optional<std::string> saved=old ? std::optional<std::string>(old) : std::nullopt;
-        setenv("CSPARK_QUERY_TRACE","1",1);
-        WallIntervals intervals;
-        CompiledQuery shared= [&] {
-            PlanningTraceContext context(intervals);
-            return compile_native_query(scan,multiple,3,options);
-        }();
-        if(saved)setenv("CSPARK_QUERY_TRACE",saved->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
+        CompiledQuery shared=compile_native_query(scan,multiple,3,options);
         check(shared.stages.size()==1 && shared.stages[0].tasks.size()==4 && shared.stages[0].native_variants.empty(),
             "identical computation changed per-file Task bindings");
-        std::ostringstream measured;intervals.write_json(measured);
-        const auto trace=measured.str();const std::string phase="planning.region_materialize";
-        const auto first=trace.find(phase);
-        check(first!=std::string::npos && trace.find(phase,first+phase.size())==std::string::npos,
-            "Region computation was rebuilt for each partition");
         validate_plan(shared);
+    }
+    {
+        auto shared = test::scan_query_fixture("l",tables.at("l"));
+        shared.native_blocks.front().materialized = true;
+        auto consumer = shared.native_blocks.front(); consumer.materialized = false;
+        consumer.inputs = {{0,1,"s",shared.native_blocks.front().output_schema}};
+        shared.native_blocks.push_back(consumer); shared.native_root = 2;
+        const auto plan = compile_native_query(shared,tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "non-Shuffle shared computation retained a file Stage or changed source parallelism");
+        const auto graph = decode_native_region(*plan.stages.front().native_fragment);
+        check(std::count_if(graph.nodes.begin(),graph.nodes.end(),[](const auto &node){return node.shared;})==1,
+            "shared boundary did not retain one native producer");
+        validate_plan(plan);
+    }
+    {
+        auto shared=shared_union_fixture(tables);
+        const auto plan=compile_native_query(shared,tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "shared terminal Union retained non-Shuffle files or repeated producer partitions");
+        const auto graph=decode_native_region(*plan.stages.front().native_fragment);
+        check(std::any_of(graph.nodes.begin(),graph.nodes.end(),[](const auto &node){return node.shared;}),
+            "shared terminal Union lost native single evaluation");
+    }
+    {
+        auto plan=compile_native_query(mixed_shared_union_fixture(tables),tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "mixed shared Union retained non-Shuffle materialization");
+    }
+    {
+        namespace p=cspark::physical;
+        auto build=build_native_physical_query(mixed_shared_union_fixture(tables),tables);
+        const auto found=std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+            [](const auto &entry){return entry.second->kind()==p::PhysicalNodeKind::UnionAll;});
+        check(found!=build.plan.plan().nodes().end(),"mixed Union fixture lost its physical node");
+        const auto &node=dynamic_cast<const p::UnionAllNode &>(*found->second);
+        auto description=node.description();auto input=description.inputs.back();input.port=0;
+        const auto &column=input.columns.front();
+        p::NodeDescription exchange{p::NodeId(1000),{input},{{0,p::DatasetId(1000),input.columns}},{},{}};
+        p::ExchangeSpec hash;hash.mode=p::ExchangeMode::Hash;hash.buckets=tables.at("l").files.size();
+        hash.keys={{input.producer,0,column.value}};
+        hash.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{column.type},{column.comparison}};
+        build.plan.add_node(std::make_unique<p::ExchangeNode>(exchange,hash));
+        description.inputs.back().producer={exchange.id,0};
+        std::vector<p::PhysicalNodePtr> replacements;
+        replacements.push_back(std::make_unique<p::UnionAllNode>(description,node.parameters()));
+        build.plan.replace_nodes(std::move(replacements));
+        auto prepared=p::prepare_physical_plan(std::move(build.plan));
+        auto rdds=p::lower_physical_partitions(prepared);
+        check(rdds.output({description.id,0}).concatenated_inputs,
+            "shared Union treated a direct Shuffle input as a one-to-one narrow read");
     }
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
@@ -141,12 +355,13 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
         const auto verify = [&](const NativeTaskFragment &fragment) {
             duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
             auto body = restore_native_task_plan(connection, fragment);
-            size_t packs = 0, unpacks = 0, input_blobs = 0, output_blobs = 0;
+            size_t packs = 0, unpacks = 0, routes = 0;
             const auto expression = [&](const auto &self, const duckdb::Expression &value) -> void {
                 if (value.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION) {
                     const auto name = value.Cast<duckdb::BoundFunctionExpression>().Function().GetName().GetIdentifierName();
-                    packs += name == native_state_pack || name == native_value_pack;
-                    unpacks += name == native_state_unpack || name == native_value_unpack;
+                    routes += name.find("__cspark_native_range_bucket_") == 0;
+                    packs += name == "cspark_native_state_pack_v1" || name == "cspark_native_value_pack_v1";
+                    unpacks += name == "cspark_native_state_unpack_v1" || name == "cspark_native_value_unpack_v1";
                 }
                 duckdb::ExpressionIterator::EnumerateChildren(value,
                     [&](const duckdb::Expression &child) { self(self, child); });
@@ -157,11 +372,8 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
                 for (const auto &child : op.children) self(self, *child);
             };
             visit(visit, *body.root);
-            for (const auto &source : fragment.sources) for (const auto &field : source.schema)
-                input_blobs += field.type.kind == TypeKind::Blob;
-            for (const auto &field : fragment.output_schema) output_blobs += field.type.kind == TypeKind::Blob;
-            check(packs <= output_blobs && unpacks <= input_blobs,
-                "Task contains transport codecs on an internal typed edge: stage=" + std::to_string(stage.id) +
+            check(packs == 0 && unpacks == 0 && routes == 0,
+                "Task computation contains custom transport functions: stage=" + std::to_string(stage.id) +
                 " pack=" + std::to_string(packs) + " unpack=" + std::to_string(unpacks));
         };
         if (stage.native_fragment) verify(*stage.native_fragment);
@@ -671,19 +883,6 @@ void verify_grouped_aggregate_finalize(const NativeQuery &query, const TableCata
                 typed_control |= column.role==p::ValueRole::NativeValue;
         check(typed_control,"finite grouped finalization has neither a demand guard nor an exact wide-value control edge");
     }
-    // Check the actual selected phases, rather than requiring the old wide
-    // transport limitation to reject every otherwise supported query.
-    PhysicalBuildOptions states; states.state_aggregates = true;
-    try {
-        auto selected = build_native_physical_query(query, tables, states);
-        std::set<p::PhysicalNodeKind> phases;
-        for (const auto &entry : selected.plan.plan().nodes()) phases.insert(entry.second->kind());
-        check(phases.count(p::PhysicalNodeKind::PartialAggregate) && phases.count(p::PhysicalNodeKind::MergeAggregate) &&
-            phases.count(p::PhysicalNodeKind::FinalAggregate),
-            "grouped finalization overrode an explicit state-aggregate selection");
-    } catch (const p::PhysicalCapabilityUnavailable &error) {
-        if (std::string(error.what()).find("aggregate has no selected native state codec") == std::string::npos) throw;
-    }
 
 }
 
@@ -818,8 +1017,15 @@ void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &t
     auto partitions=p::lower_physical_partitions(prepared);
     bool checked=false;
     p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
-        if(request.kind==p::PhysicalNodeKind::CompleteAggregate) {
-            check(request.partition_keys.size()==1,"wide grouping key lost its Hash requirement");
+        if(request.kind==p::PhysicalNodeKind::CompleteAggregate || request.kind==p::PhysicalNodeKind::FinalAggregate) {
+            if(request.kind==p::PhysicalNodeKind::CompleteAggregate)
+                check(request.partition_keys.size()==1,"wide grouping key lost its Hash requirement");
+            else {
+                const auto &merge=dynamic_cast<const p::FinalAggregateNode &>(*request.selected_node);
+                check(merge.parameters().groups.size()==1 && merge.parameters().hash &&
+                    merge.parameters().hash->key_types.size()==1,
+                    "wide grouping Final lost its complete Hash group contract");
+            }
             auto forged=request;forged.selected_node.reset();bool rejected=false;
             try{(void)encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
             check(rejected,"compressed aggregate accepted a missing computation snapshot");checked=true;
@@ -894,7 +1100,7 @@ void reject_public_result_tampering(const TableCatalog &tables) {
 void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &tables) {
     namespace p = cspark::physical;
     for (const auto kind : {p::PhysicalNodeKind::PartialAggregate,
-                           p::PhysicalNodeKind::MergeAggregate, p::PhysicalNodeKind::FinalAggregate}) {
+                           p::PhysicalNodeKind::FinalAggregate}) {
         PhysicalBuildOptions options; options.state_aggregates = true;
         auto build = build_native_physical_query(query,tables,options);
         const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
@@ -910,8 +1116,6 @@ void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &
         };
         if (kind == p::PhysicalNodeKind::PartialAggregate)
             replacement = mutate(dynamic_cast<const p::PartialAggregateNode &>(*found->second));
-        else if (kind == p::PhysicalNodeKind::MergeAggregate)
-            replacement = mutate(dynamic_cast<const p::MergeAggregateNode &>(*found->second));
         else replacement = mutate(dynamic_cast<const p::FinalAggregateNode &>(*found->second));
         std::vector<p::PhysicalNodePtr> replacements; replacements.push_back(std::move(replacement));
         build.plan.replace_nodes(std::move(replacements));
@@ -930,25 +1134,23 @@ void reject_state_codec_tampering(const NativeQuery &query, const TableCatalog &
     }
     PhysicalBuildOptions options; options.state_aggregates = true;
     auto build = build_native_physical_query(query,tables,options);
-    const auto found = std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
-        [](const auto &entry) { return entry.second->kind() == p::PhysicalNodeKind::MergeAggregate; });
-    check(found != build.plan.plan().nodes().end(), "state fixture has no Merge phase");
-    const auto &merge = dynamic_cast<const p::MergeAggregateNode &>(*found->second);
-    std::vector<p::PhysicalNodePtr> replacements;
-    replacements.push_back(std::make_unique<p::PartialAggregateNode>(merge.description(),merge.parameters()));
-    build.plan.replace_nodes(std::move(replacements));
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitioned = p::lower_physical_partitions(prepared);
     bool rejected = false;
     try {
         p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+            if (request.kind == p::PhysicalNodeKind::FinalAggregate) {
+                auto forged = request;
+                forged.kind = p::PhysicalNodeKind::MergeAggregate;
+                return encode_native_region(*build.session,forged);
+            }
             return encode_native_region(*build.session,request);
         });
     } catch (const p::InvalidPhysicalPlan &error) {
         if (std::string(error.what()) != "invalid_physical_plan: aggregate phase differs from native region") throw;
         rejected = true;
     }
-    check(rejected, "Merge template accepted a forged Partial phase");
+    check(rejected, "Final template accepted a forged Merge phase");
 }
 void verify_shared_read_identities(const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -1402,8 +1604,6 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     PhysicalBuildOptions states; states.state_aggregates = true;
     reject_changed_computation<p::PartialAggregateNode>(aggregate,tables,p::PhysicalNodeKind::PartialAggregate,
         [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"PartialAggregate group list",false,states);
-    reject_changed_computation<p::MergeAggregateNode>(aggregate,tables,p::PhysicalNodeKind::MergeAggregate,
-        [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"MergeAggregate group list",false,states);
     reject_changed_computation<p::FinalAggregateNode>(aggregate,tables,p::PhysicalNodeKind::FinalAggregate,
         [](auto &spec) { spec.groups.push_back(spec.groups[0]); },"FinalAggregate group list",false,states);
     auto seed = test::scan_query_fixture("l",tables.at("l")); seed.relational->relations.clear();
@@ -2492,8 +2692,10 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
     }
 }
 
+#include "shared_region_contracts.hpp"
 #include "pipeline_basic_scenarios.hpp"
 #include "pipeline_joins_scenarios.hpp"
+#include "range_batch_contracts.hpp"
 #include "pipeline_ordering_scenarios.hpp"
 #include "pipeline_aggregates_scenarios.hpp"
 #include "pipeline_aggregate_states_scenarios.hpp"
@@ -2522,9 +2724,14 @@ int main(int argc,char **argv) {
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
-    const auto root = fs::temp_directory_path() / ("cspark-physical-pipeline-" + std::to_string(getpid()));
+    fs::path root;
     try {
-        check(fs::create_directory(root), "fixture directory already exists");
+        // Retained failure evidence can outlive a PID. Atomically claim a new
+        // directory instead of adopting or deleting an older test's artifacts.
+        auto pattern = (fs::temp_directory_path() / "cspark-physical-pipeline-XXXXXX").string();
+        const auto created = ::mkdtemp(pattern.data());
+        check(created != nullptr, "cannot create isolated physical pipeline fixture");
+        root = created;
         DuckDBExecutor db((root / "oracle").string());
         if(argc==3 && std::string(argv[1])=="--join-choice-audit") {
             {
@@ -2562,8 +2769,6 @@ int main(int argc,char **argv) {
             tables.emplace("empty",empty);
             const auto left="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
             const auto right="read_parquet("+sql_string(r.string())+")";
-            std::optional<AdaptiveTraceConfiguration> trace_configuration;
-            if(group=="adaptive" || group=="adaptive-skew") trace_configuration.emplace(root);
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
                 WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
@@ -2609,6 +2814,7 @@ int main(int argc,char **argv) {
             if (pipeline_group == "boundaries") verify_pipeline_boundaries(tables);
             else {
                 test::state_codec_contracts::aggregate_state_contracts();
+                test::state_codec_contracts::file_read_error_contracts(root);
                 test::state_codec_contracts::wide_integer_contracts();
                 test::state_codec_contracts::struct_value_contracts();
             }
@@ -2627,20 +2833,30 @@ int main(int argc,char **argv) {
         }
         std::vector<Scenario> scenarios;
         if (pipeline_group == "joins") scenarios = make_pipeline_joins_scenarios(tables,root,db,left,right);
-        else if (pipeline_group == "ordering") scenarios = make_pipeline_ordering_scenarios(tables,left,right);
+        else if (pipeline_group == "ordering") {
+            verify_range_batch_contracts(db);
+            scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
+        }
         else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-demand") scenarios = make_pipeline_aggregate_demand_scenarios(tables,root,left,right);
-        else scenarios = make_pipeline_basic_scenarios(tables,left);
+        else { verify_default_execution_regions(tables); verify_shared_region_execution(root); scenarios = make_pipeline_basic_scenarios(tables,left); }
         {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
             first.start(); second.start();
+            if(pipeline_group=="execution")verify_shared_union_execution(tables,root,first,second,db);
             for (const auto &scenario : scenarios) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
+                if (pipeline_group == "ordering") verify_task_boundary_codecs(plan);
+                if(scenario.name.find("range_typed_")==0)
+                    check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+                        return stage.native_fragment && stage.native_fragment->range &&
+                            stage.native_fragment->range->role==NativeRangeRole::Route;
+                    }),"typed Range scenario silently fell back to Gather");
                 for (const auto &stage : plan.stages)
                     check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");

@@ -61,8 +61,7 @@ class DiagnosticContracts(unittest.TestCase):
             return json.dumps(dict(master_session=session,log_version=1,event='attempt_state',query_id=query,request_id=request,
                 task='stage-0-task-0-attempt-0',stage_id=0,task_id=0,attempt_id=0,stage_round=1,
                 worker='w:1',incarnation='inc',registration='reg',worker_id='worker',state='selected',message=''))
-        measured='"stage-0-task-0-attempt-0" 1 CSPARK_ATTEMPT_TIMINGS 1 1 1000 1001 1000000 0 1000000 0'
-        rows=attempts(event('q1','r1')+'\n'+event('q2','r2'),task_timings=measured)
+        rows=attempts(event('q1','r1')+'\n'+event('q2','r2'))
         self.assertEqual({(row['query_id'],row['request_id']) for row in rows},{('q1','r1'),('q2','r2')})
         self.assertTrue(all(row['task_id']==0 and row['registration']=='reg' for row in rows))
         self.assertTrue(all(row['clock_source']=='unknown' for row in rows))
@@ -100,16 +99,6 @@ class DiagnosticContracts(unittest.TestCase):
         stages=parse_plan('stage 1 local_plan\ntask 0\nproducer 0 0 0 0\nproducer ')
         self.assertEqual(stages[0]['tasks'],1)
         self.assertEqual(stages[0]['parents'],[0])
-    def test_worker_phase_measurement_takes_precedence(self):
-        event='"q" stage-0-task-0-attempt-0 w:1 selected "" round=3 started_ms=1000 finished_ms=1090 duration_ns=90000000'
-        measured='"stage-0-task-0-attempt-0" 3 CSPARK_ATTEMPT_TIMINGS 1 1 1020 1080 60000000 10000000 40000000 5000000'
-        row=attempts(event,2,measured)[0]
-        self.assertEqual(row['clock_source'],'worker')
-        self.assertEqual(row['duration_ns'],'60000000')
-        self.assertEqual(row['started_at'],1.02)
-        self.assertEqual(row['worker_timings']['compute_ns'],'40000000')
-        bad=measured.replace('60000000','1')
-        self.assertEqual(attempts(event,2,bad)[0]['clock_source'],'master')
     def test_process_identity_and_restart_fence(self):
         with patch('resident.rpc',return_value=Record(pid=1234,incarnation='session-new')):
             self.assertEqual(process_info('worker:1','session-new'),1234)

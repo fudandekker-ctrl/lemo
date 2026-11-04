@@ -36,6 +36,4 @@ wire::WorkerInventory to_wire(const WorkerInventory &value);
 WorkerInventory from_wire(const wire::WorkerInventory &value);
 wire::TaskStatusUpdate to_wire(const TaskStatusUpdate &value);
 TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value);
-wire::WorkerTimings to_wire(const WorkerTimings &value);
-WorkerTimings from_wire(const wire::WorkerTimings &value);
 } // namespace cspark::protobuf

@@ -188,7 +188,7 @@ struct ProofBuilder {
         out << "file-schema " << native->proxy.schema.size() << ' ';
         for (const auto &field : native->proxy.schema) {
             out << field.id << ' ' << std::quoted(field.name) << ' ' << unsigned(field.type.kind) << ' '
-                << field.type.precision << ' ' << field.type.scale << ' ' << field.nullable << ' ';
+                << field.type.precision << ' ' << field.type.scale << storage_type_suffix(field.type) << ' ' << field.nullable << ' ';
             bounded(out);
         }
         out << "source-columns " << native->output_to_source_column.size() << ' ';

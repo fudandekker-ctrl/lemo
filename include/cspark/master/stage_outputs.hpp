@@ -1,7 +1,6 @@
 #pragma once
 #include "cspark/common/log_context.hpp"
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/aqe_telemetry.hpp"
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/scheduling.hpp"
 #include "cspark/common/async_log.hpp"
@@ -24,10 +23,11 @@ public:
     std::vector<uint32_t> missing(uint32_t stage) const;
     void commit(uint32_t stage, uint64_t stage_round = 0);
     bool invalidate(const TaskIdentity &identity);
+    std::vector<TaskIdentity> stage_identities(uint32_t stage) const;
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
     std::vector<SelectedStageOutput> completed(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const { return tracker_.materialization(stage); }
-    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
     void retire() { shuffle_.retire(); }

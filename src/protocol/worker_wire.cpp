@@ -246,6 +246,14 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
         result.mutable_log_context()->set_master_session(value.log_context.master_session);
     }
     result.set_registration(value.registration);
+    for(const auto &object:value.broadcasts) {
+        auto *out=result.add_broadcasts();out->set_id(object.id);out->set_version(object.version);out->set_port(object.port);
+        for(const auto &f:object.schema)*out->add_schema()=to_wire(f);
+        for(const auto &b:object.blocks) {
+            auto *block=out->add_blocks();block->set_input(b.input);*block->mutable_producer()=to_wire(b.producer);
+            block->set_incarnation(b.incarnation);block->set_port(b.port);block->set_partition(b.partition);
+        }
+    }
     for (const auto &item : value.broadcast_inputs) { auto *entry = result.add_broadcast_inputs(); entry->set_index(item.first); entry->set_sha256(item.second); }
     for (const auto &item : value.input_sha256) { auto *entry = result.add_input_sha256(); entry->set_index(item.first); entry->set_sha256(item.second); }
     return result;
@@ -261,6 +269,14 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
         decoded.log_context.stage_round = value.log_context().stage_round();
         if(wire_text::valid_key(value.log_context().master_session()))
             decoded.log_context.master_session=value.log_context().master_session();
+    }
+    if(value.broadcasts_size()>128)throw std::invalid_argument("too many broadcast objects");
+    for(const auto &object:value.broadcasts()) {
+        if(object.schema_size()>10000 || object.blocks_size()>10000)throw std::invalid_argument("broadcast object budget exceeded");
+        BroadcastObject out;out.id=object.id();out.version=object.version();out.port=object.port();
+        for(const auto &f:object.schema())out.schema.push_back(from_wire(f));
+        for(const auto &b:object.blocks())out.blocks.push_back({b.input(),from_wire(b.producer()),b.incarnation(),b.port(),b.partition()});
+        decoded.broadcasts.push_back(std::move(out));
     }
     decoded.registration = value.registration();
     const auto &unknown = value.GetReflection()->GetUnknownFields(value);
@@ -416,6 +432,7 @@ wire::TaskStatusUpdate to_wire(const TaskStatusUpdate &value) {
     result.set_sequence(value.sequence);
     *result.mutable_identity() = to_wire(value.identity);
     result.set_state(value.state);
+    result.set_trace_parent(value.trace_parent);
     return result;
 }
 TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value) {
@@ -423,42 +440,8 @@ TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value) {
     decoded.sequence = value.sequence();
     decoded.identity = from_wire(value.identity());
     decoded.state = value.state();
+    if (value.trace_parent().size()==55) decoded.trace_parent=value.trace_parent();
     return decoded;
 }
-wire::WorkerTimings to_wire(const WorkerTimings &value) {
-    wire::WorkerTimings result;
-    result.set_completed_attempts(value.completed_attempts);
-    result.set_total_ns(value.total_ns);
-    result.set_input_fetch_ns(value.input_fetch_ns);
-    result.set_task_execute_ns(value.task_execute_ns);
-    result.set_publication_ns(value.publication_ns);
-    result.set_source_fetch_ns(value.source_fetch_ns);
-    result.set_exchange_fetch_ns(value.exchange_fetch_ns);
-    result.set_unknown_fetch_ns(value.unknown_fetch_ns);
-    result.set_source_bytes(value.source_bytes);
-    result.set_exchange_bytes(value.exchange_bytes);
-    result.set_unknown_bytes(value.unknown_bytes);
-    result.set_process_user_ns(value.process_user_ns);
-    result.set_process_system_ns(value.process_system_ns);
-    result.set_process_cpu_available(value.process_cpu_available);
-    return result;
-}
-WorkerTimings from_wire(const wire::WorkerTimings &value) {
-    WorkerTimings decoded{};
-    decoded.completed_attempts = value.completed_attempts();
-    decoded.total_ns = value.total_ns();
-    decoded.input_fetch_ns = value.input_fetch_ns();
-    decoded.task_execute_ns = value.task_execute_ns();
-    decoded.publication_ns = value.publication_ns();
-    decoded.source_fetch_ns = value.source_fetch_ns();
-    decoded.exchange_fetch_ns = value.exchange_fetch_ns();
-    decoded.unknown_fetch_ns = value.unknown_fetch_ns();
-    decoded.source_bytes = value.source_bytes();
-    decoded.exchange_bytes = value.exchange_bytes();
-    decoded.unknown_bytes = value.unknown_bytes();
-    decoded.process_user_ns = value.process_user_ns();
-    decoded.process_system_ns = value.process_system_ns();
-    decoded.process_cpu_available = value.process_cpu_available();
-    return decoded;
-}
+
 } // namespace cspark::protobuf

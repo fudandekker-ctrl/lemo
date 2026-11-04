@@ -1,11 +1,8 @@
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
-#include "cspark/common/wall_intervals.hpp"
-#include "cspark/common/planning_trace.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include <algorithm>
 #include "../selected_output_fixture.hpp"
-#include "cspark/master/control_timings.hpp"
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -109,55 +106,6 @@ int main() {
             ephemeral.complete(0);after_owner=ephemeral.materialization_snapshot(0);}
         check(encode_stage_statistics(after_owner->statistics)==encode_stage_statistics(result));
 
-        using Timing=ControlTimings;
-        const auto nested=Timing::summarize({{Timing::ResultApply,0,10},{Timing::ResultCollect,1,3},
-            {Timing::ResultCommit,3,9},{Timing::ResultLifecycle,9,10}},0,10);
-        check(nested.coverage_ns[4]==10 && nested.coverage_ns[0]==0 &&
-            nested.elapsed_ns[Timing::ResultApply]==10 && nested.elapsed_ns[Timing::ResultCommit]==6);
-        const auto attempts=Timing::summarize({{Timing::TaskPrepare,0,10},{Timing::TaskReserve,0,3},
-            {Timing::TaskWorkerCheck,3,4},{Timing::TaskPrepareCallback,4,5},{Timing::TaskRequestSave,5,10},
-            {Timing::ResultSelect,8,15},{Timing::ResultCheckpoint,8,14},{Timing::ResultPublish,14,15}},0,15);
-        check(attempts.coverage_ns[2]==8 && attempts.coverage_ns[6]==2 && attempts.coverage_ns[4]==5 &&
-            attempts.elapsed_ns[Timing::TaskRequestSave]==5 && attempts.elapsed_ns[Timing::ResultCheckpoint]==6);
-        const auto diagnostic=Timing::summarize({{Timing::TaskPrepare,2,5},
-            {Timing::SchedulerTurn,0,10},{Timing::SchedulerRefresh,0,1},{Timing::SchedulerReady,1,2},{Timing::DagPoll,0,10}},0,10);
-        check(diagnostic.coverage_ns[0]==7 && diagnostic.coverage_ns[2]==3 &&
-            diagnostic.elapsed_ns[Timing::SchedulerTurn]==10 && diagnostic.elapsed_ns[Timing::SchedulerReady]==1);
-        {
-            unsetenv("CSPARK_QUERY_TRACE");
-            Timing disabled; disabled.observe(Timing::TaskPrepare, 1);
-            check(!disabled.enabled() && disabled.now()==0 && !WallIntervals().enabled());
-            WallIntervals disabled_wall;
-            {PlanningTraceContext context(disabled_wall);
-                check(!PlanningTraceContext::current());
-                check(trace_planning_call("disabled",[]{return 7;})==7);
-            }
-            setenv("CSPARK_QUERY_TRACE", "0", 1);
-            check(!cspark_query_trace_enabled());
-            setenv("CSPARK_QUERY_TRACE", "", 1);
-            check(!cspark_query_trace_enabled());
-            setenv("CSPARK_QUERY_TRACE","1",1);
-            WallIntervals wall;const auto start=WallIntervals::Clock::now();wall.record("test",start);
-            std::ostringstream out;wall.write_json(out);
-            check(wall.enabled() && out.str().find("[\"test\",")!=std::string::npos && out.str().find("\"dropped_spans\":0")!=std::string::npos);
-            int callbacks=0;
-            {
-                PlanningTraceContext context(wall);
-                check(trace_planning_call("planning.return",[&]{++callbacks;return 11;})==11);
-                rejects([&]{trace_planning_call("planning.throw",[]{throw std::runtime_error("expected");});});
-                {PlanningTraceContext hidden(disabled_wall);check(!PlanningTraceContext::current());}
-                check(PlanningTraceContext::current()==&wall);
-            }
-            check(!PlanningTraceContext::current() && callbacks==1);
-            trace_planning_call("planning.outside",[]{});
-            std::ostringstream phases;wall.write_json(phases);
-            check(phases.str().find("planning.return")!=std::string::npos &&
-                  phases.str().find("planning.throw")!=std::string::npos &&
-                  phases.str().find("planning.outside")==std::string::npos);
-            Timing control;control.observe(Timing::TaskPrepare,1);std::ostringstream trace;
-            control.write_intervals(trace,0,control.now());check(trace.str().find("\"epoch_ns\":")!=std::string::npos);
-            unsetenv("CSPARK_QUERY_TRACE");
-        }
         auto scan = cspark::test::native_partitioned_scan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).port_partitions.at({0,0}).rows == 0);

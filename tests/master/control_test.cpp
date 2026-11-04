@@ -133,6 +133,7 @@ public:
     size_t maximum_active = 0;
     bool close_draining = false, close_unreachable = false;
     std::vector<std::pair<SchedulingWorker, std::string>> close_requests;
+    bool multi_output = false;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
     void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     bool lose_worker = false, worker_lost = false;
@@ -163,16 +164,18 @@ public:
             }
         }
         if (stage == 20 && (!launched.count(30) || (fetch_failure && !producer_recomputed))) return {"running", 1, {}, {}, {}};
-        if (fetch_failure && stage == 35 && identity.attempt_id == 0 && delay_shared_failure && !producer_recomputed)
+        if (multi_output && stage == 30 && identity.attempt_id == 0 && !published.count(35)) return {"running",1,{},{},{}};
+        if (!multi_output && fetch_failure && stage == 35 && identity.attempt_id == 0 && delay_shared_failure && !producer_recomputed)
             return {"running",1,{},{},{}};
         if (fetch_failure && !delay_shared_failure && (stage == 30 || stage == 35) && identity.attempt_id == 0 &&
             (!launched.count(30) || !launched.count(35))) return {"running",1,{},{},{}};
-        if (fetch_failure && (stage == 30 || stage == 35) && identity.attempt_id == 0) {
+        if (fetch_failure && (stage == 30 || (stage == 35 && !multi_output)) && identity.attempt_id == 0) {
             failure_seen = true; active.erase(stage);
             return {"fetch_failed", 1, "test input loss", {}, 0};
         }
         active.erase(stage);
         ResultManifest result{identity, {{0, fs::path("/objects") / (remote_task_key(identity) + "-port-0-part-0"), 1, 100}}};
+        if (multi_output && stage == 10) result.outputs.push_back({0,fs::path("/objects")/(remote_task_key(identity)+"-port-1-part-0"),1,100,1});
         return {"succeeded", 1, {}, result, {}};
     }
     void cancel(size_t, const TaskIdentity &) override {}
@@ -220,13 +223,14 @@ void backend_close(const fs::path &root) {
             "cleanup changed Worker or Query identity");
     check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
 }
-enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand };
+enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand, SharedOutputLoss };
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None) {
     fs::create_directories(root);
+    const bool multi_output = scenario == RecoveryScenario::SharedOutputLoss;
     const bool preselected = scenario == RecoveryScenario::Preselected;
     const bool worker_loss = scenario == RecoveryScenario::WorkerLoss || scenario == RecoveryScenario::WorkerLossNoDemand;
     const bool repair_failure = scenario != RecoveryScenario::None && !preselected && scenario != RecoveryScenario::WorkerLossNoDemand;
-    const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers;
+    const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers || multi_output;
     const bool cancel_during_repair = scenario == RecoveryScenario::Cancel;
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
     auto definition = [](uint32_t id, std::vector<uint32_t> parents) {
@@ -249,12 +253,21 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         plan.stages.push_back(definition(35,{10}));
         plan.stages[0]=definition(40,{20,30,35});
     }
+    if (multi_output) {
+        auto &producer=plan.stages.at(3);const auto base=*producer.native_fragment;
+        const auto source=base.sources.front().port;
+        producer.native_fragment=make_native_region({{{1,base,{{source,0,source,{}}},true},
+            {2,base,{{source,1,0,{}}}},{3,base,{{source,1,0,{}}}}},{{0,2},{1,3}}},base.sources);
+        producer.tasks.front().output_ports.push_back({1,OutputLayout::Single,1,0,0});
+        plan.stages.at(4).tasks.front().inputs.front().producer->port=1;
+    }
     auto backend = std::make_unique<GatedBackend>(); auto *gate = backend.get();
     if (shared_failure) gate->nodes[0].slots = 3;
     if (worker_loss) {
         gate->lose_worker = true;
         gate->nodes.push_back({{"127.0.0.1", 2}, "replacement", true, 2});
     }
+    gate->multi_output = multi_output;
     gate->fetch_failure = repair_failure;
     gate->delay_shared_failure = scenario != RecoveryScenario::ConcurrentConsumers;
     std::atomic<unsigned> checks{0};
@@ -263,10 +276,13 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [&] { if (cancel_requested) throw Cancelled(); check(++checks < 2000u, "DAG event pump failed to progress"); };
     callbacks.submit_fenced = [](const auto &action) { action(); };
-    callbacks.read_result = [](const auto &, const auto &, const auto &) { return std::vector<std::string>{std::string(64, 'a')}; };
+    callbacks.read_result = [](const auto &, const auto &, const auto &result) { return std::vector<std::string>(result.outputs.size(),std::string(64, 'a')); };
     callbacks.confirm_result = [&](const auto &, const auto &worker, const ResultManifest &result, const auto &hashes) {
         return PreparedTaskResult{ [&, result, worker, hashes] {
-            outputs.selected({result, {{worker.endpoint,remote_task_key(result.identity)+"-port-0-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, worker, hashes});
+            std::vector<RemoteFile> files;
+            for(const auto &output:result.outputs) files.push_back({worker.endpoint,
+                remote_task_key(result.identity)+"-port-"+std::to_string(output.port)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput});
+            outputs.selected({result,std::move(files),worker,hashes});
         }};
     };
     callbacks.event = [](const auto &) {};
@@ -374,11 +390,17 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
     check(!fs::exists(root / "tasks"), "memory scheduler wrote recovery records");
     check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");
-    check(invalidations == (repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
+    check(invalidations == (multi_output ? 2u : repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
     check(worker_loss_events == (worker_loss ? 1u : 0u), "Worker loss event duplicated or missing");
     if (scenario == RecoveryScenario::WorkerLossNoDemand) {
         check(!gate->producer_recomputed, "completed downstream caused unnecessary upstream repair");
         scheduler.detach(); return;
+    }
+    if (multi_output) {
+        check(outputs.find(35,0)->local.identity.attempt_id > 0,
+            "completed consumer retained an obsolete shared producer evaluation");
+        check(outputs.find(30,0)->local.identity.attempt_id > 0,
+            "failed consumer did not join the replacement shared generation");
     }
     if (preselected) check(!gate->launched.count(10), "preselected Stage was recomputed");
     // Final result loss must use the same DAG path, preserve other stages, and
@@ -1251,7 +1273,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
                 WorkerResourceConfig config; config.slots=8; config.threads=8; config.memory_bytes=64000000;
                 std::ostringstream out;
                 out << "CSPARK_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
-                    << WorkerInventory{}.task_protocol << " 8 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
+                    << WorkerInventory{}.task_protocol << " 9 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
                     << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 2);
                 return {0,out.str()};
             }
@@ -1603,7 +1625,6 @@ void scheduling_cycle(const fs::path &root) {
             std::cerr<<"cycle progress admitted="<<admitted<<" selected="<<selected
                 <<" reservations="<<reservations.size()<<" task_steps="<<stats.task_steps
                 <<" maximum_turn_steps="<<stats.maximum_turn_steps<<'\n';
-            query.control_timings()->write_json(std::cerr,0,query.control_timings()->now());
             std::cerr<<'\n';
             throw std::runtime_error("cycle did not finish");
         }

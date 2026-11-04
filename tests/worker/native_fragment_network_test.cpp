@@ -254,8 +254,6 @@ void run(const fs::path &executable,const fs::path &root) {
             require(std::chrono::steady_clock::now()<close_deadline,"disk fallback query did not drain");std::this_thread::sleep_for(10ms);
         }
     }
-    require(right.timings().exchange_bytes>=file.bytes && left.timings().source_bytes==0,
-        "storage scan used master input transport or Exchange bypassed accounting");
 
     // Invalid native payload passes value-level framing, fails at Worker restore and publishes nothing.
     auto bad=produce;bad.spec.identity.stage_id=2;bad.spec.native_fragment->payload.resize(bad.spec.native_fragment->payload.size()/2);

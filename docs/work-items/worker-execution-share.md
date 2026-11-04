@@ -72,7 +72,7 @@ pipeline/pipeline_consume实际起止。诊断失败不能改变任务结果；�
 不完整、重复Task、倒退区间或与原计数不符的样本。文件位于Task可回收目录外，
 供本地fixture收集，不增加远程RPC协议。
 
-新脚本`python3 scripts/summarize_worker_intervals.py RUN_DIRECTORY`将流水裸露等待扣除、
+新脚本历史文件汇总工具（已随 RPC 边界追踪收敛移除）将流水裸露等待扣除、
 跨Worker取并集并输出`worker-intervals.json`；`--self-test`覆盖并行去重、流水等待/消费
 嵌套和100%互斥覆盖。worker_local_plan通过，新增验证真实Worker区间身份、完整性和边界；
 原流水重复行、错误/取消、计时和Attempt隔离断言保持。

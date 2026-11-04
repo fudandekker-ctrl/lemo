@@ -76,7 +76,7 @@ Worker 注册建立当前启动实例与注册代次的有效关系；心跳维�
 
 派发顺序为：选择候选 Worker、原子预留容量、发送指定 Attempt、确认接收或核对未知结果。明确拒绝和确认终止后可释放；派发超时不证明未启动，须保留其占用可能性并核对。重复派发同一 Attempt 不得重复执行或重复扣费；创建新 Attempt 与重发同一 Attempt 分别处理。每个预留按完整执行身份和注册关系释放，重复释放无副作用。
 
-Drain 只停止新任务准入，已有任务可以结束；失联影响调度可用性，输出是否丢失由其实际存储位置和可用性判断。默认 Worker 本地中间输出没有独立副本，确认实例或注册代次失效后批量撤销该代次的有效输出；单次网络超时不等同整批输出丢失。已完成下游输出继续有效，只在未完成结果需要相关依赖时补算缺失生产任务。独立 Shuffle 服务和持久表输出按其自身存储可用性判断，不跟随计算 Worker 一并撤销。集群模块报告成员及资源变化，任务重试由调度模块决定，上游依赖修复由查询协调组织。
+Drain 只停止新任务准入，已有任务可以结束；失联影响调度可用性，输出是否丢失由其实际存储位置和可用性判断。默认 Worker 本地中间输出没有独立副本，确认实例或注册代次失效后批量撤销该代次的有效输出；单次网络超时不等同整批输出丢失。普通单输出路径的已完成下游继续有效；多输出共享生产者失效必须撤销所有传递下游候选并退休旧 TaskSet 轮次，避免易变计算的新旧求值混用。只补算缺失生产任务，下游按新固定输入整体重跑。独立 Shuffle 服务和持久表输出按其自身存储可用性判断，不跟随计算 Worker 一并撤销。集群模块报告成员及资源变化，任务重试由调度模块决定，上游依赖修复由查询协调组织。
 
 上述为功能契约：规定注册、续租、排空、失效与资源交接的可观察行为；实现这些行为的组件组织、扩展机制和待核对问题由下节维护。消息字段、数值限制与配置由[集群协议](../reference/protocols/cluster.md)和[传输契约](../reference/protocols/transport.md)维护。
 
@@ -164,7 +164,7 @@ Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由
 | 输出管理 | 已由调度器选中的完整 Attempt、有效分区、位置、物化 generation 和统计；提供缺失任务及可用性事实，不自行调度或另选 Attempt |
 | TaskScheduler / TaskSetManager | 跨查询 TaskSet 竞争与单轮次任务状态、Attempt 编号/预算、重试、退役及有效选择；查询上下文隔离身份、回调、历史和事件；Backend 承接执行集群，Registry 仍为共享容量权威 |
 
-DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输出由输出管理登记；DAG 不持有启动恢复回调或一次性 restored 状态。输出失效观察回调可省略，输出管理、任务调度和 DAG 的 Stage 记录仍各自完成所属失效转移。TaskSet 事件先按当前轮次及任务集身份核对，再登记已选结果；派发时要求父依赖可用；执行完成事件具有完整有效选中输出时可以完成 Stage，已消费上游随后丢失不撤销该下游结果。输出失效必须核对完整生产者身份，旧消费者的迟到失败不能失效替换结果。最终结果文件丢失也经同一 DAG 失效入口修复。输出管理提供有效输出事实，DAG 在一份 Stage 记录上裁决并校验转移；Coordinator 不并行维护第二套阶段策略。
+DAG 根据当前内存输出管理的缺失集合提交任务。已有选中输出由输出管理登记；DAG 不持有启动恢复回调或一次性 restored 状态。输出失效观察回调可省略，输出管理、任务调度和 DAG 的 Stage 记录仍各自完成所属失效转移。TaskSet 事件先按当前轮次及任务集身份核对，再登记已选结果；派发时要求父依赖可用；执行完成事件具有完整有效选中输出时可以完成 Stage，普通单输出的已消费上游随后丢失不撤销该下游结果；多输出共享生产者按上述传递下游回滚约束处理。输出失效必须核对完整生产者身份，旧消费者的迟到失败不能失效替换结果。最终结果文件丢失也经同一 DAG 失效入口修复。输出管理提供有效输出事实，DAG 在一份 Stage 记录上裁决并校验转移；Coordinator 不并行维护第二套阶段策略。
 
 DAG 状态转换提供提交就绪工作和消费 TaskSet/Worker 失效事件的分离入口，由宿主串行调用；它们不等待任务或主动轮询 Backend。测试 fixture 可以通过同步驱动调用同一组状态转换，不能另建一套恢复或完成策略。此接口与全局任务调度宿主分开，具体实现和验证以交付记录为准。
 
@@ -425,13 +425,13 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 
 QueryService 的事件/Task 计时观察及失败归档读取有界内存尾部，可包含尚未落盘的已接纳事件；统计和 AQE 等冷快照仍使用原文件接口。显式排空只用于工具检查、测试和进程退出，不在执行锁或任务完成路径等待。进程退出可等待慢输出，崩溃会丢失排队数据。进程日志仍串行整行写出，切换 stdout/stderr/clog 时刷新上一流，启动握手保留原同步协议输出。
 
-QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间。每个执行在其中拥有独立的诊断暂存目录，Query 目录的 `events.log` 和 `task-timings.log` 是同一文件的硬链接，读取路径和内容合同不变；建立失败计入 capture_failures 并退回直接文件输出。暂存只保存诊断，不保存数据/恢复状态。Query 数据目录正常回收后，两个日志接收器封闭新接纳；文件队列在此前接纳的记录之后依次刷新、关闭、按已捕获的 CSPARK_QUERY_TRACE_DIR 目标归档（须显式启用 CSPARK_QUERY_TRACE），再删除暂存目录。不等待日志队列，不延迟计算或数据配额归还；显式归档是异步完成，成功释放响应不等于归档已完成。队列拒收回收动作时累计 rejected 并直接清除暂存；归档/关闭失败累计 write_failures 后清除暂存，仍不阻止业务释放。故障/队列压力下可能丢诊断，不能将其视为持久审计。未显式释放的 Query 保留其诊断与原查询目录；角色关闭在工作线程和 RPC 停止后排空已接纳诊断，再释放根目录锁，避免下一次启动回收 session 时删掉待归档日志；执行和释放请求不等待全局排空。旧会话仍沿既有启动回收策略处理，不恢复执行。
+QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间。每个执行在其中拥有独立的诊断暂存目录，Query 目录的 `events.log` 是同一文件的硬链接；建立失败计入 capture_failures 并退回直接文件输出。暂存只保存运行事件，不保存数据或恢复状态。Query 数据目录回收后，日志接收器封闭新接纳，队列在此前接纳的记录之后关闭并删除暂存；不等待日志队列，不延迟计算或数据配额归还。失败归档保留有界错误与事件尾部，不再保存内部计时或 AQE trace。角色关闭在工作线程和 RPC 停止后排空已接纳诊断，再释放根目录锁。旧会话沿既有启动回收策略处理，不恢复执行。
 
 文件写入/刷新失败后，后台关闭故障句柄并清除流错误状态；后续新记录会重新打开同一路径，不在后台循环重放失败记录。恢复后的首次写入补一个行分隔符，将可能写了一部分的旧记录与新记录隔开；该标记随接收器保存，不因句柄缓存淘汰丢失。写入失败期间的记录仍可能丢失或残缺，计数表示失败操作而非确切丢失条数。
 
 物化 generation 完成后以共享只读对象持有已构造的统计和块元信息；日志仅捕获该快照的共享引用，在后台编码，不再在调度锁内复制统计容器。预算在物化构建的原遍历中累计，包含被引用的统计和块元信息。OutputTracker 仍独占当前选中、ready 和 invalidation 裁决；失效/补算/销毁不会破坏排队日志的读取寿命，但旧快照不能证明当前输出仍有效，也不持有数据文件或 Worker 租约。
 
-异步队列参考已检查的 Spark **v4.0.1** [AsyncEventQueue.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/AsyncEventQueue.scala) 和 [SparkListenerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/SparkListenerSuite.scala)：采用有界非等待接纳、拒收计数及显式排空；适配为已有 C++ 线程依赖和双输出队列，不引入 JVM，也不采用监听器错误停止计算的策略。未运行上游测试。AQE/计时整份快照和可选 Worker interval trace 是独立诊断制品，仍沿原导出路径，不宣称所有诊断 I/O 均已异步化。
+异步队列参考已检查的 Spark **v4.0.1** [AsyncEventQueue.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/AsyncEventQueue.scala) 和 [SparkListenerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/SparkListenerSuite.scala)：采用有界非等待接纳、拒收计数及显式排空；适配为已有 C++ 线程依赖和双输出队列，不引入 JVM，也不采用监听器错误停止计算的策略。未运行上游测试。RPC 追踪复用现有有界异步日志出口，范围见[性能计量](../testing/benchmarking.md#rpc-边界追踪)。
 
 | 输出位置/所有者 | 事件与内容 |
 |---|---|
@@ -464,7 +464,7 @@ QueryService 把已有 session 交给 FIFO 诊断，并通过 SchedulingHooks �
 
 RemoteTask 的可选诊断旁路 `log_context` 经 protobuf 传递 master_session、request_id 和 stage_round；不进入 TaskSpec、Remote8 规范文本、Worker 重放指纹、能力判断、资源预留或结果选择。缺失或非法的诊断文本不拒绝原本合法的计算。Worker 首次接纳的 AttemptReceipt 按实际 TaskIdentity、当前自身稳定身份和已核验的请求 registration 构造不可变上下文；未托管到集群的 Worker 不把任意传入的 registration 文本宣称为有效注册代；同 Attempt 的重复请求不能改写它。WorkerNode、输出发布、输入/输出清理显式接收该值；RunningAttempt 释放后，AttemptReceipt 和独立 RetainedResult 仍保留所需纯值上下文，AttemptArtifacts 不保留执行对象。共享广播缓存只保留 Query/Worker 作用域，清除不唯一的消费 Stage/Task/Attempt 字段。
 
-artifact 发布者可附加共享的不可变纯值上下文，下载 trace 原样记录，不解析 key 或据此授权访问。通用文件和不存在/已撤销的对象没有可靠发布者上下文时只记文件服务身份；server_incarnation 单独表示文件服务实例。结果保留、续租和释放仍使用原租约和输出权威，上下文不保留查询运行对象、不续租。
+artifact 发布者可附加共享的不可变纯值上下文，已有运行日志可使用，不解析 key 或据此授权访问。通用文件和不存在/已撤销的对象没有可靠发布者上下文时只记文件服务身份；server_incarnation 单独表示文件服务实例。结果保留、续租和释放仍使用原租约和输出权威，上下文不保留查询运行对象、不续租。
 
 规划失败或在创建 Coordinator 前取消时还没有 query_id，QueryService 的 query_state 事件只关联 master_session/request_id；不能编造执行身份。QueryService 在执行对象释放后保留已分配的 query_id 供清理和失败诊断引用。failure.txt 保留旧 query 字段的 request_id 含义，另以 execution_query 和 master_session 记录执行/启动作用域；这些诊断不授权重启接管。Console 按 master_session/query_id/Task/round 区分记录；旧文本身份按原字段读取，Query-local 的旧计时文本在多 Query/多 session 下有歧义时不混合。
 
@@ -472,7 +472,7 @@ artifact 发布者可附加共享的不可变纯值上下文，下载 trace 原�
 
 Console 和离线分析工具接受当前 JSON 事件，并保留对历史 Attempt 文本事件的读取；当前生产者只写新格式。观察接口仍按原有字节上限取诊断尾部，首条被截断或末条不完整的事件由 Console 忽略。SIGKILL 或崩溃可丢失未刷新的数据或留下末尾残片，不把行级同步解释为持久日志。
 
-以下输出有独立用途，不改写为运行事件：CLI 查询/管理命令结果和帮助；`coordinator=`、`worker=`、`catalog=`、`metadata=` 及 Console ready JSON 等启动握手；Hudi bridge 的 `ready/committed/status` 交接协议；`task-timings.log`、PG 的 `CSPARK_PORTAL_PREPARE`/`CSPARK_FRONTEND_PHASE`、计时 JSON、计划、统计快照及事务持久记录；测试、部署和 bootstrap 工具的输出。PG、DuckDB、gRPC、Hudi/JVM、Python 运行时等依赖自身产生的错误、崩溃报告或原始日志（包括捕获到 `bridge.log` 的内容）保留原格式，不把它们当作 cspark 事件重新解析或宣称已迁移其日志系统。
+以下输出有独立用途，不改写为运行事件：CLI 查询/管理命令结果和帮助；`coordinator=`、`worker=`、`catalog=`、`metadata=` 及 Console ready JSON 等启动握手；Hudi bridge 的 `ready/committed/status` 交接协议；计划、统计快照及事务持久记录；测试、部署和 bootstrap 工具的输出。PG、DuckDB、gRPC、Hudi/JVM、Python 运行时等依赖自身产生的错误、崩溃报告或原始日志（包括捕获到 `bridge.log` 的内容）保留原格式，不把它们当作 cspark 事件重新解析或宣称已迁移其日志系统。
 
 运行事件的请求/执行/Attempt 身份沿上述边界贯通；当前没有额外级别过滤。覆盖与去重边界见下节。
 

@@ -82,7 +82,7 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 
 优化参数配置在 `coordinator-serve`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
-- `--state-aggregates on|off`：默认 `on`，按原生状态及合并回调证明自动选择 Partial／Merge／Final，只有键的分组选择局部去重；资格不符或显式关闭时沿合法完整分组执行。FILTER 在局部阶段应用，DISTINCT 先按完整去重键归并，不能直接相加局部 DISTINCT 结果。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
+- `--state-aggregates on|off`：默认 `on`，为具有合法状态回调及类型的聚合选择 Partial／Merge／Final；不支持拆分的聚合保留原完整分组路径。显式 `off` 关闭可选拆分，必要分布准备及校验仍执行。不按压缩率或成本选择，性能自动退避与 CBO 尚未实现。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
 - 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/physical-plan.md#窄依赖与-mapreduce-执行区域)。
 - `--exchange-reuse on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
 - `--reuse-hash-partitioning on|off`：默认 `on`，沿 Filter、直接列 Project、Inner Join 利用已有单键 Hash 分区，省略已满足要求的 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
@@ -118,7 +118,7 @@ Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v8、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task v5/Remote v9、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
 

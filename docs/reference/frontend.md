@@ -26,3 +26,7 @@ psql / libpq → 常驻 PG 17.4
 生产模块链接 `cspark_frontend_runtime`，不链接 DuckDB、后端角色实现或 libpq。旧 C++ libpq 编译客户端及 `cspark_frontend` 目标已删除。
 
 历史私有 PG 编译器及 Python 适配器已删除；业务 SQL 统一经常驻 PG 提交，Worker 仅执行 master 分派的任务。模块目标与源码归属见[模块参考](modules.md)。
+
+## 已确认的查询身份
+
+`cspark.last_query_id` 是 PG 内部只读会话值，保存最近一次已确认的 master Query ID；不按 backend PID 或提交时间推算。Portal 等待/接收结果时通过 `cspark_pg_session_query_id` 在 Session 互斥锁下读取一次已分配身份，赋值后字符串保持不变，PG 在释放 Session 前复制到 GUC。身份尚未确认时不补造 ID，不授权提交重放或恢复。控制台在业务语句结束后读取该值，按精确 ID 关联 master 观测；多 Statement/Portal 不把它当作完整请求追踪。RPC trace 的上下文、时间与异步 Task 关联归[性能计量](../testing/benchmarking.md#rpc-边界追踪)。

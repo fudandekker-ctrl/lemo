@@ -87,6 +87,35 @@ void validate_source_partitions(const FixedSource &source, const std::vector<Phy
     }
 }
 
+bool shared_union_partition_domain(const PreparedPhysicalPlan &prepared, const PhysicalRDDGraph &graph,
+        const PhysicalNode &node) {
+    if (node.kind()!=PhysicalNodeKind::UnionAll || node.inputs().size()<2) return false;
+    // Union only needs a complete one-to-one input domain, not a common
+    // value/Hash partitioner. Include independent branches in that mapping so
+    // nested Unions do not renumber a shared producer into different Tasks.
+    const auto shared=[&](const auto &self,OutputRef ref,size_t depth)->bool {
+        if(depth>128)return false;
+        const auto &current=prepared.plan().node(ref.node);
+        if(current.kind()==PhysicalNodeKind::SharedBoundary)return true;
+        if(current.kind()==PhysicalNodeKind::Exchange)return false;
+        const auto &rdd=graph.rdds.at(graph.outputs.at(ref));
+        if(rdd.concatenated_inputs)return false;
+        for(const auto &input:current.inputs()) {
+            const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
+            if(parent.partitions==rdd.partitions && self(self,input.producer,depth+1))return true;
+        }
+        return false;
+    };
+    const auto &domain=graph.rdds.at(graph.outputs.at(node.inputs().front().producer)).partitions;
+    bool has_shared=false;
+    for(const auto &input:node.inputs()) {
+        if(prepared.plan().node(input.producer.node).kind()==PhysicalNodeKind::Exchange)return false;
+        if(graph.rdds.at(graph.outputs.at(input.producer)).partitions!=domain)return false;
+        has_shared |= shared(shared,input.producer,0);
+    }
+    return has_shared;
+}
+
 std::vector<PhysicalPartitionRead> physical_partition_reads(
         const PhysicalRDDGraph &graph, RddId child_id, uint32_t port, uint32_t partition) {
     const auto &child = graph.rdds.at(child_id);
@@ -141,7 +170,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         const auto &rdd = entry.second;
         require(bool(rdd.id) && rdd.id == entry.first && graph.outputs.at(rdd.output) == rdd.id, "RDD/output identity mismatch");
         const auto &node = plan.node(rdd.output.node);
-        require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll),
+        require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll && !shared_union_partition_domain(prepared,graph,node)),
             "concatenated domain marker differs from physical kind");
         const auto &output = plan.output(rdd.output);
         if (node.kind() == PhysicalNodeKind::RangeRoute) {
@@ -152,20 +181,19 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 metadata = exchange->inputs().front().producer;
             }
             const auto *bounds = dynamic_cast<const RangeBoundsNode *>(&plan.node(metadata.node));
-            require(bounds && bounds->parameters().bounds == route.bounds && bounds->parameters().buckets == route.buckets,
-                "Range Route differs from selected Bounds identity");
-            auto origin = evaluated_input(plan, bounds->inputs().front().producer);
-            const BoundsSpec *origin_spec = &bounds->parameters();
-            if (bounds->parameters().algorithm == BoundsAlgorithm::MergedExtremaV1) {
-                const auto *summary = dynamic_cast<const RangeSummaryNode *>(&plan.node(origin.node));
-                require(summary && summary->parameters().bounds == route.bounds && summary->parameters().buckets == route.buckets &&
-                    bounds->parameters().order.size() == 2 && bounds->parameters().order[0].value.ordinal == 0 &&
-                    bounds->parameters().order[1].value.ordinal == 1, "Range merged extrema has no exact summary producer");
-                origin_spec = &summary->parameters();
-                origin = evaluated_input(plan, summary->inputs().front().producer);
-            }
-            require(same_range_order(origin_spec->order, route.order), "Range summary key differs from route");
-            require(origin == evaluated_input(plan, node.inputs()[0].producer), "Range Bounds and Route read different evaluated bags");
+            require(bounds && bounds->parameters().bounds==route.bounds && bounds->parameters().buckets==route.buckets,
+                "Range Route differs from selected Bounds contract");
+            auto origin=bounds->inputs().front().producer;
+            if(bounds->parameters().phase==BoundsPhase::Final) {
+                origin=evaluated_input(plan,origin);
+                const auto *partial=dynamic_cast<const RangeBoundsNode *>(&plan.node(origin.node));
+                require(partial && partial->parameters().phase==BoundsPhase::Partial &&
+                    partial->parameters().buckets==route.buckets && same_range_order(partial->parameters().order,route.order),
+                    "Range final bounds lost matching partition summaries");
+                origin=partial->inputs().front().producer;
+            } else require(same_range_order(bounds->parameters().order,route.order),"Range bounds key differs");
+            require(evaluated_input(plan,origin)==evaluated_input(plan,node.inputs()[0].producer),
+                "Range Bounds and Route read different evaluated bags");
         }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");
         require(!rdd.partitions.empty() && rdd.partitions.size() <= 10000, "partition domain size");
@@ -221,7 +249,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                     "non-Exchange node introduced a wide dependency");
                 if (replicated) {
                     require(parent.partitions == std::vector<uint32_t>{0}, "Broadcast build domain is incomplete");
-                } else if (node.kind() == PhysicalNodeKind::UnionAll) {
+                } else if (node.kind() == PhysicalNodeKind::UnionAll && rdd.concatenated_inputs) {
                     size_t count = 0;
                     for (const auto &branch : rdd.inputs) count += graph.rdds.at(branch.parent).partitions.size();
                     require(count && count <= 10000, "Union partition count limit");

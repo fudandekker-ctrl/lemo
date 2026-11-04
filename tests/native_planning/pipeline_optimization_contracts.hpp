@@ -1,18 +1,4 @@
 // Included inside the physical pipeline fixture namespace.
-auto enable_pipeline_query_trace(const fs::path &directory) {
-    const auto previous_trace=std::getenv("CSPARK_QUERY_TRACE");
-    const auto saved_trace=previous_trace?std::optional<std::string>(previous_trace):std::nullopt;
-    const auto previous_directory=std::getenv("CSPARK_QUERY_TRACE_DIR");
-    const auto saved_directory=previous_directory?std::optional<std::string>(previous_directory):std::nullopt;
-    setenv("CSPARK_QUERY_TRACE","1",1);
-    setenv("CSPARK_QUERY_TRACE_DIR",directory.c_str(),1);
-    return trace_finally([saved_trace,saved_directory] {
-        if(saved_trace)setenv("CSPARK_QUERY_TRACE",saved_trace->c_str(),1);
-        else unsetenv("CSPARK_QUERY_TRACE");
-        if(saved_directory)setenv("CSPARK_QUERY_TRACE_DIR",saved_directory->c_str(),1);
-        else unsetenv("CSPARK_QUERY_TRACE_DIR");
-    });
-}
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     tables.at("l").statistics.reset();tables.at("r").statistics.reset();
@@ -740,8 +726,6 @@ void benchmark_aqe_snapshot() {
 }
 void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
-    const auto trace_directory=root/"coalesce-trace";
-    auto trace_guard=enable_pipeline_query_trace(trace_directory);
     auto query = aggregate_query(tables.at("l"), true);
     const auto plan = compile_native_query(query, tables, 8);
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(),
@@ -953,15 +937,15 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     OutputTracker runtime_outputs(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
     auto modified=generated->plan();modified.stages.front().native_fragment->build_id+="-changed";
     rejected=false;
-    try {runtime_outputs.replace_unstarted_tasks(modified,generated->revised_stages,nullptr,&runtime_proof);}
+    try {runtime_outputs.replace_unstarted_tasks(modified,generated->revised_stages,&runtime_proof);}
     catch(const std::exception &){rejected=true;}
     check(rejected,"validated revision allowed changed native build identity");
-    runtime_outputs.replace_unstarted_tasks(generated->plan(),generated->revised_stages,nullptr,&runtime_proof);
+    runtime_outputs.replace_unstarted_tasks(generated->plan(),generated->revised_stages,&runtime_proof);
     const auto &shared_stage = generated->plan().stages.front();
     check(&runtime_outputs.stage_definition(shared_stage.id) == &shared_stage,
         "output owner copied the admitted immutable graph");
     rejected=false;
-    try {runtime_outputs.replace_unstarted_tasks(plan,generated->revised_stages,nullptr,&retained_initial);}
+    try {runtime_outputs.replace_unstarted_tasks(plan,generated->revised_stages,&retained_initial);}
     catch(const std::exception &){rejected=true;}
     check(rejected,"retained old proof rolled back the installed plan");
     rejected=false;
@@ -970,14 +954,14 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     check(rejected,"single-pass revision accepted changed current state");
     const auto validated = runtime.validated_plan();
     OutputTracker installed(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
-    installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,nullptr,&validated);
+    installed.replace_unstarted_tasks(decision->plan,decision->revised_stages,&validated);
     auto forged = *decision;
     auto &changed = *std::find_if(forged.plan.stages.begin(),forged.plan.stages.end(),[&](const auto &s){return s.id==sink->id;});
     ++changed.shuffle_reads.front().id;
     rejected=false;
     try {
         OutputTracker target(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
-        target.replace_unstarted_tasks(forged.plan,forged.revised_stages,nullptr,&validated);
+        target.replace_unstarted_tasks(forged.plan,forged.revised_stages,&validated);
     } catch(const std::exception &) { rejected=true; }
     check(rejected,"adaptive proof accepted a different physical node");
     auto expected=rows(db,"SELECT k,sum(v::DOUBLE) FROM "+left+" GROUP BY k");
@@ -1004,11 +988,6 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
             };
             test::RegisteredCoordinator coordinator(job, {first.endpoint(), second.endpoint()}, options, hooks);
             const auto result = coordinator.execute(execution);
-            std::ifstream diagnostics_file(trace_directory/job.filename()/"aqe-diagnostics.json");
-            const std::string diagnostics((std::istreambuf_iterator<char>(diagnostics_file)),{});
-            check(diagnostics_file.is_open(),"missing AQE diagnostics");
-            check(diagnostics.find("\"rule\":\"skew\"")==std::string::npos &&
-                diagnostics.find("\"rule\":\"broadcast\"")==std::string::npos,"retired AQE candidate emitted");
             const bool coalesced = mode == 1 && consumer != execution.stages.end() && !consumer->shuffle_reads.empty();
             check(dispatched.size() == (consumer == execution.stages.end() ? 0 : (coalesced ? 1 : consumer->tasks.size())),
                 "physical coalesce dispatched the wrong task domain");
@@ -1062,24 +1041,8 @@ void verify_computed_join_keys(const fs::path &root, WorkerServer &first,
     }
 }
 
-// AQE scenarios assert optional observer output and own an isolated sink.
-struct AdaptiveTraceConfiguration {
-        std::optional<std::string> enabled, directory;
-        explicit AdaptiveTraceConfiguration(const fs::path &root) {
-            if(const auto *value=std::getenv("CSPARK_QUERY_TRACE")) enabled=value;
-            if(const auto *value=std::getenv("CSPARK_QUERY_TRACE_DIR")) directory=value;
-            setenv("CSPARK_QUERY_TRACE","1",1);setenv("CSPARK_QUERY_TRACE_DIR",root.c_str(),1);
-        }
-        ~AdaptiveTraceConfiguration() {
-            if(enabled)setenv("CSPARK_QUERY_TRACE",enabled->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE");
-            if(directory)setenv("CSPARK_QUERY_TRACE_DIR",directory->c_str(),1);else unsetenv("CSPARK_QUERY_TRACE_DIR");
-        }
-};
-
 void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
-    const auto trace_directory=root/"runtime-join-trace";
-    auto trace_guard=enable_pipeline_query_trace(trace_directory);
     NativePlanningOptions compile;compile.join_strategy=JoinStrategy::Auto;
     compile.auto_broadcast=false;
     const bool pipeline=true;
@@ -1102,20 +1065,12 @@ void verify_runtime_physical_join(const TableCatalog &tables,const fs::path &roo
         const auto result=coordinator.execute(execution);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");std::sort(actual.begin(),actual.end());
         check(actual==expected,"runtime physical Broadcast changed the result bag");
-        std::ifstream input(trace_directory/job.filename()/"aqe-diagnostics.json");
-        check(bool(input),"runtime Join trace diagnostics missing");
-        const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
-        const bool selected=diagnostic.find("\"rule\":\"broadcast\"")!=std::string::npos;
-        check(selected==(mode==2 || mode==4),"runtime Broadcast switch or activation lost");
-        check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==(mode>=2),"runtime AQE revision was not installed");
         check(tasks.size()==(mode==2 || mode==4?2:mode==3?1:8),"runtime Broadcast did not change the dispatched map domain");
     }
     std::cout<<"PASS retained physical Join, runtime Broadcast, AQE/rule off"<<std::endl;
 }
 
 void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
-    const auto trace_directory=root/"skew-trace";
-    auto trace_guard=enable_pipeline_query_trace(trace_directory);
     // Keep the same 1s lease as RegisteredWorkers, but exercise production
     // report/status delivery instead of repeated health/inventory polling.
     ClusterRegistry registry(1000,500);
@@ -1169,8 +1124,6 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
         const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
         check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(result.string())+")")==expected,"runtime skew changed NULL/Join/aggregate result");
-        std::ifstream input(trace_directory/job.filename()/"aqe-diagnostics.json");check(input.is_open(),"missing runtime skew diagnostics");const std::string diagnostic((std::istreambuf_iterator<char>(input)),{});
-        check((diagnostic.find("\"rule\":\"skew\"")!=std::string::npos)==enabled,"real hot bucket did not select skew or ignored rule off");
         // Materialization events retain measured producer sizes even when a later
         // membership loss revokes an output after its consumer has fetched it.
         drain_logging();
@@ -1181,18 +1134,82 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
                 largest=std::max(largest,static_cast<uint64_t>(std::stoull((*match)[1].str())));
         }
         check(largest>64ULL*1024*1024,"fixture did not materialize a real >64MiB bucket");
-        check((diagnostic.find("\"phase\":\"activation\",\"outcome\":\"completed\"")!=std::string::npos)==enabled,"skew was selected but not installed");
         check(enabled?tasks.size()>8:tasks.size()==8,"skew did not change actual dispatched tasks");
     }
     std::cout<<"PASS real >64MiB hot Shuffle, skew/rule-off, downstream Hash/Gather and BLOB max"<<std::endl;
 }
 
+// Two shared sources feed joins on different keys, then a third Join forces
+// new Exchanges. All output ports are real, reachable compiler-owned datasets.
+void verify_adaptive_output_port_domains(const TableCatalog &tables) {
+    auto query=test::join_query_fixture(tables,"l","r");
+    auto scan=test::scan_query_fixture("l",tables.at("l")).native_blocks.front();scan.materialized=true;
+    auto other=scan;other.inputs.front().source=2;
+    auto first=query.native_blocks.front();
+    first.inputs[0].source=0;first.inputs[0].query=1;first.inputs[1].source=0;first.inputs[1].query=2;
+    auto second=first;
+    second.joins.back().condition=comparison_expression("=",bind_column(1,"s",scan.output_schema,"v"),bind_column(2,"r",scan.output_schema,"v"));
+    auto final=first;final.inputs[0].query=3;final.inputs[1].query=4;
+    const auto key=[&](uint32_t port,const std::string &alias) {
+        return arithmetic_expression(ExpressionKind::Add,bind_column(port,alias,scan.output_schema,"k"),bind_column(port,alias,scan.output_schema,"v"));
+    };
+    final.joins.back().condition=comparison_expression("=",key(1,"s"),key(2,"r"));
+    query.native_blocks={scan,other,first,second,final};query.native_root=5;
+    NativePlanningOptions compile;compile.auto_broadcast=false;
+    compile.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+    compile.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+    const auto program=compile_native_query(query,tables,8,compile);
+    check(program.adaptive && !program.adaptive->regions.empty(),"multi-output AQE fixture has no adaptive Join");
+    size_t covered=0;bool nonzero=false;
+    for(const auto &entry:program.adaptive->regions) {
+        const auto id=entry.first;
+        const auto &consumer=*std::find_if(program.stages.begin(),program.stages.end(),[&](const auto &s){return s.id==id;});
+        std::vector<uint32_t> parents,ports;
+        for(const auto &port:consumer.tasks.front().input_ports) {
+            const auto &ref=*consumer.tasks.front().inputs.at(port.inputs.front()).producer;
+            parents.push_back(ref.stage_id);ports.push_back(ref.port);
+        }
+        if(parents.size()!=2 || parents[0]==parents[1])continue;
+        const auto source=[&](size_t side)->const PlanStage & {
+            return *std::find_if(program.stages.begin(),program.stages.end(),[&](const auto &s){return s.id==parents[side];});
+        };
+        if(source(0).tasks.front().output_ports.size()<2 || source(1).tasks.front().output_ports.size()<2)continue;
+        ++covered;nonzero|=ports[0]!=0 || ports[1]!=0;
+        for(bool broadcast:{true,false})for(uint64_t unrelated_bytes:std::array<uint64_t,2>{10,512ULL*1024*1024}) {
+            const std::string job="aqe-selected-output";
+            const auto digest=fingerprint_bytes(encode_plan(program,job)).sha256;
+            Materialization inputs[2];
+            for(size_t side=0;side<2;++side) {
+                const auto &producer=source(side);std::vector<ResultManifest> selected;
+                for(const auto &task:producer.tasks) {
+                    ResultManifest manifest{{job,producer.id,task.id,0},{}};
+                    for(const auto &port:task.output_ports)for(uint32_t bucket=0;bucket<port.buckets;++bucket) {
+                        const auto bytes=port.port!=ports[side]?unrelated_bytes:(!broadcast && side==0 && bucket==3?20ULL*1024*1024:10);
+                        manifest.outputs.push_back({bucket,"/tmp/aqe-port-"+std::to_string(producer.id)+"-"+std::to_string(task.id)+"-"+std::to_string(port.port)+"-"+std::to_string(bucket),10,bytes,port.port});
+                    }
+                    inputs[side].blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));selected.push_back(std::move(manifest));
+                }
+                inputs[side].generation=1;inputs[side].statistics=summarize_stage(program,job,digest,producer.id,selected);
+            }
+            AdaptiveOptimizationOptions options;options.coalesce=false;options.broadcast=broadcast;options.skew=!broadcast;
+            const auto decision=replan_physical_stage(*program.adaptive,program,id,inputs[0],inputs[1],options);
+            check(decision && decision->rule==(broadcast?AdaptiveRule::Broadcast:AdaptiveRule::Skew),"unrelated output bytes changed selected Exchange adaptation");
+            const auto &revised=*std::find_if(decision->plan.stages.begin(),decision->plan.stages.end(),[&](const auto &s){return s.id==id;});
+            for(const auto &task:revised.tasks)for(const auto &port:task.input_ports) {
+                const auto side=port.port==consumer.tasks.front().input_ports.front().port?0:1;
+                for(auto index:port.inputs)check(task.inputs[index].producer->port==ports[side],"AQE Join read an unrelated output port");
+            }
+        }
+    }
+    check(covered>=2 && nonzero,"multi-output AQE fixture did not cover both output ports");
+}
 void verify_partition_pair_proofs(TableCatalog tables) {
     tables.at("l").files=std::vector<fs::path>(4,tables.at("l").files.front());
     tables.at("r").files=std::vector<fs::path>(4,tables.at("r").files.front());
     NativePlanningOptions options;options.join_strategy=JoinStrategy::Shuffle;
     const auto program=compile_native_query(test::join_query_fixture(tables,"l","r"),tables,8,options);
     check(program.adaptive && !program.adaptive->regions.empty(),"missing partition proof region");
+    verify_adaptive_output_port_domains(tables);
     const auto id=program.adaptive->regions.begin()->first;
     const auto &consumer=*std::find_if(program.stages.begin(),program.stages.end(),[&](const auto &s){return s.id==id;});
     std::vector<uint32_t> parents;
@@ -1244,7 +1261,7 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         try {
             OutputTracker target(program,"partition-pair-proof",digest);
             const auto proof=runtime_state.validated_plan();
-            target.replace_unstarted_tasks(forged.plan,forged.revised_stages,nullptr,&proof);
+            target.replace_unstarted_tasks(forged.plan,forged.revised_stages,&proof);
         } catch(const std::exception &){rejected=true;}
         check(rejected,"physical proof allowed arbitrary computation changes");
         auto corrupt=decision->plan;auto &broken=*std::find_if(corrupt.stages.begin(),corrupt.stages.end(),[&](const auto &s){return s.id==id;});

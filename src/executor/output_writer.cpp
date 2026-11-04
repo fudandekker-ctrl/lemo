@@ -2,12 +2,14 @@
 #include "cspark/common/partition_rows.hpp"
 #include "output_fingerprint.hpp"
 #include <type_traits>
+#include <deque>
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/execution/execution_context.hpp>
+#include <duckdb/execution/operator/persistent/copy_batch_slicer.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parallel/thread_context.hpp>
 
@@ -25,22 +27,27 @@ struct ParquetOutputWriter::Impl {
     std::unique_ptr<executor_detail::OutputFingerprintRegistration> fingerprints;
     d::CopyFunction function;
     d::unique_ptr<d::FunctionData> bind;
+    d::CopyInfo copy_info;
+    bool metadata_set = false;
     struct Bucket {
         d::unique_ptr<d::GlobalFunctionData> global;
         d::unique_ptr<d::LocalFunctionData> local;
-        d::unique_ptr<d::ColumnDataCollection> pending;
+        std::deque<d::unique_ptr<d::ColumnDataCollection>> pending;
         uint64_t rows = 0;
     };
     std::vector<Bucket> buckets;
     bool finished = false;
     bool direct_buckets = false;
     bool buffered = false;
+    d::optional_idx batch_rows, batch_bytes;
+    d::unique_ptr<d::CopyBatchSlicer> batch_slicer;
+    std::optional<std::filesystem::path> container;
     uint32_t split_capacity = STANDARD_VECTOR_SIZE;
     std::unique_ptr<PartitionRowSplitter> splitter;
     std::vector<int64_t> range_partitions;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing)
         : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
@@ -51,7 +58,10 @@ struct ParquetOutputWriter::Impl {
             hash_columns.push_back(*key);
         }
         const bool keyed = !hash_columns.empty();
-        buffered = mode == PartitionWriteMode::Buffered && keyed && files.size() > 1;
+        container=std::move(backing);
+        buffered = (mode == PartitionWriteMode::Buffered || container) && keyed && files.size() > 1;
+        if(container && (!buffered || container->parent_path()!=files.front().parent_path()))
+            throw std::invalid_argument("Shuffle container requires partitioned output in one private directory");
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
         if (files.empty() || files.size() > UINT32_MAX || (direct && hash_columns.size() != 1) || (!keyed && files.size() != 1) ||
             std::any_of(hash_columns.begin(), hash_columns.end(), [&](size_t column) { return column >= schema.size(); }))
@@ -70,7 +80,7 @@ struct ParquetOutputWriter::Impl {
             names.push_back(d::Identifier(field.name));
             types.push_back(field.type);
         }
-        d::CopyInfo info;
+        auto &info = copy_info;
         info.is_from = false;
         info.format = "parquet";
         if (field_ids) {
@@ -83,8 +93,16 @@ struct ParquetOutputWriter::Impl {
         }
         d::CopyFunctionBindInput input(info);
         bind = function.copy_to_bind(*connection.context, input, names, types);
-        if (buffered && (!function.prepare_batch || !function.flush_batch))
+        if (buffered && (!function.prepare_batch || !function.flush_batch || !function.desired_batch_size))
             throw std::runtime_error("incomplete Parquet batch callbacks");
+        if(buffered) {
+            batch_rows=function.desired_batch_size(*connection.context,*bind);
+            if(!batch_rows.IsValid() || !batch_rows.GetIndex())throw std::runtime_error("invalid native Parquet batch size");
+            // Bound preparation of one Shuffle row group, not engine memory.
+            // The native byte slicer handles variable payloads and wide rows.
+            batch_bytes=std::max<uint64_t>(1,owner.resources().memory_bytes/8);
+            batch_slicer=d::make_uniq<d::CopyBatchSlicer>(types,batch_bytes);
+        }
         owner.initialize_shared("output-fingerprint-v1",[&] {
             if (owner.instance_->output_fingerprints_) return;
             auto registry = std::make_shared<executor_detail::OutputFingerprintRegistry>();
@@ -93,7 +111,7 @@ struct ParquetOutputWriter::Impl {
             owner.instance_->output_fingerprints_ = std::move(registry);
         });
         fingerprints = std::make_unique<executor_detail::OutputFingerprintRegistration>(
-            owner.instance_->output_fingerprints_,files,[this]{check_stopped();});
+            owner.instance_->output_fingerprints_,files,[this]{check_stopped();},container);
         buckets.resize(files.size());
         if (keyed) splitter = std::make_unique<PartitionRowSplitter>(static_cast<uint32_t>(files.size()), split_capacity);
     }
@@ -106,6 +124,28 @@ struct ParquetOutputWriter::Impl {
         owner.check_stopped();
         sink.check_stopped();
     }
+    void set_file_metadata(const std::map<std::string, std::string> &metadata) {
+        check_stopped();
+        if (metadata_set || finished || std::any_of(buckets.begin(), buckets.end(), [](const auto &bucket) {
+            return bucket.global || !bucket.pending.empty() || bucket.rows;
+        })) throw std::logic_error("file metadata must be set once before writing");
+        if (metadata.empty()) throw std::invalid_argument("empty file metadata");
+        d::child_list_t<d::Value> values;
+        for (const auto &entry : metadata) {
+            if (entry.first.empty()) throw std::invalid_argument("empty file metadata key");
+            values.emplace_back(entry.first, d::Value::BLOB_RAW(entry.second));
+        }
+        copy_info.options["kv_metadata"] = {d::Value::STRUCT(std::move(values))};
+        d::vector<d::Identifier> names;
+        d::vector<d::LogicalType> types;
+        for (const auto &field : schema) {
+            names.emplace_back(field.name);
+            types.push_back(field.type);
+        }
+        d::CopyFunctionBindInput input(copy_info);
+        bind = function.copy_to_bind(*connection.context, input, names, types);
+        metadata_set = true;
+    }
     void open(size_t index) {
         auto &bucket = buckets[index];
         if (bucket.global) return;
@@ -117,26 +157,35 @@ struct ParquetOutputWriter::Impl {
         check_stopped();
         open(index);
         auto &bucket = buckets[index];
-        if (buffered) {
-            auto batch = d::make_uniq<d::ColumnDataCollection>(*connection.context, chunk.GetTypes());
-            batch->Append(chunk);
-            auto prepared = function.prepare_batch(*connection.context, *bind, *bucket.global, std::move(batch));
-            check_stopped();
-            function.flush_batch(*connection.context, *bind, *bucket.global, *prepared);
-        } else {
-            function.copy_to_sink(context, *bind, *bucket.global, *bucket.local, chunk);
-        }
+        function.copy_to_sink(context, *bind, *bucket.global, *bucket.local, chunk);
         bucket.rows += chunk.size();
+    }
+    void flush_batch(size_t index) {
+        auto &bucket=buckets[index];
+        check_stopped();open(index);
+        const auto rows=bucket.pending.front()->Count();
+        auto prepared=function.prepare_batch(*connection.context,*bind,*bucket.global,std::move(bucket.pending.front()));
+        bucket.pending.pop_front();check_stopped();
+        function.flush_batch(*connection.context,*bind,*bucket.global,*prepared);
+        bucket.rows+=rows;check_stopped();
     }
     void write(size_t index, d::DataChunk &chunk) {
         if (!buffered) { write_parquet(index, chunk); return; }
         check_stopped();
         auto &pending = buckets[index].pending;
-        if (!pending) pending = d::make_uniq<d::ColumnDataCollection>(*connection.context, chunk.GetTypes(),
-            d::ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
-        // Append's local state releases its pins before returning. Retaining a
-        // state per bucket would pin all active tails and prevent eviction.
-        pending->Append(chunk);
+        for(d::idx_t offset=0;offset<chunk.size();) {
+            if(pending.empty() || d::CopyFunctionBatchAnalyzer(*pending.back(),batch_rows,batch_bytes).MeetsFlushCriteria())
+                pending.push_back(d::make_uniq<d::ColumnDataCollection>(*connection.context,chunk.GetTypes(),
+                    d::ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR));
+            auto &slice=batch_slicer->Slice(chunk,offset,*pending.back());
+            // Native managed collections retain the only buffered copy. Append
+            // releases pins, and finish transfers each native-sized row group.
+            pending.back()->Append(slice);
+            // Direct files may interleave row groups across buckets. A single
+            // consolidated container must finish one contiguous bucket first.
+            if(!container && d::CopyFunctionBatchAnalyzer(*pending.back(),batch_rows,batch_bytes).MeetsFlushCriteria())
+                flush_batch(index);
+        }
         check_stopped();
     }
     void append(duckdb_data_chunk handle) {
@@ -155,12 +204,16 @@ struct ParquetOutputWriter::Impl {
         }
         if(direct_buckets){
             range_partitions.resize(count);
+            auto &vector=chunk.data[hash_columns.front()];
+            if(vector.GetType()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
+            d::UnifiedVectorFormat format;vector.ToUnifiedFormat(chunk.size(),format);
+            const auto values=d::UnifiedVectorFormat::GetData<int64_t>(format);
             for(d::idx_t row=0;row<chunk.size();++row){
-                const auto value=chunk.GetValue(hash_columns.front(),row);
-                if(value.IsNull() || value.type()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
-                const auto bucket=value.GetValue<int64_t>();
+                const auto index=format.sel->get_index(row);
+                if(!format.validity.RowIsValid(index))throw std::invalid_argument("range bucket must be non-NULL BIGINT");
+                const auto bucket=values[index];
                 if(bucket<0 || uint64_t(bucket)>=buckets.size())throw std::invalid_argument("range bucket outside layout");
-                range_partitions[row] = bucket;
+                range_partitions[row]=bucket;
             }
             splitter->split_partitions(range_partitions.data(), count);
         }else{
@@ -189,29 +242,17 @@ struct ParquetOutputWriter::Impl {
         for (size_t index = 0; index < buckets.size(); ++index) {
             check_stopped();
             auto &bucket = buckets[index];
-            if (bucket.pending) {
-                d::ColumnDataScanState scan;
-                bucket.pending->InitializeScan(scan, d::ColumnDataScanProperties::DISALLOW_ZERO_COPY);
-                d::DataChunk chunk;
-                bucket.pending->InitializeScanChunk(scan, chunk);
-                while (bucket.pending->Scan(scan, chunk)) {
-                    // The copied chunk owns its strings. Release source blocks
-                    // before Parquet allocates row-group/encoding buffers.
-                    scan.current_chunk_state.handles.clear();
-                    check_stopped();
-                    write_parquet(index, chunk);
-                }
-                bucket.pending.reset();
-            }
+            while (!bucket.pending.empty()) flush_batch(index);
             open(index); // Empty partitions still produce valid schema-bearing files.
             if (!buffered) function.copy_to_combine(context, *bind, *bucket.global, *bucket.local);
             check_stopped();
             function.copy_to_finalize(*connection.context, *bind, *bucket.global);
             check_stopped();
             const auto receipt = fingerprints->receipt(files[index]);
-            if (receipt.bytes != std::filesystem::file_size(files[index]))
+            const auto location=fingerprints->location(files[index]);
+            if (receipt.bytes+location.second != std::filesystem::file_size(location.first))
                 throw std::runtime_error("output changed after fingerprint close");
-            result.push_back({bucket.rows,receipt.bytes,receipt.sha256});
+            result.push_back({bucket.rows,receipt.bytes,receipt.sha256,location.first,location.second,bool(container)});
             bucket.local.reset(); bucket.global.reset();
         }
         connection.Commit();
@@ -223,9 +264,10 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns))) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container))) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
+void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }
 void ParquetOutputWriter::request_stop() { impl_->sink.request_stop(); }

@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +23,59 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_private_dependencies_preserve_linking_without_exporting_compile_requirements(self):
+        cmake = (runner.ROOT / 'CMakeLists.txt').read_text()
+        guards = '\n'.join(re.search(
+            r'function\(' + name + r' target\).*?endfunction\(\)', cmake, re.S).group(0)
+            for name in ('cspark_forbid_dependencies', 'cspark_forbid_public_dependencies'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / 'implementation').mkdir()
+            (root / 'api').mkdir()
+            (root / 'implementation/implementation.hpp').write_text('int implementation_answer();\n')
+            (root / 'implementation/implementation.cpp').write_text('int implementation_answer() { return 42; }\n')
+            (root / 'api/facade.hpp').write_text('int answer();\n')
+            (root / 'facade.cpp').write_text(
+                '#include "facade.hpp"\n#include "implementation.hpp"\n'
+                '#ifndef IMPLEMENTATION_FLAG\n#error missing private usage requirements\n#endif\n'
+                'int answer() { return implementation_answer(); }\n')
+            (root / 'consumer.cpp').write_text(
+                '#include "facade.hpp"\n'
+                '#ifdef IMPLEMENTATION_FLAG\n#error leaked private compile definition\n#endif\n'
+                '#if __has_include("implementation.hpp")\n#error leaked private include directory\n#endif\n'
+                'int main() { return answer() == 42 ? 0 : 1; }\n')
+            source = ('cmake_minimum_required(VERSION 3.20)\nproject(interface_fixture LANGUAGES CXX)\n'
+                      'set(CMAKE_CXX_STANDARD 17)\n' + guards + '\n'
+                      'add_library(implementation STATIC implementation/implementation.cpp)\n'
+                      'target_include_directories(implementation INTERFACE implementation)\n'
+                      'target_compile_definitions(implementation INTERFACE IMPLEMENTATION_FLAG)\n'
+                      'add_library(facade STATIC facade.cpp)\n'
+                      'target_include_directories(facade PUBLIC api)\n'
+                      'target_link_libraries(facade PRIVATE implementation)\n'
+                      'add_executable(consumer consumer.cpp)\ntarget_link_libraries(consumer PRIVATE facade)\n'
+                      'cspark_forbid_public_dependencies(facade implementation)\n')
+            cmake_file = root / 'CMakeLists.txt'
+            cmake_file.write_text(source)
+            configured = subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build')], capture_output=True, text=True)
+            self.assertEqual(configured.returncode, 0, configured.stdout + configured.stderr)
+            built = subprocess.run(['cmake', '--build', str(root / 'build'), '--parallel', '1'], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            self.assertEqual(subprocess.run([str(root / 'build/consumer')]).returncode, 0)
+            cases = [
+                (source + 'cspark_forbid_dependencies(facade implementation)\n', 'must not depend on implementation'),
+                (source.replace('PRIVATE implementation', 'PUBLIC implementation'), 'must not publicly expose implementation'),
+                (source.replace('target_link_libraries(facade PRIVATE implementation)',
+                                'add_library(bridge INTERFACE)\ntarget_link_libraries(bridge INTERFACE implementation)\n'
+                                'target_link_libraries(facade PUBLIC bridge)'), 'must not publicly expose implementation'),
+            ]
+            for index, (changed, error) in enumerate(cases):
+                with self.subTest(case=index):
+                    cmake_file.write_text(changed)
+                    denied = subprocess.run(['cmake', '-S', str(root), '-B', str(root / ('denied-' + str(index)))],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(denied.returncode, 0)
+                    self.assertIn(error, denied.stdout + denied.stderr)
+
     def test_module_boundaries_check_inc_and_both_project_include_styles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -225,7 +279,7 @@ class Contracts(unittest.TestCase):
         selected = runner.select_tests(commands, tiers, 'all', [])
         self.assertEqual(set(selected['main']), set(commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote', 'duckdb_initialization'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'})
         initialization = runner.select_tests(commands, tiers, 'all', ['duckdb_initialization'])
         self.assertEqual(initialization['auxiliary'], ['duckdb_initialization'])
         self.assertEqual(runner.features_for(initialization, commands), set())
@@ -274,7 +328,7 @@ class Contracts(unittest.TestCase):
                 runner.select_tests(commands, tiers, suite, names)
         for suite in ('ut', 'it', 'e2e', 'tooling', 'all'):
             selected = runner.select_tests(commands, tiers, suite, [])
-            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
+            self.assertFalse({'membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'} & set(selected['auxiliary']))
 
     def test_registered_layer_must_match_source(self):
         entry = {'name': 'a', 'command': [sys.executable],

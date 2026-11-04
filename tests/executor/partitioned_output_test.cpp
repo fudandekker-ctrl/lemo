@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include <future>
+#include <fstream>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -28,24 +29,26 @@ std::string fields(const std::string &i) {
 const Schema schema{{1,"id",{},false},{2,"k",{},true},{3,"s",{TypeKind::Varchar},true},
     {4,"d",{TypeKind::Decimal,38,2},false},{5,"u",{TypeKind::UBigInt},false},{6,"b",{TypeKind::Blob},false}};
 void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint64_t memory,
-              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel) {
+              uint64_t spill, bool expect_spill, bool deny_spill, bool cancel, bool skew = false, bool consolidated = false) {
     const auto directory = root/name; fs::create_directory(directory);
     auto instance = std::make_shared<DuckDBInstance>((directory/"spill").string(),ExecutorResources{1,memory,spill});
     DuckDBExecutor executor(instance), observer(instance);
     std::vector<fs::path> files;
     for (unsigned i=0;i<7;++i) files.push_back(directory/("bucket-"+std::to_string(i)+".parquet"));
-    const auto source = "SELECT "+fields("i")+" FROM range("+std::to_string(rows)+") t(i)";
+    auto source = "SELECT "+fields("i")+" FROM range("+std::to_string(rows)+") t(i)";
+    if (skew) source = "SELECT id,0::BIGINT k,s,d,u,b FROM ("+source+") t";
     uint64_t peak_temp = 0, completed = 0; bool failed=false, cancelled=false;
     require(temporary_bytes(observer)==0,"fresh instance already has temporary data");
     {
-        ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered);
+        ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered,{},
+            consolidated ? std::optional<fs::path>{directory/"container.data"} : std::nullopt);
         try {
             executor.query(source,[&](duckdb_data_chunk chunk) {
                 writer.append(chunk);
                 ++completed;
                 if (completed%8==0) peak_temp=std::max(peak_temp,temporary_bytes(observer));
-                require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
-                    "buffered append created final files before drain");
+                if(consolidated)require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
+                    "consolidated append opened interleaved bucket files");
                 if (cancel) writer.request_stop();
                 return true;
             });
@@ -54,6 +57,17 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
             uint64_t written=0;for(const auto &file:output)written+=file.rows;
             require(written==rows,"buffered drain lost rows");
             for (size_t i=0;i<files.size();++i) {
+                if(consolidated) {
+                    require(!fs::exists(files[i]) && output[i].segmented,"container retained duplicate bucket payload");
+                    require(output[i].offset==(i ? output[i-1].offset+output[i-1].bytes : 0),"container segment gap");
+                    const auto receipt=fingerprint_local_segment(output[i].file,output[i].offset,output[i].bytes);
+                    require(receipt.sha256==output[i].sha256,"container segment fingerprint changed");
+                    // Extract only for the fixture's ordinary Parquet oracle.
+                    std::ifstream input(output[i].file,std::ios::binary);input.seekg(output[i].offset);
+                    std::ofstream target(files[i],std::ios::binary);char buffer[65536];uint64_t left=output[i].bytes;
+                    while(left) {const auto n=std::min<uint64_t>(left,sizeof(buffer));input.read(buffer,n);target.write(buffer,n);left-=n;}
+                    require(bool(input) && bool(target),"fixture segment extraction failed");
+                }
                 const auto receipt=fingerprint_local_file(files[i]);
                 require(output[i].bytes==receipt.bytes && output[i].sha256==receipt.sha256,
                     "streamed buffered fingerprint differs from finalized bytes");
@@ -88,11 +102,39 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
         "buffered output changed row multiplicity");
     // Values are deterministic functions of id; compare each column without
     // retaining the wide payload in a second full-stage hash table.
-    require(executor.query("SELECT * FROM "+actual+" a WHERE k IS DISTINCT FROM (CASE WHEN id%11=0 THEN NULL ELSE id%997 END)::BIGINT "
+    require(executor.query("SELECT * FROM "+actual+" a WHERE k IS DISTINCT FROM "+std::string(skew?"0::BIGINT ":"(CASE WHEN id%11=0 THEN NULL ELSE id%997 END)::BIGINT ")+
         "OR s IS DISTINCT FROM (CASE WHEN id%17=0 THEN NULL ELSE repeat(md5((id%65521)::VARCHAR),16) END) "
         "OR d IS DISTINCT FROM (id-65536)::DECIMAL(38,2) OR u IS DISTINCT FROM (18446744073709551615::UBIGINT-id::UBIGINT) "
         "OR b IS DISTINCT FROM from_hex(lpad(hex(id),8,'0'))").rows==0,"buffered spill changed NULLs or typed payload");
     std::cout<<"PASS buffered "<<name<<" rows="<<rows<<" peak_temp_bytes="<<peak_temp<<'\n';
+}
+void native_row_group_contract(const fs::path &root) {
+    DuckDBExecutor executor((root/"row-group-spill").string(),ExecutorResources{1,128ULL*1024*1024});
+    const Schema fields{{1,"k",{},false},{2,"v",{},false}};
+    const std::string source="SELECT 0::BIGINT k,i::BIGINT v FROM range(280000) t(i)";
+    const auto oracle=root/"native-row-groups.parquet";
+    executor.query("COPY ("+source+") TO "+sql_string(oracle.string())+" (FORMAT PARQUET)");
+    const std::vector<fs::path> files{root/"group-0.parquet",root/"group-1.parquet",root/"group-2.parquet"};
+    ParquetOutputWriter writer(executor,fields,files,0,false,false,PartitionWriteMode::Buffered);
+    executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+    require(std::any_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path) && fs::file_size(path)>4;}),
+        "Direct buffered writer retained complete row groups until finish");
+    const auto written=writer.finish();size_t bucket=0;
+    while(bucket<written.size() && !written[bucket].rows)++bucket;
+    require(bucket<written.size() && written[bucket].rows==280000,"row-group fixture lost rows");
+    const auto groups=[&](const fs::path &path) {
+        std::vector<int64_t> result;
+        executor.query("SELECT DISTINCT row_group_id,row_group_num_rows::BIGINT FROM parquet_metadata("+
+            sql_string(path.string())+") ORDER BY row_group_id",[&](duckdb_data_chunk chunk) {
+            const auto values=static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,1)));
+            for(size_t row=0;row<duckdb_data_chunk_get_size(chunk);++row)result.push_back(values[row]);return true;
+        });return result;
+    };
+    const auto actual=groups(files[bucket]), expected=groups(oracle);
+    require(actual==expected && actual.size()>1 && actual.front()>2048,
+        "buffered row groups differ from pinned native COPY boundaries");
+    require(executor.query("SELECT * FROM read_parquet("+sql_string(files[bucket].string())+") WHERE k<>0 OR v<0 OR v>=280000").rows==0,
+        "native batch slicing changed values");
 }
 void concurrent_fingerprints(const fs::path &root) {
     auto instance=std::make_shared<DuckDBInstance>((root/"concurrent-spill").string(),ExecutorResources{8,512ULL*1024*1024});
@@ -184,10 +226,14 @@ int main() {
         require(fs::create_directory(root),"buffer test root exists");
         run_case(root,"in-memory",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,false);
         run_case(root,"spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false);
+        run_case(root,"skew-stream",131072,32ULL*1024*1024,256ULL*1024*1024,false,false,false,true);
         run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
         run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
+        run_case(root,"container-spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
+        run_case(root,"container-cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true,false,true);
         range_and_failure(root);
         composite_hash(root);
+        native_row_group_contract(root);
         concurrent_fingerprints(root);
         fs::remove_all(root);
     }catch(const std::exception &error){std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}

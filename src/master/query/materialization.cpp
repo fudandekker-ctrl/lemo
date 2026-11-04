@@ -4,8 +4,7 @@
 #include <stdexcept>
 
 namespace cspark {
-void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
-    AqeTelemetry::Scope validation(telemetry, AqeTelemetry::MaterializationValidate);
+void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     std::shared_ptr<const ExecutionPlanSnapshot> owned_plan;
     if (validated) {
         if (!validated->matches(plan, query_))
@@ -22,8 +21,7 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         encode_plan(plan, query_, &decoded);
         owned_plan = make_plan_snapshot(std::move(decoded), query_);
     }
-    validation.stop();
-    AqeTelemetry::Scope expected_timer(telemetry, AqeTelemetry::ExpectedBuild);
+
     std::set<uint32_t> unique;
     for (auto id : stages) {
         if (!unique.insert(id).second) throw std::runtime_error("adaptive stage duplicated");
@@ -31,8 +29,7 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         const auto previous = std::find_if(plan_->plan().stages.begin(), plan_->plan().stages.end(), [&](const auto &s) { return s.id == id; });
         if (updated == plan.stages.end() || previous == plan_->plan().stages.end()) throw std::runtime_error("adaptive stage missing");
     }
-    expected_timer.stop();
-    AqeTelemetry::Scope contract(telemetry, AqeTelemetry::ContractEncodeCompare);
+
     using Comparison = adaptive_comparison_detail::Comparison;
     bool same = Comparison::same_header(plan_->plan(), plan) && plan_->plan().stages.size() == plan.stages.size();
     for (size_t i = 0; same && i < plan_->plan().stages.size(); ++i) {
@@ -55,8 +52,7 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
             (computation || Comparison::optional(previous.native_fragment, updated.native_fragment));
     }
     if (!same) throw std::runtime_error("adaptive plan changes undeclared fields");
-    contract.stop();
-    AqeTelemetry::Scope install(telemetry, AqeTelemetry::MaterializationInstall);
+
     plan_ = std::move(owned_plan);
 }
 MaterializationState::MaterializationState(const ExecutionPlan &plan, std::string query, std::string digest)

@@ -1,13 +1,10 @@
 #pragma once
-#include <duckdb/function/scalar_function.hpp>
-#include <duckdb/main/connection.hpp>
-#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/common/types/data_chunk.hpp>
 
 namespace cspark {
-// Role-free, stateless task-local adaptation of the legacy min/max router.
-// Fresh receivers register this exact factory before native deserialization.
 bool native_range_type(const duckdb::LogicalType &type);
-duckdb::ScalarFunction native_range_bucket_function(const duckdb::LogicalType &type);
-void register_native_range_bucket(duckdb::Connection &,const duckdb::LogicalType &);
-bool native_range_bucket_identity(const duckdb::BoundFunctionExpression &);
+// Shuffle boundary only: borrowed key/bounds vectors to a batch of partition
+// IDs. No scalar-function factory, Value extraction, or row serialization.
+void route_native_range_batch(duckdb::DataChunk &input, size_t key, size_t bounds,
+    uint32_t buckets, bool descending, bool nulls_first, duckdb::Vector &partitions);
 } // namespace cspark

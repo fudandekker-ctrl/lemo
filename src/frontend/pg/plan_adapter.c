@@ -651,7 +651,7 @@ static void verify_mapping(Oid relid,const char *wire) {
 }
 static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
     ListCell *cell;int index=0,count=0,i;const char *names[128],*unique_names[128];int unique_index[128],unique_count=0;Oid relids[128];
-    void *volatile sources=NULL;uint64 phase_started;
+    void *volatile sources=NULL;
     foreach(cell,rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(index>=257)cspark_pg_unsupported("too many range table entries");
         if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE || r->rtekind==RTE_VALUES || r->rtekind==RTE_FUNCTION || r->rtekind==RTE_RESULT)continue;
@@ -670,14 +670,14 @@ static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
     }
     for(i=0;i<count;++i){int j;for(j=0;j<unique_count;++j)if(!strcmp(names[i],unique_names[j]))break;
         if(j==unique_count)unique_names[unique_count++]=names[i];unique_index[i]=j;}
-    phase_started=cspark_pg_phase_clock();sources=cspark_pg_read_sources(unique_names,unique_count);
-    cspark_pg_phase_record("bindings_read_context",phase_started);phase_started=cspark_pg_phase_clock();
+    sources=cspark_pg_read_sources(unique_names,unique_count);
+
     PG_TRY();{
         if(cspark_pg_context_count(sources)!=(uint32_t)unique_count)cspark_pg_unsupported("read context source count mismatch");
         for(i=0;i<count;++i){const char *wire=cspark_pg_context_binding(sources,unique_index[i]);
             if(!wire)cspark_pg_unsupported("missing read context source");context->bindings[i]=pstrdup(wire);verify_mapping(relids[i],wire);
         }
-        cspark_pg_phase_record("bindings_verify_mapping",phase_started);
+
     }PG_FINALLY();{cspark_pg_context_free(sources);}PG_END_TRY();
 }
 /* Query-local indexes never escape their scope. Only real relation bindings

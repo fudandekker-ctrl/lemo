@@ -3,12 +3,16 @@
 #include "cspark/common/partition_rows.hpp"
 #include <filesystem>
 #include <vector>
+#include <map>
 
 namespace cspark {
 struct WrittenPartition {
     uint64_t rows = 0;
     uint64_t bytes = 0;
     std::string sha256;
+    std::filesystem::path file;
+    uint64_t offset = 0;
+    bool segmented = false;
 };
 // Task-local, single-threaded writer. Chunks are borrowed only during append.
 // Uses pinned DuckDB Parquet callbacks and Hash or validated direct Range buckets.
@@ -18,8 +22,11 @@ public:
     ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
         std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false,
         bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate,
-        std::vector<size_t> hash_columns = {});
+        std::vector<size_t> hash_columns = {},
+        std::optional<std::filesystem::path> container = {});
     ~ParquetOutputWriter();
+    // Set once before any rows/files are written, including empty partitions.
+    void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
     std::vector<WrittenPartition> finish();
     void request_stop();

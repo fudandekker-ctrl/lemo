@@ -4,6 +4,28 @@
 
 Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与输出契约由 master 固定。测试复用生产 Worker，故障注入只放在测试宿主。实现归属见[模块参考](../reference/modules.md)。
 
+## Worker 内部职责与依赖边界
+
+按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；除下述结果保留切片外，`WorkerServer::Impl` 仍组合其中多项职责，不能把目标表视为全部完成。
+
+| 职责 | 拥有的状态与决策 | 交接约束 |
+|---|---|---|
+| Worker 服务 | 节点启动、注册、心跳、健康与停止顺序；组装依赖 | 驱动各所有者退出，不承接其内部账本 |
+| 网络入口 | 端口、RPC 编解码、大小与身份校验、错误映射 | 调用类型化业务接口，不直接修改任务、租约和额度容器 |
+| 分布式数据服务 | Broadcast、Shuffle、结果的不可变载荷、索引、读者与回收 | 可分别实现三个所有者；本地读取也服从同一持有规则；不决定 master 的有效 Attempt |
+| 运行环境 | 配置解析与快照、节点身份、目录和本地文件系统前置条件 | 不成为任意可变状态容器；预算准入和业务文件删除由各自所有者负责 |
+| 资源管理 | 本地准入、预留、有效配置与版本、生效围栏 | DuckDB 管理计算线程、内存和 spill；OS 管理进程硬限制；单共享实例不承诺每任务硬内存隔离 |
+| Task/Attempt 运行时 | 请求去重、本地队列、执行驱动、取消、状态回执与普通产物持有 | 不承担 master 的跨节点调度；计算退出、产物退出、回执退出分别推进 |
+| 执行适配 | 将固定输入与 NativeTaskFragment 交给 DuckDB，连接原生批次输出 | 任务执行和结果读取可共用实例入口，数据服务不通过 Task 管理器反向取得 engine |
+
+第一片实现是内部 `worker_detail::ResultStore`：独立拥有已交付结果的文件、租约期限、保留容量、游标身份和回收重试。网络层保留 incarnation、请求大小和协议对象转换；结果模块不依赖 gRPC 请求、响应或上下文，也不查看 Attempt 回执。
+
+保留新结果时，Task 所有者在已有状态锁内核验成功 Attempt 与完整 manifest，交出 `ResultSource`。该句柄持有源文件读者资格，提供锁外取消检查与锁内身份复核；结果模块完成摘要检查和硬链接/段提取后，在状态锁外销毁句柄。重复 hold 先核验既有租约，故普通 Task 已回收仍可重放成功 hold。已交付结果不随普通 Query 关闭或注册退役撤销。
+
+本切片借用原 Worker 状态锁与清理互斥量，保留原维护线程和停止顺序；不同时重写锁模型。释放先撤销新传输读取，再等待既有传输读者退出，关闭游标并删除文件；删除失败保留记录与额度。游标打开及关闭均在状态锁外进行。资源配置、Attempt 管理与其余数据服务的进一步拆分仍未实施。
+
+源码依据为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 `lockForReading/lockForWriting/removeBlock` 和 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、移除须持写锁断言，以及 [TaskResultGetter.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 的间接结果获取、丢失处理和消费后删除。保留读者退出先于删除、结果载荷独立持有的约束；cspark 延续原显式租约、Parquet 文件和有界批次协议，不复制 JVM 锁、线程池或结果序列化。未执行上游测试。
+
 ## 阅读导航
 
 | 阅读目的 | 入口 |
@@ -116,11 +138,17 @@ flowchart TD
 | [execute_fragment](../../src/worker/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
 | [原生片段执行](../../src/worker/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
 | [DuckDBExecutor 原生入口](../../src/executor/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
-| [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或预计算 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
+| [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
+
+原生提交边界保留 Task 声明的完整输出列绑定。独立逻辑树的根尚无最终 Projection 时，`DuckDBExecutor` 在 `Submit` 前用原生列引用建立输出投影，表索引在整棵树的既有索引之外分配；已有根投影继续复用。局部优化可以增加辅助分组键或重写 Window，但结果必须仍是提交时选定的列、顺序和类型。批次宽度、类型及 NULL 合同检查保持严格，不在 Fetch 后截列，不关闭局部优化，也不引入新的物化或编码。
+
+依据固定 DuckDB 2.0.0 源码包（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `WindowSelfJoinOptimizer::OptimizeInternal`、`Binder::PlanSelectNode`、`Binder::Bind(LogicalPlanStatement)` 和 `plan_window.cpp`：分区全帧窗口可改为带辅助分组键的 Join，普通 SELECT 的最终投影承接列绑定重写；独立 Task 根须保留相同输出约束。已读 `test/sql/optimizer/test_window_self_join.test`、`test/sql/window/test_window_cse.test` 和窗口 Filter 下推测试；沿用其优化与 NULL 分区语义，只适配原生树直接提交边界，未修改 DuckDB 内核，未运行上游测试。
+
+Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文件或通用 serde。计算中间数据的传输和物化由 Shuffle Writer/Source 承担；它们消费和返回原生列批次。不得将逐值 pack/unpack 包装成 Task I/O 适配；原则见[单机 engine 边界](README.md#single-engine-execution-boundary)。最终结果和表输出沿各自既有合同交付。
 
 正常原生片段主路径不经过 SQL 文本重新编译或整张 computed 临时表；SQL 查询接口仍用于配置和辅助读取；旧 computed 临时表物化仅保留在输出基准测试中，不能据其存在描述正常片段必经临时表。Writer 的辅助连接和计算连接共享实例预算，事务只覆盖 Writer 的节点内工作，不代表分布式表事务。
 
-任务只执行一个输出端口，可在该端口发布多个 Hash/Range 桶文件。输出数量和用途须通过当前 Task 协议校验。Shuffle 输入先取得整任务暂存额度，并完成文件下载及摘要校验，再绑定完整输入集合，保留重复文件、NULL 和跨文件计算语义。
+任务支持多个独立布局的输出端口，每个端口可发布多个 Hash/Range 桶文件；所有端口共同构成一个候选 Attempt，任一输出失败或取消均不得部分发布。输出数量和用途须通过当前 Task 协议校验。Shuffle 输入先取得所需磁盘暂存额度，并发预取；文件打开等待对应块完整验证，Task 发布前所有选中输入必须成功。原生绑定可能预检多个 footer，保留重复文件、NULL 和跨文件计算语义。
 
 计算和 Writer 结束后，execute_task 验收布局、写 manifest 并 rename 候选目录；调用者提供的计算连接此时可以仍然存活。WorkerServer 再读取完整结果、调用配置的原生表/存储适配并按 Direct/Consolidated 生成物理块，最后在状态锁内批量登记 artifact 并设 succeeded。连接释放和 active 清除在执行线程收尾，文件消费持有及查询关闭仍可继续存在。
 
@@ -165,17 +193,17 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 |---|---|---|
 | master 准备/派发额度 | 当前 Query/TaskSet 身份 | 检查本查询管线额度后才尝试 Registry 预留；后台池满不阻塞控制线程，已取得的预留仍保留到重试排入或退出核对 |
 | Registry 槽位与 Worker 接纳 | 指定 Attempt/注册关系及 master 本地管线额度 | Worker 仍可因容量/配置拒绝；提交未知不能归还为“未执行”，同身份核对；成员代次失效的账本边界另见下文 |
-| 广播磁盘 payload 缓存 | 本地/内存输入选择后尚未满足的广播输入 | 同键 loading 等待原下载且响应取消；容量/条目不足不等缓存空间，回退私有输入；成功副本由查询缓存及消费持有保护 |
+| 广播 payload 共享 | 已接纳 Attempt 的固定完整广播描述；先于通用私有输入分配 | 按对象/版本归并加载，内存共用 Shuffle 输入预算、磁盘使用广播预算；独立需求取消、租约排空、空闲驱逐与对象退役见[通用 Broadcast](distributed-execution.md#通用-broadcast-对象共享与生命周期)；准入不足回退固定私有输入 |
 | Shuffle 输入内存 | 已接纳的 Worker Attempt | Worker 全局预留整个远端块；接收中和驻留缓冲都计账，额度不足直接转磁盘；实际缓冲销毁后归还。与 DuckDB 计算内存分别核算 |
 | 私有输入暂存 | 已取得的缓存副本及 Worker Attempt 接纳 | 一次预留未被本地借用、内存或广播缓存满足文件的完整声明字节；单任务超上限明确失败，总容量暂缺可取消地等待，不逐文件追加申请形成同预算的部分持有链 |
 | 全局/每 owner 网络许可 | 对应缓存字节或私有暂存预算 | 两项并发条件在同一预算锁下满足后一起登记；等待某 owner 不先占全局许可。主地址失败释放后按备用 owner 重取 |
-| DuckDB 计算及输出连接 | Shuffle 输入已完整准备，分别持有本地读者、内存缓冲或磁盘暂存预算；存储来源按固定 URI 直接读取 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
+| DuckDB 计算及输出连接 | Shuffle 输入已登记，按块等待验证，分别持有本地读者、内存缓冲或磁盘暂存预算；存储来源按固定 URI 直接读取 | 在 Worker 实例中取得独立连接，计算/Writer 共享实例内存及 spill；OOM 或 spill 失败按原错误退出，不从未使用的槽位推导可借独占额度 |
 | 候选文件/合并容器/artifact | 输入、连接及 Writer 状态可部分重叠 | 当前没有覆盖全部候选文件与编码开销的统一节点磁盘/RSS 预留；Direct/Consolidated 的峰值分别核算，发布不自动归还全部输入或输出资源 |
 | master 结果消费批次 | Worker 已建立的独立结果保留 | Worker 本地解码，Master 只转发有界批次，不下载完整分区；Worker 游标关闭/释放按原读者退出契约处理 |
 
 URI 直读、DuckDB/HDFS 适配自己的缓存及 I/O 不全经过私有文件暂存和 Shuffle 网络许可，不能从表内两项额度推导它们已被覆盖。文件系统剩余空间检查不是物理空间预留；多个服务或历史目录仍可能竞争同一磁盘。
 
-并行下载线程在返回或抛出前全部 join；摘要校验失败的文件不能交给计算。输入文件由统一清理路径删除，staging_lease 随清理结果释放，删除失败仍保留对应预留。
+并行下载与原生执行按完整块交接；发布前确认全部下载成功，异常/取消和清理前全部 join；摘要校验失败的文件不能交给计算。输入文件由统一清理路径删除，staging_lease 随清理结果释放，删除失败仍保留对应预留。
 
 ### 资源退出与活性边界
 
@@ -334,4 +362,4 @@ Worker 错误日志在根目录 `logs/worker.log`，保留当前和一个约8MiB
 
 源码依据：[Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala)、[ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala)、[DiskBlockManager.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/DiskBlockManager.scala)及[DiskBlockManagerSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/DiskBlockManagerSuite.scala)。结果路径另核对了 `TaskResultGetter.enqueueSuccessfulTask` 与 `TaskResultGetterSuite` 的大结果和已取结果移除断言；采用 payload 所在节点与消费传输分离原则，cspark 的 Worker 类型化分批 Parquet 读取是既有协议适配，不是 Spark 原生协议复制。
 
-同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0禁用；所有任务合计，超额直接写磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。
+普通同 Worker Shuffle 通过当前 artifact 登记借用原文件及容器段，并持有传输层读者租约；不同 Worker 不按主机名直接读取路径。远端 Shuffle 的 `CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0禁用；所有任务及共享广播合计；普通输入超额直接写磁盘，广播先按对象共享再选择内存/磁盘。内存缓冲不落临时文件，Parquet 通过 Worker 私有只读文件适配器随机读取；磁盘私有输入及广播磁盘缓存继续按各自预算与清理责任处理。此预算限定接收/保留的 Shuffle payload，不包括 gRPC 小块缓冲、元数据、DuckDB 解码及引擎缓存，不能解释为进程 RSS 总上限。实现与上游依据由[Shuffle 读取合同](distributed-execution.md)维护。

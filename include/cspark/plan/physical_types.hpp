@@ -354,11 +354,13 @@ struct WindowGroupLimitSpec {
     std::string function;
 };
 enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1 };
+enum class BoundsPhase { Direct, Partial, Final };
 struct BoundsSpec {
     BoundsId bounds;
     SortKeys order;
     uint32_t buckets = 1;
     BoundsAlgorithm algorithm = BoundsAlgorithm::ExistingNativeRangeV1;
+    BoundsPhase phase = BoundsPhase::Direct;
 };
 struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; };
 struct SharedSpec { SharedId shared; bool complete_production = true; };

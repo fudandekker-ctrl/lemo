@@ -1,4 +1,4 @@
-#include "cspark/common/query_trace.h"
+#include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/async_log.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
@@ -11,11 +11,11 @@
 #include "shuffle_inputs.hpp"
 #include "cancellation_marks.hpp"
 #include "resource_publication.hpp"
+#include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
 #include "../common/runtime_log.hpp"
 #include "cspark/result/cursor.hpp"
 #include "../protocol/result_wire.hpp"
-#include <array>
 #include "../transport/grpc_detail.hpp"
 #include "../protocol/worker_wire.hpp"
 
@@ -23,11 +23,6 @@ namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
-FileFingerprint fingerprint_output_block(const MaterializedShuffleBlock &block,
-    const std::function<void()> &check_cancelled) {
-    return block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check_cancelled) :
-        fingerprint_local_file(block.file,check_cancelled);
-}
 // DuckDB 2.0 rebuilds the thread pool even when increasing its size.
 // Wait outside the node/instance locks so status, heartbeat and cancellation
 // remain available while an existing PROCESS_ALL task finishes.
@@ -63,80 +58,6 @@ uint64_t broadcast_cache_limit() {
     const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
     return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
 }
-uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now() - start).count());
-}
-uint64_t wall_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
-// Optional local diagnostics: preserve real phase intervals, including fetch and execution
-// nesting, so parallel Worker elapsed time can be unioned rather than summed.
-struct AttemptIntervals {
-    struct Span { const char *phase; uint64_t begin, end; };
-    bool enabled = cspark_query_trace_enabled();
-    bool complete = true, include_attempt = true;
-    fs::path path;
-    TaskIdentity identity;
-    std::vector<Span> spans;
-    std::chrono::steady_clock::time_point origin = enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    uint64_t epoch = !enabled ? 0 : static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
-    uint64_t clock() const { return epoch + elapsed_ns(origin); }
-    void record(const char *phase, uint64_t begin, uint64_t end) noexcept {
-        if (!enabled) return;
-        try { if(spans.size()<100000) spans.push_back({phase,begin,end}); else complete=false; } catch (...) { complete=false; }
-    }
-    ~AttemptIntervals() {
-        if (!enabled) return;
-        if(include_attempt)record("attempt",epoch,clock());
-        try {
-            fs::create_directories(path.parent_path());
-            std::ofstream out(path);
-            out << "CSPARK_WORKER_INTERVALS 2 " << complete << ' ' << std::quoted(identity.query_id)
-                << ' ' << task_name(identity) << '\n';
-            for (const auto &span : spans) out << span.phase << ' ' << span.begin << ' ' << span.end << '\n';
-            out << "CSPARK_WORKER_END " << spans.size() << '\n';
-        } catch (...) { /* Missing/incomplete diagnostics never change task authority. */ }
-    }
-};
-struct PhaseTimer {
-    uint64_t &counter;
-    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    AttemptIntervals *intervals = nullptr;
-    const char *name = nullptr;
-    uint64_t begin = intervals && intervals->enabled ? intervals->clock() : 0;
-    ~PhaseTimer() {
-        counter += elapsed_ns(start);
-        if (begin) intervals->record(name,begin,intervals->clock());
-    }
-};
-struct AttemptMeasurement {
-    WorkerTimings &destination;
-    std::mutex &mutex;
-    WorkerTimings &attempt;
-    bool &ready;
-    uint64_t &finished_ms;
-    WorkerTimings value;
-    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    ~AttemptMeasurement() {
-        value.total_ns = elapsed_ns(start);
-        std::lock_guard<std::mutex> lock(mutex);
-        attempt=value;ready=true;finished_ms=wall_ms();
-        ++destination.completed_attempts;
-        destination.total_ns += value.total_ns;
-        destination.input_fetch_ns += value.input_fetch_ns;
-        destination.task_execute_ns += value.task_execute_ns;
-        destination.publication_ns += value.publication_ns;
-        destination.source_fetch_ns += value.source_fetch_ns;
-        destination.exchange_fetch_ns += value.exchange_fetch_ns;
-        destination.unknown_fetch_ns += value.unknown_fetch_ns;
-        destination.source_bytes += value.source_bytes;
-        destination.exchange_bytes += value.exchange_bytes;
-        destination.unknown_bytes += value.unknown_bytes;
-    }
-};
-
 Socket lock_worker_root(const fs::path &root) {
     fs::create_directories(root);
     Socket lock(::open((root / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600));
@@ -148,7 +69,7 @@ using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl : wire::Worker::CallbackService {
-    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Timings, Inventory, AttemptTimings, OutputMetadata, Resources, ResultLease };
+    enum class Operation { Submit, Status, Capacity, Cancel, CloseQuery, Inventory, OutputMetadata, Resources, ResultLease, BroadcastLifecycle };
     struct Request {
         std::string incarnation, lease_action, key, query, digest;
         TaskIdentity identity;
@@ -164,8 +85,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         WorkerCapacity capacity;
         WorkerInventory inventory;
         WorkerResourceStatus resources;
-        WorkerTimings timings;
-        wire::AttemptTimingsResponse attempt_timings;
         std::vector<std::string> hashes;
         RemoteStatus status;
     };
@@ -176,7 +95,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=55; value.remote_protocol=8; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=56; value.remote_protocol=9; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:running_attempts) value.active_attempts.push_back(item.first);
@@ -216,25 +135,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         uint64_t executions = 0;
         std::string detail;
         std::optional<uint32_t> failed_input;
-        WorkerTimings measurement;
-        bool measurement_ready=false, trace_queued_exported=false;
-        std::chrono::steady_clock::time_point trace_admitted{};
-        uint64_t started_ms=0, finished_ms=0, resource_revision=1;
+        std::string trace_parent;
+        uint64_t resource_revision=1;
     };
-    void trace_queued_cancelled(AttemptReceipt &entry) noexcept {
-        if(!cspark_query_trace_enabled() || entry.trace_queued_exported ||
-           entry.trace_admitted==std::chrono::steady_clock::time_point{})return;
-        entry.trace_queued_exported=true;
-        try {
-            AttemptIntervals trace;trace.include_attempt=false;
-            trace.identity=entry.identity;
-            trace.path=session_root/"execution-traces"/(remote_task_key(trace.identity)+".intervals");
-            const auto waited=std::chrono::duration_cast<std::chrono::nanoseconds>(trace.origin-entry.trace_admitted).count();
-            const auto end=trace.clock();
-            trace.record("queue",trace.epoch-waited,end);
-            trace.record("queued_cancelled",end,end);
-        }catch(...) {}
-    }
+
     fs::path root;
     const MaterializedShuffleMode output_mode = shuffle_storage_mode();
     const PartitionWriteMode write_mode = shuffle_write_mode();
@@ -259,60 +163,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::atomic<bool> stopping{false};
     std::mutex mutex, cleanup_mutex;
     AsyncLogFile error_events;
-    struct RetainedResult {
-        fs::path path;
-        uint64_t bytes;
-        // Whole-file leases retain an inode by hard link; extracted segments
-        // own a standalone file. Charge every lease until deletion completes.
-        uint64_t storage_bytes;
-        std::string sha256;
-        std::string manifest_sha256;
-        std::string query;
-        std::chrono::steady_clock::time_point deadline;
-        bool retiring = false, cleanup_reported = false, publishing = true;
-        std::string cursor_id, cursor_descriptor;
-        std::shared_ptr<ResultCursor> cursor;
-        std::shared_ptr<const LogContext> log_context;
-    };
-    std::map<std::string, RetainedResult> retained_results;
-    uint64_t retained_bytes = 0;
-    static constexpr uint64_t retained_limit = 8ULL*1024*1024*1024;
+    std::unique_ptr<worker_detail::ResultStore> results;
     std::condition_variable retained_changed;
     std::thread retained_reaper;
-    bool release_retained(const std::string &key, std::unique_lock<std::mutex> &lock) {
-        const auto found=retained_results.find(key);
-        if(found==retained_results.end())return true;
-        found->second.retiring=true;
-        if(!transport.erase_artifacts(key))return false;
-        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
-        if(!cleanup)return false;
-        const auto path=found->second.path;
-        auto cursor=found->second.cursor;
-        if(cursor)cleanup.run([&] {cursor->close();return true;});
-        const auto log_context=found->second.log_context;
-        std::error_code error;cleanup.run([&]{return fs::remove(path,error);});
-        if(error) {
-            if(!found->second.cleanup_reported) {
-                found->second.cleanup_reported=true;
-                cleanup.run([&] {log_error(key,"result_cleanup_failed",path.string()+": "+error.message(),*log_context,"artifact_key");return true;});
-            }
-            return false;
-        }
-        if(found->second.cleanup_reported)
-            cleanup.run([&] {log_error(key,"result_cleanup_completed",path.string(),*log_context,"artifact_key");return true;});
-        retained_bytes-=found->second.storage_bytes;retained_results.erase(found);return true;
-    }
-    void reap_retained(std::unique_lock<std::mutex> &lock) {
-        const auto now=std::chrono::steady_clock::now();
-        std::vector<std::string> keys;
-        for(const auto &entry:retained_results)
-            if(entry.second.retiring || now>=entry.second.deadline)keys.push_back(entry.first);
-        for(const auto &key:keys) {
-            const auto found=retained_results.find(key);
-            if(found!=retained_results.end() && (found->second.retiring ||
-                std::chrono::steady_clock::now()>=found->second.deadline))release_retained(key,lock);
-        }
-    }
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
     const bool local_shuffle_reads=local_shuffle_reads_enabled();
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
@@ -328,7 +181,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     worker_detail::CancellationMarks closed_queries, cancelled_attempts;
     std::chrono::steady_clock::time_point next_mark_cleanup{};
     uint64_t total_executions = 0;
-    WorkerTimings timing_totals;
     // Acquire under mutex; all source-file reads finish before destruction.
     struct MetadataRead {
         Impl *owner;std::shared_ptr<AttemptReceipt> entry;
@@ -341,6 +193,40 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             } catch (...) { /* Retain receipts/ownership for a close retry. */ }
         }
     };
+    struct PinnedResultSource final : worker_detail::ResultSource {
+        MetadataRead reading;
+        PinnedResultSource(Impl *owner,std::shared_ptr<AttemptReceipt> entry,uint32_t index)
+            : reading{owner,{}} {
+            // Finish allocations before arming the pin: construction failure
+            // still owns the state lock and must not run a locking destructor.
+            block=entry->artifacts->output_blocks.at(index);
+            log_context=entry->log_context;
+            reading.entry=std::move(entry);
+        }
+        void check_cancelled() const override {
+            std::lock_guard<std::mutex> lock(reading.owner->mutex);
+            if(reading.owner->stopping || reading.entry->cancelled)throw Cancelled();
+        }
+        bool valid_locked() const override {
+            const auto &owner=*reading.owner;
+            const auto found=owner.receipts.find(remote_task_key(reading.entry->identity));
+            return !owner.stopping && found!=owner.receipts.end() && found->second==reading.entry &&
+                reading.entry->state=="succeeded" && !reading.entry->cancelled;
+        }
+    };
+    // Called under the shared state lock. The returned pin leaves that lock
+    // before destruction, including hash failure, duplicate hold and cancellation.
+    std::unique_ptr<worker_detail::ResultSource> pin_result_source(const ResultManifest &manifest,uint32_t index) {
+        const auto found=receipts.find(remote_task_key(manifest.identity));
+        if(found==receipts.end() || found->second->state!="succeeded" || found->second->cancelled ||
+            !found->second->artifacts || !found->second->artifacts->result)
+            throw NetworkError("result attempt unavailable");
+        require(encode_result_manifest(*found->second->artifacts->result)==encode_result_manifest(manifest),
+            "result manifest identity conflict");
+        auto source=std::make_unique<PinnedResultSource>(this,found->second,index);
+        ++found->second->artifacts->metadata_readers;
+        return source;
+    }
     std::vector<std::thread> execution_threads;
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory)
@@ -388,13 +274,18 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         resource_status.confirmed_revision=resource_status.revision;
         if (resource_status.state=="unavailable") resource_status.state="failed";
         save_resources();
+        results=std::make_unique<worker_detail::ResultStore>(session_root/"results",mutex,cleanup_mutex,stopping,transport,
+            [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
+                return node->open_result(path.string(),descriptor,bytes,digest);
+            },
+            [this](const std::string &key,const std::string &phase,const std::string &detail,const LogContext &context) {
+                log_error(key,phase,detail,context,"artifact_key");
+            });
         transport.add_service(this);
         transport.set_execution_counter([this]{std::lock_guard<std::mutex> lock(mutex);return total_executions;});
         transport.set_artifact_drained_handler([this](const std::string &key) {
             std::unique_lock<std::mutex> lock(mutex);
-            const auto retained=retained_results.find(key);
-            if(retained!=retained_results.end() && (retained->second.retiring ||
-                std::chrono::steady_clock::now()>=retained->second.deadline)) release_retained(key,lock);
+            results->artifact_drained_locked(key,lock);
             std::string query;
             for (const auto &item : receipts) {
                 const auto prefix = item.first + "-port-";
@@ -473,7 +364,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             closing_queries.count(entry.identity.query_id))return;
         require(next_observation_sequence<UINT64_MAX,"task status sequence exhausted");
         pending_status[remote_task_key(entry.identity)]={registration,
-            {++next_observation_sequence,entry.identity,entry.state}};
+            {++next_observation_sequence,entry.identity,entry.state,entry.trace_parent}};
         if(task_status_callback)task_status_callback();
     }
     LogContext worker_context() const {
@@ -606,157 +497,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (status) throw std::invalid_argument(text);
             response.state = text;
         };
-        if (command == Operation::Timings) {
-            std::lock_guard<std::mutex> lock(mutex);
-            response.timings = timing_totals;
-            struct rusage usage{}; require(::getrusage(RUSAGE_SELF,&usage)==0,"cannot read Worker process CPU counters");
-            const auto cpu_ns=[](const timeval &value){return static_cast<uint64_t>(value.tv_sec)*1000000000ULL+static_cast<uint64_t>(value.tv_usec)*1000ULL;};
-            response.timings.process_user_ns = cpu_ns(usage.ru_utime);
-            response.timings.process_system_ns = cpu_ns(usage.ru_stime);
-            response.timings.process_cpu_available = true;
-            return response;
-        }
+
         if (call.incarnation != session) throw RpcStatusError({grpc::StatusCode::FAILED_PRECONDITION,"worker incarnation changed"});
         const auto rest = call.identity.query_id.empty() ? std::string{} : remote_task_key(call.identity);
         if (command == Operation::ResultLease) {
-            const auto &verb = call.lease_action;
-            if(verb=="release_query") {
-                const auto query=call.query;remote_task_key({query,0,0,0});
-                std::unique_lock<std::mutex> lock(mutex);bool drained=true;
-                for(auto it=retained_results.begin();it!=retained_results.end();) {
-                    const auto current=it++;
-                    if(current->second.query==query && !release_retained(current->first,lock))drained=false;
-                }
-                reply(0,drained?"released":"draining");return response;
+            const auto &verb=call.lease_action;
+            if(verb=="release_query")reply(0,results->release_query(call.query)?"released":"draining");
+            else if(verb=="release")reply(0,results->release(call.key)?"released":"draining");
+            else if(verb=="renew_query") {results->renew_query(call.query,call.lease_ms);reply(0,"renewed");}
+            else if(verb=="renew") {results->renew(call.key,call.lease_ms);reply(0,"renewed");}
+            else {
+                require(call.lease_ms<=3600000,"result lease too long");
+                require(call.lease_ms>=100,"result lease too short");
+                require(verb=="hold","invalid result lease action");
+                require(call.digest.size()==64 && call.digest.find_first_not_of("0123456789abcdef")==std::string::npos,
+                    "invalid result digest");
+                require(call.manifest.has_value(),"missing retained result manifest");
+                reply(0,results->hold(*call.manifest,call.output,call.digest,call.lease_ms,
+                    [this](const ResultManifest &manifest,uint32_t index) {return pin_result_source(manifest,index);}));
             }
-            if(verb=="release") {
-                const auto key=call.key;require(valid_key(key),"invalid result lease key");
-                std::unique_lock<std::mutex> lock(mutex);
-                reply(0,release_retained(key,lock)?"released":"draining");return response;
-            }
-            const auto lease_ms=call.lease_ms;
-            require(lease_ms<=3600000,"result lease too long");
-            require(lease_ms>=100,"result lease too short");
-            if(verb=="renew_query") {
-                const auto query=call.query;remote_task_key({query,0,0,0});
-                std::unique_lock<std::mutex> lock(mutex);
-                const auto now=std::chrono::steady_clock::now();bool found=false;
-                for(const auto &item:retained_results) if(item.second.query==query) {
-                    require(!item.second.retiring && now<item.second.deadline,"query result lease expired");found=true;
-                }
-                require(found,"query result lease unavailable");
-                for(auto &item:retained_results) if(item.second.query==query)
-                    item.second.deadline=now+std::chrono::milliseconds(lease_ms);
-                reply(0,"renewed");return response;
-            }
-            if(verb=="renew") {
-                const auto key=call.key;require(valid_key(key),"invalid result lease key");
-                std::unique_lock<std::mutex> lock(mutex);
-                const auto found=retained_results.find(key);
-                if(found==retained_results.end() || found->second.retiring || std::chrono::steady_clock::now()>=found->second.deadline) {
-                    reply(2,"result lease expired or unavailable");return response;
-                }
-                found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
-                reply(0,"renewed");return response;
-            }
-            require(verb=="hold","invalid result lease action");
-            const auto index=call.output;
-            const auto &digest=call.digest;
-            require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid result digest");
-            require(call.manifest.has_value(), "missing retained result manifest");
-            const auto &manifest=*call.manifest;
-            const auto wire=encode_result_manifest(manifest);
-            const auto manifest_digest=fingerprint_bytes(wire).sha256;
-            require(index<manifest.outputs.size() && !is_table_output(manifest),"invalid retained result output");
-            const auto task=remote_task_key(manifest.identity);
-            const auto key=task+"-result-"+std::to_string(index)+"-held";
-            const auto &file=manifest.outputs[index];
-            // The ordinary output is immutable after success. Hash outside the
-            // Worker lock, then recheck the same entry before creating its link.
-            std::shared_ptr<AttemptReceipt> entry;
-            MetadataRead reading{this,{}};
-            {
-                std::unique_lock<std::mutex> lock(mutex);
-                if(stopping) {reply(2,"Worker stopping");return response;}
-                const auto held=retained_results.find(key);
-                if(held!=retained_results.end()) {
-                    require(held->second.bytes==file.bytes && held->second.sha256==digest &&
-                        held->second.manifest_sha256==manifest_digest,"result lease identity conflict");
-                    if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
-                        reply(2,"result lease expired or retiring");return response;
-                    }
-                    held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
-                    reply(0,key);return response;
-                }
-                const auto found=receipts.find(task);
-                if(found==receipts.end() || found->second->state!="succeeded" || found->second->cancelled || (!found->second->artifacts || !found->second->artifacts->result)) {
-                    reply(2,"result attempt unavailable");return response;
-                }
-                require(encode_result_manifest(*found->second->artifacts->result)==wire,"result manifest identity conflict");
-                entry=found->second;reading.entry=entry;++entry->artifacts->metadata_readers;
-            }
-            const auto block = entry->artifacts->output_blocks.at(index);
-            const auto &source = block.file;
-            FileFingerprint fingerprint{};
-            try {
-                fingerprint=fingerprint_output_block(block,[this,entry] {
-                    std::unique_lock<std::mutex> lock(mutex);
-                    if(stopping || entry->cancelled)throw Cancelled();
-                });
-            } catch(const std::bad_alloc &) {throw;}
-            catch(const std::exception &error) {reply(2,error.what());return response;}
-            if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {reply(2,"retained result fingerprint differs");return response;}
-            std::unique_lock<std::mutex> lock(mutex);
-            const auto found=receipts.find(task);
-            if(stopping || found==receipts.end() || found->second!=entry || entry->state!="succeeded" || entry->cancelled) {
-                reply(2,"result attempt retired during retention");return response;
-            }
-            const auto held=retained_results.find(key);
-            if(held!=retained_results.end()) {
-                require(held->second.bytes==file.bytes && held->second.sha256==digest && held->second.manifest_sha256==manifest_digest,
-                    "concurrent result lease identity conflict");
-                if((held->second.retiring || held->second.publishing) || std::chrono::steady_clock::now()>=held->second.deadline) {
-                    reply(2,"concurrent result lease expired or retiring");return response;
-                }
-                held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
-                reply(0,key);return response;
-            }
-            const auto storage_bytes = block.segmented ? file.bytes : fs::file_size(source);
-            require(retained_results.size()<4096 && storage_bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
-            const auto path=session_root/"results"/(key+".parquet");
-            require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
-            retained_results.emplace(key,RetainedResult{path,file.bytes,storage_bytes,digest,manifest_digest,manifest.identity.query_id,
-                std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms)});
-            retained_results.at(key).log_context=entry->log_context;
-            retained_bytes+=storage_bytes;
-            bool linked=false;
-            try {
-                if(block.segmented) {
-                    worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
-                    require(bool(cleanup),"result publication cleanup busy; retry");
-                    linked=true; // Own a partially written file on every failure path.
-                    cleanup.run([&] {
-                        std::ifstream input(source,std::ios::binary);input.seekg(block.offset);
-                        std::ofstream output(path,std::ios::binary|std::ios::trunc);
-                        require(bool(input) && bool(output),"cannot extract retained result segment");
-                        std::array<char,65536> buffer;uint64_t remaining=block.bytes;
-                        while(remaining) {
-                            {std::lock_guard<std::mutex> guard(mutex);if(stopping || entry->cancelled)throw Cancelled();}
-                            const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
-                            input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
-                            output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
-                        }
-                        output.close();require(bool(output),"cannot close retained segment");return true;
-                    });
-                    require(!retained_results.at(key).retiring && !entry->cancelled,"result retired during publication");
-                } else {fs::create_hard_link(source,path);linked=true;}
-                transport.publish(key,path,entry->log_context);retained_results.at(key).publishing=false;
-            } catch (...) {
-                if(linked)release_retained(key,lock);
-                else {retained_results.erase(key);retained_bytes-=storage_bytes;}
-                throw;
-            }
-            reply(0,key);return response;
+            return response;
         }
         if (command == Operation::Inventory) {
             response.inventory = inventory_value(); return response;
@@ -814,6 +574,29 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             response.capacity={execution_slots,running,static_cast<uint32_t>(queue.size())};
             return response;
         }
+        if(command==Operation::BroadcastLifecycle) {
+            remote_task_key({call.query,0,0,0});
+            require(call.key.size()==64 && call.digest.size()==64 &&
+                call.key.find_first_not_of("0123456789abcdef")==std::string::npos &&
+                call.digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid broadcast identity");
+            require(call.lease_action=="unpersist" || call.lease_action=="destroy","invalid broadcast lifecycle action");
+            std::unique_lock<std::mutex> lock(mutex);
+            if(closed_queries.contains(call.query)) {
+                reply(0,closing_queries.count(call.query)?"draining":"closed");return response;
+            }
+            // Serialize with query/registration cleanup without waiting or doing
+            // file IO under Worker state. In particular, a completed query must
+            // not gain a new retirement tombstone after its final cache release.
+            worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+            if(!cleanup) {reply(0,"draining");return response;}
+            // The caller owns the no-new-binding decision. This operation
+            // affects only this Worker's copy of the exact immutable version.
+            const bool done=cleanup.run([&] {
+                return call.lease_action=="destroy" ? broadcast_cache->destroy(call.query,call.key,call.digest) :
+                    broadcast_cache->unpersist(call.query,call.key,call.digest);
+            });
+            reply(0,done?"closed":"draining");return response;
+        }
         if (command == Operation::CloseQuery) {
             const auto query = call.query;
             remote_task_key({query, 0, 0, 0});
@@ -827,7 +610,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
                 if (entry.execution && entry.execution->executor) entry.execution->executor->request_stop();
                 if (entry.state == "queued") {
-                    entry.state = "cancelled";trace_queued_cancelled(entry);
+                    entry.state = "cancelled";
                     entry.artifacts->cleanup_pending = true;
                     release_execution(entry);
                 }
@@ -842,7 +625,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(call.task.has_value(), "missing task");
             auto request = *call.task;
             validate_task_spec(request.spec);
-            require(request.spec.output_ports.size() == 1, "task execution requires one output port");
+            require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
+                "current Worker requires complete Broadcast object descriptors");
+            require(!request.spec.output_ports.empty() && request.spec.output_ports.size()<=128, "task output port limit");
             auto canonical = encode_remote_task(request);
             const auto key = remote_task_key(request.spec.identity);
             {
@@ -859,7 +644,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     const bool pre_cancelled=cancelled_attempts.contains(key);
                     if (!pre_cancelled && (!resources_ready() || running_attempts.size() >= execution_slots)) { reply(3, "worker execution capacity busy"); return response; }
                     auto entry = std::make_shared<AttemptReceipt>();
-                    if (cspark_query_trace_enabled()) entry->trace_admitted=std::chrono::steady_clock::now();
+                    entry->trace_parent=current_rpc_trace_parent();
                     entry->resource_revision=resource_status.revision;
                     entry->log_context=std::make_shared<const LogContext>(attempt_context(request));
                     entry->identity = request.spec.identity;
@@ -870,7 +655,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     entry->canonical = std::move(canonical);
                     if(pre_cancelled) {
                         entry->state="cancelled";entry->cancelled=true;entry->artifacts->cleanup_pending=true;
-                        trace_queued_cancelled(*entry);
+
                         release_execution(*entry);
                     }
                     receipts.emplace(key,entry);
@@ -906,7 +691,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
                 entry.state = "cancelled";entry.artifacts->cleanup_pending=true;
-                trace_queued_cancelled(entry);
+
                 release_execution(entry);
                 status_changed(entry);
                 retained_changed.notify_all();
@@ -914,15 +699,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             reply(0, "accepted"); return response;
         }
-        if(command==Operation::AttemptTimings) {
-            std::lock_guard<std::mutex> lock(mutex);
-            const auto found=receipts.find(rest);require(found!=receipts.end(),"unknown timing attempt");
-            const auto &entry=*found->second;const auto &t=entry.measurement;
-            auto &out=response.attempt_timings;
-            out.set_ready(entry.measurement_ready); out.set_started_ms(entry.started_ms); out.set_finished_ms(entry.finished_ms);
-            out.set_total_ns(t.total_ns); out.set_input_fetch_ns(t.input_fetch_ns); out.set_task_execute_ns(t.task_execute_ns); out.set_publication_ns(t.publication_ns);
-            return response;
-        }
+
         if (command == Operation::OutputMetadata) {
             try {
                 require(call.manifest.has_value(), "missing expected output");
@@ -983,41 +760,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             auto descriptor=protobuf::from_wire(request->descriptor_());
             require(descriptor.token==request->key(),"result token differs");
             std::shared_ptr<ResultCursor> cursor;
-            fs::path path;uint64_t bytes=0;std::string digest;
-            const auto canonical=request->descriptor_().SerializeAsString();
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                const auto found=retained_results.find(request->key());
-                if(stopping || found==retained_results.end() || found->second.retiring || found->second.publishing ||
-                    std::chrono::steady_clock::now()>=found->second.deadline)
-                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"result lease unavailable"});
-                auto &held=found->second;cursor=held.cursor;
-                if(!cursor) {
-                    require(request->sequence()==0 && held.cursor_id.empty(),"result cursor already closed or sequence gap");
-                    path=held.path;bytes=held.bytes;digest=held.sha256;
-                } else require(held.cursor_id==request->cursor_id() && held.cursor_descriptor==canonical,"result cursor identity conflict");
+            try {
+                cursor=results->reader(request->key(),request->cursor_id(),descriptor,
+                    request->descriptor_().SerializeAsString(),request->sequence());
+            } catch(const worker_detail::ResultLeaseUnavailable &error) {
+                throw RpcStatusError({grpc::StatusCode::NOT_FOUND,error.what()});
             }
             if(!cursor) {
-                // Instance reconfiguration may wait for active work. Never wait
-                // on its mutex while owning Worker admission/cancellation state.
-                auto candidate=node->open_result(path.string(),descriptor,bytes,digest);
-                std::lock_guard<std::mutex> lock(mutex);
-                const auto found=retained_results.find(request->key());
-                if(stopping || found==retained_results.end() || found->second.retiring || found->second.publishing ||
-                    std::chrono::steady_clock::now()>=found->second.deadline)
-                    throw RpcStatusError({grpc::StatusCode::NOT_FOUND,"result lease unavailable"});
-                auto &held=found->second;
-                if(!held.cursor) {
-                    require(held.cursor_id.empty(),"result cursor already closed");
-                    size_t readers=0;for(const auto &item:retained_results)if(item.second.cursor)++readers;
-                    if(readers>=64) {
-                        response->set_sequence(request->sequence());response->mutable_error()->set_sqlstate("54000");
-                        response->mutable_error()->set_message("Worker result reader capacity exhausted");return;
-                    }
-                    held.cursor_id=request->cursor_id();held.cursor_descriptor=canonical;held.cursor=std::move(candidate);
-                }
-                require(held.cursor_id==request->cursor_id() && held.cursor_descriptor==canonical,"result cursor identity conflict");
-                cursor=held.cursor;
+                response->set_sequence(request->sequence());response->mutable_error()->set_sqlstate("54000");
+                response->mutable_error()->set_message("Worker result reader capacity exhausted");return;
             }
             response->set_sequence(request->sequence());
             try {*response->mutable_batch()=*cursor->fetch_batch_shared(request->sequence());}
@@ -1029,21 +780,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         const wire::CloseWorkerResultRequest *request,wire::Ack *response) override {
         return transport.dispatch(context,[this,request,response] {
             require(request->incarnation()==session && valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result close identity");
-            std::shared_ptr<ResultCursor> cursor;
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                auto found=retained_results.find(request->key());
-                if(found!=retained_results.end()) {
-                    auto &held=found->second;
-                    if(held.cursor_id.empty())held.cursor_id=request->cursor_id();
-                    require(held.cursor_id==request->cursor_id(),"result cursor identity conflict");cursor=held.cursor;
-                }
-            }
-            if(cursor)cursor->close();
-            {
-                std::lock_guard<std::mutex> lock(mutex);auto found=retained_results.find(request->key());
-                if(found!=retained_results.end() && found->second.cursor==cursor)found->second.cursor.reset();
-            }
+            results->close_reader(request->key(),request->cursor_id());
             response->set_state("closed");
         },true);
     }
@@ -1078,6 +815,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.identity=protobuf::from_wire(request->identity());
             const auto value=handle(Operation::Cancel,call);
             response->set_state(value.state);
+        }, true);
+    }
+    grpc::ServerUnaryReactor *BroadcastLifecycle(grpc::CallbackServerContext *context,
+        const wire::BroadcastLifecycleRequest *request, wire::Ack *response) override {
+        return transport.dispatch(context, [this,request,response] {
+            Request call;call.incarnation=request->incarnation();call.query=request->query_id();
+            call.key=request->id();call.digest=request->version();call.lease_action=request->destroy()?"destroy":"unpersist";
+            const auto value=handle(Operation::BroadcastLifecycle,call);response->set_state(value.state);
         }, true);
     }
     grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
@@ -1130,26 +875,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             *response=protobuf::to_wire(value.resources);
         }, false);
     }
-    grpc::ServerUnaryReactor *Timings(grpc::CallbackServerContext *context,
-        const wire::Empty *request, wire::WorkerTimings *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
 
-
-            const auto value=handle(Operation::Timings,call);
-            *response=protobuf::to_wire(value.timings);
-        }, false);
-    }
-    grpc::ServerUnaryReactor *AttemptTimings(grpc::CallbackServerContext *context,
-        const wire::TaskRequest *request, wire::AttemptTimingsResponse *response) override {
-        return transport.dispatch(context, [this,request,response] {
-            Request call;
-            call.incarnation=request->incarnation();
-            call.identity=protobuf::from_wire(request->identity());
-            const auto value=handle(Operation::AttemptTimings,call);
-            *response=value.attempt_timings;
-        }, false);
-    }
     grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *context,
         const wire::OutputMetadataRequest *request, wire::OutputMetadataResponse *response) override {
         return transport.dispatch(context, [this,request,response] {
@@ -1212,16 +938,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     }
 
     void execute(const std::shared_ptr<AttemptReceipt> &entry) {
-        AttemptIntervals intervals;
-        if (intervals.enabled) try {
-            intervals.identity = entry->identity;
-            intervals.path = session_root / "execution-traces" / (remote_task_key(intervals.identity) + ".intervals");
-            if (entry->trace_admitted != std::chrono::steady_clock::time_point{}) {
-                const auto waited=std::chrono::duration_cast<std::chrono::nanoseconds>(intervals.origin-entry->trace_admitted).count();
-                intervals.record("queue",intervals.epoch-waited,intervals.epoch);
-            }
-        }catch(...) {intervals.enabled=false;}
-        AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
+        RpcTraceContext trace_context(entry->trace_parent);
         auto check_cancel = [this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled || stopping) throw Cancelled();
@@ -1244,11 +961,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             check_cancel();
             const auto index=static_cast<uint32_t>(i);const auto &input=spec.inputs[i];
             const auto &source=entry->execution->request.files[i];
-            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput)continue;
+            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput ||
+                entry->execution->request.broadcast_inputs.count(index))continue;
             const auto digest=entry->execution->request.input_sha256.find(index);
             require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
             if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
-                const auto began=std::chrono::steady_clock::now();
                 try {
                     auto local=transport.acquire_local_artifact(source.key,source.bytes);
                     if(local) {
@@ -1257,11 +974,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         block->read_failed=[weak_inputs,index](const std::string &message) {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                         };
-                        const auto actual=fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel);
+                        const auto actual=block->local.sha256.empty() ?
+                            fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel) :
+                            FileFingerprint{block->bytes,block->local.sha256};
                         if(actual.bytes!=source.bytes || actual.sha256!=digest->second)
                             throw FetchFailure(index,"local Shuffle input digest differs from selected output");
                         runtime_inputs->add(index,block);cached_inputs.insert(index);
-                        measurement.value.exchange_fetch_ns+=elapsed_ns(began);measurement.value.exchange_bytes+=source.bytes;
                         continue;
                     }
                 } catch(const Cancelled &) {throw;}
@@ -1282,20 +1000,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         }
 
         {
-            PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
-            for (const auto &binding : entry->execution->request.broadcast_inputs) {
-                if(cached_inputs.count(binding.first))continue;
-                const auto start = std::chrono::steady_clock::now();
-                const auto &source = entry->execution->request.files[binding.first];
-                auto lease = broadcast_cache->acquire(spec.identity.query_id,
-                    {binding.first, source, {}, binding.second}, read_budget, check_cancel, *entry->log_context);
-                if (!lease) continue;
-                measurement.value.exchange_fetch_ns += elapsed_ns(start);
-                measurement.value.exchange_bytes += source.bytes; // Logical consumption includes cache hits.
-                spec.inputs[binding.first].path = lease->path;
-                cached_inputs.insert(binding.first);
-                broadcast_leases.push_back(std::move(*lease));
+            for(const auto &object:entry->execution->request.broadcasts) {
+                auto lease=broadcast_cache->acquire(entry->execution->request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context);
+                if(!lease)continue;
+                for(size_t i=0;i<object.blocks.size();++i) {
+                    const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
+                    if(block.memory) {
+                        // Per-task routing/cancellation must never mutate the
+                        // shared payload's callbacks or buffer ownership.
+                        auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                        input->bytes=block.memory->bytes;input->memory=block.memory->memory;
+                        input->memory_lease=block.hold;input->check_cancelled=check_input;
+                        input->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        runtime_inputs->add(index,std::move(input));
+                    } else spec.inputs[index].path=block.path;
+                    cached_inputs.insert(index);broadcast_leases.push_back(std::move(block));
+                }
             }
+
         }
         uint64_t staging_bytes = 0;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
@@ -1329,19 +1053,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
                 digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
         }
-        std::mutex measurements;
-        const auto finished = [&](uint32_t i, uint64_t elapsed, bool succeeded) {
-            std::lock_guard<std::mutex> lock(measurements);
-            const auto &file = entry->execution->request.files[i];
-            auto &fetch_ns = file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns;
-            auto &fetch_bytes = file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes;
-            fetch_ns += elapsed;
-            if (succeeded) fetch_bytes += file.bytes;
-        };
-        {
-            PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
-            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, finished);
+        // Register every remote block before native binding. A file open waits
+        // for that block, not the whole Task's input set. Keep the downloader
+        // before execution handles and after InputCleanup in lifetime order.
+        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs=memory_inputs;
+        for(const auto &read:reads)if(!read.memory) {
+            auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
+            block->local.file=read.destination;block->check_cancelled=check_input;
+            block->read_failed=[weak_inputs,index=read.input](const std::string &message) {
+                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+            };
+            runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
         }
+        auto prefetch=std::make_shared<ShufflePrefetch>(std::move(reads),read_budget,check_cancel);
+        for(const auto &input:pending_inputs)input.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(prefetch),index=input.first] {
+            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
+        };
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1361,15 +1088,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         } catch(const std::exception &e) {log_error(key,"resource_diagnostics",e.what(),*entry->log_context);}
         catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable",*entry->log_context);}
         std::vector<std::string> written_hashes;
+        std::vector<MaterializedShuffleBlock> written_blocks;
         {
-            PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
-            node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context);
+            try {
+                node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
+                    output_mode==MaterializedShuffleMode::Consolidated,&written_blocks);
+            } catch(...) {
+                // A selected-block fetch failure keeps its recovery identity,
+                // even if native binding reported a secondary file error.
+                const auto execution_error=std::current_exception();
+                check_cancel();prefetch->finish();std::rethrow_exception(execution_error);
+            }
+            prefetch->finish();
         }
-        auto result = accept_result(spec);
+        auto result=read_result_manifest(spec.output_directory/"manifest.txt");
+        validate_result_layout(spec,result);
         std::vector<MaterializedShuffleBlock> blocks;
         {
-            PhaseTimer phase{measurement.value.publication_ns, std::chrono::steady_clock::now(), &intervals, "publication"};
-            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context);
+            blocks = materialize_shuffle_outputs(spec,result,check_cancel,output_mode,nullptr,written_hashes,*entry->log_context,written_blocks);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1380,7 +1116,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 auto &file = result.outputs[i];
                 const auto object = key + output_suffix(file.port, file.partition);
                 artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context});
+                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256});
                 file.path = fs::path("/objects") / object;
             }
             transport.publish_segments(artifacts);
@@ -1430,7 +1166,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     const std::vector<std::string> closing(closing_queries.begin(),closing_queries.end());
                     for(const auto &query:closing)
                         maintain("query_cleanup",query,[&] {reap_query(query,lock);});
-                    maintain("result_cleanup","results",[&] {reap_retained(lock);});
+                    maintain("result_cleanup","results",[&] {results->reap_locked(lock);});
                     for(auto it=maintenance_errors.begin();it!=maintenance_errors.end();) {
                         if(it->first.first=="query_cleanup" && !closing_queries.count(it->first.second))it=maintenance_errors.erase(it);
                         else ++it;
@@ -1450,7 +1186,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     task_ready.wait(lock, [&] { return stopping || (i < execution_slots && !queue.empty()); });
                     if (stopping) return;
                     entry = queue.front(); queue.pop_front();
-                    entry->started_ms=wall_ms();entry->state = "running"; entry->execution->active = true; ++entry->executions; ++total_executions;
+                    entry->state = "running"; entry->execution->active = true; ++entry->executions; ++total_executions;
                     status_changed(*entry);
                 }
                 try { execute(entry); }
@@ -1492,7 +1228,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             // notification cannot fall between their check and wait registration.
             std::lock_guard<std::mutex> lock(mutex);
             stopping.store(true);
-            for(const auto &item:retained_results)if(item.second.cursor)result_readers.push_back(item.second.cursor);
+            result_readers=results->readers_locked();
             for (auto &item : receipts) {
                 auto &entry = *item.second;
                 if (entry.is_active() || entry.state == "queued") {
@@ -1500,7 +1236,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     if (entry.execution && entry.execution->executor) entry.execution->executor->request_stop();
                     if(entry.state=="queued") {
                         entry.state="cancelled";entry.artifacts->cleanup_pending=true;
-                        trace_queued_cancelled(entry);
+
                         release_execution(entry);
                     }
                 }
@@ -1554,8 +1290,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         entry.registration_retired=true;entry.cancelled=true;
         if (entry.execution && entry.execution->executor) entry.execution->executor->request_stop();
         if (entry.state=="queued") {
-            entry.state="cancelled";impl_->trace_queued_cancelled(entry);
-            entry.artifacts->cleanup_pending=true;
+            entry.state="cancelled";            entry.artifacts->cleanup_pending=true;
             impl_->release_execution(entry);
         }
     }

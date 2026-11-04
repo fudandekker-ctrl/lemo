@@ -14,8 +14,9 @@ struct ShuffleInputBlock {
     uint64_t bytes=0;
     LocalArtifact local;
     std::shared_ptr<void> memory_lease;
-    std::unique_ptr<char[]> memory;
+    std::shared_ptr<char[]> memory;
     std::function<void()> check_cancelled;
+    std::function<void()> await_ready; // Complete selected-block validation before opening.
     std::function<void(const std::string &)> read_failed;
 };
 // One per Worker. Payload reservations cover in-flight and resident buffers;

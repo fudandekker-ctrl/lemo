@@ -9,7 +9,7 @@
 
 namespace cspark {
 // Scope 9 is retired and must never be reused.
-enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow, HashSet, PartialGroups };
+enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow, HashSet, RangePartialBounds, PartialGroups };
 struct NativeHashKey {
     uint32_t port = 0, field = 0;
 };
@@ -66,12 +66,13 @@ struct NativeTopNContract {
 inline bool operator==(const NativeTopNContract &a,const NativeTopNContract &b) {
     return a.role==b.role && a.limit==b.limit && a.offset==b.offset && a.keys==b.keys;
 }
-enum class NativeRangeRole { Route, Sort, Bounds, LocalBounds, MergedBounds };
+enum class NativeRangeRole { Route, Sort, Bounds, PartialBounds, FinalBounds, LocalBounds=PartialBounds, MergedBounds=FinalBounds };
 struct NativeRangeContract {
     NativeRangeRole role = NativeRangeRole::Route;
     uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
     // Column positions (0-based), not public schema field IDs. Route keys refer
-    // to data input; its bucket_column refers to output. Sort uses data input.
+    // to data input; bucket_column is produced only by the Shuffle writer.
+    // Route native output is data + low/high; storage is data + bucket. Sort uses data input.
     std::vector<NativeTopNKey> keys;
     std::string key_type_identity; // Proven decoded comparison domain of the routing prefix.
     std::vector<NativeTopNKey> output_keys; // Actual retained output positions, proved through projections.
@@ -93,7 +94,7 @@ inline bool operator==(const NativeOffsetContract &a, const NativeOffsetContract
         a.metadata_port == b.metadata_port && a.keys == b.keys && a.key_types == b.key_types;
 }
 inline constexpr const char *native_fragment_build_id =
-    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-2";
+    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-13";
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;
@@ -154,13 +155,19 @@ struct NativeExecutionRegionNode {
     uint32_t identity = 0; // Compile-time computation identity, never a runtime Stage.
     NativeTaskFragment fragment;
     std::vector<NativeExecutionRegionInput> inputs;
+    bool shared = false; // One native CTE producer; never copy its evaluation.
+};
+struct NativeRegionOutput {
+    uint32_t port = 0, node = 0;
 };
 struct NativeTaskRegion {
     std::vector<NativeExecutionRegionNode> nodes;
+    std::vector<NativeRegionOutput> outputs; // Empty: legacy single output from the last node.
 };
 bool is_native_region(const NativeTaskFragment &);
 NativeTaskRegion decode_native_region(const NativeTaskFragment &);
 NativeTaskFragment make_native_region(NativeTaskRegion, std::vector<NativeTaskSource>);
+NativeTaskFragment native_output_fragment(const NativeTaskFragment &, uint32_t port);
 uint32_t native_task_protocol(const NativeTaskFragment &fragment);
 void validate_native_task_fragment(const NativeTaskFragment &fragment);
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment);

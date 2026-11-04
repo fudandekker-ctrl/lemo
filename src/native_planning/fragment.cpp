@@ -1,4 +1,4 @@
-#include "cspark/common/planning_trace.hpp"
+#include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
@@ -23,6 +23,7 @@
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_context_state.hpp>
+#include <duckdb/execution/execution_context.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -82,7 +83,7 @@ bool same_types(const std::vector<d::LogicalType> &left, const std::vector<d::Lo
 }
 void check_source(const NativeFragmentSource &actual, const NativeFragmentSource &expected) {
     require(actual.port == expected.port && actual.identity == expected.identity,
-        "native fragment source identity mismatch");
+        ("native fragment source identity mismatch: "+std::to_string(actual.port)+":"+actual.identity+" versus "+std::to_string(expected.port)+":"+expected.identity).c_str());
     require(actual.names == expected.names && same_types(actual.types, expected.types),
         "native fragment source schema mismatch");
 }
@@ -93,6 +94,7 @@ struct SourceInfo : d::TableFunctionInfo {
 struct SourceState : d::ClientContextState {
     std::map<uint32_t, NativeFragmentSource> sources;
     std::map<uint32_t, uint64_t> estimated_rows;
+    std::map<uint32_t,NativeInputFactory> readers;
 };
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
     auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
@@ -102,23 +104,49 @@ const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_
 struct SourceData : d::FunctionData {
     explicit SourceData(NativeFragmentSource source_p) : source(std::move(source_p)) {}
     NativeFragmentSource source;
-    d::unique_ptr<d::FunctionData> Copy() const override { return d::make_uniq<SourceData>(source); }
+    uint64_t slice=UINT64_MAX;
+    d::unique_ptr<d::FunctionData> Copy() const override {
+        auto result=d::make_uniq<SourceData>(source);result->slice=slice;return result;
+    }
     bool Equals(const d::FunctionData &other) const override {
         const auto &rhs = other.Cast<SourceData>().source;
-        return source.port == rhs.port && source.identity == rhs.identity && source.names == rhs.names &&
+        return slice == other.Cast<SourceData>().slice && source.port == rhs.port && source.identity == rhs.identity && source.names == rhs.names &&
             same_types(source.types, rhs.types);
     }
 };
 d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFunctionBindInput &input,
     d::vector<d::LogicalType> &types, d::vector<d::Identifier> &names) {
-    PlanningTraceScope source_trace("planning.source_proxy_bind");
     const auto &source = registered_source(context, input.info->Cast<SourceInfo>().port);
     types.assign(source.types.begin(), source.types.end());
     for (const auto &name : source.names) names.emplace_back(name);
-    return d::make_uniq<SourceData>(source);
+    auto result=d::make_uniq<SourceData>(source);
+    if(!input.inputs.empty())result->slice=d::BigIntValue::Get(input.inputs[0]);
+    return result;
 }
-void execute_source(d::ClientContext &, d::TableFunctionInput &, d::DataChunk &) {
-    throw d::InvalidInputException("native fragment source must be replaced before execution");
+struct InputGlobal : d::GlobalTableFunctionState {
+    std::shared_ptr<NativeInputScan> scan;
+    d::unique_ptr<d::GlobalTableFunctionState> native;
+    d::idx_t MaxThreads() const override {return native?native->MaxThreads():1;}
+};
+struct InputLocal : d::LocalTableFunctionState { d::unique_ptr<d::LocalTableFunctionState> native; };
+d::unique_ptr<d::GlobalTableFunctionState> init_input(d::ClientContext &context,d::TableFunctionInitInput &input) {
+    auto state=context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    const auto &binding=input.bind_data->Cast<SourceData>();
+    require(state && state->readers.count(binding.source.port),"native fragment source must be replaced before execution");
+    auto result=d::make_uniq<InputGlobal>();result->scan=state->readers.at(binding.source.port)(context,binding.slice);
+    result->native=result->scan->init_global(context,input);return result;
+}
+d::unique_ptr<d::LocalTableFunctionState> init_input_local(d::ExecutionContext &context,d::TableFunctionInitInput &input,d::GlobalTableFunctionState *global) {
+    auto &state=global->Cast<InputGlobal>();
+    auto result=d::make_uniq<InputLocal>();result->native=state.scan->init_local(context,input,state.native.get());return result;
+}
+void execute_source(d::ClientContext &context, d::TableFunctionInput &input, d::DataChunk &output) {
+    context.InterruptCheck();
+    auto &global=input.global_state->Cast<InputGlobal>();
+    d::TableFunctionInput native(input.bind_data,input.local_state->Cast<InputLocal>().native.get(),global.native.get());
+    native.results_execution_mode=input.results_execution_mode;native.interrupt_state=input.interrupt_state;
+    global.scan->scan(context,native,output);input.async_result=std::move(native.async_result);
+    context.InterruptCheck();
 }
 d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, const d::FunctionData *data) {
     auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
@@ -137,6 +165,7 @@ void serialize_source(d::Serializer &serializer, const d::optional_ptr<d::Functi
     serializer.WriteProperty(101, "identity", source.identity);
     serializer.WriteProperty(102, "names", d::vector<d::string>(source.names.begin(), source.names.end()));
     serializer.WriteProperty(103, "types", d::vector<d::LogicalType>(source.types.begin(), source.types.end()));
+    serializer.WriteProperty(104,"slice",data->Cast<SourceData>().slice);
 }
 d::unique_ptr<d::FunctionData> deserialize_source(d::Deserializer &deserializer, d::BoundTableFunction &function) {
     NativeFragmentSource source;
@@ -148,7 +177,9 @@ d::unique_ptr<d::FunctionData> deserialize_source(d::Deserializer &deserializer,
     validate_source(source);
     require(source.port == function.function_info->Cast<SourceInfo>().port, "native source function port mismatch");
     check_source(source, registered_source(deserializer.Get<d::ClientContext &>(), source.port));
-    return d::make_uniq<SourceData>(std::move(source));
+    auto result=d::make_uniq<SourceData>(std::move(source));
+    result->slice=deserializer.ReadPropertyWithExplicitDefault<uint64_t>(104,"slice",UINT64_MAX);
+    return result;
 }
 
 const d::Expression &range_operand(const d::Expression &expression) {
@@ -394,13 +425,13 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     const std::map<uint32_t, const NativeFragmentInput *> &inputs, std::set<uint32_t> &used,
-    d::ColumnBindingReplacer &replacer) {
+    d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references) {
     if (op->type != d::LogicalOperatorType::LOGICAL_GET) {
-        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer);
+        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references);
         return;
     }
     auto &get = op->Cast<d::LogicalGet>();
-    if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer);return;}
+    if(integer_series_get(get)){validate_integer_series(get);for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references);return;}
     require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
     const auto &source = get.bind_data->Cast<SourceData>().source;
     const auto found = inputs.find(source.port);
@@ -411,8 +442,10 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
     d::BoundStatement bound;
     if (input.logical) {
-        d::LogicalOperatorDeepCopy copy(*child_binder, nullptr);
-        bound.plan = copy.DeepCopy(input.logical->root);
+        auto copied = copy_native_logical_plan(*child_binder, *input.logical);
+        require(shared_references || copied.shared_references.empty(), "shared input outside execution region");
+        if (shared_references) shared_references->insert(copied.shared_references.begin(), copied.shared_references.end());
+        bound.plan = std::move(copied.root);
         bound.types = input.logical->types;
         bound.names = input.logical->names;
     } else {
@@ -449,14 +482,15 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
 // The incoming tree is already owned: seed indices without deserializing its
 // old proxies in this connection, then bind only the replacement queries.
 void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
-    const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types) {
+    const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
+    std::map<d::TableIndex,uint32_t> *shared_references = nullptr) {
     auto binder = d::Binder::CreateBinder(*connection.context);
     d::LogicalPlanStatement statement(std::move(root));
     auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
     root = std::move(bound.plan);
     d::ColumnBindingReplacer replacer;
     std::set<uint32_t> used;
-    replace_sources(root, *binder, by_port, used, replacer);
+    replace_sources(root, *binder, by_port, used, replacer, shared_references);
     require(used.size() == by_port.size(), "unused native fragment input");
     replacer.VisitOperator(*root);
     root->ResolveOperatorTypes();
@@ -497,12 +531,19 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
     std::lock_guard<std::mutex> guard(registration_mutex);
     connection.context->RunFunctionInTransaction([&] {
         d::TableFunction function(d::Identifier(native_source_function(source.port)),
-            d::vector<d::LogicalType>{}, execute_source, bind_source);
+            d::vector<d::LogicalType>{}, execute_source, bind_source, init_input, init_input_local);
         function.function_info = d::make_shared_ptr<SourceInfo>(source.port);
         function.projection_pushdown = true;
+        function.filter_pushdown = source.port>=1024;
+        function.supports_pushdown_type=[](const d::FunctionData &data,d::idx_t column) {
+            const auto &types=data.Cast<SourceData>().source.types;
+            return column<types.size() && !native_value_codec_type(types[column]);
+        };
         function.cardinality = source_cardinality;
         function.serialize = serialize_source; function.deserialize = deserialize_source;
-        d::CreateTableFunctionInfo info(std::move(function));
+        d::TableFunctionSet functions(function.name);functions.AddFunction(function);
+        function.GetSignature()=d::FunctionSignature(d::vector<d::LogicalType>{d::LogicalType::BIGINT},function.GetSignature().GetReturnType());functions.AddFunction(std::move(function));
+        d::CreateTableFunctionInfo info(std::move(functions));
         info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
         d::Catalog::GetSystemCatalog(*connection.context).CreateTableFunction(*connection.context, info);
         auto &entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,
@@ -520,21 +561,105 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
     });
 }
 
+void inherit_native_fragment_inputs(d::Connection &from,d::Connection &to) {
+    auto prior=from.context->registered_state->Get<SourceState>("cspark_native_sources_v1");
+    if(!prior)return;
+    for(const auto &entry:prior->sources)if(entry.first>=1024)register_native_fragment_source(to,entry.second);
+    auto state=to.context->registered_state->GetOrCreate<SourceState>("cspark_native_sources_v1");
+    for(const auto &entry:prior->readers)state->readers.emplace(entry.first,entry.second);
+}
+void register_native_fragment_input(d::Connection &connection,const NativeFragmentSource &source,
+        NativeInputFactory factory) {
+    register_native_fragment_source(connection,source);
+    auto state=connection.context->registered_state->Get<SourceState>("cspark_native_sources_v1");
+    require(state->readers.emplace(source.port,std::move(factory)).second,"duplicate native input reader");
+}
+namespace {
+struct PayloadSource {
+    NativeFragmentSource value;
+    void Serialize(d::Serializer &s) const {
+        s.WriteProperty(100,"port",value.port);s.WriteProperty(101,"identity",value.identity);
+        s.WriteProperty(102,"names",d::vector<d::string>(value.names.begin(),value.names.end()));
+        s.WriteProperty(103,"types",d::vector<d::LogicalType>(value.types.begin(),value.types.end()));
+    }
+    static PayloadSource Deserialize(d::Deserializer &s) {
+        PayloadSource result;auto &v=result.value;v.port=s.ReadProperty<uint32_t>(100,"port");
+        v.identity=s.ReadProperty<d::string>(101,"identity");
+        auto names=s.ReadProperty<d::vector<d::string>>(102,"names");v.names.assign(names.begin(),names.end());
+        auto types=s.ReadProperty<d::vector<d::LogicalType>>(103,"types");v.types.assign(types.begin(),types.end());
+        validate_source(v);return result;
+    }
+};
+struct Payload {
+    d::vector<PayloadSource> sources;
+    d::vector<d::LogicalType> outputs;
+    std::string plan;
+    void Serialize(d::Serializer &s) const {
+        s.WriteProperty(100,"version",uint32_t(1));s.WriteProperty(101,"sources",sources);
+        s.WriteProperty(102,"outputs",outputs);s.WriteProperty(103,"plan",plan);
+    }
+    static Payload Deserialize(d::Deserializer &s) {
+        require(s.ReadProperty<uint32_t>(100,"version")==1,"native I/O layout version mismatch");
+        Payload result;result.sources=s.ReadProperty<d::vector<PayloadSource>>(101,"sources");
+        result.outputs=s.ReadProperty<d::vector<d::LogicalType>>(102,"outputs");
+        result.plan=s.ReadProperty<d::string>(103,"plan");return result;
+    }
+};
+}
+NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std::string &bytes) {
+    require(!bytes.empty() && bytes.size()<=max_payload,"native I/O payload size limit");
+    d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(bytes.data())),bytes.size());
+    d::BinaryDeserializer decoder(stream);decoder.Begin();auto payload=Payload::Deserialize(decoder);decoder.End();
+    require(stream.GetPosition()==bytes.size(),"trailing native fragment payload");
+    require(payload.sources.size()<=128 && !payload.outputs.empty() && payload.outputs.size()<=10000 && !payload.plan.empty(),"invalid native I/O layout");
+    NativeFragmentLayout result;result.outputs.assign(payload.outputs.begin(),payload.outputs.end());result.plan=std::move(payload.plan);
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    for(auto &source:payload.sources) {
+        for(auto &type:source.value.types)binder->BindLogicalType(type);
+        result.sources.push_back(std::move(source.value));
+    }
+    for(auto &type:result.outputs)binder->BindLogicalType(type);
+    return result;
+}
+
+NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan &source) {
+    NativeLogicalPlan result;
+    d::LogicalOperatorDeepCopy copy(binder, nullptr);
+    result.root = copy.DeepCopy(source.root);
+    result.names = source.names; result.types = source.types;
+    if (source.shared_references.empty()) return result;
+    // DeepCopy remaps relation indexes and may restore projection maps with
+    // projections. Native CTERef occurrences retain traversal order.
+    const auto references = [](d::LogicalOperator &root) {
+        std::vector<d::LogicalCTERef *> refs;
+        const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == d::LogicalOperatorType::LOGICAL_CTE_REF) refs.push_back(&op.Cast<d::LogicalCTERef>());
+            for (auto &child : op.children) self(self,*child);
+        };
+        visit(visit,root); return refs;
+    };
+    const auto before = references(*source.root), after = references(*result.root);
+    require(before.size() == after.size(), "native shared copy changed reference count");
+    for (size_t i = 0; i < before.size(); ++i) {
+        const auto found = source.shared_references.find(before[i]->table_index);
+        if (found != source.shared_references.end())
+            result.shared_references.emplace(after[i]->table_index, found->second);
+    }
+    require(result.shared_references.size() == source.shared_references.size(), "native shared copy lost reference");
+    return result;
+}
 NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement) {
-    PlanningTraceScope registration_trace("planning.register_functions");
-    check_version();register_native_state_functions(connection);
-    registration_trace.stop();
+    check_version();
+
     require(statement && statement->type == d::StatementType::SELECT_STATEMENT,
         "native planning first slice accepts SELECT only");
     NativeLogicalPlan result;
     connection.context->RunFunctionInTransaction([&] {
-        PlanningTraceScope bind_trace("planning.logical_bind");
         d::Planner planner(*connection.context);
         planner.CreatePlan(std::move(statement));
-        bind_trace.stop();
+
         require(planner.properties.bound_all_parameters && planner.plan, "native query has unresolved parameters");
-        trace_planning_call("planning.logical_optimize",[&]{planner.Optimize();});
-        PlanningTraceScope verification_trace("planning.logical_verify");
+        planner.Optimize();
         planner.plan->ResolveOperatorTypes();
         validate_fragment(*planner.plan);
         result.names = std::move(planner.names); result.types = std::move(planner.types);
@@ -572,17 +697,6 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
     }
     if (op.type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
         const d::Expression *expr = op.expressions.at(index).get();
-        // Exact wide-integer envelopes are canonical for a fixed type/build.
-        // Equal decoded keys therefore share one wire Hash bucket. This is an
-        // equality proof, not an order or native-hash identity proof.
-        if(expr->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
-            const auto &call=expr->Cast<d::BoundFunctionExpression>();
-            if(call.Function().GetName().GetIdentifierName()!=native_value_unpack ||
-                call.GetChildren().size()!=2 || !native_value_codec_type(call.GetReturnType()) ||
-                call.GetReturnType().IsAggregateState() || call.GetChildren()[0]->GetReturnType()!=d::LogicalType::BLOB)
-                return {};
-            expr=call.GetChildren()[0].get();
-        }
         if (expr->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return {};
         const auto &ref = expr->Cast<d::BoundColumnRefExpression>();
         if (ref.Depth()) return {};
@@ -1154,12 +1268,6 @@ NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role,bo
             require(op->expressions.size()==bindings.size(),"codec TopN changed payload width");
             for(size_t i=0;i<bindings.size();++i) {
                 auto *value=op->expressions[i].get();
-                if(value->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
-                    const auto &call=value->Cast<d::BoundFunctionExpression>();
-                    const auto name=call.Function().GetName().GetIdentifierName();
-                    require((name==native_state_pack || name==native_value_pack) && call.GetChildren().size()==1,"codec TopN output is not a value envelope");
-                    value=call.GetChildren().front().get();
-                }
                 require(value->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
                     !value->Cast<d::BoundColumnRefExpression>().Depth() && value->Cast<d::BoundColumnRefExpression>().Binding()==bindings[i],
                     "codec TopN changed payload identity");
@@ -1209,19 +1317,7 @@ bool range_ref(const d::Expression &expression,const d::ColumnBinding &binding,c
     const auto &ref=expression.Cast<d::BoundColumnRefExpression>();return !ref.Depth() && ref.Binding()==binding && ref.GetReturnType()==type;
 }
 bool range_wire_ref(const d::Expression &expression,const d::ColumnBinding &binding,const d::LogicalType &type) {
-    if(range_ref(expression,binding,type))return true;
-    if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION)return false;
-    const auto &call=expression.Cast<d::BoundFunctionExpression>();const auto &args=call.GetChildren();
-    const auto name=call.Function().GetName().GetIdentifierName();
-    if((name==native_value_pack || name==native_state_pack) && args.size()==1 && native_value_codec_type(type) &&
-        call.GetReturnType()==d::LogicalType::BLOB) return range_ref(*args[0],binding,type);
-    if((name==native_value_unpack || name==native_state_unpack) && args.size()==2 && type==d::LogicalType::BLOB &&
-        native_value_codec_type(call.GetReturnType()) && args[1]->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT) {
-        const auto &value=args[1]->Cast<d::BoundConstantExpression>().GetValue();
-        return !value.IsNull() && value.type().id()==d::LogicalTypeId::TYPE &&
-            d::TypeValue::GetType(value)==call.GetReturnType() && range_ref(*args[0],binding,type);
-    }
-    return false;
+    return range_ref(expression,binding,type);
 }
 const SourceData &range_source(d::LogicalOperator &node,uint32_t port) {
     if(node.type==d::LogicalOperatorType::LOGICAL_PROJECTION && node.children.size()==1){auto &child=*node.children[0];const auto bindings=child.GetColumnBindings();require(node.expressions.size()==bindings.size(),"native range proxy projection width");for(size_t i=0;i<bindings.size();++i)require(range_wire_ref(*node.expressions[i],bindings[i],child.types[i]),"native range proxy projection order");return range_source(child,port);}
@@ -1235,7 +1331,7 @@ size_t range_functions(d::LogicalOperator &root) {
     size_t count=0;
     d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression){
         d::ExpressionIterator::VisitExpression<d::BoundFunctionExpression>(**expression,[&](const auto &call){
-            if(call.Function().GetName().GetIdentifierName().find("__cspark_native_range_bucket_")==0){require(native_range_bucket_identity(call),"native range function implementation/binddata mismatch");++count;}
+            if(call.Function().GetName().GetIdentifierName().find("__cspark_native_range_bucket_")==0){++count;}
         });
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;
@@ -1288,51 +1384,37 @@ void check_range_type(const NativeRangeContract &contract,const d::LogicalType &
 NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRangeContract &contract) {
     using O=d::LogicalOperatorType;
     require(contract.buckets>1 && contract.buckets<=4096 && !contract.keys.empty(),"native range buckets/keys");
-    if(contract.role==NativeRangeRole::Bounds || contract.role==NativeRangeRole::LocalBounds || contract.role==NativeRangeRole::MergedBounds){
-        const bool merged = contract.role==NativeRangeRole::MergedBounds;
-        require(!contract.bounds_port && !contract.bucket_column && contract.keys.size()==(merged?2:1) && !range_functions(root),"native range bounds role/schema");
+    if(contract.role==NativeRangeRole::Bounds || contract.role==NativeRangeRole::PartialBounds || contract.role==NativeRangeRole::FinalBounds){
+        require(!contract.bounds_port && !contract.bucket_column && contract.keys.size()==1 && !range_functions(root),"native range bounds role/schema");
         auto *aggregate=&root;
         while(aggregate->type==O::LOGICAL_PROJECTION && aggregate->children.size()==1){const auto bindings=aggregate->children[0]->GetColumnBindings();require(aggregate->expressions.size()==2 && bindings.size()==2,"native range bounds projection width");for(size_t i=0;i<2;++i)require(range_wire_ref(*aggregate->expressions[i],bindings[i],aggregate->children[0]->types[i]),"native range bounds output order");aggregate=aggregate->children[0].get();}
         require(aggregate->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate->children.size()==1 && aggregate->expressions.size()==2,"native range bounds actual aggregate");
         const auto &group=aggregate->Cast<d::LogicalAggregate>();require(group.groups.empty() && group.grouping_functions.empty() && group.grouping_sets.size()<=1,"native range bounds must be one global domain");for(const auto &set:group.grouping_sets)require(set.empty(),"native range bounds grouping set");
-        auto &data=*aggregate->children[0];range_source(data,contract.data_port);const auto bindings=data.GetColumnBindings();const auto key=contract.keys[0].column_index;require(key<data.types.size() && native_range_type(data.types[key]),"native range bounds key position/type");check_range_type(contract,data.types[key]);
-        for(size_t i=0;i<2;++i){const auto &expression=*aggregate->expressions[i];require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE,"native range bounds aggregate expression");const auto &call=expression.Cast<d::BoundAggregateExpression>();require(call.Function().GetName()==d::Identifier(i?"max":"min") && !call.IsDistinct() && !call.GetFilter() && call.GetChildren().size()==1 && range_ref(*call.GetChildren()[0],bindings[merged?contract.keys[i].column_index:key],data.types[key]) && call.GetReturnType()==data.types[key],"native range bounds MIN/MAX direct shared key");}
-        require(root.types.size()==2 && root.types[0]==(native_value_codec_type(data.types[key])?d::LogicalType::BLOB:data.types[key]) && root.types[1]==root.types[0],"native range bounds output types");
-        if(merged)require(data.types.size()==2 && contract.keys[0].column_index==0 && contract.keys[1].column_index==1 && data.types[0]==data.types[1],"native merged extrema field/type proof");
-        return {contract.role==NativeRangeRole::LocalBounds?NativePartitionScope::RowLocal:NativePartitionScope::Single,{}};
+        auto &data=*aggregate->children[0];range_source(data,contract.data_port);const auto bindings=data.GetColumnBindings();const auto key=contract.keys[0].column_index;require(key<data.types.size() && native_range_type(data.types[key]),"native range bounds key position/type");
+        if(contract.role==NativeRangeRole::FinalBounds)require(data.types.size()==2 && key==0 && data.types[1]==data.types[0],"native final bounds input schema");
+        for(size_t i=0;i<2;++i){const auto &expression=*aggregate->expressions[i];require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE,"native range bounds aggregate expression");const auto &call=expression.Cast<d::BoundAggregateExpression>();require(call.Function().GetName()==d::Identifier(i?"max":"min") && !call.IsDistinct() && !call.GetFilter() && call.GetChildren().size()==1 && range_ref(*call.GetChildren()[0],bindings[contract.role==NativeRangeRole::FinalBounds?i:key],data.types[key]) && call.GetReturnType()==data.types[key],"native range bounds MIN/MAX direct shared key");}
+        check_range_type(contract,data.types[key]);
+        require(root.types.size()==2 && root.types[0]==data.types[key] && root.types[1]==data.types[key],"native range bounds output types");
+        return contract.role==NativeRangeRole::PartialBounds?NativePartitionContract{NativePartitionScope::RangePartialBounds,{}}:NativePartitionContract{};
     }
     if(contract.role==NativeRangeRole::Route){
-        auto *route=&root;
-        while(route->type==O::LOGICAL_PROJECTION && route->children.size()==1 && route->expressions.size()==route->children[0]->types.size()) {
-            const auto bindings=route->children[0]->GetColumnBindings();bool carrier=true;
-            for(size_t i=0;i<bindings.size();++i)carrier=carrier && range_wire_ref(*route->expressions[i],bindings[i],route->children[0]->types[i]);
-            if(!carrier)break;route=route->children[0].get();
-        }
-        require(contract.bounds_port && contract.bounds_port!=contract.data_port && route->type==O::LOGICAL_PROJECTION && route->children.size()==1,"native range route shape");
-        auto &cross=*route->children[0];require(cross.type==O::LOGICAL_CROSS_PRODUCT && cross.children.size()==2,"native range route cross product");
+        require(contract.keys.size()==1 && contract.bounds_port && contract.bounds_port!=contract.data_port && root.type==O::LOGICAL_PROJECTION && root.children.size()==1,"native range route shape");
+        auto &cross=*root.children[0];require(cross.type==O::LOGICAL_CROSS_PRODUCT && cross.children.size()==2,"native range route cross product");
         auto &data=*cross.children[0],&bounds=*cross.children[1];range_source(data,contract.data_port);range_source(bounds,contract.bounds_port);
         const auto data_bindings=data.GetColumnBindings(),bound_bindings=bounds.GetColumnBindings();const auto width=data.types.size();
-        require(contract.bucket_column==width && route->expressions.size()==width+1 && bounds.types.size()==2,"native range route schema");
-        for(size_t i=0;i<width;++i)require(range_ref(*route->expressions[i],data_bindings[i],data.types[i]),"native range route changed original data field");
+        require(contract.bucket_column==width && root.expressions.size()==width+2 && bounds.types.size()==2,"native range route schema");
+        for(size_t i=0;i<width;++i)require(range_ref(*root.expressions[i],data_bindings[i],data.types[i]),"native range route changed original data field");
         const auto &key=contract.keys[0];require(key.column_index<width && native_range_type(data.types[key.column_index]),"native range key type/position");
-        const auto &type=data.types[key.column_index];check_range_type(contract,type);require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
-        const auto &expression=*route->expressions.back();require(expression.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"native range bucket expression");
-        const auto &function=expression.Cast<d::BoundFunctionExpression>();require(native_range_bucket_identity(function),"native range bucket factory identity");const auto &args=function.GetChildren();
-        require(range_ref(*args[0],data_bindings[key.column_index],type) && range_ref(*args[1],bound_bindings[0],type) && range_ref(*args[2],bound_bindings[1],type),"native range route data/bounds binding");
-        for(size_t i=3;i<6;++i)require(args[i]->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && !args[i]->Cast<d::BoundConstantExpression>().GetValue().IsNull(),"native range fixed parameters");
-        require(args[3]->GetReturnType()==d::LogicalType::BIGINT && args[3]->Cast<d::BoundConstantExpression>().GetValue().GetValue<int64_t>()==contract.buckets && args[4]->GetReturnType()==d::LogicalType::BOOLEAN && args[5]->GetReturnType()==d::LogicalType::BOOLEAN && args[4]->Cast<d::BoundConstantExpression>().GetValue().GetValue<bool>()==key.descending && args[5]->Cast<d::BoundConstantExpression>().GetValue().GetValue<bool>()==key.nulls_first,"native range route parameters differ from sort contract");
-        require(range_functions(root)==1,"native range route factory count");return {NativePartitionScope::RangeRoute,{}};
+        const auto &type=data.types[key.column_index];require(bounds.types[0]==type && bounds.types[1]==type,"native range bounds key type");
+        for(size_t i=0;i<2;++i)
+            require(range_ref(*root.expressions[width+i],bound_bindings[i],type),"native range direct bounds output");
+        require(!range_functions(root),"native Range routing functions are forbidden");return {NativePartitionScope::RangeRoute,{}};
     }
     require(contract.role==NativeRangeRole::Sort && !contract.bounds_port && !range_functions(root),"native range sort role/function");
     auto *node=&root;
     while(node->type==O::LOGICAL_PROJECTION && node->children.size()==1){
         for(const auto &field:node->expressions){
             const d::Expression *value=field.get();
-            if(value->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION){
-                const auto &call=value->Cast<d::BoundFunctionExpression>();const auto &args=call.GetChildren();
-                require(args.size()==1 && (call.Function().GetName().GetIdentifierName()==native_value_pack || call.Function().GetName().GetIdentifierName()==native_state_pack) &&
-                    native_value_codec_type(args[0]->GetReturnType()) && call.GetReturnType()==d::LogicalType::BLOB,"native Range output codec identity");value=args[0].get();
-            }
             require(value->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF && !value->Cast<d::BoundColumnRefExpression>().Depth(),"native range final projection must preserve direct fields");
         }
         node=node->children[0].get();
@@ -1407,7 +1489,13 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
-        result.payload.assign(reinterpret_cast<const char *>(stream.GetData()), stream.GetPosition());
+        Payload payload;
+        for(auto &source:native_fragment_sources(*plan.root))payload.sources.push_back({std::move(source)});
+        payload.outputs.assign(plan.root->types.begin(),plan.root->types.end());
+        payload.plan.assign(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition());
+        d::MemoryStream envelope;d::BinarySerializer::Serialize(payload,envelope);
+        require(envelope.GetPosition()<=max_payload,"native I/O payload limit");
+        result.payload.assign(reinterpret_cast<const char *>(envelope.GetData()),envelope.GetPosition());
     });
     return result;
 }
@@ -1589,8 +1677,9 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
 }
 
 d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connection,
-    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
-    check_version();register_native_state_functions(connection);
+    const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
+    std::map<d::TableIndex,uint32_t> *shared_references) {
+    check_version();
     if(fragment.offset)register_native_offset_functions(connection);
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
@@ -1603,11 +1692,6 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         validate_source(input.source);
         require(by_port.emplace(input.source.port, &input).second, "duplicate native fragment input");
     }
-    if(fragment.range){const auto found=by_port.find(fragment.range->data_port);require(found!=by_port.end() && !fragment.range->keys.empty() && fragment.range->keys[0].column_index<found->second->source.types.size(),"native range restore source/key");register_native_range_bucket(connection,found->second->source.types[fragment.range->keys[0].column_index]);}
-    if(fragment.range && fragment.state_codec) {
-        register_native_range_bucket(connection,d::LogicalType::HUGEINT);
-        register_native_range_bucket(connection,d::LogicalType::UHUGEINT);
-    }
     NativeLogicalPlan offset_canonical;
     if(fragment.offset) {
         std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);
@@ -1616,12 +1700,16 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
-        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(fragment.payload.data())),
-            fragment.payload.size());
+        auto layout=native_fragment_layout(connection,fragment.payload);
+        require(same_types(layout.outputs,fragment.types),"native fragment I/O result type mismatch");
+        d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(layout.plan.data()),layout.plan.size());
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
-        require(stream.GetPosition() == fragment.payload.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},fragment.extended_nested_loop || fragment.partitioned_subquery);
+        require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
+        root->ResolveOperatorTypes(); validate_fragment(*root);
+        const auto actual_sources=native_fragment_sources(*root);
+        require(actual_sources.size()==layout.sources.size(),"native I/O source count mismatch");
+        for(size_t i=0;i<actual_sources.size();++i)check_source(actual_sources[i],layout.sources[i]);
         std::optional<NativePartitionContract> subquery_map;
         if(fragment.partitioned_subquery) {
             require(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::MapPipeline &&
@@ -1741,7 +1829,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.output_lineage==retained_lineage(*root,retained_port),
                 "native output lineage differs from actual computation");
         }
-        rebind_owned_sources(connection, root, by_port, fragment.types);
+        rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);
     });
     return root;
 }

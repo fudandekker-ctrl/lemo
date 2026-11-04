@@ -14,6 +14,28 @@ function(cspark_module name)
   target_include_directories(${name} PUBLIC include)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic)
 endfunction()
+# PRIVATE static-library dependencies remain link-only requirements. Check the
+# compile interface separately without weakening the actual link-graph guards.
+function(cspark_forbid_public_dependencies target)
+  set(pending ${target})
+  set(visited "")
+  while(pending)
+    list(POP_FRONT pending current)
+    if(current IN_LIST visited OR NOT TARGET "${current}")
+      continue()
+    endif()
+    list(APPEND visited "${current}")
+    if(current IN_LIST ARGN)
+      message(FATAL_ERROR "${target} must not publicly expose ${current}")
+    endif()
+    get_target_property(dependencies "${current}" INTERFACE_LINK_LIBRARIES)
+    foreach(dependency IN LISTS dependencies)
+      if(NOT dependency MATCHES "^[$]<LINK_ONLY:")
+        list(APPEND pending "${dependency}")
+      endif()
+    endforeach()
+  endwhile()
+endfunction()
 option(BUILD_TESTING "Build cspark tests" ON)
 option(CSPARK_SCRIPT_TESTS_ONLY "Register script checks without engine dependencies" OFF)
 if(CSPARK_SCRIPT_TESTS_ONLY)
@@ -53,7 +75,7 @@ if(NOT APPLE)
   target_link_libraries(cspark_storage_base PRIVATE OpenSSL::Crypto)
 endif()
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
-target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_storage_base cspark_transport)
+target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_transport PRIVATE cspark_storage_base)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp
   src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp
   src/plan/physical_reuse.cpp src/plan/physical_optimization.cpp)
@@ -73,11 +95,12 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp src/native_planning/physical.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
+  src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
-target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
+target_link_libraries(cspark_storage PUBLIC cspark_executor PRIVATE cspark_storage_base)
 
 # Optional distributed choices depend only on owned plan contracts.
 cspark_module(cspark_physical_optimizer src/optimizer/broadcast.cpp src/optimizer/exchange_reuse.cpp
@@ -90,25 +113,28 @@ target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVA
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/server.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
-target_link_libraries(cspark_worker PUBLIC cspark_result cspark_worker_client cspark_storage cspark_duckdb_planning cspark_cluster_client)
-cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
+target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
+  PRIVATE cspark_result cspark_storage cspark_duckdb_planning cspark_cluster_client)
+cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp
+  src/master/planning/physical_fragment.cpp src/master/planning/physical_regions.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
   src/master/planning/physical_adaptive.cpp src/master/planning/adaptive_compilation.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
   src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/dag_scheduler.cpp
   src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp
   src/master/recovery/execution_context.cpp)
-target_link_libraries(cspark_master PUBLIC cspark_result cspark_master_planning cspark_worker_client cspark_executor)
+target_link_libraries(cspark_master PUBLIC cspark_master_planning
+  PRIVATE cspark_result cspark_worker_client cspark_executor)
 
 cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp src/catalog/metadata_rpc_client.cpp src/catalog/metadata_wire.cpp)
 target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transport)
 
 # Metadata, table-format adapters and existing transaction implementation.
 cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_rpc.cpp)
-target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport cspark_storage_base PRIVATE SQLite::SQLite3)
+target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport PRIVATE cspark_storage_base SQLite::SQLite3)
 cspark_module(cspark_table src/table/scan.cpp src/table/internal.cpp src/table/hdfs_fileio.cpp src/table/table.cpp
   src/table/iceberg_references.cpp src/table/iceberg_data.cpp src/table/iceberg_write.cpp src/table/iceberg_metadata.cpp)
 target_link_libraries(cspark_table PUBLIC cspark_catalog cspark_plan cspark_storage)
@@ -118,7 +144,9 @@ target_link_libraries(cspark_transaction PUBLIC cspark_table)
 # Current cross-role convenience entry points, not role-owned services.
 cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp src/cli/worker_host.cpp)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
-target_link_libraries(cspark_entry PUBLIC cspark_physical_optimizer cspark_master cspark_transaction cspark_metadata_client cspark_duckdb_planning cspark_worker)
+# Public CLI headers expose planning values/native compilation, never role services.
+target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning
+  PRIVATE cspark_physical_optimizer cspark_master cspark_transaction cspark_metadata_client cspark_worker)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)
 target_compile_options(cspark PRIVATE -Wall -Wextra -Wpedantic)
@@ -159,6 +187,12 @@ cspark_forbid_dependencies(cspark_worker cspark_frontend_runtime cspark_master c
 cspark_forbid_dependencies(cspark_catalog cspark_frontend_runtime cspark_master cspark_worker cspark_table cspark_transaction cspark_executor cspark_entry)
 cspark_forbid_dependencies(cspark_transaction cspark_frontend_runtime cspark_master cspark_worker cspark_entry)
 
+cspark_forbid_public_dependencies(cspark_entry cspark_master cspark_worker cspark_transaction
+  cspark_metadata_client cspark_physical_optimizer cspark_catalog cspark_table cspark_result cspark_storage cspark_executor cspark_cluster_client)
+cspark_forbid_public_dependencies(cspark_master cspark_worker_client cspark_result cspark_executor)
+cspark_forbid_public_dependencies(cspark_worker cspark_duckdb_planning cspark_master_planning
+  cspark_plan cspark_result cspark_storage cspark_cluster_client)
+
 include(CTest)
 set(CSPARK_S3_TEST_PYTHON "" CACHE FILEPATH "Pinned Python with grpcio/Protobuf and integration fixtures")
 set(CSPARK_ICEBERG_FIXTURE "" CACHE PATH "Generated Iceberg integration fixture directory")
@@ -198,7 +232,8 @@ if(BUILD_TESTING)
   set_tests_properties(worker_node PROPERTIES TIMEOUT 30)
   add_executable(worker_execution_test tests/worker/execution_contract_test.cpp
     tests/worker/execution_native_contracts.cpp tests/worker/execution_input_contracts.cpp
-    tests/worker/execution_output_contracts.cpp tests/worker/execution_shuffle_contracts.cpp)
+    tests/worker/execution_output_contracts.cpp tests/worker/execution_shuffle_contracts.cpp
+    tests/worker/result_store_contracts.cpp)
   target_link_libraries(worker_execution_test PRIVATE cspark_worker cspark_entry)
   add_test(NAME worker_execution COMMAND worker_execution_test)
   set_tests_properties(worker_execution PROPERTIES TIMEOUT 30)

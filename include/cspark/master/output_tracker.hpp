@@ -1,6 +1,5 @@
 #pragma once
 #include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/aqe_telemetry.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/resources.hpp"
 #include <tuple>
@@ -40,7 +39,7 @@ public:
     const Materialization *materialization(uint32_t stage) const;
     // Extends read lifetime only. An old snapshot is not evidence of current validity.
     std::shared_ptr<const Materialization> materialization_snapshot(uint32_t stage) const;
-    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<SelectedTaskOutput> stage_outputs(uint32_t stage) const;
     // Requires a complete Stage; use selected() to inspect partial selections.

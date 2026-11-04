@@ -115,8 +115,6 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
     rejects([&] { restored.register_selected(replacement); });
 }
 
-
-
 void tracker_table_handoff() {
     auto plan=cspark::test::native_partitioned_scan({"/tmp/source"},1);
     auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
@@ -131,26 +129,6 @@ void tracker_table_handoff() {
     rejects([&]{tracker.block({stage.id,manifest.identity.task_id,0,0});});
 }
 
-}
-void adaptive_diagnostic_contract() {
-    AdaptiveDiagnostics candidate;
-    candidate.record(AdaptivePhase::Candidate,AdaptiveOutcome::Selected,AdaptiveRule::Coalesce);
-    std::ostringstream candidate_json;candidate.write(candidate_json);
-    check(candidate_json.str().find("\"rule\":\"coalesce\"")!=std::string::npos);
-    check(candidate_json.str().find("skew")==std::string::npos && candidate_json.str().find("broadcast")==std::string::npos);
-    AdaptiveDiagnostics off(false,1);off.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);
-    check(off.events().empty() && !off.count(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled));
-    AdaptiveDiagnostics zero(true,0);zero.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);
-    check(zero.events().empty() && zero.omitted()==1 && zero.count(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled)==1);
-    AdaptiveDiagnostics log(true,1);log.context(7,2);
-    {AdaptiveDiagnostics::Scope scope(&log,AdaptivePhase::Activation);scope.complete();}
-    check(log.events().size()==1 && log.omitted()==1 && log.count(AdaptivePhase::Activation,AdaptiveOutcome::Completed)==1);
-    check(log.events()[0].stage==7 && log.events()[0].revision==2);
-    rejects([&]{AdaptiveDiagnostics::Scope scope(&log,AdaptivePhase::OutputInstall);throw std::runtime_error("test install failure");});
-    check(log.count(AdaptivePhase::OutputInstall,AdaptiveOutcome::Failed)==1 && !log.count(AdaptivePhase::OutputInstall,AdaptiveOutcome::Completed));
-    {AdaptiveDiagnostics::Scope scope(&log,AdaptivePhase::Record);}
-    check(log.count(AdaptivePhase::Record,AdaptiveOutcome::Stopped)==1);
-    std::ostringstream out;log.write(out);check(out.str().find("\"advisory\":true")!=std::string::npos && out.str().find("failed")!=std::string::npos);
 }
 
 void native_range_contracts() {
@@ -184,11 +162,8 @@ void native_range_contracts() {
     for(auto &input:bad.stages[2].tasks[0].inputs)input.producer->stage_id=5;bad.stages[2].tasks[0].input_ports[0].exchange=5;rejects([&]{validate_plan(bad);});
 }
 
-
-
 int main() {
     try {
-
 
         check(coalesce_shuffle_boundaries({10,0,90,20,0},100,0) == std::vector<uint32_t>({0,3,5}));
         check(coalesce_shuffle_boundaries({0,0,0},100,0) == std::vector<uint32_t>({0,3}));
@@ -196,7 +171,7 @@ int main() {
         check(coalesce_shuffle_boundaries({64,1,64},64,2) == std::vector<uint32_t>({0,1,3}));
         check(coalesce_shuffle_boundaries({64,1},64,2) == std::vector<uint32_t>({0,2}));
         rejects([&] { coalesce_shuffle_boundaries({1},0,0); });
-        adaptive_diagnostic_contract();
+
         native_range_contracts();
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};

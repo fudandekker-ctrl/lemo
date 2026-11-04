@@ -4,8 +4,6 @@
 #include "cspark/master/planning.hpp"
 
 namespace cspark {
-class AqeTelemetry;
-class ControlTimings;
 struct Materialization;
 struct AdaptivePhysicalPlan;
 struct AdaptiveOptimizationOptions;
@@ -20,8 +18,7 @@ public:
     std::optional<AdaptivePlanRevision> select_and_append(const ExecutionPlan &current,
         uint32_t stage, const Materialization &source, const Materialization *secondary,
         const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
-        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
-        AqeTelemetry *telemetry = nullptr, ControlTimings *control = nullptr);
+        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit);
 private:
     std::string query_, original_sha256_;
     std::shared_ptr<const ExecutionPlanSnapshot> current_state_, previous_state_;

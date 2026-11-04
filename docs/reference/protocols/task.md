@@ -2,9 +2,9 @@
 
 Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
 
-Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
+Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v55（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v56（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -18,21 +18,27 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v55 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
-| Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
+| Task | v56 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Remote | v9 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 55 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 56 / Remote 9；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
 未知能力必须拒绝。此兼容检查不等于一般混合版本滚动部署验收。
 
-下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote8类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
+下文逐版条目中的Remote7描述其引入时基线；当前匹配网络采用Remote9类型化交接，仍保原Attempt和输出权威，不混用旧RPC。
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
 计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或Worker接纳缓存；独立片段的公开编解码和网络入口仍完整校验。
+
+### Remote9 广播对象
+
+`RemoteTask.broadcasts`（protobuf 字段 9）携带完整 BroadcastObject：逻辑 id、不可变 version、消费 port、Schema 和有序块引用（input、生产 TaskIdentity/incarnation、输出 port/partition）。对象内容、大小和摘要的版本证明独立于 RemoteFile 位置；更换生产 Attempt 必须更换 version，重路由输入索引或更换同内容地址不改变 version。对象覆盖必须与整个消费端口的非空输入及 Schema 一致，空域仍携带 Schema，重复出现不得省略。所有缓存资格都须被对象覆盖；仍保留 Remote7/8 历史解码及低层独立块测试适配；当前 master 派发完整对象，当前 Worker 拒绝缺少对象的逐块广播接纳，以免绕过对象退役。
+
+文本 Remote9 在 Remote8 空 `native_write` 槽后增加 `broadcast_objects`，纳入同 Attempt 规范内容；本地 snapshot、文本和 protobuf 均保留对象。注册 Worker 当前要求 Remote9；独立客户端对对象请求检查 Remote9 能力，旧端不能静默忽略对象合同。无广播对象的文本仍可用其既有最低版本。对象身份与驻留/退役的职责由[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)维护。
 
 ## 身份与发布
 
@@ -61,6 +67,10 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 格式37要求 Task47；带原生 codec 的格式38要求 Task48。复用 MapPipeline scope 的 `probe_port/build_ports` 布局，保留闭合树实际包含的 subqueries、composition、window、values 等功能标志；去相关后的普通 Left Join/敏感聚合闭合区域不伪造 subqueries 标志。禁止 join_keys、TopN/Range 元数据、Hash 键、Broadcast 二元角色或输出 lineage 混用。codec 标志必须与格式38严格一致，所有来源恰好具有一个 probe 或完整 build 角色。
 
 该格式不借用格式22的普通 map-join lowering。Worker 从真实原生树重证唯一 row-local probe、来源不越域重读、完整 build 覆盖、确定性及保留外层行的 Join 方向；字段、codec 和 Delim 域仍逐项检查。旧格式15的 Single 约束、旧格式22的 join_keys 及功能限制不变；新叶嵌入 region 时提升整个 Task 的最低能力，低版本 Worker 在派发前拒绝。
+
+## 局部分组能力
+
+无状态局部分组使用原生格式46/Task56/scope19 `PartialGroups`，与主线已发布的 Task41 内部嵌套存储、scope18 `RangePartialBounds` 分开。Worker 恢复时仍证明单来源、普通非空完整分组、无聚合调用和逐行输入，不能沿旧格式接纳新能力。
 
 ## RangeSort 输出字段证明
 
@@ -162,25 +172,23 @@ Task v9 只接受格式 3；更改版本号冒充 v6/v7/v8 拒绝，旧片段仍
 HashAggregate 或全局 Single 完整域。Worker 从真实图的 EXPORT_STATE 聚合重新推导
 作用域，不能用普通最终标量聚合冒充局部状态。
 
-STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），发送和接收端均由真实聚合组键/输入来源证明完整域；显式 Partial/Merge/Final 才沿 PartialAggregate 作用域执行。该语义修正与新值 codec 同属 native-2 构建，未新增 Task 字段或优化规则。
+STATE_EXPORT 描述原生函数结果类型，不独立授权分布式 Partial。已选 CompleteAggregate 的导出聚合仍声明 HashAggregate（无组为 Single），两端由真实聚合组键/输入来源证明完整域；显式 Partial/Final 才允许局部状态，Final 原生片段内合并并计算最终值。
 
-公共 Schema 的状态列为 BLOB，组键仍保留原类型。状态值以
-`CSPARK_STATE_1:`、固定 `native_fragment_build_id` 和分隔符开头，之后为 DuckDB
-BinarySerializer 编码的状态类型签名及值。单状态序列化体上限 8 MiB；解码核对版本/构建、
-大小、类型签名、值类型和完整消费，拒绝 NULL 信封、尾随字节和错配函数/类型。
-NULL 聚合状态是有类型的序列化值，与缺失 BLOB 信封分开。
+`cspark-native-13` 的 opaque payload 一次声明原生输入/输出类型及固定 DuckDB 逻辑图，两者必须一致。公开 Schema 对可无损存入 Parquet 的固定标量聚合状态使用底层列类型，顶层 HUGEINT/UHUGEINT（包括该底层类型的状态）使用内部 UUID 固定 16 字节载体，对可映射 STRUCT 递归使用原生嵌套列，对其他不支持的私有状态及 STRUCT 布局明确拒绝，不提供逐值 BLOB 回退；Task 输入源按批次读取固定 Parquet、恢复原生 Vector，Worker 在结果消费回调中适配输出。计算图不注册或插入自定义 pack/unpack 标量函数。私有列输入直接委托固定 DuckDB Parquet 的 global/local/scan 回调，在调用者的原生 pipeline 中读取、按批恢复 Vector；不再打开第二个数据 QueryResultStream 或共享串行取批次游标。固定文件先按完整 Schema 校验身份，再允许投影；仅未编码类型允许普通 filter pushdown，HUGEINT/状态的 UUID 存储排序不能冒充业务排序。范围读取由原生 file_row_number 比较与 Union 表达。保留 metadata-only footer 查询，不迁移全部 Parquet 统计或复杂过滤回调。
 
-内部 HUGEINT/UHUGEINT 另用 `cspark_native_value_pack_v1/unpack_v1`、`CSPARK_VALUE_1:` 和相同的完整类型/值序列化校验；PP 标为 NativeValue，不冒充 AggregateState 或公共 BLOB。沿已有 codec 片段标记和字段传输，原生构建身份升为 `cspark-native-2`；native-1 Worker 在执行前因 build 不符拒绝。它不开放公共宽整数/PG 映射。对固定宽整数类型，规范信封相等当且仅当原生值相等（含有类型 NULL），可用现有 BLOB Hash 保证等值分组共同定位；消费端仍恢复原生值比较，不宣称 Hash 数值等同原生整数 Hash，亦不允许按信封字节排序。
+HUGEINT 的 UUID 只作为内部存储载体，不生成 UUID 业务表达式；计算图继续使用 HUGEINT。普通 UUID 文件必须经过完整原生类型校验，不能仅凭相同物理列类型冒充该载体。NULL 沿列 validity 传递；其 Hash 合同使用实际 UUID 存储类型保证同值同桶，不宣称与旧 BLOB Hash 相同，不提供排序证明。
 
-LP→PP 对 DuckDB 已生成的状态也使用同一信封。PP 的 AggregateState 角色、完整原生类型签名和聚合 Spec 随冻结模板/Stage 请求校验；不把状态视为可比较的业务 BLOB，不允许状态作为分区/排序键或公共结果。纯 Exchange/SharedRead 保持信封，普通计算输入恢复原生类型、输出再封装；纯导出沿现有 PartialAggregate，混合状态与标量输出仍遵循原分组完整域。此交接不新增 Task wire 字段；已有支持状态 codec 的格式/作用域继续校验真实图，其他能力组合不因此自动开放。
+UHUGEINT 的 UINT128 与 UUID 的 INT128 对象类型不同，因此只在 Task I/O 局部引用上展平后整批复制固定宽度对象表示和 validity，不进行数值 cast 或逐值序列化。完整真实类型仍由 footer 校验，HUGEINT、UHUGEINT、业务 UUID 不能互相冒充。
 
-状态是 DuckDB 导出的逻辑值，包含结构体时仍序列化其值，不复制进程内状态布局或指针。
-类型别名和状态参数按固定 DuckDB 绑定恢复；仅在已匹配引擎/构建的内部编译片段之间使用，
-不承诺跨 DuckDB 版本的持久状态兼容。Worker 还核对格式 3 标记与图中的 codec 使用一致，
-不能将状态图降为普通格式 2。实现与验证见
-[分段聚合记录](../../work-items/pg-native-partial-aggregate.md)。
+固定标量状态及 HUGEINT 的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `cspark-native-13`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
 
-### Task v10 Join 分布复用的完整聚合
+私有状态只允许无损原生列布局，不允许逐值单值 Vector、BinarySerializer/Deserializer 或 BLOB 信封。文件级完整类型/构建元数据保留，但不在每个值中重复携带。可选部分聚合在建立状态阶段前检查布局能力，不支持时继续原完整组聚合；显式要求不支持的私有列跨 Shuffle 时明确拒绝。
+
+PP 的 AggregateState/NativeValue 角色及状态签名继续随冻结模板和 Stage 校验；状态不得作为业务分区/排序键或公共结果。规范私有值的相等载体/信封保持等值共同定位，消费端恢复原生比较；不宣称字节 Hash 等于原生 Hash，也不按信封排序。纯传递片段同样遵守输入输出适配，不再依赖计算图中的 codec 剥离逻辑。
+
+不新增 Task 外层字段或改变 Attempt/Shuffle 布局；旧 Worker 因固定 build 身份不符拒绝 native-9 片段。格式 3 的状态能力标记现在与真实图的原生私有输入/输出类型核对，不能降为普通格式 2。状态只用于匹配引擎/构建的临时交接，不承诺跨 DuckDB 版本持久兼容；无进程指针或聚合器内存布局复制。源码依据为固定 DuckDB v2.0.0 的 Vector::Reinterpret、ArrowTableFunction 的全局/局部扫描状态，以及状态导出/计数/SUM/溢出测试；本项目对顶层 HUGEINT 引用 UUID 列缓冲区，经现有固定 16 字节 Parquet 路径无损交接，避免 HUGEINT 默认转 DOUBLE；UHUGEINT 在 Task I/O 以批量对象表示复制交接 UUID 固定列，不支持的私有布局明确拒绝列式交接，不改 DuckDB 单机计算。
+
+## Task v10 Join 分布复用的完整聚合
 
 原生格式 4 沿用格式 2 字段布局，不含状态 codec，仅用于 HashJoinAggregate(5)。
 格式 4 的该作用域使用 Task v10；旧格式 1/2/3 与 Task v6/v7/v8/v9 合同保持，不能通过
@@ -197,7 +205,7 @@ Stage 仍核对相同桶数、键类型和完整生产者覆盖，不凭载荷�
 
 当前[Task codec](../../../src/protocol/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、原生 native_fragment、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；object URI 可为 S3/HDFS 或显式共享本地 file:///（[部署契约](../scan-planning.md#显式共享本地文件)），共享本地不携带网络源；原生版本保留 range 标志以及 table_output 0/1、可选 `table_port`/table_schema 的字段顺序。
 
-Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。原生片段输出的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。合并存储在已有复制循环中核对并保留逐块摘要，历史写出路径仍在发布前计算一次；旧原生写入和 S3 新任务发布回调已删除，历史发布副本只保留回执协调与释放。普通输出元数据 RPC 读取绑定成功 Attempt 的摘要并检查文件大小，不重新扫描内容；下游下载、损坏回退和结果保留的实际内容校验保持。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
+Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。原生片段输出的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。容器的每个独立 Parquet 段在 Writer 关闭时产生回执，发布核对回执、段长及容器最终大小，不再复制已完成 payload；旧原生写入和 S3 新任务发布回调已删除，历史发布副本只保留回执协调与释放。普通输出元数据 RPC 读取绑定成功 Attempt 的摘要并检查文件大小，不重新扫描内容；分段元数据仍按对应区间实际核对。磁盘下载在接收并写入临时文件时增量校验选中摘要，避免完成后再完整读一遍本地副本；损坏回退和结果保留的内容校验保持。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
 
 写出摘要依据 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `DiskBlockObjectWriter::initialize/commitAndGet`、`BypassMergeSortShuffleWriter::write` 及 `BypassMergeSortShuffleWriterSuite` 的 checksum 文件对照测试：随最终字节更新、关闭/提交成功才采用，部分写失败不发布。保留本项目 SHA256、Attempt/布局绑定及下游摘要失败回退，不采用 Spark 默认 ADLER32，也不将其诊断用途等同于本项目全部输入校验。DuckDB 依据固定 2.0.0 源码的 `ParquetWriter::Finalize`、`AsyncFileWriter::Close` 和 `ManagedAsyncWriteStreamQueue`：等待全部写出（含 footer）成功，以现有 CONCURRENT_SEQUENTIAL 模式保持摘要接纳顺序和后端写并发，等待时响应取消/失败；文件系统按实例注册一次，路径登记按 Writer 释放。上游测试仅阅读，未执行；未迁移 Spark spill/加密或 push-based Shuffle 机制。
 
@@ -469,6 +477,12 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 实现及已完成的本批所选验收见[原生 Join 策略](../../work-items/native-join-strategies.md)。
 
 
+### 原生 Range 的计算输出与 Shuffle 存储
+
+固定构建 `cspark-native-13` 保留图格式19和既有 Range 角色/端口/桶域字段，明确区分两种输出：Route 的 DuckDB 图仅投影原始数据列及来自完整 Broadcast 的低/高边界两列；Shuffle Writer 消费该原生批次，以数据键和固定方向/NULL 合同批量生成 BIGINT 桶号。写出的 Schema 为原始数据列加末尾桶列，不写低/高边界列。`bucket_column` 表示 Writer 的输出槽位，不再指向 DuckDB 桶表达式。
+
+编译/恢复分别严格核对原生数据与边界列的来源绑定、类型、列序以及存储 Schema，禁止旧私有路由标量函数。Route 原生输出宽度为存储宽度加1，差异只能来自已声明的两列边界→一列桶号适配；不放宽其他片段的输出一致性。新固定 build 拒绝旧片段/文件混用。Bounds 仍为原生全局 MIN/MAX，Sort 仍在完整单桶域内由 DuckDB 排序；Shuffle/Attempt 发布及恢复合同不变。
+
 <a id="retired-skew"></a>
 ### Task v27 / 图格式18（已退役）
 
@@ -500,7 +514,9 @@ ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选
 
 scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
 
-本阶段 ExecutionPlan 只接纳互相独立的 Source 端口，不接纳 read_group、Narrow／Shuffle／Gather，也不据此接通共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。该证明不改变主规划器已有逐分支拼域、Task 变体或恢复权威。
+UnionLocal 可读取独立 Source，或经过完整任务域/同 Task ID/单父分区证明的 Narrow 输入；后者用于共享祖先的逐分区 Union。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
+
+ExecutionPlan 不接纳 read_group、Shuffle／Gather，也不据此接通任意共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。同域共享 Union 使用逐分区对应；其余 Union 保留逐分支拼域，Task 变体和恢复权威保持既有合同。
 
 ## 格式24：共享分组袋局部证明与 Task33
 
@@ -532,7 +548,7 @@ Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任�
 
 ## 格式26：完整执行区域与 Task36
 
-格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。图不允许嵌套区域、前向/循环引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；只允许最终计算贡献区域输出。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
+格式26 的 payload 是有界拓扑计算图，每项保存既有原生片段及输入端口到先前计算或区域外部端口的唯一绑定。payload v2 为计算节点增加 `shared` 位（固定 build `cspark-native-13`）；仅 shared 节点允许被多个后续端口引用，恢复为一次原生 CTE 生产；根节点不得标为 shared。v1 仍按无共享树解释。图不允许嵌套区域、前向/循环引用、未声明共享的重复引用、内部重复求值、游离节点、重复或缺失外部输入以及 Schema 不一致；只允许最终计算贡献区域输出。外层 Single 是无键的图信封，不表示全局单任务，完整输入域由内层计算合同与任务映射共同验证。
 
 master 通过编译期展开复用逐节点完整输入、Hash/广播域和块覆盖验证；Worker 恢复并检查每个原生载荷，再将内部边重绑为同一次本地执行的原生树。内部边不产生文件、Attempt 或独立恢复状态。范围/排序及聚合私有值合同不因包装成区域而放宽。格式26 最低要求 Task36；含格式27配对叶节点时提升至Task37，含格式28 codec/lineage叶节点时提升至Task38，派发和解码均核对内部最高能力，旧 Worker 拒绝；Task36 保留 Task35 的输出布局尾部编码及实际图能力核对。
 
@@ -547,8 +563,8 @@ master 通过编译期展开复用逐节点完整输入、Hash/广播域和块�
 
 证明分为两条独立检查：
 
-- lineage只记录类型不变的直接输出列，使用稳定输出字段ID及输入port/字段ID；普通Filter、直接列Project与Inner Join按原规则追踪，Broadcast只接受probe侧来源。pack/unpack表达式不作为直接列lineage；两个BLOB字段类型相同也不足以证明内容身份。
-- codec沿固定DuckDB原生类型构造与恢复：HUGEINT等私有值和AggregateState由对应函数及完整序列化类型身份区分，封装校验固定构建、类型与内容。Worker重新推导真实图的codec存在性及全部lineage；遗漏标志、伪造同类型来源或不匹配的封装继续拒绝。codec不使状态值成为合法Hash键，也不提供排序证明。
+- lineage只记录类型不变的直接输出列，使用稳定输出字段ID及输入port/字段ID；普通Filter、直接列Project与Inner Join按原规则追踪，Broadcast只接受probe侧来源。pack/unpack表达式不作为直接列lineage；两个存储字段类型相同（包括 HUGEINT 载体与业务 UUID）也不足以证明原生内容身份。
+- codec沿固定DuckDB原生类型构造与恢复：HUGEINT等私有值和AggregateState由文件级完整原生类型身份区分，列载体及文件元数据校验固定构建、类型与内容。Worker重新推导真实图的codec存在性及全部lineage；遗漏标志、伪造同类型来源或不匹配的封装继续拒绝。codec不使状态值成为合法Hash键，也不提供排序证明。
 
 典型触发路径是多个DISTINCT聚合分支合并：原生SUM的HUGEINT中间值需要codec，旁边的原分组键仍可保留直接字段身份。支持该组合不要求关闭Hash复用或将整个查询变成Single；关闭可选复用仍由必要准备补齐Exchange。
 
@@ -569,27 +585,19 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 
 编码核对不可变 PP 的模式、ALL、键及桶数；Worker 根据真实树重新推导来源字段和分布合同。完整元组比较、NULL 等价及 ALL 重复次数仍由 DuckDB 原生算子负责。Task 验证双侧共同桶域、每桶唯一消费和完整生产者块覆盖。格式30 最低 Task40，区域按最高内层能力提升；旧 Worker39、旧格式伪装、新格式缺少必要 feature 均拒绝。格式29及更旧能力门禁保持。重试、取消和发布沿用既有 Task 生命周期。
 
+<a id="task41-internal-struct"></a>
+## Task41：内部 STRUCT 存储列
 
-## 格式31：map 端无状态分组（Task41）
+内部 `DataType::InternalStruct` 的序号为 19，标量 `TypeKind::Last` 仍为 UBigInt，公共 SQL/PG 编码器和 `validate_schema` 不开放它；Task I/O 使用 `encode_duckdb_storage_type` 与 `validate_storage_schema`。每个内部 STRUCT 保存有序字段名及递归子类型，不改变顶层列数。树深度最多 32、节点最多 10000，不接纳空 STRUCT、重复字段名、非法参数或非标量叶子。实际无损映射和完整原生身份由 native_planning 另行证明。
 
-scope18 `PartialGroups` 仅允许单来源、无路由键、无 codec 的局部分组。所有 composition、Window、Join、集合、子查询、生成器、TopN、Range、lineage 及窗口修饰标记均禁止。Worker 从恢复树重新证明：仅投影包裹的非空普通 GROUP BY、没有任何聚合调用、无额外 grouping occurrence/函数、单来源逐行输入。它只证明分区内去重，后续仍须建立完整元组组分布并最终归并，不能冒充 HashAggregate 或全局唯一性。
+文本 Schema 在内部 STRUCT 的 kind/precision/scale 后增加子字段数量及递归的 quoted-name/kind/precision/scale；标量文本保持原样。Protobuf DataType 增加 child_names(4) 和 children(5)，两者必须等长。完整树参与类型相等、Broadcast 版本摘要与 Exchange 复用签名，不能仅比较顶层 kind。标量协议仍沿用原能力；包含嵌套存储的片段及区域至少要求 Task41，Worker40 在派发前不具备资格。固定 native 构建升级为 `cspark-native-13`，拒绝旧文件与旧执行片段。Remote9 外层保持，嵌入 Task41 提供门禁。
 
-格式31 最低 Task41，区域按最高叶子能力提升；旧 Worker40、降级为旧格式、伪装真实聚合调用、携带状态或路由键均拒绝。原有有状态 PartialAggregate 和 HashAggregate 协议保持。正常聚合的默认阶段选择见[物理设计](../../design/physical-plan.md#自动-map-端聚合与最终合并)。
+每层 STRUCT 的父 NULL 独立保留，DuckDB 原生 Parquet definition levels 负责写读；I/O 适配不注入表达式或接管聚合。路由前把父 NULL 下的后代有效位规范为 NULL；容器独立，必要叶子复制通过原生向量操作完成，避免修改借用缓冲区。旧 BLOB 分桶证明不适用于新嵌套列，完整比较域仍绑定真实原生类型与固定构建。空 STRUCT、不支持叶子或超限类型树整体回退；不能把实际 STRUCT 文件伪装为 BLOB Schema。
 
+本轮仅实现及静态核对，未编译、运行测试或性能基准。实现来源与验证缺口见[工作项](../../work-items/native-state-io-columnar.md)。
 
-## 格式32：带内部值载荷的局部 TopN（Task42）
+### 原生多输出区域
 
-沿用 `native_topn` 字段编码，但要求 Local 角色、零 offset、非空排序键、state_codec=true 和单来源 RowLocal，无 Hash 键、lineage、Join、窗口及修饰、composition、集合、子查询、生成器或 Range。排序键位置和 limit/offset 从真实 LogicalTopN 复核；外部投影仅可按原位置保留全部直接列，或对该列调用固定类型/构建身份的既有 pack，不接受重排、丢列或任意新计算。内部载荷按原生类型恢复，BLOB 仅为传输表示；私有 HUGEINT/UHUGEINT 作排序键还须通过 PP 完整计算类型和冻结输入证明，恢复后由原生整数排序，不按信封字节比较。
+region V3 在拓扑节点后保存 `outputs` 和 `(port,node)`；首项必须是 port=0，端口与节点唯一，覆盖所有 Task 输出。每个输出独立匹配叶节点 Schema、布局和桶域；内部引用或输出重复消费同一节点时必须声明共享。V1/V2 仍表示末节点单输出，固定 native build 围栏阻止与旧 Worker 混用。编译校验可展开为独立证明节点，运行时保持一个原生共享 CTE 图，各 Shuffle sink 直接消费借用批次。任一 sink 失败不得发布其余端口，取消中断同一连接；见[共享计算合同](../../work-items/native-task-multi-output.md)。
 
-旧格式5保持 Local 必须以 TopN 为根的校验，不能降级携带新投影；Global 格式5原有投影/codec 能力不变。格式32 最低 Task42，区域按最高叶子提升，Worker41 和版本降级拒绝。执行图中的唯一 Gather/Global 配对、相同键/Schema、候选上界及完整生产者覆盖不变。规则和上游依据见[TopN 物理合同](../../design/physical-plan.md#topn-的局部候选与最终选择)。
-
-
-## Task43：分区极值边界与格式33 typed Range
-
-格式33新增 LocalBounds（逐原分区 MIN/MAX，RowLocal）和 MergedBounds（Single，分别 MIN(low)、MAX(high)），并承载 Route/Sort 的完整计算类型比较域 `key_type_identity`。四阶段须具有同一首键比较域；Worker 从恢复后的真实表达式类型独立计算并核对，不能只因 wire Schema 都为 BLOB 就认定类型相同。新增角色、多键排序与内部 codec 均最低要求 Task43。旧格式19仅保留无该签名、无 codec 的 Bounds/Route/Sort 单键标量合同，不能降级携带新能力。
-
-执行图要求 LocalBounds 完整且唯一覆盖 Route 的同一已求值来源；MergedBounds 完整 Gather 这些摘要并广播，不能改接另一份同 Schema 数据。终端 Sort 完整消费每个桶，路由首键须是完整排序键的首项，类型、方向和 NULL 策略一致。
-
-格式33仍只接受固定 Range 图，state_codec 明确描述是否有内部信封。每个来源保持字段位置和完整类型，输入允许固定身份的等位 unpack，输出只允许直接引用或对应字段 pack，禁止任意输出计算、Join、Window、集合、子查询、生成器和其他混合能力。宽整数键恢复后调用原生比较，AggregateState 仅可携带。文本和 Protobuf 往返保留计算类型签名，区域按最高叶子能力提升，旧 Worker 及版本降级拒绝。
-
-实现和源码差异由[Range 物理合同](../../design/physical-plan.md)维护；未运行上游套件。
+Range role 新增 PartialBounds=3、FinalBounds=4，scope 新增 RangePartialBounds=18。前者在每个原始分区以原生 MIN/MAX 产生两列摘要，Gather 仅收摘要；后者合并后 Broadcast。Route 必须证明摘要与回放数据来自同一求值，不用重新计算原表达式代替。

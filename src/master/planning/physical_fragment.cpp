@@ -1,0 +1,282 @@
+#include "physical_compilation.hpp"
+#include <algorithm>
+#include <set>
+
+namespace cspark::physical::compilation {
+namespace {
+void require(bool value, const std::string &message) {
+    if (!value) throw InvalidPhysicalPlan("Physical compilation: " + message);
+}
+}
+FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, const PhysicalNode &node) {
+    FragmentRequest r; r.identity = prepared.plan().identity(); r.session = prepared.plan().session();
+    r.kind = node.kind(); r.node = node.description();
+    r.selected_node = node.with_inputs(node.inputs());
+    r.output_schema = physical_wire_schema(node.outputs().front().columns);
+    for (const auto &input : node.inputs()) {
+        const auto &parent = prepared.plan().output(input.producer).columns;
+        require(input.bindings.size() == input.columns.size(), "incomplete physical boundary mapping");
+        std::set<uint32_t> targets;
+        for (const auto &binding : input.bindings) {
+            require(binding.source_ordinal < parent.size() && binding.target_ordinal < input.columns.size() &&
+                targets.insert(binding.target_ordinal).second, "invalid physical boundary slot");
+            const auto &source = parent[binding.source_ordinal];
+            const auto &target = input.columns[binding.target_ordinal];
+            require(binding.value == source.value && source.value == target.value && source.type == target.type &&
+                source.nullable == target.nullable && source.role == target.role &&
+                source.comparison.domain == target.comparison.domain &&
+                source.comparison.collation == target.comparison.collation &&
+                source.comparison.nulls_equal == target.comparison.nulls_equal &&
+                source.comparison.nans_equal == target.comparison.nans_equal,
+                "physical boundary changes value/type/nullability/comparison");
+        }
+        r.inputs.push_back({input.port, input.producer, input.columns, physical_wire_schema(parent), {}, parent, input.bindings});
+    }
+    for (const auto &required : node.required_inputs()) {
+        auto input = std::find_if(r.inputs.begin(), r.inputs.end(), [&](const FragmentInput &i) { return i.port == required.port; });
+        require(input != r.inputs.end(), "unknown required fragment input"); input->ordering = required.ordering;
+    }
+    if (node.kind() == PhysicalNodeKind::HashPartitionedJoin) {
+        const auto &spec = dynamic_cast<const HashPartitionedJoinNode &>(node).parameters();
+        r.partition_keys = {{node.inputs()[0].port, spec.keys.front().left.ordinal},
+            {node.inputs()[1].port, spec.keys.front().right.ordinal}};
+    }
+    if (node.kind() == PhysicalNodeKind::BroadcastJoin) {
+        const auto &spec = dynamic_cast<const BroadcastJoinNode &>(node).parameters();
+        require(spec.join.keys.size() == 1, "Broadcast Join requires one selected key");
+        r.partition_keys = {{node.inputs()[0].port, spec.join.keys.front().left.ordinal},
+            {node.inputs()[1].port, spec.join.keys.front().right.ordinal}};
+        r.broadcast = PhysicalBroadcastPorts{spec.build_port, spec.probe_port};
+    }
+    if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin) {
+        const auto &spec = dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters();
+        r.broadcast = PhysicalBroadcastPorts{spec.replicated_port,spec.stream_port};
+    }
+    if (node.kind() == PhysicalNodeKind::CompleteAggregate) {
+        const auto &spec = dynamic_cast<const CompleteAggregateNode &>(node).parameters();
+        r.aggregate_states = spec.states;
+        for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
+    }
+    if(node.kind()==PhysicalNodeKind::OrderedDistinct) {const auto &spec=dynamic_cast<const OrderedDistinctNode &>(node).parameters();if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};}
+    if(node.kind()==PhysicalNodeKind::Distinct) {
+        const auto &spec=dynamic_cast<const DistinctNode &>(node).parameters();
+        if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};
+    }
+    if(node.kind()==PhysicalNodeKind::SetOperation) {
+        const auto &spec=dynamic_cast<const SetOperationNode &>(node).parameters();
+        if(spec.hash)for(size_t side=0;side<2;++side)r.partition_keys.push_back({node.inputs()[side].port,spec.keys[side].ordinal});
+    }
+    if (node.kind()==PhysicalNodeKind::Window) {
+        const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();
+        if (spec.hash) r.partition_keys={{node.inputs().front().port,spec.partition_keys.front().ordinal}};
+    }
+    if (node.kind() == PhysicalNodeKind::PartialAggregate)
+        r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;
+    if (node.kind() == PhysicalNodeKind::MergeAggregate)
+        r.aggregate_states = dynamic_cast<const MergeAggregateNode &>(node).parameters().states;
+    if (node.kind() == PhysicalNodeKind::FinalAggregate)
+        r.aggregate_states = dynamic_cast<const FinalAggregateNode &>(node).parameters().states;
+    if (node.kind() == PhysicalNodeKind::GroupingSetsAggregate)
+        r.grouping_sets = dynamic_cast<const GroupingSetsAggregateNode &>(node).parameters();
+    if (node.kind() == PhysicalNodeKind::Source) r.source = dynamic_cast<const SourceNode &>(node).parameters().source;
+    if (node.kind() == PhysicalNodeKind::Sort && node.description().regions.empty())
+        r.synthetic_order = dynamic_cast<const SortNode &>(node).parameters();
+    if (node.kind() == PhysicalNodeKind::TopN) {
+        const auto &spec = dynamic_cast<const TopNNode &>(node).parameters();
+        if (!spec.slice.limit)
+            throw PhysicalCapabilityUnavailable("Stage TopN only supports selected GlobalFinal computation");
+        NativeTopNContract selected{spec.slice.role==SliceRole::LocalCandidate?NativeTopNRole::Local:NativeTopNRole::Global, *spec.slice.limit, spec.slice.offset, {}};
+        for (const auto &key : spec.order.keys)
+            selected.keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
+        r.topn = std::move(selected);
+    }
+    const auto range_keys = [](const SortKeys &order) {
+        std::vector<NativeTopNKey> keys;
+        for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
+        return keys;
+    };
+        if(node.kind()==PhysicalNodeKind::Offset) {
+            const auto &spec=dynamic_cast<const OffsetNode &>(node).parameters();
+            NativeOffsetContract offset;offset.role=static_cast<NativeOffsetRole>(spec.role);offset.offset=spec.offset;
+            offset.data_port=node.inputs()[0].port;
+            if(spec.role==OffsetPhase::Apply)offset.metadata_port=node.inputs()[1].port;
+            for(const auto &key:spec.order) {
+                offset.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});offset.key_types.push_back(key.comparison.domain);
+            }
+            r.offset=std::move(offset);
+        }
+    if (node.kind() == PhysicalNodeKind::RangeBounds) {
+        const auto &spec = dynamic_cast<const RangeBoundsNode &>(node).parameters();
+        r.range = NativeRangeContract{spec.phase==BoundsPhase::Partial?NativeRangeRole::PartialBounds:
+            spec.phase==BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
+            range_keys(spec.order)};
+    } else if (node.kind() == PhysicalNodeKind::RangeRoute) {
+        const auto &spec = dynamic_cast<const RangeRouteNode &>(node).parameters();
+        const auto &columns = node.outputs().front().columns;
+        const auto bucket = std::find_if(columns.begin(), columns.end(),
+            [&](const PhysicalColumn &column) { return column.value == spec.bucket_output; });
+        require(bucket != columns.end() && bucket + 1 == columns.end(), "Range bucket must be the final hidden slot");
+        r.range = NativeRangeContract{NativeRangeRole::Route, spec.buckets, node.inputs()[0].port,
+            node.inputs()[1].port, static_cast<uint32_t>(bucket - columns.begin()), range_keys(spec.order)};
+    } else if (node.kind() == PhysicalNodeKind::Sort) {
+        const auto &parent = prepared.plan().node(node.inputs().front().producer.node);
+        if (parent.kind() == PhysicalNodeKind::Exchange &&
+            dynamic_cast<const ExchangeNode &>(parent).parameters().mode == ExchangeMode::Range) {
+            const auto &exchange = dynamic_cast<const ExchangeNode &>(parent).parameters();
+            const auto &spec = dynamic_cast<const SortNode &>(node).parameters();
+            const auto &columns = node.inputs().front().columns;
+            require(!columns.empty() && columns.back().role == ValueRole::Bucket,
+                "Range Sort input has no final hidden bucket");
+            r.range = NativeRangeContract{NativeRangeRole::Sort, exchange.buckets, node.inputs().front().port,
+                0, static_cast<uint32_t>(columns.size() - 1), range_keys(spec.keys)};
+        }
+    }
+        if (r.range) {
+            const auto &keys = node.kind()==PhysicalNodeKind::RangeRoute ? dynamic_cast<const RangeRouteNode &>(node).parameters().order :
+                node.kind()==PhysicalNodeKind::RangeBounds ? dynamic_cast<const RangeBoundsNode &>(node).parameters().order :
+                node.kind()==PhysicalNodeKind::RangeSummary ? dynamic_cast<const RangeSummaryNode &>(node).parameters().order :
+                dynamic_cast<const SortNode &>(node).parameters().keys;
+            r.range->key_type_identity=keys.front().comparison.domain;
+        }
+        bool offset_consumer=false;
+        for(const auto &entry:prepared.plan().nodes()) {
+            const auto *consumer=dynamic_cast<const OffsetNode *>(entry.second.get());
+            if(consumer && consumer->parameters().role==OffsetPhase::Apply &&
+                consumer->inputs()[0].producer==OutputRef{node.id(),node.outputs()[0].port})offset_consumer=true;
+        }
+        if(r.range && r.range->role==NativeRangeRole::Sort && offset_consumer) {
+            const auto &sort=dynamic_cast<const SortNode &>(node).parameters();
+            for(const auto &key:sort.keys) {
+                const auto &columns=node.outputs()[0].columns;
+                const auto found=std::find_if(columns.begin(),columns.end(),[&](const auto &column){return column.value==key.value.value;});
+                if(found==columns.end()){r.range->output_keys.clear();break;}
+                r.range->output_keys.push_back({static_cast<uint32_t>(found-columns.begin()),key.descending,key.nulls_first});
+            }
+        }
+    return r;
+}
+void bind_public_result(const PreparedPhysicalPlan &prepared, FragmentRequest &requested, OutputRef ref) {
+    const auto &contract = prepared.plan().result();
+    if (!(ref == contract.root)) return;
+    const auto &internal = requested.node.outputs.front().columns;
+    require(contract.bindings.size() == contract.columns.size(), "incomplete public output mapping");
+    requested.output_schema = physical_wire_schema(contract.columns);
+    for (size_t i = 0; i < contract.columns.size(); ++i) {
+        const auto binding = std::find_if(contract.bindings.begin(), contract.bindings.end(),
+            [&](const SlotBinding &b) { return b.target_ordinal == i; });
+        require(binding != contract.bindings.end() && binding->source_ordinal < internal.size() &&
+            binding->value == contract.columns[i].value && internal[binding->source_ordinal].value == binding->value,
+            "invalid public result slot mapping");
+        requested.output_schema[i].name = contract.columns[i].name;
+    }
+    requested.public_result = true;
+    requested.result_bindings = contract.bindings;
+    // Public metadata is a result view. Internal ValueIds and proofs remain unchanged.
+    validate_storage_schema(requested.output_schema);
+}
+EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const NativeFragmentFactory &factory) {
+    auto encoded = factory(request); validate_native_task_fragment(encoded.fragment);
+    require(encoded.fragment.output_schema == request.output_schema, "factory changed output schema");
+    require(encoded.ports.size() == encoded.fragment.sources.size(), "factory port/source dimensions");
+    std::set<uint32_t> physical_ports, native_ports;
+    for (const auto &port : encoded.ports) {
+        require(physical_ports.insert(port.physical_port).second && native_ports.insert(port.native_port).second,
+            "duplicate fragment port mapping");
+        const auto source = std::find_if(encoded.fragment.sources.begin(), encoded.fragment.sources.end(),
+            [&](const NativeTaskSource &s) { return s.port == port.native_port; });
+        require(source != encoded.fragment.sources.end(), "factory mapped unknown native source");
+        if (!request.source) {
+            const auto input = std::find_if(request.inputs.begin(), request.inputs.end(),
+                [&](const FragmentInput &i) { return i.port == port.physical_port; });
+            require(input != request.inputs.end() && input->schema == source->schema, "factory changed input schema");
+        } else require(port.physical_port == 0, "Source requires physical read port zero");
+    }
+    require(encoded.ports.size() == (request.source ? 1 : request.inputs.size()), "factory changed input arity");
+    if (!request.partition_keys.empty()) {
+        std::vector<NativeHashKey> expected;
+        for (const auto &key : request.partition_keys) {
+            const auto port = std::find_if(encoded.ports.begin(), encoded.ports.end(),
+                [&](const FragmentPortBinding &p) { return p.physical_port == key.port; });
+            require(port != encoded.ports.end(), "key has no encoded port"); expected.push_back({port->native_port, key.field + 1});
+        }
+        const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
+            request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
+            request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow :
+            request.kind == PhysicalNodeKind::Distinct ? NativePartitionScope::HashDistinct :
+            request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
+        require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
+            "native codec qualification differs from selected physical keys");
+    }
+        require(bool(request.offset)==bool(encoded.fragment.offset),"native codec changed Offset capability");
+        if(request.offset) {
+            auto expected=*request.offset;
+            const auto map_port=[&](uint32_t value) {
+                const auto found=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &port){return port.physical_port==value;});
+                require(found!=encoded.ports.end(),"Offset port mapping missing");return found->native_port;
+            };
+            expected.data_port=map_port(expected.data_port);
+            if(expected.role==NativeOffsetRole::Apply)expected.metadata_port=map_port(expected.metadata_port);
+            require(expected==*encoded.fragment.offset,"native codec changed selected Offset phase/formula/order");
+        }
+        if(request.kind==PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty())
+            require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
+        const bool seeded_generator=request.kind==PhysicalNodeKind::Generator &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
+        require(seeded_generator==(encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
+            "native codec changed selected Generator seed domain");
+        const bool local_pipeline =
+            (request.kind==PhysicalNodeKind::Limit && dynamic_cast<const LimitNode &>(*request.selected_node).parameters().role==SliceRole::LocalCandidate) ||
+            (request.kind==PhysicalNodeKind::PartitionLocal && dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order);
+        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40),
+            "native codec changed selected local Order/Limit role");
+    if(request.kind==PhysicalNodeKind::WindowGroupLimit)
+        require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
+    if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
+        require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
+            encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
+        if(request.kind==PhysicalNodeKind::ClosedSubquery) {
+            const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(*request.selected_node).parameters();
+            if(spec.stream_port) {
+                const auto native_port=[&](uint32_t physical) {
+                    const auto found=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &port){return port.physical_port==physical;});
+                    require(found!=encoded.ports.end(),"subquery role has no encoded port");return found->native_port;
+                };
+                std::vector<uint32_t> builds;
+                for(const auto &input:request.node.inputs)if(input.port!=*spec.stream_port)builds.push_back(native_port(input.port));
+                require(encoded.fragment.partitioning.scope==NativePartitionScope::MapPipeline &&
+                    (encoded.fragment.format_version==37 || encoded.fragment.format_version==38) &&
+                    encoded.fragment.partitioning.probe_port==native_port(*spec.stream_port) && encoded.fragment.partitioning.build_ports==builds,
+                    "native codec changed closed subquery row/build domains");
+            } else require(encoded.fragment.partitioning.scope==NativePartitionScope::Single,"complete subquery acquired a partitioned domain");
+        }
+    if (request.broadcast) {
+        const auto native_port = [&](uint32_t physical_port) {
+            const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
+                [&](const FragmentPortBinding &p) { return p.physical_port == physical_port; });
+            require(found != encoded.ports.end(), "Broadcast role has no native port");
+            return found->native_port;
+        };
+        const NativeBroadcastJoin expected{native_port(request.broadcast->build_port),
+            native_port(request.broadcast->probe_port)};
+        require(encoded.fragment.partitioning.broadcast && *encoded.fragment.partitioning.broadcast == expected,
+            "native codec changed Broadcast build/probe roles");
+    }
+    if (request.topn)
+        require(encoded.fragment.topn && *encoded.fragment.topn == *request.topn,
+            "native codec changed selected TopN role/order/limit/offset");
+    if (request.range) {
+        auto expected = *request.range;
+        const auto native_port = [&](uint32_t physical_port) {
+            const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),
+                [&](const FragmentPortBinding &p) { return p.physical_port == physical_port; });
+            require(found != encoded.ports.end(), "Range role has no native port");
+            return found->native_port;
+        };
+        expected.data_port = native_port(expected.data_port);
+        if (expected.role == NativeRangeRole::Route) expected.bounds_port = native_port(expected.bounds_port);
+        require(encoded.fragment.range && *encoded.fragment.range == expected,
+            "native codec changed selected Range factory contract");
+    }
+    return encoded;
+}
+}

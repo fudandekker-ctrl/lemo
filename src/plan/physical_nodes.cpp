@@ -1,4 +1,5 @@
 #include "cspark/plan/physical_nodes.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -22,11 +23,45 @@ void check_columns(const Columns &columns) {
         require(column.type.IsComplete(), "invalid/incomplete value type");
         require(static_cast<unsigned>(column.role) <= static_cast<unsigned>(ValueRole::NativeValue),
             "invalid column role");
-        if (column.comparison.decoded_type)
-            require((column.role == ValueRole::NativeValue || (column.role == ValueRole::BoundsMetadata && column.type.id()==duckdb::LogicalTypeId::BLOB)) && column.comparison.decoded_type->IsComplete() &&
-                !column.comparison.decoded_type->IsAggregateState(), "decoded comparison type requires a private native value");
-        if (column.role == ValueRole::AggregateState || column.role == ValueRole::NativeValue)
-            require(column.type.id() == duckdb::LogicalTypeId::BLOB, "aggregate state wire type must be BLOB");
+        require(!column.comparison.decoded_type || column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState || column.role == ValueRole::BoundsMetadata, "decoded computational type requires a private native role");
+        if (column.role == ValueRole::NativeValue)
+            require(column.type == duckdb::LogicalType::BLOB || column.type == duckdb::LogicalType::UUID ||
+                column.type.id() == duckdb::LogicalTypeId::STRUCT,
+                "private value wire type must be BLOB, UUID or restricted STRUCT");
+        if (column.type.id() == duckdb::LogicalTypeId::STRUCT) {
+            require(column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState,
+                "STRUCT storage requires a private native role");
+            (void)encode_duckdb_storage_type(column.type);
+        }
+        if (column.role == ValueRole::AggregateState) {
+            // Physical columns describe storage, not DuckDB's state alias. The
+            // frozen native signature separately proves the exact state type.
+            bool scalar = false;
+            switch (column.type.id()) {
+            case duckdb::LogicalTypeId::BOOLEAN:
+            case duckdb::LogicalTypeId::TINYINT:
+            case duckdb::LogicalTypeId::SMALLINT:
+            case duckdb::LogicalTypeId::INTEGER:
+            case duckdb::LogicalTypeId::BIGINT:
+            case duckdb::LogicalTypeId::UTINYINT:
+            case duckdb::LogicalTypeId::USMALLINT:
+            case duckdb::LogicalTypeId::UINTEGER:
+            case duckdb::LogicalTypeId::UBIGINT:
+            case duckdb::LogicalTypeId::FLOAT:
+            case duckdb::LogicalTypeId::DOUBLE:
+            case duckdb::LogicalTypeId::DECIMAL:
+            case duckdb::LogicalTypeId::DATE:
+            case duckdb::LogicalTypeId::TIME:
+            case duckdb::LogicalTypeId::TIMESTAMP:
+            case duckdb::LogicalTypeId::TIMESTAMP_TZ:
+            case duckdb::LogicalTypeId::UUID:
+            case duckdb::LogicalTypeId::BLOB:
+            case duckdb::LogicalTypeId::STRUCT: scalar = true; break;
+            default: break;
+            }
+            require(scalar && !column.type.HasAlias() && !column.type.HasExtensionInfo(),
+                "aggregate state wire type must be a supported scalar or BLOB");
+        }
     }
 }
 const InputPort &input_port(const NodeDescription &node, uint32_t port) {
@@ -55,7 +90,7 @@ void check_order(const SortKeys &keys, const NodeDescription &node) {
         require(column.role != ValueRole::AggregateState, "aggregate state is not an ordering key");
         if (column.role == ValueRole::NativeValue) {
             const auto &type = column.comparison.decoded_type;
-            require(column.type.id() == duckdb::LogicalTypeId::BLOB && type &&
+            require((column.type.id() == duckdb::LogicalTypeId::BLOB || column.type.id() == duckdb::LogicalTypeId::UUID) && type &&
                 (type->id() == duckdb::LogicalTypeId::HUGEINT || type->id() == duckdb::LogicalTypeId::UHUGEINT),
                 "encoded native ordering key has no supported computational type proof");
         }
@@ -227,7 +262,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::RangeBounds) {
         const auto &a = dynamic_cast<const RangeBoundsNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const RangeBoundsNode &>(selected).parameters();
-        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && same_order(a.order,b.order);
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.algorithm == b.algorithm && a.phase==b.phase && same_order(a.order,b.order);
     }
     if (frozen.kind() == PhysicalNodeKind::RangeRoute) {
         const auto &a = dynamic_cast<const RangeRouteNode &>(frozen).parameters();
@@ -720,15 +755,13 @@ void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription
         require(same_column(node.outputs.front().columns[i],node.inputs.front().columns[i]),
                 "WindowGroupLimit changed retained value/type/comparison");
 }
-void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
-    const bool local = spec.algorithm == BoundsAlgorithm::LocalExtremaV1;
-    const bool merged = spec.algorithm == BoundsAlgorithm::MergedExtremaV1;
-    require((kind == PhysicalNodeKind::RangeSummary) == local, "Range summary algorithm/kind differs");
-    require(local || merged || spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
-    require(bool(spec.bounds) && spec.order.size() == (merged ? 2 : 1), "Range bounds key count/identity");
+void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");
+    require(spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
     check_buckets(spec.buckets); check_order(spec.order, node);
-    if (!local) check_complete_domain(node);
-    else require(node.inputs.front().domain == ConsumptionDomain::PerPartition, "Range summary must be partition local");
+    require(spec.phase==BoundsPhase::Direct || spec.phase==BoundsPhase::Partial || spec.phase==BoundsPhase::Final,"unknown bounds phase");
+    if(spec.phase!=BoundsPhase::Partial)check_complete_domain(node);
+    else require(node.inputs.front().domain==ConsumptionDomain::PerPartition,"partial bounds require partition-local input");
     require(node.outputs.front().columns.size() == 2, "min/max bounds require two output columns");
     for (const auto &column : node.outputs.front().columns)
         require(column.role == ValueRole::BoundsMetadata, "bounds output is not metadata");

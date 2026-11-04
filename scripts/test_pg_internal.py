@@ -275,6 +275,7 @@ def main():
             client.read_until(b'Z')
             query(insert)
             assert client.tags == ['INSERT 0 3'], client.tags
+            assert query('SHOW cspark.last_query_id')[0][0].startswith('q-')
             assert head() == revision + 1 and oracle() == source_bag
             assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
             # Re-executing a prepared statement is a new operation; same Portal Execute is not.
@@ -285,11 +286,33 @@ def main():
             assert oracle() == expected
             query('EXECUTE filtered(100)')
             assert client.tags == ['INSERT 0 0'] and oracle() == expected
-            for command in ['submit_write_plan', 'write_result']:
+            # Submit has no replayable client query ID. Lose its response only
+            # after durable publication, then verify the unknown outcome by operation.
+            before = head()
+            def committed_submit():
+                deadline = time.monotonic() + 10
+                while head() == before:
+                    assert time.monotonic() < deadline, 'accepted write did not publish'
+                    time.sleep(.02)
+                assert head() == before + 1
+            with master_proxy.lock:
+                master_proxy.callback_kind = 'submit_write_plan'
+                master_proxy.callback = committed_submit
+            mark = master_proxy.arm('submit_write_plan')
+            failed(insert, '08007')
+            operation = query('SHOW cspark.last_write_operation')[0][0]
+            assert operation.startswith('pg-')
+            empty_registry()
+            assert len(master_proxy.matching(mark, 'submit_write_plan')) == 1
+            assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
+            expected += source_bag
+            assert head() == before + 1 and oracle() == expected
+            for command in ['write_result']:
                 master_proxy.drops[command] = 1
                 before = head()
                 query(insert)
-                assert client.tags == ['INSERT 0 3'] and head() == before + 1
+                assert client.tags == ['INSERT 0 3']
+                assert head() == before + 1
                 expected += source_bag
                 assert oracle() == expected
             native_proxy.dropped = False
@@ -367,8 +390,7 @@ def main():
                             for ep in (worker_endpoint, second_endpoint)}
             for ep, counters in worker_stats.items():
                 assert all(counters[key] > 0 for key in
-                           ('completed_attempts', 'exchange_bytes', 'bytes_sent')), (ep, counters)
-                assert counters['source_bytes'] == 0 and counters['source_fetch_ns'] == 0, (ep, counters)
+                           ('executions', 'bytes_sent')), (ep, counters)
             # Query cleanup and the latest heartbeat inventory are independent.
             # Require both Workers to converge, rather than treating a stale
             # activity snapshot as an immediate resource leak.

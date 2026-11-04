@@ -52,9 +52,16 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     publication_text.replace(flag,std::string("has_publication 0").size(),"has_publication 1");
     rejects([&]{(void)decode_remote_task(publication_text);});
     const auto canonical=encode_remote_task(request);
-    request.log_context={"observed-request",9,"master-session"};
+    request.log_context={"observed-request",9,"master-session","00-11111111111111111111111111111111-2222222222222222-01"};
     const auto diagnostic_snapshot=make_remote_task_snapshot(request);
     require(encode_remote_task(diagnostic_snapshot)==canonical,"diagnostic context changed canonical task replay");
+    require(diagnostic_snapshot.log_context.trace_parent==request.log_context.trace_parent,"local snapshot lost RPC context");
+    TaskStatusUpdate update{1,request.spec.identity,"succeeded",request.log_context.trace_parent};
+    const auto received=protobuf::from_wire(protobuf::to_wire(update));
+    require(received.trace_parent==update.trace_parent && received.identity==update.identity && received.state==update.state,
+        "Task notification lost RPC submission link");
+    update.trace_parent.clear();
+    require(protobuf::from_wire(protobuf::to_wire(update)).trace_parent.empty(),"legacy notification invented a trace");
     const auto wire_context=protobuf::to_wire(diagnostic_snapshot);
     const auto decoded_context=protobuf::from_wire(wire_context);
     require(decoded_context.log_context.request_id=="observed-request" && decoded_context.log_context.stage_round==9 && decoded_context.log_context.master_session=="master-session",
@@ -84,6 +91,36 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     require(broadcast.input_sha256 == request.broadcast_inputs, "snapshot lost legacy digest normalization");
     request.input_sha256 = request.broadcast_inputs;
     auto snapshot = equivalent(request); // Remote8.
+    {
+    BroadcastObject object;object.id=std::string(64,'b');object.port=request.spec.input_ports.front().port;
+    object.schema=request.spec.native_fragment->sources.front().schema;
+    object.blocks={{0,{request.spec.identity.query_id,7,3,2},"producer-incarnation",0,0}};
+    object.version=broadcast_version(request,object);request.broadcasts={object};
+    snapshot=equivalent(request);
+    require(encode_remote_task(snapshot).find("CSPARK_REMOTE 9\n")==0,"broadcast identity missing from Remote9");
+    auto changed=request;changed.files[0].owner={"localhost",2345};changed.files[0].key="replica";
+    require(broadcast_version(changed,object)==object.version,"broadcast identity depends on replica address");
+    equivalent(changed);
+    changed=request;changed.broadcasts.front().blocks.front().producer.attempt_id++;
+    rejected(changed);
+    changed=request;changed.broadcasts.front().blocks.clear();rejected(changed);
+    changed=request;changed.broadcasts.front().schema.front().nullable=!object.schema.front().nullable;
+    changed.broadcasts.front().version=broadcast_version(changed,changed.broadcasts.front());rejected(changed);
+    changed=request;changed.broadcasts.front().version=std::string(64,'c');rejected(changed);
+    changed=request;changed.spec.inputs.push_back(changed.spec.inputs.front());changed.files.push_back(changed.files.front());
+    changed.spec.input_ports.front().inputs.push_back(1);changed.input_sha256[1]=changed.input_sha256[0];
+    changed.broadcast_inputs[1]=changed.broadcast_inputs[0];
+    auto occurrence=object.blocks.front();occurrence.input=1;changed.broadcasts.front().blocks.push_back(occurrence);
+    changed.broadcasts.front().version=broadcast_version(changed,changed.broadcasts.front());equivalent(changed);
+    changed.broadcasts.front().blocks.pop_back();rejected(changed);
+
+    changed=request;changed.broadcasts.push_back(object);rejected(changed);
+    changed=request;changed.broadcasts.front().blocks.front().producer.query_id="another-query";rejected(changed);
+    changed=request;changed.spec.inputs[0]={};changed.spec.inputs[0].empty=true;changed.files[0]={};
+    changed.input_sha256.clear();changed.broadcast_inputs.clear();changed.broadcasts.front().blocks.clear();
+    changed.broadcasts.front().version=broadcast_version(changed,changed.broadcasts.front());equivalent(changed);
+    }
+
     request.spec.native_fragment->payload.front() ^= 1;
     request.files.front().key = "changed";
     require(snapshot.files.front().key == "block-1" &&
@@ -152,7 +189,7 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     invalid = request; invalid.spec.inputs.push_back(invalid.spec.inputs.front());
     invalid.spec.input_ports.front().inputs.push_back(1); invalid.files.push_back(invalid.files.front());
     rejected(invalid);
-    request.input_sha256.clear(); request.broadcast_inputs.clear(); request.files = {{}};
+    request.input_sha256.clear(); request.broadcast_inputs.clear(); request.broadcasts.clear(); request.files = {{}};
     request.files.front().owner.host = "ignored-source-placeholder";
     request.spec.inputs = {{{}, 0, "file:///snapshot/input.parquet"}};
     snapshot = equivalent(request);
@@ -222,6 +259,28 @@ int main() {
                     "Task38 text/protobuf roundtrip changed codec lineage");
                 auto old=task_wire;old.replace(0,std::string("CSPARK_TASK 38").size(),"CSPARK_TASK 37");
                 rejects([&]{(void)decode_task_spec(old);});
+                DataType inner{TypeKind::InternalStruct};
+                inner.child_names = {"value"}; inner.children = {{TypeKind::UBigInt}};
+                DataType nested{TypeKind::InternalStruct};
+                nested.child_names = {"a\"b", "inner"}; nested.children = {{TypeKind::Uuid}, inner};
+                auto stored = codec;
+                stored.output_schema.front().type = nested;
+                stored.sources.front().schema.front().type = nested;
+                codec_task.native_fragment = stored;
+                const auto nested_wire = encode_task_spec(codec_task);
+                require(nested_wire.rfind("CSPARK_TASK 41\n",0)==0 &&
+                    !task_protocol_compatible(codec_task,40) && task_protocol_compatible(codec_task,41),
+                    "STRUCT storage lost Task41 capability fence");
+                require(encode_task_spec(decode_task_spec(nested_wire)) == nested_wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(codec_task))) == nested_wire,
+                    "nested storage text/protobuf identity changed");
+                check_fragment_size(stored);
+                auto old_storage = nested_wire;
+                old_storage.replace(0,std::string("CSPARK_TASK 41").size(),"CSPARK_TASK 40");
+                rejects([&]{(void)decode_task_spec(old_storage);});
+                rejects([&]{validate_schema(stored.output_schema);});
+                auto invalid_storage = stored; invalid_storage.output_schema.front().type.child_names.pop_back();
+                rejects([&]{(void)encode_native_task_fragment(invalid_storage);});
             }
 
             {
@@ -258,7 +317,7 @@ int main() {
                     "codec TopN lost its Task42 gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(top_task)))==wire,"codec TopN roundtrip changed fields");
-                auto old=wire;old.replace(0,std::string("CSPARK_TASK 42").size(),"CSPARK_TASK 41");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 42").size(),"CSPARK_TASK 56");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto wrong=candidate;wrong.state_codec=false;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=candidate;wrong.topn->role=NativeTopNRole::Global;rejects([&]{validate_native_task_fragment(wrong);});
@@ -401,7 +460,7 @@ int main() {
             }
             {
                 auto summary=identity;summary.format_version=33;summary.output_lineage.clear();summary.state_codec=false;
-                summary.partitioning={NativePartitionScope::RowLocal,{}};
+                summary.partitioning={NativePartitionScope::RangePartialBounds,{}};
                 const auto port=summary.sources.front().port;
                 auto low=summary.sources.front().schema.front();low.id=1;low.name="low";low.nullable=true;
                 auto high=low;high.id=2;high.name="high";summary.output_schema={low,high};
@@ -425,17 +484,17 @@ int main() {
                 codec.format_version=19;rejects([&]{validate_native_task_fragment(codec);});
             }
             {
-                auto groups=identity;groups.format_version=31;groups.state_codec=false;groups.output_lineage.clear();
+                auto groups=identity;groups.format_version=46;groups.state_codec=false;groups.output_lineage.clear();
                 groups.partitioning={NativePartitionScope::PartialGroups,{}};
                 check_fragment_size(groups);
                 auto grouped_task=task;grouped_task.native_fragment=make_native_region({{{1,groups,{{1,0,1,{}}}}}},groups.sources);
                 TaskInput empty;empty.empty=true;grouped_task.inputs={empty};grouped_task.input_ports={{1,{0}}};
                 const auto wire=encode_task_spec(grouped_task);
-                require(native_task_protocol(*grouped_task.native_fragment)==41 && !task_protocol_compatible(grouped_task,40),
+                require(native_task_protocol(*grouped_task.native_fragment)==56 && !task_protocol_compatible(grouped_task,55),
                     "local groups lost its old Worker gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(grouped_task)))==wire,"local groups roundtrip changed fields");
-                auto old=wire;old.replace(0,std::string("CSPARK_TASK 41").size(),"CSPARK_TASK 40");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 56").size(),"CSPARK_TASK 55");
                 rejects([&]{(void)decode_task_spec(old);});
                 auto wrong=groups;wrong.state_codec=true;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=groups;wrong.format_version=2;rejects([&]{validate_native_task_fragment(wrong);});
@@ -456,7 +515,7 @@ int main() {
                     task_protocol_compatible(set_task,40),"HashSet lost its Task40 gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(set_task)))==wire,"HashSet text/protobuf roundtrip changed fields");
-                auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 40").size(),"CSPARK_TASK 39");
+                auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 55").size(),"CSPARK_TASK 39");
                 rejects([&]{(void)decode_task_spec(downgraded);});
                 auto legacy=set;legacy.format_version=11;rejects([&]{validate_native_task_fragment(legacy);});
                 auto missing=set;missing.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(missing);});
@@ -525,7 +584,8 @@ int main() {
         static_assert(static_cast<int>(NativePartitionScope::RangeRoute) == 10);
         static_assert(static_cast<int>(NativePartitionScope::PartialWindow) == 16);
         static_assert(static_cast<int>(NativePartitionScope::HashSet) == 17);
-        static_assert(static_cast<int>(NativePartitionScope::PartialGroups) == 18);
+        static_assert(static_cast<int>(NativePartitionScope::RangePartialBounds) == 18);
+        static_assert(static_cast<int>(NativePartitionScope::PartialGroups) == 19);
         static_assert(cspark::wire::NATIVE_PARTITION_HASH_SET == 17);
         static_assert(cspark::wire::NATIVE_PARTITION_RANGE_ROUTE == 10);
         require(!cspark::wire::NativePartitionScopeValue_IsValid(9),"retired protobuf scope is still declared");

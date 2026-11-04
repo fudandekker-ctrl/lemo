@@ -3,7 +3,6 @@
 #include "cspark/master/scheduler_backend.hpp"
 #include "cspark/master/task_set_manager.hpp"
 #include "cspark/master/async_work.hpp"
-#include "cspark/master/control_timings.hpp"
 #include "cspark/master/dispatch_budget.hpp"
 #include <map>
 #include <memory>
@@ -30,7 +29,6 @@ struct NetworkSchedulingCallbacks {
     // or Attempt-dependent callback may be installed together with this hook.
     std::function<RemoteTask(RemoteTask)> prepare_task;
     std::function<void(const RemoteAttempt &)> event;
-    std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
     // Nonblocking cancellation fence for selection on the control thread.
     // false means the outcome lock is busy; retry the same candidate.
     std::function<bool(const std::function<void()> &)> select_fenced;
@@ -67,6 +65,8 @@ public:
     bool supports_task_locked(const TaskSpec &spec) const;
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
+    // Fence selections and retire in-flight work for superseded Stage rounds.
+    void retire_stages(const std::set<uint32_t> &stages);
     void abandon(bool cancelled);
     // Cleanup remains available after cancellation/retirement. Coordinator owns
     // retries and reports confirmation to the authoritative resource ledger.
@@ -79,7 +79,6 @@ public:
     // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
     void detach();
-    std::shared_ptr<ControlTimings> control_timings() const { return control_timings_; }
     struct WorkStats { uint64_t task_steps = 0, maximum_turn_steps = 0; };
     WorkStats work_stats() { auto lock = lock_state(); return work_stats_; }
 private:
@@ -146,7 +145,6 @@ private:
     std::exception_ptr failure_;
     std::vector<TaskSetEvent> delivered_;
     std::vector<SchedulingWorker> returned_losses_;
-    std::shared_ptr<ControlTimings> control_timings_ = std::make_shared<ControlTimings>();
     WorkStats work_stats_;
 };
 

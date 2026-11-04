@@ -2,20 +2,26 @@ include(${CMAKE_CURRENT_LIST_DIR}/Grpc.cmake)
 # Shared source ownership for full and frontend-only builds (root source directory).
 cspark_module(cspark_common src/common/async_log.cpp src/common/schema.cpp src/common/expression.cpp src/common/partition_rows.cpp src/common/integer_series.cpp)
 target_link_libraries(cspark_common PUBLIC Threads::Threads)
-cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp src/transport/value_wire.cpp)
+cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp src/transport/rpc_pool.cpp src/transport/rpc_trace.cpp src/transport/value_wire.cpp)
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads cspark_grpc_wire)
 cspark_module(cspark_query_protocol
   src/protocol/result_wire.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
-target_link_libraries(cspark_query_protocol PUBLIC cspark_common cspark_transport)
+target_link_libraries(cspark_query_protocol PUBLIC cspark_common PRIVATE cspark_transport)
 cspark_module(cspark_query_plan src/plan/source_binding.cpp src/plan/native_query.cpp src/plan/statement.cpp
   src/plan/native_values.cpp src/plan/native_analysis.cpp)
 target_sources(cspark_query_plan PRIVATE ${CSPARK_ROOT}/src/plan/query_wire.cpp)
-target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol cspark_grpc_wire cspark_transport)
+target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol PRIVATE cspark_grpc_wire cspark_transport)
 
 cspark_module(cspark_cluster_client src/client/cluster.cpp)
 target_link_libraries(cspark_cluster_client PUBLIC cspark_query_plan cspark_transport)
 cspark_module(cspark_frontend_runtime src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)
-target_link_libraries(cspark_frontend_runtime PUBLIC cspark_cluster_client)
+# The public frontend ABI contains only C values and opaque handles.
+target_link_libraries(cspark_frontend_runtime PRIVATE cspark_cluster_client)
+
+# Apply the same public ABI boundaries in full and frontend-only builds.
+cspark_forbid_public_dependencies(cspark_query_protocol cspark_transport cspark_grpc_wire)
+cspark_forbid_public_dependencies(cspark_query_plan cspark_transport cspark_grpc_wire)
+cspark_forbid_public_dependencies(cspark_frontend_runtime cspark_cluster_client cspark_query_plan cspark_transport cspark_grpc_wire)
 
 set(CSPARK_PG_FRONTEND_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/pg-portal" CACHE PATH "Pinned PG 17.4 runtime")
 if(NOT EXISTS "${CSPARK_PG_FRONTEND_DEPS}/install/bin/pg_config")

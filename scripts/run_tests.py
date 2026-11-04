@@ -28,7 +28,6 @@ SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
     'duckdb_initialization': ('tooling', 'test_duckdb_initialization.py'),
-    'trace_remote': ('e2e', 'test_trace_remote.py'),
     'tpcds_remote': ('e2e', 'test_tpcds_remote.py'),
     'membership_remote': ('it', 'test_membership_remote.py'),
     'scheduler_remote': ('it', 'test_scheduler_remote.py'),
@@ -38,7 +37,6 @@ AUXILIARY = {
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
     'http_observer': ('tooling', 'test_http_observer.py'),
-    'query_trace': ('tooling', 'test_query_trace.py'),
     'profile_summary': ('tooling', 'test_profile_summary.py'),
     'hudi_oracle_session': ('tooling', 'test_hudi_oracle_session.py'),
     'resident_binding': ('tooling', 'test_resident_binding.py'),
@@ -77,7 +75,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
     metadata_names = set(metadata_names if metadata_names is not None else ['iceberg_store', 'metadata_runtime'])
     main = {name for name in commands if suite == 'all' or TIERS.get(suite) == tiers[name]}
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote', 'trace_remote', 'duckdb_initialization'):
+    for remote in ('membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'):
         if remote not in names:
             auxiliary.discard(remote)
     metadata = {name for name in metadata_names if suite == 'all' or TIERS.get(suite) == tiers.get(name)}

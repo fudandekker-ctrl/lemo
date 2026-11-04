@@ -7,7 +7,7 @@
 #include <memory>
 
 namespace cspark {
-namespace worker_detail {struct ShuffleInputBlock;}
+namespace worker_detail {struct ShuffleInputBlock; class ShuffleInputStore;}
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
@@ -33,7 +33,8 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     const ResultManifest &manifest, const std::function<void()> &check_cancelled,
     MaterializedShuffleMode mode = MaterializedShuffleMode::Direct,
     ShuffleMaterializationMetrics *metrics = nullptr,
-    const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {});
+    const std::vector<std::string> &written_hashes = {}, const LogContext &log_context = {},
+    const std::vector<MaterializedShuffleBlock> &written_blocks = {});
 
 class ShuffleFetchFailure : public std::runtime_error {
 public:
@@ -68,6 +69,10 @@ struct BroadcastInputLease {
     std::filesystem::path path;
     std::shared_ptr<void> hold;
     bool downloaded = false;
+    std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
+};
+struct BroadcastObjectLease {
+    std::vector<BroadcastInputLease> blocks;
 };
 // Query-scoped immutable payload reuse. Caller fences a query before release;
 // leases cover every local reader. No cross-query or persistent reuse.
@@ -77,13 +82,35 @@ public:
     ~BroadcastInputCache();
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context = {});
+    std::optional<BroadcastObjectLease> acquire(const RemoteTask &task, const BroadcastObject &object,
+        ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+        const std::function<void()> &check_cancelled, const LogContext &log_context = {});
+    // Nonblocking: false means active readers/loading/deletion still drain.
+    // Unpersist preserves validity; destroy fences this exact object version.
+    bool unpersist(const std::string &query, const std::string &id, const std::string &version);
+    bool destroy(const std::string &query, const std::string &id, const std::string &version);
     bool release_query(const std::string &query);
-    // Retry failed unpublished loads; active readers and valid cache entries stay retained.
+    // Retry failed loads and pending unpersist/destroy; active leases stay retained.
     bool reap_failed();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+// Bounded background fetch with per-block readiness. Readers may proceed after
+// their selected block is verified; finish joins and checks all selected inputs
+// before publishing any output. Destruction cancels and drains outstanding IO.
+class ShufflePrefetch {
+public:
+    ShufflePrefetch(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
+        std::function<void()> check_cancelled);
+    ~ShufflePrefetch();
+    void wait(uint32_t input) const;
+    void finish();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // The existing file backend: primary then mirror, full immutable files. The same
 // URI/empty storage bindings bypass this adapter.
 class ShuffleReader {
@@ -96,11 +123,11 @@ public:
         const std::string &expected_sha256 = {}) const;
     // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
     // All readers join before returning/throwing; first failure retains input ID.
-    // finished(index, elapsed_ns, succeeded) can run concurrently; caller
+    // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
         const std::function<void()> &check_cancelled,
-        const std::function<void(uint32_t, uint64_t, bool)> &finished) const;
+        const std::function<void(uint32_t, bool)> &finished) const;
 
 };
 } // namespace cspark

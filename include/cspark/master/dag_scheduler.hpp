@@ -27,9 +27,9 @@ public:
     // must not reenter this DAG. Failure propagates and terminates the query.
     // After it returns, task domains are installed without further allocation.
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
-        const std::function<void()> &install_outputs, AqeTelemetry *telemetry = nullptr);
+        const std::function<void()> &install_outputs);
     void replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSnapshot> plan, const std::vector<uint32_t> &stages,
-        const std::function<void()> &install_outputs, AqeTelemetry *telemetry = nullptr);
+        const std::function<void()> &install_outputs);
     // Event-loop entry points: submit ready work, then consume one delivered
     // batch. Neither waits nor polls the backend. The caller serializes them.
     bool finished() const;

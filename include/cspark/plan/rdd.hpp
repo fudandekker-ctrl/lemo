@@ -54,6 +54,8 @@ struct PhysicalRDDGraph {
     std::map<OutputRef, RddId> outputs;
     RddId result;
 };
+// A shared producer and unchanged narrow partition domain prove local Union alignment.
+bool shared_union_partition_domain(const PreparedPhysicalPlan &, const PhysicalRDDGraph &, const PhysicalNode &);
 struct PhysicalPartitionRead {
     uint32_t partition = 0; // producer partition (Shuffle map partition for Hash).
     std::optional<uint32_t> bucket; // absent means read that complete partition.
