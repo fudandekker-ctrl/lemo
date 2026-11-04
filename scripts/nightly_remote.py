@@ -15,6 +15,8 @@ import subprocess
 import tarfile
 import time
 import uuid
+import threading
+import html
 
 from nightly_report import preview, read, write, validate_config
 from nightly_compare import assemble
@@ -170,7 +172,7 @@ def make_config(root,site,directory,run_id,source_sha,facts):
                   'query_manifest_sha256':digest(root/'scripts/tpcds/query-manifest.json'),
                   'tables':len(manifest['tables']),'rows':sum(t['rows'] for t in manifest['tables']),
                   'parquet_bytes':sum(t['parquet_bytes'] for t in manifest['tables'])},
-              'procedure':['snapshot current checkout including uncommitted source; isolated Release build through runner',
+              'procedure':['snapshot current checkout including uncommitted source; verify prepared Release artifacts; build only when explicitly requested',
                            'same read-only SF10 Parquet; repository SQL hashes verified',
                            'alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing',
                            'cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded',
@@ -210,6 +212,8 @@ class Deployment:
         return name
 
     def wait(self,filename,seconds,containers):
+        if getattr(self, 'progress', None):
+            self.progress.stage = '等待 '+filename
         deadline=time.monotonic()+seconds
         while time.monotonic()<deadline:
             result=self.remote.run(['sh','-c','if test -f '+self.base+'/harness-error; then cat '+self.base+'/harness-error; elif test -f '+self.base+'/'+filename+'; then echo READY; fi'])
@@ -284,6 +288,7 @@ class Deployment:
         (self.directory/'spark-compile.log').write_text(compiler_output)
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         self.remote.download(base+'/release/manifest.json',self.directory/'release-manifest.json')
+        write(self.directory/'prepared-artifacts.json', {'spark_jar_sha256':self.remote.run(['sha256sum',base+'/full-runner.jar']).split()[0]})
         self.docker('rm','-f',build)
         self.owned.remove(build)
         print('Nightly isolated build/package prepared; no SQL executed',flush=True)
@@ -340,42 +345,140 @@ class Deployment:
         return report
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None):
+class Progress:
+    """A live report exists from startup, including on failure; no implicit archive."""
+    def __init__(self, directory, interval=60):
+        self.directory = directory
+        self.interval = interval
+        self.guard = threading.Lock()
+        self.stage = '初始化'
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def update(self, stage, terminal=False):
+        with self.guard:
+            self._update(stage, terminal)
+
+    def _update(self, stage, terminal=False):
+        self.stage = stage
+        temporary = self.directory/'state.json.tmp'
+        write(temporary, {'status': stage, 'time': datetime.now(timezone.utc).isoformat()})
+        temporary.replace(self.directory/'state.json')
+        path = self.directory/'nightly.html'
+        if not (self.directory/'nightly.json').exists() and (not terminal or not path.exists()):
+            path.write_text('<!doctype html><meta charset="utf-8"><h1>Nightly 状态</h1><p>'+html.escape(stage)+'</p><p>尚未归档；运行中页面不是最终 SQL 结论。</p>')
+        print('Nightly: '+stage+' | Report: '+str(path), flush=True)
+
+    def loop(self):
+        while not self.stop.wait(self.interval):
+            self.update(self.stage)
+
+    def __enter__(self):
+        self.update(self.stage)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.stop.set()
+        self.thread.join()
+
+
+def prepared_input(root, path=None):
+    pointer = Path(path) if path else root/'runs/nightly/prepared.json'
+    if not pointer.exists():
+        raise ValueError('没有已登记的制品；不会自动编译。请明确授权 --nightly --prepare-only，或用 --nightly-prepared 指定已准备目录')
+    directory = pointer if pointer.is_dir() else Path(read(pointer)['directory'])
+    if not directory.is_dir():
+        raise ValueError('准备目录不存在；不会自动编译')
+    state = read(directory/'state.json')
+    if state.get('status') != 'prepared':
+        raise ValueError('制品尚未准备完成；不会自动编译')
+    manifest = read(directory/'source-manifest.json')
+    # Require exact build inputs; report-only changes do not require recompilation.
+    prefixes = ('src/', 'include/', 'cmake/', 'proto/', 'patches/')
+    expected = {k:v for k,v in manifest.items() if k.startswith(prefixes) or k=='CMakeLists.txt'}
+    actual_names = {str(p.relative_to(root)) for name in prefixes for p in (root/name).rglob('*') if p.is_file()}
+    actual_names.add('CMakeLists.txt')
+    if set(expected) != actual_names or any(digest(root/k)!=v for k,v in expected.items()):
+        raise ValueError('制品源码与当前构建输入不一致；不会自动重编译，请明确准备新制品')
+    return directory, state
+
+
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None):
     root=Path(root).resolve()
     site=site_config(site_path)
-    facts=preflight(site)
+    try:
+        selected = None if prepare_only else prepared_input(root, prepared)
+        facts=preflight(site)
+    except Exception as error:
+        failed = root/'runs/nightly'/('failed-'+uuid.uuid4().hex[:12])
+        failed.mkdir(parents=True, exist_ok=False)
+        with Progress(failed) as progress:
+            progress.update('预检失败：'+str(error))
+        raise
     if check_only:return facts
     run_id=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%Sz').lower()+'-'+uuid.uuid4().hex[:8]
     directory=root/'runs/nightly'/run_id
-    if not directory.resolve().is_relative_to(root/'runs'):raise ValueError('nightly output escapes checkout')
     directory.mkdir(parents=True,exist_ok=False)
-    write(directory/'host-preflight.json',facts)
-    source_sha=snapshot(root,directory)
-    config=make_config(root,site,directory,run_id,source_sha,facts)
-    validate_config(config)
-    write(directory/'nightly-config.json',config)
     deployment=Deployment(site,directory,run_id)
-    lockname='cspark-nightly-'+site['host']
-    # Host-wide flock is held by a persistent SSH subprocess across all stages.
     remote=deployment.remote
-    lock_cmd=[*remote.prefix,'ssh',*remote.options,remote.target,shlex.join(['flock','-n',site['remote_parent']+'/'+lockname+'.lock','sh','-c','echo LOCKED; cat >/dev/null'])]
+    lock_cmd=[*remote.prefix,'ssh',*remote.options,remote.target,shlex.join(['flock','-n',site['remote_parent']+'/cspark-nightly-'+site['host']+'.lock','sh','-c','echo LOCKED; cat >/dev/null'])]
     lock=subprocess.Popen(lock_cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=remote.environment)
-    try:
-        if lock.stdout.readline().strip()!=b'LOCKED':raise RuntimeError('another nightly owns this host')
-        deployment.prepare(root,config,build_jobs,facts)
-        if prepare_only:
-            write(directory/'state.json',{'status':'prepared','remote':deployment.base,'sql_executed':False})
-        else:
-            deployment.execute(config)
-            write(directory/'state.json',{'status':'preview','remote':deployment.base})
-    except BaseException as error:
-        write(directory/'state.json',{'status':'incomplete','error':str(error),'remote':deployment.base})
-        raise
-    finally:
-        cleaned=deployment.cleanup()
-        if lock.stdin:lock.stdin.close()
-        try:lock.wait(timeout=15)
-        except subprocess.TimeoutExpired:lock.terminate();lock.wait(timeout=15)
-        if not cleaned:print('Nightly cleanup needs attention: '+str(directory/'cleanup.json'),flush=True)
-    print('Nightly evidence (not archived): '+str(directory),flush=True)
+    with Progress(directory) as progress:
+        deployment.progress = progress
+        try:
+            if lock.stdout.readline().strip()!=b'LOCKED':raise RuntimeError('another nightly owns this host')
+            write(directory/'host-preflight.json',facts)
+            source_sha=snapshot(root,directory)
+            config=make_config(root,site,directory,run_id,source_sha,facts)
+            validate_config(config)
+            write(directory/'nightly-config.json',config)
+            if prepare_only:
+                progress.update('显式构建与打包；不执行 SQL')
+                deployment.prepare(root,config,build_jobs,facts)
+                progress.stop.set()
+                progress.thread.join()
+                progress.update('prepared')
+                write(directory/'state.json',{'status':'prepared','remote':deployment.base,'host':site['host'],'sql_executed':False})
+                write(root/'runs/nightly/prepared.json',{'directory':str(directory)})
+            else:
+                progress.update('核验并部署现成制品；不编译')
+                old, state = selected
+                if state.get('host') != site['host']:raise ValueError('制品属于不同主机')
+                release=read(old/'release-manifest.json')
+                base=state['remote']
+                checks='\n'.join(v+'  '+k for k,v in release['files'].items())+'\n'
+                remote.run(['sh','-c','cd '+shlex.quote(base+'/release')+' && sha256sum -c -'],input=checks,timeout=300)
+                remote.run(['mkdir',deployment.base])
+                remote.run(['mkdir',*[deployment.base+'/'+n for n in ('source','release','logs','results','results/telemetry','spark-results','oracle','classes','events','conf','worker','spark-local','spark-work')]])
+                remote.upload(directory/'source.tar.gz',deployment.base+'/source.tar.gz')
+                remote.run(['tar','-xzf',deployment.base+'/source.tar.gz','-C',deployment.base+'/source'])
+                remote.run(['cp','-a',base+'/release/.',deployment.base+'/release/'],timeout=300)
+                remote.run(['cp',base+'/full-runner.jar',deployment.base+'/full-runner.jar'])
+                for helper in ('FullRunner.scala',):
+                    if digest(root/'scripts/nightly'/helper) != read(old/'source-manifest.json').get('scripts/nightly/'+helper):
+                        raise ValueError('Spark 驱动已变化，请明确准备新制品')
+                # Verify the compiled Spark driver itself before using it.
+                jar_hash=remote.run(['sha256sum',base+'/full-runner.jar']).split()[0]
+                if jar_hash != read(old/'prepared-artifacts.json')['spark_jar_sha256']:raise ValueError('Spark driver checksum differs')
+                remote.run(['chmod','777',deployment.base,*[deployment.base+'/'+n for n in ('results','results/telemetry','logs','worker')]])
+                write(directory/'run.json',{'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256']})
+                remote.upload(directory/'run.json',deployment.base+'/run.json')
+                progress.update('执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
+                deployment.execute(config)
+                progress.stop.set()
+                progress.thread.join()
+                report=read(directory/'nightly.json')
+                count=sum(q['cspark']['success'] for q in report['queries'])
+                progress.update('完成：cspark 正式轮成功 %d/99；请查看最终结果，未归档'%count,terminal=True)
+        except BaseException as error:
+            progress.update('失败或中断：'+str(error))
+            raise
+        finally:
+            if not deployment.cleanup():
+                progress.update('已结束；清理异常，请查看 cleanup.json', terminal=True)
+            if lock.stdin:lock.stdin.close()
+            try:lock.wait(timeout=15)
+            except subprocess.TimeoutExpired:lock.terminate();lock.wait(timeout=15)
+    print('Report: '+str(directory/'nightly.html'),flush=True)
     return directory
