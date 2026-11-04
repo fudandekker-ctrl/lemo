@@ -8,6 +8,20 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 
 当前支持范围只在[SQL 能力矩阵](docs/development/capabilities.md)维护，进展与验证边界见[开发状态](docs/development/README.md)。支持某个接口或累计查询正确，不代表完整 Spark/PG 兼容、最新制品完整回归、物理多机或生产容量证明。
 
+## 第一轮测试基线
+
+已保留 [2026-11-04 第一轮结果（HTML）](docs/testing/baselines/round-01/report.html) · [逐查询记录（JSON）](docs/testing/baselines/round-01/report.json) · [来源与摘要](docs/testing/baselines/round-01/baseline-provenance.json)。这是固定历史基线，不代表后续 main 已完成验证。
+
+被测 cspark 提交 `0137660bc772008f19823c9f5d61fb155fd15cc1`；TPC-DS SF10、完整 99 SQL、AQE 开启、单机双 Worker，**只跑 cspark 一轮，无额外预热**。Spark 没有重跑，复用同日历史运行 `20261104t064757z-eb84e384` 的 R1–R3 结果及平均耗时；oracle 也复用该运行的同文件 DuckDB 结果。不是标准双引擎四轮 nightly，不加入标准 nightly 趋势。
+
+| 指标 | cspark 本轮 | Spark 历史正式轮 |
+|---|---:|---:|
+| 执行成功 | 99/99 | 91/99 |
+| 与 oracle 严格一致 | 98/99 | 68/99 |
+| 99 SQL 耗时合计 | 215.249 秒 | 427.877 秒（逐 SQL 三轮均值之和） |
+
+cspark 与历史 Spark 三轮均一致的 SQL 为 65/99。Q8、Q14、Q49 执行成功且与 oracle 一致；Q39 仍有严格浮点差异（此前逐列诊断仅在 `cov1` / `cov`，最大 2 ULP），没有放宽容差判过。Spark 有 8 条执行失败，另有 23 条执行成功但与 oracle 不同。耗时包含失败尝试，两边轮次、预热和结果不同，不能据总耗时宣称等价性能提升。后续运行按[测试规则](docs/testing/runner.md#nightly-测试与显式归档)执行，保留本基线供对照。
+
 ## 构建与演示
 
 需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v2.0.0、PostgreSQL 17.4 和 gRPC 1.76.0，安装脚本校验摘要。普通查询运行时需要已部署的常驻 PG frontend；Python 用于 bootstrap/部署和测试 fixture，不在正常编译/执行热路径。PG 模块不链接 DuckDB。
