@@ -19,6 +19,8 @@ LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 Duck
 
 带偏移的无界累计帧、带数值/日历偏移的 RANGE、带显式排序且依赖顺序的整分区聚合、不可合并整分区聚合、动态/NULL/非正 NTILE 和未证明的键/求值形态保留原路径。DISTINCT 窗口聚合及 IGNORE NULLS 尚非当前 PG 前端支持面，不能归类为已有 SQL 的单机分布式缺口。特别是没有把普通全局 Window 的 Single 要求改成 RowLocal。未声称支持全局任意帧窗口，带偏移 RANGE 及动态边界仍需单独证明。
 
+有限帧语法不改变排名函数的完整分区语义。重叠分片路径只接纳聚合、FIRST_VALUE/LAST_VALUE/NTH_VALUE 及已证明的 LAG/LEAD；带帧偏移而未满足 GlobalRank 准入的排名窗口保留现有完整输入路径，不按 owner 重启排名，也不把 peer 排序改为唯一行号。回归场景对有限 ROWS 帧的 RANK/DENSE_RANK/PERCENT_RANK/CUME_DIST 比较完整结果，包含重复值、NULL、空输入和全 NULL 输入。
+
 ## 实际检查的上游依据
 
 DuckDB **v2.0.0**，本地固定源包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：

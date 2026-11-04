@@ -209,6 +209,11 @@ std::optional<p::OutputRef> build_global_bounded_window(d::LogicalOperator &op,
         const auto &function=w.WindowFunction();
         const bool navigation=function && (function->window_enum==d::ExpressionType::WINDOW_LEAD ||
             function->window_enum==d::ExpressionType::WINDOW_LAG);
+        // Ranking needs the complete partition even with a finite frame.
+        const bool frame_value=function && (function->window_enum==d::ExpressionType::WINDOW_FIRST_VALUE ||
+            function->window_enum==d::ExpressionType::WINDOW_LAST_VALUE ||
+            function->window_enum==d::ExpressionType::WINDOW_NTH_VALUE);
+        if(!w.AggregateFunction() && !navigation && !frame_value)return {};
         if(navigation) {
             auto offset=w.GetChildren().size()>1?constant(w.GetChildren()[1].get()):std::optional<int64_t>(1);
             if(!offset || *offset==INT64_MIN)return {};
