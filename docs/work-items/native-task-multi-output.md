@@ -29,3 +29,5 @@
 RDD 现在只在各分支能证明来自同一个 SharedBoundary、所有窄边保持同一分区域、且不穿过 Exchange 时选择逐分区 Union；验证器独立重算该证明。原来源的两个分区各执行一个原生 Union/CTE 区域，保留重复分支的袋次数及独立引用，未合并为单机完整查询。普通不同来源的 Union 仍按分支重编号，未知、跨 Shuffle 或域不一致不套用此证明。Native UnionLocal 的窄读取须逐 Task 核对对应父分区与完整任务域。没有跨 Task 共享缓存或逐行适配。
 
 实际核对 Spark v4.0.1 `UnionRDD.scala::getPartitions/getDependencies/compute`、`PartitionerAwareUnionRDD.scala::getPartitions/compute` 和 `RDDSuite.scala` 的 Union 选择、无 partitioner 拒绝、分区内拼接及重复分支断言。采用对应父分区在同一任务内拼接；本项目使用共享祖先和精确分区域证明，不伪造 Spark partitioner 或新增 Hash 保证。局部共享、错误与取消继续采用上述固定 DuckDB 原生 CTE 生命周期。未运行上游测试。
+
+混合共享 Union 的反例为 `(shared UNION ALL independent) UNION ALL shared`：旧公共祖先证明在内层拼域后生成两个无 Exchange Stage（2/6 个 Task）。现沿含共享分支的 Union 检查全部父分区域严格一致，以一一依赖消费每个来源一次；独立分支不要求同一共享祖先。不增加 Hash/排序事实，不跨 Exchange 或不同分区域强行配对。依据固定 Spark 4.0.1 `PartitionerAwareUnionRDD.compute/getPartitions` 与 `RDDSuite` 的逐分区拼接/重复行测试；保留 cspark 自有域证明而不迁入 Spark partitioner。共享仍由 DuckDB 2.0.0 原生 CTE 求值与取消，Worker 提交/重试权威不变。

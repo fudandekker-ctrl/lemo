@@ -164,18 +164,33 @@ NativeQuery shared_union_fixture(const TableCatalog &tables, unsigned mode=0) {
     }
     return query;
 }
+NativeQuery mixed_shared_union_fixture(const TableCatalog &tables,unsigned mode=0) {
+    auto query=shared_union_fixture(tables,mode==3?2:mode);
+    // ((shared UNION ALL independent) UNION ALL shared): the middle Union
+    // used to renumber partitions and split one shared producer across Tasks.
+    auto independent=query.native_blocks.front();independent.materialized=false;
+    auto branch=query.native_blocks[2];query.native_blocks[2]=independent;
+    query.native_blocks.push_back(branch);
+    auto combined=query.native_blocks[3];combined.left=4;combined.right=5;
+    query.native_blocks.push_back(combined);query.native_root=6;
+    if(mode==3) {
+        branch.inputs.front().query=6;branch.has_slice=true;branch.limit=0;
+        query.native_blocks.push_back(branch);query.native_root=7;
+    }
+    return query;
+}
 void verify_shared_union_execution(const TableCatalog &tables,const fs::path &root,
         WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
-    for(unsigned mode:{0u,1u,2u,3u}) {
-        auto query=shared_union_fixture(tables,mode);auto plan=compile_native_query(query,tables,3);
-        if(mode==1) {
+    for(unsigned mode:{0u,1u,2u,3u,4u,5u,6u,7u}) {
+        auto query=mode>=4?mixed_shared_union_fixture(tables,mode-4):shared_union_fixture(tables,mode);auto plan=compile_native_query(query,tables,3);
+        if(mode==1 || mode==5) {
             // Inject a native volatile producer into this compiled topology.
             // NativeQuery's public scalar whitelist need not grow for a fixture.
             duckdb::DuckDB database(nullptr);duckdb::Connection compiler(database);size_t changed=0;
             for(auto &stage:plan.stages) {
                 const auto rewrite=[&](NativeTaskFragment &fragment) {
                     auto region=decode_native_region(fragment);
-                    for(auto &node:region.nodes) if(node.fragment.sources.size()==1 && node.fragment.sources[0].schema.size()==2 && node.fragment.output_schema.size()==2 &&
+                    for(auto &node:region.nodes) if(!changed && node.fragment.sources.size()==1 && node.fragment.sources[0].schema.size()==2 && node.fragment.output_schema.size()==2 &&
                         node.fragment.output_schema[1].type.kind==TypeKind::Double &&
                         node.fragment.sources[0].schema[1].type.kind==TypeKind::BigInt) {
                         const auto &source=node.fragment.sources[0];register_native_fragment_source(compiler,native_source_definition(source));
@@ -190,30 +205,34 @@ void verify_shared_union_execution(const TableCatalog &tables,const fs::path &ro
             }
             check(changed==1,"shared Union volatile fixture did not identify one producer");validate_plan(plan);
         }
-        if(mode<2)check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+        if(mode<2 || mode==4 || mode==5)check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
             "shared Union retained an ordinary intermediate file");
         test::RegisteredCoordinator coordinator(root/("shared-union-"+std::to_string(mode)),{first.endpoint(),second.endpoint()});
         bool failed=false;
         try {
             const auto output=coordinator.execute(plan);
-            check(mode!=2,"consumed shared Union suppressed producer overflow");
+            check(mode!=2 && mode!=6,"consumed shared Union suppressed producer overflow");
             const auto scan="read_parquet("+sql_string(output.string())+")";
-            check(db.query("SELECT * FROM "+scan).rows==(mode==3?0u:14u),"shared Union changed bag multiplicity");
+            check(db.query("SELECT * FROM "+scan).rows==(mode==3 || mode==7?0u:mode>=4?21u:14u),"shared Union changed bag multiplicity");
             if(mode==1)check(db.query("SELECT v FROM "+scan+" GROUP BY v HAVING count(*)<>2").rows==0,
                 "shared Union evaluated random() separately in each branch");
+            if(mode==5)check(db.query("SELECT v FROM "+scan+" WHERE v<>trunc(v) GROUP BY v HAVING count(*)<>2").rows==0 &&
+                db.query("SELECT * FROM "+scan+" WHERE v<>trunc(v)").rows==14,
+                "mixed shared Union reevaluated its volatile producer or changed independent input");
         } catch(const std::exception &error) {
-            if(mode!=2)throw;
+            if(mode!=2 && mode!=6)throw;
             const std::string message=error.what();check(message.find("Overflow")!=std::string::npos || message.find("overflow")!=std::string::npos,
                 "shared Union returned an unrelated failure");failed=true;
         }
-        check(failed==(mode==2),"shared Union changed demand/error semantics");
-        if(mode==0) {
-            DuckDBExecutor cancelled((root/"shared-union-cancel").string());size_t batches=0;bool stopped=false;
+        check(failed==(mode==2 || mode==6),"shared Union changed demand/error semantics");
+        if(mode==0 || mode==4) {
+            DuckDBExecutor cancelled((root/("shared-union-cancel-"+std::to_string(mode))).string());size_t batches=0;bool stopped=false;
             const auto fragment=*plan.stages.front().native_fragment;
-            check(fragment.sources.size()==1,"shared Union cancellation source domain changed");
+            check(fragment.sources.size()==(mode==4?2u:1u),"shared Union cancellation source domain changed");
             DuckDBPlan native{[&](duckdb::Connection &connection) {
-                return restore_native_task(connection,fragment,{{fragment.sources.front().port,
-                    {tables.at("l").files.front().string()},false,{}}});
+                std::vector<NativeFileInput> inputs;
+                for(const auto &source:fragment.sources)inputs.push_back({source.port,{tables.at("l").files.front().string()},false,{}});
+                return restore_native_task(connection,fragment,inputs);
             }};
             try {cancelled.query(native,[&](duckdb_data_chunk) {++batches;cancelled.request_stop();return true;});}
             catch(const Cancelled &) {stopped=true;}
@@ -261,6 +280,34 @@ void verify_default_execution_regions(const TableCatalog &tables) {
         const auto graph=decode_native_region(*plan.stages.front().native_fragment);
         check(std::any_of(graph.nodes.begin(),graph.nodes.end(),[](const auto &node){return node.shared;}),
             "shared terminal Union lost native single evaluation");
+    }
+    {
+        auto plan=compile_native_query(mixed_shared_union_fixture(tables),tables,3,options);
+        check(plan.stages.size()==1 && plan.stages.front().tasks.size()==tables.at("l").files.size(),
+            "mixed shared Union retained non-Shuffle materialization");
+    }
+    {
+        namespace p=cspark::physical;
+        auto build=build_native_physical_query(mixed_shared_union_fixture(tables),tables);
+        const auto found=std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+            [](const auto &entry){return entry.second->kind()==p::PhysicalNodeKind::UnionAll;});
+        check(found!=build.plan.plan().nodes().end(),"mixed Union fixture lost its physical node");
+        const auto &node=dynamic_cast<const p::UnionAllNode &>(*found->second);
+        auto description=node.description();auto input=description.inputs.back();input.port=0;
+        const auto &column=input.columns.front();
+        p::NodeDescription exchange{p::NodeId(1000),{input},{{0,p::DatasetId(1000),input.columns}},{},{}};
+        p::ExchangeSpec hash;hash.mode=p::ExchangeMode::Hash;hash.buckets=tables.at("l").files.size();
+        hash.keys={{input.producer,0,column.value}};
+        hash.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{column.type},{column.comparison}};
+        build.plan.add_node(std::make_unique<p::ExchangeNode>(exchange,hash));
+        description.inputs.back().producer={exchange.id,0};
+        std::vector<p::PhysicalNodePtr> replacements;
+        replacements.push_back(std::make_unique<p::UnionAllNode>(description,node.parameters()));
+        build.plan.replace_nodes(std::move(replacements));
+        auto prepared=p::prepare_physical_plan(std::move(build.plan));
+        auto rdds=p::lower_physical_partitions(prepared);
+        check(rdds.output({description.id,0}).concatenated_inputs,
+            "shared Union treated a direct Shuffle input as a one-to-one narrow read");
     }
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;

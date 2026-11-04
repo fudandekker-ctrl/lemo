@@ -90,31 +90,30 @@ void validate_source_partitions(const FixedSource &source, const std::vector<Phy
 bool shared_union_partition_domain(const PreparedPhysicalPlan &prepared, const PhysicalRDDGraph &graph,
         const PhysicalNode &node) {
     if (node.kind()!=PhysicalNodeKind::UnionAll || node.inputs().size()<2) return false;
-    const auto anchor=[&](const auto &self, OutputRef ref, size_t depth)->std::optional<OutputRef> {
-        if(depth>128)return {};
+    // Union only needs a complete one-to-one input domain, not a common
+    // value/Hash partitioner. Include independent branches in that mapping so
+    // nested Unions do not renumber a shared producer into different Tasks.
+    const auto shared=[&](const auto &self,OutputRef ref,size_t depth)->bool {
+        if(depth>128)return false;
         const auto &current=prepared.plan().node(ref.node);
-        if(current.kind()==PhysicalNodeKind::SharedBoundary)return ref;
-        if(current.kind()==PhysicalNodeKind::Exchange || current.inputs().empty())return {};
+        if(current.kind()==PhysicalNodeKind::SharedBoundary)return true;
+        if(current.kind()==PhysicalNodeKind::Exchange)return false;
         const auto &rdd=graph.rdds.at(graph.outputs.at(ref));
-        if(rdd.concatenated_inputs)return {};
-        std::optional<OutputRef> common;
+        if(rdd.concatenated_inputs)return false;
         for(const auto &input:current.inputs()) {
             const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
-            if(parent.partitions!=rdd.partitions)return {};
-            const auto value=self(self,input.producer,depth+1);
-            if(!value || (common && !(*common==*value)))return {};
-            common=value;
+            if(parent.partitions==rdd.partitions && self(self,input.producer,depth+1))return true;
         }
-        return common;
+        return false;
     };
-    std::optional<OutputRef> common;std::vector<uint32_t> domain;
+    const auto &domain=graph.rdds.at(graph.outputs.at(node.inputs().front().producer)).partitions;
+    bool has_shared=false;
     for(const auto &input:node.inputs()) {
-        const auto value=anchor(anchor,input.producer,0);
-        const auto &parent=graph.rdds.at(graph.outputs.at(input.producer));
-        if(!value || (common && (!(*common==*value) || domain!=parent.partitions)))return false;
-        common=value;domain=parent.partitions;
+        if(prepared.plan().node(input.producer.node).kind()==PhysicalNodeKind::Exchange)return false;
+        if(graph.rdds.at(graph.outputs.at(input.producer)).partitions!=domain)return false;
+        has_shared |= shared(shared,input.producer,0);
     }
-    return bool(common);
+    return has_shared;
 }
 
 std::vector<PhysicalPartitionRead> physical_partition_reads(
