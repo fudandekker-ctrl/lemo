@@ -212,7 +212,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 
 Consolidated 的发布顺序为：
 
-1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在一个容器写锁内分配物理区间并写字节，按各逻辑流增量计算摘要。Immediate 保留原生 sink，Buffered 在原生行/字节批次达到目标后立即 prepare/flush，不全量保留所有桶到 finish。
+1. DuckDB 保持每个逻辑 Parquet Writer 的行组和追加偏移；存储适配器在容器写锁内分配物理区间，再以独立的定位写并发写出字节，按各逻辑流增量计算摘要。Immediate 保留原生 sink，Buffered 在原生行/字节批次达到目标后立即 prepare/flush，不全量保留所有桶到 finish。
 2. 全部端口完成异步写和 footer 后，验收各逻辑段连续覆盖、物理段无重叠/缺口、容器最终长度及摘要回执，再发布整个候选目录；不生成再复制独立桶文件。
 3. 文件服务按原对象 key 原子登记全部逻辑文件；远端 Download 按段发送同一个完整 Parquet 流，同 Worker 的文件适配器把逻辑随机读映射到物理段。读者持有整个不可变索引和原 artifact 租约，撤销/失败回退保持原合同；结果保留按段提取独立文件后再交接。
 
@@ -449,7 +449,7 @@ Worker 一次取得经工厂校验的不可变区域描述，输出叶与恢复�
 
 ### 窗口与传输分片定向量测
 
-`shuffle_io_measurement` 由统一 runner 构建和运行：4 MiB 固定块首次校验后，重复 10,000 次 4 KiB 驻留随机读；随后三次完整读取同一 artifact，记录字节、回调数及耗时。不用耗时阈值判正确，不关闭摘要或取消检查，不构造逐值载荷。2026-11-04 本机 Debug 基线为窗口 134,504 微秒、一次下载，4 MiB 传输每次 64 个回调，耗时 48,459 / 21,057 / 27,714 微秒；报告 `runs/test-runner/20261104T052456Z-20b3267f/report.json`，原始输出同目录 `measurement.log`。这是单机回环样本，未覆盖远程带宽、并发与冷盘，不足以推广分片大小或无界保留文件句柄，因此生产窗口与 64 KiB 分片保持原策略。
+`shuffle_io_measurement` 由统一 runner 构建和运行：4 MiB 固定块首次校验后，重复 10,000 次 4 KiB 驻留随机读；随后三次完整读取同一 artifact，记录字节、回调数及耗时。不用耗时阈值判正确，不关闭摘要或取消检查，不构造逐值载荷。2026-11-04 本机 Debug 基线为窗口 134,504 微秒、一次下载，4 MiB 传输每次 64 个回调，耗时 48,459 / 21,057 / 27,714 微秒；报告 `runs/test-runner/20261104T052456Z-20b3267f/report.json`，原始输出同目录 `measurement.log`。这是单机回环样本，未覆盖远程带宽、并发与冷盘，不足以推广分片大小或无界保留文件句柄，该初始样本不足以直接改变策略；当前的有界句柄复用与保持 64 KiB 消息的读缓冲改动见下节。
 
 OFFSET 的编译片段仍保留可验证的分区号标记；Worker 在片段校验、恢复之后按当前 Task id 替换为 DuckDB 原生 BIGINT `BoundConstantExpression`，不将标量回调留在计算流水线。每次 Attempt 独立绑定，不把某个分区常量写回共享描述；原 Schema、完整 Count/Prefix/Apply 及错误、取消和重试合同不变。对照固定 DuckDB v2.0.0 `ConstantFoldingRule::Apply` 与 `test/optimizer/constant_folding.test` 的原生常量表示，本处只绑定已知 Task 元数据，不新增优化器规则，也不对业务表达式求值；未运行上游测试。
 
@@ -460,3 +460,15 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 `NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。
 
 量测入口 `native_state_codec`：两份逻辑引用同一文件，覆盖聚合状态、HUGEINT、UHUGEINT 和 STRUCT。改动前每组 3 次绑定、2 次元信息查询，准备加读取约 706–1081 微秒；基线报告 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`，原始输出同目录 `measurement.log`。测试还核对独立物理身份仍分别验证、坏数据不当作 EOF，以及后续正常读取。调用计数是适配层计数，不等同于底层物理磁盘 I/O 次数；本机短样本不证明吞吐收益。
+
+### 执行边界开销收敛
+
+- Task 私有窗口为所有条目预建可 splice 的活跃/空闲节点，最后读者退出时转入空闲 LRU，淘汰不再扫描完整输入集合。窗口最多缓存 64 个物理读句柄；缓存满且句柄都在使用时只开本次读的临时句柄，不抢占活跃读者。缓存句柄不钉住文件或额度，淘汰仍须确认删除；每次读核对路径的设备、inode 和大小，保留 NOFOLLOW、取消、源摘要与资源失败边界。逻辑 DuckDB 句柄仍不拥有窗口文件。
+- artifact 磁盘读量默认 1 MiB，可用 `ServerOptions.artifact_read_bytes` 在 64 KiB–1 MiB 的整数倍内设置；网络消息仍不超过 64 KiB，客户端及线协议不变。一份有界缓冲供后续消息使用，耗尽后才重新提交磁盘工作；分段读取和发送都检查取消。现有最多 36 个 artifact 流使读缓冲上界为 36 MiB，另计各流 64 KiB 消息及已有 RPC 开销，不改 DuckDB 内存治理。
+- GlobalRank 与 OFFSET 都在固定片段验证、恢复后绑定当前 Task 的原生 BIGINT 常量；Count/Apply 的分区标记不再留作运行时回调。共享编译描述不写入 Task 常量，失败重试重新绑定。
+- 广播磁盘副本的租约携带不可变物理身份，通过独立逻辑文件路由交给 `NativeFilePreparation`；读取持有原缓存租约，各逻辑输入仍有独立失败和取消回调。
+- 分桶先识别已排序的活跃桶并直接保留顺序；对无序稀疏活跃桶排序，对无序且活跃桶超过桶域四分之一的批次按计数表线性重建有序桶集合；桶号及桶内行序不变。`dense_fallback=false` 保留等价的排序策略供对照，不影响分区语义。
+- Consolidated 只在分配互不重叠物理区间时持有容器锁，实际定位写在锁外执行；每个逻辑 Parquet 流仍串行写入和计算摘要。失败可以留下私有未完成区间，但 Task 的所有输出必须成功结束、完整校验后才发布，不能暴露部分容器。
+- 编码器、扫描局部 decoder 和 Range 路由复用 DataChunk 包装及类型描述。重新绑定时丢弃上一批引用，需要转换的列分配新原生缓冲，避免覆盖消费者仍引用的上一批；不缓存完整数据、不新增逐行编码、函数或 BLOB 信封。Shuffle 输出 sink 保持原有非并行调用合同，各输出端口拥有独立包装。
+
+源码依据仍为固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与对应 Suite 的读者释放、失败和取消，以及 DuckDB v2.0.0 `DataChunk::InitializeEmpty/Reference`、`Vector::ReferenceAndSetType`、`ParquetWriter::FlushRowGroup/Finalize` 和原生定位写机制。保留 cspark 的完整块摘要、Task 发布围栏和窗口重取，不迁移 Spark Netty 或自建引擎内存/spill。定向量测报告 `runs/test-runner/20261104T060356Z-31ad67eb/report.json`：10,000 次驻留 4 KiB 读取，句柄打开 10,000→1、约 104→38 ms；4 MiB 回环传输始终 64 个消息，三种读缓冲的样本中位耗时约 7.15/7.45/6.30 ms。它们只证明该样本的调用与时延，不能外推集群吞吐；未运行上游测试。
