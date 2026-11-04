@@ -8,7 +8,19 @@
 python3 scripts/prepare_dev.py
 ```
 
-该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 构建 `build/test-runner/cspark` 与 `build/test-runner/cspark_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--dependencies-only`，它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `CSPARK_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
+该固定入口先调用 runner 的 `--list`，再分别以 `--environment-only` 准备依赖、`--build-only` 构建 `build/test-runner/cspark` 与 `build/test-runner/cspark_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `CSPARK_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
+
+C++/PG 主工程和独立 C++23 metadata 服务共用环境准备、项目构建和测试执行三个阶段：runner 的 `--environment-only` 只准备所选依赖（含 gRPC 安装），`--build-only` 只读核验依赖后配置和编译项目，`--execute-only` 只读核验依赖及构建回执后执行测试。后两种模式缺少或过期的依赖/制品会失败，不隐式补建；原 `--prepare-only` 和默认测试命令保留组合行为。各阶段通过既有校验和构建回执交接，不放宽来源、工具链或文件校验。
+
+metadata 的 Iceberg/Arrow 固定输入准备与校验归环境阶段，服务配置和编译归构建阶段，注册核验与 CTest 执行遵循相同 runner 流程。输入回执记录准备脚本、平台 wheel 清单和实际依赖内容摘要；构建和测试模式只读校验，缺失、过期或修改立即失败。metadata 构建继续使用专属 C++23 编译器与独立目录，构建回执记录编译器身份、构建类型、环境参数及服务/测试产物摘要；测试前拒绝源码、配置或产物变化。默认组合入口也调用这些相同实现，不保留环境准备时编译服务的分支。
+
+```sh
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --environment-only
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only
+python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-only
+```
+
+内置 nightly 在专属容器中依次调用 `prepare_dev.py --phase environment` 和 `--phase build`，然后打包并执行测试；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。nightly 默认运行仍只消费现成制品，准备/构建须显式请求。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
 
 ## 选择范围与模式
 

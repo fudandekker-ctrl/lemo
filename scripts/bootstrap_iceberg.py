@@ -13,6 +13,8 @@ import subprocess
 import tarfile
 import urllib.request
 
+from bootstrap_provenance import fingerprint, verify_receipt, write_receipt
+
 REVISION = "62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9"
 SHA256 = "cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68"
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,23 +50,62 @@ def extract_source(archive, staging, prefix):
                 shutil.copyfileobj(input_file, output)
 
 
-def main():
+DEPENDENCY_SOURCES = ['scripts/bootstrap_iceberg.py', 'scripts/bootstrap_provenance.py',
+                      'services/catalog/arrow-wheels.json']
+DEPENDENCY_OUTPUTS = ['iceberg-cpp-source.tar.gz', 'avro-source.tar.gz',
+                      'croaring-v4.7.1.tar.gz', 'apache-arrow-nanoarrow-0.9.0.tar.gz',
+                      'utf8proc-2.10.0.tar.gz', 'nlohmann-json-3.11.3.tar.xz',
+                      'iceberg-pinned', 'arrow25']
+
+
+def pinned_wheel(root):
+    wheels = json.loads((root / 'services/catalog/arrow-wheels.json').read_text())
+    machine = platform.machine()
+    if machine == 'arm64' and platform.system() == 'Linux':
+        machine = 'aarch64'
+    key = platform.system() + '-' + machine
+    if key not in wheels:
+        raise RuntimeError('unsupported Arrow binary platform: ' + key)
+    return wheels[key]
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default=os.environ.get("CXX", "clang++"))
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--build-type", choices=["Debug", "Release", "RelWithDebInfo"], default="Release")
     parser.add_argument("--configure-only", action="store_true")
     parser.add_argument("--build-dir", type=Path, help="Independent metadata build directory")
     parser.add_argument("--hudi-bridge", type=Path, help="Hudi launcher for this metadata build")
-    args = parser.parse_args()
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--dependencies-only', action='store_true', help='Prepare pinned inputs without configuring the service')
+    modes.add_argument('--check-only', action='store_true', help='Verify existing inputs without writes or configuration')
+    modes.add_argument('--no-prepare', action='store_true', help='Configure/build using verified inputs; never download or extract')
+    args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    compiler = shutil.which(args.compiler)
-    if compiler is None:
-        parser.error("C++23 compiler not found: " + args.compiler)
-    deps = ROOT / ".deps"
-    deps.mkdir(exist_ok=True)
+    deps = ROOT / '.deps'
+    # Keep this receipt separate from other dependency bootstrap receipts.
+    receipt_dir = deps / 'metadata-inputs'
+    wheel = pinned_wheel(ROOT)
+    outputs = ['../' + name for name in [*DEPENDENCY_OUTPUTS, wheel['filename']]]
+    if args.check_only or args.no_prepare:
+        if not verify_receipt(ROOT, receipt_dir, DEPENDENCY_SOURCES,
+                              outputs):
+            raise RuntimeError('Metadata dependencies missing, stale or modified; prepare the environment first')
+        if args.check_only:
+            return
+    else:
+        deps.mkdir(exist_ok=True)
+        receipt = receipt_dir / 'bootstrap-provenance.json'
+        if receipt.exists():
+            recorded = json.loads(receipt.read_text())
+            if recorded.get('output_sha256') != fingerprint(receipt_dir, outputs):
+                raise RuntimeError('Metadata dependencies modified; preserving existing inputs')
     archive = deps / "iceberg-cpp-source.tar.gz"
     if not archive.exists():
+        if args.no_prepare:
+            raise RuntimeError("Metadata source archive missing")
         temporary = archive.with_suffix(".download")
         try:
             with urllib.request.urlopen("https://codeload.github.com/apache/iceberg-cpp/tar.gz/" + REVISION, timeout=120) as response:
@@ -80,6 +121,8 @@ def main():
     def download(name, url, checksum):
         destination = deps / name
         if not destination.exists():
+            if args.no_prepare:
+                raise RuntimeError("Metadata dependency missing: " + name)
             temporary = destination.with_suffix(".download")
             try:
                 with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as output:
@@ -109,16 +152,12 @@ def main():
     ]
     for name, url, checksum, variable in thirdparty:
         os.environ[variable] = download(name, url, checksum).resolve().as_uri()
-    wheels = json.loads((ROOT / "services/catalog/arrow-wheels.json").read_text())
-    machine = platform.machine()
-    if machine == "arm64" and platform.system() == "Linux": machine = "aarch64"
-    key = platform.system() + "-" + machine
-    if key not in wheels: raise RuntimeError("unsupported Arrow binary platform: " + key)
-    wheel = wheels[key]
     wheel_path = download(wheel["filename"], wheel["url"], wheel["sha256"])
     arrow_root = deps / "arrow25"
     arrow_marker = arrow_root / ".cspark-wheel-sha256"
     if not arrow_marker.exists() or arrow_marker.read_text().strip() != wheel["sha256"]:
+        if args.no_prepare:
+            raise RuntimeError("Prepared Arrow payload missing")
         arrow_root.mkdir(exist_ok=True)
         with zipfile.ZipFile(wheel_path) as bundle:
             for member in bundle.infolist():
@@ -134,6 +173,8 @@ def main():
     if marker.exists() and marker.read_text().strip() != SHA256:
         raise RuntimeError("existing iceberg-cpp tree belongs to a different source archive")
     if not source.exists():
+        if args.no_prepare:
+            raise RuntimeError("Prepared Iceberg source missing")
         staging = deps / "iceberg-extract"
         staging.mkdir(exist_ok=False)
         try:
@@ -143,9 +184,19 @@ def main():
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
+    if not args.no_prepare:
+        receipt_dir.mkdir(exist_ok=True)
+        write_receipt(ROOT, receipt_dir, DEPENDENCY_SOURCES,
+                      outputs)
+    if args.dependencies_only:
+        print('Pinned metadata inputs ready; no project configured or compiled')
+        return
+    compiler = shutil.which(args.compiler)
+    if compiler is None:
+        parser.error('C++23 compiler not found: ' + args.compiler)
     build = (args.build_dir or deps / "metadata-build").resolve()
     subprocess.run(["cmake", "-S", str(ROOT / "services/catalog"), "-B", str(build), "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_COMPILER=" + compiler,
+                    "-DCMAKE_BUILD_TYPE=" + args.build_type, "-DCMAKE_CXX_COMPILER=" + compiler,
                     *(["-DCSPARK_HUDI_BRIDGE=" + str(args.hudi_bridge.resolve())] if args.hudi_bridge else [])], check=True)
     if not args.configure_only:
         subprocess.run(["cmake", "--build", str(build), "-j", str(args.jobs)], check=True)

@@ -252,6 +252,14 @@ class Environment:
             local_path(self.root, self.deps).mkdir(exist_ok=True)
             self.base.mkdir(exist_ok=True)
             self.cache_archives(self.args.cache_from)
+            archive = getattr(self.args, 'pg_source_archive', None)
+            if archive:
+                target = local_path(self.root, self.pg / 'postgresql-17.4.tar.bz2')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    shutil.copyfile(archive, target)
+                elif digest(target) != digest(archive):
+                    raise EnvironmentError('PostgreSQL source archive differs; preserving existing preparation')
         if 'native' in features:
             from dependency_reuse import grpc_install
             self.reused = {}
@@ -317,18 +325,11 @@ class Environment:
                         lambda: self.bootstrap('bootstrap_metadata_oracle.py', ['--java-home', home, '--destination', self.oracle]))
         if 'metadata' in features:
             if prepare:
-                # Immutable sources/archives use the existing bootstrap; the build
-                # is separate from .deps/metadata-build used by other terminals.
-                compiler = self.args.metadata_compiler or os.environ.get('CXX') or ('/opt/homebrew/opt/llvm/bin/clang++'
-                    if Path('/opt/homebrew/opt/llvm/bin/clang++').exists() else 'clang++')
-                for name in ('iceberg-pinned', 'arrow25'):
+                for name in ('iceberg-pinned', 'arrow25', 'metadata-inputs'):
                     local_path(self.root, self.deps / name)
-                self.bootstrap('bootstrap_iceberg.py', ['--compiler', compiler, '--jobs', str(self.args.build_jobs),
-                                                       '--configure-only', '--build-dir', self.metadata,
-                                                       '--hudi-bridge', self.hudi / 'run'])
-                self.command(['cmake', '--build', self.metadata, '-j', str(self.args.build_jobs)])
-            elif not (self.metadata / 'cspark-metadata').is_file():
-                errors.append('Independent metadata build missing')
+                self.bootstrap('bootstrap_iceberg.py', ['--dependencies-only'])
+            else:
+                self.command([sys.executable, self.root / 'scripts/bootstrap_iceberg.py', '--check-only'])
         if 'fixture' in features:
             def prepare_fixture():
                 from bootstrap_provenance import write_receipt
@@ -355,6 +356,31 @@ class Environment:
             self.command([sys.executable, '-c',
                           'import ctypes,sys; d=ctypes.CDLL(sys.argv[1]); d.duckdb_library_version.restype=ctypes.c_char_p; '
                           'assert d.duckdb_library_version().decode().removeprefix("v")=="2.0.0"', library])
+
+    def metadata_configuration(self):
+        compiler = self.args.metadata_compiler or os.environ.get('CXX') or (
+            '/opt/homebrew/opt/llvm/bin/clang++'
+            if Path('/opt/homebrew/opt/llvm/bin/clang++').exists() else 'clang++')
+        executable = shutil.which(compiler)
+        if not executable:
+            raise EnvironmentError('C++23 compiler missing: ' + compiler)
+        path = str(Path(executable).resolve())
+        return {'compiler': path, 'compiler_sha256': digest(path),
+                'build_type': self.args.build_type, 'hudi_bridge': str(self.hudi / 'run'),
+                'environment': {name: os.environ.get(name, '') for name in
+                                ('CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET')}}
+
+    def build_metadata(self):
+        configuration = self.metadata_configuration()
+        local_path(self.root, self.metadata)
+        cache = self.metadata / 'CMakeCache.txt'
+        if cache.exists() and ('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(self.root / 'services/catalog')) not in cache.read_text().splitlines():
+            raise EnvironmentError('Metadata build belongs to another source checkout')
+        self.bootstrap('bootstrap_iceberg.py', [
+            '--no-prepare', '--configure-only', '--compiler', configuration['compiler'],
+            '--build-type', self.args.build_type, '--build-dir', self.metadata,
+            '--hudi-bridge', self.hudi / 'run'])
+        self.command(['cmake', '--build', self.metadata, '-j', str(self.args.build_jobs)])
 
     def cmake_arguments(self, features):
         return ['-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
