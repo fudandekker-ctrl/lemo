@@ -110,13 +110,14 @@ d::Vector adapt_struct_boundary(const d::Vector &source, const d::LogicalType &n
         const auto &fields = d::StructType::GetChildTypes(native);
         const auto &inputs = d::StructVector::GetEntries(source);
         require(fields.size() == inputs.size(), "STRUCT boundary child count mismatch");
-        // Public Vector construction owns the container and its validity.
-        // Replace only its private children; never Flatten a shared STRUCT.
-        d::Vector result(target_type, count);
-        auto &children = d::StructVector::GetEntries(result);
-        for (size_t i = 0; i < fields.size(); ++i)
-            children[i].Reference(adapt_struct_boundary(inputs[i], fields[i].second, encode, count,
-                encode ? &validity : nullptr));
+        // Construct the native container from the adapted child views. The
+        // type/capacity constructor would allocate all payloads just to replace
+        // them; only NULL masking and unsigned conversion need owned leaves.
+        d::vector<d::Vector> children;
+        for(size_t i=0;i<fields.size();++i)
+            children.push_back(adapt_struct_boundary(inputs[i],fields[i].second,encode,count,
+                encode?&validity:nullptr));
+        d::Vector result(target_type,d::make_buffer<d::VectorStructBuffer>(std::move(children),d::capacity_t(count)));
         d::FlatVector::ValidityMutable(result).Copy(validity, count);
         return result;
     }

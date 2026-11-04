@@ -339,7 +339,29 @@ inline void vector_batch_contracts() {
         fails([&]{decoder.project({uint64_t(types.size())});},"projected column outside layout");
     }
 }
+inline void borrowed_struct_children_contract() {
+    d::child_list_t<d::LogicalType> fields;
+    for(size_t column=0;column<32;++column)fields.emplace_back("v"+std::to_string(column),d::LogicalType::BIGINT);
+    const auto type=d::LogicalType::STRUCT(fields);
+    d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{type});input.SetChildCardinality(2048);
+    auto &children=d::StructVector::GetEntries(input.data[0]);
+    for(size_t column=0;column<children.size();++column) {
+        auto values=d::FlatVector::GetDataMutable<int64_t>(children[column]);
+        for(size_t row=0;row<input.size();++row)values[row]=int64_t(column*2048+row);
+    }
+    auto wire=cspark::encode_native_boundary(input);
+    cspark::NativeBoundaryDecoder decoder({type},{0},{cspark::native_boundary_metadata({type})});
+    auto decoded=decoder.decode(*wire);
+    for(size_t column=0;column<children.size();++column) {
+        const auto original=d::FlatVector::GetData<int64_t>(children[column]);
+        const auto encoded=d::FlatVector::GetData<int64_t>(d::StructVector::GetEntries(wire->data[0])[column]);
+        const auto restored=d::FlatVector::GetData<int64_t>(d::StructVector::GetEntries(decoded->data[0])[column]);
+        require(original==encoded && original==restored,"STRUCT boundary copied an unmasked native leaf");
+        require(restored[2047]==int64_t(column*2048+2047),"borrowed STRUCT leaf changed its payload");
+    }
+}
 inline void wide_integer_contracts() {
+    borrowed_struct_children_contract();
     vector_batch_contracts();
     fails([&] {
         cspark::NativeBoundaryDecoder decoder({d::LogicalType::HUGEINT},{0},
