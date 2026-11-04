@@ -59,7 +59,10 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
     for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")})for(bool suffix:{false,true}) {
         auto q=test::scan_query_fixture(source,tables.at(source));
         NativeQueryWindow w;w.function="sum";w.type={TypeKind::Decimal,38,0};w.arguments={test::query_column(q,1,"v")};
-        w.order={{test::query_column(q,1,"k"),false,false}};
+        // ROWS with only k leaves distinct v peers unordered. A new legal
+        // Range layout may choose another peer order than the local oracle.
+        // Use a complete semantic order before comparing exact row bags.
+        w.order={{test::query_column(q,1,"k"),false,false},{test::query_column(q,1,"v"),false,false}};
         w.start=suffix?NativeWindowBoundary::CurrentRow:NativeWindowBoundary::UnboundedPreceding;
         w.end=suffix?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;
         q.native_blocks[0].windows={w};
@@ -68,7 +71,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"w",std::make_shared<const BoundExpression>(cast)}});
         const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
         scenarios.push_back({"global_scan_"+source+(suffix?"_suffix":"_prefix"),q,
-            "SELECT k,sum(v) OVER (ORDER BY k ROWS BETWEEN "+std::string(suffix?"CURRENT ROW AND UNBOUNDED FOLLOWING":"UNBOUNDED PRECEDING AND CURRENT ROW")+") FROM "+input+(source=="empty"?" WHERE false":"")});
+            "SELECT k,sum(v) OVER (ORDER BY k,v ROWS BETWEEN "+std::string(suffix?"CURRENT ROW AND UNBOUNDED FOLLOWING":"UNBOUNDED PRECEDING AND CURRENT ROW")+") FROM "+input+(source=="empty"?" WHERE false":"")});
     }
     return scenarios;
 }

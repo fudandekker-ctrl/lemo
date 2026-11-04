@@ -116,6 +116,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         r.range = NativeRangeContract{spec.phase==BoundsPhase::Partial?NativeRangeRole::PartialBounds:
             spec.phase==BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds, spec.buckets, node.inputs().front().port, 0, 0,
             range_keys(spec.order)};
+        r.range->sampled=spec.algorithm==BoundsAlgorithm::SampledRangeV1;
     } else if (node.kind() == PhysicalNodeKind::RangeRoute) {
         const auto &spec = dynamic_cast<const RangeRouteNode &>(node).parameters();
         const auto &columns = node.outputs().front().columns;
@@ -124,6 +125,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         require(bucket != columns.end() && bucket + 1 == columns.end(), "Range bucket must be the final hidden slot");
         r.range = NativeRangeContract{NativeRangeRole::Route, spec.buckets, node.inputs()[0].port,
             node.inputs()[1].port, static_cast<uint32_t>(bucket - columns.begin()), range_keys(spec.order)};
+        r.range->sampled=spec.sampled;
     } else if (node.kind() == PhysicalNodeKind::Sort) {
         const auto &parent = prepared.plan().node(node.inputs().front().producer.node);
         if (parent.kind() == PhysicalNodeKind::Exchange &&

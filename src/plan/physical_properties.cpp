@@ -445,7 +445,7 @@ public:
             const auto &input = child(node,c);
             if (!spec.order.empty() && !single(input)) {
                 const auto &range = input.partitioning;
-                require(range.kind == PartitioningKind::Range && range.keys.size() == 1 &&
+                require(range.kind == PartitioningKind::Range && !range.keys.empty() &&
                     range.keys.front().value == spec.order.front().value.value && range.keys.front().output == spec.order.front().value.output && range.keys.front().ordinal == spec.order.front().value.ordinal && range.bounds && range.bucket_groups.empty() &&
                     ordering_satisfies(input.ordering,{spec.order}), "ordered Offset lacks its complete Range sequence");
             }

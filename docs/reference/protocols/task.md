@@ -481,7 +481,7 @@ build为Broadcast，每个消费者读取完整已选生产块集合。来源Sch
 
 固定构建 `cspark-native-13` 保留图格式19和既有 Range 角色/端口/桶域字段，明确区分两种输出：Route 的 DuckDB 图仅投影原始数据列及来自完整 Broadcast 的低/高边界两列；Shuffle Writer 消费该原生批次，以数据键和固定方向/NULL 合同批量生成 BIGINT 桶号。写出的 Schema 为原始数据列加末尾桶列，不写低/高边界列。`bucket_column` 表示 Writer 的输出槽位，不再指向 DuckDB 桶表达式。
 
-编译/恢复分别严格核对原生数据与边界列的来源绑定、类型、列序以及存储 Schema，禁止旧私有路由标量函数。Route 原生输出宽度为存储宽度加1，差异只能来自已声明的两列边界→一列桶号适配；不放宽其他片段的输出一致性。新固定 build 拒绝旧片段/文件混用。Bounds 仍为原生全局 MIN/MAX，Sort 仍在完整单桶域内由 DuckDB 排序；Shuffle/Attempt 发布及恢复合同不变。
+编译/恢复分别严格核对原生数据与边界列的来源绑定、类型、列序以及存储 Schema，禁止旧私有路由标量函数。Route 原生输出宽度为存储宽度加1，差异只能来自已声明的两列边界→一列桶号适配；不放宽其他片段的输出一致性。新固定 build 拒绝旧片段/文件混用。旧格式 Bounds 仍为原生全局 MIN/MAX，Sort 仍在完整单桶域内由 DuckDB 排序；Shuffle/Attempt 发布及恢复合同不变。
 
 <a id="retired-skew"></a>
 ### Task v27 / 图格式18（已退役）
@@ -651,4 +651,13 @@ Task58/59 保留 Task57 引入的 `sparse_shuffle` 与 `computation_task_protoco
 
 格式49 显式准入内部 `combine_aggr(AGGREGATE_STATE)` Window，状态列仍沿现有 native I/O 边界传输。只允许唯一原生输入的 Single 或完整 HashWindow 域，禁止与 Join、生成器、子查询、排名、TopN、Range 路由等能力混合。Worker 按精确状态类型重新绑定原生 combine_aggr，核对直接参数、回调与 bind data；实际树必须含该能力，旧格式不能借用它。一般 Window 的公开函数准入及完整分区域证明不变。
 
-Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为62，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+Task60 同样保留 sparse_shuffle/computation_task_protocol 包装；包含格式49 叶子的不可变 region 取子计算最高版本60，不能降级为旧 Task。该能力要求 Worker Task60；现行 inventory 与 Registry 上限为63，Remote 协议仍为10。分布式扫描及验证范围见[全局窗口工作项](../../work-items/native-global-window.md)。
+
+
+## Task63：采样 Range 边界
+
+原生格式52独占`range.sampled=true`（Protobuf NativeRangeContract字段9），保留PartialBounds/FinalBounds/Route角色及既有来源、桶数、键、类型身份和codec字段。局部摘要为BLOB完整排序键及DOUBLE权重；最终输出为一个原生STRUCT边界列及BIGINT边界计数。STRUCT字段b1至b(N−1)均为BLOB，已选边界严格递增，未使用字段为尾部NULL。Route原生输出是业务数据＋原生比较键＋边界STRUCT；Shuffle writer输出仍为业务数据＋BIGINT桶号。有限样本内的LIST不跨Task边界。
+
+格式52叶子的原生计算载荷上限为2 MiB，文本十六进制按同一格式门禁解码，原生文本信封上限5 MiB；其他格式维持1 MiB载荷/3 MiB信封，整个Task仍受16 MiB上限约束，region保留自身既有预算。文本与Protobuf均拒绝超限或借旧格式携带大载荷。4096桶固定边界配方约1.25 MiB，此预算用于计算描述，不是样本数据额度。
+
+格式52不与Join/Window/子查询等通用能力混用；固定内部原生配方中的聚合、UNNEST、窗口由独立的完整树证明覆盖，不授予任意UNNEST执行能力。新注册Worker上限Task63，旧Worker及把新计算降为Task62或旧格式33的包装均拒绝。文本以格式52明确算法，Protobuf另携带sampled字段并核对一致；稀疏Shuffle/执行region保留最高计算能力门禁。Remote10、Attempt、选中输出、取消和恢复权威不变。格式19/33/45继续按原极值/排序合同解释，不把旧载荷当作采样边界。机制和上游差异见[Range设计](../../design/physical-plan.md#364-顺序窗口与范围辅助)。

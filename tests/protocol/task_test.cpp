@@ -595,6 +595,36 @@ int main() {
                 require(encode_task_spec(decode_task_spec(typed))==typed &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==typed,"typed Range protocol roundtrip");
                 codec.format_version=19;rejects([&]{validate_native_task_fragment(codec);});
+                auto sampled=summary;sampled.format_version=52;sampled.range->sampled=true;
+                sampled.output_schema[0].type={TypeKind::Blob};sampled.output_schema[0].name="sample";
+                sampled.output_schema[1].type={TypeKind::Double};sampled.output_schema[1].name="weight";
+                sample_task.native_fragment=sampled;
+                require(native_task_protocol(sampled)==63 && !task_protocol_compatible(sample_task,62),
+                    "sampled Range accepted old Worker");
+                const auto sampled_wire=encode_task_spec(sample_task);
+                require(encode_task_spec(decode_task_spec(sampled_wire))==sampled_wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==sampled_wire,
+                    "sampled Range text/protobuf roundtrip");
+                sparse_roundtrip(sample_task);
+                auto large=sampled;large.payload.assign(2*1024*1024,'x');
+                sample_task.native_fragment=large;
+                const auto large_wire=encode_task_spec(sample_task);
+                require(encode_task_spec(decode_task_spec(large_wire))==large_wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(sample_task)))==large_wire,
+                    "2 MiB sampled Range text/protobuf budget");
+                require(decode_native_task_fragment(encode_native_task_fragment(large)).payload==large.payload,
+                    "2 MiB sampled Range native envelope");
+                auto over=large;over.payload.push_back('x');rejects([&]{validate_native_task_fragment(over);});
+                auto over_wire=protobuf::to_wire(sample_task);over_wire.mutable_native_fragment()->set_payload(over.payload);
+                rejects([&]{(void)protobuf::from_wire(over_wire);});
+                auto legacy=summary;legacy.payload.assign(1024*1024+1,'x');
+                rejects([&]{validate_native_task_fragment(legacy);});
+                sample_task.native_fragment=sampled;
+                auto downgrade=sampled_wire;downgrade.replace(0,std::string("CSPARK_TASK 63").size(),"CSPARK_TASK 62");
+                rejects([&]{(void)decode_task_spec(downgrade);});
+                auto missing=sampled;missing.range->sampled=false;rejects([&]{validate_native_task_fragment(missing);});
+                missing=sampled;missing.format_version=33;rejects([&]{validate_native_task_fragment(missing);});
+
             }
             {
                 auto groups=identity;groups.format_version=46;groups.state_codec=false;groups.output_lineage.clear();

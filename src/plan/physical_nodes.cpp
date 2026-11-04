@@ -29,7 +29,7 @@ void check_columns(const Columns &columns) {
                 column.type.id() == duckdb::LogicalTypeId::STRUCT,
                 "private value wire type must be BLOB, UUID or restricted STRUCT");
         if (column.type.id() == duckdb::LogicalTypeId::STRUCT) {
-            require(column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState,
+            require(column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState || column.role==ValueRole::BoundsMetadata,
                 "STRUCT storage requires a private native role");
             (void)encode_duckdb_storage_type(column.type);
         }
@@ -273,7 +273,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::RangeRoute) {
         const auto &a = dynamic_cast<const RangeRouteNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const RangeRouteNode &>(selected).parameters();
-        return a.bounds == b.bounds && a.buckets == b.buckets && a.bucket_output == b.bucket_output && same_order(a.order,b.order);
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.bucket_output == b.bucket_output && a.sampled==b.sampled && same_order(a.order,b.order);
     }
     if (frozen.kind() == PhysicalNodeKind::SharedBoundary || frozen.kind() == PhysicalNodeKind::SharedRead) {
         if (frozen.kind() == PhysicalNodeKind::SharedBoundary) {
@@ -785,8 +785,8 @@ void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription
                 "WindowGroupLimit changed retained value/type/comparison");
 }
 void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");
-    require(spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
+    require(bool(spec.bounds) && (!spec.order.empty() && (spec.algorithm==BoundsAlgorithm::SampledRangeV1 || spec.order.size()==1)), "Range bounds require one key and identity");
+    require((spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1 || spec.algorithm==BoundsAlgorithm::SampledRangeV1), "unknown bounds algorithm");
     check_buckets(spec.buckets); check_order(spec.order, node);
     require(spec.phase==BoundsPhase::Direct || spec.phase==BoundsPhase::Partial || spec.phase==BoundsPhase::Final,"unknown bounds phase");
     if(spec.phase!=BoundsPhase::Partial)check_complete_domain(node);
@@ -796,7 +796,7 @@ void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, Ph
         require(column.role == ValueRole::BoundsMetadata, "bounds output is not metadata");
 }
 void validate_parameters(const RouteSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(bool(spec.bounds) && spec.order.size() == 1, "Range route requires bounds and one key");
+    require(bool(spec.bounds) && (!spec.order.empty() && (spec.sampled || spec.order.size()==1)), "Range route requires bounds and one key");
     check_buckets(spec.buckets); check_order(spec.order, node);
     require(node.inputs[0].kind == InputKind::Data && node.inputs[1].kind == InputKind::Metadata,
         "Range route requires data and metadata ports");

@@ -1038,7 +1038,12 @@ print(json.dumps(result))
                     scopes=[tuple(map(int,line.split()[1::2])) for line in described.splitlines() if line.startswith('format ')]
                     # Partial Bounds may be fused with the shared source into a multi-output region.
                     # Final Bounds still consumes the complete gathered summaries in Single.
-                    assert any(fmt in (19,33) and scope==0 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and any(scope==11 for _,scope in scopes),(name,described)
+                    # Local Sort may be fused with its retained projection in the
+                    # result execution region. Native contract tests inspect the
+                    # leaf; this entry point checks Range wiring and actual order.
+                    result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+                    fused_result=f'stage {result_stage} native_fragment\nformat 26 scope 0\n' in described
+                    assert any(fmt in (19,33,52) and scope==0 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and (any(scope==11 for _,scope in scopes) or fused_result),(name,described)
                 output=execute_native(root/name,options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()

@@ -1621,7 +1621,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
             dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
             build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
             dynamic_cast<const p::RangeBoundsNode &>(build.plan.plan().node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
-            "Range boundary construction gathers original rows instead of local extrema");
+            "Range boundary construction gathers original rows instead of local samples");
     }
     auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
     auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
@@ -1635,6 +1635,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
             forged = request; forged.range->key_type_identity += ":forged"; reject(forged);
             forged = request; forged.range->keys[0].column_index = 99; reject(forged);
             forged = request; forged.range->data_port += 17; reject(forged);
+            forged = request; forged.range->sampled=!forged.range->sampled; reject(forged);
             forged = request; forged.selected_node.reset(); reject(forged);
         }
         auto encoded=encode_native_region(*build.session,request);
@@ -3000,6 +3001,8 @@ int main(int argc,char **argv) {
         if (pipeline_group == "joins") scenarios = make_pipeline_joins_scenarios(tables,root,db,left,right);
         else if (pipeline_group == "ordering") {
             verify_range_batch_contracts(db);
+            verify_sampled_range_batch_contracts(db);
+            verify_sampled_range_phases();
             scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
         }
         else if (pipeline_group == "global-windows") scenarios=make_pipeline_global_windows_scenarios(tables,left);

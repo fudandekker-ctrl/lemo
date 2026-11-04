@@ -346,7 +346,7 @@ void prove_state_windows(d::ClientContext &context,d::LogicalOperator &op) {
     }
     for(auto &child:op.children)prove_state_windows(context,*child);
 }
-void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}, bool extended_nested_loop=true, bool state_window=false) {
+void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::vector<d::LogicalType>> domains = {}, bool extended_nested_loop=true, bool state_window=false, bool sampled_range=false) {
     require(depth < 128, "native fragment depth limit");
     using K = d::LogicalOperatorType;
     switch (op.type) {
@@ -356,9 +356,9 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
         const auto domain_side=join.delim_flipped?1u:0u;
         d::vector<d::LogicalType> types;
         for(const auto &column:join.duplicate_eliminated_columns) {require(bool(column),"missing native Delim domain column");types.push_back(column->GetReturnType());}
-        validate_fragment(*op.children[domain_side],depth+1,domains,extended_nested_loop,state_window);
+        validate_fragment(*op.children[domain_side],depth+1,domains,extended_nested_loop,state_window,sampled_range);
         domains.push_back(std::move(types));
-        validate_fragment(*op.children[1-domain_side],depth+1,domains,extended_nested_loop,state_window);
+        validate_fragment(*op.children[1-domain_side],depth+1,domains,extended_nested_loop,state_window,sampled_range);
         return;
     }
     case K::LOGICAL_DELIM_GET: {
@@ -394,6 +394,8 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
         }
         break;
     }
+    case K::LOGICAL_UNNEST:
+        require(sampled_range,"UNNEST requires exact sampled Range proof");break;
     case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER: case K::LOGICAL_COMPARISON_JOIN:
     case K::LOGICAL_CROSS_PRODUCT: case K::LOGICAL_ORDER_BY: case K::LOGICAL_LIMIT:
     case K::LOGICAL_TOP_N: case K::LOGICAL_EMPTY_RESULT: case K::LOGICAL_DUMMY_SCAN:
@@ -469,7 +471,7 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
     }
     default: throw std::invalid_argument("unsupported native fragment operator: " + op.GetName());
     }
-    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains,extended_nested_loop,state_window);
+    for (auto &child : op.children) validate_fragment(*child, depth + 1, domains,extended_nested_loop,state_window,sampled_range);
 }
 
 void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
@@ -552,7 +554,9 @@ void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOpe
 std::string native_source_function(uint32_t port) { return "cspark_fragment_input_" + std::to_string(port); }
 
 std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &root) {
-    validate_fragment(root,0,{},true,state_window_graph(root));
+    // Source enumeration does not grant an execution capability. Sampled
+    // UNNEST is admitted only by the exact Range serializer/restorer proof.
+    validate_fragment(root,0,{},true,state_window_graph(root),true);
     std::map<uint32_t, NativeFragmentSource> sources;
     std::function<void(d::LogicalOperator &)> visit = [&](d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
@@ -1453,7 +1457,28 @@ void check_range_type(const NativeRangeContract &contract,const d::LogicalType &
     require(contract.key_type_identity.empty() || contract.key_type_identity==range_type_identity(type),
         "native Range computational type identity differs");
 }
-NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRangeContract &contract) {
+void sampled_range_same_tree(d::LogicalOperator &,d::LogicalOperator &);
+NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRangeContract &contract,d::LogicalOperator *canonical=nullptr) {
+    if(contract.sampled) {
+        require(canonical && contract.buckets>1 && contract.buckets<=4096 && !contract.keys.empty(),"sampled Range canonical proof missing");
+        const auto sources=native_fragment_sources(root);
+        const auto source=std::find_if(sources.begin(),sources.end(),[&](const auto &s){return s.port==contract.data_port;});
+        require(source!=sources.end() && contract.keys.front().column_index<source->types.size(),"sampled Range key source");
+        check_range_type(contract,source->types[contract.keys.front().column_index]);
+        if(contract.role==NativeRangeRole::FinalBounds)require(!contract.bounds_port && !contract.bucket_column &&
+            contract.keys==std::vector<NativeTopNKey>{{0,false,false}} && source->types==std::vector<d::LogicalType>{d::LogicalType::BLOB,d::LogicalType::DOUBLE} &&
+            root.types.size()==2 && root.types[0]==native_range_bounds_type(contract.buckets),"sampled Range final schema");
+        else if(contract.role==NativeRangeRole::PartialBounds)require(!contract.bounds_port && !contract.bucket_column &&
+            root.types.size()==2 && root.types[0]==d::LogicalType::BLOB && root.types[1]==d::LogicalType::DOUBLE,"sampled Range summary schema");
+        else {
+            const auto metadata=std::find_if(sources.begin(),sources.end(),[&](const auto &s){return s.port==contract.bounds_port;});
+            require(contract.role==NativeRangeRole::Route && metadata!=sources.end() &&
+                metadata->types==std::vector<d::LogicalType>{native_range_bounds_type(contract.buckets),d::LogicalType::BIGINT},"sampled Range route bounds schema");
+        }
+        sampled_range_same_tree(root,*canonical);
+        return {contract.role==NativeRangeRole::Route?NativePartitionScope::RangeRoute:
+            contract.role==NativeRangeRole::PartialBounds?NativePartitionScope::RangePartialBounds:NativePartitionScope::Single,{}};
+    }
     using O=d::LogicalOperatorType;
     require(contract.buckets>1 && contract.buckets<=4096 && !contract.keys.empty(),"native range buckets/keys");
     if(contract.role==NativeRangeRole::Bounds || contract.role==NativeRangeRole::PartialBounds || contract.role==NativeRangeRole::FinalBounds){
@@ -1514,6 +1539,37 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
 }
 #include "fragment_offset.inc"
 #include "fragment_rank.inc"
+void sampled_range_same_tree(d::LogicalOperator &actual,d::LogicalOperator &expected) {
+    auto &a=offset_carriers(actual),&b=offset_carriers(expected);
+    if(&a!=&actual || &b!=&expected){sampled_range_same_tree(a,b);return;}
+    using O=d::LogicalOperatorType;
+    require(actual.type==expected.type && same_types(actual.types,expected.types) &&
+        actual.children.size()==expected.children.size() && actual.expressions.size()==expected.expressions.size(),
+        "sampled Range canonical shape differs");
+    if(actual.type==O::LOGICAL_GET) {
+        const auto x=native_fragment_sources(actual),y=native_fragment_sources(expected);
+        require(x.size()==1 && y.size()==1,"sampled Range foreign source");check_source(x[0],y[0]);
+        range_source(actual,x[0].port);return;
+    }
+    require(actual.type==O::LOGICAL_PROJECTION || actual.type==O::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+        actual.type==O::LOGICAL_WINDOW || actual.type==O::LOGICAL_UNNEST || actual.type==O::LOGICAL_FILTER ||
+        actual.type==O::LOGICAL_CROSS_PRODUCT,"sampled Range unexpected operator");
+    if(actual.type==O::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        const auto &x=actual.Cast<d::LogicalAggregate>(),&y=expected.Cast<d::LogicalAggregate>();
+        require(x.groups.size()==y.groups.size() && x.grouping_sets==y.grouping_sets &&
+            x.grouping_functions==y.grouping_functions,"sampled Range aggregate domain differs");
+        for(size_t i=0;i<x.groups.size();++i)require(offset_same_expression(*x.groups[i],*actual.children[0],
+            *y.groups[i],*expected.children[0]),"sampled Range grouping key differs");
+    }
+    if(actual.type==O::LOGICAL_FILTER)require(actual.Cast<d::LogicalFilter>().projection_map==
+        expected.Cast<d::LogicalFilter>().projection_map,"sampled Range filter mapping differs");
+    for(size_t i=0;i<actual.expressions.size();++i) {
+        require(actual.children.size()==1 && offset_same_expression(*actual.expressions[i],*actual.children[0],
+            *expected.expressions[i],*expected.children[0]),"sampled Range formula differs");
+    }
+    for(size_t i=0;i<actual.children.size();++i)sampled_range_same_tree(*actual.children[i],*expected.children[i]);
+}
+
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 bool native_subquery_repeatable(d::LogicalOperator &root) {return repeatable_subquery(root);}
@@ -1533,13 +1589,15 @@ bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
 }
 static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop=false) {
     check_version(); require(bool(plan.root), "missing native logical plan");
+    NativeLogicalPlan sampled_canonical;
+    if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
     NativeFragment result;
     result.engine_version = d::DuckDB::LibraryVersion();
     for (const auto &name : plan.names) result.names.push_back(name.GetIdentifierName());
     result.types.assign(plan.types.begin(), plan.types.end());
     connection.context->RunFunctionInTransaction([&] {
         result.state_window=state_window_graph(*plan.root);
-        validate_fragment(*plan.root,0,{},extended_nested_loop,result.state_window);
+        validate_fragment(*plan.root,0,{},extended_nested_loop,result.state_window,range && range->sampled);
         if(result.state_window)prove_state_windows(*connection.context,*plan.root);
         result.partitioning = partition_contract(*plan.root,true);
         result.state_codec = native_state_fragment(*plan.root);
@@ -1559,7 +1617,12 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         if(result.partitioning->scope!=NativePartitionScope::HashJoin && !(old_contract==*result.partitioning))result.partitioning=old_contract;
         result.join_keys=result.partitioning->scope==NativePartitionScope::HashJoin && !(old_contract==*result.partitioning);
         require(bool(range) || !range_functions(*plan.root),"native range factory requires explicit range capability");
-        if(range){require(!result.composition && !result.window && !result.any_join && !result.set_operations && !result.values && !result.subqueries && !result.generators,"native range requires clean graph");result.range=range;result.partitioning=range_partition(*plan.root,*range);result.join_keys=false;}
+        if(range && range->sampled) {
+            result.composition=false;result.window=false;result.window_frames=false;result.window_values=false;
+            result.window_ranges=false;result.values=false;result.subqueries=false;result.generators=false;
+            result.any_join=false;result.set_operations=false;
+        }
+        if(range){require(!result.composition && !result.window && !result.any_join && !result.set_operations && !result.values && !result.subqueries && !result.generators,"native range requires clean graph");result.range=range;result.partitioning=range_partition(*plan.root,*range,sampled_canonical.root.get());result.join_keys=false;}
 
         d::MemoryStream stream;
         d::BinarySerializer::Serialize(*plan.root, stream);
@@ -1756,7 +1819,7 @@ NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLo
 }
 
 void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan &owned,
-    const std::vector<NativeFragmentInput> &inputs) {
+    const std::vector<NativeFragmentInput> &inputs, bool sampled_range) {
     check_version();
     require(bool(owned.root), "missing owned native fragment plan");
     require(owned.names.size() == owned.types.size() &&
@@ -1768,7 +1831,7 @@ void rebind_native_fragment_inputs(d::Connection &connection, NativeLogicalPlan 
         require(by_port.emplace(input.source.port, &input).second, "duplicate native fragment input");
     }
     connection.context->RunFunctionInTransaction([&] {
-        validate_fragment(*owned.root,0,{},true,state_window_graph(*owned.root));
+        validate_fragment(*owned.root,0,{},true,state_window_graph(*owned.root),sampled_range);
         rebind_owned_sources(connection, owned.root, by_port, owned.types);
     });
 }
@@ -1796,6 +1859,11 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     }
     NativeLogicalPlan rank_canonical;
     if(fragment.rank){std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);rank_canonical=native_rank_plan(connection,*fragment.rank,sources);}
+    NativeLogicalPlan sampled_canonical;
+    if(fragment.range && fragment.range->sampled){
+        std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);
+        sampled_canonical=native_sampled_range_plan(connection,*fragment.range,sources);
+    }
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
@@ -1805,7 +1873,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window);
+        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled);
         require(state_window_graph(*root)==fragment.state_window,"state Window capability mismatch");
         if(fragment.state_window) {
             require(fragment.state_codec && fragment.window && fragment.partitioning &&
@@ -1823,6 +1891,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             subquery_map=partitioned_subquery_contract(*root,fragment.partitioning->probe_port,fragment.partitioning->build_ports);
             require(*subquery_map==*fragment.partitioning,"partitioned subquery proof differs from declared roles");
         }
+        if(!(fragment.range && fragment.range->sampled)) {
         require(fragment.composition==composition_graph(*root),"native composition graph capability mismatch");
         require(fragment.window==window_graph(*root),"native window graph capability mismatch");
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
@@ -1851,6 +1920,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.partitioning->keys.size()==1) ||
             (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2) ||
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
+        }
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
         if(fragment.local_pipeline) require(!fragment.topn && !fragment.range && !fragment.join_keys &&
             !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
@@ -1899,7 +1969,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");
-        if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range);}
+        if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range,sampled_canonical.root.get());}
         require(bool(fragment.offset) || bool(fragment.rank) || !offset_partition_functions(*root),"Offset task context requires explicit capability");
         if(fragment.rank) actual_partition=rank_partition(*root,*fragment.rank,*rank_canonical.root);
         else if(fragment.offset) actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());

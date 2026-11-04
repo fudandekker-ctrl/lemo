@@ -2132,14 +2132,14 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
             require(range.role == (spec.phase==p::BoundsPhase::Partial?NativeRangeRole::PartialBounds:
                 spec.phase==p::BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
-                range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
+                range.sampled==(spec.algorithm==p::BoundsAlgorithm::SampledRangeV1) && range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         } else {
             const auto &spec = dynamic_cast<const p::RangeRouteNode &>(*request.selected_node).parameters();
             const auto &columns = request.node.outputs[0].columns;
             const auto bucket = std::find_if(columns.begin(),columns.end(),[&](const p::PhysicalColumn &c) { return c.value == spec.bucket_output; });
             require(bucket != columns.end() && range.role == NativeRangeRole::Route && range.data_port == request.node.inputs[0].port &&
-                range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
+                range.sampled==spec.sampled && range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
                 "Range Route role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         }
@@ -2505,7 +2505,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     auto &query = proxy_queries[side];
                     replacements.push_back({info.inputs[side].proxy, std::move(query)});
                 }
-                rebind_native_fragment_inputs(*connection, body, replacements);
+                rebind_native_fragment_inputs(*connection, body, replacements,request.range && request.range->sampled);
             } else {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
@@ -2688,7 +2688,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(!request.public_result && body.root->types.size() == data_width + 2 &&
                 request.inputs.size() == 2 && request.inputs[1].columns.size() == 2,
                 "Range Route borrowed Bounds output dimensions differ");
-            for (size_t i = 0; i < 2; ++i)
+            if(request.range->sampled)require(body.root->types[data_width]==d::LogicalType::BLOB &&
+                body.root->types[data_width+1].EqualsIncludingCollation(computational_type(request.inputs[1].columns[0])),
+                "sampled Range key/boundary batch types differ");
+            else for (size_t i = 0; i < 2; ++i)
                 require(body.root->types[data_width+i].EqualsIncludingCollation(computational_type(request.inputs[1].columns[i])),
                     "Range Route borrowed Bounds computational type differs");
         }
@@ -2703,7 +2706,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         body.types = body.root->types; body.names.clear();
         for (size_t i = 0; i < (range_route ? data_width : request.output_schema.size()); ++i)
             body.names.emplace_back(request.output_schema[i].name);
-        if (range_route) { body.names.emplace_back("__range_low"); body.names.emplace_back("__range_high"); }
+        if (range_route) { body.names.emplace_back(request.range->sampled?"__range_key":"__range_low"); body.names.emplace_back(request.range->sampled?"__range_bounds":"__range_high"); }
         // Session proxy identities name immutable region templates. Wire ports
         // belong to this fragment only; rebuilding on a fresh connection keeps
         // port 1 reusable without replacing another template's source contract.
@@ -2726,7 +2729,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             local_inputs.push_back({original,
                 encoding_connection.TableFunction(native_source_function(port))->GetQueryNode()});
         }
-        rebind_native_fragment_inputs(encoding_connection, body, local_inputs);
+        rebind_native_fragment_inputs(encoding_connection, body, local_inputs,request.range && request.range->sampled);
         for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
         auto program = std::make_shared<TaskProgram>();
         program->body = std::move(body);
