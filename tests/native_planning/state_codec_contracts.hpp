@@ -326,6 +326,17 @@ inline void vector_batch_contracts() {
             actual.push_back(std::move(values));
         }
         require(actual==expected[batch],"dictionary/null/nested Vector changed across Task I/O");
+        std::reverse(columns.begin(),columns.end());
+        auto projected=decoder.project(columns);
+        d::DataChunk reordered;d::vector<d::LogicalType> reordered_types;
+        for(auto column:columns)reordered_types.push_back(batches[batch]->data[column].GetType());
+        reordered.InitializeEmpty(reordered_types);reordered.SetChildCardinality(batches[batch]->size());
+        for(size_t column=0;column<columns.size();++column)reordered.data[column].Reference(batches[batch]->data[columns[column]]);
+        auto reverse=projected.decode(reordered);
+        for(d::idx_t row=0;row<reverse->size();++row)for(size_t column=0;column<columns.size();++column)
+            require(d::Value::NotDistinctFrom(reverse->GetValue(column,row),decoded->GetValue(columns[column],row)),
+                "verified Decoder projection changed native values");
+        fails([&]{decoder.project({uint64_t(types.size())});},"projected column outside layout");
     }
 }
 inline void wide_integer_contracts() {

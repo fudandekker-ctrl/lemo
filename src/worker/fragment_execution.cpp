@@ -40,14 +40,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
         const auto chunk=reinterpret_cast<duckdb_data_chunk>(&native);
         if(leaf.range && leaf.range->role==NativeRangeRole::Route) { writer.append_range(chunk,*leaf.range); return; }
-        if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());})) {
-            try {validate_chunk(chunk,leaf.output_schema);} catch(const std::exception &error) {
-                throw std::runtime_error("Shuffle output "+std::to_string(output)+": "+error.what());
-            } writer.append(chunk); return;
+        if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());}))
+            writer.append(chunk);
+        else {
+            auto wire=encode_native_boundary(native);
+            writer.append(reinterpret_cast<duckdb_data_chunk>(wire.get()));
         }
-        auto wire=encode_native_boundary(native);
-        const auto handle=reinterpret_cast<duckdb_data_chunk>(wire.get());
-        validate_chunk(handle,leaf.output_schema); writer.append(handle);
     };
     struct WriterRegistration {
         DuckDBExecutor &executor;

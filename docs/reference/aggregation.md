@@ -77,6 +77,8 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 
 本节的成本判断仅来自上述路径的静态核对，未测量每条剩余适配的独占 CPU 成本，未审计 DuckDB 全部原生内部函数；不据此声称所有逐行开销已经消除。Range 已改为 Shuffle 边界批次路由，独占 CPU 与端到端收益仍需独立测量；默认部分聚合的低压缩率退避与 CBO 仍按前节保留为后续设计。分类型实现顺序、源码入口和验证缺口见[状态 I/O 接续方案](../work-items/native-state-io-columnar.md)。
 
+私有列身份在固定输入绑定时按文件验证一次；线程局部 Decoder 只从已验证完整类型布局投影列，不重复序列化/反序列化元信息。输出批次的类型与 NOT NULL 合同由 Parquet Writer 单点校验，片段外层不重复扫描；原生类型适配、NULL 检查及错误/取消仍保留。
+
 ## FILTER、去重及权限
 
 FILTER 保留组域，只将满足谓词的行计入聚合；参数表达式的求值由固定 DuckDB 决定，被过滤行中的可失败参数仍可能报错。多参数 DISTINCT 按完整参数向量去重，REGR_AVGX/AVGY 保留 PG 整对 DISTINCT 域。窗口 FILTER 由同一原生内核执行，不要求前端转换为 CASE；窗口 DISTINCT 的准入仍按[能力矩阵](../development/capabilities.md)核对。窗口与帧边界见[SQL 转换契约](sql-foundations.md#window-filter-case)。

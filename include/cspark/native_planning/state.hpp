@@ -15,6 +15,8 @@ class NativeBoundaryDecoder {
 public:
     NativeBoundaryDecoder(const std::vector<duckdb::LogicalType> &types,
         const std::vector<uint64_t> &columns, const std::vector<std::string> &file_metadata);
+    // Projection shares the already verified identity; no file metadata serde.
+    NativeBoundaryDecoder project(const std::vector<uint64_t> &columns) const;
     duckdb::unique_ptr<duckdb::DataChunk> decode(duckdb::DataChunk &input) const;
 private:
     std::vector<duckdb::LogicalType> types_;

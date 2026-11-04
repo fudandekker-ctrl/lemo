@@ -207,7 +207,7 @@ std::string native_boundary_metadata(const std::vector<d::LogicalType> &types) {
     return std::string(reinterpret_cast<const char *>(stream.GetData()), stream.GetPosition());
 }
 namespace {
-void check_boundary_metadata(const std::string &metadata, const std::vector<d::LogicalType> &types) {
+d::vector<d::LogicalType> read_boundary_metadata_types(const std::string &metadata) {
     require(!metadata.empty() && metadata.size() <= max_metadata_bytes, "missing/oversized native boundary metadata");
     d::MemoryStream stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(metadata.data())), metadata.size());
     d::BinaryDeserializer decoder(stream);
@@ -217,16 +217,10 @@ void check_boundary_metadata(const std::string &metadata, const std::vector<d::L
     const auto stored = decoder.ReadProperty<d::vector<d::LogicalType>>(102, "types");
     decoder.End();
     require(stream.GetPosition() == metadata.size(), "trailing native boundary metadata");
-    // LogicalType serialization may normalize bound information. Compare both
-    // sides in the serialized form rather than comparing bytes.
-    const auto expected_bytes = native_boundary_metadata(types);
-    d::MemoryStream expected_stream(reinterpret_cast<d::data_ptr_t>(const_cast<char *>(expected_bytes.data())), expected_bytes.size());
-    d::BinaryDeserializer expected_decoder(expected_stream);
-    expected_decoder.Begin();
-    (void)expected_decoder.ReadProperty<uint32_t>(100, "version");
-    (void)expected_decoder.ReadProperty<d::string>(101, "build");
-    const auto expected = expected_decoder.ReadProperty<d::vector<d::LogicalType>>(102, "types");
-    expected_decoder.End();
+    return stored;
+}
+void check_boundary_metadata(const std::string &metadata,const d::vector<d::LogicalType> &expected) {
+    const auto stored=read_boundary_metadata_types(metadata);
     require(stored.size() == expected.size(), "native boundary metadata width mismatch");
     for (size_t i = 0; i < stored.size(); ++i)
         require(stored[i].EqualsIncludingCollation(expected[i]), "native boundary function/type mismatch");
@@ -234,7 +228,11 @@ void check_boundary_metadata(const std::string &metadata, const std::vector<d::L
 }
 NativeBoundaryDecoder::NativeBoundaryDecoder(const std::vector<d::LogicalType> &types,
     const std::vector<uint64_t> &columns, const std::vector<std::string> &file_metadata) {
-    for (const auto &metadata : file_metadata) check_boundary_metadata(metadata, types);
+    // Normalize the expected identity once per binding, not per file/thread.
+    if(!file_metadata.empty()) {
+        const auto expected=read_boundary_metadata_types(native_boundary_metadata(types));
+        for(const auto &metadata:file_metadata)check_boundary_metadata(metadata,expected);
+    }
     verified_ = !file_metadata.empty();
     for (const auto column : columns) {
         if (column == d::COLUMN_IDENTIFIER_ROW_ID) types_.push_back(d::LogicalType::BIGINT);
@@ -243,6 +241,17 @@ NativeBoundaryDecoder::NativeBoundaryDecoder(const std::vector<d::LogicalType> &
             types_.push_back(types[column]);
         }
     }
+}
+NativeBoundaryDecoder NativeBoundaryDecoder::project(const std::vector<uint64_t> &columns) const {
+    auto result=*this;result.types_.clear();
+    for(auto column:columns) {
+        if(column==d::COLUMN_IDENTIFIER_ROW_ID)result.types_.push_back(d::LogicalType::BIGINT);
+        else {
+            require(column<types_.size(),"native I/O projected column outside layout");
+            result.types_.push_back(types_[column]);
+        }
+    }
+    return result;
 }
 std::string native_value_type_identity(const d::LogicalType &type) {
     require(native_value_codec_type(type), "unsupported native value identity");

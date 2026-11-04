@@ -594,10 +594,10 @@ struct FileScan : NativeInputScan {
     std::shared_ptr<ParquetScanBinding> binding;
     d::unique_ptr<d::FunctionData> data;
     std::vector<d::LogicalType> types;
-    std::vector<std::string> metadata;
+    std::shared_ptr<const NativeBoundaryDecoder> decoder;
     FileScan(std::shared_ptr<ParquetScanBinding> value,std::vector<d::LogicalType> business,
-             std::vector<std::string> identities)
-        : binding(std::move(value)),data(std::move(binding->data)),types(std::move(business)),metadata(std::move(identities)) {}
+             std::shared_ptr<const NativeBoundaryDecoder> verified)
+        : binding(std::move(value)),data(std::move(binding->data)),types(std::move(business)),decoder(std::move(verified)) {}
     d::TableFunctionInitInput forward(d::TableFunctionInitInput &input) {
         return {data.get(),input.column_indexes,input.projection_ids,input.filters,input.sample_options,input.op};
     }
@@ -616,7 +616,7 @@ struct FileScan : NativeInputScan {
             local->passthrough.push_back(extra);
             wire.push_back(column==d::COLUMN_IDENTIFIER_ROW_ID?d::LogicalType::BIGINT:binding->types.at(column));
         }
-        local->decoder=std::make_unique<NativeBoundaryDecoder>(types,columns,metadata);
+        local->decoder=std::make_unique<NativeBoundaryDecoder>(decoder->project(columns));
         local->wire.Initialize(d::Allocator::Get(context.client),wire);
         return std::move(local);
     }
@@ -644,7 +644,7 @@ d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const N
         runtime.names.push_back("file_row_number");runtime.types.push_back(d::LogicalType::BIGINT);
     }
     std::vector<std::shared_ptr<d::QueryNode>> queries;
-    std::vector<std::vector<std::string>> identities;
+    std::vector<std::shared_ptr<const NativeBoundaryDecoder>> identities;
     std::vector<std::string> metadata;
     for(const auto &path : input.locations)metadata.push_back(read_boundary_metadata(connection,path,*connection.context));
     if(!ranged && input.locations.size()>1)for(const auto &path : input.locations) {
@@ -674,10 +674,14 @@ d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const N
                     get.returned_types[column]!=native_boundary_storage_type(runtime.types[column]))
                     throw std::invalid_argument("native file physical schema mismatch");
         });
-        queries.emplace_back(query.release());identities.push_back(ranged?std::vector<std::string>{metadata[part]}:metadata);
+        std::vector<uint64_t> columns;
+        for(size_t column=0;column<definition.types.size();++column)columns.push_back(column);
+        auto verified=std::make_shared<const NativeBoundaryDecoder>(definition.types,columns,
+            ranged?std::vector<std::string>{metadata[part]}:metadata);
+        queries.emplace_back(query.release());identities.push_back(std::move(verified));
     }
     // Validate the full native identity before projection or reading any data.
-    NativeBoundaryDecoder validate(definition.types,{},metadata);
+    // Each immutable full identity was checked once above, before projection.
     register_native_fragment_input(connection,runtime,[queries,identities,types=definition.types](d::ClientContext &owner,uint64_t slice) {
         if(slice>=queries.size())throw std::invalid_argument("native file slice outside binding");
         auto scan=std::make_shared<ParquetScanBinding>();
