@@ -10,6 +10,25 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         db.query("COPY (SELECT k::BIGINT k, v::BIGINT v FROM (VALUES " + values +
             ") t(k,v)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
     };
+    for (bool enabled : {false,true}) {
+        NativePlanningOptions options;
+        options.optimizer.rules[NativeOptimizerRule::ClosedInputPushdown] = enabled;
+        for (const auto &rhs : {std::string("nn"),std::string("empty"),std::string("allnull")}) {
+            const auto query = scalar_boundary_query(tables,rhs);
+            PhysicalBuildOptions proof_options; proof_options.optimizer = options.optimizer;
+            auto proof = build_native_physical_query(query,tables,proof_options);
+            bool aggregate = false;
+            for (const auto &entry : proof.plan.plan().nodes())
+                aggregate |= entry.second->kind() == p::PhysicalNodeKind::CompleteAggregate ||
+                    entry.second->kind() == p::PhysicalNodeKind::PartialAggregate;
+            check(!enabled || aggregate, "scalar boundary failed to expose its ordinary grouping: " +
+                proof.session->copy_logical_plan().root->ToString());
+            const auto file = rhs == "empty" ? "(SELECT * FROM " + right + " WHERE false)" :
+                "read_parquet(" + sql_string(tables.at(rhs).files.front().string()) + ")";
+            scenarios.push_back({"scalar_boundary_" + rhs + (enabled ? "_on" : "_off"),query,
+                "SELECT k,sum(v::DOUBLE) FROM " + left + " WHERE k=(SELECT v FROM " + file + " WHERE k=1) GROUP BY k",false,options});
+        }
+    }
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

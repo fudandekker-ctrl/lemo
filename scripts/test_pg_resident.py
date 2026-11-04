@@ -1266,6 +1266,49 @@ print(json.dumps(result))
             try:execute_native(root/'cardinality-error-execution',options)
             except RuntimeError as failure:assert 'more than one row' in str(failure).lower(),str(failure)
             else:raise AssertionError('partitioned scalar subquery lost its multiple-row error')
+            # Scalar-domain separation must agree with the pinned engine even
+            # when an outer filter/CASE/Limit does not consume its scalar value.
+            scalar_boundary_cases = [
+                ('scalar_filter_group', 'SELECT o.id,sum(o.amount::double precision) FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1) GROUP BY o.id'),
+                ('scalar_checked_projection', 'SELECT o.id,o.amount::numeric(1,0) FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_unreached_projection', 'SELECT o.id,o.amount::numeric(1,0) FROM business.items o WHERE o.id%31=30 AND o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_checked_join', 'SELECT o.id FROM business.items o JOIN business.items j ON o.id=j.id AND o.amount::numeric(38,2)*1.1>j.amount WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_matched_overflow', 'SELECT o.id FROM business.items o JOIN business.items j ON o.id=j.id AND o.amount::numeric(38,2)*999999999999999999999999999999999999.99>j.amount WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_zero', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id<0)'),
+                ('scalar_null', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT NULL::integer FROM business.items i WHERE i.id=1)'),
+                ('scalar_duplicate_error', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT 1 FROM business.items i WHERE i.id<3)'),
+                ('scalar_filtered_error', 'SELECT o.id FROM business.items o WHERE o.id%31=30 AND o.id=(SELECT i.id FROM business.items i WHERE i.id<3)'),
+                ('scalar_case_demand', 'SELECT CASE WHEN o.id%31=30 THEN (SELECT i.id FROM business.items i WHERE i.id<3) ELSE 0 END FROM business.items o'),
+                ('scalar_zero_demand', 'SELECT o.id,(SELECT i.id FROM business.items i WHERE i.id<3) FROM business.items o LIMIT 0'),
+                ('scalar_finite_input', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id<3 LIMIT 1)'),
+                ('scalar_unmatched_checked_join', 'SELECT o.id FROM business.items o JOIN business.items j ON o.id=j.id+1000 AND o.amount::numeric(38,2)*999999999999999999999999999999999999.99>j.amount WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+            ]
+            for name,sql in scalar_boundary_cases:
+                reference=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                expected_error=None
+                try:db.execute(reference).fetchall()
+                except duckdb.Error as failure:
+                    message=str(failure).lower()
+                    expected=next((text for text in ('more than one row','could not cast','overflow') if text in message),None)
+                    assert expected is not None,(name,str(failure))
+                    expected_error=('XX000',expected)
+                if name=='scalar_unmatched_checked_join':
+                    saved=root/'scalar-unmatched.bound'
+                    saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    audit=[]
+                    for mode in ('off','on'):
+                        options=['--native-query',saved,'--partitions','3','--aqe','off',
+                                 '--native-optimizer-rule','closed-input-pushdown='+mode]
+                        (root/('scalar-unmatched-'+mode+'-plan.txt')).write_text(explain_native(options))
+                        try:
+                            execute_native(root/('scalar-unmatched-'+mode),options)
+                            audit.append({'mode':mode,'error':None})
+                        except RuntimeError as failure:audit.append({'mode':mode,'error':str(failure)})
+                    (root/'scalar-unmatched-audit.json').write_text(json.dumps(audit,indent=2))
+                    assert all(x['error'] is None for x in audit),(name,audit,str(root))
+                record=native_oracle(sql,ordered=False,error=expected_error)
+                record.update(name=name);records.append(record)
+                print('PASS distributed-subqueries '+name,flush=True)
             deadline=time.monotonic()+5
             while len(executed_workers)<2:
                 for log in root.glob('worker-policy-*.log'):

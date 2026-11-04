@@ -16,6 +16,7 @@ struct PhysicalBuildOptions {
     bool range_sort = true; // Distributed terminal ORDER BY when the native proof is available.
     bool global_windows = true; // Proven aggregate/ranking decomposition; otherwise retain the native complete domain.
     bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
+    bool scalar_boundary_separation = true; // Compile-time candidate; native-region constraints must be satisfied.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 enum class NativeBindingDirection { Input, Output };
