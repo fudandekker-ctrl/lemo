@@ -395,25 +395,29 @@ class Deployment:
         # The client waits for two registered idle Workers before signalling ready.
         self.docker('exec','-d',control,'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
         self.wait('cspark.ready',180,[control,*workers])
-        sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
-        se={'JAVA_HOME':'/java','SPARK_HOME':'/spark','SPARK_CONF_DIR':b+'/conf','HADOOP_CONF_DIR':b+'/conf','SPARK_LOCAL_IP':s['host'],'SPARK_LOCAL_DIRS':b+'/spark-local','SPARK_WORKER_DIR':b+'/spark-work','SPARK_SCALA_VERSION':'2.12','SPARK_DAEMON_JAVA_OPTS':'-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1'}
-        endpoint='spark://'+s['host']+':'+str(s['ports']['spark_master'])
-        sc=self.launch('spark-control',s['images']['spark'],['/java/bin/java','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.master.Master','--host',s['host'],'--port',str(s['ports']['spark_master']),'--webui-port',str(s['ports']['spark_master_ui'])],r['control_cpus'],r['control_memory'],sm,se)
-        sw=self.launch('spark-worker',s['images']['spark'],['/java/bin/java','-Dspark.home=/spark','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.worker.Worker','--host',s['host'],'--port',str(s['ports']['spark_worker']),'--webui-port',str(s['ports']['spark_worker_ui']),'--cores','16','--memory','32g','--work-dir',b+'/spark-work',endpoint],r['spark_worker_cpus'],r['spark_worker_memory'],sm,se)
-        submit=['/spark/bin/spark-submit','--master',endpoint,'--class','FullRunner','--driver-memory',r['driver_memory']]
-        conf={'spark.executor.memory':r['executor_memory'],'spark.executor.cores':'8','spark.executor.instances':'2','spark.cores.max':'16','spark.default.parallelism':'16','spark.sql.shuffle.partitions':'16','spark.sql.files.minPartitionNum':'16','spark.sql.adaptive.enabled':'true','spark.sql.ansi.enabled':'false','spark.sql.session.timeZone':'UTC','spark.driver.host':s['host'],'spark.driver.bindAddress':s['host'],'spark.ui.port':str(s['ports']['spark_driver_ui']),'spark.eventLog.enabled':'true','spark.eventLog.dir':'file://'+b+'/events','spark.sql.warehouse.dir':'file://'+b+'/warehouse','spark.hadoop.fs.defaultFS':'file:///','spark.executor.extraJavaOptions':'-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2'}
-        for k,v in conf.items():submit+=['--conf',k+'='+v]
-        submit+=['--driver-java-options','-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2',b+'/full-runner.jar',b]
-        write(self.directory/'spark-command.json',submit)
-        self.docker('exec','-d',sc,'sh','-c','exec '+shlex.join(submit)+' > '+b+'/logs/spark.log 2>&1')
-        self.wait('spark.ready',180,[sc,sw])
-        for round_id in range(4):
-            for engine in (['cspark','spark'] if round_id%2==0 else ['spark','cspark']):
+        workload=[control,*workers]
+        once=config.get('mode')=='cspark-single-round'
+        if not once:
+            sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
+            se={'JAVA_HOME':'/java','SPARK_HOME':'/spark','SPARK_CONF_DIR':b+'/conf','HADOOP_CONF_DIR':b+'/conf','SPARK_LOCAL_IP':s['host'],'SPARK_LOCAL_DIRS':b+'/spark-local','SPARK_WORKER_DIR':b+'/spark-work','SPARK_SCALA_VERSION':'2.12','SPARK_DAEMON_JAVA_OPTS':'-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1'}
+            endpoint='spark://'+s['host']+':'+str(s['ports']['spark_master'])
+            sc=self.launch('spark-control',s['images']['spark'],['/java/bin/java','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.master.Master','--host',s['host'],'--port',str(s['ports']['spark_master']),'--webui-port',str(s['ports']['spark_master_ui'])],r['control_cpus'],r['control_memory'],sm,se)
+            sw=self.launch('spark-worker',s['images']['spark'],['/java/bin/java','-Dspark.home=/spark','-Xmx1g','-cp','/spark/jars/*','org.apache.spark.deploy.worker.Worker','--host',s['host'],'--port',str(s['ports']['spark_worker']),'--webui-port',str(s['ports']['spark_worker_ui']),'--cores','16','--memory','32g','--work-dir',b+'/spark-work',endpoint],r['spark_worker_cpus'],r['spark_worker_memory'],sm,se)
+            submit=['/spark/bin/spark-submit','--master',endpoint,'--class','FullRunner','--driver-memory',r['driver_memory']]
+            conf={'spark.executor.memory':r['executor_memory'],'spark.executor.cores':'8','spark.executor.instances':'2','spark.cores.max':'16','spark.default.parallelism':'16','spark.sql.shuffle.partitions':'16','spark.sql.files.minPartitionNum':'16','spark.sql.adaptive.enabled':'true','spark.sql.ansi.enabled':'false','spark.sql.session.timeZone':'UTC','spark.driver.host':s['host'],'spark.driver.bindAddress':s['host'],'spark.ui.port':str(s['ports']['spark_driver_ui']),'spark.eventLog.enabled':'true','spark.eventLog.dir':'file://'+b+'/events','spark.sql.warehouse.dir':'file://'+b+'/warehouse','spark.hadoop.fs.defaultFS':'file:///','spark.executor.extraJavaOptions':'-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2'}
+            for k,v in conf.items():submit+=['--conf',k+'='+v]
+            submit+=['--driver-java-options','-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2',b+'/full-runner.jar',b]
+            write(self.directory/'spark-command.json',submit)
+            self.docker('exec','-d',sc,'sh','-c','exec '+shlex.join(submit)+' > '+b+'/logs/spark.log 2>&1')
+            self.wait('spark.ready',180,[sc,sw])
+            workload += [sc,sw]
+        for round_id in config['rounds']:
+            for engine in (['cspark'] if once else ['cspark','spark'] if round_id%2==0 else ['spark','cspark']):
                 print('Nightly %s R%d'%(engine,round_id),flush=True)
                 self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
-                self.wait(engine+'-round'+str(round_id)+'.done',33000,[control,*workers,sc,sw])
+                self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
         # Oracle runs only after both timed workloads. Free their resource reservations.
-        for name in [control,*workers,sc,sw]:self.docker('stop','--time','30',name)
+        for name in workload:self.docker('stop','--time','30',name)
         oracle=self.launch('oracle',s['images']['cspark'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
         # An exited-successful oracle is allowed once its done marker exists.
         self.wait('oracle.done',33000,[oracle])
@@ -424,9 +428,13 @@ class Deployment:
                 if Path(member.name).is_absolute() or '..' in Path(member.name).parts or not (member.isfile() or member.isdir()):
                     raise ValueError('unsafe evidence archive')
             archive.extractall(self.directory)
-        assemble(self.directory,config)
         write(self.directory/'nightly-config.json',config)
-        report=preview(self.directory,config)
+        if once:
+            from nightly_compare import assemble_cspark_once
+            report=assemble_cspark_once(self.directory,config)
+        else:
+            assemble(self.directory,config)
+            report=preview(self.directory,config)
         (self.directory/'report.html').write_text((self.directory/'nightly.html').read_text())
         return report
 
@@ -451,7 +459,7 @@ class Progress:
         write(temporary, {'status': stage, 'time': datetime.now(timezone.utc).isoformat()})
         temporary.replace(self.directory/'state.json')
         path = self.directory/'nightly.html'
-        if not (self.directory/'nightly.json').exists() and (not terminal or not path.exists()):
+        if not (self.directory/'nightly.json').exists() and not (self.directory/'cspark-single-round.json').exists() and (not terminal or not path.exists()):
             path.write_text('<!doctype html><meta charset="utf-8"><h1>Nightly 状态</h1><p>'+html.escape(stage)+'</p><p>尚未归档；运行中页面不是最终 SQL 结论。</p>')
         print('Nightly: '+stage+' | Report: '+str(path), flush=True)
 
@@ -490,8 +498,10 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None):
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None):
     root=Path(root).resolve()
+    if cspark_once and not spark_baseline:
+        raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
     site=site_config(site_path)
     try:
         selected = None if prepare_only else prepared_input(root, prepared)
@@ -518,6 +528,8 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
             validate_config(config)
+            if cspark_once:
+                config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0], spark_baseline=str(Path(spark_baseline).resolve()))
             write(directory/'nightly-config.json',config)
             if prepare_only:
                 progress.update('显式构建与打包；不执行 SQL')
@@ -548,15 +560,21 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
                 jar_hash=remote.run(['sha256sum',base+'/full-runner.jar']).split()[0]
                 if jar_hash != read(old/'prepared-artifacts.json')['spark_jar_sha256']:raise ValueError('Spark driver checksum differs')
                 remote.run(['chmod','777',deployment.base,*[deployment.base+'/'+n for n in ('results','results/telemetry','logs','worker')]])
-                write(directory/'run.json',{'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256']})
+                write(directory/'run.json',{'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256'],
+                    'rounds':config['rounds']})
                 remote.upload(directory/'run.json',deployment.base+'/run.json')
-                progress.update('执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
+                progress.update('执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
                 deployment.execute(config)
                 progress.stop.set()
                 progress.thread.join()
-                report=read(directory/'nightly.json')
-                count=sum(q['cspark']['success'] for q in report['queries'])
-                progress.update('完成：cspark 正式轮成功 %d/99；请查看最终结果，未归档'%count,terminal=True)
+                if cspark_once:
+                    report=read(directory/'cspark-single-round.json')
+                    progress.update('完成：cspark 单轮成功 %d/99，oracle 相同 %d/99；非完整 nightly，未归档' %
+                        (report['succeeded'], report['oracle_matched']),terminal=True)
+                else:
+                    report=read(directory/'nightly.json')
+                    count=sum(q['cspark']['success'] for q in report['queries'])
+                    progress.update('完成：cspark 正式轮成功 %d/99；请查看最终结果，未归档'%count,terminal=True)
         except BaseException as error:
             progress.update('失败或中断：'+str(error))
             raise

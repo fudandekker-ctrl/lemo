@@ -280,6 +280,12 @@ python3 scripts/run_tests.py --nightly
 
 观测输出必须是新目录，完整记录两引擎每条四个轮次、逐轮状态和耗时；`checks` / `oracle_checks` 用 `round` 与 `comparison_ok` 记录比较结论，缺比较证据显示未验证。报告由同一模板生成 `nightly.json`、`nightly.html`，包含顶部结论、65/91/99 固定清单总时间、环境与过程、折叠功能明细和 Spark SQL 性能对比。失败尝试计时保留并标注，不算完成相同工作的性能成绩。该步骤只生成临时预览，不改测试文档、历史或趋势。
 
+### cspark 单轮专项
+
+用户明确要求省略 Spark、仅执行一轮时，使用独立入口 `python3 scripts/run_tests.py --tpcds-cspark-once --list`、`--tpcds-cspark-once --check-only`，然后 `--tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory`。运行与预检都须指定已有完整 nightly 的 Spark 原始结果目录。它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据、99 SQL、资源限制、主机锁、独立目录、所有权校验与清理。只启动 cspark 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后同文件 DuckDB oracle；不启动 Spark。预检仍核对完整站点固定依赖。
+
+原始本轮结果保存在 `cspark-single-round.json`；`nightly.html` 与 `cspark-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 cspark、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`cspark-single-round-report.json` 保存带来源的汇总，注明本次 cspark 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-cspark-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
+
 ### Nightly 报告固定格式与计数口径
 
 结论摘要保持简洁：表前用一行文字列出 cspark / Spark 各自执行成功和失败数，以及 cspark 与 oracle 相同数；只保留一张 65/91/99 固定集合汇总表，列为 SQL 集合、cspark 秒、Spark SQL 秒、cspark / Spark、执行失败（cspark / Spark）、双引擎结果一致、oracle 相同（cspark / Spark）。不另设宽功能汇总表或错误汇总表。逐条功能明细默认折叠，分别保留两引擎执行状态、cspark oracle 与双引擎比较状态；cspark 和 Spark 均须使用保存的原始结果独立比较同一 oracle，不从双引擎一致推断正确。比较记录分别为 `oracle_checks` 与 `spark_oracle_checks`，报告按 cspark / Spark 显示两边 oracle 相同数。基本信息与测试过程默认折叠。历史报告复用同一展示模板；更新展示不修改已归档的原始记录或补造缺失校验，旧记录没有 Spark oracle 证据时显示“—”。
