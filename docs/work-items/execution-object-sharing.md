@@ -50,3 +50,5 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 状态：本批实现及上述范围验证完成，阶段性收口；未运行全99或上游测试。
 
 Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Region，绕过基底和 Region 缓存。现将已解析 Region 归不可变计算基底持有，逐 Task 复用；Stage lowering 的完整证明交给首次快照，保持内容比较及 AQE 依赖失效。再次阅读 Spark v4.0.1 `DAGScheduler.submitMissingTasks` 的 Stage 公共 taskBinary 与分区 Task 分离、序列化失败拒绝派发，以及 `DAGSchedulerSuite` 的 unserializable task、trivial job cancellation 场景；保留本项目的原生片段、Worker 接收校验和独立 DuckDB 可变树，不迁移 JVM 广播依赖。DuckDB v2.0.0 `LogicalOperator::Copy` 仍使用其原生 BinarySerializer/Deserializer，未修改内核复制机制。
+
+共享路径补全：受检对象由原生片段编译交接到 Region/多输出构造、Stage、内部校验展开和 AQE；变体等价直接比较完整片段，不生成用于比较的文本。结构化构造与外部解码统一使用图约束，非法边、Schema、共享和输出规则不分叉；公开原始值入口仍检查。Shuffle 分析使用已有 Region，描述读取快照内的已验证分析；EXPLAIN 也接纳编译证据。重新阅读固定 Spark v4.0.1 `QueryStageExec.newReuseInstance` 的底层计划/结果/错误引用，以及此前的 `DAGScheduler.submitMissingTasks` 和 `DAGSchedulerSuite` 中序列化失败、取消场景；本次只共享本项目不可变计算证据，不迁移广播、结果选择或恢复状态。DuckDB v2.0.0 `LogicalOperator::Copy` 的原生序列化复制保留，未改内核执行树或运行上游测试。

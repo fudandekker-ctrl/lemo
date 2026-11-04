@@ -89,7 +89,7 @@ void cleanup_isolation(const fs::path &root) {
     std::atomic<bool> entered{false},release{false};
     std::atomic<unsigned> inventories{0};
     NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
-    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 9 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
+    const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
     WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
         if (command==worker_rpc::inventory_command) { ++inventories;return RpcResponse{0,wire}; }
         check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
@@ -202,7 +202,7 @@ void resource_persistence_failure(const fs::path &root) {
         check(command==worker_rpc::inventory_command,"unexpected persistence fixture request");
         std::lock_guard<std::mutex> lock(view_mutex);
         std::ostringstream wire;
-        wire << "CSPARK_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 9 \"duckdb_hash_2_0_0\" "
+        wire << "CSPARK_WORKER_INVENTORY 4 \"resource-persist\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" "
             << current.effective.slots << ' ' << current.effective.threads << ' ' << current.effective.memory_bytes
             << " 0 " << current.revision << ' ' << (current.state=="applied" || current.state=="failed") << ' '
             << std::quoted(encode_worker_resources(current.effective)) << " 1 1";
@@ -264,7 +264,7 @@ void concurrent_registration(const fs::path &root) {
         std::promise<void> entered,release;auto reading=entered.get_future();auto resume=release.get_future().share();
         std::atomic<bool> pause_old{false};
         std::ostringstream inventory;
-        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 9 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+        inventory << "CSPARK_WORKER_INVENTORY 4 \"registration-race\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
             << std::quoted(encode_worker_resources(WorkerResourceConfig{})) << " 1 1";
         NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/(existing?"existing":"initial"));
         WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &payload) {
@@ -492,7 +492,7 @@ int main(int argc,char **argv) {
         {
             std::mutex wire_mutex;std::string inventory_wire;
             const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
-            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v2.0.0\" 5 9 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
+            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 512000000 0 1 1 "
                 << std::quoted(encode_worker_resources(WorkerResourceConfig{}));
             NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/"capability-worker");
             WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
@@ -515,8 +515,8 @@ int main(int argc,char **argv) {
             rejects([&]{test_fixture::decode_fixture_worker_inventory(sequenced+" 1 1");});
             set_wire(pushed+" 1 2");rejects([&]{client.inventory(fixture.incarnation());});
             ClusterRegistry registry(60000,1000);
-            auto old_task = prefix.str(); const auto capability = old_task.find(" 5 9 ");
-            check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,5," 4 9 ");
+            auto old_task = prefix.str(); const auto capability = old_task.find(" 5 10 ");
+            check(capability != std::string::npos,"missing Task capability fixture"); old_task.replace(capability,6," 4 10 ");
             set_wire(old_task+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             auto old_engine=prefix.str();
             old_engine.replace(old_engine.find("v2.0.0"),6,"v1.4.3");
@@ -524,11 +524,11 @@ int main(int argc,char **argv) {
             auto old_hash=prefix.str();
             old_hash.replace(old_hash.find("duckdb_hash_2_0_0"),std::string("duckdb_hash_2_0_0").size(),"duckdb_hash_1_4_3");
             set_wire(old_hash+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
-            auto old_remote=prefix.str();old_remote.replace(capability,5," 5 8 ");
+            auto old_remote=prefix.str();old_remote.replace(capability,6," 5 9 ");
             set_wire(old_remote+" 1");rejects([&]{registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());});
             set_wire(prefix.str()+" 1");
             const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
-            auto upgraded=prefix.str();upgraded.replace(capability,5," 6 9 ");
+            auto upgraded=prefix.str();upgraded.replace(capability,6," 6 10 ");
             set_wire(upgraded+" 1");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
             set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
         }
@@ -541,7 +541,7 @@ int main(int argc,char **argv) {
             worker.set_cluster_registration(lease);registry.heartbeat(stable,old_incarnation,lease);
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==58 && inventory.remote_protocol==9 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==59 && inventory.remote_protocol==10 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");

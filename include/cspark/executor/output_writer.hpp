@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/file_segments.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/common/partition_rows.hpp"
 #include <filesystem>
@@ -13,6 +14,7 @@ struct WrittenPartition {
     std::filesystem::path file;
     uint64_t offset = 0;
     bool segmented = false;
+    FileSegmentList segments;
 };
 // Task-local, single-threaded writer. Chunks are borrowed only during append.
 // Uses pinned DuckDB Parquet callbacks and Hash or validated direct Range buckets.
@@ -23,7 +25,7 @@ public:
         std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false,
         bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate,
         std::vector<size_t> hash_columns = {},
-        std::optional<std::filesystem::path> container = {});
+        std::optional<std::filesystem::path> container = {}, bool omit_empty = false);
     ~ParquetOutputWriter();
     // Set once before any rows/files are written, including empty partitions.
     void set_file_metadata(const std::map<std::string, std::string> &metadata);

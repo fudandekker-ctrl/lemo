@@ -12,13 +12,14 @@ namespace cspark::executor_detail {
 struct OutputFingerprintRegistry {
     struct Container {
         std::filesystem::path path;
-        uint64_t bytes=0;
-        bool opened=false,active=false;
+        uint64_t bytes=0,segment_count=0;
+        bool opened=false;
         std::mutex mutex;
     };
     struct State {
         FingerprintStream stream;
         uint64_t bytes = 0, offset = 0;
+        std::vector<FileSegment> segments;
         std::shared_ptr<Container> container;
         bool opened = false, aborted = false;
         std::optional<FileFingerprint> receipt;
@@ -47,10 +48,6 @@ public:
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (!state->aborted) {
                     state->receipt = state->stream.finish();
-                    if(state->container) {
-                        std::lock_guard<std::mutex> guard(state->container->mutex);
-                        state->container->bytes=state->offset+state->bytes;state->container->active=false;
-                    }
                 }
             } catch (...) {
                 { std::lock_guard<std::mutex> lock(state->mutex); state->aborted = true; }
@@ -90,11 +87,11 @@ public:
         }
         if(state->container) {
             auto &container=*state->container;std::lock_guard<std::mutex> lock(container.mutex);
-            if(container.active || (!container.opened && local_->FileExists(container.path.string(),opener)))
+            if(!container.opened && local_->FileExists(container.path.string(),opener))
                 throw std::runtime_error("Shuffle container is active or already exists");
             auto file=local_->OpenFile(container.path.string(),
                 duckdb::FileFlags::FILE_FLAGS_WRITE | duckdb::FileFlags::FILE_FLAGS_FILE_CREATE,opener);
-            state->offset=container.bytes;container.opened=true;container.active=true;
+            container.opened=true;
             return duckdb::make_uniq<Handle>(*this,path,flags,std::move(file),state);
         }
         return duckdb::make_uniq<Handle>(*this,path,flags,local_->OpenFile(path,flags,opener),state);
@@ -119,12 +116,24 @@ public:
                 state.check_cancelled();
                 if (state.aborted || offset!=state.bytes)
                     throw std::runtime_error("invalid output fingerprint write offset");
+                if(state.container) {
+                    auto &container=*state.container;std::lock_guard<std::mutex> guard(container.mutex);
+                    if(uint64_t(bytes)>uint64_t(INT64_MAX)-container.bytes)throw std::runtime_error("Shuffle container size overflow");
+                    local_->Write(*handle.inner,data,bytes,container.bytes);
+                    if(!state.segments.empty() && state.segments.back().offset+state.segments.back().bytes==container.bytes)
+                        state.segments.back().bytes+=static_cast<uint64_t>(bytes);
+                    else {
+                        if(container.segment_count>=1000000)throw std::runtime_error("Shuffle segment count exceeds limit");
+                        ++container.segment_count;state.segments.push_back({state.bytes,container.bytes,static_cast<uint64_t>(bytes)});
+                    }
+                    container.bytes+=static_cast<uint64_t>(bytes);
+                }
                 state.stream.append(data,static_cast<size_t>(bytes));
                 state.bytes+=static_cast<uint64_t>(bytes);
             }
             state.changed.notify_all();
             if(state.offset>uint64_t(INT64_MAX) || offset>uint64_t(INT64_MAX)-state.offset || uint64_t(bytes)>uint64_t(INT64_MAX)-state.offset-offset)throw std::runtime_error("Shuffle segment size overflow");
-            local_->Write(*handle.inner,data,bytes,state.offset+offset);
+            if(!state.container)local_->Write(*handle.inner,data,bytes,state.offset+offset);
         } catch (...) {
             { std::lock_guard<std::mutex> lock(state.mutex); state.aborted=true; }
             state.changed.notify_all();throw;
@@ -217,6 +226,11 @@ struct OutputFingerprintRegistration {
     std::pair<std::filesystem::path,uint64_t> location(const std::filesystem::path &path) const {
         const auto &state=*states.at(path.string());
         return {state.container?state.container->path:path,state.offset};
+    }
+    FileSegmentList segments(const std::filesystem::path &path) const {
+        auto &state=*states.at(path.string());std::lock_guard<std::mutex> lock(state.mutex);
+        if(!state.container)return {};
+        return std::make_shared<const std::vector<FileSegment>>(state.segments);
     }
     FileFingerprint receipt(const std::filesystem::path &path) const {
         auto &state = *states.at(path.string());

@@ -37,7 +37,7 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
     for (unsigned i=0;i<7;++i) files.push_back(directory/("bucket-"+std::to_string(i)+".parquet"));
     auto source = "SELECT "+fields("i")+" FROM range("+std::to_string(rows)+") t(i)";
     if (skew) source = "SELECT id,0::BIGINT k,s,d,u,b FROM ("+source+") t";
-    uint64_t peak_temp = 0, completed = 0; bool failed=false, cancelled=false;
+    uint64_t peak_temp = 0, completed = 0; bool failed=false, cancelled=false,streamed=false;
     require(temporary_bytes(observer)==0,"fresh instance already has temporary data");
     {
         ParquetOutputWriter writer(executor,schema,files,1,false,false,PartitionWriteMode::Buffered,{},
@@ -49,6 +49,7 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
                 if (completed%8==0) peak_temp=std::max(peak_temp,temporary_bytes(observer));
                 if(consolidated)require(std::none_of(files.begin(),files.end(),[](const auto &path){return fs::exists(path);}),
                     "consolidated append opened interleaved bucket files");
+                if(consolidated && fs::exists(directory/"container.data") && fs::file_size(directory/"container.data")>8)streamed=true;
                 if (cancel) writer.request_stop();
                 return true;
             });
@@ -59,13 +60,16 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
             for (size_t i=0;i<files.size();++i) {
                 if(consolidated) {
                     require(!fs::exists(files[i]) && output[i].segmented,"container retained duplicate bucket payload");
-                    require(output[i].offset==(i ? output[i-1].offset+output[i-1].bytes : 0),"container segment gap");
-                    const auto receipt=fingerprint_local_segment(output[i].file,output[i].offset,output[i].bytes);
+                    require(bool(output[i].segments),"container omitted logical segment index");
+                    const auto receipt=fingerprint_local_segments(output[i].file,*output[i].segments);
                     require(receipt.sha256==output[i].sha256,"container segment fingerprint changed");
                     // Extract only for the fixture's ordinary Parquet oracle.
-                    std::ifstream input(output[i].file,std::ios::binary);input.seekg(output[i].offset);
-                    std::ofstream target(files[i],std::ios::binary);char buffer[65536];uint64_t left=output[i].bytes;
-                    while(left) {const auto n=std::min<uint64_t>(left,sizeof(buffer));input.read(buffer,n);target.write(buffer,n);left-=n;}
+                    std::ifstream input(output[i].file,std::ios::binary);
+                    std::ofstream target(files[i],std::ios::binary);char buffer[65536];
+                    visit_file_segments(*output[i].segments,0,output[i].bytes,[&](uint64_t physical,uint64_t left,uint64_t) {
+                        input.seekg(static_cast<std::streamoff>(physical));
+                        while(left){const auto n=std::min<uint64_t>(left,sizeof(buffer));input.read(buffer,n);target.write(buffer,n);left-=n;}
+                    });
                     require(bool(input) && bool(target),"fixture segment extraction failed");
                 }
                 const auto receipt=fingerprint_local_file(files[i]);
@@ -88,7 +92,8 @@ void run_case(const fs::path &root, const std::string &name, uint64_t rows, uint
             "failed buffered append published payload");
         std::cout<<"PASS buffered "<<name<<" batches="<<completed<<" peak_temp_bytes="<<peak_temp<<'\n';return;
     }
-    require(expect_spill ? peak_temp>0 : peak_temp==0,"buffered spill scenario did not reach its intended boundary");
+    if(consolidated)require(streamed,"Consolidated retained all native row groups until finish");
+    else require(expect_spill ? peak_temp>0 : peak_temp==0,"buffered spill scenario did not reach its intended boundary");
     std::string paths="[";
     for(size_t i=0;i<files.size();++i) {
         if(i)paths+=',';paths+=sql_string(files[i].string());
@@ -229,7 +234,7 @@ int main() {
         run_case(root,"skew-stream",131072,32ULL*1024*1024,256ULL*1024*1024,false,false,false,true);
         run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
         run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
-        run_case(root,"container-spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
+        run_case(root,"container-stream",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
         run_case(root,"container-cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true,false,true);
         range_and_failure(root);
         composite_hash(root);

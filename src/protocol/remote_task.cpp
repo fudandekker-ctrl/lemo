@@ -31,7 +31,7 @@ void validate_task_status_updates(const std::vector<TaskStatusUpdate> &updates) 
 
 std::string broadcast_version(const RemoteTask &task, const BroadcastObject &object) {
     std::ostringstream out;
-    out << "broadcast-parquet-v1 " << std::quoted(task.spec.identity.query_id) << ' ' << std::quoted(object.id);
+    out << (object.empty_blocks.empty()?"broadcast-parquet-v1 ":"broadcast-parquet-v2 ") << std::quoted(task.spec.identity.query_id) << ' ' << std::quoted(object.id);
     out << " schema " << object.schema.size();
     for (const auto &field : object.schema)
         out << ' ' << field.id << ' ' << std::quoted(field.name) << ' ' << static_cast<unsigned>(field.type.kind)
@@ -42,6 +42,14 @@ std::string broadcast_version(const RemoteTask &task, const BroadcastObject &obj
         out << ' ' << std::quoted(remote_task_key(block.producer)) << ' ' << std::quoted(block.incarnation)
             << ' ' << block.port << ' ' << block.partition << ' ' << task.files[block.input].bytes
             << ' ' << std::quoted(task.input_sha256.at(block.input));
+    }
+    if(!object.empty_blocks.empty()) {
+        out << " empty_blocks " << object.empty_blocks.size();
+        for(const auto &block:object.empty_blocks) {
+            require(block.input<task.spec.inputs.size() && task.spec.inputs[block.input].empty,"empty broadcast proof requires typed empty input");
+            out << ' ' << std::quoted(remote_task_key(block.producer)) << ' ' << std::quoted(block.incarnation)
+                << ' ' << block.port << ' ' << block.partition;
+        }
     }
     return fingerprint_bytes(out.str()).sha256;
 }
@@ -72,10 +80,10 @@ void validate_remote_envelope(const RemoteTask &task) {
             "invalid broadcast input digest");
     }
     require(task.broadcasts.size() <= 128, "too many broadcast objects");
-    std::set<uint32_t> covered;
+    std::set<uint32_t> covered,empty_covered;
     std::set<uint32_t> ports;
     for (const auto &object : task.broadcasts) {
-        require(object.id.size()==64 && object.id.find_first_not_of("0123456789abcdef")==std::string::npos && object.version.size()==64 && object.blocks.size()<=10000,
+        require(object.id.size()==64 && object.id.find_first_not_of("0123456789abcdef")==std::string::npos && object.version.size()==64 && object.blocks.size()+object.empty_blocks.size()<=10000,
             "invalid broadcast object identity");
         require(ports.insert(object.port).second, "duplicate broadcast port");
         validate_storage_schema(object.schema);
@@ -86,6 +94,14 @@ void validate_remote_envelope(const RemoteTask &task) {
             require(task.broadcast_inputs.count(block.input) && covered.insert(block.input).second,
                 "invalid or repeated broadcast binding");
             indices.push_back(block.input);
+        }
+        for(const auto &block:object.empty_blocks) {
+            require(block.producer.query_id==task.spec.identity.query_id && valid_key(block.incarnation) &&
+                block.input<task.spec.inputs.size() && task.spec.inputs[block.input].empty && empty_covered.insert(block.input).second,
+                "invalid or repeated empty broadcast proof");
+            const auto port=std::find_if(task.spec.input_ports.begin(),task.spec.input_ports.end(),[&](const auto &p){return p.port==object.port;});
+            require(port!=task.spec.input_ports.end() && std::find(port->inputs.begin(),port->inputs.end(),block.input)!=port->inputs.end(),
+                "empty broadcast proof outside port");
         }
         const auto *fragment=task_native_fragment(task.spec);
         bool matched=false;
@@ -121,11 +137,12 @@ std::string encode_remote_task(const RemoteTask &task) {
     validate_remote_envelope(task);
     std::ostringstream out;
     const bool objects_v9 = !task.broadcasts.empty();
+    const bool objects_v10=std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();});
     const bool verified = objects_v9 || !task.input_sha256.empty();
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
+    out << "CSPARK_REMOTE " << (objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
@@ -161,6 +178,12 @@ std::string encode_remote_task(const RemoteTask &task) {
             for(const auto &b:object.blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
                 << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
                 << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
+            if(objects_v10) {
+                out << object.empty_blocks.size() << '\n';
+                for(const auto &b:object.empty_blocks)out << b.input << ' ' << std::quoted(b.producer.query_id) << ' '
+                    << b.producer.stage_id << ' ' << b.producer.task_id << ' ' << b.producer.attempt_id << ' '
+                    << std::quoted(b.incarnation) << ' ' << b.port << ' ' << b.partition << '\n';
+            }
         }
     }
     return out.str();
@@ -169,7 +192,7 @@ std::string encode_remote_task(const RemoteTask &task) {
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9")), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");
@@ -185,7 +208,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(kind == "file" && task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "invalid file marker");
         } else require(task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "object input requires remote v2");
         RemoteFile file;
-        if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9")) {
+        if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")) {
             std::string origin; in >> origin;
             require(origin == "exchange" || origin == "unknown", "retired or invalid input origin");
             file.origin = origin == "exchange" ? InputOrigin::ExchangeOutput : InputOrigin::Unknown;
@@ -200,13 +223,13 @@ RemoteTask decode_remote_task(const std::string &text) {
         if (!fallback.empty()) file.fallback = Endpoint::parse(fallback);
         task.files.push_back(std::move(file));
     }
-    if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9")) {
+    if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")) {
         std::string marker, flag; in >> marker >> flag;
         require(marker == "has_publication" && flag == "0", "retired or invalid publication flag");
     }
-    if (version == "5" || version == "7" || (version == "8" || version == "9")) {
+    if (version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")) {
         std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
-        task.registration = quoted(in); require(((version == "7" || (version == "8" || version == "9")) && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
+        task.registration = quoted(in); require(((version == "7" || (version == "8" || version == "9" || version == "10")) && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
     }
     if (version == "7") {
         std::string marker, size; in >> marker >> size;
@@ -218,7 +241,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(task.broadcast_inputs.emplace(value, quoted(in)).second, "duplicate broadcast index");
         }
     }
-    if ((version == "8" || version == "9")) {
+    if ((version == "8" || version == "9" || version == "10")) {
         for (const auto &marker : {"input_sha256", "cache_inputs"}) {
             std::string name, count; require(bool(in >> name >> count) && name == marker, "missing input digest map");
             auto &values = name == "input_sha256" ? task.input_sha256 : task.broadcast_inputs;
@@ -234,7 +257,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),
                 "selected Exchange input lacks digest");
     } else task.input_sha256 = task.broadcast_inputs;
-    if(version=="9") {
+    if(version=="9" || version=="10") {
         const auto number=[&](uint64_t maximum) {std::string n;require(bool(in>>n),"missing broadcast field");return integer(n,maximum);};
         std::string marker;require(bool(in>>marker) && marker=="broadcast_objects","missing broadcast objects");
         const auto count=number(128);require(count>0,"empty broadcast objects");
@@ -248,6 +271,11 @@ RemoteTask decode_remote_task(const std::string &text) {
                 BroadcastBlock b;b.input=number(UINT32_MAX);b.producer.query_id=quoted(in);b.producer.stage_id=number(UINT32_MAX);
                 b.producer.task_id=number(UINT32_MAX);b.producer.attempt_id=number(UINT32_MAX);b.incarnation=quoted(in);
                 b.port=number(UINT32_MAX);b.partition=number(UINT32_MAX);object.blocks.push_back(std::move(b));
+            }
+            if(version=="10")for(uint64_t n=number(10000);n;--n) {
+                BroadcastBlock b;b.input=number(UINT32_MAX);b.producer.query_id=quoted(in);b.producer.stage_id=number(UINT32_MAX);
+                b.producer.task_id=number(UINT32_MAX);b.producer.attempt_id=number(UINT32_MAX);b.incarnation=quoted(in);
+                b.port=number(UINT32_MAX);b.partition=number(UINT32_MAX);object.empty_blocks.push_back(std::move(b));
             }
             task.broadcasts.push_back(std::move(object));
         }

@@ -115,6 +115,12 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
     selected.groups_ = std::move(groups);
     return selected;
 }
+static std::shared_ptr<const TaskComputationBase> compiled_computation(const CompiledRegion &stage,uint32_t variant) {
+    const auto &fragment=variant?stage.variants.at(variant-1):stage.fragment;
+    if(variant<stage.checked_computations.size() && stage.checked_computations[variant] &&
+        same_native_task_fragment(stage.checked_computations[variant]->fragment(),fragment))return stage.checked_computations[variant];
+    return make_task_computation_base(fragment);
+}
 namespace {
 #include "physical_multi_output_regions.inc"
 }
@@ -134,6 +140,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
     result.pruned_nodes = std::move(computations.pruned_nodes);
     struct CompiledComputation : PhysicalComputation {
         NativeTaskFragment fragment;
+        std::shared_ptr<const TaskComputationBase> checked;
     };
     std::vector<CompiledComputation> compiled;
     compiled.reserve(computations.computations.size());
@@ -145,7 +152,8 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             for (auto &port : partition.input_ports) port.port = native_ports.at(port.port);
         for (auto &trace : result.traces)
             if (trace.stage == computation.id && !trace.ports.empty()) trace.ports = encoded.ports;
-        compiled.push_back({std::move(computation), std::move(encoded.fragment)});
+        auto checked=std::move(encoded.checked);
+        compiled.push_back({std::move(computation), std::move(encoded.fragment),std::move(checked)});
     }
     const auto &original = result.execution;
     const auto &groups = selected.groups();
@@ -162,6 +170,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         stage.id = root.id; stage.exchanges = root.exchanges; stage.table_output = root.table_output;
         if (group->second.size() == 1) {
             stage.fragment = std::move(root.fragment);
+            stage.checked_computations.push_back(root.checked);
             for (auto &partition : root.partitions) {
                 CompiledPartition task;
                 task.id = partition.id;
@@ -174,7 +183,6 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             regions.push_back(std::move(stage));
             continue;
         }
-        std::map<std::string, uint32_t> variants;
         // Compiled computation records remain immutable throughout Task expansion. Task bindings never form computation identity.
         struct NodeReference {
             uint32_t identity, variant;
@@ -253,16 +261,18 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                     auto external = *source; external.port = static_cast<uint32_t>(sources.size()+1);
                     sources.push_back(std::move(external));
                 }
-                auto fragment = make_native_region(std::move(region),std::move(sources));
-                const auto encoded = encode_native_task_fragment(fragment);
-                auto variant = variants.find(encoded);
-                if (variant == variants.end()) {
-                    const uint32_t index = has_fragment ? static_cast<uint32_t>(stage.variants.size()+1) : 0;
-                    variant = variants.emplace(encoded,index).first;
-                    if (!has_fragment) { stage.fragment = std::move(fragment); has_fragment = true; }
+                std::vector<std::shared_ptr<const TaskComputationBase>> children;
+                for(const auto &node:nodes)children.push_back(records.at(node.identity)->checked);
+                auto checked=make_native_region_base(std::move(region),std::move(sources),std::move(children));
+                auto found=std::find_if(stage.checked_computations.begin(),stage.checked_computations.end(),
+                    [&](const auto &value){return same_native_task_fragment(value->fragment(),checked->fragment());});
+                uint32_t variant=found-stage.checked_computations.begin();
+                if(found==stage.checked_computations.end()) {
+                    auto fragment=checked->fragment();stage.checked_computations.push_back(std::move(checked));
+                    if(!has_fragment){stage.fragment=std::move(fragment);has_fragment=true;}
                     else stage.variants.push_back(std::move(fragment));
                 }
-                composition = compositions.emplace(std::move(key),variant->second).first;
+                composition = compositions.emplace(std::move(key),variant).first;
             }
             task.native_variant = composition->second; stage.partitions.push_back(std::move(task));
         }
@@ -299,6 +309,7 @@ LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
         stage.table_output = std::move(region.table_output);
         stage.native_fragment = std::move(region.fragment);
         stage.native_variants = std::move(region.variants);
+        stage.checked_computations = std::move(region.checked_computations);
         for (auto &partition : region.partitions) {
             PlanTask task;
             task.id = partition.id;

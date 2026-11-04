@@ -126,7 +126,7 @@ DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子�
 
 整分区聚合窗口（包括无 ORDER BY 的 RANGE/GROUPS CURRENT ROW 完整 peer 域）复用现有 Partial/Final 原生聚合状态，再广播标量与原数据配对；原始输入只构造一次。显式排序时只移除与顺序无关的聚合排序，不丢弃可失败或易变排序键的求值。
 
-`GlobalRankSpec`/O33 明确 Local、Count、Prefix、Apply 四阶段。先按完整排序键建立 Range 顺序，Local 用原生窗口产生局部行号、排名、dense rank 与 peer 结束编号；Count 与 Apply 引用同一物化，Prefix 只汇总分区行数/组数。没有 ORDER BY 时按既有分区序列编号，并保持无序行袋语义。每阶段冻结函数、常量、类型与来源，Worker 重证固定模板，执行计划核对完整摘要、相同数据和排序域；不修改普通 Window 的完整域校验。格式47/48 与 Task57/58 隔离新能力。窗口本身不声明全局结果排序。
+`GlobalRankSpec`/O33 明确 Local、Count、Prefix、Apply 四阶段。先按完整排序键建立 Range 顺序，Local 用原生窗口产生局部行号、排名、dense rank 与 peer 结束编号；Count 与 Apply 引用同一物化，Prefix 只汇总分区行数/组数。没有 ORDER BY 时按既有分区序列编号，并保持无序行袋语义。每阶段冻结函数、常量、类型与来源，Worker 重证固定模板，执行计划核对完整摘要、相同数据和排序域；不修改普通 Window 的完整域校验。格式47/48 与 Task58/59 隔离新能力。窗口本身不声明全局结果排序。
 
 源码依据、差异与范围见[全局窗口工作项](../work-items/native-global-window.md)。滑动/累计聚合帧、DISTINCT/不可合并聚合与未证明的动态形态仍走原路径；这不是任意 Window 的分布式实现。
 
@@ -1168,3 +1168,9 @@ LP→PP 的可选候选证明为安全排名上界选择显式 O30 Partial，分
 ### 编译校验证据的首次交接
 
 Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `LoweringResult`、`CompiledQuery` 传到首次执行快照。快照仍比较完整计划头、Stage 内容及依赖；完全一致时共享已有 Task 基底和展开证明，任何改动沿既有失效传播重新检查，不提供可由调用方设置的“已验证”标志。外部 wire 解码不接纳此内存证据，查询身份和 wire 容量检查仍在快照边界执行。公共 Task 定义与逐分区绑定的契约见[Task 协议](../reference/protocols/task.md)。
+
+受检计算的共享覆盖原生编译、Region 组装、多输出折叠、校验用内部展开、AQE 编译和描述。`EncodedPhysicalFragment`、编译 Region 及 `PlanStage.checked_computations` 交接不可变计算所有者；此附加项不编码、不参与业务语义比较、不拥有调度状态。每个可变值入口按完整片段内容核对附加对象，不一致则重新校验，不能凭 Stage ID 或地址复用。内部展开引用受检 Region 的子计算；AQE 替换计算时同步交接新对象，输入域改变仍沿完整绑定/依赖验收。
+
+结构化 Region 构造和外部 Region 解码共用 `validate_region_graph`，检查拓扑、Schema、共享求值、输出覆盖及可达性。编译器直接保留已检查的结构和子计算，变体比较使用完整值相等，不以传输文本或哈希作为相等证明。快照保存 Shuffle 读取分析供描述消费；描述不重新解析载荷或推导跳过原因。外部解码仍完整检查，DuckDB 可变逻辑树复制与 Task 内执行隔离不变。
+
+选中结果统计以受检基底绑定每个 Task，再保留 Manifest 身份、输出覆盖和数值溢出检查。快照显式 wire 输出及首次 SHA 计算复用各基底的规范编码；SHA 的字节定义不变，原始值的导出/独立物化入口仍保留完整 wire 验证。

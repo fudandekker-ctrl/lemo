@@ -102,6 +102,8 @@ struct PlanStage {
     std::optional<PhysicalCoalesceRead> physical_read = {};
     std::vector<NativeTaskFragment> native_variants;
     std::vector<PhysicalShuffleReadGroup> shuffle_reads;
+    // In-memory evidence only; mutable value inputs must still match exactly. Never encoded.
+    std::vector<std::shared_ptr<const TaskComputationBase>> checked_computations = {};
 };
 inline bool has_native_partition_domains(const PlanStage &stage) {
     for (const auto &task : stage.tasks) if (task.partition_id) return true;
@@ -144,6 +146,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
 class StageTaskBase {
 public:
     StageTaskBase(const PlanStage &stage, uint32_t native_variant);
+    const std::shared_ptr<const TaskComputationBase> &computation() const { return computation_; }
     uint32_t required_protocol() const { return computation_->required_protocol(); }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return computation_->region(); }
     TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
@@ -153,6 +156,7 @@ private:
     std::optional<TableOutput> table_output_;
     std::shared_ptr<const TaskComputationBase> computation_;
 };
+std::shared_ptr<const TaskComputationBase> checked_stage_computation(const PlanStage &, uint32_t variant);
 // Contract inspection only: the expanded computation records must never be scheduled.
 ExecutionPlan expand_native_execution_regions_for_validation(const ExecutionPlan &);
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan);
@@ -201,6 +205,7 @@ public:
     const std::vector<uint32_t> &topological_order() const { return order_; }
     const PlanValidationReuse &validation_reuse() const { return reuse_; }
     std::shared_ptr<const StageTaskBase> task_base(uint32_t stage, uint32_t variant) const;
+    const PhysicalShuffleReadAnalysis &shuffle_read_analysis(uint32_t stage) const;
 private:
     ExecutionPlanSnapshot(ExecutionPlan, std::string, const ExecutionPlanSnapshot * = nullptr,
         std::shared_ptr<const ExecutionPlanValidation> = {});

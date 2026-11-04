@@ -97,7 +97,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; };
+    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; FileSegmentList segments; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
@@ -175,6 +175,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         std::string key;
         uint64_t remaining, total;
         std::ifstream source;
+        FileSegmentList segments;
         wire::ArtifactChunk chunk;
         bool held = false;
         std::atomic<bool> cancelled{false};
@@ -206,14 +207,14 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                         if (!valid_key(key) || found == owner.objects.end() || found->second.retiring) {
                             Finish({grpc::StatusCode::NOT_FOUND, "unknown or retired artifact"}); return;
                         }
-                        file = found->second.file; offset = found->second.offset; bytes = found->second.bytes;
+                        file = found->second.file; offset = found->second.offset; bytes = found->second.bytes;segments=found->second.segments;
                         ++found->second.readers; held = true;
                     }
                     source.open(file, std::ios::binary);
                     if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable"}); return; }
                     const auto file_bytes = fs::file_size(file);
-                    if (offset > file_bytes || bytes.value_or(file_bytes) > file_bytes-offset ||
-                        bytes.value_or(file_bytes) != total) {
+                    if (segments ? (!bytes || offset || validate_file_segments(*segments,file_bytes)!=total || *bytes!=total) :
+                        (offset>file_bytes || bytes.value_or(file_bytes)>file_bytes-offset || bytes.value_or(file_bytes)!=total)) {
                         Finish({grpc::StatusCode::DATA_LOSS, "artifact size mismatch"}); return;
                     }
                     source.seekg(static_cast<std::streamoff>(offset));
@@ -225,9 +226,17 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                 }
                 const auto size = static_cast<size_t>(std::min<uint64_t>(remaining, 65536));
                 chunk.mutable_data()->resize(size);
-                source.read(chunk.mutable_data()->data(), static_cast<std::streamsize>(size));
-                if (source.gcount() != static_cast<std::streamsize>(size)) {
-                    Finish({grpc::StatusCode::DATA_LOSS, "artifact changed during download"}); return;
+                if(segments) {
+                    visit_file_segments(*segments,total-remaining,size,[&](uint64_t physical,uint64_t count,uint64_t copied) {
+                        source.seekg(static_cast<std::streamoff>(physical));
+                        source.read(chunk.mutable_data()->data()+copied,static_cast<std::streamsize>(count));
+                        require(source.gcount()==static_cast<std::streamsize>(count),"artifact changed during segmented download");
+                    });
+                } else {
+                    source.read(chunk.mutable_data()->data(),static_cast<std::streamsize>(size));
+                    if(source.gcount()!=static_cast<std::streamsize>(size)) {
+                        Finish({grpc::StatusCode::DATA_LOSS,"artifact changed during download"});return;
+                    }
                 }
                 remaining -= size;
                 StartWrite(&chunk);
@@ -326,12 +335,13 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
     for (const auto &file : files) {
         require(valid_key(file.key) && fs::is_regular_file(file.file), "invalid published file");
         const auto size = fs::file_size(file.file);
-        require(file.offset <= size && file.offset <= uint64_t(INT64_MAX) &&
-            file.bytes.value_or(size) <= size-file.offset, "invalid published segment bounds");
+        require(file.segments ? (file.bytes && !file.offset && validate_file_segments(*file.segments,size)==*file.bytes) :
+            (file.offset<=size && file.offset<=uint64_t(INT64_MAX) && file.bytes.value_or(size)<=size-file.offset),
+            "invalid published segment bounds");
         require(file.sha256.empty() || (file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos),
             "invalid immutable artifact receipt");
         require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context,
-            file.sha256,file.sha256.empty()?FileStamp{}:file_stamp(file.file)}).second,
+            file.sha256,file.sha256.empty()?FileStamp{}:file_stamp(file.file),file.segments}).second,
             "duplicate artifact key in batch");
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -343,12 +353,11 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
 bool NetworkServer::erase_artifacts(const std::string &prefix) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     bool drained = true;
-    for (auto it = impl_->objects.begin(); it != impl_->objects.end();) {
-        if (it->first.compare(0, prefix.size(), prefix) == 0) {
-            it->second.retiring = true;
-            if (it->second.readers) { drained = false; ++it; }
-            else it = impl_->objects.erase(it);
-        } else ++it;
+    for (auto it = impl_->objects.lower_bound(prefix);
+         it != impl_->objects.end() && it->first.compare(0,prefix.size(),prefix)==0;) {
+        it->second.retiring = true;
+        if (it->second.readers) { drained = false; ++it; }
+        else it = impl_->objects.erase(it);
     }
     return drained;
 }
@@ -367,7 +376,7 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
         ~Lease(){if(admitted)owner->release_reader(key);}
     };
     auto lease=std::make_shared<Lease>();lease->owner=impl_.get();lease->key=key;
-    LocalArtifact result{object.file,object.offset,size,lease,object.sha256};
+    LocalArtifact result{object.file,object.offset,size,lease,object.sha256,object.segments};
     ++found->second.readers;lease->admitted=true;return result;
 }
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {

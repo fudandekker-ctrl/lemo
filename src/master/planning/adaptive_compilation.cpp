@@ -12,7 +12,7 @@ std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
     std::map<physical::NodeId, physical::NativeFragmentFactory> encoders;
     for (const auto &stage : lowered.execution.stages) {
         if (!stage.native_fragment || !stage.native_variants.empty()) continue;
-        auto capability = callbacks.inspect(*stage.native_fragment);
+        auto capability = callbacks.inspect(checked_stage_computation(stage,0));
         if (!capability) continue;
         const physical::FragmentRequest *request = nullptr;
         for (const auto &trace : lowered.traces) {

@@ -14,6 +14,7 @@ class ExecutionPlanValidation {
 public:
     struct Stage {
         PlanStage original;
+        PhysicalShuffleReadAnalysis shuffle_analysis;
         std::vector<PlanStage> expanded;
         std::map<uint32_t,uint32_t> output_nodes;
         std::map<uint32_t, std::shared_ptr<const NativeTaskRegion>> regions;
@@ -116,7 +117,15 @@ void validate_output_action(const ExecutionPlanSnapshot &plan, bool table_files)
     check_output_action(plan.plan(),table_files);
 }
 Schema stage_output_schema(const PlanStage &stage, uint32_t port) {
-    if (stage.native_fragment) return port ? native_output_fragment(*stage.native_fragment,port).output_schema : stage.native_fragment->output_schema;
+    if (stage.native_fragment) {
+        if(!port)return stage.native_fragment->output_schema;
+        const auto checked=checked_stage_computation(stage,0);
+        require(bool(checked->region()),"unknown native output port");
+        const auto &region=*checked->region();
+        const auto found=std::find_if(region.outputs.begin(),region.outputs.end(),[&](const auto &value){return value.port==port;});
+        require(found!=region.outputs.end(),"unknown native region output port");
+        return region.nodes.at(found->node-1).fragment.output_schema;
+    }
     throw std::invalid_argument("native Stage fragment required");
 }
 
@@ -142,11 +151,18 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
     spec.table_output = stage.table_output;
     return spec;
 }
+std::shared_ptr<const TaskComputationBase> checked_stage_computation(const PlanStage &stage, uint32_t variant) {
+    const auto &fragment=variant?stage.native_variants.at(variant-1):stage.native_fragment.value();
+    if(variant<stage.checked_computations.size()) {
+        const auto &checked=stage.checked_computations[variant];
+        if(checked && same_native_task_fragment(checked->fragment(),fragment))return checked;
+    }
+    return make_task_computation_base(fragment);
+}
 StageTaskBase::StageTaskBase(const PlanStage &stage, uint32_t native_variant)
     : stage_id_(stage.id), native_variant_(native_variant), table_output_(stage.table_output) {
     require(stage.native_fragment.has_value(), "native Stage fragment required");
-    const auto &fragment = native_variant ? stage.native_variants.at(native_variant-1) : *stage.native_fragment;
-    computation_ = make_task_computation_base(fragment);
+    computation_ = checked_stage_computation(stage,native_variant);
 }
 TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity, const std::filesystem::path &directory) const {
     require(task.native_variant == native_variant_ && identity.stage_id == stage_id_, "Task differs from Stage base");
@@ -202,9 +218,12 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
                 proof->task_bases.emplace(variant,previous->task_bases.at(variant));
             else proof->task_bases.emplace(variant,std::make_shared<const StageTaskBase>(stage,variant));
         }
+        proof->original.checked_computations.clear();
+        for(const auto &entry:proof->task_bases)proof->original.checked_computations.push_back(entry.second->computation());
+        proof->shuffle_analysis = analyze_physical_shuffle_reads(plan,proof->original);
         const auto begin = expanded.stages.size();
         if (!is_native_region(*stage.native_fragment)) {
-            proof->expanded.push_back(stage); expanded.stages.push_back(stage);
+            proof->expanded.push_back(proof->original); expanded.stages.push_back(proof->original);
             if (result) require(result->stages.emplace(stage.id,proof).second,"duplicate Stage");
             continue;
         }
@@ -260,6 +279,8 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
                         computation.native_variants.push_back(node.fragment); variant = computation.native_variants.size();
                     } else variant = 1 + (found - computation.native_variants.begin());
                 }
+                if(computation.checked_computations.size()<=variant)computation.checked_computations.resize(variant+1);
+                computation.checked_computations[variant]=task_bases.at(task.native_variant)->computation()->children().at(n);
                 PlanTask part; part.id = task.id; part.partition_id = task.partition_id; part.native_variant = variant;
                 for (const auto &binding : node.inputs) {
                     PlanInputPort input; input.port = binding.port; input.read_group = binding.read_group;
@@ -374,7 +395,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
                 stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33 || stage.native_fragment->format_version == 34 || stage.native_fragment->format_version == 35 || stage.native_fragment->format_version == 36 || stage.native_fragment->format_version == 37 || stage.native_fragment->format_version == 38 || stage.native_fragment->format_version == 39 || stage.native_fragment->format_version == 40 || stage.native_fragment->format_version == 41 || stage.native_fragment->format_version == 42 || stage.native_fragment->format_version == 43 || stage.native_fragment->format_version == 44 || stage.native_fragment->format_version == 45 || stage.native_fragment->format_version == 46 || stage.native_fragment->format_version==47 || stage.native_fragment->format_version==48), "native Stage requires supported native formats (18 and 31 retired)");
-            validate_native_task_fragment(*stage.native_fragment);
+            (void)checked_stage_computation(stage,0);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
         }
@@ -413,8 +434,9 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         require(stage.native_variants.size() <= 128 && (stage.native_variants.empty() || !stage.physical_read),
             "variant Stage cannot use a single AQE read revision");
+        uint32_t checked_variant=0;
         for (const auto &variant : stage.native_variants) {
-            validate_native_task_fragment(variant);
+            (void)checked_stage_computation(stage,++checked_variant);
             require(variant.output_schema == stage.native_fragment->output_schema &&
                 variant.partitioning.scope != NativePartitionScope::Single,
                 "native variant changes output or complete-domain task scope");
@@ -1114,7 +1136,7 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
         for (const auto &part : checked->stages.at(stage.id)->expanded) can_reuse &= reused.count(part.id) != 0;
         if (!can_reuse) {
             require(!stage.physical_read,"ambiguous Shuffle reads");
-            require(analyze_physical_shuffle_reads(plan,stage).groups == stage.shuffle_reads,
+            require(checked->stages.at(stage.id)->shuffle_analysis.groups == stage.shuffle_reads,
                 "Shuffle read groups differ from computation/input domains");
         }
     }
@@ -1125,6 +1147,9 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     reuse = {reused.size(),expanded.stages.size()-reused.size()};
     result = std::move(checked);
     return order;
+}
+const PhysicalShuffleReadAnalysis &ExecutionPlanSnapshot::shuffle_read_analysis(uint32_t stage) const {
+    return validation_->stages.at(stage)->shuffle_analysis;
 }
 std::shared_ptr<const StageTaskBase> ExecutionPlanSnapshot::task_base(uint32_t stage, uint32_t variant) const {
     return validation_->stages.at(stage)->task_bases.at(variant);

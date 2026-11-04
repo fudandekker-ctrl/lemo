@@ -83,7 +83,13 @@ static void write_fragment(std::ostream &out, const NativeTaskFragment &fragment
 static void write_fragment(WireSizeCounter &out, const NativeTaskFragment &fragment) {
     out << native_task_fragment_wire_size(fragment).quoted();
 }
-template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id) {
+template<class Writer> static void write_checked_fragment(Writer &out, const NativeTaskFragment &fragment,
+    const TaskComputationBase *checked) {
+    if(checked)out<<wire_quoted(checked->encoded_fragment());
+    else write_fragment(out,fragment);
+}
+template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id,
+    const ExecutionPlanSnapshot *definition = nullptr) {
     out << "CSPARK_EXECUTION_PLAN " << 18 << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
@@ -117,11 +123,13 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
         out << "table_output " << bool(s.table_output) << '\n';
         if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); }
         {
-            out << "native_plan "; write_fragment(out, *s.native_fragment); out << '\n';
+            out << "native_plan "; write_checked_fragment(out, *s.native_fragment,definition?definition->task_base(s.id,0)->computation().get():nullptr); out << '\n';
             {
                 out << "native_variants " << s.native_variants.size() << '\n';
+                uint32_t variant_index=0;
                 for (const auto &variant : s.native_variants) {
-                    out << "native_variant "; write_fragment(out, variant); out << '\n';
+                    ++variant_index;
+                    out << "native_variant "; write_checked_fragment(out, variant,definition?definition->task_base(s.id,variant_index)->computation().get():nullptr); out << '\n';
                 }
             }
             out << "exchanges " << s.exchanges.size() << '\n';
@@ -252,7 +260,7 @@ ExecutionPlanSnapshot::ExecutionPlanSnapshot(ExecutionPlan plan, std::string que
 std::string ExecutionPlanSnapshot::wire() const {
     // Explicit export only. Runtime AQE admission uses the owned graph and sizes.
     std::ostringstream out;
-    write_plan(out, plan_, query_);
+    write_plan(out, plan_, query_, this);
     return out.str();
 }
 const std::string &ExecutionPlanSnapshot::sha256() const {

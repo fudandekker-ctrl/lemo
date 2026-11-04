@@ -184,7 +184,9 @@ void bind_public_result(const PreparedPhysicalPlan &prepared, FragmentRequest &r
     validate_storage_schema(requested.output_schema);
 }
 EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const NativeFragmentFactory &factory) {
-    auto encoded = factory(request); validate_native_task_fragment(encoded.fragment);
+    auto encoded = factory(request);
+    if(!encoded.checked || !same_native_task_fragment(encoded.checked->fragment(),encoded.fragment))
+        encoded.checked=make_task_computation_base(encoded.fragment);
     require(encoded.fragment.output_schema == request.output_schema, "factory changed output schema");
     require(encoded.ports.size() == encoded.fragment.sources.size(), "factory port/source dimensions");
     std::set<uint32_t> physical_ports, native_ports;

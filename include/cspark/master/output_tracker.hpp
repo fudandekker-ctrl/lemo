@@ -11,6 +11,9 @@ struct SelectedTaskOutput {
     std::vector<RemoteFile> sources;
     SchedulingWorker worker;
     std::vector<std::string> sha256;
+    // Derived once when accepting the immutable selection; never wire authority.
+    std::map<std::pair<uint32_t,uint32_t>,size_t> output_indices;
+    size_t output_index(uint32_t port,uint32_t partition) const;
 };
 struct TrackedOutputBlock {
     TaskIdentity producer;

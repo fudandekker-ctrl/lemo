@@ -82,7 +82,7 @@ public:
         if(block->check_cancelled)block->check_cancelled();
         if(block->await_ready)block->await_ready();
         auto handle=duckdb::make_uniq<Handle>(*this,path,flags,std::move(block));
-        if(!handle->block->memory)try {
+        if(!handle->block->memory && !handle->block->read_at)try {
             handle->file=local_->OpenFile(handle->block->local.file.string(),duckdb::FileFlags::FILE_FLAGS_READ,opener);
         } catch(const std::bad_alloc &) {throw;}
         catch(const std::exception &error) {if(handle->block->read_failed)handle->block->read_failed(error.what());throw;}
@@ -95,9 +95,15 @@ public:
             if(bytes<0 || offset>block.bytes || static_cast<uint64_t>(bytes)>block.bytes-offset)
                 throw std::runtime_error("Shuffle input read outside selected block");
             if(block.memory) {if(bytes)std::memcpy(buffer,block.memory.get()+offset,static_cast<size_t>(bytes));}
+            else if(block.read_at)block.read_at(buffer,bytes,offset);
+            else if(block.local.segments)visit_file_segments(*block.local.segments,offset,static_cast<uint64_t>(bytes),
+                [&](uint64_t physical,uint64_t count,uint64_t copied) {
+                    local_->Read(*handle.file,static_cast<char *>(buffer)+copied,static_cast<int64_t>(count),physical);
+                });
             else local_->Read(*handle.file,buffer,bytes,block.local.offset+offset);
         } catch(const Cancelled &) {throw;}
         catch(const std::bad_alloc &) {throw;}
+        catch(const ShuffleStagingError &) {throw;}
         catch(const std::exception &error) {if(block.read_failed)block.read_failed(error.what());throw;}
 
     }

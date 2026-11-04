@@ -184,6 +184,7 @@ message TaskSpec {
   reserved "legacy";
   TableOutput table_output = 9;
   NativeTaskFragment native_fragment = 10;
+  bool sparse_shuffle = 11;
 }
 message OutputFile {
   uint32 partition = 1;
@@ -232,6 +233,7 @@ message BroadcastObject {
   repeated ColumnField schema = 3;
   repeated BroadcastBlock blocks = 4;
   uint32 port = 5;
+  repeated BroadcastBlock empty_blocks = 6;
 }
 message RemoteTask {
   TaskSpec spec = 1;

@@ -7,15 +7,35 @@
 #include <mutex>
 #include <functional>
 #include <atomic>
+#include <vector>
+#include <stdexcept>
 #include "cspark/common/cancellation.hpp"
 
+namespace cspark {class ShuffleReadBudget;struct ShuffleReadRequest;}
 namespace cspark::worker_detail {
+class ShuffleStagingError : public std::runtime_error {public:using std::runtime_error::runtime_error;};
+// A Task-private bounded disk cache. Logical handles may outlive cache entries;
+// every physical read pins its selected verified block only for that read.
+class ShuffleReadWindow {
+public:
+    ShuffleReadWindow(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
+        uint64_t capacity,std::function<void()> check_cancelled);
+    ~ShuffleReadWindow();
+    void wait(uint32_t input);
+    void read(uint32_t input,void *buffer,int64_t bytes,uint64_t offset);
+    void finish();
+    uint64_t resident_bytes() const;
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
+
 struct ShuffleInputBlock {
     uint64_t bytes=0;
     LocalArtifact local;
     std::shared_ptr<void> memory_lease;
     std::shared_ptr<char[]> memory;
     std::function<void()> check_cancelled;
+    std::function<void(void *,int64_t,uint64_t)> read_at; // Window-backed logical handle; no persistent physical FD.
     std::function<void()> await_ready; // Complete selected-block validation before opening.
     std::function<void(const std::string &)> read_failed;
 };

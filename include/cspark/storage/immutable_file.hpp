@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/file_segments.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -37,6 +38,8 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
 // Hash one exact immutable segment, with the same stability/cancellation checks.
 FileFingerprint fingerprint_local_segment(const std::filesystem::path &path, uint64_t offset, uint64_t bytes,
                                          const std::function<void()> &check_cancelled = {});
+FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,const std::vector<FileSegment> &segments,
+    const std::function<void()> &check_cancelled = {});
 struct LocalFileReceipt {
     std::filesystem::path path;
     uint64_t bytes;

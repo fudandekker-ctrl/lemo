@@ -22,7 +22,8 @@ const ResultManifest &manifest_value(const ResultManifest &value) { return value
 const ResultManifest &manifest_value(const std::shared_ptr<const ResultManifest> &value) { return *value; }
 template <typename Selected>
 StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::string &query_id,
-    const std::string &plan_sha256, uint32_t stage_id, const Selected &selected) {
+    const std::string &plan_sha256, uint32_t stage_id, const Selected &selected,
+    const ExecutionPlanSnapshot *definition=nullptr) {
     require(!query_id.empty(), "empty query");
     require(plan_sha256.size() == 64 && plan_sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
         "invalid plan SHA256");
@@ -34,6 +35,7 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
     StageStatistics result{query_id, plan_sha256, stage_id, {}, {}};
     std::set<uint32_t> tasks;
     std::set<std::filesystem::path> paths;
+    std::map<uint32_t,StageTaskBase> computations;
     for (const auto &entry : selected) {
         const auto &manifest = manifest_value(entry);
         const auto &identity = manifest.identity;
@@ -42,7 +44,12 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
         const auto task = std::find_if(stage->tasks.begin(), stage->tasks.end(),
             [&](const auto &t) { return t.id == identity.task_id; });
         require(task != stage->tasks.end(), "unknown task");
-        validate_result_layout(plan_task_spec(plan,*stage,*task,identity,"/validate"),manifest);
+        if(definition)validate_result_layout(definition->task_base(stage_id,task->native_variant)->bind(*task,identity,"/validate"),manifest);
+        else {
+            auto checked=computations.find(task->native_variant);
+            if(checked==computations.end())checked=computations.emplace(task->native_variant,StageTaskBase(*stage,task->native_variant)).first;
+            validate_result_layout(checked->second.bind(*task,identity,"/validate"),manifest);
+        }
         for (const auto &file : manifest.outputs) {
             require(!file.path.empty() && paths.insert(file.path.lexically_normal()).second, "duplicate or empty output path");
             auto &sum = result.port_partitions[{file.port,file.partition}];
@@ -57,13 +64,13 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
 } // namespace
 StageStatistics MaterializationState::summarize_selected(uint32_t dataset,
     const MaterializedBlocks::Producers &selected) const {
-    return summarize_validated_stage(plan(), query_, digest_, dataset, selected);
+    return summarize_validated_stage(plan(), query_, digest_, dataset, selected,plan_.get());
 }
 StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &query_id,
     const std::string &plan_sha256, uint32_t stage_id, const std::vector<ResultManifest> &selected, const ValidatedAdaptivePlan *validated) {
     if (validated) require(validated->matches(plan,query_id),"statistics plan differs from validated snapshot");
     else validate_plan(plan);
-    return summarize_validated_stage(plan, query_id, plan_sha256, stage_id, selected);
+    return summarize_validated_stage(plan, query_id, plan_sha256, stage_id, selected,validated?validated->snapshot().get():nullptr);
 }
 std::map<uint32_t, StageStatistics> summarize_stages(const ExecutionPlan &plan, const std::string &query_id,
     const std::string &plan_sha256, const std::map<uint32_t, std::vector<ResultManifest>> &selected) {

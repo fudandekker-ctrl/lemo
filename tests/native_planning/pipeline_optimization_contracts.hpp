@@ -1150,10 +1150,20 @@ void verify_adaptive_output_port_domains(const TableCatalog &tables) {
     auto second=first;
     second.joins.back().condition=comparison_expression("=",bind_column(1,"s",scan.output_schema,"v"),bind_column(2,"r",scan.output_schema,"v"));
     auto final=first;final.inputs[0].query=3;final.inputs[1].query=4;
-    const auto key=[&](uint32_t port,const std::string &alias) {
-        return arithmetic_expression(ExpressionKind::Add,bind_column(port,alias,scan.output_schema,"k"),bind_column(port,alias,scan.output_schema,"v"));
+    // Materialize the computed key before the final Join. A computed Join
+    // predicate can legally choose a nested-loop region; this fixture needs
+    // distinct Hash Exchanges so both shared producer output ports are tested.
+    const auto retain_key=[&](NativeQueryBlock &block) {
+        auto value=arithmetic_expression(ExpressionKind::Add,
+            bind_column(1,"s",scan.output_schema,"k"),bind_column(1,"s",scan.output_schema,"v"));
+        block.projections.push_back({"join_key",value});
+        block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),"join_key",value->type,value->nullable});
+        block.materialized=true;
     };
-    final.joins.back().condition=comparison_expression("=",key(1,"s"),key(2,"r"));
+    retain_key(first);retain_key(second);
+    final.inputs[0].schema=first.output_schema;final.inputs[1].schema=second.output_schema;
+    final.joins.back().condition=comparison_expression("=",bind_column(1,"s",first.output_schema,"join_key"),
+        bind_column(2,"r",second.output_schema,"join_key"));
     query.native_blocks={scan,other,first,second,final};query.native_root=5;
     NativePlanningOptions compile;compile.auto_broadcast=false;
     compile.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;

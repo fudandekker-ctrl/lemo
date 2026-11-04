@@ -104,4 +104,29 @@ FileFingerprint fingerprint_local_segment(const std::filesystem::path &path, uin
                                          const std::function<void()> &check_cancelled) {
     return fingerprint_file(path, offset, bytes, check_cancelled);
 }
+FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,const std::vector<FileSegment> &parts,
+        const std::function<void()> &check) {
+    if(check)check();
+    require(path.string().find('\0')==std::string::npos,"invalid fingerprint path");
+    File file{::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK)};
+    require(file.fd>=0,"cannot open segmented fingerprint file");
+    struct stat before{},after{},named{};
+    require(::fstat(file.fd,&before)==0 && S_ISREG(before.st_mode) && before.st_size>=0,"fingerprint requires regular file");
+    const auto expected=validate_file_segments(parts,static_cast<uint64_t>(before.st_size));
+    FingerprintStream digest;std::array<char,65536> buffer{};
+    for(const auto &part:parts) {
+        require(::lseek(file.fd,static_cast<off_t>(part.offset),SEEK_SET)>=0,"cannot seek fingerprint segment");
+        uint64_t remaining=part.bytes;
+        while(remaining) {
+            ssize_t count;
+            do {if(check)check();count=::read(file.fd,buffer.data(),std::min<uint64_t>(remaining,buffer.size()));}
+            while(count<0 && errno==EINTR);
+            require(count>0,"short segmented fingerprint read");
+            digest.append(buffer.data(),static_cast<size_t>(count));remaining-=static_cast<uint64_t>(count);
+        }
+    }
+    require(::fstat(file.fd,&after)==0 && ::lstat(path.c_str(),&named)==0 && S_ISREG(named.st_mode) &&
+        unchanged(before,after) && unchanged(after,named),"file changed during fingerprint");
+    if(check)check();auto result=digest.finish();require(result.bytes==expected,"segmented fingerprint coverage differs");return result;
+}
 } // namespace cspark

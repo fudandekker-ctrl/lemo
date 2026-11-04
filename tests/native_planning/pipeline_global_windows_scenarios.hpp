@@ -42,7 +42,7 @@ void verify_global_window_plan(const ExecutionPlan &plan,const std::string &name
         partials+=stage.native_fragment && stage.native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate;
         if(stage.native_fragment && stage.native_fragment->rank){++phases;
             auto decoded=*stage.native_fragment;
-            check(native_task_protocol(decoded)>=57,"global ranking lacks Worker capability gate");
+            check(native_task_protocol(decoded)>=58,"global ranking lacks Worker capability gate");
             duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
             (void)restore_native_task_plan(receiver,decoded);
             if(decoded.rank->role==NativeRankRole::Apply) {
