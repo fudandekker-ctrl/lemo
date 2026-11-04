@@ -367,6 +367,14 @@ int main() {
             auto region_base = make_task_computation_base(*region_task.native_fragment);
             region_request.spec.computation_base = region_base;
             region_request.spec.native_fragment.reset();
+            const auto structured=make_native_region_base(graph,{});
+            require(structured->encoded_fragment()==region_base->encoded_fragment(),"structured region changed wire contract");
+            const auto rebuilt=make_native_region_base(graph,{},structured->children());
+            require(rebuilt->children()==structured->children(),"region construction rebuilt checked child computations");
+            auto wrong_child=graph;wrong_child.nodes.front().fragment.payload+=" changed";
+            rejects([&]{(void)make_native_region_base(wrong_child,{},structured->children());});
+            auto bad_edge=graph;bad_edge.nodes.back().inputs.front().node=bad_edge.nodes.size();
+            rejects([&]{(void)make_native_region_base(bad_edge,{});});
             const auto parsed = region_base->region();
             require(parsed && parsed->nodes.size() == graph.nodes.size(), "immutable base lost parsed region");
             for (uint32_t partition=0; partition<128; ++partition) {

@@ -774,9 +774,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(request->plan().size()<=512*1024,"plan explanation request too large");
                 const auto plan=decode_native_query(request->plan());
                 {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
-                const auto compiled=plan_resolver(plan,request->partitions(),request->principal());
+                auto compiled=plan_resolver(plan,request->partitions(),request->principal());
+                const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
                 const auto description=std::string("planning_path native")+
-                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(compiled);
+                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
                 require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
                 response->set_description(description);
             });

@@ -157,7 +157,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
                 replacement.broadcast=physical::PhysicalBroadcastPorts{spec.build_port,spec.probe_port};
                 const auto encoded=context.encode(replacement);
                 if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
-                updated.native_fragment=encoded.fragment;updated.tasks.clear();uint32_t next=0;size_t input_count=0;
+                updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};updated.tasks.clear();uint32_t next=0;size_t input_count=0;
                 for(const auto &map:maps) {
                     const auto count=map.second.size()+block_counts[build];
                     if(count>10000 || count>100000-input_count)return {};input_count+=count;
@@ -238,7 +238,7 @@ std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPl
     if(!split)return {};
     auto replacement=request;replacement.partition_pairs=true;const auto encoded=context.encode(replacement);
     if(encoded.fragment.output_schema!=sink.native_fragment->output_schema)return {};
-    updated.native_fragment=encoded.fragment;result.rule=AdaptiveRule::Skew;
+    updated.native_fragment=encoded.fragment;updated.checked_computations={encoded.checked};result.rule=AdaptiveRule::Skew;
     if(!rebind_consumers(plan,result,mapping) || !candidate_fits(result,validated))return {};return result;
 }
 } // namespace cspark

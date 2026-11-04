@@ -58,12 +58,12 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         return physical::select_broadcast_join({type,true,ports,bytes},policy).build_port;
     };
     auto session = std::shared_ptr<NativePlanningSession>(std::move(build.session));
-    callbacks.inspect = [session](const NativeTaskFragment &fragment) {
-        return prepare_native_adaptive_fragment(session, fragment);
+    callbacks.inspect = [session](const std::shared_ptr<const TaskComputationBase> &checked) {
+        return prepare_native_adaptive_fragment(session, checked->fragment(), checked);
     };
     callbacks.encode = [session](const physical::FragmentRequest &request) {
         auto encoded = encode_native_region(*session, request);
-        validate_native_task_fragment(encoded.fragment);
+        encoded.checked=make_task_computation_base(encoded.fragment);
         return encoded;
     };
     auto context = prepare_adaptive_physical_plan(

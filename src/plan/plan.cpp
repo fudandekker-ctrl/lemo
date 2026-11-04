@@ -29,7 +29,8 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
         if (is_native_region(fragment)) {
             auto cached = region_compatibility.find(task.native_variant);
             if (cached == region_compatibility.end()) {
-                const auto region = decode_native_region(fragment);
+                const auto computation = checked_stage_computation(stage,task.native_variant);
+                const auto &region = *computation->region();
                 region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [](const auto &node) {
                     const auto &part = node.fragment; const auto scope = part.partitioning.scope;
                     return !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
@@ -167,7 +168,7 @@ static std::string describe_plan_impl(const ExecutionPlan &plan, const std::vect
             out << "shuffle_read_boundaries"; for (auto boundary : read.boundaries) out << ' ' << boundary; out << '\n';
         }
         if (stage.native_fragment && stage.shuffle_reads.empty() && !stage.physical_read) {
-            const auto analysis = analyze_physical_shuffle_reads(plan,stage);
+            const auto analysis = definition ? definition->shuffle_read_analysis(stage.id) : analyze_physical_shuffle_reads(plan,stage);
             std::set<std::string> reasons; for (const auto &entry : analysis.skipped) reasons.insert(entry.second);
             for (const auto &reason : reasons) out << "shuffle_read_skipped " << reason << '\n';
         }

@@ -56,6 +56,7 @@ struct FragmentPortBinding { uint32_t physical_port = 0, native_port = 0; };
 struct EncodedPhysicalFragment {
     NativeTaskFragment fragment;
     std::vector<FragmentPortBinding> ports;
+    std::shared_ptr<const TaskComputationBase> checked = {};
 };
 using NativeFragmentFactory = std::function<EncodedPhysicalFragment(const FragmentRequest &)>;
 // Compiler-only capability supplied by the native bridge. No engine objects,
@@ -67,7 +68,7 @@ struct AdaptiveFragmentTemplate {
     bool ordinary_join = false;
     NativeFragmentFactory encode;
 };
-using AdaptiveFragmentInspector = std::function<std::optional<AdaptiveFragmentTemplate>(const NativeTaskFragment &)>;
+using AdaptiveFragmentInspector = std::function<std::optional<AdaptiveFragmentTemplate>(const std::shared_ptr<const TaskComputationBase> &)>;
 struct ExchangeReuseField {
     PhysicalValueRef representative, requested;
 };
