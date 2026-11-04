@@ -42,6 +42,12 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
         std::map<std::filesystem::path,uint64_t> ends;
         for(size_t i=0;i<written_blocks.size();++i) {
             check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
+            if(empty_shuffle_output(spec,output)) {
+                if(!block.file.empty() || block.offset || block.bytes || block.segmented ||
+                    block.sha256!=fingerprint_bytes("").sha256 || block.sha256!=written_hashes[i])
+                    throw std::runtime_error("invalid empty Shuffle receipt");
+                continue;
+            }
             if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
                 block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
                 block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||

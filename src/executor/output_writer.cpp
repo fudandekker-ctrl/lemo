@@ -39,6 +39,7 @@ struct ParquetOutputWriter::Impl {
     bool finished = false;
     bool direct_buckets = false;
     bool buffered = false;
+    bool omit_empty = false;
     d::optional_idx batch_rows, batch_bytes;
     d::unique_ptr<d::CopyBatchSlicer> batch_slicer;
     std::optional<std::filesystem::path> container;
@@ -46,10 +47,10 @@ struct ParquetOutputWriter::Impl {
     std::unique_ptr<PartitionRowSplitter> splitter;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing, bool sparse)
         : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
-          thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
+          thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct),omit_empty(sparse) {
         if (mode != PartitionWriteMode::Immediate && mode != PartitionWriteMode::Buffered)
             throw std::invalid_argument("invalid partition write mode");
         if (key) {
@@ -237,7 +238,10 @@ struct ParquetOutputWriter::Impl {
             check_stopped();
             auto &bucket = buckets[index];
             while (!bucket.pending.empty()) flush_batch(index);
-            open(index); // Empty partitions still produce valid schema-bearing files.
+            if(omit_empty && !bucket.global) {
+                result.push_back({0,0,fingerprint_bytes("").sha256,{}});continue;
+            }
+            open(index); // Legacy/final outputs retain schema-bearing empty files.
             if (!buffered) function.copy_to_combine(context, *bind, *bucket.global, *bucket.local);
             check_stopped();
             function.copy_to_finalize(*connection.context, *bind, *bucket.global);
@@ -258,8 +262,8 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container))) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container, bool omit_empty)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty)) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }

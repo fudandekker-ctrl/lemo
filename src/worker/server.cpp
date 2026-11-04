@@ -95,7 +95,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=41; value.remote_protocol=9; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=42; value.remote_protocol=10; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=execution_slots; value.threads=resource_status.effective.threads;
         value.memory_bytes=resource_status.effective.memory_bytes;
         for (const auto &item:running_attempts) value.active_attempts.push_back(item.first);
@@ -732,6 +732,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     const auto &file = expected.outputs[i];
                     const auto &block = entry->artifacts->output_blocks.at(i);
                     check();
+                    if(!file.rows && !file.bytes && block.file.empty()) {
+                        require(block.file.empty() && block.sha256==fingerprint_bytes("").sha256,"invalid empty Shuffle receipt");
+                        response.hashes.push_back(block.sha256);continue;
+                    }
                     require(std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) &&
                         std::filesystem::file_size(block.file) >= block.offset+block.bytes &&
                         (block.segmented || std::filesystem::file_size(block.file) == file.bytes), "output size changed");
@@ -1117,11 +1121,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             for (size_t i = 0; i < result.outputs.size(); ++i) {
                 auto &file = result.outputs[i];
                 const auto object = key + output_suffix(file.port, file.partition);
-                artifacts.push_back({object, blocks[i].file, blocks[i].offset,
+                if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
                     blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256});
                 file.path = fs::path("/objects") / object;
             }
-            transport.publish_segments(artifacts);
+            if(!artifacts.empty())transport.publish_segments(artifacts);
             entry->artifacts->output_blocks = std::move(blocks);
             entry->artifacts->result = std::move(result);
             entry->state = "succeeded";

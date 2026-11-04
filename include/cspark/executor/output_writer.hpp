@@ -23,7 +23,7 @@ public:
         std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false,
         bool direct_buckets = false, PartitionWriteMode mode = PartitionWriteMode::Immediate,
         std::vector<size_t> hash_columns = {},
-        std::optional<std::filesystem::path> container = {});
+        std::optional<std::filesystem::path> container = {}, bool omit_empty = false);
     ~ParquetOutputWriter();
     // Set once before any rows/files are written, including empty partitions.
     void set_file_metadata(const std::map<std::string, std::string> &metadata);

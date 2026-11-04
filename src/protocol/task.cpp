@@ -133,7 +133,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
                 require(input.path.empty() && !input.bytes && !input.empty, "invalid native object input");
                 continue;
             }
-            if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && !input.bytes, "invalid native empty input");
+            if (input.empty) require(input.path.empty() && !input.bytes, "invalid native empty input");
             else check_path(input.path);
         }
     }
@@ -675,6 +675,9 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
 
 uint32_t required_task_protocol(const TaskSpec &spec) {
     const auto *fragment = task_native_fragment(spec);
+    if(spec.sparse_shuffle || std::any_of(spec.input_ports.begin(),spec.input_ports.end(),[&](const auto &port) {
+        return port.inputs.size()>1 && std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto i){return i<spec.inputs.size() && spec.inputs[i].empty;});
+    }))return 42;
     const auto protocol = spec.computation_base ? spec.computation_base->required_protocol() :
         (fragment ? native_task_protocol(*fragment) : 0u);
     if (std::any_of(spec.output_ports.begin(), spec.output_ports.end(),
@@ -703,6 +706,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         out << "table_port " << spec.table_output->port << '\n';
         schema(out,"table_schema",spec.table_output->schema);
     }
+    if(required_task_protocol(spec)>=42)out << "sparse_shuffle " << spec.sparse_shuffle << '\n';
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
     if (include_computation) {
         if (spec.computation_base) out << spec.computation_base->encoded_fragment();
@@ -739,7 +743,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 41); require(version >= 6 && version != 27, "retired task version; supported native fragment required");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 42); require(version >= 6 && version != 27, "retired task version; supported native fragment required");
     TaskSpec spec;
     spec.identity = identity(in);
     check_operation(in);
@@ -749,23 +753,24 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
             field(in,"table_port"); TableOutput table; table.port = number(in,UINT32_MAX);
             table.schema = schema(in,"table_schema"); spec.table_output = std::move(table);
         }
+        if(version>=42){field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);}
         field(in, "output_directory"); spec.output_directory = quoted(in);
         if (base) spec.computation_base = std::move(base);
         else spec.native_fragment = native_fragment(in);
         const auto *fragment = task_native_fragment(spec);
         const auto computation_protocol = spec.computation_base ? spec.computation_base->required_protocol() :
             native_task_protocol(*fragment);
-        require(computation_protocol != 41 || version == 41, "nested storage requires Task41");
+        require(computation_protocol != 41 || version >= 41, "nested storage requires Task41");
         require(!is_native_region(*fragment) || version >= computation_protocol, "native region Task capability mismatch");
-        require(fragment->format_version != 23 || version == 41 || version == 32 || version == 34, "Union local requires Task32");
-        require(fragment->format_version != 24 || version == 41 || version == 33 || version == 34, "Grouped Union requires Task33");
-        require(fragment->format_version!=30 || version==41 || version==40,"distributed sets require Task40");
-        require(fragment->format_version!=29 || version==41 || version==39,"Codec Window requires Task39");
-        require(fragment->format_version!=28 || version==41 || version==38,"Codec lineage requires Task38");
-        require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
-        require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
-        require(version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
-        require(version==41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || version==computation_protocol, "native aggregate Task version mismatch");
+        require(fragment->format_version != 23 || version >= 41 || version == 32 || version == 34, "Union local requires Task32");
+        require(fragment->format_version != 24 || version >= 41 || version == 33 || version == 34, "Grouped Union requires Task33");
+        require(fragment->format_version!=30 || version>=41 || version==40,"distributed sets require Task40");
+        require(fragment->format_version!=29 || version>=41 || version==39,"Codec Window requires Task39");
+        require(fragment->format_version!=28 || version>=41 || version==38,"Codec lineage requires Task38");
+        require(fragment->format_version!=27 || version==37 || version>=41 || version==38,"Partition pairs require Task37");
+        require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version>=41 || version==38,"Partial Window requires Task35");
+        require(version>=41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
+        require(version>=41 || version==40 || version==39 || version==38 || version==37 || version==36 || version==35 || version==34 || version==25 || version==23 || version==17 || version==computation_protocol, "native aggregate Task version mismatch");
 
         field(in, "input_ports"); auto count = number(in, max_entries);
         uint64_t total = 0;
@@ -903,6 +908,12 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     require(expected.empty(), "missing result output");
 }
 
+bool empty_shuffle_output(const TaskSpec &spec,const OutputFile &output) {
+    if(!spec.sparse_shuffle || spec.table_output || output.rows || output.bytes)return false;
+    return std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[&](const auto &port) {
+        return port.port==output.port && partitioned_output(port.layout) && port.buckets>1;
+    });
+}
 ResultManifest accept_result(const TaskSpec &spec) {
     check_spec(spec);
     auto result = read_result_manifest(spec.output_directory / "manifest.txt");
@@ -910,6 +921,7 @@ ResultManifest accept_result(const TaskSpec &spec) {
     validate_result_layout(spec, result);
     for (const auto &output : result.outputs) {
         require(output.path.parent_path() == spec.output_directory, "result file outside task output directory");
+        if(empty_shuffle_output(spec,output)) {require(!fs::exists(output.path),"empty Shuffle block has a payload");continue;}
         require(fs::is_regular_file(output.path) && fs::file_size(output.path) == output.bytes, "missing or resized result file");
     }
     return result;

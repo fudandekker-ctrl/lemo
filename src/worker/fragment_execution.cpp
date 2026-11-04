@@ -27,7 +27,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         auto leaf=native_output_fragment(fragment,output.port);
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
-            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output));
+            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output));
         leaves.emplace(output.port,std::move(leaf));
     }
     executor.set_stop_handler([hdfs,writers,runtime_inputs] {

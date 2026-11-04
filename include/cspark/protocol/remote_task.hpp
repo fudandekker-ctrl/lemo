@@ -11,7 +11,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 41, remote_protocol = 9;
+    uint32_t task_protocol = 42, remote_protocol = 10;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -53,6 +53,7 @@ struct BroadcastObject {
     uint32_t port = 0; // Consumer routing only, excluded from identity.
     Schema schema;
     std::vector<BroadcastBlock> blocks;
+    std::vector<BroadcastBlock> empty_blocks; // Selected zero-payload producers, identity/version only.
 };
 
 struct RemoteTask {

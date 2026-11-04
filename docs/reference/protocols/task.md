@@ -103,6 +103,14 @@ Task v6 只接受格式 1，v7 只接受格式 2；客户端须确认 Worker Tas
 Stage 端还需证明任务数、输入域、分区覆盖与成对 Join 布局，见
 [执行图格式](execution-plan.md#原生-stage)和[实现记录](../../work-items/duckdb-native-hash-stage.md)。
 
+### Task42 空 Shuffle 块
+
+`sparse_shuffle`（TaskSpec protobuf 字段11）声明中间分区输出允许显式空块；Task42 在 `output_directory` 前编码该标志。混合多个非空/empty 输入的端口同样要求 Task42，标志为 false 时仍保留普通输出文件。当前 master 只给非结果 Stage 的分区输出启用此能力；旧 Worker 在执行前按能力拒绝，不把空块解释为缺失文件。
+
+空 Shuffle 桶保留完整输出坐标和 Manifest 记录，以 rows=0、bytes=0、空内容 SHA256 表示，无物理文件、artifact 或下载。Worker 发布前校验空回执；master 只把已选中的这种块绑定为 Schema 来自原片段的 typed empty，保留原 input 索引；同一端口的非空输入继续正常读取，全空端口仍执行 DuckDB 原生空输入语义。非空块返回零字节仍是 FetchFailed。最终结果及表输出保留其文件合同。重放、完整桶覆盖、Attempt 失效和取消发布围栏继续沿原路径。
+
+采用固定 Spark v4.0.1 `MapOutputTracker.convertMapStatuses` 对零长块的过滤、`IndexShuffleBlockResolverSuite` 含零长分区的提交测试，以及 `ShuffleBlockFetcherIteratorSuite` 对非空请求收到零长缓冲的失败断言。cspark 额外保留完整 Schema 和空内容摘要，不迁入 Spark 记录序列化；未运行上游测试。
+
 ### Task v8 分组聚合分区合同
 
 原生格式 2 新增 scope HashAggregate(3)：必须恰有一个来源和一个来源字段键；
