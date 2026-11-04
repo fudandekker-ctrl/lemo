@@ -459,8 +459,8 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
                     boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
                 require(bool(value)==bounded,"native window boundary expression mismatch");
                 if(!bounded)return;
-                require(value->IsFoldable() && value->GetReturnType()==d::LogicalType::BIGINT,
-                    "native window offset requires foldable BIGINT");
+                require(value->GetReturnType()==d::LogicalType::BIGINT,
+                    "native window offset requires BIGINT");
                 // DuckDB owns NULL/negative frame evaluation, including frame
                 // attributes ignored by ranking and offset functions.
             };

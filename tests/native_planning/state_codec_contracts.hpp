@@ -4,6 +4,7 @@
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/extension_type_info.hpp>
 #include <chrono>
+#include <iostream>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "cspark/native_planning/state.hpp"
@@ -104,7 +105,8 @@ inline PackedState pack_state(d::Connection &connection,const std::string &call,
     auto wire=cspark::encode_native_boundary(*chunk);
     const auto value = wire->GetValue(0,0);
     const auto storage = cspark::native_boundary_storage_type(exported.types[0]);
-    require(storage != d::LogicalType::BLOB, "state used a transport envelope");
+    require(storage != d::LogicalType::BLOB || exported.types[0].id() == d::LogicalTypeId::BLOB,
+        "non-BLOB state used a transport envelope");
     return {exported.types[0], value, cspark::native_boundary_metadata({exported.types[0]})};
 }
 inline Rows decode_state(d::Connection &connection,const PackedState &state) {
@@ -126,6 +128,8 @@ inline Rows decode_state(d::Connection &connection,const PackedState &state) {
 }
 inline void aggregate_state_contracts() {
     std::vector<PackedState> values,invalid;
+    std::vector<PackedState> binary_values;
+    std::vector<Rows> binary_expected;
     {
         d::DuckDB database(nullptr);d::Connection owner(database);setup(owner);
         cspark::register_native_fragment_source(owner,source_a());
@@ -188,7 +192,29 @@ inline void aggregate_state_contracts() {
         wrong_build[build] ^= 1;
         fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {wrong_build}); }, "build mismatch");
         fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {count.metadata, count_star.metadata}); }, "function/type mismatch");
-        values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false")};
+        const auto minimum_text=pack_state(owner,"min(repeat(unused,32))");
+        require(minimum_text.type.id()==d::LogicalTypeId::VARCHAR &&
+            cspark::native_boundary_storage_type(minimum_text.type)==d::LogicalType::VARCHAR,
+            "native text state did not retain a VARCHAR column");
+        values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false"),
+            minimum_text,pack_state(owner,"max(repeat(unused,32))"),pack_state(owner,"min(repeat(unused,32))"," WHERE false")};
+        // Native BLOB values include embedded NUL, non-UTF8 bytes and a
+        // non-inlined payload. Keep the oracle in the producer's ordinary
+        // aggregate path; decode/finalize happens after its database is gone.
+        for (const auto &call : {std::string("min"), std::string("max")}) {
+            const auto expression=call+"(CASE WHEN v IS NULL THEN NULL ELSE from_hex('00') || CAST(repeat(unused,32) AS BLOB) || from_hex('FF') END)";
+            for (const auto &filter : {std::string(),std::string(" WHERE false"),std::string(" WHERE v IS NULL")}) {
+                const auto state=pack_state(owner,expression,filter);
+                require(state.type.id()==d::LogicalTypeId::BLOB &&
+                    cspark::native_boundary_storage_type(state.type)==d::LogicalType::BLOB,
+                    "native binary state did not retain a BLOB column");
+                fails([&] { cspark::NativeBoundaryDecoder decoder({minimum_text.type}, {0}, {state.metadata}); },
+                    "function/type mismatch");
+                binary_values.push_back(state);
+                auto oracle=owner.Query("SELECT "+expression+" FROM a"+filter);
+                binary_expected.push_back(collect(*oracle));
+            }
+        }
         auto wrong=average;wrong.type=count.type;invalid.push_back(wrong);
         wrong=average;wrong.metadata[0]^=1;invalid.push_back(wrong);
         wrong=average;wrong.metadata.resize(wrong.metadata.size()/2);invalid.push_back(wrong);
@@ -200,8 +226,11 @@ inline void aggregate_state_contracts() {
         require(owner.Query("SELECT cspark_native_state_pack_v1(1)")->HasError(),"legacy scalar codec still registered");
     }
     d::DuckDB database(nullptr);d::Connection receiver(database);
-    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}}};
+    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}},
+        {{std::string(32,'q')}},{{std::string(32,'z')}},{{"<NULL>"}}};
     for(size_t i=0;i<values.size();++i)require(decode_state(receiver,values[i])==expected[i],"cross-instance state changed value/empty semantics");
+    for(size_t i=0;i<binary_values.size();++i)
+        require(decode_state(receiver,binary_values[i])==binary_expected[i],"binary state changed across instances");
     fails([&]{decode_state(receiver,invalid[0]);},"function/type mismatch");
     fails([&]{decode_state(receiver,invalid[1]);},"");
     fails([&]{decode_state(receiver,invalid[2]);},"");

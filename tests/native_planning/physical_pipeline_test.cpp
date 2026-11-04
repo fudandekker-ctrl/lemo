@@ -570,6 +570,7 @@ struct Scenario {
     std::string expected;
     bool ordered = false;
     NativePlanningOptions options;
+    std::string expected_error = {};
 };
 // One uncorrelated scalar filter under an ordinary grouping. The right input
 // is selected by the fixture, never by SQL text/table-name recognition.
@@ -2944,7 +2945,7 @@ int main(int argc,char **argv) {
     const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
     if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "codec" &&
         pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
-        pipeline_group != "global-windows" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
+        pipeline_group != "global-windows" && pipeline_group != "global-window-positions" && pipeline_group != "global-window-halos" && pipeline_group != "global-window-dynamic-tails" && pipeline_group != "global-window-range-tails" && pipeline_group != "global-window-state-exclude" && pipeline_group != "global-window-ordered-states" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
@@ -3064,7 +3065,14 @@ int main(int argc,char **argv) {
             verify_sampled_range_phases();
             scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
         }
-        else if (pipeline_group == "global-windows") scenarios=make_pipeline_global_windows_scenarios(tables,left);
+        else if (pipeline_group == "global-window-state-exclude" || pipeline_group == "global-window-ordered-states")
+            scenarios=make_pipeline_global_window_state_frame_scenarios(tables,left,pipeline_group == "global-window-ordered-states");
+        else if (pipeline_group == "global-window-dynamic-tails" || pipeline_group == "global-window-range-tails")
+            scenarios=make_pipeline_global_window_tail_scenarios(tables,left,pipeline_group == "global-window-range-tails");
+        else if (pipeline_group == "global-window-halos")
+            scenarios=make_pipeline_global_window_halo_scenarios(tables,left);
+        else if (pipeline_group == "global-windows" || pipeline_group == "global-window-positions")
+            scenarios=make_pipeline_global_windows_scenarios(tables,left,pipeline_group == "global-window-positions");
         else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
@@ -3090,7 +3098,7 @@ int main(int argc,char **argv) {
                     test::verify_exchange_reuse_recovery(proof,root/"cartesian-recovery",parents);
                 }
                 if (pipeline_group == "ordering") verify_task_boundary_codecs(plan);
-                if(pipeline_group=="global-windows")verify_global_window_plan(plan,scenario.name);
+                if(pipeline_group=="global-windows" || pipeline_group=="global-window-positions" || pipeline_group=="global-window-halos" || pipeline_group=="global-window-dynamic-tails" || pipeline_group=="global-window-range-tails" || pipeline_group=="global-window-state-exclude" || pipeline_group=="global-window-ordered-states")verify_global_window_plan(plan,scenario.name);
                 if(scenario.name.find("range_typed_")==0)
                     check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
                         return stage.native_fragment && stage.native_fragment->range &&
@@ -3100,6 +3108,17 @@ int main(int argc,char **argv) {
                     check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");
                 test::RegisteredCoordinator coordinator(root/scenario.name, {first.endpoint(),second.endpoint()});
+                if(!scenario.expected_error.empty()) {
+                    bool oracle_failed=false,product_failed=false;
+                    try{(void)rows(db,scenario.expected);}catch(const std::exception &error){
+                        oracle_failed=std::string(error.what()).find(scenario.expected_error)!=std::string::npos;
+                    }
+                    try{(void)coordinator.execute(plan);}catch(const std::exception &error){
+                        product_failed=std::string(error.what()).find(scenario.expected_error)!=std::string::npos;
+                    }
+                    check(oracle_failed && product_failed,scenario.name+": native frame error changed");
+                    std::cout << "PASS " << scenario.name << std::endl;continue;
+                }
                 const auto result = coordinator.execute(plan);
                 auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
                 auto expected = rows(db, scenario.expected);

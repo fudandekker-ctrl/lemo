@@ -13,6 +13,53 @@ std::vector<Scenario> make_pipeline_basic_scenarios(const TableCatalog &tables, 
     scenarios.push_back({"project", project, "SELECT v AS value FROM " + left + " WHERE v>9"});
     scenarios.push_back({"empty_read", test::scan_query_fixture("empty", empty),
         "SELECT * FROM " + left + " WHERE false"});
+    // Map grouping must reduce bags only for duplicate-insensitive consumers.
+    // Keep the final DISTINCT/set node and the independently switchable fallback.
+    for (const auto &source : {std::string("l"), std::string("empty")}) {
+        auto distinct = test::scan_query_fixture(source, tables.at(source));
+        distinct.native_blocks[0].distinct = true;
+        for (bool enabled : {false, true}) {
+            PhysicalBuildOptions build_options; build_options.state_aggregates = enabled;
+            auto built = build_native_physical_query(distinct, tables, build_options);
+            size_t partials = 0, finals = 0;
+            for (const auto &entry : built.plan.plan().nodes()) {
+                partials += entry.second->kind() == physical::PhysicalNodeKind::PartialAggregate;
+                finals += entry.second->kind() == physical::PhysicalNodeKind::Distinct;
+            }
+            check(finals == 1 && partials == (enabled ? 1U : 0U), "DISTINCT map/final phase or fallback missing");
+            NativePlanningOptions options; options.state_aggregates = enabled;
+            scenarios.push_back({"distinct_candidates_" + source + (enabled ? "_on" : "_off"), distinct,
+                "SELECT DISTINCT * FROM " + left + (source == "empty" ? " WHERE false" : ""), false, options});
+        }
+    }
+    for (const auto kind : {NativeQueryKind::IntersectDistinct, NativeQueryKind::ExceptDistinct,
+                            NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
+        const bool all = kind == NativeQueryKind::IntersectAll || kind == NativeQueryKind::ExceptAll;
+        const bool intersect = kind == NativeQueryKind::IntersectAll || kind == NativeQueryKind::IntersectDistinct;
+        for (const auto &rhs : {std::string("l"), std::string("empty")}) {
+            auto query = scan;
+            auto right_query = test::scan_query_fixture(rhs, tables.at(rhs));
+            auto relation = right_query.relational->relations.front(); relation.id = 2;
+            query.relational->relations.push_back(std::move(relation));
+            right_query.native_blocks[0].inputs[0].source = 2;
+            NativeQueryBlock operation; operation.kind = kind; operation.left = 1; operation.right = 2;
+            operation.output_schema = scan.native_blocks[0].output_schema;
+            query.native_blocks = {scan.native_blocks[0], right_query.native_blocks[0], operation}; query.native_root = 3;
+            for (bool enabled : {false, true}) {
+                PhysicalBuildOptions build_options; build_options.state_aggregates = enabled;
+                auto built = build_native_physical_query(query, tables, build_options);
+                size_t partials = 0;
+                for (const auto &entry : built.plan.plan().nodes())
+                    partials += entry.second->kind() == physical::PhysicalNodeKind::PartialAggregate;
+                check(enabled && !all ? partials >= 2 : partials == 0, "set map grouping changed ALL multiplicities or ignored fallback");
+                NativePlanningOptions options; options.state_aggregates = enabled;
+                const auto label = std::string(intersect ? "intersect" : "except") + (all ? "_all" : "_distinct");
+                scenarios.push_back({label + "_candidates_" + rhs + (enabled ? "_on" : "_off"), query,
+                    "SELECT * FROM " + left + (intersect ? " INTERSECT " : " EXCEPT ") + (all ? "ALL " : "") +
+                    "SELECT * FROM " + left + (rhs == "empty" ? " WHERE false" : ""), false, options});
+            }
+        }
+    }
     auto ordered_distinct=scan;
     ordered_distinct.native_blocks[0].distinct_on={test::query_column(ordered_distinct,1,"k")};
     ordered_distinct.native_blocks[0].order={{test::query_column(ordered_distinct,1,"k"),false,false},

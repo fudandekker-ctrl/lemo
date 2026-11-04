@@ -675,7 +675,8 @@ void validate_parameters(const SetSpec &spec, const NodeDescription &node, Physi
     if(spec.hash) {
         require(spec.keys.size()==2,"partitioned Set requires both routing keys");
         for(size_t side=0;side<2;++side) {
-            require(spec.keys[side].output==node.inputs[side].producer && spec.keys[side].ordinal==0,
+            require(spec.keys[side].output==node.inputs[side].producer &&
+                spec.keys[side].ordinal==spec.keys.front().ordinal,
                 "Set routing key differs from its input tuple");
             check_hash(*spec.hash,{spec.keys[side]},node);
             require(node.inputs[side].domain==ConsumptionDomain::CoPartitioned,"Set requires complete co-partitioned groups");
