@@ -26,10 +26,11 @@ SUM 的声明精度和底层累加器范围在局部及合并处验收；局部�
 
 ### 原生规划的状态路径
 
-`state_aggregates` 默认开启，原生规划对已证明的 plain COUNT、数值 SUM/AVG 和固定宽度 MIN/MAX
-使用 DuckDB `EXPORT_STATE`、`combine_aggr`、`finalize`。AVG 合并原生 count/sum 状态，
-不平均分区均值；不为此路径重新实现聚合 buffer。文本/BLOB 等变长 MIN/MAX、缺少状态
-类型或 combine callback 的实现，以及其他未证明组合，保持原完整组 Hash/Gather。
+`state_aggregates` 默认开启，按原生状态类型、combine 及导入/导出回调和受支持存储布局证明选择
+DuckDB `EXPORT_STATE`、`combine_aggr`、`finalize`；不依赖函数名白名单。FILTER 保留在局部调用，
+DISTINCT 先建立完整去重域。AVG 合并原生 count/sum 状态，不平均分区均值；缺少可合并状态、
+有序聚合或不支持的存储布局保持原完整组 Hash/Gather。只有分组键的普通 GROUP BY 使用局部分组后完整组归并，
+不虚构状态。Final 在一个原生管道中合并并最终化，无独立 Merge 物化边界。
 
 局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的固定标量状态直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。
 

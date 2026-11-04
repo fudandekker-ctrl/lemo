@@ -15,6 +15,7 @@
 #include <thread>
 #include <unistd.h>
 
+namespace cspark::test {void task_runtime_contracts();void resource_configuration_contracts(const std::filesystem::path &);}
 using namespace cspark;
 namespace fs=std::filesystem;
 using namespace std::chrono_literals;
@@ -230,6 +231,8 @@ int main() {
             }
             check(scalar(*task,"SELECT 42::BIGINT")==42,"spill update failure damaged the task connection");
         }
+        cspark::test::resource_configuration_contracts(root/"resource-controller");
+        cspark::test::task_runtime_contracts();
         std::cout<<"PASS shared catalog, task temporary isolation, concurrent execution, connection cancellation, disconnect cleanup and OOM reuse\n";
     } catch (const std::exception &e) { std::cerr<<e.what()<<" root="<<root<<'\n'; return 1; }
     fs::remove_all(root); return 0;

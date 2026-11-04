@@ -84,7 +84,7 @@ bool native_range_type(const d::LogicalType &type) {
     case T::UTINYINT:case T::USMALLINT:case T::UINTEGER:case T::UBIGINT:
     case T::DECIMAL:case T::BOOLEAN:case T::FLOAT:case T::DOUBLE:
     case T::DATE:case T::TIME:case T::TIMESTAMP:case T::TIMESTAMP_TZ:
-    case T::UUID:case T::BLOB:return true;
+    case T::HUGEINT:case T::UHUGEINT:case T::UUID:case T::BLOB:return true;
     case T::VARCHAR:return d::StringType::GetCollation(type).empty();
     default:return false;
     }

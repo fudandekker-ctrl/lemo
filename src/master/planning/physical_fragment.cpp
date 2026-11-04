@@ -57,6 +57,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         r.aggregate_states = spec.states;
         for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
     }
+    if(node.kind()==PhysicalNodeKind::OrderedDistinct) {const auto &spec=dynamic_cast<const OrderedDistinctNode &>(node).parameters();if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};}
     if(node.kind()==PhysicalNodeKind::Distinct) {
         const auto &spec=dynamic_cast<const DistinctNode &>(node).parameters();
         if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};
@@ -82,9 +83,9 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         r.synthetic_order = dynamic_cast<const SortNode &>(node).parameters();
     if (node.kind() == PhysicalNodeKind::TopN) {
         const auto &spec = dynamic_cast<const TopNNode &>(node).parameters();
-        if (spec.slice.role != SliceRole::GlobalFinal || !spec.slice.limit)
+        if (!spec.slice.limit)
             throw PhysicalCapabilityUnavailable("Stage TopN only supports selected GlobalFinal computation");
-        NativeTopNContract selected{NativeTopNRole::Global, *spec.slice.limit, spec.slice.offset, {}};
+        NativeTopNContract selected{spec.slice.role==SliceRole::LocalCandidate?NativeTopNRole::Local:NativeTopNRole::Global, *spec.slice.limit, spec.slice.offset, {}};
         for (const auto &key : spec.order.keys)
             selected.keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
         r.topn = std::move(selected);
@@ -94,6 +95,16 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         for (const auto &key : order) keys.push_back({key.value.ordinal, key.descending, key.nulls_first});
         return keys;
     };
+        if(node.kind()==PhysicalNodeKind::Offset) {
+            const auto &spec=dynamic_cast<const OffsetNode &>(node).parameters();
+            NativeOffsetContract offset;offset.role=static_cast<NativeOffsetRole>(spec.role);offset.offset=spec.offset;
+            offset.data_port=node.inputs()[0].port;
+            if(spec.role==OffsetPhase::Apply)offset.metadata_port=node.inputs()[1].port;
+            for(const auto &key:spec.order) {
+                offset.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});offset.key_types.push_back(key.comparison.domain);
+            }
+            r.offset=std::move(offset);
+        }
     if (node.kind() == PhysicalNodeKind::RangeBounds) {
         const auto &spec = dynamic_cast<const RangeBoundsNode &>(node).parameters();
         r.range = NativeRangeContract{spec.phase==BoundsPhase::Partial?NativeRangeRole::PartialBounds:
@@ -120,6 +131,28 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
                 0, static_cast<uint32_t>(columns.size() - 1), range_keys(spec.keys)};
         }
     }
+        if (r.range) {
+            const auto &keys = node.kind()==PhysicalNodeKind::RangeRoute ? dynamic_cast<const RangeRouteNode &>(node).parameters().order :
+                node.kind()==PhysicalNodeKind::RangeBounds ? dynamic_cast<const RangeBoundsNode &>(node).parameters().order :
+                node.kind()==PhysicalNodeKind::RangeSummary ? dynamic_cast<const RangeSummaryNode &>(node).parameters().order :
+                dynamic_cast<const SortNode &>(node).parameters().keys;
+            r.range->key_type_identity=keys.front().comparison.domain;
+        }
+        bool offset_consumer=false;
+        for(const auto &entry:prepared.plan().nodes()) {
+            const auto *consumer=dynamic_cast<const OffsetNode *>(entry.second.get());
+            if(consumer && consumer->parameters().role==OffsetPhase::Apply &&
+                consumer->inputs()[0].producer==OutputRef{node.id(),node.outputs()[0].port})offset_consumer=true;
+        }
+        if(r.range && r.range->role==NativeRangeRole::Sort && offset_consumer) {
+            const auto &sort=dynamic_cast<const SortNode &>(node).parameters();
+            for(const auto &key:sort.keys) {
+                const auto &columns=node.outputs()[0].columns;
+                const auto found=std::find_if(columns.begin(),columns.end(),[&](const auto &column){return column.value==key.value.value;});
+                if(found==columns.end()){r.range->output_keys.clear();break;}
+                r.range->output_keys.push_back({static_cast<uint32_t>(found-columns.begin()),key.descending,key.nulls_first});
+            }
+        }
     return r;
 }
 void bind_public_result(const PreparedPhysicalPlan &prepared, FragmentRequest &requested, OutputRef ref) {
@@ -171,16 +204,53 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
             request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
             request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow :
-            request.kind == PhysicalNodeKind::Distinct ? NativePartitionScope::HashDistinct :
+            (request.kind == PhysicalNodeKind::Distinct || request.kind == PhysicalNodeKind::OrderedDistinct) ? NativePartitionScope::HashDistinct :
             request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
         require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
             "native codec qualification differs from selected physical keys");
     }
+        require(bool(request.offset)==bool(encoded.fragment.offset),"native codec changed Offset capability");
+        if(request.offset) {
+            auto expected=*request.offset;
+            const auto map_port=[&](uint32_t value) {
+                const auto found=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &port){return port.physical_port==value;});
+                require(found!=encoded.ports.end(),"Offset port mapping missing");return found->native_port;
+            };
+            expected.data_port=map_port(expected.data_port);
+            if(expected.role==NativeOffsetRole::Apply)expected.metadata_port=map_port(expected.metadata_port);
+            require(expected==*encoded.fragment.offset,"native codec changed selected Offset phase/formula/order");
+        }
+        if(request.kind==PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty())
+            require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
+        const bool seeded_generator=request.kind==PhysicalNodeKind::Generator &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
+        require(seeded_generator==(encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
+            "native codec changed selected Generator seed domain");
+        const bool local_pipeline =
+            (request.kind==PhysicalNodeKind::Limit && dynamic_cast<const LimitNode &>(*request.selected_node).parameters().role==SliceRole::LocalCandidate) ||
+            (request.kind==PhysicalNodeKind::PartitionLocal && dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order);
+        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40),
+            "native codec changed selected local Order/Limit role");
     if(request.kind==PhysicalNodeKind::WindowGroupLimit)
         require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
     if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)
         require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
             encoded.fragment.partitioning.keys.empty(), "native codec changed non-equi distribution");
+        if(request.kind==PhysicalNodeKind::ClosedSubquery) {
+            const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(*request.selected_node).parameters();
+            if(spec.stream_port) {
+                const auto native_port=[&](uint32_t physical) {
+                    const auto found=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &port){return port.physical_port==physical;});
+                    require(found!=encoded.ports.end(),"subquery role has no encoded port");return found->native_port;
+                };
+                std::vector<uint32_t> builds;
+                for(const auto &input:request.node.inputs)if(input.port!=*spec.stream_port)builds.push_back(native_port(input.port));
+                require(encoded.fragment.partitioning.scope==NativePartitionScope::MapPipeline &&
+                    (encoded.fragment.format_version==37 || encoded.fragment.format_version==38) &&
+                    encoded.fragment.partitioning.probe_port==native_port(*spec.stream_port) && encoded.fragment.partitioning.build_ports==builds,
+                    "native codec changed closed subquery row/build domains");
+            } else require(encoded.fragment.partitioning.scope==NativePartitionScope::Single,"complete subquery acquired a partitioned domain");
+        }
     if (request.broadcast) {
         const auto native_port = [&](uint32_t physical_port) {
             const auto found = std::find_if(encoded.ports.begin(), encoded.ports.end(),

@@ -10,8 +10,13 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
             for (const auto &task : stage.partitions) for (const auto &input : task.inputs)
                 if(input.producer)consumers[input.producer->stage_id].insert(stage.id);
         }
+        const auto offset_boundary = [](const CompiledRegion &stage) {
+            if (stage.fragment.offset || (stage.fragment.range && !stage.fragment.range->output_keys.empty())) return true;
+            for (const auto &variant : stage.variants) if (variant.offset || (variant.range && !variant.range->output_keys.empty())) return true;
+            return false;
+        };
         const auto compatible = [&](const CompiledRegion &parent,const CompiledRegion &child) {
-            if (child.id==result.execution.result_stage || child.table_output ||
+            if (offset_boundary(parent) || offset_boundary(child) || child.id==result.execution.result_stage || child.table_output ||
                 parent.partitions.size()!=child.partitions.size()) return false;
             for (const auto &task : child.partitions) {
                 const auto part=std::find_if(parent.partitions.begin(),parent.partitions.end(),[&](const auto &p){return p.id==task.id;});

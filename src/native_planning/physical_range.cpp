@@ -77,17 +77,17 @@ public:
         } else ctx_.services.remember(std::move(info),std::move(body),logical_bindings);
     }
     std::optional<p::OutputRef> run(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
-                                              const std::vector<uint32_t> &path) {
+                                              const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
         if (op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY || ctx_.buckets <= 1) return {};
         auto &original_order = op.Cast<d::LogicalOrder>();
-        if (original_order.orders.size() != 1 || op.children.size() != 1) return {};
+        if (original_order.orders.empty() || op.children.size() != 1) return {};
         const auto &order = original_order.orders.front();
         if (order.expression->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
             !native_range_type(order.expression->GetReturnType()) ||
             (order.type != d::OrderType::ASCENDING && order.type != d::OrderType::DESCENDING) ||
             (order.null_order != d::OrderByNullType::NULLS_FIRST && order.null_order != d::OrderByNullType::NULLS_LAST)) return {};
         auto child_path = path; child_path.push_back(0);
-        const auto data_ref = ctx_.services.build(*op.children.front(),draft,std::move(child_path));
+        const auto data_ref = existing_data ? *existing_data : ctx_.services.build(*op.children.front(),draft,std::move(child_path));
         const auto key = ctx_.services.value_ref(*order.expression,*op.children.front(),data_ref,draft);
         const auto key_type = order.expression->GetReturnType();
         const bool descending = order.type == d::OrderType::DESCENDING;
@@ -192,8 +192,12 @@ public:
         draft.add_node(std::make_unique<p::ExchangeNode>(exchange,exchange_spec));
         auto sorted = range_description({exchange_ref},business_columns,draft,true);
         const p::OutputRef result{sorted.id,0};
-        auto sort_key = selected; sort_key.value.output = exchange_ref;
-        p::OrderSpec sort_spec{{sort_key},p::OrderScope::PartitionLocal};
+        p::SortKeys full_order;
+        for(const auto &item:original_order.orders) {
+            const auto value=ctx_.services.value_ref(*item.expression,*op.children[0],data_ref,draft);
+            full_order.push_back({{exchange_ref,value.ordinal,value.value},item.type==d::OrderType::DESCENDING,item.null_order==d::OrderByNullType::NULLS_FIRST,comparison(item.expression->GetReturnType())});
+        }
+        p::OrderSpec sort_spec{full_order,p::OrderScope::PartitionLocal};
         auto sort_input = ctx_.input(0,exchange_ref,draft);
         auto sorted_query = ctx_.connection.TableFunction(native_source_function(sort_input.proxy.port))->GetQueryNode();
         const auto original_child_bindings = op.children.front()->GetColumnBindings();
@@ -204,7 +208,10 @@ public:
             auto seed = binder->Bind(*sorted_query); seed.plan->ResolveOperatorTypes();
             const auto bindings = seed.plan->GetColumnBindings();
             d::vector<d::BoundOrderByNode> orders;
-            orders.emplace_back(order.type,order.null_order,d::make_uniq<d::BoundColumnRefExpression>(key_type,bindings[key.ordinal]));
+            for(const auto &item:original_order.orders) {
+                const auto value=ctx_.services.value_ref(*item.expression,*op.children[0],data_ref,draft);
+                orders.emplace_back(item.type,item.null_order,d::make_uniq<d::BoundColumnRefExpression>(item.expression->GetReturnType(),bindings[value.ordinal]));
+            }
             auto local_sort = d::make_uniq<d::LogicalOrder>(std::move(orders));
             local_sort->children.push_back(std::move(seed.plan)); local_sort->ResolveOperatorTypes();
             d::vector<d::unique_ptr<d::Expression>> fields;
@@ -222,13 +229,13 @@ public:
         auto sorted_node = std::make_unique<p::SortNode>(sorted,sort_spec);
         ctx_.services.freeze(*sorted_node);
         draft.add_node(std::move(sorted_node));
-        ctx_.record_order(result, {sort_key}, business_columns);
+        ctx_.record_order(result, full_order, business_columns);
         return result;
     }
 };
 }
 std::optional<p::OutputRef> build_range_sort(RangeBuildContext &ctx, d::LogicalOperator &op,
-        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
-    return RangeBuilder(ctx).run(op, draft, path);
+        p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path, std::optional<p::OutputRef> existing_data) {
+    return RangeBuilder(ctx).run(op, draft, path, existing_data);
 }
 }

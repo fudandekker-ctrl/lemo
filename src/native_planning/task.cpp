@@ -11,6 +11,7 @@
 #include <duckdb/planner/planner.hpp>
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/state.hpp"
+#include <duckdb/common/multi_file/multi_file_states.hpp>
 #include "row_domains.hpp"
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
@@ -201,8 +202,14 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30) && fragment.state_codec);
-    result.topn=fragment.topn;result.range=fragment.range;
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45) && fragment.state_codec);
+    result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;
+    result.topn_codec_candidate=fragment.format_version==32;
+    result.seeded_generator=fragment.format_version==41 || fragment.format_version==42;
+    result.local_pipeline=fragment.format_version==39 || fragment.format_version==40;
+    result.partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
+    result.ordered_distinct=fragment.format_version==36;
+    result.extended_nested_loop=fragment.format_version==34 || fragment.format_version==35;
     result.composition=fragment.composition;
     result.window=fragment.window;
     result.window_frames=fragment.window_frames;
@@ -248,8 +255,10 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
             key.field = source->schema[key.field].id;
         }
     }
-    if(fragment.topn){result.format_version=5;result.topn=fragment.topn;result.state_codec=fragment.state_codec;}
+    if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups)result.format_version=46;
+    if(fragment.topn){result.format_version=fragment.topn_codec_candidate?32:5;result.topn=fragment.topn;result.state_codec=fragment.state_codec;}
     if(fragment.composition){result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct?7:6;result.composition=true;result.state_codec=fragment.state_codec;}
+    if(fragment.ordered_distinct)result.format_version=36;
     if(fragment.window){result.format_version=fragment.window_frames?9:8;result.window_frames=fragment.window_frames;result.window=true;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.any_join){result.format_version=10;result.any_join=true;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.set_operations){result.format_version=11;result.set_operations=true;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
@@ -259,8 +268,8 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if(fragment.subqueries){result.format_version=15;result.subqueries=true;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.generators){result.format_version=16;result.generators=true;result.subqueries=fragment.subqueries;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
     if(fragment.join_keys){result.format_version=17;result.join_keys=true;result.generators=fragment.generators;result.subqueries=fragment.subqueries;result.values=fragment.values;result.window_ranges=fragment.window_ranges;result.window_values=fragment.window_values;result.set_operations=fragment.set_operations;result.any_join=fragment.any_join;result.window=fragment.window;result.window_frames=fragment.window_frames;result.composition=fragment.composition;result.state_codec=fragment.state_codec;}
-    if(fragment.range){result.format_version=19;result.range=fragment.range;}
-    if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)result.format_version=20;
+    if(fragment.range){result.format_version=!fragment.range->output_keys.empty()?45:fragment.range->key_type_identity.empty()?19:33;result.state_codec=fragment.state_codec;result.range=fragment.range;}
+    if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)result.format_version=fragment.state_codec?35:fragment.extended_nested_loop?34:20;
     if(!fragment.output_lineage.empty()) {
         result.format_version=fragment.state_codec?28:21;result.state_codec=fragment.state_codec;result.output_lineage=fragment.output_lineage;
         for(auto &lineage:result.output_lineage) {
@@ -280,6 +289,10 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
         fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec))) result.format_version=30;
+    if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
+    if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
+    if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
+    if(fragment.offset) {result.format_version=fragment.state_codec?44:43;result.state_codec=fragment.state_codec;result.offset=fragment.offset;}
     validate_native_task_fragment(result);
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
     const auto width=route?result.output_schema.size()-1:result.output_schema.size();
@@ -621,6 +634,7 @@ struct ParquetScanLocal : d::LocalTableFunctionState {
     d::unique_ptr<d::DataChunk> decoded;
     std::unique_ptr<NativeBoundaryDecoder> decoder;
     std::vector<uint64_t> passthrough;
+    d::vector<d::column_t> output_columns;
 };
 // Delegate only the native Parquet source callbacks. Filters/Union/range
 // predicates stay in the caller's ordinary native logical pipeline.
@@ -644,7 +658,20 @@ struct FileScan : NativeInputScan {
         local->native=binding->function.init_local(context,native,global);
         std::vector<uint64_t> columns;
         d::vector<d::LogicalType> wire;
-        for(auto column : input.column_ids) {
+        // Parquet can retain the full scan order when no column is removed,
+        // even if the caller's final projection is a permutation of that order.
+        auto projected = global->Cast<d::MultiFileGlobalState>().projection_ids;
+        if (projected.empty()) for (size_t i=0;i<input.column_ids.size();++i) projected.push_back(i);
+        auto requested = input.projection_ids;
+        if (requested.empty()) for (size_t i=0;i<input.column_ids.size();++i) requested.push_back(i);
+        for (auto ordinal : requested) {
+            const auto found=std::find(projected.begin(),projected.end(),ordinal);
+            if (found==projected.end()) throw std::invalid_argument("native file scan removed a requested column");
+            local->output_columns.push_back(static_cast<d::column_t>(found-projected.begin()));
+        }
+        for (auto ordinal : projected) {
+            if (ordinal>=input.column_ids.size()) throw std::invalid_argument("native file scan projection outside input");
+            const auto column=input.column_ids[ordinal];
             const bool extra=column!=d::COLUMN_IDENTIFIER_ROW_ID && column>=types.size();
             columns.push_back(extra?d::COLUMN_IDENTIFIER_ROW_ID:column);
             local->passthrough.push_back(extra);
@@ -663,7 +690,7 @@ struct FileScan : NativeInputScan {
         if(!local.wire.size())return;
         local.decoded=local.decoder->decode(local.wire);
         for(size_t i=0;i<local.passthrough.size();++i)if(local.passthrough[i])local.decoded->data[i].Reference(local.wire.data[i]);
-        output.Reference(*local.decoded);
+        output.ReferenceColumns(*local.decoded,local.output_columns);
     }
 };
 d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const NativeFragmentSource &definition,
@@ -780,7 +807,7 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
     // Region composition still needs copyable native logical operators. Lower
     // selected Joins once, after all CTE owners and consumers are assembled.
-    if (!shared_references && fragment.partitioning.scope == NativePartitionScope::MapPipeline) lower_map_joins(root);
+    if (!shared_references && fragment.format_version==22) lower_map_joins(root);
     return root;
 }
 } // namespace

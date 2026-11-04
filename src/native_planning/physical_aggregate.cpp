@@ -1,4 +1,5 @@
 #include "physical_builder.hpp"
+#include "cspark/native_planning/distribution.hpp"
 #include "cspark/native_planning/state.hpp"
 #include <duckdb/function/scalar/generic_common.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -26,21 +27,11 @@ bool state_aggregate_eligible(const d::LogicalAggregate &aggregate) {
         if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
         const auto &call = expression->Cast<d::BoundAggregateExpression>();
         const auto &function = call.Function();
-        const auto name = function.GetName().GetIdentifierName();
-        if (name != "count" && name != "count_star" && name != "sum" && name != "avg" && name != "min" && name != "max")
-            return false;
-        if (call.IsDistinct() || call.GetFilter() || call.GetOrderBys() ||
+        if (call.IsDistinct() || call.GetOrderBys() ||
             call.StateExportMode() != d::AggregateStateExportMode::NONE ||
-            !function.HasGetStateTypeCallback() || !function.HasStateCombineCallback()) return false;
-        if ((name == "sum" || name == "avg") &&
-            (call.GetChildren().size() != 1 || !call.GetChildren().front()->GetReturnType().IsNumeric())) return false;
-        if (name == "min" || name == "max") {
-            const auto &type = call.GetReturnType();
-            const auto id = type.id();
-            if (!type.IsNumeric() && id != d::LogicalTypeId::BOOLEAN && id != d::LogicalTypeId::DATE &&
-                id != d::LogicalTypeId::TIME && id != d::LogicalTypeId::TIMESTAMP &&
-                id != d::LogicalTypeId::TIMESTAMP_TZ && id != d::LogicalTypeId::UUID) return false;
-        }
+            !function.HasGetStateTypeCallback() || !function.HasStateCombineCallback() ||
+            function.HasExportAggregateStateCallback() != function.HasImportAggregateStateCallback()) return false;
+        if (!function.GetStateType(call.BindInfo().get()).type.IsComplete()) return false;
         // Capability selection happens before constructing partial phases. Only
         // an unsupported column layout declines this optional optimization;
         // native binding errors still propagate.
@@ -146,10 +137,67 @@ public:
         });
         return result;
     }
+std::optional<p::OutputRef> build_local_groups(d::LogicalAggregate &aggregate, p::DraftPhysicalPlan &draft,
+        const std::vector<uint32_t> &path) {
+    if(!aggregate.expressions.empty() || aggregate.groups.empty() || !aggregate.grouping_functions.empty() ||
+        aggregate.grouping_sets.size()>1)return {};
+    if(!aggregate.grouping_sets.empty()) {
+        const auto &set=aggregate.grouping_sets.front();
+        if(set.size()!=aggregate.groups.size())return {};
+        for(size_t i=0;i<aggregate.groups.size();++i)if(!set.count(d::ProjectionIndex(i)))return {};
+    }
+    for(const auto &group:aggregate.groups)
+        if(!native_join_hash_type(group->GetReturnType(),true))return {};
+    // The final node compares the original full key tuple. The map node
+    // merely removes duplicates within each original input partition.
+    auto child_path=path;child_path.push_back(0);
+    const auto parent=ctx_.services.build(*aggregate.children.front(),draft,std::move(child_path));
+    auto input=ctx_.input(parent,draft);
+    auto query=ctx_.connection.TableFunction(native_source_function(input.proxy.port))->GetQueryNode();
+    NativeLogicalPlan local;
+    ctx_.connection.context->RunFunctionInTransaction([&] {
+        auto binder=d::Binder::CreateBinder(*ctx_.connection.context);
+        auto seed=binder->Bind(*query);seed.plan->ResolveOperatorTypes();
+        auto node=aggregate.Copy(*ctx_.connection.context);
+        const auto before=node->children.front()->GetColumnBindings(),after=seed.plan->GetColumnBindings();
+        d::BindingReplacementGraph replacements;
+        for(size_t i=0;i<before.size();++i)replacements.Add(before[i],after[i]);
+        node->children.front()=std::move(seed.plan);
+        d::ColumnBindingRewrite::ApplyToChild(node,0,before,replacements);
+        node->ResolveOperatorTypes();local.root=std::move(node);local.types=local.root->types;
+        for(size_t i=0;i<local.types.size();++i)local.names.emplace_back("__group_"+std::to_string(i));
+        d::Planner::VerifyPlan(*ctx_.connection.context,local.root);
+    });
+    p::AggregateSpec spec;spec.buckets=ctx_.buckets;p::Columns columns;
+    for(const auto &group:aggregate.groups) {
+        const auto key=ctx_.services.value_ref(*group,*aggregate.children.front(),parent,draft);
+        spec.groups.push_back(key);columns.push_back(draft.plan().output(parent).columns.at(key.ordinal));
+    }
+    auto description=state_description(parent,columns,p::ConsumptionDomain::PerPartition,draft);
+    spec.computation=description.regions.front();const p::OutputRef partial_ref{description.id,0};
+    const auto bindings=local.root->GetColumnBindings();
+    d::unique_ptr<d::LogicalOperator> local_child,final;
+    ctx_.connection.context->RunFunctionInTransaction([&] {
+        local_child=local.root->Copy(*ctx_.connection.context);
+        final=aggregate.Copy(*ctx_.connection.context);
+    });
+    remember_state(description,std::move(local),std::move(input),bindings,{},p::PhysicalNodeKind::PartialAggregate);
+    auto node=std::make_unique<p::PartialAggregateNode>(description,spec);
+    ctx_.services.freeze(*node);draft.add_node(std::move(node));
+    // Rebind only the final grouping expressions to the map output; preserve
+    // the original output binding domain and its public consumers.
+    final->children.front()=std::move(local_child);
+    auto &final_aggregate=final->Cast<d::LogicalAggregate>();
+    for(size_t i=0;i<final_aggregate.groups.size();++i)
+        final_aggregate.groups[i]=d::make_uniq<d::BoundColumnRefExpression>(aggregate.groups[i]->GetReturnType(),bindings[i]);
+    final->ResolveOperatorTypes();
+    return ctx_.services.relational(*final,{partial_ref},draft,path);
+}
     std::optional<p::OutputRef> run(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
                                                    const std::vector<uint32_t> &path) {
         if (op.type != d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) return {};
         auto &aggregate = op.Cast<d::LogicalAggregate>();
+        if (aggregate.expressions.empty()) return build_local_groups(aggregate,draft,path);
         if (!state_aggregate_eligible(aggregate)) return {};
         require(op.children.size() == 1, "state aggregate input arity");
         const auto final_types = op.types; // No implicit HUGEINT-to-DECIMAL narrowing.

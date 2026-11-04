@@ -394,7 +394,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30), "native Stage requires supported format 2 through 30 (18 retired)");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33 || stage.native_fragment->format_version == 34 || stage.native_fragment->format_version == 35 || stage.native_fragment->format_version == 36 || stage.native_fragment->format_version == 37 || stage.native_fragment->format_version == 38 || stage.native_fragment->format_version == 39 || stage.native_fragment->format_version == 40 || stage.native_fragment->format_version == 41 || stage.native_fragment->format_version == 42 || stage.native_fragment->format_version == 43 || stage.native_fragment->format_version == 44 || stage.native_fragment->format_version == 45 || stage.native_fragment->format_version == 46), "native Stage requires supported native formats (18 and 31 retired)");
             (void)checked_stage_computation(stage,0);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -662,7 +662,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                         }), "Union local requires independent source reads");
                     continue;
                 }
-                if (contract.scope == NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
+                if (contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = complete_partition_reads(stage,task);
                 if (complete) continue;
                 require(contract.scope == NativePartitionScope::HashJoin || contract.scope == NativePartitionScope::HashAggregate ||
@@ -717,6 +717,83 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         return *parent;
     };
     const auto same_key=[](const NativeTopNKey &a,const NativeTopNKey &b){return a.column_index==b.column_index && a.descending==b.descending && a.nulls_first==b.nulls_first;};
+    for (const auto &stage:plan.stages) if(stage.native_fragment && stage.native_fragment->offset) {
+        const auto &fragment=*stage.native_fragment;const auto &offset=*fragment.offset;
+        require(stage.native_variants.empty() && !stage.table_output,"Offset phases cannot change computation variants or commit tables");
+        for(const auto &task:stage.tasks) {
+            require(task.output_ports.size()==1 && task.output_ports[0].layout==OutputLayout::Single &&
+                !task.output_ports[0].partition,"Offset phase must emit one materialized partition");
+            for(const auto &input:task.inputs)require(!input.range,"Offset phases must read complete selected materializations");
+        }
+        if(offset.role==NativeOffsetRole::Count) {
+            require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
+                "Offset Count must publish only partition counts");
+            std::optional<std::pair<uint32_t,uint32_t>> parent;std::set<Block> actual;
+            for(const auto &task:stage.tasks) {
+                require(task.input_ports.size()==1,"Offset Count input arity");
+                const auto &read=range_read(task,offset.data_port);
+                require(read.kind==PartitionReadKind::Narrow && !read.exchange && read.inputs.size()==1,"Offset Count requires one evaluated partition");
+                const auto current=range_parent(task,read);require(!parent || *parent==current,"Offset Count mixes evaluated inputs");parent=current;
+                const auto &ref=*task.inputs.at(read.inputs[0]).producer;
+                require(!ref.partition && ref.task_id==task.id && actual.emplace(ref.task_id,ref.port,ref.partition).second,"Offset Count remaps/duplicates partition identity");
+            }
+            require(parent && actual==emitted(parent->first,parent->second),"Offset Count lacks the complete evaluated input domain");
+        } else if(offset.role==NativeOffsetRole::Prefix) {
+            require(stage.id!=plan.result_stage && stage.tasks.size()==1 && stage.exchanges.size()==1 &&
+                stage.exchanges[0].kind==ExchangeKind::Broadcast,"Offset Prefix must gather once and broadcast metadata");
+            const auto &task=stage.tasks[0];require(task.input_ports.size()==1,"Offset Prefix input arity");
+            const auto &read=range_read(task,offset.data_port);require(read.kind==PartitionReadKind::Gather,"Offset Prefix requires Gather counts");
+            const auto parent=range_parent(task,read);const auto &count=*stages.at(parent.first);
+            require(count.native_fragment && count.native_fragment->offset && count.native_fragment->offset->role==NativeOffsetRole::Count &&
+                count.native_fragment->offset->offset==offset.offset,"Offset Prefix lacks its matching Count phase");
+            std::set<Block> actual;for(auto index:read.inputs) {const auto &ref=*task.inputs[index].producer;
+                require(actual.emplace(ref.task_id,ref.port,ref.partition).second,"Offset Prefix repeats a count");}
+            require(actual==emitted(parent.first,parent.second),"Offset Prefix is missing partition counts");
+        } else {
+            std::optional<uint32_t> prefix_id;std::set<uint32_t> domain;
+            if(!offset.keys.empty())require(std::is_sorted(stage.tasks.begin(),stage.tasks.end(),[](const auto &a,const auto &b){return a.id<b.id;}),
+                "ordered Offset task sequence differs from Range bucket order");
+            for(const auto &task:stage.tasks) {
+                require(task.input_ports.size()==2 && domain.insert(task.id).second,"Offset Apply task domain/arity");
+                const auto &data=range_read(task,offset.data_port), &metadata=range_read(task,offset.metadata_port);
+                require(data.kind==PartitionReadKind::Narrow && !data.exchange && data.inputs.size()==1 &&
+                    metadata.kind==PartitionReadKind::Broadcast,"Offset Apply read roles");
+                const auto prefix_parent=range_parent(task,metadata);
+                require(!prefix_id || *prefix_id==prefix_parent.first,"Offset Apply mixes Prefix evaluations");prefix_id=prefix_parent.first;
+                const auto &prefix=*stages.at(*prefix_id);
+                require(prefix.native_fragment && prefix.native_fragment->offset && prefix.native_fragment->offset->role==NativeOffsetRole::Prefix &&
+                    prefix.native_fragment->offset->offset==offset.offset && prefix.tasks.size()==1,"Offset Apply Prefix contract differs");
+                std::set<Block> meta_blocks;for(auto index:metadata.inputs){const auto &ref=*task.inputs[index].producer;
+                    require(meta_blocks.emplace(ref.task_id,ref.port,ref.partition).second,"Offset Apply repeated Prefix output");}
+                require(meta_blocks==emitted(prefix_parent.first,prefix_parent.second),"Offset Apply incomplete Prefix metadata");
+                const auto &prefix_task=prefix.tasks[0];const auto &prefix_read=range_read(prefix_task,prefix.native_fragment->offset->data_port);
+                const auto count_parent=range_parent(prefix_task,prefix_read);const auto &counts=*stages.at(count_parent.first);
+                require(counts.tasks.size()==stage.tasks.size(),"Offset Apply and Count task domains differ");
+                const auto count_task=std::find_if(counts.tasks.begin(),counts.tasks.end(),[&](const auto &value){return value.id==task.id;});
+                require(count_task!=counts.tasks.end() && counts.native_fragment && counts.native_fragment->offset,"Offset Apply matching Count task missing");
+                const auto &count_read=range_read(*count_task,counts.native_fragment->offset->data_port);
+                require(count_read.inputs.size()==1,"Offset Count reads another domain");
+                const auto &a=*task.inputs[data.inputs[0]].producer, &b=*count_task->inputs[count_read.inputs[0]].producer;
+                require(a.stage_id==b.stage_id && a.task_id==b.task_id && a.port==b.port && a.partition==b.partition && a.task_id==task.id && !a.partition,
+                    "Offset Count and Apply must read the same materialized partition");
+                const auto source_schema=[&](const NativeTaskFragment &f,uint32_t port)->const Schema & {
+                    const auto source=std::find_if(f.sources.begin(),f.sources.end(),[&](const auto &value){return value.port==port;});
+                    require(source!=f.sources.end(),"Offset input source missing");return source->schema;
+                };
+                require(source_schema(fragment,offset.data_port)==source_schema(*counts.native_fragment,counts.native_fragment->offset->data_port),
+                    "Offset Count and Apply input schemas differ");
+                if(!offset.keys.empty() && stages.at(a.stage_id)->tasks.size()>1) {
+                    const auto &ordered=*stages.at(a.stage_id);
+                    require(ordered.native_fragment && ordered.native_fragment->range && ordered.native_fragment->range->role==NativeRangeRole::Sort &&
+                        ordered.native_fragment->range->output_keys==offset.keys && !offset.key_types.empty() &&
+                        ordered.native_fragment->range->key_type_identity==offset.key_types[0],(std::string("ordered Offset lacks a matching complete Range order: stage=")+std::to_string(a.stage_id)+
+                        " format="+std::to_string(ordered.native_fragment?ordered.native_fragment->format_version:0)+
+                        " keys="+std::to_string(ordered.native_fragment && ordered.native_fragment->range?ordered.native_fragment->range->output_keys.size():0)+
+                        "/"+std::to_string(offset.keys.size())).c_str());
+                }
+            }
+        }
+    }
     for(const auto &stage:plan.stages)if(stage.native_fragment && stage.native_fragment->range){
         const auto &fragment=*stage.native_fragment;const auto &range=*fragment.range;
         if(range.role==NativeRangeRole::PartialBounds) {
@@ -764,7 +841,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
             require(data_source!=fragment.sources.end() && bound_source!=origin_stage->native_fragment->sources.end() &&
                 data_source->schema==bound_source->schema,"native Range Bounds/data schema differs");
         }else{
-            require(range.role==NativeRangeRole::Sort && stage.id==plan.result_stage && stage.exchanges.empty() && stage.tasks.size()==range.buckets,"native Range Sort must own terminal bucket domain");
+            require(range.role==NativeRangeRole::Sort && stage.tasks.size()==range.buckets,"native Range Sort must own its complete bucket domain");
             std::optional<std::pair<uint32_t,uint32_t>> route_binding;
             for(size_t bucket=0;bucket<stage.tasks.size();++bucket){const auto &task=stage.tasks[bucket];require(task.id==bucket && task.input_ports.size()==1,"native Range Sort task order/domain");
                 const auto &read=range_read(task,range.data_port);require(read.kind==PartitionReadKind::Shuffle,"native Range Sort requires bucket Shuffle");
@@ -775,7 +852,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 require(actual==expected,"native Range Sort incomplete bucket");
             }
             const auto &route_stage=*stages.at(route_binding->first);require(route_stage.native_fragment && route_stage.native_fragment->range && route_stage.native_fragment->range->role==NativeRangeRole::Route,"native Range Sort unproven Route");
-            const auto &route=*route_stage.native_fragment->range;require(route.buckets==range.buckets && route.bucket_column==range.bucket_column && route.keys.size()==range.keys.size() && std::equal(route.keys.begin(),route.keys.end(),range.keys.begin(),same_key),"native Range Sort routing/order mismatch");
+            const auto &route=*route_stage.native_fragment->range;require(route.key_type_identity==range.key_type_identity && route.buckets==range.buckets && route.bucket_column==range.bucket_column && route.keys.size()==1 && !range.keys.empty() && same_key(route.keys.front(),range.keys.front()),"native Range Sort routing/order mismatch");
         }
     }
     std::map<uint32_t, std::set<uint32_t>> dependencies;
@@ -823,7 +900,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 // A single global consumer is complete only after the native
                 // narrow coverage check below proves it reads every parent block.
                 const bool complete_narrow = complete_partition_reads(stage,task);
-                const bool row_narrow = (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
+                const bool row_narrow = (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;

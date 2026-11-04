@@ -47,7 +47,7 @@ def bind_test_source(socket_path, relation, source, schema='business'):
 NATIVE_QUERY_CASES = ('native-query', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values')
 
 FOCUSED_WITHOUT_TPCDS = frozenset({
-    'trace-contract', 'partitioned-window', 'distributed-set-ops',
+    'trace-contract', 'partitioned-window', 'distributed-subqueries', 'distributed-set-ops', 'distributed-aggregates', 'distributed-generators','distributed-order','distributed-limit','distributed-topn',
     'native-query-ordering', 'native-query-protocol', 'native-query-window-values',
     'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations',
     'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-pipeline', 'physical-operators-first-batch', 'physical-combinations', 'physical-runtime-boundaries',
@@ -68,7 +68,7 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     # These scenarios assert advisory records; request them explicitly.
@@ -363,6 +363,16 @@ def main():
             db.execute("COPY (SELECT i::BIGINT id,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT k,CASE WHEN i<900 THEN 0 ELSE 1+i%10 END::BIGINT g,CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT nullable,CASE WHEN i%2=0 THEN 'x' ELSE 'yy' END::VARCHAR AS label FROM range(1000) t(i)) TO "+literal(path)+" (FORMAT PARQUET)")
             optimizer_tables.append(('audit_values',path))
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--shared-table','orders='+str(file),'--shared-table','items='+str(typed),'--shared-table','money='+str(money),'--shared-table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--frontend-role','native_window_reader','--frontend-role','cspark_generator_reader','--consumer-lease-ms','2500']
+        if args.case in ('distributed-aggregates','distributed-topn','distributed-generators','distributed-order','distributed-limit'):
+            parts=[]
+            for bucket in range(3):
+                part=root/('items-map-'+str(bucket)+'.parquet')
+                db.execute('COPY (SELECT * FROM read_parquet('+literal(typed)+') WHERE id%3='+str(bucket)+') TO '+literal(part)+' (FORMAT PARQUET)')
+                parts.append(part)
+            # Same fixed relation and row bag, separate real map input files.
+            master_args[master_args.index('items='+str(typed))]='items='+str(parts[0])
+            for part in parts[1:]:master_args.extend(['--shared-table','items='+str(part)])
+
         master_args.extend(['--shared-table','floating='+str(floating_file),'--shared-table','small_numbers='+str(small_file),'--shared-table','real_numbers='+str(real_file),'--shared-table','date_values='+str(dates_file),'--shared-table','date_infinite='+str(date_inf_file)])
         for name,path in statistics_tables:master_args.extend(['--shared-table',name+'='+str(path)])
         for name,path in optimizer_tables:master_args.extend(['--shared-table',name+'='+str(path)])
@@ -423,7 +433,7 @@ def main():
                 elif key=='--shared-table':
                     name,path=str(value).split('=',1);assert registered.get(name)==path,(name,path,registered.get(name))
                 else:
-                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning'),key
+                    assert key in ('--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning','--state-aggregates'),key
                     policy.extend([key,str(value)])
             assert saved is not None and 1<=partitions<=10000,options
             return saved,partitions,policy
@@ -434,7 +444,7 @@ def main():
                 # Source and authorization configuration is shared; every replay
                 # starts from production policy defaults, then its explicit options.
                 arguments=list(master_args[:4]);arguments[3]=directory
-                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning'}
+                policy_keys={'--join-strategy','--native-optimizer-rule','--aqe-rule','--aqe','--reuse-hash-partitioning','--state-aggregates'}
                 for option,value in zip(master_args[4::2],master_args[5::2]):
                     if option not in policy_keys:arguments.extend([option,value])
                 arguments.extend(policy)
@@ -444,13 +454,13 @@ def main():
             if execute and not entry[2]:
                 start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-worker')],
                       'worker-policy-'+str(list(policy_masters).index(key)))
-                if args.case in ('computed-join','partitioned-window','distributed-set-ops'):
+                if args.case in ('computed-join','partitioned-window','distributed-subqueries','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-generators','distributed-order','distributed-limit'):
                     start([binary,'join-worker',entry[0],'127.0.0.1:0',entry[1].with_name(entry[1].name+'-peer')],
                           'worker-policy-peer-'+str(list(policy_masters).index(key)))
                 deadline=time.monotonic()+15
                 while True:
                     text=run([binary,'cluster-members',entry[0]])
-                    if len(text.splitlines())>(2 if args.case in ('computed-join','partitioned-window','distributed-set-ops') else 1):break
+                    if len(text.splitlines())>(2 if args.case in ('computed-join','partitioned-window','distributed-subqueries','distributed-set-ops','distributed-aggregates','distributed-topn','distributed-generators','distributed-order','distributed-limit') else 1):break
                     assert time.monotonic()<deadline,text
                     time.sleep(.03)
                 entry[2]=True
@@ -500,7 +510,7 @@ def main():
                 master_process=master_process,postmaster=postmaster,query=query,failed=failed,
                 literal=literal,replace_client=replace_client)
             return
-        def native_oracle(sql,ordered=True,reference=None,error=None,integer_slots=()):
+        def native_oracle(sql,ordered=True,reference=None,error=None,integer_slots=(),floating_tolerance=None):
             """Compare every value and public field against the pinned native engine."""
             assert duckdb.__version__=='2.0.0',duckdb.__version__
             reference=(reference or prepared_reference(sql,oracle_prepared)).replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money').replace('business.date_values','read_parquet('+literal(dates_file)+')')
@@ -548,7 +558,23 @@ def main():
                         number=Decimal(str(value));values.append('NaN' if number.is_nan() else number)
                 return tuple(values)
             actual=[normalized(row,True) for row in rows];wanted=[normalized(row) for row in expected]
-            assert len(fields)==len(native_types) and (actual==wanted if ordered else Counter(actual)==Counter(wanted)),(sql,rows,expected,fields,native_types)
+            if floating_tolerance is None:
+                equal=actual==wanted if ordered else Counter(actual)==Counter(wanted)
+            else:
+                def same_row(left,right):
+                    return len(left)==len(right) and all(a==b or (kind in ('FLOAT','DOUBLE') and
+                        isinstance(a,Decimal) and isinstance(b,Decimal) and
+                        math.isclose(float(a),float(b),rel_tol=floating_tolerance,abs_tol=floating_tolerance))
+                        for a,b,kind in zip(left,right,native_types))
+                if ordered:
+                    equal=len(actual)==len(wanted) and all(same_row(a,b) for a,b in zip(actual,wanted))
+                else:
+                    remaining=list(wanted);equal=len(actual)==len(wanted)
+                    for row in actual:
+                        match=next((i for i,other in enumerate(remaining) if same_row(row,other)),None)
+                        if match is None:equal=False;break
+                        remaining.pop(match)
+            assert len(fields)==len(native_types) and equal,(sql,rows,expected,fields,native_types)
             return {'sql':sql,'rows':rows,'expected':[[None if value is None else str(value) for value in row] for row in expected],'fields':fields,'field_names':field_names,'native_types':native_types,'oracle':'DuckDB 2.0.0'}
         def native_baseline(sql,reference=None,ordered=True,integer_slots=()):
             reference=(reference or prepared_reference(sql,oracle_prepared)).replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money').replace('business.date_values','read_parquet('+literal(dates_file)+')')
@@ -858,6 +884,398 @@ print(json.dumps(result))
             print('PASS physical-row-domains sourcefree_scalar_cardinality_error',flush=True)
             (root/'physical-row-domains.json').write_text(json.dumps({'status':'passed','scenarios':records,'scope':'resident PG, production master, two registered Workers; row count without business-column demand, typed empty input and independent source-free evaluation'},indent=2)+'\n')
             print('PASS resident PG physical-row-domains',root)
+            return
+        if args.case=='distributed-generators':
+            scenarios=[
+                ('seed_rows','SELECT id,generate_series(1,3) AS v FROM business.items',True),
+                ('seed_negative','SELECT id,generate_series(5,-2,-3) AS v FROM business.items',True),
+                ('wide_seeds','SELECT k,n,generate_series(1,2) AS v FROM (SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5) q',True),
+                ('seed_empty','SELECT id,generate_series(5,1,1) AS v FROM business.items',True),
+                ('seed_null','SELECT id,generate_series(NULL::bigint,3) AS v FROM business.items',True),
+                ('constant','SELECT * FROM generate_series(1,29,2) AS t(v)',True),
+                ('negative','SELECT * FROM generate_series(20,-5,-3) AS t(v)',True),
+                ('ordinal','SELECT * FROM generate_series(3,29,2) WITH ORDINALITY AS t(v,n)',True),
+                ('max_endpoint',"SELECT * FROM generate_series('9223372036854775803'::bigint,'9223372036854775807'::bigint) AS t(v)",True),
+                ('min_endpoint',"SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775804'::bigint,1) AS t(v)",True),
+                ('min_step',"SELECT * FROM generate_series('9223372036854775807'::bigint,'-9223372036854775808'::bigint,'-9223372036854775808'::bigint) AS t(v)",False),
+                ('duplicate_seeds','SELECT id,generate_series(1,2) AS v FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) q',True),
+                ('count','SELECT COUNT(*) AS n,SUM(v) AS total FROM generate_series(1,29,2) AS t(v)',False),
+                ('grouped','SELECT v%3 AS k,COUNT(*) AS n FROM generate_series(1,29,2) AS t(v) GROUP BY v%3',False),
+            ]
+            records=[];executions=set();workers=set()
+            for name,sql,parallel in scenarios:
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                options=['--native-query',saved,'--partitions','3','--aqe','off']
+                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
+                if parallel:
+                    result_stage=next(int(line.split()[1]) for line in described.splitlines() if line.startswith('result_stage '))
+                    section=next(stage for stage in described.split('stage ')[1:] if stage.startswith(str(result_stage)+' '))
+                    assert sum(line.startswith('task ') for line in section.splitlines())>=3,(name,described)
+                output=execute_native(root/name,options)
+                if name=='seed_rows':
+                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                    executions.add((handle,result_stage))
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                if name.startswith('seed_') or name in ('duplicate_seeds','wide_seeds'):
+                    oracle=oracle.replace('generate_series(', 'unnest(generate_series(').replace(' AS v FROM', ') AS v FROM')
+                expected=db.execute(oracle).fetchall()
+                assert Counter(actual)==Counter(expected),(name,actual,expected)
+                records.append({'name':name,'rows':len(actual),'parallel_result':parallel});print('PASS distributed-generators '+name,flush=True)
+            deadline=time.monotonic()+5
+            while len(workers)<2:
+                for log in root.glob('worker-policy-*.log'):
+                    for line in log.read_text().splitlines():
+                        if not line.startswith('{'):continue
+                        try:event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
+                            workers.add(event['worker_id'])
+                assert len(workers)==2 or time.monotonic()<deadline,workers
+                if len(workers)<2:time.sleep(.05)
+            (root/'distributed-generator-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'workers':sorted(workers)},indent=2)+'\n')
+            return
+        if args.case=='distributed-limit':
+            scenarios=[
+                ('unordered','SELECT id,label FROM business.items LIMIT 4 OFFSET 3',False,True),
+                ('unordered_past','SELECT id,label FROM business.items LIMIT 4 OFFSET 100',False,True),
+                ('unordered_large','SELECT id,label FROM business.items LIMIT 100 OFFSET 2',False,True),
+                ('sorted','SELECT id,amount FROM business.items ORDER BY amount DESC,id LIMIT 4 OFFSET 3',True,True),
+                ('nulls','SELECT id,label FROM business.items ORDER BY label NULLS FIRST,id DESC LIMIT 7 OFFSET 2',True,True),
+                ('duplicates','SELECT id FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) q ORDER BY id LIMIT 9 OFFSET 3',True,True),
+                ('middle_project','SELECT id+1 AS n,label FROM (SELECT * FROM business.items ORDER BY amount DESC,id) q WHERE id>3 ORDER BY n',True,False),
+                ('offset_unordered','SELECT id,label FROM business.items OFFSET 3',False,False),
+                ('offset_hidden','SELECT id FROM business.items ORDER BY label NULLS FIRST,id DESC OFFSET 7',True,False),
+                ('offset_duplicates','SELECT id FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) q ORDER BY id OFFSET 9',True,False),
+                ('offset_grouped','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k OFFSET 2',True,False),
+                ('offset_join','SELECT a.id,b.id FROM business.items a JOIN business.items b ON a.id=b.id ORDER BY a.id DESC,b.id OFFSET 4',True,False),
+                ('offset_non_equi','SELECT a.id,b.id FROM business.items a JOIN business.items b ON a.id<b.id WHERE a.id<3 AND b.id<6 ORDER BY b.id DESC,a.id OFFSET 4',True,False),
+                ('offset_middle_project','SELECT id,amount FROM (SELECT id,amount FROM business.items ORDER BY amount DESC,id) q WHERE id>3 OFFSET 4',True,False),
+                ('join_after_offset','SELECT COUNT(*) FROM (SELECT a.id AS k FROM business.items a JOIN business.items c ON a.id=c.id WHERE a.id<21 OFFSET 1) q JOIN business.items b ON q.k=b.id WHERE b.id<21',True,False),
+                ('zero_offset','SELECT id FROM business.items ORDER BY id OFFSET 0',True,False),
+                ('null_offset','SELECT id FROM business.items ORDER BY id OFFSET NULL',True,False),
+                ('empty_offset','SELECT id FROM business.items WHERE id<0 OFFSET 3',False,False),
+                ('offset_nested','SELECT id FROM (SELECT id FROM business.items ORDER BY id DESC OFFSET 3) q ORDER BY id LIMIT 5 OFFSET 2',True,True),
+                ('offset_only','SELECT id FROM business.items ORDER BY id OFFSET 3',True,False),
+                ('offset_past','SELECT id FROM business.items ORDER BY id OFFSET 100',True,False),
+                ('wide','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k LIMIT 3 OFFSET 1',True,True),
+                ('empty','SELECT id FROM business.items WHERE id<0 LIMIT 3',False,False),
+                ('zero','SELECT id FROM business.items LIMIT 0',False,False),
+            ]
+            records=[]; executions=set(); workers=set(); offset_executions=set(); offset_workers=set()
+            for name,sql,ordered,candidate in scenarios:
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','top-n=off']
+                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
+                offset_stages=[stage for stage in described.split('stage ')[1:] if any('format '+str(version)+' scope 13' in stage for version in (43,44))]
+                if name.startswith('offset_') or name=='join_after_offset':
+                    assert any(sum(line.startswith('task ') for line in stage.splitlines())>=3 for stage in offset_stages),(name,described)
+                if candidate:
+                    assert any('required_task_protocol '+str(version) in stage and sum(line.startswith('task ') for line in stage.splitlines())>=3 for stage in described.split('stage ')[1:] for version in (49,50)),(name,described)
+                output=execute_native(root/name,options)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                if offset_stages:
+                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                    offset_executions.update((handle,int(stage.split()[0])) for stage in offset_stages)
+
+                if name=='unordered':
+                    handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                    for stage in described.split('stage ')[1:]:
+                        if any('required_task_protocol '+str(version) in stage for version in (49,50)) and sum(line.startswith('task ') for line in stage.splitlines())>=3:
+                            executions.add((handle,int(stage.split()[0])))
+                actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                expected=db.execute(oracle).fetchall()
+                if ordered:
+                    assert actual==expected,(name,actual,expected)
+                else:
+                    assert len(actual)==len(expected),(name,actual,expected)
+                    available=db.execute('SELECT id,label FROM read_parquet('+literal(typed)+')').fetchall() if len(actual) and len(actual[0])==2 else db.execute('SELECT id FROM read_parquet('+literal(typed)+')').fetchall()
+                    for row in actual:
+                        assert row in available,(name,row)
+                        available.remove(row)
+                records.append({'name':name,'rows':len(actual),'candidate':candidate});print('PASS distributed-limit '+name,flush=True)
+            deadline=time.monotonic()+5
+            while len(workers)<2 or len(offset_workers)<2:
+                for log in root.glob('worker-policy-*.log'):
+                    for line in log.read_text().splitlines():
+                        if not line.startswith('{'):continue
+                        try:event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
+                            workers.add(event['worker_id'])
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in offset_executions:
+                            offset_workers.add(event['worker_id'])
+                assert (len(workers)==2 and len(offset_workers)==2) or time.monotonic()<deadline,(workers,offset_workers)
+                if len(workers)<2 or len(offset_workers)<2:time.sleep(.05)
+            (root/'distributed-limit-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'candidate_workers':sorted(workers),'offset_apply_workers':sorted(offset_workers)},indent=2)+'\n')
+            return
+        if args.case=='distributed-order':
+            scenarios=[
+                ('multi','SELECT id,amount FROM business.items ORDER BY amount DESC,id',None),
+                ('hidden','SELECT label FROM business.items ORDER BY amount DESC,id',None),
+                ('text','SELECT id,label FROM business.items ORDER BY label DESC NULLS LAST,id',None),
+                ('computed','SELECT id+17 AS v FROM business.items ORDER BY id%5 DESC,id',None),
+                ('all_null','SELECT id,label FROM business.items WHERE id%5=0 ORDER BY label NULLS LAST,id DESC',None),
+                ('empty','SELECT id FROM business.items WHERE id<0 ORDER BY id',None),
+                ('wide','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k',None),
+                ('hidden_wide','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY SUM(amount) DESC,id%5',None),
+                ('boolean','SELECT id,active FROM business.items ORDER BY active NULLS FIRST,id DESC',None),
+                ('date','SELECT id,day FROM business.items ORDER BY day DESC,id',None),
+                ('floating',"SELECT id,CASE WHEN id%5=0 THEN NULL::double precision WHEN id%5=1 THEN 'NaN'::double precision WHEN id%5=2 THEN '-Infinity'::double precision WHEN id%5=3 THEN 'Infinity'::double precision ELSE '-0'::double precision END AS x FROM business.items ORDER BY x NULLS FIRST,id",None),
+                ('duplicates','SELECT id FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) q ORDER BY id DESC',None),
+            ]
+            records=[]
+            for name,sql,reference in scenarios:
+                record=native_oracle(sql,ordered=True,reference=reference)
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                options=['--native-query',saved,'--partitions','3','--aqe','off']
+                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
+                if name!='empty':
+                    scopes=[tuple(map(int,line.split()[1::2])) for line in described.splitlines() if line.startswith('format ')]
+                    # Partial Bounds may be fused with the shared source into a multi-output region.
+                    # Final Bounds still consumes the complete gathered summaries in Single.
+                    assert any(fmt in (19,33) and scope==0 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and any(scope==11 for _,scope in scopes),(name,described)
+                output=execute_native(root/name,options)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                expected=db.execute((reference or sql).replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                assert len(actual)==len(expected) and all(len(row)==len(other) and all(
+                    a==b or (isinstance(a,float) and isinstance(b,float) and math.isnan(a) and math.isnan(b))
+                    for a,b in zip(row,other)) for row,other in zip(actual,expected)),(name,actual,expected)
+                records.append(record);print('PASS distributed-order '+name,flush=True)
+            (root/'distributed-order-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'workers':2},indent=2)+'\n')
+            return
+        if args.case=='distributed-topn':
+            scenarios=[
+                ('basic','SELECT id,amount FROM business.items ORDER BY amount DESC,id LIMIT 4 OFFSET 3',None),
+                ('hidden_key','SELECT label FROM business.items ORDER BY amount DESC,id LIMIT 5 OFFSET 2',None),
+                ('computed_key','SELECT id,label FROM business.items ORDER BY id%5 DESC,id LIMIT 4 OFFSET 3',None),
+                ('nulls_first','SELECT id,label FROM business.items ORDER BY label NULLS FIRST,id DESC LIMIT 7 OFFSET 2',None),
+                ('nulls_last','SELECT id,label FROM business.items ORDER BY label DESC NULLS LAST,id LIMIT 6 OFFSET 4',None),
+                ('floating',"SELECT id,CASE WHEN id%4=0 THEN NULL::double precision WHEN id%4=1 THEN 'NaN'::double precision WHEN id%4=2 THEN '-0'::double precision ELSE '0'::double precision END AS x FROM business.items ORDER BY x NULLS FIRST,id LIMIT 18 OFFSET 3",None),
+                ('offset_past','SELECT id FROM business.items ORDER BY id LIMIT 4 OFFSET 100',None),
+                ('large_limit','SELECT id FROM business.items ORDER BY id LIMIT 100 OFFSET 2',None),
+                ('empty','SELECT id FROM business.items WHERE id<0 ORDER BY id LIMIT 3',None),
+                ('zero','SELECT id FROM business.items ORDER BY id LIMIT 0',None),
+                ('duplicate_bag','SELECT id,amount FROM (SELECT id,amount FROM business.items UNION ALL SELECT id,amount FROM business.items) q ORDER BY amount DESC,id LIMIT 9 OFFSET 3',None),
+                ('join','SELECT l.id,r.amount FROM business.items l JOIN business.items r ON l.id=r.id ORDER BY r.amount DESC,l.id LIMIT 4 OFFSET 2',None),
+                ('distinct','SELECT DISTINCT id%7 AS k FROM business.items ORDER BY k DESC LIMIT 3 OFFSET 2',None),
+                ('set','(SELECT id FROM business.items EXCEPT ALL SELECT id FROM business.items WHERE id%3=0) ORDER BY id DESC LIMIT 5 OFFSET 2',None),
+                ('wide_aggregate','SELECT id%5 AS k,SUM(amount) AS n FROM business.items GROUP BY id%5 ORDER BY n DESC,k LIMIT 3 OFFSET 1',None),
+                ('hidden_wide_sort','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY SUM(amount) DESC,id%5',None),
+                ('hidden_wide_aggregate','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY SUM(amount) DESC,id%5 LIMIT 3 OFFSET 1',None),
+                ('deferred_case','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 2',None),
+                ('deferred_nested','SELECT v FROM (SELECT id,CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items) q ORDER BY id LIMIT 2',None),
+                ('deferred_computed_key','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id+1 LIMIT 2',None),
+                ('deferred_case_zero','SELECT CASE WHEN id<0 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 0',None),
+                ('deferred_case_offset','SELECT CASE WHEN id<3 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 2 OFFSET 1',None),
+                ('hidden_decimal_aggregate','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY CAST(SUM(amount) AS numeric(38,0)) DESC,id%5 LIMIT 3 OFFSET 1',None),
+                ('wide_window','SELECT id,SUM(amount) OVER (PARTITION BY label ORDER BY id) AS n FROM business.items ORDER BY id DESC LIMIT 4 OFFSET 2',None),
+                ('nested','SELECT * FROM (SELECT id,amount FROM business.items ORDER BY amount DESC,id LIMIT 8 OFFSET 2) q ORDER BY id LIMIT 3 OFFSET 1',None),
+                ('window_consumer','SELECT id,COUNT(*) OVER (PARTITION BY id%2) AS n FROM (SELECT id FROM business.items ORDER BY id DESC LIMIT 7 OFFSET 2) q ORDER BY id',None),
+                ('ties','SELECT label FROM business.items ORDER BY label NULLS FIRST OFFSET 2 ROWS FETCH FIRST 2 ROWS WITH TIES',
+                 'SELECT label FROM (SELECT label,row_number() OVER (ORDER BY label NULLS FIRST) AS rn,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items) q WHERE rn>2 AND r<=4 ORDER BY label NULLS FIRST'),
+            ]
+            records=[];executions=set();workers=set()
+            for name,sql,reference in scenarios:
+                record=native_oracle(sql,ordered=True,reference=reference)
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
+                for mode in (['on','off','sort'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
+                    options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode=='sort' else mode)]
+                    if mode=='sort':options+=['--native-optimizer-rule','top-n=off']
+                    described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
+                    output=execute_native(root/(name+'-'+mode),options)
+                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                    actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
+                    expected=db.execute(oracle).fetchall()
+                    assert len(actual)==len(expected) and all(len(row)==len(other) and all(
+                        a==b or (isinstance(a,float) and isinstance(b,float) and math.isnan(a) and math.isnan(b))
+                        for a,b in zip(row,other)) for row,other in zip(actual,expected)),(name,mode,actual,expected)
+                    if name=='basic' and mode=='on':
+                        handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                        stage=None;source_stage=None
+                        for line in described.splitlines():
+                            if line.startswith('stage '):stage=int(line.split()[1])
+                            if line.startswith('source ') and 'items-map-' in line:source_stage=stage
+                        assert source_stage is not None,described
+                        executions.add((handle,source_stage))
+                records.append(record);print('PASS distributed-topn '+name,flush=True)
+            # Payload deferral must not hide errors in selected rows or keys.
+            for name,sql in [
+                ('selected_case_error','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 3'),
+                ('order_case_error','SELECT id FROM business.items ORDER BY CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END LIMIT 2'),
+            ]:
+                _,errors,_,_=client.query(sql)
+                assert errors and 'Could not convert string' in errors[0]['M'],(name,errors)
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                for mode in ['on','off','sort']:
+                    options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode=='sort' else mode)]
+                    if mode=='sort':options+=['--native-optimizer-rule','top-n=off']
+                    try:execute_native(root/(name+'-'+mode),options)
+                    except RuntimeError as error:assert 'Could not convert string' in str(error),(name,mode,error)
+                    else:raise AssertionError((name,mode,'required evaluation error was hidden'))
+            deadline=time.monotonic()+5
+            while len(workers)<2:
+                for log in root.glob('worker-policy-*.log'):
+                    for line in log.read_text().splitlines():
+                        if not line.startswith('{'):continue
+                        try:event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
+                            workers.add(event['worker_id'])
+                assert len(workers)==2 or time.monotonic()<deadline,workers
+                if len(workers)<2:time.sleep(.05)
+            (root/'distributed-topn-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'map_workers':sorted(workers),'distributed_topn':['on','off'],'sort_fallback_scenarios':[name for name,_,_ in scenarios if name.startswith(('deferred_','hidden_wide_'))],'required_errors':['selected_case_error','order_case_error']},indent=2)+'\n')
+            return
+        if args.case=='distributed-aggregates':
+            aggregate="count(*) AS n,count(amount) AS nn,sum(amount) AS total,avg(amount) AS mean,min(label) AS lo,max(label) AS hi,bool_and(active) AS a,bool_or(active) AS o"
+            statistics="stddev_pop(amount::double precision) AS sd,var_samp(amount::double precision) AS va,corr(amount::double precision,id::double precision) AS co,covar_pop(amount::double precision,id::double precision) AS cv"
+            scenarios=[
+                ('global','SELECT '+aggregate+' FROM business.items'),
+                ('grouped','SELECT label,'+aggregate+' FROM business.items GROUP BY label'),
+                ('computed_groups','SELECT id%4 AS k,active,'+aggregate+' FROM business.items GROUP BY id%4,active'),
+                ('decimal', 'SELECT active,sum(amount::numeric(20,2)) AS n,avg(amount::numeric(20,2)) AS a FROM business.items GROUP BY active'),
+                ('statistics','SELECT label,'+statistics+' FROM business.items GROUP BY label'),
+                ('filtered',"SELECT label,count(*) FILTER (WHERE id%2=0) AS n,sum(amount) FILTER (WHERE active) AS total,avg(amount) FILTER (WHERE false) AS mean FROM business.items GROUP BY label"),
+                ('empty','SELECT '+aggregate+' FROM business.items WHERE id<0'),
+                ('empty_grouped','SELECT label,'+aggregate+' FROM business.items WHERE id<0 GROUP BY label'),
+                ('nulls','SELECT active,sum(NULL::bigint) AS n,avg(NULL::double precision) AS mean,bool_or(NULL::boolean) AS b FROM business.items GROUP BY active'),
+                ('single_distinct','SELECT label,count(DISTINCT amount) AS n,sum(DISTINCT amount) AS total FROM business.items GROUP BY label'),
+                ('multi_distinct','SELECT label,count(DISTINCT amount) AS n,count(DISTINCT id%4) AS m,sum(amount) AS total FROM business.items GROUP BY label'),
+                ('distinct_filter','SELECT active,count(DISTINCT amount) FILTER (WHERE id%2=0) AS n,avg(amount) AS mean FROM business.items GROUP BY active'),
+                ('rollup','SELECT label,active,CAST(GROUPING(label,active) AS BIGINT) AS g,sum(amount) AS total,count(*) AS n FROM business.items GROUP BY ROLLUP(label,active)'),
+                ('cube','SELECT label,active,CAST(GROUPING(label,active) AS BIGINT) AS g,sum(amount) AS total FROM business.items GROUP BY CUBE(label,active)'),
+                ('repeated_sets','SELECT label,CAST(GROUPING(label) AS BIGINT) AS g,sum(amount) AS total,count(*) AS n FROM business.items GROUP BY GROUPING SETS ((label),(),(label),())'),
+                ('empty_sets','SELECT label,CAST(GROUPING(label) AS BIGINT) AS g,sum(amount) AS total,count(*) AS n FROM business.items WHERE id<0 GROUP BY GROUPING SETS ((label),(),())'),
+                ('group_only','SELECT label,active FROM business.items GROUP BY label,active'),
+                ('having','SELECT label,sum(amount) AS n FROM business.items GROUP BY label HAVING count(*)>2'),
+                ('nested','SELECT active,sum(n) AS n FROM (SELECT label,active,count(*) AS n FROM business.items GROUP BY label,active) q GROUP BY active'),
+                ('window_consumer','SELECT label,count(*) OVER (PARTITION BY active) AS groups,sum(amount) AS total FROM business.items GROUP BY label,active'),
+            ]
+            records=[];map_executions=set();map_workers=set()
+            for name,sql in scenarios:
+                record=native_oracle(sql,ordered=False,floating_tolerance=1e-10)
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                for mode in ['on','off']:
+                    options=['--native-query',saved,'--partitions','3','--aqe','off','--state-aggregates',mode]
+                    described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
+                    output=execute_native(root/(name+'-'+mode),options)
+                    if name=='global' and mode=='on':
+                        handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                        source_stage=None;stage=None
+                        for line in described.splitlines():
+                            if line.startswith('stage '):stage=int(line.split()[1])
+                            if line.startswith('source ') and 'items-map-' in line:source_stage=stage
+                        assert source_stage is not None,described
+                        map_executions.add((handle,source_stage))
+
+                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                    actual='SELECT * FROM read_parquet('+literal(result)+')'
+                    actual_rows=db.execute(actual).fetchall();reference=db.execute(oracle)
+                    kinds=[str(field[1]) for field in reference.description];expected_rows=reference.fetchall()
+                    # Floating state merging may change rounding; compare using
+                    # the same tolerant row matching as the public PG oracle.
+                    assert len(actual_rows)==len(expected_rows),(name,mode,actual_rows,expected_rows)
+                    remaining=list(expected_rows)
+                    for row in actual_rows:
+                        match=next((i for i,expected in enumerate(remaining) if len(row)==len(expected) and all(
+                            a==b or (kind in ('FLOAT','DOUBLE') and isinstance(a,float) and isinstance(b,float) and
+                                     math.isclose(float(a),float(b),rel_tol=1e-10,abs_tol=1e-10))
+                            for a,b,kind in zip(row,expected,kinds))),None)
+                        assert match is not None,(name,mode,row,remaining)
+                        remaining.pop(match)
+                records.append(record);print('PASS distributed-aggregates '+name,flush=True)
+            deadline=time.monotonic()+5
+            while len(map_workers)<2:
+                for log in root.glob('worker-policy-*.log'):
+                    for line in log.read_text().splitlines():
+                        if not line.startswith('{'):continue
+                        try:event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in map_executions:
+                            map_workers.add(event['worker_id'])
+                assert len(map_workers)==2 or time.monotonic()<deadline,map_workers
+                if len(map_workers)<2:time.sleep(.05)
+            (root/'distributed-aggregate-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'map_workers':sorted(map_workers),'state_switch':['on','off']},indent=2)+'\n')
+            return
+        if args.case=='distributed-subqueries':
+            scenarios=[
+                ('mark_null',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<9) AS m FROM business.items o"),
+                ('mark_empty',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<0) AS m FROM business.items o"),
+                ('correlated_mark',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id%4=o.id%4) AS m FROM business.items o"),
+                ('correlated_not_in',"SELECT o.id FROM business.items o WHERE o.active NOT IN (SELECT i.active FROM business.items i WHERE i.id%4=o.id%4)"),
+                ('single',"SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id=o.id) AS n FROM business.items o"),
+                ('count_empty',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.id<o.id) AS n FROM business.items o"),
+                ('nullable_domain',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.active IS NOT DISTINCT FROM o.active) AS n FROM business.items o"),
+                ('multiple_keys',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.active IS NOT DISTINCT FROM o.active AND i.id%3=o.id%3) AS n FROM business.items o"),
+                ('wide_state',"SELECT o.id,(SELECT sum(i.amount) FROM business.items i WHERE i.id%3=o.id%3) AS n FROM business.items o"),
+                ('scalar_global',"SELECT o.id,(SELECT max(i.amount) FROM business.items i) AS n FROM business.items o"),
+                ('nested',"SELECT o.id,(SELECT count(*) FROM business.items i WHERE i.id%3=o.id%3 AND i.active IN (SELECT j.active FROM business.items j WHERE j.id%2=i.id%2)) AS n FROM business.items o"),
+            ]
+            # A complete GROUP BY gives the outer relation three real Hash
+            # partitions even though the small fixture is one Parquet row group.
+            outer='(SELECT id,amount,active FROM business.items GROUP BY id,amount,active) o'
+            scenarios=[(name,sql.replace('FROM business.items o','FROM '+outer)) for name,sql in scenarios]
+            scenarios.append(('duplicate_outer', 'SELECT o.id,o.active IN (SELECT i.active FROM business.items i) AS m FROM (SELECT id,active FROM business.items UNION ALL SELECT id,active FROM business.items) o'))
+            records=[];executions=set();executed_workers=set()
+            for name,sql in scenarios:
+                record=native_oracle(sql,ordered=False)
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                options=['--native-query',saved,'--partitions','3','--aqe','off']
+                described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
+                stages=[]
+                for line in described.splitlines():
+                    if line.startswith('stage '):stages.append([])
+                    elif line.startswith('task '):stages[-1].append(line)
+                # No final ORDER/aggregate: the subquery result itself owns the
+                # original outer partition domain, not merely its scans.
+                result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+                task_counts={}
+                current=None
+                for line in described.splitlines():
+                    if line.startswith('stage '):current=int(line.split()[1]);task_counts[current]=0
+                    elif line.startswith('task '):task_counts[current]+=1
+                expected_parts=2 if name=='duplicate_outer' else 3
+                assert task_counts[result_stage]==expected_parts,(name,described)
+                output=execute_native(root/(name+'-execution'),options)
+                result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                actual='SELECT * FROM read_parquet('+literal(result)+')'
+                difference='(('+actual+') EXCEPT ALL ('+oracle+')) UNION ALL (('+oracle+') EXCEPT ALL ('+actual+'))'
+                assert db.execute(difference).fetchall()==[],(name,result)
+                handle=next(line.split('query_id=',1)[1] for line in output.splitlines() if 'accepted query_id=' in line)
+                executions.add((handle,result_stage));record.update(name=name,partitions=expected_parts);records.append(record)
+                print('PASS distributed-subqueries '+name,flush=True)
+            error_sql=('SELECT o.id,(SELECT i.amount FROM business.items i WHERE i.id%2=o.id%2) FROM '+outer)
+            native_oracle(error_sql,error=('XX000','more than one row'))
+            saved=root/'cardinality-error.bound';saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(error_sql)+')')[0][0])
+            options=['--native-query',saved,'--partitions','3','--aqe','off']
+            described=explain_native(options)
+            result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+            count=0;current=None
+            for line in described.splitlines():
+                if line.startswith('stage '):current=int(line.split()[1])
+                elif line.startswith('task ') and current==result_stage:count+=1
+            assert count==3,described
+            try:execute_native(root/'cardinality-error-execution',options)
+            except RuntimeError as failure:assert 'more than one row' in str(failure).lower(),str(failure)
+            else:raise AssertionError('partitioned scalar subquery lost its multiple-row error')
+            deadline=time.monotonic()+5
+            while len(executed_workers)<2:
+                for log in root.glob('worker-policy-*.log'):
+                    for line in log.read_text().splitlines():
+                        if not line.startswith('{'):continue
+                        try:event=json.loads(line)
+                        except json.JSONDecodeError:continue
+                        if event.get('event')=='candidate_output_published' and (event.get('request_id'),event.get('stage_id')) in executions:
+                            executed_workers.add(event['worker_id'])
+                assert len(executed_workers)==2 or time.monotonic()<deadline,(executed_workers,sorted(executions))
+                if len(executed_workers)<2:time.sleep(.05)
+            (root/'distributed-subquery-acceptance.json').write_text(json.dumps({'scenarios':records,'executed_workers':sorted(executed_workers)},indent=2)+'\n')
             return
         if args.case=='distributed-set-ops':
             base='SELECT id%5 AS k,label AS s,active AS b FROM business.items'

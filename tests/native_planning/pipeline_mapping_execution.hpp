@@ -116,7 +116,15 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
             build.plan.replace_nodes(std::move(changed));
             expected_sql="SELECT CAST(v AS DOUBLE),k FROM "+left;
         } else if (mode==4) {
-            const auto &node=dynamic_cast<const p::TopNNode &>(build.plan.plan().node(contract.root.node));
+            // Result projection placement is independent of the TopN input
+            // mapping contract. Find the selected global computation itself.
+            const auto found=std::find_if(build.plan.plan().nodes().begin(),build.plan.plan().nodes().end(),
+                [](const auto &entry) {
+                    return entry.second->kind()==p::PhysicalNodeKind::TopN &&
+                        dynamic_cast<const p::TopNNode &>(*entry.second).parameters().slice.role==p::SliceRole::GlobalFinal;
+                });
+            check(found!=build.plan.plan().nodes().end(),"TopN mapping fixture lost global selection");
+            const auto &node=dynamic_cast<const p::TopNNode &>(*found->second);
             auto description=node.description();auto &input=description.inputs.front();
             check(input.columns.size()==2,"TopN mapping fixture width");
             std::swap(input.columns[0],input.columns[1]);

@@ -58,6 +58,8 @@ struct ComparisonSemantics {
     std::string collation;
     bool nulls_equal = false;
     bool nans_equal = false;
+    // Exact computational type for a private wire value; never a BLOB ordering.
+    std::optional<duckdb::LogicalType> decoded_type;
 };
 enum class ValueRole { Business, HiddenKey, AggregateState, Bucket, BoundsMetadata, RowWitness, NativeValue };
 struct PhysicalColumn {
@@ -232,14 +234,16 @@ struct GeneratorSpec {
     SeedMode seed = SeedMode::Independent;
     duckdb::LogicalType result_type;
     bool inclusive_end = true;
+    bool partitioned_seed = false;
     std::optional<ValueId> ordinality;
 };
 enum class LocalStepKind { Filter, Project };
 struct LocalStep { LocalStepKind kind = LocalStepKind::Project; RegionRef computation; };
 struct LocalRegionSpec {
     std::vector<LocalStep> steps;
-    // Ordered row-preserving steps consume a complete Single input and retain every key.
+    // Retain every ordering key; partitioned_order consumes each ordered partition.
     SortKeys input_order;
+    bool partitioned_order = false;
 };
 enum class ExchangeMode { Hash, Broadcast, Gather, Range };
 struct ExchangeSpec {
@@ -279,6 +283,7 @@ struct ClosedSubquerySpec {
     bool null_aware = false;
     bool reject_multiple_rows = false;
     bool independent_evaluation = false; // No external row domain: evaluate the closed body once.
+    std::optional<uint32_t> stream_port; // Other ports are complete replicated inputs.
 };
 struct AggregateStateSignature {
     std::string engine_version;
@@ -302,7 +307,7 @@ struct GroupingSetsSpec {
     std::vector<ValueId> synthetic_null_outputs;
 };
 struct DistinctSpec { PhysicalKey keys; RegionRef comparison; std::optional<HashContract> hash; uint32_t buckets=1; };
-struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; };
+struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; std::optional<HashContract> hash; uint32_t buckets=1; };
 struct UnionAllSpec {};
 enum class SetMode { Intersect, Except };
 struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison;
@@ -315,6 +320,13 @@ struct SliceSpec {
     uint64_t offset = 0;
     SliceRole role = SliceRole::GlobalFinal;
     SortKeys required_order; // Must be re-established after a Gather if necessary.
+};
+enum class OffsetPhase { Count, Prefix, Apply };
+struct OffsetSpec {
+    OffsetPhase role = OffsetPhase::Count;
+    RegionRef computation;
+    uint64_t offset = 0;
+    SortKeys order;
 };
 struct TopNSpec { OrderSpec order; SliceSpec slice; };
 enum class WindowFrameMode { Rows, Range, Groups };
@@ -341,7 +353,7 @@ struct WindowGroupLimitSpec {
     SortKeys order;
     std::string function;
 };
-enum class BoundsAlgorithm { ExistingNativeRangeV1 };
+enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1 };
 enum class BoundsPhase { Direct, Partial, Final };
 struct BoundsSpec {
     BoundsId bounds;

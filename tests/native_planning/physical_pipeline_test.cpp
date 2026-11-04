@@ -345,15 +345,23 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
     const auto sorted = compile_native_query(scan,tables,3,options);
-    check(sorted.stages.size() == 2, "Gather/Sort/Limit created an operator Stage");
+    bool local_candidate=false;
+    for (const auto &stage : sorted.stages) {
+        auto leaves=is_native_region(*stage.native_fragment) ? decode_native_region(*stage.native_fragment).nodes :
+            std::vector<NativeExecutionRegionNode>{{1,*stage.native_fragment,{}}};
+        for (const auto &leaf : leaves) if (leaf.fragment.format_version==39 || leaf.fragment.format_version==40) {
+            if (stage.tasks.size()==3) local_candidate=true;
+        }
+    }
+    check(local_candidate,"sorted slice lacks local candidates");
     const auto sink = std::find_if(sorted.stages.begin(),sorted.stages.end(),
         [&](const auto &stage) { return stage.id == sorted.result_stage; });
     check(sink != sorted.stages.end() && is_native_region(*sink->native_fragment), "Sort and Limit did not share a region");
     const auto region = decode_native_region(*sink->native_fragment);
     check(region.nodes.size() >= 2 && sink->tasks.size() == 1, "complete sorted region lost its Single domain");
     const auto spec = plan_task_spec(sorted,*sink,sink->tasks.front(),{"region-contract",sink->id,0,0},"/region");
-    check(required_task_protocol(spec) == 36 && !task_protocol_compatible(spec,35) &&
-        task_protocol_compatible(spec,36), "region failed to gate old Workers");
+    check(required_task_protocol(spec) == 49 && !task_protocol_compatible(spec,48) &&
+        task_protocol_compatible(spec,49), "region failed to gate old Workers");
     check(encode_task_spec(decode_task_spec(encode_task_spec(spec))) == encode_task_spec(spec), "region Task codec changed graph");
     const auto rejects = [&](auto action) {
         bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
@@ -458,11 +466,15 @@ NativeQuery nested_topn_join_query(const TableCatalog &tables, NativeJoinKind ki
     return query;
 }
 void verify_intermediate_topn(const NativeQuery &query, const TableCatalog &tables) {
-    const auto plan=compile_native_query(query,tables,3);
+    // A post-selection projection can share its execution region with TopN.
+    // Inspect the same expanded leaf graph validated by production, retaining
+    // the incomplete-domain tampering checks for embedded intermediate TopN.
+    const auto plan=expand_native_execution_regions_for_validation(compile_native_query(query,tables,3));
+    validate_plan(plan);
     bool observed=false;
     for(size_t index=0;index<plan.stages.size();++index) {
         const auto &stage=plan.stages[index];
-        if(!stage.native_fragment->topn || stage.exchanges.empty())continue;
+        if(!stage.native_fragment->topn || stage.id==plan.result_stage || stage.native_fragment->topn->role==NativeTopNRole::Local)continue;
         check(stage.native_fragment->topn->role==NativeTopNRole::Global && stage.tasks.size()==1,
             "intermediate Top-N lost its complete computation domain");
         observed=true;
@@ -477,6 +489,79 @@ void verify_intermediate_topn(const NativeQuery &query, const TableCatalog &tabl
         rejects(std::move(shuffled));
     }
     check(observed,"nested Top-N fixture did not publish an intermediate output");
+}
+void verify_distributed_topn(const NativeQuery &query,const TableCatalog &tables) {
+    namespace p=physical;
+    PhysicalBuildOptions options;options.buckets=3;
+    auto selected=build_native_physical_query(query,tables,options);
+    const p::TopNNode *local=nullptr,*global=nullptr;
+    for(const auto &entry:selected.plan.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::TopN) {
+        const auto &node=dynamic_cast<const p::TopNNode &>(*entry.second);
+        if(node.parameters().slice.role==p::SliceRole::LocalCandidate)local=&node;else global=&node;
+    }
+    check(local && global,"TopN did not select local and final computations");
+    check(local->parameters().slice.offset==0 &&
+        local->parameters().slice.limit==*global->parameters().slice.limit+global->parameters().slice.offset &&
+        selected.plan.plan().node(global->inputs().front().producer.node).kind()==p::PhysicalNodeKind::Exchange,
+        "TopN candidate bounds/domain differ from final selection");
+    auto prepared=p::prepare_physical_plan(std::move(selected.plan));
+    auto partitioned=p::lower_physical_partitions(prepared);
+    for(const auto &entry:prepared.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::TopN) {
+        const auto &node=dynamic_cast<const p::TopNNode &>(*entry.second);
+        if(node.parameters().slice.role!=p::SliceRole::GlobalFinal)continue;
+        const auto &gather=prepared.plan().node(node.inputs().front().producer.node);
+        check(gather.kind()==p::PhysicalNodeKind::Exchange &&
+            dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
+            prepared.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::TopN,
+            "TopN gathers raw rows before selecting local candidates");
+    }
+    bool encoded=false;
+    auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request) {
+        if(request.kind==p::PhysicalNodeKind::TopN) {
+            check(bool(request.topn),"TopN lost explicit native role");
+            for(int change=0;change<4;++change) {
+                auto forged=request;
+                if(change==0)++forged.topn->limit;
+                if(change==1)forged.topn->role=forged.topn->role==NativeTopNRole::Local?NativeTopNRole::Global:NativeTopNRole::Local;
+                if(change==2)forged.topn->keys.front().nulls_first=!forged.topn->keys.front().nulls_first;
+                if(change==3)forged.inputs.front().source_columns.front().comparison.decoded_type=duckdb::LogicalType::HUGEINT;
+                bool rejected=false;try{(void)encode_native_region(*selected.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"TopN accepted changed selected bounds/order/role/type proof");
+            }
+            const auto &node=dynamic_cast<const p::TopNNode &>(*request.selected_node);
+            auto spec=node.parameters();++*spec.slice.limit;
+            auto forged=request;forged.selected_node=std::make_shared<p::TopNNode>(node.description(),spec);
+            bool rejected=false;try{(void)encode_native_region(*selected.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+            check(rejected,"TopN accepted a changed frozen computation");
+            encoded=true;
+        }
+        return encode_native_region(*selected.session,request);
+    });
+    check(encoded,"TopN native role proof was not exercised");
+    bool paired=false;
+    for(size_t i=0;i<lowered.execution.stages.size();++i) {
+        const auto &fragment=lowered.execution.stages[i].native_fragment;
+        if(!fragment)continue;
+        auto forged=lowered.execution;
+        if(is_native_region(*fragment)) {
+            auto region=decode_native_region(*fragment);
+            auto &root=region.nodes.back().fragment;
+            if(!root.topn || root.topn->role!=NativeTopNRole::Local)continue;
+            --root.topn->limit;
+            forged.stages[i].native_fragment=make_native_region(std::move(region),fragment->sources);
+        } else {
+            if(!fragment->topn || fragment->topn->role!=NativeTopNRole::Local)continue;
+            --forged.stages[i].native_fragment->topn->limit;
+        }
+        bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"execution graph accepted a smaller local candidate set");paired=true;
+    }
+    check(paired,"TopN Gather pair validation was not exercised");
+    options.optimizer.rules[NativeOptimizerRule::DistributedTopN]=false;
+    auto complete=build_native_physical_query(query,tables,options);
+    for(const auto &entry:complete.plan.plan().nodes())if(entry.second->kind()==p::PhysicalNodeKind::TopN)
+        check(dynamic_cast<const p::TopNNode &>(*entry.second).parameters().slice.role==p::SliceRole::GlobalFinal,
+            "disabled distributed TopN still selected a local candidate");
 }
 struct Scenario {
     std::string name;
@@ -870,11 +955,17 @@ void verify_aggregate_demand_contracts(const NativeQuery &query,const TableCatal
     size_t domains=0;bool topn=false;
     for(const auto &entry:build.plan.plan().nodes()) {
         topn|=entry.second->kind()==p::PhysicalNodeKind::TopN;
-        if(entry.second->kind()!=p::PhysicalNodeKind::SingleRegion)continue;
-        const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
-        if(node.parameters().semantic_families!=std::vector<std::string>{"aggregate_demand"})continue;
-        ++domains;check(!node.inputs().empty(),"aggregate demand lost its finite business inputs");
-        auto logical=build.session->copy_region(node.parameters().computation);
+        std::optional<p::RegionRef> computation;
+        if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion) {
+            const auto &node=dynamic_cast<const p::SingleRegionNode &>(*entry.second);
+            if(node.parameters().semantic_families==std::vector<std::string>{"aggregate_demand"})computation=node.parameters().computation;
+        }else if(entry.second->kind()==p::PhysicalNodeKind::ClosedSubquery) {
+            const auto &node=dynamic_cast<const p::ClosedSubqueryNode &>(*entry.second);
+            if(node.parameters().stream_port)computation=node.parameters().computation;
+        }
+        if(!computation)continue;
+        ++domains;check(!entry.second->inputs().empty(),"aggregate demand lost its finite business inputs");
+        auto logical=build.session->copy_region(*computation);
         size_t owners=0,reads=0;
         std::function<void(duckdb::LogicalOperator &)> inspect=[&](duckdb::LogicalOperator &op){
             owners+=op.type==duckdb::LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
@@ -896,6 +987,18 @@ void verify_aggregate_demand_contracts(const NativeQuery &query,const TableCatal
                 auto changed=request;changed.selected_node=std::make_shared<p::SingleRegionNode>(node.description(),spec);
                 bool rejected=false;try{(void)encode_native_region(*build.session,changed);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
                 check(rejected,"aggregate demand accepted a changed owner proof");
+            }
+        }
+        if(request.kind==p::PhysicalNodeKind::ClosedSubquery && request.selected_node) {
+            const auto &node=dynamic_cast<const p::ClosedSubqueryNode &>(*request.selected_node);
+            if(node.parameters().stream_port) {
+                const auto outer=std::find_if(node.inputs().begin(),node.inputs().end(),[&](const auto &input){return input.port==*node.parameters().stream_port;});
+                check(partitioned.output({node.id(),0}).partitions==partitioned.output(outer->producer).partitions,
+                    "partitioned aggregate demand lost its exact outer domain");
+                auto spec=node.parameters();spec.null_aware=!spec.null_aware;
+                auto changed=request;changed.selected_node=std::make_shared<p::ClosedSubqueryNode>(node.description(),spec);
+                bool rejected=false;try{(void)encode_native_region(*build.session,changed);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"partitioned aggregate demand accepted changed frozen semantics");
             }
         }
         return encode_native_region(*build.session,request);
@@ -931,7 +1034,9 @@ NativeQuery compressed_aggregate_query(const TableCatalog &tables, const std::st
 }
 void verify_compressed_aggregate(const NativeQuery &query, const TableCatalog &tables) {
     namespace p=physical;
-    auto build=build_native_physical_query(query,tables);
+    // Keep the Complete codec guard covered independently of automatic phases.
+    PhysicalBuildOptions complete; complete.state_aggregates=false;
+    auto build=build_native_physical_query(query,tables,complete);
     bool typed=false;
     for(const auto &entry:build.plan.plan().nodes()) {
         if(entry.second->kind()==p::PhysicalNodeKind::SingleRegion)
@@ -1295,6 +1400,21 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
                 try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
                 check(rejected,"closed region accepted changed computation semantics");
             };
+            if(node.parameters().stream_port) {
+                auto spec=node.parameters();auto description=node.description();
+                const auto other=std::find_if(description.inputs.begin(),description.inputs.end(),[&](const auto &input){return input.port!=*spec.stream_port;});
+                spec.stream_port=other->port;
+                for(auto &input:description.inputs)input.domain=input.port==*spec.stream_port?p::ConsumptionDomain::PerPartition:p::ConsumptionDomain::ReplicatedBuild;
+                auto forged=request;forged.selected_node=std::make_shared<const p::ClosedSubqueryNode>(description,spec);
+                bool rejected=false;try{encode_native_region(*build.session,forged);}catch(const p::InvalidPhysicalPlan &){rejected=true;}
+                check(rejected,"closed subquery accepted a changed outer row domain");
+                auto encoded=encode_native_region(*build.session,request);
+                auto &roles=encoded.fragment.partitioning;
+                std::swap(roles.probe_port,roles.build_ports.front());
+                duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);rejected=false;
+                try{(void)restore_native_task_plan(connection,encoded.fragment);}catch(const std::exception &){rejected=true;}
+                check(rejected,"native subquery decoder trusted forged probe/build declarations");
+            }
             auto spec = node.parameters(); spec.mode = spec.mode == p::SubqueryMode::Mark ? p::SubqueryMode::Scalar : p::SubqueryMode::Mark; reject(spec);
             spec = node.parameters(); spec.null_aware = !spec.null_aware; reject(spec);
             spec = node.parameters();
@@ -1393,11 +1513,34 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
     });
     check(rejected,label + ": fixture did not exercise selected operator");
 }
+void verify_limit_distribution_contracts(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    auto &block=query.native_blocks.front(); block.has_slice=true; block.limit=4; block.offset=2;
+    auto build=build_native_physical_query(query,tables);
+    const p::LimitNode *local=nullptr, *global=nullptr;
+    for (const auto &entry : build.plan.plan().nodes()) if (entry.second->kind()==p::PhysicalNodeKind::Limit) {
+        const auto &node=dynamic_cast<const p::LimitNode &>(*entry.second);
+        (node.parameters().role==p::SliceRole::LocalCandidate ? local : global)=&node;
+    }
+    check(local && global && local->parameters().limit==6 && local->parameters().offset==0,
+        "finite Limit lost its local/final slice pair");
+    auto wrong=build.plan.clone(); auto spec=global->parameters(); ++spec.offset;
+    std::vector<p::PhysicalNodePtr> replacements;
+    replacements.push_back(std::make_unique<p::LimitNode>(global->description(),spec));
+    bool rejected=false; try {wrong.replace_nodes(std::move(replacements));} catch(const p::InvalidPhysicalPlan &) {rejected=true;}
+    check(rejected,"local Limit accepted a mismatched global offset");
+    wrong=build.plan.clone(); auto result=wrong.plan().result(); result.root={local->id(),0}; wrong.set_result(result);
+    rejected=false; try {wrong.plan().validate();} catch(const p::InvalidPhysicalPlan &) {rejected=true;}
+    check(rejected,"local candidates escaped as the final result");
+}
 void verify_range_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,true}};
     PhysicalBuildOptions options; options.range_sort = true; options.buckets = 3;
+    reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
+        [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range summary key proof",false,options);
     reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
         [](auto &spec) { ++spec.bounds.value; },"Range Bounds identity",false,options);
     reject_changed_computation<p::RangeBoundsNode>(query,tables,p::PhysicalNodeKind::RangeBounds,
@@ -1407,21 +1550,51 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::RangeRouteNode>(query,tables,p::PhysicalNodeKind::RangeRoute,
         [](auto &spec) { spec.order[0].nulls_first = !spec.order[0].nulls_first; },"Range Route NULL order",false,options);
     auto build = build_native_physical_query(query,tables,options);
+    for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::RangeBounds &&
+        dynamic_cast<const p::RangeBoundsNode &>(*entry.second).parameters().phase==p::BoundsPhase::Final) {
+        const auto &gather=build.plan.plan().node(entry.second->inputs().front().producer.node);
+        check(gather.kind()==p::PhysicalNodeKind::Exchange &&
+            dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
+            build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
+            dynamic_cast<const p::RangeBoundsNode &>(build.plan.plan().node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
+            "Range boundary construction gathers original rows instead of local extrema");
+    }
     auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
-    p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
-        if (request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeRoute) {
+    auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
+        if (request.kind == p::PhysicalNodeKind::RangeSummary || request.kind == p::PhysicalNodeKind::RangeBounds || request.kind == p::PhysicalNodeKind::RangeRoute) {
             const auto reject = [&](p::FragmentRequest forged) {
                 bool rejected = false;
                 try { encode_native_region(*build.session,forged); } catch (const p::InvalidPhysicalPlan &) { rejected = true; }
                 check(rejected,"Range request diverged from its selected Spec");
             };
             auto forged = request; forged.range->buckets++; reject(forged);
+            forged = request; forged.range->key_type_identity += ":forged"; reject(forged);
             forged = request; forged.range->keys[0].column_index = 99; reject(forged);
             forged = request; forged.range->data_port += 17; reject(forged);
             forged = request; forged.selected_node.reset(); reject(forged);
         }
-        return encode_native_region(*build.session,request);
+        auto encoded=encode_native_region(*build.session,request);
+        if(encoded.fragment.range) {
+            duckdb::DuckDB remote(nullptr);duckdb::Connection receiver(remote);
+            (void)restore_native_task_plan(receiver,encoded.fragment);
+            auto forged=encoded.fragment;forged.range->key_type_identity+=":forged";
+            bool rejected=false;try{(void)restore_native_task_plan(receiver,forged);}catch(const std::exception &){rejected=true;}
+            check(rejected,"Worker accepted a forged Range computational type domain");
+        }
+        return encoded;
     });
+    validate_plan(lowered.execution);
+    bool checked_domain=false;
+    for(size_t i=0;i<lowered.execution.stages.size();++i) {
+        const auto &fragment=lowered.execution.stages[i].native_fragment;
+        if(!fragment || !fragment->range || fragment->range->role!=NativeRangeRole::Route)continue;
+        auto forged=lowered.execution;
+        forged.stages[i].native_fragment->range->key_type_identity+=":other-decoded-type";
+        bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Range graph accepted incompatible decoded comparison domains");checked_domain=true;
+    }
+    check(checked_domain,"Range comparison domain graph proof was not exercised");
+
 }
 void verify_remaining_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
@@ -1449,8 +1622,8 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
     auto single = test::join_query_fixture(tables,"l","r",NativeJoinKind::Left);
     single.native_blocks[0].joins.back().condition = comparison_expression("<",
         test::query_column(single,1,"k"),test::query_column(single,2,"k"));
-    reject_changed_computation<p::SingleJoinNode>(single,tables,p::PhysicalNodeKind::SingleJoin,
-        [](auto &spec) { spec.type = p::JoinType::Right; },"Single Join type");
+    reject_changed_computation<p::PartitionedNestedLoopJoinNode>(single,tables,p::PhysicalNodeKind::PartitionedNestedLoopJoin,
+        [](auto &spec) { spec.type = p::JoinType::Inner; },"partitioned outer Join type");
     auto aggregate = aggregate_query(tables.at("l"),true);
     PhysicalBuildOptions complete; complete.state_aggregates=false;
     reject_changed_computation<p::CompleteAggregateNode>(aggregate,tables,p::PhysicalNodeKind::CompleteAggregate,
@@ -1549,7 +1722,8 @@ void verify_local_computation_contracts(const TableCatalog &tables) {
     reject_changed_computation<p::PartitionLocalNode>(query,tables,p::PhysicalNodeKind::PartitionLocal,
         [](auto &spec) { ++spec.steps[0].computation.region.value; },"local computation region",true);
     query.native_blocks[0].order = {{test::query_column(query,1,"v"),false,false}};
-    auto build = build_native_physical_query(query,tables);
+    PhysicalBuildOptions conservative;conservative.range_sort=false;
+    auto build = build_native_physical_query(query,tables,conservative);
     auto prepared = p::prepare_physical_plan(std::move(build.plan));
     auto partitions = p::lower_physical_partitions(prepared);
     bool ordered = false, filter = false, project = false;
@@ -1574,7 +1748,7 @@ void verify_local_computation_contracts(const TableCatalog &tables) {
                 spec = node.parameters(); spec.input_order[0].nulls_first = !spec.input_order[0].nulls_first;
                 forged.selected_node = std::make_shared<const p::PartitionLocalNode>(node.description(),std::move(spec));
                 reject(forged);
-                spec = node.parameters(); spec.input_order.clear();
+                spec = node.parameters(); spec.input_order.clear(); spec.partitioned_order=false;
                 auto description = node.description();
                 description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
                 forged.selected_node = std::make_shared<const p::PartitionLocalNode>(std::move(description),std::move(spec));
@@ -1988,11 +2162,14 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     limit.native_blocks[0].limit = 2;
     limit.native_blocks[0].offset = 1;
     reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { spec.limit = 3; },"Limit count");
-    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { ++spec.offset; },"Limit offset");
-    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { spec.role = p::SliceRole::LocalCandidate; },"Limit role");
+        [](auto &spec) { ++*spec.limit; },"Limit count");
+    auto offset_only=limit; offset_only.native_blocks[0].limit.reset();
+    reject_changed_computation<p::OffsetNode>(offset_only,tables,p::PhysicalNodeKind::Offset,
+        [](auto &spec) { ++spec.offset; },"Offset bound");
+    reject_changed_computation<p::OffsetNode>(offset_only,tables,p::PhysicalNodeKind::Offset,
+        [](auto &spec) { spec.role=static_cast<p::OffsetPhase>(99); },"Offset phase",true,{},"invalid Offset phase");
+    reject_changed_computation<p::OffsetNode>(offset_only,tables,p::PhysicalNodeKind::Offset,
+        [](auto &spec) { ++spec.computation.region.value; },"Offset region",true);
     reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
         [](auto &spec, const p::NodeDescription &description) {
             const auto &input = description.inputs.front();
@@ -2050,6 +2227,10 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
             const auto &input = description.inputs.front();
             spec.keys = {{input.producer,1,input.columns[1].value}};
         },"OrderedDistinct key");
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec) { ++spec.buckets; },"OrderedDistinct bucket domain");
+    reject_changed_computation<p::OrderedDistinctNode>(ordered_distinct,tables,p::PhysicalNodeKind::OrderedDistinct,
+        [](auto &spec) { spec.hash->algorithm="changed"; },"OrderedDistinct hash contract");
     auto set = test::scan_query_fixture("l",tables.at("l"));
     NativeQueryBlock operation;
     operation.kind = NativeQueryKind::IntersectAll; operation.left = 1; operation.right = 2;
@@ -2101,7 +2282,8 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
 
 
     for (const auto &query : {sort,limit,window,distinct,ordered_distinct,set}) {
-        auto build = build_native_physical_query(query,tables);
+        PhysicalBuildOptions conservative; conservative.range_sort=false;
+        auto build = build_native_physical_query(query,tables,conservative);
         std::map<p::NodeId,p::OutputRef> original_inputs;
         for (const auto &entry : build.plan.plan().nodes())
             if (entry.second->kind() == p::PhysicalNodeKind::Sort ||

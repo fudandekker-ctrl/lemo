@@ -21,6 +21,7 @@ NativeLogicalPlan native_plan(duckdb::unique_ptr<duckdb::LogicalOperator>, const
 // Query identity and frozen Region mutation are available only through these
 // operations. Builders cannot inspect the Session or mutate its maps/counters.
 struct RegionBuildServices {
+    // Construct the final relational consumer without selecting partial phases again.
     std::function<physical::NodeId()> node_id;
     std::function<physical::ValueId()> value_id;
     std::function<physical::RegionRef()> region_id;
@@ -30,6 +31,7 @@ struct RegionBuildServices {
     std::function<physical::OutputRef(duckdb::LogicalOperator &, physical::DraftPhysicalPlan &, std::vector<uint32_t>)> build;
     std::function<physical::PhysicalValueRef(const duckdb::Expression &, duckdb::LogicalOperator &,
         physical::OutputRef, const physical::DraftPhysicalPlan &)> value_ref;
+    std::function<physical::OutputRef(duckdb::LogicalOperator &, const std::vector<physical::OutputRef> &, physical::DraftPhysicalPlan &, const std::vector<uint32_t> &)> relational;
 };
 struct RangeBuildContext {
     duckdb::Connection &connection;
@@ -50,7 +52,7 @@ struct AggregateBuildContext {
 bool state_aggregate_eligible(const duckdb::LogicalAggregate &);
 bool state_aggregate_subtree_eligible(const duckdb::LogicalOperator &);
 std::optional<physical::OutputRef> build_range_sort(RangeBuildContext &, duckdb::LogicalOperator &,
-    physical::DraftPhysicalPlan &, const std::vector<uint32_t> &);
+    physical::DraftPhysicalPlan &, const std::vector<uint32_t> &, std::optional<physical::OutputRef> existing_data = {});
 std::optional<physical::OutputRef> build_state_aggregate(AggregateBuildContext &, duckdb::LogicalOperator &,
     physical::DraftPhysicalPlan &, const std::vector<uint32_t> &);
 struct SharedBuildContext {

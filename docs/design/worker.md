@@ -6,7 +6,7 @@ Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与
 
 ## Worker 内部职责与依赖边界
 
-按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；除下述结果保留切片外，`WorkerServer::Impl` 仍组合其中多项职责，不能把目标表视为全部完成。
+按状态所有权划分模块，不要求拆成独立进程、端口或公开构建库。目标边界如下；结果保留、资源配置和 Task/Attempt 状态管理已分别拥有独立组件，`WorkerServer::Impl` 仍承担执行驱动、普通产物清理等组合职责，不能把目标表视为全部完成。
 
 | 职责 | 拥有的状态与决策 | 交接约束 |
 |---|---|---|
@@ -18,11 +18,11 @@ Worker 只执行 master 下发的 NativeTaskFragment 任务；输入、计算与
 | Task/Attempt 运行时 | 请求去重、本地队列、执行驱动、取消、状态回执与普通产物持有 | 不承担 master 的跨节点调度；计算退出、产物退出、回执退出分别推进 |
 | 执行适配 | 将固定输入与 NativeTaskFragment 交给 DuckDB，连接原生批次输出 | 任务执行和结果读取可共用实例入口，数据服务不通过 Task 管理器反向取得 engine |
 
-第一片实现是内部 `worker_detail::ResultStore`：独立拥有已交付结果的文件、租约期限、保留容量、游标身份和回收重试。网络层保留 incarnation、请求大小和协议对象转换；结果模块不依赖 gRPC 请求、响应或上下文，也不查看 Attempt 回执。
+已交付结果由内部 `worker_detail::ResultStore` 管理：独立拥有已交付结果的文件、租约期限、保留容量、游标身份和回收重试。网络层保留 incarnation、请求大小和协议对象转换；结果模块不依赖 gRPC 请求、响应或上下文，也不查看 Attempt 回执。
 
 保留新结果时，Task 所有者在已有状态锁内核验成功 Attempt 与完整 manifest，交出 `ResultSource`。该句柄持有源文件读者资格，提供锁外取消检查与锁内身份复核；结果模块完成摘要检查和硬链接/段提取后，在状态锁外销毁句柄。重复 hold 先核验既有租约，故普通 Task 已回收仍可重放成功 hold。已交付结果不随普通 Query 关闭或注册退役撤销。
 
-本切片借用原 Worker 状态锁与清理互斥量，保留原维护线程和停止顺序；不同时重写锁模型。释放先撤销新传输读取，再等待既有传输读者退出，关闭游标并删除文件；删除失败保留记录与额度。游标打开及关闭均在状态锁外进行。资源配置、Attempt 管理与其余数据服务的进一步拆分仍未实施。
+结果保留借用原 Worker 状态锁与清理互斥量，保留原维护线程和停止顺序；不同时重写锁模型。释放先撤销新传输读取，再等待既有传输读者退出，关闭游标并删除文件；删除失败保留记录与额度。游标打开及关闭均在状态锁外进行。资源配置与 Attempt 状态管理的边界分别见[资源配置控制器](#资源配置控制器的实现边界)和[Task/Attempt 运行时](#taskattempt-运行时与普通产物的交接)；普通产物清理、执行驱动及其余数据服务仍由原组合层协作。
 
 源码依据为固定 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockInfoManager.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockInfoManager.scala) 的 `lockForReading/lockForWriting/removeBlock` 和 [BlockInfoManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockInfoManagerSuite.scala) 的读者阻止写者、移除须持写锁断言，以及 [TaskResultGetter.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 的间接结果获取、丢失处理和消费后删除。保留读者退出先于删除、结果载荷独立持有的约束；cspark 延续原显式租约、Parquet 文件和有界批次协议，不复制 JVM 锁、线程池或结果序列化。未执行上游测试。
 
@@ -59,6 +59,9 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 任务的整文件集合逐文件检查物理列名、顺序和类型后，使用一个 DuckDB 原生多文件扫描节点；严格 Schema 检查不要求将执行计划展开为逐文件 UNION。重复路径保留袋语义，空文件及 NULL 由原生读取处理。范围及混合输入仍按每个绑定的文件内行号独立过滤，必要时以平衡 UNION ALL 合并，不能按文件名合并重复路径的不同范围。辅助行号与真实源列冲突时拒绝，不隐藏源列。物理规划继续拥有文件集合与范围分区，Worker 不重新划分全局输入域。实现及实测边界见 [SF10 验证记录](../work-items/tpcds99-sf10-main-20261029.md)。
 
 文件绑定阶段保留完整物理 Schema 预检：后续文件的列名、顺序或类型错误必须在交付结果前失败。单文件复用已绑定的逻辑扫描，多文件保留一个原生集合扫描，避免关系构造时隐式绑定和输入替换时重复绑定。私有状态扫描缓存已验证的原生绑定模板，每次执行复制绑定数据，不能共享 Reader 游标；元数据校验不改为逐行预检。因此多文件仍需完成 Schema 预检，不承诺消除所有首批等待。依据固定 DuckDB v2.0.0 的 `TableFunctionRelation`、`MultiFileBindData::Copy` 和 Parquet 绑定 Schema 测试；保留 cspark 更严格的完整 Schema 契约，未执行上游测试。
+
+私有文件扫描的运行时代理声明原生 `filter_prune`，分别按 Parquet 实际保留的扫描投影和代理请求的输出投影构造存储列、decoder 映射及最终引用；即使全列保留，输出重排也不能误用为扫描顺序；过滤列不能占据另一列的输出位置。私有值上的过滤仍在恢复原生类型后执行，不把 HUGEINT 条件交给 UUID 载体比较。完整元数据与 Schema 先验仍在裁列前完成，预检及已验证绑定复用不改变。实际核对固定 DuckDB v2.0.0 的 `remove_unused_columns.cpp`、`plan_get.cpp`、`MultiFileFunction::InitializeDecodeChunk/MultiFileInitGlobal` 和 `test/optimizer/pushdown/type_pushdown_projection_index.test`；采用原生过滤列裁剪和投影位置合同，未运行上游套件。
+
 
 完整执行计划检查属于计划建立、接收和修订边界。运行中的 Stage 完成基于本阶段有效 Task Attempt 的输出登记、齐备性和统计，不因完成事件重查整份查询计划或重新证明上游计算正确。物化状态持有隔离于调用方可变引用的计划定义；修订必须通过既有声明变更和有效输出契约后才能安装。读取失败、输出失效及 Attempt 选择继续由原有调度与 Shuffle 权威处理。
 
@@ -104,7 +107,20 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 #### Attempt 的本地执行与退出
 
-WorkerServer 拥有请求去重、排队与候选发布；WorkerNode 提供实例与连接，Task 执行适配只处理本次固定工作。不能以一个 DuckDB 连接的生命周期代替整个 Attempt。
+#### Task/Attempt 运行时与普通产物的交接
+
+`worker_detail::TaskRuntime` 属于 `cspark_worker`，拥有精确去重回执、已接纳的排队/运行账本、本地队列、状态转换、取消与查询关闭标记。所有操作继续由原 Worker 状态锁串行化；运行时不新增锁、线程、全局调度器或资源额度。网络入口先验收并编码同一 owned 请求，再将资源配置可用性、有效槽位、版本和注册围栏快照在同一状态锁内交给运行时完成准入。相同 canonical 的重放不重复入队，也不重新申请容量；身份内容冲突仍拒绝。资源配置控制器只读已接纳账本的排空条件。
+
+接纳、实际派发和退出分别推进：派发才增加执行计数；运行中取消只标记并中断对应连接，计算及辅助 I/O 退出后才释放执行占用。取消先于提交的标记仍保留原 120 秒窗口，预取消任务建立 cancelled 回执但不占槽或入队。CancelTask 不改写已发布成功；显式 Query 关闭和注册退役仍可标记其普通产物不可继续保留，终态本身不回退。服务侧状态通知沿原时点发出，继续共用 inventory/status 观察序号，运行时不建立第二条序号或状态通道。
+
+`AttemptArtifacts` 独立描述普通文件、输出元数据、元信息读者及暂存持有。运行时在执行退出或队列取消时请求清理；原 Worker 维护线程仍通过 CleanupClaim 在状态锁内撤销新读者、非阻塞取得清理资格，锁外进行缓存回收和文件 I/O。执行槽、文件/预算和去重回执分别退出：文件删除失败或读者未排空时保留产物记录及额度；仅普通产物确认退出后，清理所有者才调用运行时的回执回收接口。查询关闭在全部普通产物及缓存排空后确认完成，取消标记过期不能丢弃正在进行的清理责任。已交付结果继续由 ResultStore 独立持有，不随普通 Attempt 的执行占用一起释放。
+
+本切片将队列状态收归运行时，但执行线程的创建、等待、执行适配及 join 次序保留在 Worker 组合层。DuckDB 仍拥有局部计算与资源；未添加 Task 数据编码或新的物化边界。
+
+上游核对为 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Executor.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/executor/Executor.scala)：launchTask 登记 runningTasks、消费 killMarks，killTask 处理先到取消，TaskRunner.run 的 finally 退出运行登记；并阅读 [ExecutorSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 中取消/FetchFailure 竞态与 numRunningTasks 退出、RUNNING→KILLED/FAILED 通知断言。采用运行登记随执行退出、取消覆盖提交竞态的约束；保留 cspark 已有精确 canonical 回执、120 秒标记、显式关闭与独立清理机制，不复制 Spark 的 10 秒 TTL、JVM 线程池或 TaskReaper。未运行上游套件。
+
+
+TaskRuntime 拥有请求去重、排队和状态转换，WorkerServer 驱动执行及候选发布；WorkerNode 提供实例与连接，Task 执行适配只处理本次固定工作。不能以一个 DuckDB 连接的生命周期代替整个 Attempt。
 
 | 阶段 | 持有与退出约束 |
 |---|---|
@@ -122,7 +138,8 @@ Worker 先准备完整文件输入，再开启计算连接；下载与计算阶�
 
 ```mermaid
 flowchart TD
-    S[WorkerServer：去重 / 排队 / 取消围栏] --> I[输入缓存 / ShuffleReader / 暂存与读取许可]
+    S[WorkerServer：接入 / 执行驱动 / 生命周期] --> A[TaskRuntime：去重 / 准入 / 排队 / 状态与取消]
+    A --> I[输入缓存 / ShuffleReader / 暂存与读取许可]
     I --> N[WorkerNode：实例选择与独立任务连接]
     N --> T[execute_task：Attempt 私有目录与完整清单]
     T --> F[execute_fragment：逐输出端口组织执行]
@@ -136,7 +153,8 @@ flowchart TD
 
 | 组件与源码 | 持有的状态与交接 |
 |---|---|
-| [WorkerServer](../../src/worker/server.cpp) | Entry 保存规范请求、状态、取消、活动占用、连接及输入/输出持有；执行调用线程从本地队列取工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
+| [TaskRuntime](../../src/worker/task_runtime.cpp) | 保存规范请求回执、准入账本、队列和状态；普通产物通过独立 AttemptArtifacts 记录交接，不以连接退出代替产物清理 |
+| [WorkerServer](../../src/worker/server.cpp) | 组合接入、执行驱动和清理；执行线程通过运行时取得工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
 | [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；所有 Task 连接使用同一实例。它不重新选择分布式目标 |
 | [execute_task](../../src/worker/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
 | [execute_fragment](../../src/worker/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
@@ -223,6 +241,19 @@ Registry 的未知占用规则针对当前有效成员域：成员仍有效但�
 
 <a id="51-资源管理的范围与状态归属"></a>
 ### 资源管理的范围与状态归属
+
+
+#### 资源配置控制器的实现边界
+
+`worker_detail::ResourceConfiguration`（`cspark_worker` 内部）拥有有效/目标配置、配置版本、Master 确认状态、更新请求去重及磁盘回执，以及原有资源更新线程。`WorkerServer` 只转换请求、组装依赖和按既定顺序停止；不再修改资源状态字段。控制器不拥有 Task 队列、Attempt 容器、执行实例或数据模块的预算。
+
+Task 运行时通过状态锁内的排空谓词与线程增长入口交接；WorkerNode 通过锁外配置入口应用引擎参数。准入在同一 Worker 状态锁内读取控制器的可用性、有效槽位和版本，并登记 Attempt；有效槽位从已发布配置读取，不另设可偏离的容量副本。Master 的跨节点预留账本保持原所有者。
+
+锁与线程顺序保持既有合同：配置请求先取得独立请求串行锁，再短暂取得 Worker 状态锁；等待旧资源线程 join 时不持有状态锁。仅线程预算变化进入 draining；受集群管理时先等待 Master 确认同一更新请求，再等待已接纳 Attempt 排空。条件等待释放状态锁，配置及回滚调用也在锁外进行；线程增长、持久化完成后的状态发布和准入快照交接仍在原状态锁内。持久化失败不能发布新有效版本，回滚成功为 failed，回滚失败为 unavailable；状态、请求回执、重启恢复和错误文本沿原实现。
+
+停止仍由 Worker 设置共享停止标志并唤醒等待；传输排空后在状态锁外 join 控制器的原更新线程，再 join Task 执行线程。共享互斥量、条件变量、Task 状态和 WorkerNode 均须活到该线程退出。控制器不增加后台线程、独立状态锁、资源策略或进程硬隔离。
+
+上游边界核对采用 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoarseGrainedExecutorBackend.scala`（RegisteredExecutor、LaunchTask、Shutdown）及同版本 `CoarseGrainedExecutorBackendSuite.scala` 的资源解析和不足拒绝测试：服务接入、Task 执行和资源描述分别交接，退出不能在 RPC 回调内等待自身传输关闭。上述源码没有被用来宣称已迁移在线配置事务；本切片保留 cspark 原配置回执、版本和回滚机制，不引入 Spark 进程布局或资源插件。DuckDB 配置继续沿既有 WorkerNode→DuckDBInstance 路径，未修改其局部线程、内存、spill 或计算机制。另核对固定 DuckDB v2.0.0 源码归档中的 `src/parallel/task_scheduler.cpp` 的 `SetThreads/SetThreadsInternal` 及 `test/sql/settings/setting_threads.test`，确认线程设置继续由引擎入口处理；不将这些设置测试当作 cspark 配置事务或回滚的证明。未执行上游套件。
 
 本节定义目标设计，不代表两种策略、配置更新接口或在线调整已经实现；当前实现与使用见[Worker 说明](../guides/deployment/worker.md#资源策略与在线管理)。资源管理面向 master 已分配的 Task/Attempt，不决定 SQL 能力、Stage 划分或 Shuffle 分区与写出算法。
 

@@ -55,6 +55,28 @@ void native_type_boundaries() {
         check(node.outputs()[0].columns[0].type == type, "physical plan narrowed native type");
         rejects([&] { p::physical_wire_schema(fields); }, "unsupported materialized type accepted");
     }
+    // Private order keys require an exact decoded integer type, not merely a
+    // BLOB role or a free-form comparison-domain string.
+    for (const auto type : {duckdb::LogicalType::HUGEINT, duckdb::LogicalType::UHUGEINT}) {
+        p::ComparisonSemantics proof; proof.domain = "typed-private-order"; proof.decoded_type = type;
+        p::Columns input{{p::ValueId(1),"wide",duckdb::LogicalType::BLOB,true,p::ValueRole::NativeValue,proof}};
+        p::InputPort port; port.producer = {p::NodeId(1),0}; port.columns = input;
+        port.bindings = {{0,0,p::ValueId(1)}};
+        p::NodeDescription node{p::NodeId(2),{port},{{0,p::DatasetId(2),input}},{},{}};
+        p::OrderSpec order; order.keys = {{{port.producer,0,p::ValueId(1)},false,false,proof}};
+        (void)p::SortNode(node,order);
+        auto missing = node; missing.inputs[0].columns[0].comparison.decoded_type.reset();
+        rejects([&]{(void)p::SortNode(missing,order);},"private order accepted missing proof");
+        auto wrong = order; wrong.keys[0].comparison.decoded_type = duckdb::LogicalType::BIGINT;
+        rejects([&]{(void)p::SortNode(node,wrong);},"private order accepted changed type");
+        auto blob = node; blob.inputs[0].columns[0].role = p::ValueRole::Business;
+        rejects([&]{(void)p::SortNode(blob,order);},"business BLOB accepted a decoded private type");
+        auto state = node; state.inputs[0].columns[0].role = p::ValueRole::AggregateState;
+        rejects([&]{(void)p::SortNode(state,order);},"state accepted as order key");
+        auto other = node; other.inputs[0].columns[0].comparison.decoded_type = duckdb::LogicalType::STRUCT({{"x",duckdb::LogicalType::BIGINT}});
+        auto other_order = order; other_order.keys[0].comparison = other.inputs[0].columns[0].comparison;
+        rejects([&]{(void)p::SortNode(other,other_order);},"private struct accepted as order key");
+    }
     p::Columns fields{{p::ValueId(1),"unknown",duckdb::LogicalTypeId::ANY,true,p::ValueRole::Business,{}}};
     p::NodeDescription description{p::NodeId(1),{},{{0,p::DatasetId(1),fields}},{},{}};
     rejects([&] { p::EmptyNode node(description,{}); }, "incomplete physical type accepted");
@@ -509,6 +531,12 @@ void retained_hash_contract() {
     p::InputPort port;port.port=0;port.producer={p::NodeId(1),0};
     port.columns={fields[0],columns(2,true)[0]};port.bindings={{0,0,p::ValueId(1)},{1,1,p::ValueId(2)}};
     p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),retained}},{region},{}};
+    auto sorted=description;sorted.outputs.front().columns=port.columns;
+    p::OrderSpec sort_spec{{{{port.producer,0,p::ValueId(1)},false,false,fields[0].comparison}},p::OrderScope::PartitionLocal};
+    p::SortNode local_sort(sorted,sort_spec);
+    const auto sorted_properties=local_sort.derive_output_properties({{0,input}}).at(0);
+    check(sorted_properties.partitioning.kind==p::PartitioningKind::Hash && sorted_properties.partitioning.partitions==3 &&
+        sorted_properties.partitioning.keys.front().value==p::ValueId(1),"local Sort erased an established Hash domain");
     p::LocalRegionSpec spec;spec.steps={{p::LocalStepKind::Project,region}};
     p::PartitionLocalNode project(description,spec);
     auto output=project.derive_output_properties({{0,input}}).at(0);

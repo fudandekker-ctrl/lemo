@@ -2,6 +2,16 @@
 from decimal import Decimal
 
 def run_joins(*, assert_composition, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
+    for join_type in ['LEFT', 'RIGHT', 'FULL']:
+        for predicate in ['l.user_id<r.user_id', 'l.user_id<r.user_id OR l.amount=r.amount']:
+            body=('SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.native_values l '
+                  +join_type+' JOIN business.orders r ON '+predicate)
+            assert numeric_bag(query(body))==numeric_bag(native_expected(body).elements()),body
+            distributed_explain(body)
+    for predicate in ['EXISTS', 'NOT EXISTS']:
+        body=('SELECT l.user_id,l.amount FROM business.native_values l WHERE '+predicate+
+              ' (SELECT 1 FROM business.orders r WHERE l.user_id<r.user_id)')
+        assert numeric_bag(query(body))==numeric_bag(native_expected(body).elements()),body
     left_from=' FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id'
     left_cases=[
         'SELECT l.user_id,l.amount,r.user_id,r.amount'+left_from,

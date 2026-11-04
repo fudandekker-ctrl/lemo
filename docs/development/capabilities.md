@@ -19,14 +19,16 @@
 | Scan / Filter / Project / Empty / VALUES | 固定来源及完整列绑定；typed empty 零行、无源 seed 仅一次，VALUES 保留行袋与共同类型。内部零列关系以 RowWitness 保护行数，公开零列仍拒绝 | `physical.cpp::source/local/build/extended`、`query.cpp::composition_query` |
 | Hash Join | 从真实 LP 选择首个可支持的同型直接等值或 NOT DISTINCT 键分桶；完整残余谓词继续执行。所选 Inner/Outer/Semi/Anti 仍分别接受原生类型与输入域核验，不声称复合分发键 | `physical.cpp::relational` |
 | Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、`optimizer/broadcast.cpp::select_broadcast_join/optimize_physical_plan` |
-| 非等值 / Cross / Any Join | 普通纯 comparison 非等值 Inner 使用左流分区、右完整复制；无合格分区规格的形态使用显式完整域 SingleJoin。该节点不提供 Outer 非等值分区算法或通用失败后备 | `physical.cpp::relational/extended` |
+| 非等值 / Cross / Any Join | 确定性 comparison / Any 的 Inner、Left、Right、Semi/Anti 与 Cross 使用保留侧流分区、另一侧完整复制；Full 非等值/Any 分解为共享已求值输入的 Left 与反向 Anti，再 UnionAll。易变/副作用及未证明形态保留完整域，不提供失败后备 | `physical.cpp::relational/extended` |
 | 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
-| 默认 Partial / Merge / Final | `state_aggregates` 默认为 true；支持的普通聚合选择状态拆分，不支持的聚合保留原完整执行路径；显式关闭仍生成合法保守计划。DuckDB 自身关系改写另按真实 LP 承接；低压缩率退避与 CBO 未实现 | `physical_aggregate.cpp`、`NativePlanningOptions` |
+| 显式 Partial / Merge / Final | `state_aggregates` 默认 true；按原生状态类型/合并及序列化回调证明选择 map Partial 和组内合并/Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete。只有键的 GROUP BY 使用局部分组及完整组归并；全局聚合只收集局部状态 | `physical_aggregate.cpp`、`NativePlanningOptions` |
+| DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 在物化目标键及比较域证明成立时按首键聚集完整组，由原生 ordered FIRST 选行；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
+| Sort / TopN / Limit / Offset | 终端完整排序默认使用分区极值摘要、Range Shuffle、桶内完整排序及桶序交付；未证明的中间形态保留 Single；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 保留完整 Global；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
+| Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。全输入累加序号、动态/相关参数及未知来源仍守既有资格；不增加一般 table function/SRF 准入 | `physical_generator.inc`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
+| Limit/Offset | 常量有限 N 使用各分区 N+offset 候选，完整全局消费后只执行一次 offset；排序候选保留全部原排序键。OFFSET-only 使用同一物化数据的分区计数前缀和局部截断，有序消费须证明完整 Range 顺序；动态/百分比和未证明求值域仍完整消费，非所有原始数据均可提前求值 | `physical.cpp::build_distributed_limit`、`physical_offset.inc`、`physical_closed.cpp` |
+| Range Sort | 终端及中间排序共用分布式路径；有序 Project/Filter 保留实际布局和键。`range_sort` 编译 API 默认 true；首键范围分发、桶内完整多键排序，支持隐藏键；仅 Gather 每个原分区的一行极值摘要。关闭保留合法 Single；极值路由不承诺均衡。私有宽整数按原生类型排序，codec 范围图须通过独立格式33/Task43证明 | `physical_range.cpp`、`NativePlanningOptions` |
 | GroupingSets / ROLLUP / CUBE | PG 保存展开集合与 GROUPING；优化后仍有多集合内核时走专用完整输入区域，已展开的 CTE/状态/Union 走普通节点。输入闭合、重复集合、合成 NULL 和私有状态须通过证明，非任意来源通用接入 | `plan_adapter.c`、`physical.cpp`、`physical_closed.cpp` |
-| DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 保留完整域和选行排序；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
-| Sort / TopN / Limit / Offset | 普通全局排序与 TopN 使用完整 Single；PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
-| Range Sort | `range_sort` 编译 API 显式启用既有单键 min/max、路由和末端桶内排序；默认 false，要求支持的可见键及末端形态，不是自动 Range 或采样均衡策略 | `physical_range.cpp`、`NativePlanningOptions` |
 | Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 在物化分区首键及传输边界的证明下使用 Hash 完整组分布，桶内排序/帧由 DuckDB 执行；无分区键或证明不足保留 Single。内部宽值仅作为格式29/Task39的无损载荷，不取得任意私有类型 Hash 能力 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window.cpp` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_closed.cpp`、`physical_shared.cpp` |
@@ -52,6 +54,8 @@
 源码：[内核规则映射](../../src/native_planning/optimizer.cpp)、[独立初始选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[统一编译及组合开关](../../src/cli/sql_execution.cpp)、[当前 AQE 选择器](../../src/master/planning/dataset.cpp)、[Coordinator 激活](../../src/master/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本次未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
 
 ## 支持范围与源码坐标
+
+集中执行的剩余范围及通用补齐边界见[完整输入域清单](../design/physical-plan.md#remaining-complete-domains)。这里的分区 Join 仍要求完整复制一侧，不代表两侧都按块对分发或已解决广播容量问题。
 
 固定依赖为 DuckDB 2.0.0、PostgreSQL 17.4；Spark 4.0.1 是分布式机制的源码参考。以下为当前名称/描述门禁，参数类型仍由 PG 接入、固定 Binder、公共边界与实际片段共同校验；不是任意重载或组合已验证的承诺。
 

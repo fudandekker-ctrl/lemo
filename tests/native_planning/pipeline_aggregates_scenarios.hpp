@@ -38,15 +38,22 @@ std::vector<Scenario> make_pipeline_aggregates_scenarios(const TableCatalog &tab
             NativePlanningOptions options;
             options.optimizer.rules[NativeOptimizerRule::DistributedGroupingSets] = independent;
             if (independent) {
-                PhysicalBuildOptions build_options; build_options.optimizer = options.optimizer;
-                // Isolate the GroupingSets rewrite proof from optional ordinary phases.
-                build_options.state_aggregates=false;
-                const auto built = build_native_physical_query(query, tables, build_options);
-                for (const auto &entry : built.plan.plan().nodes())
-                    for (const auto &output : entry.second->outputs())
-                        for (const auto &column : output.columns)
-                            check(column.role != physical::ValueRole::AggregateState,
-                                "independent grouping sets retained a cascade state edge");
+                for(bool partial:{false,true}) {
+                    PhysicalBuildOptions build_options; build_options.optimizer = options.optimizer;
+                    build_options.state_aggregates=partial;
+                    const auto built = build_native_physical_query(query, tables, build_options);
+                    bool map=false;
+                    for (const auto &entry : built.plan.plan().nodes()) {
+                        const auto kind=entry.second->kind();
+                        map |= kind==physical::PhysicalNodeKind::PartialAggregate;
+                        for (const auto &output : entry.second->outputs())for (const auto &column : output.columns)
+                            if(column.role==physical::ValueRole::AggregateState)
+                                check(partial && (kind==physical::PhysicalNodeKind::PartialAggregate ||
+                                    kind==physical::PhysicalNodeKind::MergeAggregate),
+                                    "independent grouping sets retained a cascade state edge");
+                    }
+                    if(partial && source=="l")check(map,"independent grouping branches lost their map aggregation");
+                }
             }
             const auto input = source == "allnull" ? "read_parquet(" + sql_string(allnull.string()) + ")" :
                 source == "empty" ? "(SELECT * FROM " + left + " WHERE false) e" : left;

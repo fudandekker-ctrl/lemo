@@ -29,8 +29,8 @@ struct NativePlanningOptions {
     bool exchange_reuse = true;
     bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
-    bool range_sort = false; // Explicit ExistingNativeRangeV1 selection.
-    bool state_aggregates = true; // Select supported Partial/Merge/Final; otherwise keep complete aggregation.
+    bool range_sort = true; // Distributed terminal ORDER BY when the native proof is available.
+    bool state_aggregates = true; // Select proven Partial/Merge/Final; otherwise retain Complete.
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
 };
 } // namespace cspark
