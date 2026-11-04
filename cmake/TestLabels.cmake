@@ -16,6 +16,7 @@ cspark_label_tests(ut
   task_protocol log_record
 )
 cspark_label_tests(it
+  shuffle_io_measurement
   native_join_choice_audit
   native_physical_reuse native_physical_adaptive native_physical_skew
   native_physical_optimizations
@@ -71,6 +72,7 @@ cspark_label_tests(master
   result_cursor scheduler_retry scheduler_scale stage_statistics
 )
 cspark_label_tests(worker
+  shuffle_io_measurement
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types
