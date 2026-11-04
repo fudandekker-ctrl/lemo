@@ -28,6 +28,7 @@ struct LowerContext : VisitContext {
         PhysicalRDD rdd; rdd.id = RddId(next_rdd++); rdd.output = {node.id(), output.port}; rdd.dataset = output.dataset;
         rdd.concatenated_inputs = node.kind() == PhysicalNodeKind::UnionAll &&
             !shared_union_partition_domain(prepared,graph,node);
+        rdd.partition_local_union = node.kind()==PhysicalNodeKind::UnionAll && !rdd.concatenated_inputs;
         rdd.partitions = std::move(domain); rdd.source = source; rdd.source_partitions = std::move(splits);
         for (const auto &input : node.inputs()) {
             PhysicalRDDDependency dependency;
@@ -138,7 +139,10 @@ public:
     void visit(const UnionAllNode &node, VisitContext &context) override {
         auto &c = get(context);
         if(shared_union_partition_domain(c.prepared,c.graph,node)) {
-            c.add(node,c.parent(node).partitions);return;
+            size_t largest=0;
+            for(size_t side=1;side<node.inputs().size();++side)
+                if(c.parent(node,side).partitions.size()>c.parent(node,largest).partitions.size())largest=side;
+            c.add(node,c.parent(node,largest).partitions);return;
         }
         size_t count = 0;
         for (size_t side = 0; side < node.inputs().size(); ++side) count += c.parent(node, side).partitions.size();

@@ -478,7 +478,7 @@ ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选
 
 scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
 
-UnionLocal 可读取独立 Source，或经过完整任务域/同 Task ID/单父分区证明的 Narrow 输入；后者用于共享祖先的逐分区 Union。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
+UnionLocal 可读取独立 Source，或经过完整父任务域覆盖/同 Task ID/单父分区证明的 Narrow 输入；后者用于含共享引用的逐分区 Union；父域可为输出域的子集，缺失分支显式使用带类型的空 Source，不能伪造父块或复制父求值。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
 
 ExecutionPlan 不接纳 read_group、Shuffle／Gather，也不据此接通任意共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。同域共享 Union 使用逐分区对应；其余 Union 保留逐分支拼域，Task 变体和恢复权威保持既有合同。
 

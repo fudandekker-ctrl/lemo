@@ -43,6 +43,7 @@ struct PhysicalRDD {
     DatasetId dataset;
     std::vector<uint32_t> partitions;
     bool concatenated_inputs = false; // UnionAll: ordered branch domains, not same-ID narrow reads.
+    bool partition_local_union = false; // Same-ID narrow Union; absent branch partitions are typed empty inputs.
     std::optional<SourceId> source;
     std::vector<PhysicalSourcePartition> source_partitions;
     std::vector<PhysicalRDDDependency> inputs;
@@ -54,7 +55,7 @@ struct PhysicalRDDGraph {
     std::map<OutputRef, RddId> outputs;
     RddId result;
 };
-// A shared producer and unchanged narrow partition domain prove local Union alignment.
+// Shared narrow Union alignment retains parent IDs in a complete containing domain.
 bool shared_union_partition_domain(const PreparedPhysicalPlan &, const PhysicalRDDGraph &, const PhysicalNode &);
 struct PhysicalPartitionRead {
     uint32_t partition = 0; // producer partition (Shuffle map partition for Hash).
