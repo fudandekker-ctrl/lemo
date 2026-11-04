@@ -96,6 +96,21 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+// Bounded background fetch with per-block readiness. Readers may proceed after
+// their selected block is verified; finish joins and checks all selected inputs
+// before publishing any output. Destruction cancels and drains outstanding IO.
+class ShufflePrefetch {
+public:
+    ShufflePrefetch(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
+        std::function<void()> check_cancelled);
+    ~ShufflePrefetch();
+    void wait(uint32_t input) const;
+    void finish();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // The existing file backend: primary then mirror, full immutable files. The same
 // URI/empty storage bindings bypass this adapter.
 class ShuffleReader {

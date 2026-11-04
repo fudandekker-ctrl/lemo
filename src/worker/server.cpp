@@ -974,7 +974,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         block->read_failed=[weak_inputs,index](const std::string &message) {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                         };
-                        const auto actual=fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel);
+                        const auto actual=block->local.sha256.empty() ?
+                            fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel) :
+                            FileFingerprint{block->bytes,block->local.sha256};
                         if(actual.bytes!=source.bytes || actual.sha256!=digest->second)
                             throw FetchFailure(index,"local Shuffle input digest differs from selected output");
                         runtime_inputs->add(index,block);cached_inputs.insert(index);
@@ -1051,9 +1053,22 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
                 digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
         }
-        {
-            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, {});
+        // Register every remote block before native binding. A file open waits
+        // for that block, not the whole Task's input set. Keep the downloader
+        // before execution handles and after InputCleanup in lifetime order.
+        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs=memory_inputs;
+        for(const auto &read:reads)if(!read.memory) {
+            auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
+            block->local.file=read.destination;block->check_cancelled=check_input;
+            block->read_failed=[weak_inputs,index=read.input](const std::string &message) {
+                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+            };
+            runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
         }
+        auto prefetch=std::make_shared<ShufflePrefetch>(std::move(reads),read_budget,check_cancel);
+        for(const auto &input:pending_inputs)input.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(prefetch),index=input.first] {
+            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
+        };
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1075,8 +1090,16 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         std::vector<std::string> written_hashes;
         std::vector<MaterializedShuffleBlock> written_blocks;
         {
-            node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
-                output_mode==MaterializedShuffleMode::Consolidated,&written_blocks);
+            try {
+                node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
+                    output_mode==MaterializedShuffleMode::Consolidated,&written_blocks);
+            } catch(...) {
+                // A selected-block fetch failure keeps its recovery identity,
+                // even if native binding reported a secondary file error.
+                const auto execution_error=std::current_exception();
+                check_cancel();prefetch->finish();std::rethrow_exception(execution_error);
+            }
+            prefetch->finish();
         }
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
         validate_result_layout(spec,result);
@@ -1093,7 +1116,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 auto &file = result.outputs[i];
                 const auto object = key + output_suffix(file.port, file.partition);
                 artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context});
+                    blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,entry->log_context,blocks[i].sha256});
                 file.path = fs::path("/objects") / object;
             }
             transport.publish_segments(artifacts);

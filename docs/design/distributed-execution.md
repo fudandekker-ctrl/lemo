@@ -117,7 +117,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
 | 块数量与请求放大 | 每生产 Task 的每桶是独立完整 Parquet 块，含空桶文件；Consolidated 只减少物理文件数，仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及绑定/解码耗时；range 解析还会构造完整块结果集合 |
-| 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用原文件或精确容器段；完整广播统一经过对象接收/共享路径，当前同 Worker 广播也可能复制；远端优先内存、容量不足落盘。任务只为磁盘私有输入预留整批字节，全部输入准备完成后才打开执行器 | 同机网络/磁盘复制、单任务输入超限和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
+| 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用原文件或精确容器段；完整广播统一经过对象接收/共享路径，当前同 Worker 广播也可能复制；远端优先内存、容量不足落盘。任务仍为磁盘私有输入预留整批字节；后台预取与执行器并行，按实际打开的块等待完整验证 | 同机网络/磁盘复制、单任务输入超限和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 直接顺序写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |
 | 摘要重复读取 | 输出写入时及下载接收时增量计算摘要；元数据服务仍按固定段复核内容，默认只有明确缓存资格的输入复用 payload | 多消费者、高扇出与宽块下的摘要 CPU/磁盘开销；不能为优化去掉选中摘要校验或用过期缓存遮蔽损坏 |
 | 清理扫描及删除反馈 | transport.erase_artifacts 按前缀遍历整个对象表；Consolidated 临时目录析构删除使用 error_code 且忽略失败 | 大对象表下锁持有与关闭延迟，删除失败后的诊断及重试；撤销成功不能替代远端物理删除确认 |
@@ -126,9 +126,13 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 <a id="shuffle-partition-boundaries"></a>
 普通 Exchange 读取按三类本地介质绑定：同 Worker 原输出借用、远端已验证内存缓冲、远端磁盘副本。只按当前 Worker 的完整 endpoint 和本进程 artifact 表识别本地，不按同主机推断跨进程路径；artifact 读者保护覆盖整文件和容器段。Worker 内部只读文件适配器按逻辑块范围提供随机读取，不将本地路径/偏移增加到远端协议。
 
-远端内存缓冲由 Worker 唯一 `ShuffleInputStore` 管理，`CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0关闭。完整块大小先预留，下载中与已驻留数据同额计账；超大块、总剩余额度不足或分配失败时直接选择磁盘，不等待内存、不依赖 OOM 后重试。缓冲在最后一个真实读者退出后销毁并归还额度；任务注册表只持弱路由，不延长 payload 生命周期。这是任务输入缓冲，不新增跨查询结果复用或活跃缓冲后台迁移；当前仍完整准备输入后再计算。
+远端内存缓冲由 Worker 唯一 `ShuffleInputStore` 管理，`CSPARK_SHUFFLE_MEMORY_BYTES` 默认256MiB，0关闭。完整块大小先预留，下载中与已驻留数据同额计账；超大块、总剩余额度不足或分配失败时直接选择磁盘，不等待内存、不依赖 OOM 后重试。缓冲在最后一个真实读者退出后销毁并归还额度；任务注册表只持弱路由，不延长 payload 生命周期。这是任务输入缓冲，不新增跨查询结果复用或活跃缓冲后台迁移；远端块并发预取，文件打开只等待对应完整块验证成功；原生绑定如需逐文件 footer/类型预检，仍可能等待多个块，不保证任意计划都实现下载与计算重叠。
 
-采用 Spark v4.0.1 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的本地块解析、ManagedBuffer 读者持有及大请求直接取到磁盘的约束；参考其 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的本地读取和关闭释放断言。cspark 使用 Worker 级统一输入内存预算和完整 Parquet 块，保留现有网络并发许可、摘要、fallback 与 FetchFailed，不迁移 Spark Netty、流式 iterator 或 JVM 内存机制。
+同进程借用复用闭合 Writer 随字节写出生成的 SHA256 回执；artifact 原子登记同时记录设备、inode、大小、mtime/ctime（纳秒）。借用时检查身份稳定及选中摘要一致，不再次扫描 payload。没有回执的通用/历史发布仍计算摘要，不凭路径或长度假定内容相同；变更、撤销和错误保持原 fallback/FetchFailed。回执仅适用于本 Worker 私有且已闭合、之后只读的文件，不是对外部可变文件或介质静默损坏的重新校验。
+
+后台预取持有原网络/暂存许可，文件系统打开等待单块完成摘要校验，未验证数据不可读。Task 发布前 `finish` 校验所有选中输入；任何输入失败保留原输入索引，即使其余块已计算也不得发布部分结果。异常/取消先停止并 join 下载，后删除暂存文件和归还额度。磁盘整批预留和单块完整下载保留，不新增远端随机 range 协议。
+
+采用 Spark v4.0.1 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的本地块解析、ManagedBuffer 读者持有及大请求直接取到磁盘的约束；参考其 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的本地读取和关闭释放断言。cspark 使用 Worker 级统一输入内存预算和完整 Parquet 块，保留现有网络并发许可、摘要、fallback 与 FetchFailed，不迁移 Spark Netty、流式 iterator 或 JVM 内存机制。本次实际核对 `initialize/fetchLocalBlocks/next/cleanup`、Suite 的并发/额度、损坏回退和完成清理，以及 `IndexShuffleBlockResolver.getBlockData` 的区间借用。采用块级就绪、读者持有和取消排空；保留 cspark 完整 Parquet 块的强摘要校验及既有整批磁盘准入，不声称迁入 Spark 的记录流。未运行上游测试。
 
 DuckDB 固定 v2.0.0，核对 [VirtualFileSystem](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/virtual_file_system.cpp) 的子系统注册快照和读路由、[CachingFileSystem](https://github.com/duckdb/duckdb/blob/v2.0.0/src/storage/external_file_cache/caching_file_system.cpp) 的文件句柄/缓存所有权、ParquetReader 的定位读取，以及 [test_file_system.cpp](https://github.com/duckdb/duckdb/blob/v2.0.0/test/common/test_file_system.cpp) 的读写、seek 和虚拟文件系统断言。本地固定头文件只读核对，未修改依赖；适配器仅注册一次，任务退出删除路由，不动态卸载正在使用的文件系统。源码对照不证明性能收益，验证以对应 runner 报告为准。生产输出仍保留到查询退出，不能按单个消费者完成提前删除。
 
@@ -162,7 +166,7 @@ Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模
 | 广播/固定源共享副本 | Worker 输入缓存与各消费持有 | 全部本地消费者退出后按缓存/查询合同回收；不能因首个任务取消而提前删除 |
 | 网络读取许可 | Worker ShuffleReadBudget | 主地址读取/校验失败退出后，再按备用 owner 申请；许可不决定哪个 Attempt 有效 |
 
-Worker 先借用同进程输出、预留远端内存，再为剩余磁盘私有输入一次预留完整字节并并发获取；全部准备完成后才打开 DuckDB 执行器。网络许可随对应下载/校验退出释放；内存和本地输出读者覆盖原生读取，磁盘额度在删除确认后归还。超出磁盘暂存上限仍会在计算前拒绝；内存/磁盘分层不等于下载与计算流水重叠。跨层获取与等待关系见[Worker 资源设计](worker.md#跨层资源获取与等待关系)。
+Worker 先借用同进程输出、预留远端内存，再为剩余磁盘私有输入一次预留完整字节并并发获取；随即打开 DuckDB 执行器，按实际读取的完整块等待验证。网络许可随对应下载/校验退出释放；内存和本地输出读者覆盖原生读取，磁盘额度在删除确认后归还。超出磁盘暂存上限仍会在计算前拒绝；原生绑定/元信息预检仍可能阻塞读取，需按计划测量实际重叠。跨层获取与等待关系见[Worker 资源设计](worker.md#跨层资源获取与等待关系)。
 
 当前 Reader 在带选中摘要时校验完整块；主地址失败可读取同一摘要的备用位置，不重新选择生产者。两个地址均失败保留输入索引交给 FetchFailed；取消优先，不能把校验失败改成空输入。多路下载失败先停止并等待其余读取退出，再把错误交回 Task，防止清理与在途写入竞态。
 

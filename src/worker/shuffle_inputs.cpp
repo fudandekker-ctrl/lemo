@@ -80,6 +80,7 @@ public:
         if(!flags.OpenForReading() || flags.OpenForWriting())throw std::invalid_argument("Shuffle inputs are read-only");
         auto block=store_->find(path);if(!block)throw std::runtime_error("Shuffle input registration expired");
         if(block->check_cancelled)block->check_cancelled();
+        if(block->await_ready)block->await_ready();
         auto handle=duckdb::make_uniq<Handle>(*this,path,flags,std::move(block));
         if(!handle->block->memory)try {
             handle->file=local_->OpenFile(handle->block->local.file.string(),duckdb::FileFlags::FILE_FLAGS_READ,opener);

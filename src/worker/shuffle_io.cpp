@@ -475,4 +475,56 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
     if (failure) std::rethrow_exception(failure);
     check_cancelled();
 }
+struct ShufflePrefetch::Impl {
+    mutable std::mutex mutex;
+    mutable std::condition_variable changed;
+    std::map<uint32_t,bool> ready;
+    std::exception_ptr failure;
+    bool done=false;
+    std::atomic<bool> stopped{false};
+    std::function<void()> check_cancelled;
+    std::thread loader;
+    void check() const {if(stopped)throw Cancelled();if(check_cancelled)check_cancelled();}
+};
+ShufflePrefetch::ShufflePrefetch(std::vector<ShuffleReadRequest> requests,ShuffleReadBudget &budget,
+        std::function<void()> check_cancelled):impl_(std::make_unique<Impl>()) {
+    impl_->check_cancelled=std::move(check_cancelled);
+    for(const auto &request:requests)if(!impl_->ready.emplace(request.input,false).second)
+        throw std::invalid_argument("duplicate prefetched Shuffle input");
+    if(requests.empty()) {impl_->done=true;return;}
+    const auto trace_parent=current_rpc_trace_parent();
+    impl_->loader=std::thread([state=impl_.get(),requests=std::move(requests),&budget,trace_parent] {
+        RpcTraceContext trace_context(trace_parent);
+        try {
+            ShuffleReader{}.fetch_many(requests,budget,[state]{state->check();},[state](uint32_t input,bool success) {
+                if(success) {
+                    {std::lock_guard<std::mutex> lock(state->mutex);state->ready.at(input)=true;}
+                    state->changed.notify_all();
+                }
+            });
+        } catch(...) {std::lock_guard<std::mutex> lock(state->mutex);state->failure=std::current_exception();}
+        {std::lock_guard<std::mutex> lock(state->mutex);state->done=true;}
+        state->changed.notify_all();
+    });
+}
+ShufflePrefetch::~ShufflePrefetch() {
+    impl_->stopped=true;
+    if(impl_->loader.joinable())impl_->loader.join();
+}
+void ShufflePrefetch::wait(uint32_t input) const {
+    auto &state=*impl_;std::unique_lock<std::mutex> lock(state.mutex);
+    if(!state.ready.count(input))throw std::invalid_argument("unknown prefetched Shuffle input");
+    while(!state.ready.at(input) && !state.done) {
+        lock.unlock();state.check();lock.lock();
+        state.changed.wait_for(lock,std::chrono::milliseconds(10));
+    }
+    if(state.failure)std::rethrow_exception(state.failure);
+    const bool ready=state.ready.at(input);lock.unlock();state.check();
+    if(!ready)throw std::runtime_error("Shuffle input was not fetched");
+}
+void ShufflePrefetch::finish() {
+    if(impl_->loader.joinable())impl_->loader.join();
+    impl_->check();
+    if(impl_->failure)std::rethrow_exception(impl_->failure);
+}
 } // namespace cspark

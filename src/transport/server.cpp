@@ -5,11 +5,31 @@
 #include "cspark/transport/server.hpp"
 #include "grpc_detail.hpp"
 #include <iostream>
+#include <sys/stat.h>
 
 namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
+struct FileStamp {
+    uint64_t device=0,inode=0,bytes=0;
+    int64_t modified=0,modified_ns=0,changed=0,changed_ns=0;
+    bool operator==(const FileStamp &other) const {
+        return device==other.device && inode==other.inode && bytes==other.bytes &&
+            modified==other.modified && modified_ns==other.modified_ns && changed==other.changed && changed_ns==other.changed_ns;
+    }
+};
+FileStamp file_stamp(const fs::path &path) {
+    struct stat value{};
+    require(::lstat(path.c_str(),&value)==0 && S_ISREG(value.st_mode),"published artifact is not a regular file");
+#ifdef __APPLE__
+    const auto modified=value.st_mtimespec,changed=value.st_ctimespec;
+#else
+    const auto modified=value.st_mtim,changed=value.st_ctim;
+#endif
+    return {uint64_t(value.st_dev),uint64_t(value.st_ino),uint64_t(value.st_size),
+        modified.tv_sec,modified.tv_nsec,changed.tv_sec,changed.tv_nsec};
+}
 // Callback reactions never perform blocking role or disk operations.
 ServerOptions checked_options(ServerOptions options) {
     require(options.connection_limit > 0 && options.connection_limit <= 131072 && options.pending_limit > 0 &&
@@ -77,7 +97,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; };
+    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
@@ -308,7 +328,10 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
         const auto size = fs::file_size(file.file);
         require(file.offset <= size && file.offset <= uint64_t(INT64_MAX) &&
             file.bytes.value_or(size) <= size-file.offset, "invalid published segment bounds");
-        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context}).second,
+        require(file.sha256.empty() || (file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos),
+            "invalid immutable artifact receipt");
+        require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context,
+            file.sha256,file.sha256.empty()?FileStamp{}:file_stamp(file.file)}).second,
             "duplicate artifact key in batch");
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -337,13 +360,14 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     const auto &object=found->second;
     const auto size=object.bytes ? *object.bytes : fs::file_size(object.file);
     require(size==expected_bytes,"local artifact size differs");
+    if(!object.sha256.empty())require(file_stamp(object.file)==object.stamp,"immutable local artifact changed after publication");
     // Allocate before incrementing readers; destruction only releases an admitted lease.
     struct Lease {
         Impl *owner;std::string key;bool admitted=false;
         ~Lease(){if(admitted)owner->release_reader(key);}
     };
     auto lease=std::make_shared<Lease>();lease->owner=impl_.get();lease->key=key;
-    LocalArtifact result{object.file,object.offset,size,lease};
+    LocalArtifact result{object.file,object.offset,size,lease,object.sha256};
     ++found->second.readers;lease->admitted=true;return result;
 }
 void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {
