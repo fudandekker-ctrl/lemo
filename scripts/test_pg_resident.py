@@ -1360,7 +1360,7 @@ print(json.dumps(result))
                 ('row_number','SELECT id,ROW_NUMBER() OVER (ORDER BY amount DESC NULLS LAST,id) AS n FROM business.items'),
                 ('ntile','SELECT id,NTILE(3) OVER (ORDER BY id) AS n,NTILE(1000) OVER (ORDER BY id) AS many FROM business.items'),
                 ('ntile_dynamic','SELECT id,NTILE(CASE WHEN id%2=0 THEN 2 ELSE 3 END) OVER (ORDER BY id) AS n FROM business.items'),
-                ('ntile_null','SELECT id,NTILE(NULL::bigint) OVER (ORDER BY id) AS n FROM business.items'),
+                ('ntile_null','SELECT id,NTILE(NULL::integer) OVER (ORDER BY id) AS n FROM business.items'),
                 ('mixed_aggregate_rank','SELECT id,SUM(amount) OVER () AS total,RANK() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items'),
                 ('unordered','SELECT id,RANK() OVER () AS r,DENSE_RANK() OVER () AS d,PERCENT_RANK() OVER () AS p,CUME_DIST() OVER () AS c FROM business.items'),
                 ('all_peers','SELECT id,RANK() OVER (ORDER BY active) AS r,DENSE_RANK() OVER (ORDER BY active) AS d,CUME_DIST() OVER (ORDER BY active) AS c FROM business.items'),
