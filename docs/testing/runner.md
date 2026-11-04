@@ -24,7 +24,7 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-on
 
 metadata 第三方依赖通过固定 Iceberg/gRPC 的上游 CMake install/export 生成独立 C++23 包，服务仅消费导入目标。默认缓存为 `~/.cache/cspark/metadata-v1`；`--metadata-dependency-cache` 可指定独立缓存，`--metadata-dependency-archive` 在缺包时导入匹配归档。`--dependency-reuse off` 改为当前 checkout 内独立包。身份包含平台、SDK、C/C++ 编译器路径/实际内容/版本、CMake、构建类型、环境参数、固定来源与依赖配方；服务源码与工作区路径不进入包身份。包按 runner 的 `--build-jobs` 预算并行读取并逐文件校验实际摘要及权限，并核对外部 C++ 运行库、Snappy/zstd 的实际文件；不匹配则拒绝复用并保留现场。导入包不要求生产方源码或构建目录存在；系统运行库仍须满足记录的兼容性要求。归档不自动上传外部制品库。固定 Iceberg 安装导出的适配仅补齐静态核心的 Zlib 相依，以及已有 FileIO 调用所需的原样 `arrow_io_internal.h`；不修改上游库代码，也不借用生产方源码 include 路径。包消费强制固定各 CMake 包的查找目录，避免旧 `*_DIR` 缓存混入另一个安装。
 
-依赖包的身份只包含实际构建配方和固定输入，缓存校验/导入流程修改不使库包失效。当前 checkout 的依赖构建树按工具链和固定来源登记复用，配方改变后仍通过 CMake/Ninja 推进必要的增量构建；不借用其他 checkout 的对象文件。
+依赖包的身份只包含实际构建配方和固定输入，缓存校验/导入流程修改不使库包失效。当前 checkout 的依赖构建树按工具链和固定来源登记复用，配方改变后仍通过 CMake/Ninja 推进必要的增量构建；不借用其他 checkout 的对象文件。归档依赖的版本探测不向上读取 cspark Git HEAD，固定上游来源由包回执保存。
 
 metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配置主工程。CMake 配置复用要求请求参数、相关 CMake 源码摘要和实际 CMakeCache 摘要都匹配；变化时重新配置，源码编译仍由 Ninja 的依赖图推进。完整依赖内容校验没有改为时间戳校验。报告的 `timings` 区分环境准备/校验、构建/制品校验及测试执行，`elapsed_seconds` 记录入口整体耗时；阶段未完成时以状态和命令日志为准。
 

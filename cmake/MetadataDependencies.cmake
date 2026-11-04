@@ -18,4 +18,8 @@ set(ENV{ICEBERG_AVRO_URL} "file://${CSPARK_AVRO_ARCHIVE}")
 set(Arrow_DIR "${CSPARK_METADATA_ROOT}/services/catalog/arrow-package" CACHE PATH "Pinned Arrow package")
 set(Parquet_DIR "${CSPARK_METADATA_ROOT}/services/catalog/arrow-package" CACHE PATH "Pinned Parquet package")
 set(CSPARK_ARROW_ROOT "${CSPARK_METADATA_ROOT}/.deps/arrow25/pyarrow" CACHE PATH "Pinned Arrow wheel C++ payload")
+# These are verified archive sources, not a Git checkout. Do not let the
+# upstream version probe capture the enclosing cspark HEAD and rebuild headers
+# after unrelated commits. Exact upstream provenance remains in the package.
+set(CMAKE_DISABLE_FIND_PACKAGE_Git TRUE)
 add_subdirectory("${CSPARK_ICEBERG_SOURCE}" iceberg)
