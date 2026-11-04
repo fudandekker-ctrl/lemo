@@ -15,7 +15,7 @@
 | 关系到任务 | [sql_execution.cpp](../../src/cli/sql_execution.cpp) 组合 NativeQuery→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生模板由 native_planning 编码，master 拥有合同准备和展开 |
 | 请求与终态 | [query_service.cpp](../../src/master/query/query_service.cpp) 的提交分支核对规范请求，`cancel_execution/execute_query/release` 区分取消裁决、publication、执行结果、消费与清理；查询 ID 由 master 分配，释放后移除登记 |
 | DAG 与资源 | [dag_scheduler.hpp](../../include/cspark/master/dag_scheduler.hpp) 的串行事件入口和 [task_scheduler.hpp](../../include/cspark/master/task_scheduler.hpp) 的查询上下文/全局宿主分离；[registry.cpp](../../src/master/cluster/registry.cpp) 的 `reserve/accept/finish_query` 核对当前成员并保留未知关闭的预留 |
-| Worker 输出 | [server.cpp](../../src/worker/server.cpp) 的 submit 按 canonical 请求去重，执行后原子登记全部 artifact 才报告 succeeded；[task_execution.cpp](../../src/worker/task_execution.cpp) 验收完整布局并发布候选目录 |
+| Worker 输出 | [task_runtime.cpp](../../src/worker/task_runtime.cpp) 按 canonical 请求去重及管理状态；[server.cpp](../../src/worker/server.cpp) 执行后在原状态锁内原子登记全部 artifact，再调用运行时标记 succeeded；[task_execution.cpp](../../src/worker/task_execution.cpp) 验收完整布局并发布候选目录 |
 | 输出与 AQE | [output_tracker.cpp](../../src/master/query/output_tracker.cpp) 登记唯一有效选择，[shuffle_manager.cpp](../../src/master/query/shuffle_manager.cpp) 解析布局和块；[coordinator.cpp](../../src/master/query/coordinator.cpp) 串行核验 AQE 并分步安装，清理先 detach、再关闭 Worker/文件服务与释放输出 |
 | 结果交付 | [query_service.cpp](../../src/master/query/query_service.cpp) 从 Coordinator 的 `DeliveredQueryResult` 接收已发布产物路径和远端引用；[result_store.cpp](../../src/worker/result_store.cpp) 属于 `cspark_worker`，拥有结果租约、文件/容量与游标登记，通过 `ResultSource` 持有普通任务产物；网络入口负责协议转换。执行实例通过注入工厂打开读者；[cursor.cpp](../../src/result/cursor.cpp) 的 `fetch_batch_shared/close` 管理最近批次重放、粘性消费错误和读者退出。完整职责及尚未拆出的边界见 [Worker 设计](../design/worker.md#worker-内部职责与依赖边界) |
 | 内部提交 | [internal.cpp](../../src/transaction/internal.cpp) 的 `seal/commit/status` 按持久 operation 查证，仅明确版本冲突触发 append rebase；[catalog.cpp](../../src/catalog/catalog.cpp) 维护条件提交和持久回执，master 通过注入回调取得确认 |
@@ -393,3 +393,5 @@ QueryService 的 `.query-logs` 仅由诊断队列持有至归档/回收完成，
 `worker/shuffle_window.cpp` 管理 Task 私有 Shuffle 磁盘窗口，使用原 ShuffleReader、地址/摘要和 Worker 额度；`shuffle_inputs.cpp` 的逻辑句柄通过物理 Read 回调取得临时读者，不让 DuckDB 缓存句柄永久钉住暂存文件。窗口不持有新的 Attempt 账本或引擎计算对象。
 
 Worker 的 `src/worker/resource_configuration.{hpp,cpp}` 属于 `cspark_worker`，独立拥有资源配置状态、持久化回执与更新线程；借用 Worker 原状态锁和条件变量，通过排空、线程增长和实例配置入口连接 Task 运行时与 WorkerNode。只读快照用于原子准入和 inventory；生命周期及锁顺序见 [Worker 资源配置边界](../design/worker.md#资源配置控制器的实现边界)。
+
+Worker 的 `src/worker/task_runtime.{hpp,cpp}` 拥有回执、准入账本、队列、状态转换及取消标记，归 `cspark_worker`；`attempt_artifacts.hpp` 描述独立普通产物持有。Worker 服务通过只读账本视图及清理确认接口交接，文件 I/O、CleanupClaim 和现有执行/维护线程仍在组合层。锁、通知和产物退出边界见 [Task/Attempt 运行时](../design/worker.md#taskattempt-运行时与普通产物的交接)。
