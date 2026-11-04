@@ -114,7 +114,7 @@ struct NativeFragmentInput {
     // Explicit caller-owned input query, in the declared source column order.
     // A caller can supply an upstream fragment's result without SQL reconstruction.
     duckdb::unique_ptr<duckdb::QueryNode> query;
-    // Compiler-only owned input composition; never a runtime callback or wire handle.
+    // Connection-local owned input composition; never a runtime callback or wire handle.
     std::shared_ptr<NativeLogicalPlan> logical;
 };
 // Rebind an already owned tree without decoding old source registrations in
