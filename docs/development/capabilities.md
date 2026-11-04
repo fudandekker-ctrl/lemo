@@ -22,16 +22,18 @@
 | 非等值 / Cross / Any Join | 确定性 comparison / Any 的 Inner、Left、Right、Semi/Anti 与 Cross 使用保留侧流分区、另一侧完整复制；Full 非等值/Any 分解为共享已求值输入的 Left 与反向 Anti，再 UnionAll。易变/副作用及未证明形态保留完整域，不提供失败后备 | `physical.cpp::relational/extended` |
 | 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
 | 显式 Partial / Merge / Final | `state_aggregates` 默认 true；按原生状态类型/合并及序列化回调证明选择 map Partial 和组内合并/Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete。只有键的 GROUP BY 使用局部分组及完整组归并；全局聚合只收集局部状态 | `physical_aggregate.cpp`、`NativePlanningOptions` |
-| DISTINCT / DISTINCT ON / 集合 | 普通 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 在物化目标键及比较域证明成立时按首键聚集完整组，由原生 ordered FIRST 选行；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
+| DISTINCT / DISTINCT ON / 集合 | 普通完整元组 DISTINCT 和 INTERSECT/EXCEPT DISTINCT 已接局部完整元组去重候选，复用 `state_aggregates` 开关与 PartialAggregate；ALL 不去重。最终 DISTINCT 和 INTERSECT/EXCEPT ALL/DISTINCT 在首个标量键与完整输入证明成立时按 Hash 完整元组组分布；完整元组比较及重复次数仍由 DuckDB 执行。DISTINCT ON 在物化目标键及比较域证明成立时按首键聚集完整组，由原生 ordered FIRST 选行；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
 | Sort / TopN / Limit / Offset | 终端完整排序默认使用分区极值摘要、Range Shuffle、桶内完整排序及桶序交付；未证明的中间形态保留 Single；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 保留完整 Global；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
-| Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。全输入累加序号、动态/相关参数及未知来源仍守既有资格；不增加一般 table function/SRF 准入 | `physical_generator.inc`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
+| Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。规范物化 seed 已有动态元素位置切片及基于 seed/元素位置的连续编号；未证明布局、动态/相关参数及未知来源仍守既有资格，见[生成器边界](../work-items/native-generators.md#动态-seed-的元素位置切片)；不增加一般 table function/SRF 准入 | `physical_generator.inc`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
 | Limit/Offset | 常量有限 N 使用各分区 N+offset 候选，完整全局消费后只执行一次 offset；排序候选保留全部原排序键。OFFSET-only 使用同一物化数据的分区计数前缀和局部截断，有序消费须证明完整 Range 顺序；动态/百分比和未证明求值域仍完整消费，非所有原始数据均可提前求值 | `physical.cpp::build_distributed_limit`、`physical_offset.inc`、`physical_closed.cpp` |
 | Range Sort | 终端及中间排序共用分布式路径；有序 Project/Filter 保留实际布局和键。`range_sort` 编译 API 默认 true；首键范围分发、桶内完整多键排序，支持隐藏键；仅 Gather 每个原分区的一行极值摘要。关闭保留合法 Single；极值路由不承诺均衡。私有宽整数按原生类型排序，codec 范围图须通过独立格式33/Task43证明 | `physical_range.cpp`、`NativePlanningOptions` |
 | GroupingSets / ROLLUP / CUBE | PG 保存展开集合与 GROUPING；优化后仍有多集合内核时走专用完整输入区域，已展开的 CTE/状态/Union 走普通节点。输入闭合、重复集合、合成 NULL 和私有状态须通过证明，非任意来源通用接入 | `plan_adapter.c`、`physical.cpp`、`physical_closed.cpp` |
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
-| Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 在物化分区首键及传输边界的证明下使用 Hash 完整组分布，桶内排序/帧由 DuckDB 执行；无分区键或证明不足保留 Single。内部宽值仅作为格式29/Task39的无损载荷，不取得任意私有类型 Hash 能力 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
+| Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。PP Window 在物化分区首键及传输边界的证明下使用 Hash 完整组分布，桶内排序/帧由 DuckDB 执行；无分区键先尝试已有全局窗口分解，未命中或证明不足保留 Single；已接入分解及剩余帧见[全局窗口合同](../design/physical-plan.md#全局窗口的可合并聚合与排名)。内部宽值仅作为格式29/Task39的无损载荷，不取得任意私有类型 Hash 能力 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
+| 无界聚合窗口排除与状态补充 | EXCLUDE CURRENT/GROUP/TIES、有序整帧状态扫描及 VARCHAR 原生状态列已补代码；本批未构建/测试，不能沿用此前报告作为验证；精确门禁和上游依据见[所属工作项](../work-items/native-global-window.md#无界聚合帧的排除与有序状态) | `physical_global_window.inc`、`state.cpp` |
+| 全局位置窗口补充 | 常量 ROWS/GROUPS 偏移累计/后缀沿既有状态扫描后定位；FIRST/LAST/NTH 的位置帧与排除规则沿同源查找；动态 NTILE 沿编号/计数及原生参数校验。有界动态 ROWS/GROUPS 与有界数值/日历 RANGE 沿既有 owner 重叠实现，精确门禁及 IGNORE NULLS 准入缺口见[值域重叠](../work-items/native-global-window.md#动态有界帧与值域重叠)；无界 ROWS/GROUPS 动态偏移及数值/日历 RANGE 已接[坐标定位与执行族拆分](../work-items/native-global-window.md#无界偏移与混合调用)，该补充已完成本机双 Worker 统一功能核验；未证明参数保持原路径；坐标位置与有界重叠均已完成本机双 Worker 功能核验，含有限消费门禁及相关需求/错误路径，详见[机制与证据](../work-items/native-global-window.md#坐标帧偏移扫描与动态桶数) | `physical_global_window.inc`、既有拆窗与状态/位置合同 |
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window.cpp` 证明/构造 |
-| 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_closed.cpp`、`physical_shared.cpp` |
+| 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误，下游普通聚合/窗口/DISTINCT/集合在该区域输出之外独立分布式规划。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_closed.cpp`、`physical_shared.cpp` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_closed.cpp` |
 | 内部状态和宽整数 | AggregateState 的可无损固定标量布局直接按列传输，完整构建/状态类型在 Parquet footer 逐文件校验；顶层 HUGEINT 用 UUID 固定 16 字节载体，UHUGEINT 与复杂状态保留 BLOB 信封（native-5 的 HUGEINT 路径仅静态核对，未编译/测试）；宽整数仅有规范编码等值分组证明，不提供信封排序或公开宽整数。AggregateState 不能作键 | `state.cpp`、`physical_closed.cpp`、`physical.cpp` |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
@@ -55,7 +57,7 @@
 
 ## 支持范围与源码坐标
 
-集中执行的剩余范围及通用补齐边界见[完整输入域清单](../design/physical-plan.md#remaining-complete-domains)。这里的分区 Join 仍要求完整复制一侧，不代表两侧都按块对分发或已解决广播容量问题。
+分布式演进先按[共同约束](../design/physical-plan.md#算子分布式演进的共同约束)区分语义完整域、算法缺口与规模限制。集中执行的剩余范围及通用补齐边界见[完整输入域清单](../design/physical-plan.md#remaining-complete-domains)。这里的分区 Join 仍要求完整复制一侧，不代表两侧都按块对分发或已解决广播容量问题。
 
 固定依赖为 DuckDB 2.0.0、PostgreSQL 17.4；Spark 4.0.1 是分布式机制的源码参考。以下为当前名称/描述门禁，参数类型仍由 PG 接入、固定 Binder、公共边界与实际片段共同校验；不是任意重载或组合已验证的承诺。
 
@@ -122,6 +124,8 @@ INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet �
 轻量证据保留在被测 worktree 的 `runs/broadcast-remote-smoke-final-20261103/`：`smoke-result.json`、`linux-worker-contract-report.json`、三机 `*-release-sha256.txt` 和 `final-cleanup.json`；统一入口结果为 `runs/broadcast-remote-smoke-runner-final-20261103/report.json`。临时夹具与注册补丁保存在同目录 `harness/`，已从源码工作区撤除；这些本地产物不随文档提交发布。
 
 ## 物理计划的既有验证证据
+
+普通 DISTINCT、INTERSECT/EXCEPT DISTINCT 的局部分组候选，以及整帧 FIRST/LAST/NTH_VALUE 的同源位置查找，已在本机双 Worker 场景完成结果和物理结构核验；候选开关回退、ALL 次数、空输入、全 NULL、N 的非正/极值/动态列及窗口开关回退均有对应场景。统一验证报告为 `runs/test-runner/20261104T074242Z-a39dc653/report.json`，其中基础集合夹具来源身份与既有 ROWS 对照的并列排序问题修正后，两个受影响入口由 `runs/test-runner/20261104T074756Z-aeef5986/report.json` 补验通过；其余已通过项复用前一报告。本次验证不覆盖性能、物理多机或任意窗口帧，未执行上游测试。
 
 以下从设计正文归位，属于固定历史制品证据；本次文档整理未重新运行引擎，未核验原报告目录仍可访问。
 

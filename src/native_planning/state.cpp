@@ -179,7 +179,11 @@ d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     case d::LogicalTypeId::TIME:
     case d::LogicalTypeId::TIMESTAMP:
     case d::LogicalTypeId::TIMESTAMP_TZ:
-    case d::LogicalTypeId::UUID: scalar = true; break;
+    case d::LogicalTypeId::UUID:
+    // A native VARCHAR state (e.g. string MIN/MAX) is already a string column,
+    // not a serialized state envelope. Reinterpret retains its auxiliary heap;
+    // the original function/type identity is still verified in file metadata.
+    case d::LogicalTypeId::VARCHAR: scalar = true; break;
     default: break;
     }
     if (type.IsAggregateState() && scalar) {

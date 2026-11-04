@@ -3,6 +3,7 @@
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/extension_type_info.hpp>
 #include <chrono>
+#include <iostream>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "cspark/native_planning/state.hpp"
@@ -187,7 +188,12 @@ inline void aggregate_state_contracts() {
         wrong_build[build] ^= 1;
         fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {wrong_build}); }, "build mismatch");
         fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {count.metadata, count_star.metadata}); }, "function/type mismatch");
-        values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false")};
+        const auto minimum_text=pack_state(owner,"min(repeat(unused,32))");
+        require(minimum_text.type.id()==d::LogicalTypeId::VARCHAR &&
+            cspark::native_boundary_storage_type(minimum_text.type)==d::LogicalType::VARCHAR,
+            "native text state did not retain a VARCHAR column");
+        values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false"),
+            minimum_text,pack_state(owner,"max(repeat(unused,32))"),pack_state(owner,"min(repeat(unused,32))"," WHERE false")};
         auto wrong=average;wrong.type=count.type;invalid.push_back(wrong);
         wrong=average;wrong.metadata[0]^=1;invalid.push_back(wrong);
         wrong=average;wrong.metadata.resize(wrong.metadata.size()/2);invalid.push_back(wrong);
@@ -199,7 +205,8 @@ inline void aggregate_state_contracts() {
         require(owner.Query("SELECT cspark_native_state_pack_v1(1)")->HasError(),"legacy scalar codec still registered");
     }
     d::DuckDB database(nullptr);d::Connection receiver(database);
-    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}}};
+    const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}},
+        {{std::string(32,'q')}},{{std::string(32,'z')}},{{"<NULL>"}}};
     for(size_t i=0;i<values.size();++i)require(decode_state(receiver,values[i])==expected[i],"cross-instance state changed value/empty semantics");
     fails([&]{decode_state(receiver,invalid[0]);},"function/type mismatch");
     fails([&]{decode_state(receiver,invalid[1]);},"");

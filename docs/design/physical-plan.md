@@ -41,7 +41,7 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 
 DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达式及频次参数。未选择显式分阶段构造的普通 LP Aggregate 即使导出状态也选择 CompleteAggregate，按原分组键保证同组完整；只有显式构造并拥有 Partial/Merge/Final 合同的执行链才逐分区执行 Partial。状态类型不决定执行阶段。Project、Filter、Join、SharedBoundary/SharedRead 保留状态的 ValueId、槽位和 AggregateState 角色；没有基于查询编号或“含状态”新增 SingleRegion。现有完整域算子的必要 Gather 不因此消除。
 
-原生模板保留 DuckDB 的完整状态类型；Task 输入/输出 Schema 对可无损物化的固定标量状态采用底层列类型，宽整数与受支持 STRUCT 使用既有原生列载体；其余布局明确拒绝。适配仅发生在 Task I/O，计算片段不插入自定义 pack/unpack 函数。PP 状态身份使用固定构建与完整类型签名，不能用省略函数参数的显示名作身份；聚合 Spec 随 Stage 请求交接，并与冻结模板核对。文件级完整身份与物理 Schema 在输入投影前校验；标量直接引用列缓冲区，受支持复杂状态沿原生嵌套列交接。状态仍不能作 Hash、分组比较、排序键或公共结果。失败继续走普通任务失败/候选输出发布合同，无新增恢复权威或 Task 字段。当前 I/O 规则及源码/验证边界见[聚合状态参考](../reference/aggregation.md#原生规划的状态路径)。
+原生模板保留 DuckDB 的完整状态类型；Task 输入/输出 Schema 对可无损物化的已准入标量状态（含原生 VARCHAR）采用底层列类型，宽整数与受支持 STRUCT 使用既有原生列载体；其余布局明确拒绝。适配仅发生在 Task I/O，计算片段不插入自定义 pack/unpack 函数。PP 状态身份使用固定构建与完整类型签名，不能用省略函数参数的显示名作身份；聚合 Spec 随 Stage 请求交接，并与冻结模板核对。文件级完整身份与物理 Schema 在输入投影前校验；标量直接引用列缓冲区，受支持复杂状态沿原生嵌套列交接。状态仍不能作 Hash、分组比较、排序键或公共结果。失败继续走普通任务失败/候选输出发布合同，无新增恢复权威或 Task 字段。当前 I/O 规则及源码/验证边界见[聚合状态参考](../reference/aggregation.md#原生规划的状态路径)。
 
 上游依据为 Spark **v4.0.1** 的 [AggUtils.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 与 [BaseAggregateExec.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/BaseAggregateExec.scala)：显式阶段、缓冲区身份及 Clustered/AllTuples 输入要求；DuckDB **v2.0.0** 的 `src/optimizer/partial_aggregate_pushdown.cpp` 和 `test/optimizer/partial_aggregate_pushdown.test`：状态导出、合并、Join 重数及空/NULL 语义。保留的架构差异是 cspark 传输 DuckDB 原生状态列或版本化状态信封，而非导入 Spark JVM 缓冲区与运行时；未迁移新的优化器、调度或 AQE 机制，未执行上游测试套件。
 
@@ -92,6 +92,22 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 以上上游文件来自固定版本源码；未运行上游测试套件。本项目针对重复/NULL、左右/全外、空侧、选行及协议拒绝验证，结果按交付报告区分。
 
+### 算子分布式演进的共同约束
+
+分布式能力沿同一条 LogicalPlan → PhysicalPlan → PhysicalRDD → Stage/Task 链路扩展：native_planning 建立计算及输入域合同，物理准备满足属性并插入必要 Exchange，RDD/Stage 只具体化已选方案，Worker 用 DuckDB 执行局部原生计划。新增算子形态不另建调度入口、传输编码或局部计算引擎，也不在任务展开时补选全局算法。
+
+审计完整输入路径时，必须区分以下原因，再决定是否修改实现：
+
+- **语义完整域：** 普通 Window 要求完整逻辑窗口组；无 PARTITION BY 时整个输入就是一个组。全局最终聚合、最终 TopN、一次性无源种子也有各自完整域，不能按 Single/Gather 节点数计算缺口。
+- **已有可分解算法：** Partial/Merge/Final、局部候选与全局截断、完整组 Hash、Range 排序和已证明的摘要前缀分别沿现有物理规格接入。选择分解不取消普通算子的完整域校验；关闭可选优化仍保留合法保守方案。
+- **证明或表示不足：** 类型/Hash/排序、字段来源、完整输入覆盖及可失败/易变表达式求值位置尚未证明时，先定位具体形态；不能以放宽校验或逐行序列化替代证明。
+- **规模或策略限制：** 完整 build 复制、热点完整组和静态展开预算可能限制规模，但已存在分布式算法；是否引入另一策略须有适用谓词、成本和容量依据，不能把复制改名或搬移后宣称成本消失。
+- **尚未接入的关系语义：** 递归、一般相关 Apply/LATERAL 和一般 SRF 不属于自动取消集中执行的范围，须先闭合其独立语义及执行合同。
+
+固定 Spark **v4.0.1** 的 [WindowExecBase.requiredChildDistribution](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) 对有分区键窗口要求 ClusteredDistribution，无键要求 AllTuples；[WindowExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala) 在完整组内处理帧。[BroadcastNestedLoopJoinExec.requiredChildDistribution/outputPartitioning](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 要求一侧完整广播，仅在对应 Join/保留侧语义下沿流侧分区；[AggUtils](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 区分 Partial/Final 及阶段中的 FILTER。本项目采用这些完整域与阶段职责，局部实现继续归固定 DuckDB；既有全局窗口分解是显式扩展，不代表普通 Window 的完整域要求已经取消。上述为源码核查，未执行上游测试；Doris 未完成固定提交与测试核查，不作为本节机制依据。
+
+所有新增分解先说明原生算子或既有分布机制为何不足，复用现有字段身份、选中输出及依赖失效恢复。边界复制、范围摘要或位置查找只能作为经过证明的物理策略；必须说明输入放大、求值与错误语义以及适用范围，不能仅为消除 Gather 引入。当前仍集中执行的具体形态见下节，实现与验证状态归能力矩阵。
+
 <a id="remaining-complete-domains"></a>
 ### 剩余完整输入域及能力缺口
 
@@ -99,7 +115,7 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 | 路径 | 当前边界 | 通用补齐方向 |
 |---|---|---|
-| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 全局外层操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
+| ClosedSubquery Scalar/Mark/Single/Delim | 有唯一外层物化输入、其余完整 build 的证明时，沿外层分区域执行；原生相关域及 NULL/多行错误保留 | 下游聚合、窗口、DISTINCT 与集合操作在闭合子查询输出外独立选择分布；闭合域内部的全局操作、源无输入 seed、易变或未证明的读取仍完整域；不提供任意跨 Task Apply |
 | Limit/Offset 与中间 Sort | 常量有限 Limit 使用逐分区 N+offset 候选再全局截断；中间 Sort 可使用已有 Range 路由，Project/Filter 保留分区及局部顺序 | OFFSET-only 使用同一物化输入的计数前缀和分区截断；有序输入必须证明完整 Range 域。未证明顺序的形状保持完整消费。可失败/易变表达式仍受有限求值域保护 |
 | Generator / Values 的种子域 | 固定三 BIGINT streaming generate_series 按已物化种子分区展开；单行常量范围按元素序号切片。Values 的独立字面量种子只执行一次 | 规范物化 seed 可按元素位置切片，连续 ordinality 通过同源位置恢复；未证明布局保留完整域。动态/相关参数沿既有前端准入 |
 | GroupingSets 残余闭合状态图 | 默认 independent grouping-sets 已展开共享输入与独立分组分支；保守开关、静态展开预算外及未证明私有状态闭合域仍 Single | 保留集合 occurrence、GROUPING 掩码与合成 NULL，逐分支建立完整组或 Partial/Merge 状态证明；不能把多集合直接按第一组键分桶 |
@@ -128,9 +144,11 @@ DuckDB table-in-out 有两种序号域：携带 projected_input 时每个种子�
 
 `GlobalRankSpec`/O33 明确 Local、Count、Prefix、Apply 四阶段。先按完整排序键建立 Range 顺序，Local 用原生窗口产生局部行号、排名、dense rank 与 peer 结束编号；Count 与 Apply 引用同一物化，Prefix 只汇总分区行数/组数。没有 ORDER BY 时按既有分区序列编号，并保持无序行袋语义。每阶段冻结函数、常量、类型与来源，Worker 重证固定模板，执行计划核对完整摘要、相同数据和排序域；不修改普通 Window 的完整域校验。格式47/48 与 Task58/59 隔离新能力。窗口本身不声明全局结果排序。
 
-LAG/LEAD 可将全局编号偏移后通过分布式等值 Left Join 查找目标行，保留动态/NULL 偏移及默认值规则。有界 ROWS/GROUPS 与仅当前 peer 的 RANGE 通过完整逻辑 owner 分区及边界重叠输入执行；累计/后缀可合并聚合使用原生状态 Window、每 owner 状态摘要和按位置/peer 回接。状态 Window 为格式49/Task60，重绑证明原生状态类型与回调，不改变一般 Window 的完整输入要求。会话代理身份不占用单片段 wire 输入预算；编码后的每片段最多128输入限制保持不变。动态 seed 切片沿用同一物化源，原生参数与输出编号边界见生成器工作项。
+LAG/LEAD 可将全局编号偏移后通过分布式等值 Left Join 查找目标行，保留动态/NULL 偏移及默认值规则。FIRST/LAST/NTH_VALUE 复用同一查找机制：常量 ROWS/GROUPS 位置帧及当前 peer RANGE 按帧边界和排除规则形成子区间，再定位首、末或第 N 个位置。偏移累计/后缀也在既有状态扫描后按目标坐标查找，空帧使用原生聚合空输入结果。动态 NTILE 在同源编号、计数及原生参数校验后应用既有商/余数公式；精确资格和上游差异归[窗口工作项](../work-items/native-global-window.md#坐标帧偏移扫描与动态桶数)。不改变普通 Window 的完整域要求。有界 ROWS/GROUPS（含已证明完整消费域内的动态偏移）与有界值偏移 RANGE 通过完整逻辑 owner 分区及边界重叠输入执行；累计/后缀可合并聚合使用原生状态 Window、每 owner 状态摘要和按位置/peer 回接。状态 Window 为格式49/Task60，重绑证明原生状态类型与回调，不改变一般 Window 的完整输入要求。会话代理身份不占用单片段 wire 输入预算；编码后的每片段最多128输入限制保持不变。动态 seed 切片沿用同一物化源，原生参数与输出编号边界见生成器工作项。
 
-源码依据、差异与验证范围见[全局窗口工作项](../work-items/native-global-window.md)。带偏移 RANGE、动态帧及未证明的函数/求值形态仍走原路径；这不是任意 Window 的分布式实现。
+源码依据、差异与验证范围见[全局窗口工作项](../work-items/native-global-window.md)。动态有界偏移和值域重叠的资格见[对应机制](../work-items/native-global-window.md#动态有界帧与值域重叠)；无界值偏移 RANGE 和动态坐标沿[目标定位与执行族拆分](../work-items/native-global-window.md#无界偏移与混合调用)接入；未证明的函数/求值形态仍走原路径；这不是任意 Window 的分布式实现。
+
+子查询的闭合边界只拥有其 MARK/SINGLE/Delim、NULL 与多行错误语义。普通下游聚合、窗口、DISTINCT 和集合操作若自身不含 scalar FIRST/基数错误守卫，沿完整已物化子查询输出继续分布式规划，不因后代存在子查询而收进同一闭合区域。原有有限需求、私有聚合状态、收尾和 CTE 所有权门禁仍先行生效。固定 Spark v4.0.1 `subquery.scala::RewriteCorrelatedScalarSubquery` 对 Aggregate 保留外层聚合并在 child 构造 Left Join；本项目继续使用 DuckDB 去关联和既有原生闭合子树，只缩小不必要的闭合包围范围，不实现通用跨 Task Apply。实际对照 `SubquerySuite.scala` 的非聚合相关 scalar、空/单行和聚合 IN 操作数用例；未运行上游套件。
 
 ### 有限 Limit、Offset 与中间排序
 
@@ -201,6 +219,10 @@ Stage 请求明确携带首键，编码同时核验不可变 Window 规格及请
 项目验证入口：`pg_partitioned_window` 使用正式 PG、双注册 Worker、三分区，比较完整结果及无 Gather 的分区窗口路径；`native_physical_boundaries` 覆盖冻结合同和缺失桶/键的拒绝。无性能/物理多机结论。
 
 ### DISTINCT 与集合运算的完整元组组分布
+
+普通完整元组 DISTINCT，以及 INTERSECT/EXCEPT DISTINCT 的两侧输入，在 `state_aggregates` 开启、请求多分区且所有列满足既有分组类型合同后，复用无状态 PartialAggregate 做分区内完整元组去重。候选只消费已经构建的同一生产输入；最终 DistinctNode/SetOperationNode 保留，仍按原完整组要求准备 Exchange，并由 DuckDB 比较完整元组及 NULL。局部候选不声明全局唯一性。DISTINCT ON 的选行顺序及 ALL 集合的重复次数不允许套用此去重；类型或完整元组证明不足、关闭开关时保留原计划。
+
+此为既有 map 分组的复用，不增加物理节点、Task 格式、恢复或传输机制。固定 Spark v4.0.1 `Optimizer.scala::ReplaceDistinctWithAggregate` 与 `ReplaceOperatorSuite` 的 Distinct、Intersect/Except 规则将完整去重归约为分组；`AggUtils.planAggregateWithoutDistinct` 使用局部与最终聚合。固定 DuckDB v2.0.0 `src/execution/physical_plan/plan_distinct.cpp::CreatePlan(LogicalDistinct &)` 用原生 HashAggregate 比较完整目标并恢复原列序。本项目保留显式最终 DISTINCT/集合节点，不迁入 Spark 的 Join 改写，ALL 的计数继续由原生集合执行拥有。新增结构及双 Worker 结果场景归 `native_physical_pipeline`，运行证据见[能力矩阵](../development/capabilities.md#物理计划的既有验证证据)，性能收益未测量。
 
 普通 DISTINCT 与 EXCEPT/INTERSECT ALL/DISTINCT 在原生分析证明首个元组标量字段可 Hash、双侧类型与字段位置一致时选择 CoPartitioned。准备阶段为各输入满足同一 Hash/桶域，RDD 逐桶执行；完整元组相等必然首键同桶，首键碰撞不会合并不同元组。DuckDB 仍比较全部元组并决定 NULL 等价、去重及 ALL 次数。非 ALL 集合外层的原生 DISTINCT 保持独立节点和证明；DISTINCT ON 使用目标键完整组与原生 ordered FIRST 的独立证明，详见[选行合同](#非等值与任意条件-joindistinct-on)；无法证明的形态保留已有完整域。
 
@@ -1176,3 +1198,5 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 结构化 Region 构造和外部 Region 解码共用 `validate_region_graph`，检查拓扑、Schema、共享求值、输出覆盖及可达性。编译器直接保留已检查的结构和子计算，变体比较使用完整值相等，不以传输文本或哈希作为相等证明。快照保存 Shuffle 读取分析供描述消费；描述不重新解析载荷或推导跳过原因。外部解码仍完整检查，DuckDB 可变逻辑树复制与 Task 内执行隔离不变。
 
 选中结果统计以受检基底绑定每个 Task，再保留 Manifest 身份、输出覆盖和数值溢出检查。快照显式 wire 输出及首次 SHA 计算复用各基底的规范编码；SHA 的字节定义不变，原始值的导出/独立物化入口仍保留完整 wire 验证。
+
+无界聚合窗口的 EXCLUDE 与有序整帧复用既有坐标、原生状态扫描和有界状态重叠；按左/当前/右子帧有序合并，完整消费及状态资格不足时保留原路径。实现与尚未构建/测试的边界见[所属工作项](../work-items/native-global-window.md#无界聚合帧的排除与有序状态)。
