@@ -114,7 +114,7 @@ inline bool operator==(const NativeRankContract &a,const NativeRankContract &b) 
         a.data_columns==b.data_columns && a.keys==b.keys && a.key_types==b.key_types && a.functions==b.functions;
 }
 inline constexpr const char *native_fragment_build_id =
-    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-13";
+    "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-14";
 struct NativeTaskSource {
     uint32_t port = 0;
     std::string identity;

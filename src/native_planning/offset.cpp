@@ -47,7 +47,8 @@ void register_native_offset_functions(d::Connection &connection) {
         auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
             d::QualifiedName("system", "main", d::Identifier(partition_function)));
         const auto actual = entry.functions.GetFunctionByArguments(*connection.context, {});
-        const auto callback = actual->GetFunctionCallback().target<Callback>();
+        const auto function_callback = actual->GetFunctionCallback();
+        const auto callback = function_callback.target<Callback>();
         if (!callback || *callback != partition_id || actual->HasBindCallback() || actual->HasBindExpressionCallback() ||
             actual->GetStability() != d::FunctionStability::VOLATILE || actual->GetReturnType() != d::LogicalType::BIGINT)
             throw std::invalid_argument("native task partition registration conflict");
@@ -58,7 +59,8 @@ void set_native_task_partition(d::Connection &connection, uint32_t id) {
 }
 bool native_task_partition_identity(const d::BoundFunctionExpression &call) {
     const auto &function = call.Function();
-    const auto callback = function.GetFunctionCallback().target<Callback>();
+    const auto function_callback = function.GetFunctionCallback();
+    const auto callback = function_callback.target<Callback>();
     return function.GetName() == d::Identifier(partition_function) && callback && *callback == partition_id &&
         !call.BindInfo() && call.GetChildren().empty() && call.GetReturnType() == d::LogicalType::BIGINT &&
         function.GetStability() == d::FunctionStability::VOLATILE && !function.HasBindCallback() && !function.HasBindExpressionCallback();

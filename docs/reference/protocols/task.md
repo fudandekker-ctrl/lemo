@@ -514,7 +514,9 @@ ExecutionPlan15 在 Stage 内保存去重的原生计算变体，每个 Task 选
 
 scope14（UnionLocal）只用于不同来源端口各出现一次的扫描／确定性投影／过滤／UNION ALL 树；必须有 composition 能力、至少两个来源且无全局算子或其他能力混用。RowLocal 仍严格只允许一个来源。格式23通过现有 native_join_keys 能力段携带标志，无 Map 角色字段；最低 Task32，Worker32 才声明接纳，旧格式和最低版本不变。原生树恢复后重新推导证明，声明 scope 不能替代实际树校验。
 
-UnionLocal 可读取独立 Source，或经过完整父任务域覆盖/同 Task ID/单父分区证明的 Narrow 输入；后者用于含共享引用的逐分区 Union；父域可为输出域的子集，缺失分支显式使用带类型的空 Source，不能伪造父块或复制父求值。不得以仅有相同分区数量替代父分区对应证明；固定 native-13 构建围栏拒绝旧 Worker 混用。
+格式23/24的 `state_codec` 是列边界类型适配能力，与 Union 分区能力正交，不表示 Union 执行聚合。生成、编解码和恢复须保留该标记；Worker 根据恢复后的实际原生树重新核对类型能力和 Union 结构。普通值与聚合状态列均沿现有列契约处理，不能仅凭该标记接纳不兼容的类型、状态布局或非法算子；Union 不解释或合并状态，不增加逐行编码或 Shuffle。native-14 构建围栏拒绝旧实现混用。设计对照 Spark v4.0.1 `UnionExec` 的行/列批次联合与 `UnionRDD` 的窄依赖；DuckDB 类型与状态布局继续由固定原生引擎拥有。
+
+UnionLocal 可读取独立 Source，或经过完整父任务域覆盖/同 Task ID/单父分区证明的 Narrow 输入；后者用于含共享引用的逐分区 Union；父域可为输出域的子集，缺失分支显式使用带类型的空 Source，不能伪造父块或复制父求值。不得以仅有相同分区数量替代父分区对应证明；固定 native-14 构建围栏拒绝旧 Worker 混用。
 
 ExecutionPlan 不接纳 read_group、Shuffle／Gather，也不据此接通任意共享菱形图。端口、显式空输入与来源 Schema 沿既有 TaskSpec 和原生恢复路径校验。同域共享 Union 使用逐分区对应；其余 Union 保留逐分支拼域，Task 变体和恢复权威保持既有合同。
 

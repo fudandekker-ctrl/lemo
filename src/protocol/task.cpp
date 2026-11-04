@@ -633,10 +633,18 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     require((fragment.format_version == 23) == (partition.scope == NativePartitionScope::UnionLocal), "Union local requires format23");
     require((fragment.format_version == 24) == (partition.scope == NativePartitionScope::GroupedUnionLocal), "Grouped Union requires format24");
     if (partition.scope == NativePartitionScope::UnionLocal || partition.scope == NativePartitionScope::GroupedUnionLocal)
-        require(fragment.composition && fragment.sources.size() >= 2 && !fragment.state_codec && !fragment.window &&
+        require(fragment.composition && fragment.sources.size() >= 2 && !fragment.window &&
             !fragment.any_join && !fragment.set_operations && !fragment.window_values && !fragment.window_frames &&
             !fragment.window_ranges && !fragment.values && !fragment.subqueries && !fragment.generators &&
-            !fragment.join_keys && !fragment.topn && !fragment.range && fragment.output_lineage.empty(), "Union local mixed capability");
+            !fragment.join_keys && !fragment.topn && !fragment.range && fragment.output_lineage.empty(), "Union local mixed capability: composition="+std::to_string(fragment.composition)+
+            " sources="+std::to_string(fragment.sources.size())+" state_codec="+std::to_string(fragment.state_codec)+
+            " window="+std::to_string(fragment.window)+" any_join="+std::to_string(fragment.any_join)+
+            " set_operations="+std::to_string(fragment.set_operations)+" window_values="+std::to_string(fragment.window_values)+
+            " window_frames="+std::to_string(fragment.window_frames)+" window_ranges="+std::to_string(fragment.window_ranges)+
+            " values="+std::to_string(fragment.values)+" subqueries="+std::to_string(fragment.subqueries)+
+            " generators="+std::to_string(fragment.generators)+" join_keys="+std::to_string(bool(fragment.join_keys))+
+            " topn="+std::to_string(bool(fragment.topn))+" range="+std::to_string(bool(fragment.range))+
+            " output_lineage="+std::to_string(fragment.output_lineage.size()));
     require((fragment.format_version == 22 || partitioned_subquery || (fragment.offset && fragment.offset->role==NativeOffsetRole::Apply) || (fragment.rank && fragment.rank->role==NativeRankRole::Apply)) == (partition.scope == NativePartitionScope::MapPipeline),
         "Map pipeline requires format22");
     if (fragment.format_version == 22) {
