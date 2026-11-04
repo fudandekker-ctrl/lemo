@@ -367,6 +367,17 @@ int main() {
             auto region_base = make_task_computation_base(*region_task.native_fragment);
             region_request.spec.computation_base = region_base;
             region_request.spec.native_fragment.reset();
+            const auto parsed = region_base->region();
+            require(parsed && parsed->nodes.size() == graph.nodes.size(), "immutable base lost parsed region");
+            for (uint32_t partition=0; partition<128; ++partition) {
+                auto binding=region_request.spec; binding.identity.task_id=partition;
+                validate_task_spec(binding);
+                require(binding.computation_base->region()==parsed, "Task binding replaced parsed computation");
+            }
+            auto bad_output=region_request.spec;bad_output.output_ports.front().port=127;
+            rejects([&]{validate_task_spec(bad_output);});
+            auto bad_base=*region_task.native_fragment;bad_base.payload+=" trailing";
+            rejects([&]{(void)make_task_computation_base(bad_base);});
             const auto region_snapshot = make_remote_task_snapshot(region_request);
             require(region_snapshot.spec.computation_base == region_base &&
                 encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == 36,

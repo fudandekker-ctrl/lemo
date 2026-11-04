@@ -240,9 +240,9 @@ static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::str
         }
     }
 }
-ExecutionPlanSnapshot::ExecutionPlanSnapshot(ExecutionPlan plan, std::string query, const ExecutionPlanSnapshot *base)
+ExecutionPlanSnapshot::ExecutionPlanSnapshot(ExecutionPlan plan, std::string query, const ExecutionPlanSnapshot *base, std::shared_ptr<const ExecutionPlanValidation> proof)
     : plan_(std::move(plan)), query_(std::move(query)) {
-    order_ = validate_plan_reusing(plan_, base ? base->validation_ : nullptr, validation_, reuse_);
+    order_ = validate_plan_reusing(plan_, base ? base->validation_ : proof, validation_, reuse_);
     validate_snapshot_capacity(plan_, query_);
     WireSizeCounter counter;
     write_plan(counter, plan_, query_);
@@ -266,6 +266,10 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan pl
     const std::shared_ptr<const ExecutionPlanSnapshot> &base) {
     if (base && base->query() != query) throw std::invalid_argument("snapshot base query mismatch");
     return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(std::move(plan),query,base.get()));
+}
+std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(ExecutionPlan plan, const std::string &query,
+    const std::shared_ptr<const ExecutionPlanValidation> &proof) {
+    return std::shared_ptr<const ExecutionPlanSnapshot>(new ExecutionPlanSnapshot(std::move(plan),query,nullptr,proof));
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");

@@ -8,6 +8,7 @@ struct AdaptivePhysicalPlan;
 // never encoded in a Task, diagnostic plan or selected-output definition.
 struct CompiledQuery : ExecutionPlan {
     std::shared_ptr<const AdaptivePhysicalPlan> adaptive;
+    std::shared_ptr<const ExecutionPlanValidation> validation;
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
 };
 } // namespace cspark
