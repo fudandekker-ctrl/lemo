@@ -678,7 +678,7 @@ struct ParquetScanBinding {
 struct ParquetScanLocal : d::LocalTableFunctionState {
     d::unique_ptr<d::LocalTableFunctionState> native;
     d::DataChunk wire;
-    d::unique_ptr<d::DataChunk> decoded;
+    d::DataChunk decoded;
     std::unique_ptr<NativeBoundaryDecoder> decoder;
     std::vector<uint64_t> passthrough;
     d::vector<d::column_t> output_columns;
@@ -735,9 +735,9 @@ struct FileScan : NativeInputScan {
         native.results_execution_mode=input.results_execution_mode;native.interrupt_state=input.interrupt_state;
         binding->function.function(context,native,local.wire);input.async_result=std::move(native.async_result);
         if(!local.wire.size())return;
-        local.decoded=local.decoder->decode(local.wire);
-        for(size_t i=0;i<local.passthrough.size();++i)if(local.passthrough[i])local.decoded->data[i].Reference(local.wire.data[i]);
-        output.ReferenceColumns(*local.decoded,local.output_columns);
+        local.decoder->decode_into(local.wire,local.decoded);
+        for(size_t i=0;i<local.passthrough.size();++i)if(local.passthrough[i])local.decoded.data[i].Reference(local.wire.data[i]);
+        output.ReferenceColumns(local.decoded,local.output_columns);
     }
 };
 d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const NativeFragmentSource &definition,

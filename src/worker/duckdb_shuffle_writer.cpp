@@ -2,10 +2,16 @@
 #include "cspark/native_planning/state.hpp"
 #include "cspark/native_planning/range.hpp"
 #include "cspark/worker/shuffle_io.hpp"
+#include <duckdb/common/vector/flat_vector.hpp>
 #include <algorithm>
 #include <stdexcept>
 
 namespace cspark {
+struct DuckDBShuffleWriter::RangeBatch {
+    duckdb::DataChunk routed;
+    NativeBoundaryEncoder encoder;
+};
+DuckDBShuffleWriter::~DuckDBShuffleWriter()=default;
 DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
     const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids, PartitionWriteMode mode, bool consolidated, bool sparse)
     : port_(port), committed_(committed) {
@@ -42,19 +48,29 @@ void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRang
         range.buckets!=port_.buckets || range.keys.size()!=1 || input.ColumnCount()!=width+2 ||
         range.keys[0].column_index>=width)
         throw std::invalid_argument("shuffle writer: invalid Range batch contract");
-    duckdb::vector<duckdb::LogicalType> types;
-    for(size_t i=0;i<width;++i)types.push_back(input.data[i].GetType());
-    types.push_back(duckdb::LogicalType::BIGINT);
-    duckdb::vector<bool> allocate(width+1,false);allocate.back()=true;
-    duckdb::DataChunk routed;
-    routed.Initialize(duckdb::Allocator::DefaultAllocator(),types,allocate,input.size());
+    if(!range_batch_) {
+        range_batch_=std::make_unique<RangeBatch>();
+        duckdb::vector<duckdb::LogicalType> types;
+        for(size_t i=0;i<width;++i)types.push_back(input.data[i].GetType());
+        types.push_back(duckdb::LogicalType::BIGINT);
+        range_batch_->routed.InitializeEmpty(types);
+    }
+    auto &routed=range_batch_->routed;
+    for(auto &column:routed.data){duckdb::Vector empty(column.GetType(),nullptr);column.ReferenceAndSetType(empty);}
     routed.SetChildCardinality(input.size());
-    for(size_t i=0;i<width;++i)routed.data[i].Reference(input.data[i]);
+    for(size_t i=0;i<width;++i) {
+        if(!routed.data[i].GetType().EqualsIncludingCollation(input.data[i].GetType()))
+            throw std::invalid_argument("Range batch type changed");
+        routed.data[i].Reference(input.data[i]);
+    }
+    duckdb::Vector buckets(duckdb::LogicalType::BIGINT,input.size());
+    duckdb::FlatVector::SetSize(buckets,input.size());
+    routed.data[width].Reference(buckets);
     const auto &key=range.keys[0];
     route_native_range_batch(input,key.column_index,width,range.buckets,key.descending,key.nulls_first,routed.data[width]);
     if (std::any_of(routed.data.begin(),routed.data.end(),[](const auto &value) { return native_value_codec_type(value.GetType()); })) {
-        auto storage = encode_native_boundary(routed);
-        writer_->append(reinterpret_cast<duckdb_data_chunk>(storage.get()));
+        auto &storage=range_batch_->encoder.encode(routed);
+        writer_->append(reinterpret_cast<duckdb_data_chunk>(&storage));
     } else writer_->append(reinterpret_cast<duckdb_data_chunk>(&routed));
 }
 std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes,std::vector<MaterializedShuffleBlock> *blocks) {

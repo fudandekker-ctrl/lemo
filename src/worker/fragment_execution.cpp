@@ -26,6 +26,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const bool sinks=region && !region->outputs.empty();
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
+    std::map<uint32_t,NativeBoundaryEncoder> encoders;
     for (const auto &output : spec.output_ports) {
         const NativeTaskFragment *leaf_ptr=&fragment;
         if(region) {
@@ -34,6 +35,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             leaf_ptr=&region->nodes.at(region->outputs.empty()?region->nodes.size()-1:found->node-1).fragment;
         }
         const auto &leaf=*leaf_ptr;
+        encoders.try_emplace(output.port);
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output));
@@ -65,8 +67,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());}))
             writer.append(chunk);
         else {
-            auto wire=encode_native_boundary(native);
-            writer.append(reinterpret_cast<duckdb_data_chunk>(wire.get()));
+            auto &wire=encoders.at(output).encode(native);
+            writer.append(reinterpret_cast<duckdb_data_chunk>(&wire));
         }
     };
     struct WriterRegistration {
