@@ -36,3 +36,5 @@ Spark **v4.0.1** 官方源文件：
 合并主线后的交付验证：`20261104T052131Z-63a0a309` 中 14 项通过：Task 协议、typed_execution、原生片段、全局窗口、物理/分布合同、已有排序/聚合状态/分区窗口/COUNT、Worker Shuffle、Registry 与模块边界。文档检查的6个契约测试通过，276份 Markdown 无错误或待复核提示。新增 PG 场景的 NULL NTILE 测试最初误用 bigint 参数，前端在函数解析阶段拒绝；改为 PG 的 integer 参数后，仅补跑 `pg_global_windows`，报告 `20261104T052445Z-33adb82b` 通过，不重跑已通过的引擎检查。
 
 `native_global_windows` 的9个场景对照固定 DuckDB，覆盖整分区 COUNT/SUM、私有宽整数收尾、空/全 NULL 输入和有序/无序排名；同时检查四阶段选择、Worker 公式篡改拒绝及摘要/数据/顺序来源。Task 协议覆盖四个阶段、格式47/48、sparse 标志、文本/protobuf/共享快照往返及降级拒绝。PG 的19个场景分别检查前端结果与三分区、双 Worker 原生执行，包括 FILTER、全帧排序、并列/分数排名、NTILE 大桶/动态/NULL、聚合与排名混用、过滤消费者、空/单行与滑动帧保留路径。性能、上游完整套件和未准入窗口算法不属于本次验证范围。
+
+最终 push 前同步主线的文件生命周期、私有输入别名复用及不可变计算缓存变更后，仅补验直接受影响的 `native_global_windows` 与 `pg_global_windows`；报告 `20261104T052829Z-309c86b4` 两项通过，其余验证复用上述结果。
