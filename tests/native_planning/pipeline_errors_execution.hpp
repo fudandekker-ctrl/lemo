@@ -3,6 +3,28 @@
 void verify_pipeline_errors(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
+    // Duplicate scalar rows must fail even when their values are equal. Include
+    // runtime-empty/filtered outer inputs to detect newly eager guard errors.
+    for (bool enabled : {false,true}) for (bool empty_outer : {false,true}) {
+        NativePlanningOptions options;
+        options.optimizer.rules[NativeOptimizerRule::ClosedInputPushdown] = enabled;
+        auto query = scalar_boundary_query(tables,"r");
+        if (empty_outer) query.native_blocks[1].filter = boolean_expression(ExpressionKind::And,{
+            query.native_blocks[1].filter,
+            comparison_expression("=",scalar_expression("mod",{test::query_column(query,1,"k"),integer_expression(7)}),integer_expression(6))});
+        const auto expected_sql = "SELECT k,sum(v::DOUBLE) FROM " + left +
+            " WHERE k=(SELECT v FROM " + right + " WHERE k=1)" +
+            (empty_outer ? " AND k%7=6" : "") + " GROUP BY k";
+        bool oracle_failed = false, product_failed = false;
+        try { (void)rows(db,expected_sql); } catch (const std::exception &) { oracle_failed = true; }
+        const auto plan = compile_native_query(query,tables,3,options);
+        test::RegisteredCoordinator coordinator(root/(std::string("scalar-boundary-error-") +
+            (enabled ? "on-" : "off-") + (empty_outer ? "empty" : "full")),{first.endpoint(),second.endpoint()});
+        try { (void)coordinator.execute(plan); } catch (const std::exception &error) {
+            product_failed = std::string(error.what()).find("More than one row returned by a subquery") != std::string::npos;
+        }
+        check(product_failed == oracle_failed,"scalar separation changed empty-input/error demand");
+    }
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

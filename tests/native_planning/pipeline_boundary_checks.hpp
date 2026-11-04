@@ -22,6 +22,8 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     verify_fragment_local_ports(tables);
     test::verify_cte_scope_contracts();
     test::verify_evaluation_demand_contracts();
+    test::verify_scalar_boundary_contracts();
+    verify_native_evaluation_dependencies(tables);
     test::verify_grouping_input_contracts(tables);
     verify_nested_grouping_states(tables);
     verify_closed_input_contracts(tables);

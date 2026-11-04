@@ -81,6 +81,14 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy,
 }
 CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog &tables,
                                    uint32_t buckets, const NativePlanningOptions &options) {
-    return compile_physical(build_native_physical_query(query, tables, build_options(buckets, options)), options);
+    auto selected = build_options(buckets, options);
+    try {
+        return compile_physical(build_native_physical_query(query, tables, selected), options);
+    } catch (const physical::EvaluationBoundaryUnavailable &) {
+        // Only a rejected optional proof retries planning. Product/encoding
+        // failures and all runtime errors retain their ordinary failure path.
+        selected.scalar_boundary_separation = false;
+        return compile_physical(build_native_physical_query(query, tables, selected), options);
+    }
 }
 } // namespace cspark

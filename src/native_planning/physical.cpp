@@ -259,8 +259,13 @@ bool builtin_bigint_add(const d::Expression &expression) {
     std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
     native_query_detail::EvaluationDemands evaluation;
+    std::set<const d::LogicalOperator *> separable_scalar_ancestors;
+    std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
+    std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
+    bool scalar_boundary_separation = true;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
+        scalar_boundary_separation = options.scalar_boundary_separation;
         window_group_limit_selector = options.window_group_limit_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
@@ -1908,6 +1913,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         return node->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && state_aggregate_eligible(node->Cast<d::LogicalAggregate>());
     }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
+        const auto output = build_node(op,draft,std::move(path));
+        built_outputs[&op] = output;
+        return output;
+    }
+    p::OutputRef build_node(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path) {
         if (path.size() > 256) unavailable("native region depth limit");
         if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
             auto ranged = build_range_sort(op, draft, path);
@@ -1946,7 +1956,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         if (path.empty() && independent_ordered(op))
             return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::IndependentOrdered);
         if (auto shared = build_shared(op, draft, path)) return *shared;
-        if (native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+        if (!separable_scalar_ancestors.count(&op) && native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
             ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER) ||
                 owns_subquery_expression(op)))
@@ -2858,8 +2868,23 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         select_window_limits(*logical.root);
         closed_grouping_outputs=public_bindings;
         evaluation = native_query_detail::evaluation_demands(*logical.root);
+        if (scalar_boundary_separation) {
+            auto selection = closed_builder().separable_scalar_ancestors(*logical.root);
+            separable_scalar_ancestors = std::move(selection.ordinary);
+            native_inline_dependencies = std::move(selection.inline_dependencies);
+        }
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
+        std::vector<p::NativeEvaluationDependency> dependencies;
+        std::set<std::pair<p::NodeId,p::NodeId>> unique_dependencies;
+        for (const auto &edge : native_inline_dependencies) {
+            const auto producer = built_outputs.find(edge.first), consumer = built_outputs.find(edge.second);
+            if (producer == built_outputs.end() || consumer == built_outputs.end())
+                throw p::EvaluationBoundaryUnavailable("native evaluation path was absorbed by another computation");
+            const auto a = producer->second.node, b = consumer->second.node;
+            if (a != b && unique_dependencies.emplace(a,b).second) dependencies.push_back({a,b});
+        }
+        result.set_native_evaluation_dependencies(std::move(dependencies));
         p::ResultContract contract;
         contract.root = root;
         contract.ordering = semantic_order[root];
