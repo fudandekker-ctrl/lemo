@@ -1,6 +1,11 @@
 #pragma once
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/operator/logical_empty_result.hpp>
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
@@ -28,6 +33,18 @@ inline void retain_row_domains(duckdb::unique_ptr<duckdb::LogicalOperator> &root
     for (auto &child : op.children) retain_row_domains(child,binder,witnesses);
     if (zero && op.type==d::LogicalOperatorType::LOGICAL_PROJECTION) {
         op.expressions.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+    } else if (zero && op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        auto &aggregate=op.Cast<d::LogicalAggregate>();
+        if (aggregate.groups.empty() && aggregate.expressions.empty() && aggregate.grouping_functions.empty()) {
+            // DuckDB RemoveUnusedColumns retains COUNT(*) when all aggregate
+            // outputs were pruned. Preserve the original aggregate row domain,
+            // then canonicalize its unused payload below like other zero tuples.
+            auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(binder.context,
+                d::QualifiedName("system","main",d::Identifier("count_star")));
+            auto function=entry.functions.GetFunctionByArguments(binder.context,{});
+            d::FunctionBinder functions(binder);
+            aggregate.expressions.push_back(functions.BindAggregateFunction(std::move(function),{}));
+        }
     } else if (zero && op.type==d::LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
         auto &values=op.Cast<d::LogicalExpressionGet>();
         values.expr_types={d::LogicalType::BIGINT};
@@ -48,7 +65,7 @@ inline void retain_row_domains(duckdb::unique_ptr<duckdb::LogicalOperator> &root
         }
     }
     op.ResolveOperatorTypes();
-    if (op.types.empty()) throw std::invalid_argument("zero-column native row domain is not connected for this operator");
+    if (op.types.empty()) throw std::invalid_argument("zero-column native row domain is not connected for operator " + op.GetName());
     if (zero) {
         for (const auto &binding : op.GetColumnBindings()) witnesses.insert(binding);
         // An outer join can NULL-extend carrier slots. Canonicalize the

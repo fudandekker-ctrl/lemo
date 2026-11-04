@@ -111,6 +111,46 @@ void PhysicalPlan::validate() const {
     }
     for (const auto &entry : nodes_) {
         const auto &current = *entry.second;
+        if (current.kind() == PhysicalNodeKind::Limit &&
+            dynamic_cast<const LimitNode &>(current).parameters().role == SliceRole::LocalCandidate) {
+            const auto &local = dynamic_cast<const LimitNode &>(current).parameters();
+            require(root.root.node != current.id(), "local Limit cannot be the result");
+            auto producer = current.id();
+            bool gathered = false;
+            std::set<NodeId> seen;
+            while (true) {
+                require(seen.insert(producer).second, "cycle in local Limit consumer path");
+                const PhysicalNode *consumer = nullptr;
+                for (const auto &candidate : nodes_) for (const auto &input : candidate.second->inputs())
+                    if (input.producer.node == producer) {
+                        require(!consumer, "local Limit has multiple consumers"); consumer = candidate.second.get();
+                    }
+                require(consumer, "local Limit has no complete consumer");
+                if (consumer->kind() == PhysicalNodeKind::Exchange) {
+                    require(dynamic_cast<const ExchangeNode &>(*consumer).parameters().mode == ExchangeMode::Gather,
+                        "local Limit consumer must gather candidates");
+                    gathered = true;
+                } else if (consumer->kind() == PhysicalNodeKind::Sort) {
+                    require(gathered, "local Limit candidate reorder must follow its Gather");
+                } else {
+                    require(consumer->kind() == PhysicalNodeKind::Limit, "local Limit has no final slice");
+                    const auto &global = dynamic_cast<const LimitNode &>(*consumer).parameters();
+                    require(global.role == SliceRole::GlobalFinal && global.limit &&
+                        global.offset <= uint64_t(INT64_MAX) && *global.limit <= uint64_t(INT64_MAX)-global.offset &&
+                        *local.limit == *global.limit + global.offset && local.required_order.size() == global.required_order.size(),
+                        "local/final Limit bounds differ");
+                    for (size_t i=0;i<local.required_order.size();++i) {
+                        const auto &a=local.required_order[i], &b=global.required_order[i];
+                        require(a.value.value == b.value.value && a.descending == b.descending && a.nulls_first == b.nulls_first &&
+                            a.comparison.domain == b.comparison.domain && a.comparison.collation == b.comparison.collation &&
+                            a.comparison.nulls_equal == b.comparison.nulls_equal && a.comparison.nans_equal == b.comparison.nans_equal &&
+                            a.comparison.decoded_type == b.comparison.decoded_type, "local/final Limit ordering differs");
+                    }
+                    break;
+                }
+                producer = consumer->id();
+            }
+        }
         if (current.kind() == PhysicalNodeKind::RangeRoute) {
             const auto *route = dynamic_cast<const RangeRouteNode *>(&current);
             require(route != nullptr, "RangeRoute kind is not a RangeRouteNode");

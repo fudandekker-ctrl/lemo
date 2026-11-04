@@ -38,6 +38,7 @@
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
@@ -103,6 +104,26 @@ bool intrinsic_nonnull(const d::Expression &expression) {
         return children.size() == 1 && intrinsic_nonnull(*children.front());
     }
     return false;
+}
+// Checked BIGINT addition either produces a non-NULL value or throws. Match
+// the actual pinned builtin callback; a name or DEFAULT_NULL_HANDLING alone
+// does not prove that non-NULL inputs cannot produce NULL.
+bool builtin_bigint_add(const d::Expression &expression) {
+    if (expression.GetExpressionClass()!=d::ExpressionClass::BOUND_FUNCTION || expression.GetReturnType()!=d::LogicalType::BIGINT) return false;
+    const auto &call=expression.Cast<d::BoundFunctionExpression>();
+    if (call.Function().GetName().GetIdentifierName()!="+" || call.GetChildren().size()!=2) return false;
+    for (const auto &child : call.GetChildren()) if (child->GetReturnType()!=d::LogicalType::BIGINT) return false;
+    static const auto builtin=[] {
+        d::DuckDB database(nullptr); d::Connection connection(database); d::shared_ptr<const d::ScalarFunction> function;
+        connection.context->RunFunctionInTransaction([&] {
+            auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,"system","main","+");
+            function=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT,d::LogicalType::BIGINT});
+        }); return function;
+    }();
+    using Callback=void (*)(d::DataChunk &,d::ExpressionState &,d::Vector &);
+    const auto actual=call.Function().GetFunctionCallback(),expected=builtin->GetFunctionCallback();
+    const auto a=actual.target<Callback>(),b=expected.target<Callback>();
+    return a && b && *a==*b;
 }
 bool builtin_integer_narrowing(const d::Expression &expression) {
     if (!d::BoundCastExpression::IsCast(expression)) return false;
@@ -210,7 +231,7 @@ struct NativePlanningSession::Impl {
         std::vector<NativeTaskSource> sources;
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
-        bool nested_loop = false, partitioned_subquery = false;
+        bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
         bool window_group_limit = false;
         bool partial_groups = false;
         std::optional<NativeBroadcastJoin> broadcast;
@@ -390,6 +411,8 @@ struct NativePlanningSession::Impl {
         if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
+        else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
+        else if (program->local_pipeline) fragment = serialize_native_local_pipeline_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
@@ -980,6 +1003,15 @@ struct NativePlanningSession::Impl {
             } else {
                 const auto &expression = *op.expressions[i];
                 bool nonnull = intrinsic_nonnull(expression);
+                if (builtin_bigint_add(expression)) {
+                    nonnull=true;
+                    for (const auto &argument : expression.Cast<d::BoundFunctionExpression>().GetChildren()) {
+                        if (intrinsic_nonnull(*argument)) continue;
+                        if (argument->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) {nonnull=false;break;}
+                        const auto &ref=argument->Cast<d::BoundColumnRefExpression>();
+                        if (ref.Depth() || bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable) {nonnull=false;break;}
+                    }
+                }
                 if (builtin_integer_narrowing(expression)) {
                     const auto &child = d::BoundCastExpression::Child(expression.Cast<d::BoundFunctionExpression>());
                     if (child.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
@@ -1003,7 +1035,8 @@ struct NativePlanningSession::Impl {
         const auto &input_order = semantic_order[parent];
         if (!order_stops.count(&op) && !input_order.empty()) {
             spec.input_order = input_order;
-            description.inputs.front().domain = p::ConsumptionDomain::Complete;
+            spec.partitioned_order = true;
+            description.inputs.front().domain = p::ConsumptionDomain::PerPartition;
             semantic_order[result] = remap_order(input_order, result, columns);
         } else semantic_order[result] = {};
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
@@ -1122,6 +1155,8 @@ struct NativePlanningSession::Impl {
             auto &get = op.Cast<d::LogicalGet>();
             p::GeneratorSpec spec; spec.function = get.function.GetName().GetIdentifierName(); spec.parameters = ref;
             spec.seed = parents.empty() ? p::SeedMode::Independent : p::SeedMode::PerSeedRow;
+            spec.partitioned_seed = !parents.empty() && (!get.ordinality_idx.IsValid() || !get.projected_input.empty());
+            if (spec.partitioned_seed) description.inputs.front().domain = p::ConsumptionDomain::PerPartition;
             require(!description.outputs.front().columns.empty(), "generator output width");
             spec.result_type = description.outputs.front().columns.front().type;
             if (get.ordinality_idx.IsValid()) {
@@ -1782,6 +1817,7 @@ struct NativePlanningSession::Impl {
 #include "physical_private_states.inc"
 #include "physical_aggregate.inc"
 #include "physical_range.inc"
+#include "physical_generator.inc"
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
         const auto &top=op.Cast<d::LogicalTopN>();
@@ -1818,9 +1854,37 @@ struct NativePlanningSession::Impl {
         // The final original TopN owns OFFSET and the full requested ordering.
         return relational(op,{gathered},draft,path);
     }
+    p::OutputRef build_distributed_limit(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
+            const std::vector<uint32_t> &path) {
+        const auto &limit = op.Cast<d::LogicalLimit>();
+        const auto count = limit.limit_val.GetConstantValue();
+        const auto offset = limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE ?
+            limit.offset_val.GetConstantValue() : 0;
+        auto child_path = path; child_path.push_back(0);
+        const auto parent = build(*op.children.front(), draft, std::move(child_path));
+        d::unique_ptr<d::LogicalOperator> local;
+        connection->context->RunFunctionInTransaction([&] {
+            local = op.Copy(*connection->context);
+            auto &candidate = local->Cast<d::LogicalLimit>();
+            candidate.limit_val = d::BoundLimitNode::ConstantValue(count + offset);
+            candidate.offset_val = d::BoundLimitNode::ConstantValue(0);
+            local->ResolveOperatorTypes();
+        });
+        auto description = describe(*local, {parent}, inherited_columns(*local,{parent},draft), draft);
+        description.inputs.front().domain = p::ConsumptionDomain::PerPartition;
+        p::SliceSpec spec; spec.limit = count + offset; spec.role = p::SliceRole::LocalCandidate;
+        spec.required_order = semantic_order[parent];
+        const p::OutputRef candidate{description.id,0};
+        semantic_order[candidate] = remap_order(spec.required_order,candidate,description.outputs.front().columns);
+        cut_region(*local,description,path);
+        auto node = std::make_unique<p::LimitNode>(description,std::move(spec));
+        freeze_computation(*node); draft.add_node(std::move(node));
+        // Global OFFSET is applied exactly once, after gathering bounded candidates.
+        return relational(op,{candidate},draft,path);
+    }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
         if (path.size() > 256) unavailable("native region depth limit");
-        if (range_sort && path.empty() && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+        if (range_sort && op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
             auto ranged = build_range_sort(op, draft, path);
             if (ranged) return *ranged;
         }
@@ -1869,6 +1933,15 @@ struct NativePlanningSession::Impl {
         if(distributed_topn && op.type==d::LogicalOperatorType::LOGICAL_TOP_N &&
             op.Cast<d::LogicalTopN>().limit>0)
             return build_distributed_topn(op,draft,path);
+        if (op.type == d::LogicalOperatorType::LOGICAL_LIMIT) {
+            const auto &limit = op.Cast<d::LogicalLimit>();
+            if (!limit.unpruned_offset.IsValid() && limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+                (limit.offset_val.Type() == d::LimitNodeType::UNSET || limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE)) {
+                const auto count = limit.limit_val.GetConstantValue();
+                const auto offset = limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
+                if (count > 0 && offset <= uint64_t(INT64_MAX) && count <= uint64_t(INT64_MAX) - offset) return build_distributed_limit(op,draft,path);
+            }
+        }
         const bool generator = op.type == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(op);
         if (op.type == d::LogicalOperatorType::LOGICAL_GET && !generator) return source(op, draft, path);
         if (op.type == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
@@ -2564,6 +2637,12 @@ struct NativePlanningSession::Impl {
             if (program->range->role == NativeRangeRole::Route)
                 program->range->bounds_port = native_port(program->range->bounds_port);
         }
+        if (request.kind == p::PhysicalNodeKind::Generator)
+            program->seeded_generator = dynamic_cast<const p::GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
+        if (request.kind == p::PhysicalNodeKind::Limit)
+            program->local_pipeline = dynamic_cast<const p::LimitNode &>(*request.selected_node).parameters().role == p::SliceRole::LocalCandidate;
+        if (request.kind == p::PhysicalNodeKind::PartitionLocal)
+            program->local_pipeline = dynamic_cast<const p::PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order;
         if (request.kind == p::PhysicalNodeKind::TopN) {
             require(bool(request.topn),"TopN request has no selected role");
             const auto &spec=dynamic_cast<const p::TopNNode &>(*request.selected_node).parameters();
@@ -2616,6 +2695,13 @@ struct NativePlanningSession::Impl {
             d::LogicalPlanStatement statement(std::move(logical.root));
             auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
             logical.root=std::move(bound.plan);
+            size_t generator_nodes=0;
+            const auto count_nodes=[&](const auto &self,const d::LogicalOperator &node)->void {
+                ++generator_nodes; for (const auto &child : node.children) self(self,*child);
+            };
+            count_nodes(count_nodes,*logical.root);
+            generator_split_budget=generator_nodes<32?32-generator_nodes:0;
+            split_constant_generators(logical.root,*binder);
             defer_topn_payload(logical.root,*binder);
             materialize_keys(logical.root,*binder);
             logical.root->ResolveOperatorTypes();

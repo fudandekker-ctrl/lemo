@@ -264,6 +264,40 @@ int main() {
                 wrong=candidate;wrong.topn->role=NativeTopNRole::Global;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=candidate;wrong.topn->offset=1;rejects([&]{validate_native_task_fragment(wrong);});
             }
+            for (const bool codec : {false,true}) {
+                auto generator=identity; generator.format_version=codec?42:41;
+                generator.output_lineage.clear(); generator.generators=true; generator.state_codec=codec;
+                generator.partitioning={NativePartitionScope::RowLocal,{}};
+                auto selected=task; selected.native_fragment=generator;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{generator.sources.front().port,{0}}};
+                const auto version=codec?52u:51u;const auto wire=encode_task_spec(selected);
+                require(native_task_protocol(generator)==version && !task_protocol_compatible(selected,version-1),"partitioned Generator capability gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"partitioned Generator roundtrip");
+                auto old=wire;const auto prefix="CSPARK_TASK "+std::to_string(version);
+                old.replace(0,prefix.size(),"CSPARK_TASK "+std::to_string(version-1));rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=generator;wrong.generators=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=generator;wrong.partitioning.scope=NativePartitionScope::Single;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=generator;wrong.state_codec=!codec;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=generator;wrong.format_version=16;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for (const bool codec : {false,true}) {
+                auto local=identity; local.format_version=codec?40:39; local.state_codec=codec;
+                local.output_lineage.clear(); local.partitioning={NativePartitionScope::RowLocal,{}};
+                auto selected=task; selected.native_fragment=local;
+                TaskInput empty; empty.empty=true; selected.inputs={empty}; selected.input_ports={{local.sources.front().port,{0}}};
+                const auto version=codec?50u:49u; const auto wire=encode_task_spec(selected);
+                require(native_task_protocol(local)==version && !task_protocol_compatible(selected,version-1),"local pipeline version gate");
+                require(encode_task_spec(decode_task_spec(wire))==wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"local pipeline roundtrip");
+                auto old=wire; const auto prefix="CSPARK_TASK "+std::to_string(version);
+                old.replace(0,prefix.size(),"CSPARK_TASK "+std::to_string(version-1)); rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=local; wrong.partitioning.scope=NativePartitionScope::Single; rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=local; wrong.state_codec=!codec; rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=local; wrong.subqueries=true; rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=local; wrong.sources.push_back(local.sources.front()); wrong.sources.back().port=2;
+                rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for(const bool codec:{false,true}) {
                 auto subquery=identity;subquery.format_version=codec?38:37;subquery.output_lineage.clear();
                 subquery.subqueries=true;subquery.state_codec=codec;

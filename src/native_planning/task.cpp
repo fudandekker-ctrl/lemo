@@ -157,9 +157,11 @@ NativeFragment native_fragment(const NativeTaskFragment &fragment) {
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42) && fragment.state_codec);
     result.topn=fragment.topn;result.range=fragment.range;
     result.topn_codec_candidate=fragment.format_version==32;
+    result.seeded_generator=fragment.format_version==41 || fragment.format_version==42;
+    result.local_pipeline=fragment.format_version==39 || fragment.format_version==40;
     result.partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
     result.ordered_distinct=fragment.format_version==36;
     result.extended_nested_loop=fragment.format_version==34 || fragment.format_version==35;
@@ -243,6 +245,8 @@ NativeTaskFragment native_task_fragment(const NativeFragment &fragment,
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
+    if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
+    if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
     validate_native_task_fragment(result);
     const auto expected = native_fragment(result);
     if (expected.names != fragment.names || expected.types.size() != fragment.types.size() ||

@@ -98,15 +98,23 @@ void verify_default_execution_regions(const TableCatalog &tables) {
     scan.native_blocks[0].order = {{k,false,false}};
     scan.native_blocks[0].has_slice = true; scan.native_blocks[0].limit = 2;
     const auto sorted = compile_native_query(scan,tables,3,options);
-    check(sorted.stages.size() == 2, "Gather/Sort/Limit created an operator Stage");
+    bool local_candidate=false;
+    for (const auto &stage : sorted.stages) {
+        auto leaves=is_native_region(*stage.native_fragment) ? decode_native_region(*stage.native_fragment).nodes :
+            std::vector<NativeExecutionRegionNode>{{1,*stage.native_fragment,{}}};
+        for (const auto &leaf : leaves) if (leaf.fragment.format_version==39 || leaf.fragment.format_version==40) {
+            if (stage.tasks.size()==3) local_candidate=true;
+        }
+    }
+    check(local_candidate,"sorted slice lacks local candidates");
     const auto sink = std::find_if(sorted.stages.begin(),sorted.stages.end(),
         [&](const auto &stage) { return stage.id == sorted.result_stage; });
     check(sink != sorted.stages.end() && is_native_region(*sink->native_fragment), "Sort and Limit did not share a region");
     const auto region = decode_native_region(*sink->native_fragment);
     check(region.nodes.size() >= 2 && sink->tasks.size() == 1, "complete sorted region lost its Single domain");
     const auto spec = plan_task_spec(sorted,*sink,sink->tasks.front(),{"region-contract",sink->id,0,0},"/region");
-    check(required_task_protocol(spec) == 36 && !task_protocol_compatible(spec,35) &&
-        task_protocol_compatible(spec,36), "region failed to gate old Workers");
+    check(required_task_protocol(spec) == 49 && !task_protocol_compatible(spec,48) &&
+        task_protocol_compatible(spec,49), "region failed to gate old Workers");
     check(encode_task_spec(decode_task_spec(encode_task_spec(spec))) == encode_task_spec(spec), "region Task codec changed graph");
     const auto rejects = [&](auto action) {
         bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
@@ -1270,6 +1278,27 @@ void reject_changed_computation(const NativeQuery &query, const TableCatalog &ta
     });
     check(rejected,label + ": fixture did not exercise selected operator");
 }
+void verify_limit_distribution_contracts(const TableCatalog &tables) {
+    namespace p = cspark::physical;
+    auto query=test::scan_query_fixture("l",tables.at("l"));
+    auto &block=query.native_blocks.front(); block.has_slice=true; block.limit=4; block.offset=2;
+    auto build=build_native_physical_query(query,tables);
+    const p::LimitNode *local=nullptr, *global=nullptr;
+    for (const auto &entry : build.plan.plan().nodes()) if (entry.second->kind()==p::PhysicalNodeKind::Limit) {
+        const auto &node=dynamic_cast<const p::LimitNode &>(*entry.second);
+        (node.parameters().role==p::SliceRole::LocalCandidate ? local : global)=&node;
+    }
+    check(local && global && local->parameters().limit==6 && local->parameters().offset==0,
+        "finite Limit lost its local/final slice pair");
+    auto wrong=build.plan.clone(); auto spec=global->parameters(); ++spec.offset;
+    std::vector<p::PhysicalNodePtr> replacements;
+    replacements.push_back(std::make_unique<p::LimitNode>(global->description(),spec));
+    bool rejected=false; try {wrong.replace_nodes(std::move(replacements));} catch(const p::InvalidPhysicalPlan &) {rejected=true;}
+    check(rejected,"local Limit accepted a mismatched global offset");
+    wrong=build.plan.clone(); auto result=wrong.plan().result(); result.root={local->id(),0}; wrong.set_result(result);
+    rejected=false; try {wrong.plan().validate();} catch(const p::InvalidPhysicalPlan &) {rejected=true;}
+    check(rejected,"local candidates escaped as the final result");
+}
 void verify_range_computation_contracts(const TableCatalog &tables) {
     namespace p = cspark::physical;
     auto query = test::scan_query_fixture("l",tables.at("l"));
@@ -1484,7 +1513,7 @@ void verify_local_computation_contracts(const TableCatalog &tables) {
                 spec = node.parameters(); spec.input_order[0].nulls_first = !spec.input_order[0].nulls_first;
                 forged.selected_node = std::make_shared<const p::PartitionLocalNode>(node.description(),std::move(spec));
                 reject(forged);
-                spec = node.parameters(); spec.input_order.clear();
+                spec = node.parameters(); spec.input_order.clear(); spec.partitioned_order=false;
                 auto description = node.description();
                 description.inputs[0].domain = p::ConsumptionDomain::PerPartition;
                 forged.selected_node = std::make_shared<const p::PartitionLocalNode>(std::move(description),std::move(spec));
@@ -1898,11 +1927,12 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     limit.native_blocks[0].limit = 2;
     limit.native_blocks[0].offset = 1;
     reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { spec.limit = 3; },"Limit count");
-    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
+        [](auto &spec) { ++*spec.limit; },"Limit count");
+    auto offset_only=limit; offset_only.native_blocks[0].limit.reset();
+    reject_changed_computation<p::LimitNode>(offset_only,tables,p::PhysicalNodeKind::Limit,
         [](auto &spec) { ++spec.offset; },"Limit offset");
-    reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
-        [](auto &spec) { spec.role = p::SliceRole::LocalCandidate; },"Limit role");
+    reject_changed_computation<p::LimitNode>(offset_only,tables,p::PhysicalNodeKind::Limit,
+        [](auto &spec) { spec.role = p::SliceRole::LocalCandidate; },"Limit role",true,{},"invalid local Limit contract");
     reject_changed_computation<p::LimitNode>(limit,tables,p::PhysicalNodeKind::Limit,
         [](auto &spec, const p::NodeDescription &description) {
             const auto &input = description.inputs.front();

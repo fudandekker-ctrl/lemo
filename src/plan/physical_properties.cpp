@@ -114,7 +114,11 @@ public:
         complete(node, context(ctx));
     }
     void visit(const GeneratorNode &node, VisitContext &ctx) override {
-        complete(node, context(ctx));
+        auto &c=context(ctx);
+        if (!node.parameters().partitioned_seed) {complete(node,c);return;}
+        c.requirements={any(node.inputs().front().port)};
+        if (c.children && single(child(node,c))) establish_single(c);
+        // Cardinality expansion does not establish Hash or output ordering.
     }
     void visit(const SingleJoinNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
     void visit(const GroupingSetsAggregateNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
@@ -223,14 +227,26 @@ public:
     }
     void visit(const PartitionLocalNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
-        const auto &order = node.parameters().input_order;
+        const auto &spec = node.parameters();
+        const auto &order = spec.input_order;
         if (!order.empty()) {
-            auto requirement = one(node.inputs().front().port);
+            auto requirement = spec.partitioned_order ? any(node.inputs().front().port) : one(node.inputs().front().port);
             requirement.ordering = order;
             c.requirements = {std::move(requirement)};
-            if (c.children) require(single(child(node, c)) && ordering_satisfies(child(node, c).ordering, order),
+            if (c.children) require((spec.partitioned_order || single(child(node, c))) && ordering_satisfies(child(node, c).ordering, order),
                 "ordered local program lacks its complete input order");
-            establish_single(c);
+            if (spec.partitioned_order && c.children) {
+                auto layout = child(node,c).partitioning;
+                const auto &columns = node.outputs().front().columns;
+                for (auto &key : layout.keys) {
+                    if (std::none_of(columns.begin(),columns.end(),[&](const PhysicalColumn &column) { return column.value == key.value; })) {
+                        layout = {}; break;
+                    }
+                    key = output_value(node,key.value);
+                }
+                c.output.partitioning = std::move(layout);
+                retain_hash(node,child(node,c),c.output);
+            } else establish_single(c);
             if (c.children) c.output.ordering.keys = output_order(node, order);
         } else {
             c.requirements = {any(node.inputs().front().port)};
@@ -422,8 +438,16 @@ public:
     }
     void visit(const LimitNode &node, VisitContext &ctx) override {
         const auto &spec = node.parameters();
-        if (spec.role != SliceRole::GlobalFinal)
-            throw PhysicalCapabilityUnavailable("local candidate Limit is not connected");
+        if (spec.role == SliceRole::LocalCandidate) {
+            auto &c = context(ctx); auto r = any(node.inputs().front().port);
+            r.ordering = spec.required_order; c.requirements = {r};
+            if (c.children) {
+                require(ordering_satisfies(child(node,c).ordering,r.ordering), "local Limit lost its selected input order");
+                shared_layout(node,c);
+                c.output.ordering.keys = output_order(node,spec.required_order);
+            }
+            return;
+        }
         auto &c = context(ctx);
         auto r = one(node.inputs().front().port);
         r.ordering = spec.required_order;

@@ -202,6 +202,15 @@ struct ComputationContext : VisitContext {
         }
         if(request.kind==PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty())
             require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
+        const bool seeded_generator=request.kind==PhysicalNodeKind::Generator &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
+        require(seeded_generator==(encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
+            "native codec changed selected Generator seed domain");
+        const bool local_pipeline =
+            (request.kind==PhysicalNodeKind::Limit && dynamic_cast<const LimitNode &>(*request.selected_node).parameters().role==SliceRole::LocalCandidate) ||
+            (request.kind==PhysicalNodeKind::PartitionLocal && dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order);
+        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40),
+            "native codec changed selected local Order/Limit role");
         if(request.kind==PhysicalNodeKind::WindowGroupLimit)
             require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
         if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)

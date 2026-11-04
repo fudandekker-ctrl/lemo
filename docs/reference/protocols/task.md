@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 只接纳一个输出端口的 Task，该端口可包含多个 Hash/Range 桶。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v48（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v52（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -18,11 +18,11 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
-| Task | v48 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
+| Task | v52 | Query/Stage/Task/Attempt 身份、输入、原生片段、输出端口和布局 |
 | Remote | v8 | 输入定位、来源分类、全部 Exchange 摘要和独立缓存资格；历史发布目标只供恢复解码 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
-当前 Worker 广告 Task 48 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
+当前 Worker 广告 Task 52 / Remote 8；托管集群的外层准入仍按现有 inventory 检查，派发按原生片段实际最低 Task 能力检查。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
 同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../src/master/cluster/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
@@ -47,6 +47,14 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 数据端口、目标 Schema、分区编号、文件大小及摘要按相应格式校验。输出清单不授权表提交；表适配收到选中候选并确认原生提交后，才能报告写入成功。
 
 扩展分区 nested-loop Join 使用格式34/Task44（纯标量）或格式35/Task45（原生 codec 载荷），明确携带 streamed/build 端口；格式20/Task29的 Inner 非等值证明不变。分区 DISTINCT ON 使用格式36/Task46，要求单来源 HashDistinct 完整组和 composition 标志，Worker 复核实际 DISTINCT_ON 目标及原生选行区域。格式36不取得其他复合、窗口或子查询能力。嵌套 region 逐叶解码并提升到最高 Task 能力，禁止旧版本信封隐藏新叶节点。
+
+### Task v51/v52 逐种子生成器
+
+格式41要求 Task51；带无损 codec 的格式42要求 Task52。要求 generators 标志、单固定来源 RowLocal、codec 与格式严格一致，禁止其他图功能、TopN/Range/Hash/Map/Broadcast 角色或 lineage 混用。Worker 从实际内置三 BIGINT streaming generate_series 树重证唯一局部种子输入；无 projected_input 的连续全输入 ordinality 仍拒绝此分区域。原格式16保持完整域。常量单种子分片使用普通 UnionAll/Project 与这些原生生成器，不新增端点 wire 或输出选择状态。
+
+### Task v49/v50 局部排序及有限候选
+
+格式39要求 Task49，带无损 codec 的格式40要求 Task50；两者只接纳单来源 RowLocal，禁止 Hash/Broadcast/Map 角色、TopN/Range 元数据及其他图能力混用。codec 标志必须与格式40一致。Worker 重建实际树后只允许 Project/Filter/Sort 单子链与最多一次常量正 Limit，局部 offset 必须为零，输入必须是唯一登记代理；聚合、Window、Join、独立种子与 OFFSET-only 均拒绝。冻结的物理计算区分局部候选、最终 Limit 与逐分区有序程序；候选的最终 N+offset 配对和完整消费在物理图校验，最终 Limit 仍通过完整域执行。旧 RowLocal 格式不能冒充此能力。
 
 ### Task v47/v48 分区闭合区域
 

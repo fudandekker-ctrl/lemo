@@ -234,14 +234,16 @@ struct GeneratorSpec {
     SeedMode seed = SeedMode::Independent;
     duckdb::LogicalType result_type;
     bool inclusive_end = true;
+    bool partitioned_seed = false;
     std::optional<ValueId> ordinality;
 };
 enum class LocalStepKind { Filter, Project };
 struct LocalStep { LocalStepKind kind = LocalStepKind::Project; RegionRef computation; };
 struct LocalRegionSpec {
     std::vector<LocalStep> steps;
-    // Ordered row-preserving steps consume a complete Single input and retain every key.
+    // Retain every ordering key; partitioned_order consumes each ordered partition.
     SortKeys input_order;
+    bool partitioned_order = false;
 };
 enum class ExchangeMode { Hash, Broadcast, Gather, Range };
 struct ExchangeSpec {

@@ -11,6 +11,7 @@
 #include "cspark/native_planning/state.hpp"
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
 #include "cspark/plan/native_aggregate.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
@@ -1101,6 +1102,46 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
         roles.build_port==replica[0],"nested-loop Join source/preserved-side roles mismatch");
     return {NativePartitionScope::PartitionedNestedLoopJoin,{},roles};
 }
+NativePartitionContract seeded_generator_contract(d::LogicalOperator &root) {
+    auto *op=&root;
+    while (op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)
+        op=op->children.front().get();
+    require(op->type==d::LogicalOperatorType::LOGICAL_GET,"partitioned Generator root");
+    const auto &get=op->Cast<d::LogicalGet>(); validate_integer_series(get);
+    require(!get.ordinality_idx.IsValid() || !get.projected_input.empty(), "partitioned Generator cannot reset global ordinality");
+    std::vector<uint32_t> ports;
+    require(row_local(*get.children.front(),ports) && ports.size()==1,
+        "partitioned Generator requires one materialized seed input");
+    return {NativePartitionScope::RowLocal,{}};
+}
+NativePartitionContract local_pipeline_contract(d::LogicalOperator &root) {
+    auto *node = &root;
+    size_t limits = 0, orders = 0;
+    while (node->type != d::LogicalOperatorType::LOGICAL_GET) {
+        require(node->children.size() == 1, "local pipeline requires one input");
+        switch (node->type) {
+        case d::LogicalOperatorType::LOGICAL_PROJECTION:
+        case d::LogicalOperatorType::LOGICAL_FILTER: break;
+        case d::LogicalOperatorType::LOGICAL_ORDER_BY: ++orders; break;
+        case d::LogicalOperatorType::LOGICAL_LIMIT: {
+            const auto &limit = node->Cast<d::LogicalLimit>();
+            require(++limits == 1 && !limit.unpruned_offset.IsValid() &&
+                limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+                limit.limit_val.GetConstantValue() > 0 && limit.limit_val.GetConstantValue() <= uint64_t(INT64_MAX) &&
+                (limit.offset_val.Type() == d::LimitNodeType::UNSET ||
+                 (limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE && limit.offset_val.GetConstantValue() == 0)),
+                "local pipeline Limit bounds/role");
+            break;
+        }
+        default: require(false, "local pipeline contains a global operator");
+        }
+        node = node->children.front().get();
+    }
+    std::vector<uint32_t> ports;
+    require((limits || orders) && row_local(*node,ports) && ports.size() == 1,
+        "local pipeline has no selected local operation or unique source");
+    return {NativePartitionScope::RowLocal,{}};
+}
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role,bool codec_candidate=false) {
     require(role==NativeTopNRole::Local || role==NativeTopNRole::Global,"unknown native Top-N graph role");
     auto *op=&root;
@@ -1476,6 +1517,23 @@ NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &
     result.partitioning = nested_loop_contract(*plan.root,roles,result.extended_nested_loop);
     return result;
 }
+NativeFragment serialize_native_seeded_generator_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    auto result=serialize_native_fragment(connection,plan);
+    require(result.generators && !result.subqueries && !result.values && !result.composition && !result.window &&
+        !result.any_join && !result.set_operations && !result.join_keys && !result.topn && !result.range && result.output_lineage.empty(),
+        "partitioned Generator mixed capabilities");
+    result.partitioning=seeded_generator_contract(*plan.root); result.seeded_generator=true;
+    return result;
+}
+NativeFragment serialize_native_local_pipeline_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    auto result = serialize_native_fragment(connection,plan);
+    require(!result.composition && !result.window && !result.any_join && !result.set_operations &&
+        !result.subqueries && !result.generators && !result.values && !result.join_keys && !result.topn && !result.range,
+        "local pipeline mixed capabilities");
+    result.partitioning = local_pipeline_contract(*plan.root);
+    result.local_pipeline = true;
+    return result;
+}
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
@@ -1546,7 +1604,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
         require(fragment.generators==generators_graph(*root),"native generator graph capability mismatch");
-        require(bool(subquery_map) || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
+        require(bool(subquery_map) || fragment.seeded_generator || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
         require(bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
@@ -1569,6 +1627,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             (fragment.partitioning->scope==NativePartitionScope::HashSet && fragment.partitioning->keys.size()==2) ||
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
+        if(fragment.local_pipeline) require(!fragment.topn && !fragment.range && !fragment.join_keys &&
+            !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
+            !fragment.subqueries && !fragment.values && !fragment.generators, "local pipeline mixed capabilities");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
@@ -1577,7 +1638,14 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(bool(complete),"complete state export has no proven grouping domain");
             actual_partition=*complete;
         }
+        if(fragment.local_pipeline) actual_partition = local_pipeline_contract(*root);
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
+        if (fragment.seeded_generator) {
+            require(fragment.generators && !fragment.subqueries && !fragment.values && !fragment.composition && !fragment.window &&
+                !fragment.any_join && !fragment.set_operations && !fragment.join_keys && !fragment.topn && !fragment.range &&
+                fragment.output_lineage.empty(), "partitioned Generator mixed capabilities");
+            actual_partition=seeded_generator_contract(*root);
+        }
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
             if(subquery_map)actual_partition=*subquery_map;
             else {

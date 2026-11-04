@@ -344,7 +344,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const GeneratorNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const GeneratorNode &>(selected).parameters();
         return a.function == b.function && a.parameters == b.parameters && a.seed == b.seed &&
-            a.result_type.EqualsIncludingCollation(b.result_type) && a.inclusive_end == b.inclusive_end && a.ordinality == b.ordinality;
+            a.result_type.EqualsIncludingCollation(b.result_type) && a.inclusive_end == b.inclusive_end && a.partitioned_seed == b.partitioned_seed && a.ordinality == b.ordinality;
     }
     if (frozen.kind() == PhysicalNodeKind::SingleRegion) {
         const auto &a = dynamic_cast<const SingleRegionNode &>(frozen).parameters();
@@ -355,7 +355,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::PartitionLocal) {
         const auto &a = dynamic_cast<const PartitionLocalNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionLocalNode &>(selected).parameters();
-        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order)) return false;
+        if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order) || a.partitioned_order != b.partitioned_order) return false;
         for (size_t i = 0; i < a.steps.size(); ++i)
             if (a.steps[i].kind != b.steps[i].kind || !(a.steps[i].computation == b.steps[i].computation)) return false;
         return true;
@@ -436,12 +436,16 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
     check_region(spec.parameters, node);
     require(static_cast<unsigned>(spec.seed) <= static_cast<unsigned>(SeedMode::PerSeedRow), "invalid seed mode");
     require(node.inputs.size() == (spec.seed == SeedMode::Independent ? 0u : 1u), "generator seed arity");
-    check_complete_domain(node);
+    if (spec.partitioned_seed)
+        require(spec.seed == SeedMode::PerSeedRow && node.inputs.size() == 1 &&
+            node.inputs.front().domain == ConsumptionDomain::PerPartition, "partitioned Generator seed domain");
+    else check_complete_domain(node);
     if (spec.ordinality) check_output_value(*spec.ordinality, node, ValueRole::Business);
 }
 void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.steps.empty(), "empty partition-local program");
-    require(node.inputs.front().domain == (spec.input_order.empty() ?
+    require(!spec.partitioned_order || !spec.input_order.empty(), "local ordered program has no order");
+    require(node.inputs.front().domain == (spec.input_order.empty() || spec.partitioned_order ?
         ConsumptionDomain::PerPartition : ConsumptionDomain::Complete), "local program input domain");
     if (!spec.input_order.empty()) {
         require(spec.steps.size() == 1, "ordered local program requires one unfused step");
@@ -639,6 +643,9 @@ void validate_parameters(const OrderSpec &spec, const NodeDescription &node, Phy
 void validate_parameters(const SliceSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_order(spec.required_order, node);
     require(static_cast<unsigned>(spec.role) <= static_cast<unsigned>(SliceRole::GlobalFinal), "invalid slice role");
+    if (spec.role == SliceRole::LocalCandidate)
+        require(spec.limit && *spec.limit > 0 && *spec.limit <= uint64_t(INT64_MAX) && spec.offset == 0 &&
+            node.inputs.front().domain == ConsumptionDomain::PerPartition, "invalid local Limit contract");
     if (spec.limit) require(spec.offset <= std::numeric_limits<uint64_t>::max() - *spec.limit,
         "candidate limit+offset overflow");
 }
