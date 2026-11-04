@@ -42,6 +42,7 @@ This file defines how agents work in this repository. Project architecture, inte
 - Before running tests, name the changed behavior, selected scenarios and reusable evidence. At delivery or merge, fill only evidence gaps for the final artifact and affected interactions; do not run whole module tiers or repeat suites merely because a commit or merge occurred. Use full regression when the impact cannot be reliably bounded, and record why.
 - Preview test registration and labels. Do not repeat quick checks covered by acceptance; broaden verification only for changed artifacts, failures, unresolved risks or an explicit repository requirement.
 - Separate environment/bootstrap failures from product failures. Documentation-only changes require content, local-link and diff checks, not engine regression. Use the runner’s `documentation` check and review its advisory findings; it does not prove source/document agreement. Run the module-boundary check when changing ownership or includes, as specified in the module reference.
+- After every test run, include a clickable link to the actual report in the user-facing result (HTML when available, otherwise report.json). A test summary without its report link is incomplete.
 - Report the actual artifact, selected verification scope, results, remaining uncertainty and commit/push status. Distinguish design from implementation, and implementation from validation; do not extrapolate beyond the tested artifact or environment.
 - Keep commits focused on complete behavior boundaries and use imperative subjects.
 
@@ -50,3 +51,8 @@ This file defines how agents work in this repository. Project architecture, inte
 - Use C++17 in the main build, four-space indentation, `snake_case` functions/variables, `PascalCase` classes and trailing underscores for private members. Manage DuckDB resources with RAII.
 - Extend existing tests for real behavior and failure boundaries; keep fault injection in test workers.
 - Quote SQL paths with `sql_string()` and launch workers without a shell.
+
+## Nightly test requests
+
+- 用户说“跑 nightly test”时，按 [Nightly 流程](docs/testing/runner.md#nightly-测试与显式归档)执行 `python3 scripts/run_tests.py --nightly --list`、配置预检，再运行 `--nightly`。固定为 SF10、完整 99 SQL、双引擎、R0 预热及 R1–R3；不得用 4 条修复验证代替。默认使用仓库内置远程站点与驱动，无需每次另写脚本；配置或认证失效先报告缺项，不复用旧结果或擅自更换规模。
+- 跑完展示 `nightly.html`，报告 SQL 实际结果；运行成功不自动归档。只有用户明确说“保存 / 保留 / 归档”该次结果，才执行 `--retain-nightly <该次目录>`，纳入测试文档、历史和趋势。运行授权不包含保存授权；失败、预检、局部结果不伪装成完整 nightly。

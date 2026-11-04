@@ -1,0 +1,77 @@
+"""Exact typed result checks for nightly; no tolerances or truncation."""
+from collections import Counter
+from decimal import Decimal
+import json
+import math
+from pathlib import Path
+import struct
+
+
+def normalize(rows, types, oracle=False):
+    if any(len(row) != len(types) for row in rows):
+        raise ValueError('result width differs')
+    def cell(value, kind):
+        if value is None:
+            return None
+        kind = kind.upper()
+        if oracle and kind in ('DOUBLE', 'FLOAT'):
+            number = float(value)
+            return ('NaN',) if math.isnan(number) else number
+        if kind.startswith(('DECIMAL','DOUBLE','FLOAT','LONG','INTEGER','SHORT','BYTE','BIGINT','SMALLINT','TINYINT','HUGEINT','UBIGINT','UINTEGER','USMALLINT','UTINYINT','UHUGEINT')):
+            number = Decimal(value)
+            return ('NaN',) if number.is_nan() else number
+        return value
+    return [tuple(cell(v,t) for v,t in zip(row,types)) for row in rows]
+
+
+def compare(actual, expected, ordered, keys):
+    bag = Counter(actual) == Counter(expected)
+    sequence = actual == expected
+    ties = bool(keys) and bag and ([tuple(row[i] for i in keys) for row in actual] == [tuple(row[i] for i in keys) for row in expected])
+    return {'comparison_ok': bag and (not ordered or sequence or ties), 'row_bag_equal': bag,
+            'sequence_equal': sequence, 'tie_order_equivalent': bool(ties and not sequence),
+            'ordered': ordered, 'order_keys': keys}
+
+
+def assemble(directory, config):
+    directory = Path(directory)
+    read = lambda p: json.loads(p.read_text())
+    items = []
+    for q in range(1,100):
+        item = {'query':q,'cspark':[],'spark':[],'checks':[],'oracle_checks':[]}
+        ref = read(directory/'oracle'/('q%d.json'%q))
+        for r in range(4):
+            prefix = 'q%d-r%d'%(q,r)
+            timings = [read(directory/folder/(prefix+'-timing.json')) for folder in ('results','spark-results')]
+            item['cspark'].append(timings[0]);item['spark'].append(timings[1])
+            ordered,keys = ref.get('ordered', True),ref.get('order_keys')
+            for field in ('checks','oracle_checks'):
+                check={'round':r,'comparison_ok':False,'status':'not_compared'}
+                if timings[0]['status']=='succeeded' and (timings[1]['status']=='succeeded' if field=='checks' else ref['status']=='succeeded'):
+                    actual=read(directory/'results'/(prefix+'-actual.json'))
+                    if field=='checks':
+                        schema=read(directory/'spark-results'/(prefix+'-schema.json'))
+                        types=[v['type'] for v in schema['fields']]
+                        expected=read(directory/'spark-results'/(prefix+'-actual.json'))
+                    else:
+                        types=ref['types'];expected=ref['rows']
+                    try:
+                        check.update(compare(normalize(actual,types,field=='oracle_checks'),normalize(expected,types,field=='oracle_checks'),ordered,keys))
+                        check['status']='compared'
+                        if field=='oracle_checks':
+                            # Require the PG Describe evidence; a DOUBLE must remain DOUBLE.
+                            payload=bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
+                            offset=2;oids=[]
+                            for _ in range(struct.unpack_from('!H',payload)[0]):
+                                offset=payload.index(b'\0',offset)+1
+                                oids.append(struct.unpack_from('!I',payload,offset+6)[0]);offset+=18
+                            check['comparison_ok'] &= len(oids)==len(types) and all(t!='DOUBLE' or oid==701 for t,oid in zip(types,oids))
+                        if not check['comparison_ok']:
+                            check['first_rows']={'actual':actual[:3],'reference':expected[:3]}
+                    except (ValueError, OSError, IndexError, struct.error) as error:
+                        check.update(status='comparison_error',error=str(error),comparison_ok=False)
+                item[field].append(check)
+        items.append(item)
+    report={'status':'complete','main_commit':config['main_commit'],'source_sha256':config['source_sha256'],'groups':{'tpcds_sf10':items}}
+    (directory/'comparison.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
+    return report
