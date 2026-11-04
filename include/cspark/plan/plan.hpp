@@ -145,6 +145,7 @@ class StageTaskBase {
 public:
     StageTaskBase(const PlanStage &stage, uint32_t native_variant);
     uint32_t required_protocol() const { return computation_->required_protocol(); }
+    const std::shared_ptr<const NativeTaskRegion> &region() const { return computation_->region(); }
     TaskSpec bind(const PlanTask &task, const TaskIdentity &identity,
         const std::filesystem::path &directory) const;
 private:
@@ -201,10 +202,13 @@ public:
     const PlanValidationReuse &validation_reuse() const { return reuse_; }
     std::shared_ptr<const StageTaskBase> task_base(uint32_t stage, uint32_t variant) const;
 private:
-    ExecutionPlanSnapshot(ExecutionPlan, std::string, const ExecutionPlanSnapshot * = nullptr);
+    ExecutionPlanSnapshot(ExecutionPlan, std::string, const ExecutionPlanSnapshot * = nullptr,
+        std::shared_ptr<const ExecutionPlanValidation> = {});
     friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &);
     friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &,
         const std::shared_ptr<const ExecutionPlanSnapshot> &);
+    friend std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(
+        ExecutionPlan, const std::string &, const std::shared_ptr<const ExecutionPlanValidation> &);
     std::shared_ptr<const ExecutionPlanValidation> validation_;
     PlanValidationReuse reuse_;
     ExecutionPlan plan_;
@@ -220,4 +224,8 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, c
 std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot(ExecutionPlan, const std::string &,
     const std::shared_ptr<const ExecutionPlanSnapshot> &base);
 
+
+// Reuse only matching immutable evidence; altered content is revalidated.
+std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(
+    ExecutionPlan, const std::string &, const std::shared_ptr<const ExecutionPlanValidation> &);
 } // namespace cspark

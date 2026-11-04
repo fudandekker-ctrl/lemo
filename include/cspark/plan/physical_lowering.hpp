@@ -123,11 +123,13 @@ struct PhysicalStageTrace {
 };
 struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;
+    std::optional<bool> describe_exchange_reuse;
 };
 struct LoweringResult {
     PlanIdentity identity;
     SessionId session;
     ExecutionPlan execution;
+    std::shared_ptr<const ExecutionPlanValidation> validation;
     ResultContract result;
     // Only materialized outputs have producer coordinates. An inline output is
     // consumed by the named Exchange writer inside the same map task.

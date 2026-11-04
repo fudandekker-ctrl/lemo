@@ -1156,3 +1156,7 @@ LP→PP 的可选候选证明为安全排名上界选择显式 O30 Partial，分
 共同核验。Partial 只保留每个输入分区内的候选，最终由现有完整域 Window 和原过滤重新计算；
 不宣称局部排名是最终排名，不把普通 LIMIT 当作并列排名裁剪。
 准入、开关、固定 Spark/DuckDB 源码依据及保留差异统一见[窗口合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。
+
+### 编译校验证据的首次交接
+
+Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `LoweringResult`、`CompiledQuery` 传到首次执行快照。快照仍比较完整计划头、Stage 内容及依赖；完全一致时共享已有 Task 基底和展开证明，任何改动沿既有失效传播重新检查，不提供可由调用方设置的“已验证”标志。外部 wire 解码不接纳此内存证据，查询身份和 wire 容量检查仍在快照边界执行。公共 Task 定义与逐分区绑定的契约见[Task 协议](../reference/protocols/task.md)。

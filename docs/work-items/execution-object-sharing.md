@@ -39,7 +39,7 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 
 ## 本批结果与仍保留的边界
 
-已实现上述编译共享、快照交接、基座复用和描述路径，原始可变值入口及全部图/动态绑定验收保留。快照保留一个独立规范计算基座，工厂的一次规范化serde仍存在；没有宣称所有内存对象已零复制，也没有改造所有模块或共享可变DuckDB树。验收记录仍拥有独立定义/展开记录以支持内容比较和跨修订隔离；后续若统一这些表示，应沿不可变所有者设计，不能换成悬空借用或取消证明。
+已实现上述编译共享、快照交接、基座复用和描述路径，原始可变值入口及全部图/动态绑定验收保留。计算基底直接保存受检对象和一次解析的 Region，不再通过一次规范化 serde 构造；没有宣称所有内存对象已零复制，也没有改造所有模块或共享可变DuckDB树。编译校验证据交接到首次快照，验收记录仍拥有独立定义/展开记录以支持内容比较和跨修订隔离；后续若统一这些表示，应沿不可变所有者设计，不能换成悬空借用或取消证明。
 
 本地匹配范围：`20261103T093637Z-7d0476da` 中master_control、module_boundaries、native_physical_contract、native_physical_pipeline、stage_statistics、task_protocol、typed_execution通过，query_trace 9项、documentation 6项通过。plan_service首次失败定位到既有诊断归档夹具未显式开启默认关闭的统一trace；将其启用并定向私有目录、保留原断言后，`20261103T093843Z-17811387` 的plan_service通过。预检还修复了join_choice_audit旧提交接口，使用master返回的查询ID；该夹具已编译，因其含预热及重复性能采样，本次未运行其审计场景，不声称其性能验收通过。普通提交ID及服务生命周期由plan_service实际覆盖。
 
@@ -48,3 +48,5 @@ Q40/Q15/Q67单轮trace定位到master的Stage编码后收尾与同步描述：Q6
 远端`20261103T093935Z-771b8c66`：独立2CPU/8GiB实例，固定SF10数据、两个Worker、每条Q40/Q15/Q67仅一次，无预热、EXPLAIN或重复。结果各100行并匹配既有固定数据oracle；trace complete、无findings，进程和容器停止，无OOM。对比同一ee7a7bce基线加观测点，master准备总量（规划+初始化+快照+描述+Coordinator setup）本轮分别约262→212ms、208→152ms、1986→1071ms；已计入新plan_snapshot，未把验收挪动位置视作收益。Q67描述约570→34ms，新Region构造次数Q40/Q15/Q67为4/5/12。原始证据及精确聚合在本任务`runs/tpcds-object-sharing-ee7a7bce-20261103/`。单轮且Q67前端与建库阶段有明显机器波动，不能据此宣称稳定加速比、CPU降幅或整条SQL同比收益。
 
 状态：本批实现及上述范围验证完成，阶段性收口；未运行全99或上游测试。
+
+Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Region，绕过基底和 Region 缓存。现将已解析 Region 归不可变计算基底持有，逐 Task 复用；Stage lowering 的完整证明交给首次快照，保持内容比较及 AQE 依赖失效。再次阅读 Spark v4.0.1 `DAGScheduler.submitMissingTasks` 的 Stage 公共 taskBinary 与分区 Task 分离、序列化失败拒绝派发，以及 `DAGSchedulerSuite` 的 unserializable task、trivial job cancellation 场景；保留本项目的原生片段、Worker 接收校验和独立 DuckDB 可变树，不迁移 JVM 广播依赖。DuckDB v2.0.0 `LogicalOperator::Copy` 仍使用其原生 BinarySerializer/Deserializer，未修改内核复制机制。
