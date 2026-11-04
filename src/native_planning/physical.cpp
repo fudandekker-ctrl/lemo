@@ -100,7 +100,7 @@ struct NativePlanningSession::Impl {
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
-        bool window_group_limit = false, composite_window_keys = false;
+        bool window_group_limit = false, composite_window_keys = false, composite_distinct_keys = false;
         bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
@@ -184,6 +184,7 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
         else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
+        else if(program->composite_distinct_keys) fragment=serialize_native_composite_distinct_fragment(encoding,body);
         else if(program->composite_window_keys) fragment=serialize_native_composite_window_fragment(encoding,body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
@@ -1036,10 +1037,19 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 node = std::make_unique<p::OrderedDistinctNode>(description, std::move(spec));
             } else {
                 p::DistinctSpec spec{std::move(keys),ref};
-                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                const auto requirement=native_distribution_requirements(op,buckets,false,false,false,true).front().children.front();
                 if (requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
-                    select_routing_key(spec.keys,*requirement.key_field);
-                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    if(requirement.key_fields.size()>1) {
+                        const auto &columns=draft.plan().output(parents.front()).columns;
+                        spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                        for(auto field:requirement.key_fields) {
+                            spec.hash->key_types.push_back(columns.at(field).type);
+                            spec.hash->comparisons.push_back(columns.at(field).comparison);
+                        }
+                    } else {
+                        select_routing_key(spec.keys,*requirement.key_field);
+                        spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    }
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
                 node=std::make_unique<p::DistinctNode>(description,std::move(spec));
@@ -2921,7 +2931,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             std::vector<NativeHashKey> expected;
             if (request.kind==p::PhysicalNodeKind::Distinct) {
                 const auto &spec=dynamic_cast<const p::DistinctNode &>(*request.selected_node).parameters();
-                if (spec.hash) expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+                if(spec.hash)for(const auto &key:p::distinct_routing_keys(spec))expected.push_back({request.node.inputs.front().port,key.ordinal});
+                program->composite_distinct_keys=expected.size()>1;
             } else if(request.kind==p::PhysicalNodeKind::OrderedDistinct) {
                 const auto &spec=dynamic_cast<const p::OrderedDistinctNode &>(*request.selected_node).parameters();
                 if(spec.hash)expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};

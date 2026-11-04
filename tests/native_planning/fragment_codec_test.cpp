@@ -839,6 +839,36 @@ void set_partition_contracts() {
     }
 
 }
+void composite_distinct_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    NativeTaskSource source{1,"tuple-distinct",{{7,"k",{},true},{9,"v",{TypeKind::Varchar},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for(bool reverse:{false,true}) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT DISTINCT "+std::string(reverse?"v,k":"k,v")+" FROM "+native_source_function(1)+"()"));
+        const auto fragment=serialize_native_composite_distinct_fragment(owner,plan);
+        auto schema=native_intermediate_schema(plan.types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==57 && native_task_protocol(task)==68 && task.partitioning.keys.size()==2,"Distinct tuple lost capability");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
+        auto bad=task;std::swap(bad.partitioning.keys[0],bad.partitioning.keys[1]);
+        fails([&]{(void)restore_native_task_plan(receiver,bad);},"partition contract mismatch");
+        bad=task;bad.partitioning.keys.resize(1);fails([&]{validate_native_task_fragment(bad);},"composite Distinct");
+        bad=task;bad.format_version=7;fails([&]{validate_native_task_fragment(bad);},"native partition key count");
+    }
+    auto fallback=plan_native_query(owner,parse(owner,"SELECT DISTINCT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"()"));
+    bool found=false;
+    for(const auto &entry:native_distribution_requirements(*fallback.root,3,false,false,false,true)) {
+        auto *node=fallback.root.get();for(auto side:entry.path)node=node->children[side].get();
+        if(node->type!=d::LogicalOperatorType::LOGICAL_DISTINCT)continue;
+        const auto &demand=entry.children[0];found=true;
+        require(demand.kind==NativeDistributionKind::Hash && demand.key_fields.empty() && demand.key_field==1,
+            "unsupported Distinct tuple lost legal single-key fallback");
+    }
+    require(found,"Distinct fallback fixture lost operator");
+}
+
 void composite_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1134,6 +1164,7 @@ int main() {
         aggregate_lineage_contracts();
         codec_lineage_contracts();
         composite_window_contracts();
+        composite_distinct_contracts();
         codec_window_contracts();
         codec_topn_contracts();
         seeded_generator_contracts();

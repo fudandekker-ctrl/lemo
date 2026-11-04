@@ -534,6 +534,13 @@ void window_tuple_contract() {
     (void)node.derive_output_properties({{0,input}});
     input.partitioning.keys.resize(1);input.partitioning.hash->key_types.resize(1);input.partitioning.hash->comparisons.resize(1);
     rejects([&]{(void)node.derive_output_properties({{0,input}});},"Window tuple accepted prefix-only distribution");
+    p::DistinctSpec distinct;distinct.comparison=region;distinct.buckets=3;
+    distinct.keys=spec.partition_keys;distinct.hash=spec.hash;
+    p::DistinctNode distinct_node(description,distinct);
+    check(distinct_node.required_inputs().front().distribution.keys.size()==2,"Distinct discarded a tuple routing key");
+    rejects([&]{(void)distinct_node.derive_output_properties({{0,input}});},"Distinct tuple accepted prefix-only distribution");
+    input.partitioning.keys=distinct.keys;input.partitioning.hash=distinct.hash;
+    (void)distinct_node.derive_output_properties({{0,input}});
 }
 
 void aggregate_retained_hash_contract() {

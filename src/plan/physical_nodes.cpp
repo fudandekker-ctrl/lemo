@@ -215,6 +215,13 @@ PhysicalKey window_routing_keys(const WindowSpec &spec) {
     return {spec.partition_keys.begin(),spec.partition_keys.begin()+width};
 }
 
+PhysicalKey distinct_routing_keys(const DistinctSpec &spec) {
+    if(!spec.hash)return {};
+    const auto width=spec.hash->key_types.size();
+    require(width && width<=spec.keys.size(),"Distinct routing tuple width");
+    return {spec.keys.begin(),spec.keys.begin()+width};
+}
+
 bool single_group_aggregate(const PhysicalNode &node) {
     switch(node.kind()) {
     case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;
@@ -664,7 +671,7 @@ void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, 
     check_keys(spec.keys, node); check_region(spec.comparison, node);check_buckets(spec.buckets);
     if(spec.hash) {
         require(!spec.keys.empty(),"partitioned Distinct has no complete tuple key");
-        check_hash(*spec.hash,{spec.keys.front()},node);
+        check_hash(*spec.hash,distinct_routing_keys(spec),node);
         require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"Distinct requires complete co-partitioned groups");
     } else {require(spec.buckets==1,"Single Distinct has multiple buckets");check_complete_domain(node);}
 }

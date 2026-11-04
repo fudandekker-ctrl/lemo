@@ -1,5 +1,57 @@
 #pragma once
 // Included after the native query builders; each group owns a registered two-Worker fixture.
+void verify_composite_distinct_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"distinct-tuples.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id FROM range(1024) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},false},{2,"user_id",{},true}};
+    TableCatalog tables{{"distinct_tuple",TableDefinition({file,file},schema)}};
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned shape=0;shape<3;++shape) {
+        auto query=test::scan_query_fixture("distinct_tuple",tables.at("distinct_tuple"));
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id");
+        std::vector<BoundProjection> outputs=shape==1?std::vector<BoundProjection>{{"user_id",user},{"country",country}}:
+            std::vector<BoundProjection>{{"country",country},{"user_id",user}};
+        if(shape==2)outputs.push_back({"country_again",country});
+        test::query_outputs(query,outputs);query.native_blocks[0].distinct=true;
+        const auto plan=compile_native_query(query,tables,7);
+        const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto target=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==57;});
+        check(target!=proof.stages.end() && target->native_fragment->partitioning.keys.size()>1 && target->tasks.size()==7,
+            "Distinct tuple retained a single routing key");
+        auto forged=proof;auto &bad=*std::find_if(forged.stages.begin(),forged.stages.end(),[&](const auto &stage){return stage.id==target->id;});
+        bad.tasks.pop_back();bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Distinct tuple accepted incomplete bucket coverage");
+        const auto name="distinct-tuple-"+std::to_string(shape);
+        const auto persisted=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+        auto expected=rows(db,"SELECT DISTINCT "+std::string(shape==1?"user_id,country":shape==2?"country,user_id,country":"country,user_id")+" FROM "+source);
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"Distinct tuple changed duplicate/NULL/output-position semantics");
+        if(shape==0) {
+            const auto input=target->tasks.front().input_ports.front();const PlanStage *producer=nullptr;const PlanExchange *exchange=nullptr;
+            for(const auto &stage:proof.stages)for(const auto &candidate:stage.exchanges)if(candidate.id==input.exchange){producer=&stage;exchange=&candidate;}
+            check(producer && exchange && exchange->key_fields.size()==2,"Distinct tuple lacks multi-column Shuffle");
+            const auto fields=stage_output_schema(*producer,exchange->port);std::vector<size_t> tuple;
+            for(auto id:exchange->key_fields) {
+                auto field=std::find_if(fields.begin(),fields.end(),[&](const auto &field){return field.id==id;});
+                check(field!=fields.end(),"Distinct exchange key disappeared");tuple.push_back(field-fields.begin());
+            }
+            size_t nonempty[2]{};
+            for(unsigned mode=0;mode<2;++mode) {
+                const auto directory=root/("distinct-writer-"+std::to_string(mode));fs::create_directory(directory);
+                std::vector<fs::path> files;for(unsigned i=0;i<7;++i)files.push_back(directory/(std::to_string(i)+".parquet"));
+                ParquetOutputWriter writer(db,fields,files,{},false,false,PartitionWriteMode::Buffered,mode?tuple:std::vector<size_t>{tuple.front()});
+                db.query("SELECT * FROM read_parquet("+sql_string(file.string())+")",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+                uint64_t count=0;for(const auto &part:writer.finish()){nonempty[mode]+=part.rows!=0;count+=part.rows;}
+                check(count==1024,"Distinct tuple writer lost rows");
+            }
+            check(nonempty[0]==1 && nonempty[1]==7,"constant first Distinct key collapsed tuple buckets");
+            std::cout<<"PASS Distinct routing: first-key nonempty=1, tuple nonempty=7, rows=1024"<<std::endl;
+        }
+    }
+}
+
 void verify_composite_window_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
     const auto file=root/"window-tuples.parquet";
     db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,"
@@ -67,6 +119,7 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
     verify_composite_window_execution(root,first,second,db);
+    verify_composite_distinct_execution(root,first,second,db);
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

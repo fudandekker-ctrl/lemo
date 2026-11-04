@@ -60,7 +60,7 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
     if(node.kind()==PhysicalNodeKind::OrderedDistinct) {const auto &spec=dynamic_cast<const OrderedDistinctNode &>(node).parameters();if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};}
     if(node.kind()==PhysicalNodeKind::Distinct) {
         const auto &spec=dynamic_cast<const DistinctNode &>(node).parameters();
-        if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};
+        if(spec.hash)for(const auto &key:distinct_routing_keys(spec))r.partition_keys.push_back({node.inputs().front().port,key.ordinal});
     }
     if(node.kind()==PhysicalNodeKind::SetOperation) {
         const auto &spec=dynamic_cast<const SetOperationNode &>(node).parameters();

@@ -267,6 +267,23 @@ int main() {
                 wrong=window;wrong.format_version=9;rejects([&]{validate_native_task_fragment(wrong);});
             }
             for(bool codec:{false,true}) {
+                auto distinct=identity;distinct.format_version=57;distinct.composition=true;distinct.state_codec=codec;
+                const auto port=distinct.sources.front().port,field=distinct.sources.front().schema.front().id;
+                distinct.partitioning={NativePartitionScope::HashDistinct,{{port,field},{port,field}}};
+                require(native_task_protocol(distinct)==68 && same_native_task_fragment(distinct,
+                    decode_native_task_fragment(encode_native_task_fragment(distinct))),"Distinct tuple text capability roundtrip");
+                auto selected=task;selected.native_fragment=distinct;TaskInput empty;empty.empty=true;
+                selected.inputs={empty};selected.input_ports={{port,{0}}};sparse_roundtrip(selected);
+                const auto region=make_native_region({{{1,distinct,{{port,0,port,{}}}}}},distinct.sources);
+                require(native_task_protocol(region)==68,"region hid composite Distinct capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 68").size(),"CSPARK_TASK 67");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto bad=distinct;bad.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(bad);});
+                bad=distinct;bad.format_version=7;rejects([&]{validate_native_task_fragment(bad);});
+                bad=distinct;bad.set_operations=true;rejects([&]{validate_native_task_fragment(bad);});
+                bad=distinct;bad.partitioning.keys.resize(10001,bad.partitioning.keys.front());rejects([&]{validate_native_task_fragment(bad);});
+            }
+            for(bool codec:{false,true}) {
                 auto aggregate=identity;aggregate.format_version=54;aggregate.state_codec=codec;
                 const auto source=aggregate.sources.front().port,field=aggregate.sources.front().schema.front().id;
                 aggregate.partitioning={NativePartitionScope::HashAggregate,{{source,field}}};

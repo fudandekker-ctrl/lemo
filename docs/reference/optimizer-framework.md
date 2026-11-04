@@ -57,6 +57,10 @@ JoinSpec 按固定 DuckDB 优化后比较条件的顺序收集全部合格等值
 
 实际读取 Spark4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WindowExecBase.requiredChildDistribution、ClusteredDistribution.createPartitioning/areAllClusterKeysMatched，以及 DataFrameWindowFunctionsSuite 的 SPARK-38237（要求全部窗口分区键）、多规格窗口和 NaN/正负零分区键测试。采用完整元组共置和严格重证；保留 cspark 固定桶数及不支持类型的合法回退，局部排序由 DuckDB Window 自行负责，不复制 Spark 外部 Sort 或 Murmur3。已读固定 DuckDBv2.0.0 `vector_hash.cpp::VectorOperations::Hash/CombineHash`，复用已有 Shuffle 批次 writer，不新增逐行函数、数据编码或计算阶段。上游测试仅读取，未运行；错误、失败、恢复和取消继续沿既有 Task/Attempt 状态权威。
 
+## 普通 DISTINCT 的完整元组路由
+
+所有目标均为受支持的直接输入键时，普通DISTINCT沿完整有序元组路由；任一不支持项保留原单键/完整域回退，局部去重仍由DuckDB执行。没有新增执行阶段、逐行函数或编码层；同一完整元组仍须共置，不能解决单组热点。固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ReplaceDistinctWithAggregate`/`ReplaceOperatorSuite` 全列分组测试、`BaseAggregateExec`/`EnsureRequirements` 已读；固定DuckDB v2.0.0归档的 `plan_distinct.cpp`/`test_distinct.test` 保留每个distinct_target作为原生组。采用完整组共置，保留DuckDB原生Hash/CombineHash与比较；不迁入Spark一般表达式或DISTINCT ON选行规则。上游测试未执行。格式57/Task68、键顺序与桶域校验见[Task协议](protocols/task.md#task68普通-distinct-复合路由)。
+
 ## 已有单键 Hash 分区利用
 
 普通单组键聚合也可以作为既有 Hash 分布的消费者：Complete、Merge/Final 仍逐项要求当前键身份、固定引擎 Hash 合同和桶数完全满足，Partial 的 Any 输入不变。选择器只授权省略冗余 Exchange，prepare 独立满足必要分布；关闭复用保留保守 Exchange。Stage 从实际消费者沿 Narrow 祖先登记既有输出 lineage，Worker 和执行图校验继续重证，不借助节点名或相似表达式猜测。复合组键、桶组修订及计算替换键不进入本切片。依据固定 Spark4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BaseAggregateExec.requiredChildDistribution`、`EnsureRequirements.ensureDistributionAndOrdering` 及 PlannerSuite 的已有分布满足/不匹配和 SPARK-40086 测试；保留本项目精确键/桶域证明及 DuckDB Hash，不迁入 Spark 一般子集聚簇或 Murmur3。上游测试未执行。

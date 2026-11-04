@@ -102,6 +102,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
 // Scope of optional single-key aggregate output partitioning reuse.
 bool single_group_aggregate(const PhysicalNode &);
 PhysicalKey window_routing_keys(const WindowSpec &);
+PhysicalKey distinct_routing_keys(const DistinctSpec &);
 bool distribution_satisfies(const OutputProperties &, const DistributionRequirement &);
 bool ordering_satisfies(const OrderingGuarantee &, const SortKeys &);
 

@@ -382,7 +382,10 @@ struct ComputationContext : VisitContext {
                 "unsupported selected Hash writer contract");
             const auto &columns = node.outputs().front().columns;
             for (const auto &value : spec.keys) {
-                const auto selected = std::find_if(columns.begin(), columns.end(),
+                // Equal ValueIds may occur in several output slots. Preserve
+                // the selected occurrence when the Exchange keeps its slot.
+                const auto selected = value.ordinal<columns.size() && columns[value.ordinal].value==value.value ?
+                    columns.begin()+value.ordinal : std::find_if(columns.begin(), columns.end(),
                     [&](const PhysicalColumn &column) { return column.value == value.value; });
                 require(selected != columns.end(), "Hash Exchange output omits its selected key");
                 keys.push_back(static_cast<uint32_t>(selected - columns.begin()) + 1);
