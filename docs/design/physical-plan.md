@@ -1160,3 +1160,9 @@ LP→PP 的可选候选证明为安全排名上界选择显式 O30 Partial，分
 ### 编译校验证据的首次交接
 
 Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `LoweringResult`、`CompiledQuery` 传到首次执行快照。快照仍比较完整计划头、Stage 内容及依赖；完全一致时共享已有 Task 基底和展开证明，任何改动沿既有失效传播重新检查，不提供可由调用方设置的“已验证”标志。外部 wire 解码不接纳此内存证据，查询身份和 wire 容量检查仍在快照边界执行。公共 Task 定义与逐分区绑定的契约见[Task 协议](../reference/protocols/task.md)。
+
+受检计算的共享覆盖原生编译、Region 组装、多输出折叠、校验用内部展开、AQE 编译和描述。`EncodedPhysicalFragment`、编译 Region 及 `PlanStage.checked_computations` 交接不可变计算所有者；此附加项不编码、不参与业务语义比较、不拥有调度状态。每个可变值入口按完整片段内容核对附加对象，不一致则重新校验，不能凭 Stage ID 或地址复用。内部展开引用受检 Region 的子计算；AQE 替换计算时同步交接新对象，输入域改变仍沿完整绑定/依赖验收。
+
+结构化 Region 构造和外部 Region 解码共用 `validate_region_graph`，检查拓扑、Schema、共享求值、输出覆盖及可达性。编译器直接保留已检查的结构和子计算，变体比较使用完整值相等，不以传输文本或哈希作为相等证明。快照保存 Shuffle 读取分析供描述消费；描述不重新解析载荷或推导跳过原因。外部解码仍完整检查，DuckDB 可变逻辑树复制与 Task 内执行隔离不变。
+
+选中结果统计以受检基底绑定每个 Task，再保留 Manifest 身份、输出覆盖和数值溢出检查。快照显式 wire 输出及首次 SHA 计算复用各基底的规范编码；SHA 的字节定义不变，原始值的导出/独立物化入口仍保留完整 wire 验证。

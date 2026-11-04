@@ -130,8 +130,8 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     FileFingerprint fingerprint{};
     try {
         const auto check=[&] {source_pin->check_cancelled();};
-        fingerprint=block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check) :
-            fingerprint_local_file(block.file,check);
+        fingerprint=block.segments ? fingerprint_local_segments(block.file,*block.segments,check) :
+            block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check) : fingerprint_local_file(block.file,check);
     } catch(const std::bad_alloc &) {throw;}
     catch(const std::exception &error) {throw NetworkError(error.what());}
     if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {throw NetworkError("retained result fingerprint differs");}
@@ -162,16 +162,21 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
             require(bool(cleanup),"result publication cleanup busy; retry");
             linked=true; // Own a partially written file on every failure path.
             cleanup.run([&] {
-                std::ifstream input(source,std::ios::binary);input.seekg(block.offset);
+                std::ifstream input(source,std::ios::binary);
                 std::ofstream output(path,std::ios::binary|std::ios::trunc);
                 require(bool(input) && bool(output),"cannot extract retained result segment");
-                std::array<char,65536> buffer;uint64_t remaining=block.bytes;
-                while(remaining) {
-                    source_pin->check_cancelled();
-                    const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
-                    input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
-                    output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
-                }
+                std::array<char,65536> buffer;
+                const auto copy=[&](uint64_t physical,uint64_t remaining,uint64_t) {
+                    input.seekg(static_cast<std::streamoff>(physical));
+                    while(remaining) {
+                        source_pin->check_cancelled();
+                        const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
+                        input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
+                        output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
+                    }
+                };
+                if(block.segments)visit_file_segments(*block.segments,0,block.bytes,copy);
+                else copy(block.offset,block.bytes,0);
                 output.close();require(bool(output),"cannot close retained segment");return true;
             });
             require(!retained_results_.at(key).retiring && source_pin->valid_locked(),"result retired during publication");

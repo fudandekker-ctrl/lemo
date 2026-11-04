@@ -8,7 +8,7 @@ Task 编解码支持原生 v6～v56（不含 v27）：table_output 标志、存�
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
-Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公共原生计算由受检工厂一次生成不可变 `TaskComputationBase`，保存独立受检值、精确文本编码、最低协议能力及已解析的 Region/输出映射。工厂先验证对象，按需解析 Region 一次，再生成保存编码；不通过文本往返构造内存对象。逐 Task 校验直接引用基底中的 Region，只检查自身绑定和输出布局，不重新解析公共载荷。每个 Task 只绑定自己的身份、输入、输出布局和表输出合同；`TaskSpec` 的独立片段与共享 base 只能存在一个。计划修订安装后撤销 base 索引，已在途 Task 继续持有原版本；无跨查询或 Worker 安装缓存。
+Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公共原生计算由受检工厂一次生成不可变 `TaskComputationBase`，保存独立受检值、精确文本编码、最低协议能力及已解析的 Region/输出映射。工厂先验证对象，按需解析 Region 一次，再生成保存编码；不通过文本往返构造内存对象。编译期结构化 Region 使用与外部解码相同的图约束，持有受检子计算；内部校验展开复用这些子对象。可变片段与附加对象完整内容不一致时重新验证；附加对象不进入 wire。逐 Task 校验直接引用基底中的 Region，只检查自身绑定和输出布局，不重新解析公共载荷。每个 Task 只绑定自己的身份、输入、输出布局和表输出合同；`TaskSpec` 的独立片段与共享 base 只能存在一个。计划修订安装后撤销 base 索引，已在途 Task 继续持有原版本；无跨查询或 Worker 安装缓存。
 
 本地 `make_remote_task_snapshot` 仅对 Task 增量使用私有绑定 codec，保留原解码器的身份、版本、字符串、输入覆盖和容量检查；省略的不可变 base 字节仍计入原 16 MiB TaskSpec 总预算。Remote 外壳复用信封校验并保留 Endpoint 检查、源占位/缺省 fallback 规范化、Remote7 摘要补全和 Remote8 全部 Exchange 摘要覆盖。公开 codec 不提供跳过外部计算校验的入口；独立 Task 仍走完整原路径。
 
@@ -613,3 +613,13 @@ Local、零 offset、非空完整排序键、单来源 RowLocal 和 state_codec 
 ## 格式34至42：分区执行扩展
 
 格式34/Task44 与私有值格式35/Task45承接保留侧分区的确定性非等值/Any Join；完整 build 和保留侧方向从真实树重证。格式36/Task46承接按 DISTINCT ON 目标键聚集完整组后的原生有序 FIRST，不以输出排序代替选行顺序。格式39/Task49 与40/Task50只接独立单来源 RowLocal 的局部 Order/有限候选 Limit。格式41/Task51 与42/Task52只接已证明的内置三 BIGINT generate_series 逐种子分区；全输入连续 ordinality 仍须完整域，不能逐 Task 重置。私有值变体仍执行完整类型与来源检查；所有新叶子嵌入 region 时提升最低 Task 能力。格式37/38的闭合子查询合同见上文。
+
+## Task57：空 Shuffle 块
+
+`sparse_shuffle`（TaskSpec protobuf 字段11）声明中间分区输出允许显式空块；Task57 在 `output_directory` 前编码该标志及 `computation_task_protocol`，后者保留 Task6–56 的原能力与严格校验，外层 Task57 只增加空块能力。混合多个非空/empty 输入的端口同样要求 Task57，标志为 false 时仍保留普通输出文件。当前 master 只给非结果 Stage 的分区输出启用此能力；旧 Worker 在执行前按能力拒绝，不把空块解释为缺失文件。
+
+空 Shuffle 桶保留完整输出坐标和 Manifest 记录，以 rows=0、bytes=0、空内容 SHA256 表示，无物理文件、artifact 或下载。Worker 发布前校验空回执；master 只把已选中的这种块绑定为 Schema 来自原片段的 typed empty，保留原 input 索引；同一端口的非空输入继续正常读取，全空端口仍执行 DuckDB 原生空输入语义。非空块返回零字节仍是 FetchFailed。最终结果及表输出保留其文件合同。重放、完整桶覆盖、Attempt 失效和取消发布围栏继续沿原路径。
+
+Remote10 的 BroadcastObject 增加 `empty_blocks`（protobuf 字段6）：仅保存显式空块的原输入路由、生产 Attempt、Worker incarnation 和输出坐标，不触发下载。空块生产者参与稳定逻辑 id 的坐标证明，并纳入版本，生产者重试必须得到新版本。Remote9 无空块证明的对象保持旧版本指纹及历史解码；当前注册要求 Remote10，独立客户端也拒绝向旧 Worker 提交含空块证明的对象。
+
+采用固定 Spark v4.0.1 `MapOutputTracker.convertMapStatuses` 对零长块的过滤、`IndexShuffleBlockResolverSuite` 含零长分区的提交测试，以及 `ShuffleBlockFetcherIteratorSuite` 对非空请求收到零长缓冲的失败断言。cspark 额外保留完整 Schema 和空内容摘要，不迁入 Spark 记录序列化；未运行上游测试。

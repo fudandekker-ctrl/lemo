@@ -68,6 +68,17 @@ int main() {
                 "revalidated reader bypassed revocation");
             linked.reset();require(!server.erase_artifacts("linked"),"revalidation lost a second reader");
             unlinked.reset();require(server.erase_artifacts("linked"),"revalidated readers did not drain");
+            const auto pieces=std::make_shared<const std::vector<FileSegment>>(
+                std::vector<FileSegment>{{0,4,1},{1,2,1}});
+            const auto view_digest=fingerprint_local_segments(file,*pieces).sha256;
+            server.publish_segments({{"view",file,0,2,{},view_digest,pieces}});
+            fs::create_hard_link(file,alias);
+            auto view=server.acquire_local_artifact("view",2);
+            require(view && view->segments==pieces,"hard link rejected an unchanged segmented view");
+            fs::remove(alias);view.reset();
+            view=server.acquire_local_artifact("view",2);
+            require(bool(view),"segmented view did not survive link removal");
+            view.reset();require(server.erase_artifacts("view"),"segmented view did not drain");
             server.publish_segments({{"forged",file,2,3,{},digest}});
             const auto modified=fs::last_write_time(file);
             {std::ofstream changed(file);changed<<"xxBADyy";}
@@ -111,6 +122,78 @@ int main() {
             } catch(const ShuffleFetchFailure &error) {failed=error.input==7;}
             require(failed && !std::filesystem::exists(directory/"bad-prefetch"),"prefetch exposed unverified input or lost failure identity");
             fast.stop();slow.stop();fast.join();slow.join();
+        }
+
+        {
+            using namespace worker_detail;
+            const auto cache=directory/"disk-window";std::filesystem::create_directory(cache);
+            const auto a=directory/"window-a",b=directory/"window-b",c=directory/"window-c";
+            {std::ofstream out(a);out<<"abcde";}{std::ofstream out(b);out<<"uvwxy";}{std::ofstream out(c);out<<"12345";}
+            NetworkServer source({"127.0.0.1",0},"127.0.0.1",directory/"window-source");source.start();
+            source.publish("a",a);source.publish("b",b);source.publish("c",c);
+            const auto digest=fingerprint_local_file(a).sha256;
+            const std::vector<ShuffleReadRequest> requests{{0,{source.endpoint(),"a",5},cache/"a",digest},
+                {1,{source.endpoint(),"b",5},cache/"b",fingerprint_local_file(b).sha256},
+                {2,{source.endpoint(),"c",5},cache/"c",fingerprint_local_file(c).sha256}};
+            ShuffleReadBudget quota(5,2,2);auto reservation=quota.reserve_staging(5,[]{});
+            auto window=std::make_shared<ShuffleReadWindow>(requests,quota,5,[]{});
+            auto store=std::make_shared<ShuffleInputStore>(0,"bounded-disk");auto inputs=std::make_shared<ShuffleTaskInputs>(store);
+            std::atomic<unsigned> source_failures{0};
+            for(const auto &request:requests) {
+                auto block=std::make_shared<ShuffleInputBlock>();block->bytes=5;
+                block->read_failed=[&](const std::string &){++source_failures;};
+                block->await_ready=[weak=std::weak_ptr<ShuffleReadWindow>(window),id=request.input] {
+                    auto value=weak.lock();if(!value)throw Cancelled();value->wait(id);
+                };
+                block->read_at=[weak=std::weak_ptr<ShuffleReadWindow>(window),id=request.input](void *data,int64_t bytes,uint64_t offset) {
+                    auto value=weak.lock();if(!value)throw Cancelled();value->read(id,data,bytes,offset);
+                };
+                inputs->add(request.input,block);
+            }
+            auto adapter=shuffle_input_file_system(store);
+            auto first=adapter->OpenFile(inputs->location(0),duckdb::FileFlags::FILE_FLAGS_READ);
+            char data[5];first->Read(data,5,0);require(std::string(data,5)=="abcde","window changed first block");
+            auto second=adapter->OpenFile(inputs->location(1),duckdb::FileFlags::FILE_FLAGS_READ);
+            require(!std::filesystem::exists(cache/"a") && std::filesystem::file_size(cache/"b")==5,"window kept consumed physical files");
+            first->Read(data,2,1);require(std::string(data,2)=="bc" && window->resident_bytes()<=5,
+                "live logical handle could not reread an evicted block");
+            const auto check_parallel=[&](uint32_t id,const char *expected) {
+                for(unsigned i=0;i<8;++i){char value[5];window->read(id,value,5,0);require(std::string(value,5)==expected,"concurrent window read changed bytes");}
+            };
+            auto left=std::async(std::launch::async,[&]{check_parallel(0,"abcde");});
+            auto right=std::async(std::launch::async,[&]{check_parallel(1,"uvwxy");});left.get();right.get();
+            window->finish();require(window->resident_bytes()<=5 && std::filesystem::file_size(cache/"c")==5,
+                "finish skipped a never-consumed selected block or exceeded its window");
+            std::filesystem::remove(cache/"c");std::filesystem::create_directory(cache/"c");
+            {std::ofstream out(cache/"c"/"busy");out<<"busy";}
+            bool resource_failed=false;
+            try{first->Read(data,5,0);}catch(const ShuffleStagingError &){resource_failed=true;}
+            require(resource_failed && !source_failures,"cache deletion failure was reported as producer loss");
+            std::filesystem::remove_all(cache/"c");first->Read(data,5,0);
+            require(std::string(data,5)=="abcde","failed eviction could not recover after disk cleanup");
+            first.reset();second.reset();window.reset();inputs.reset();
+            std::filesystem::remove_all(cache);std::filesystem::create_directory(cache);reservation.reset();
+            auto bad_reservation=quota.reserve_staging(5,[]{});
+            auto invalid=requests;invalid[2].input=9;invalid[2].expected_sha256=std::string(64,'0');
+            invalid[0].destination=cache/"bad-a";invalid[1].destination=cache/"bad-b";invalid[2].destination=cache/"bad-c";
+            bool failed=false;
+            try{ShuffleReadWindow bad(std::move(invalid),quota,5,[]{});bad.wait(0);bad.finish();}
+            catch(const ShuffleFetchFailure &error){failed=error.input==9;}
+            require(failed,"unconsumed bad input lost its original FetchFailed identity");
+            std::filesystem::remove_all(cache);std::filesystem::create_directory(cache);bad_reservation.reset();
+            auto cancel_reservation=quota.reserve_staging(5,[]{});
+            auto held=quota.reserve_read(source.endpoint(),[]{});auto held2=quota.reserve_read(source.endpoint(),[]{});
+            std::atomic<bool> stopped{false};auto cancelled_requests=requests;
+            for(auto &request:cancelled_requests)request.destination=cache/("cancel-"+std::to_string(request.input));
+            std::atomic<unsigned> checks{0};std::promise<void> waiting;auto ready=waiting.get_future();
+            auto cancelled=std::make_shared<ShuffleReadWindow>(std::move(cancelled_requests),quota,5,[&] {
+                if(++checks==5)waiting.set_value();if(stopped)throw Cancelled();
+            });
+            auto pending=std::async(std::launch::async,[&]{try{cancelled->wait(0);}catch(const Cancelled &){return true;}return false;});
+            const bool observed=ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+            stopped=true;if(!observed){held.reset();held2.reset();}
+            require(pending.get() && observed,"window quota wait ignored cancellation");held.reset();held2.reset();cancelled.reset();
+            source.stop();source.join();
         }
 
         {

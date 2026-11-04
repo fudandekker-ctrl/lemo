@@ -1,5 +1,6 @@
 #include "artifact_lifecycle.hpp"
 #include "cspark/common/wire_text.hpp"
+#include "cspark/common/fingerprint.hpp"
 
 namespace cspark::worker_detail {
 namespace fs=std::filesystem;
@@ -34,25 +35,31 @@ std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &re
         const auto &file=expected.outputs[i];
         const auto &block=reader.record_->output_blocks_.at(i);
         check_cancelled();
-        require(fs::is_regular_file(fs::symlink_status(block.file)) && fs::file_size(block.file)>=block.offset+block.bytes &&
-            (block.segmented || fs::file_size(block.file)==file.bytes),"output size changed");
+        if(!file.rows && !file.bytes && block.file.empty()) {
+            require(block.sha256==fingerprint_bytes("").sha256,"invalid empty Shuffle receipt");
+            hashes.push_back(block.sha256);continue;
+        }
+        require(fs::is_regular_file(fs::symlink_status(block.file)) &&
+            (block.segments ? validate_file_segments(*block.segments,fs::file_size(block.file))==file.bytes :
+            (fs::file_size(block.file)>=block.offset+block.bytes &&
+            (block.segmented || fs::file_size(block.file)==file.bytes))),"output size changed");
         require(block.bytes==file.bytes && block.sha256.size()==64,"missing published output fingerprint");
         hashes.push_back(block.sha256);
     }
     return hashes;
 }
-void ArtifactLifecycle::publish_locked(const std::string &key,const Record &record,ResultManifest result,
+void ArtifactLifecycle::publish_locked(const std::string &key,const Record &record,const TaskSpec &spec,ResultManifest result,
     std::vector<MaterializedShuffleBlock> blocks,std::shared_ptr<const LogContext> log_context) {
     std::vector<ArtifactPublication> artifacts;
     artifacts.reserve(result.outputs.size());
     for (size_t i = 0; i < result.outputs.size(); ++i) {
         auto &file = result.outputs[i];
         const auto object = key + output_suffix(file.port, file.partition);
-        artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-            blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256});
+        if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
+            blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256,blocks[i].segments});
         file.path = fs::path("/objects") / object;
     }
-    transport_.publish_segments(artifacts);
+    if(!artifacts.empty())transport_.publish_segments(artifacts);
     record->output_blocks_ = std::move(blocks);
     record->result_ = std::move(result);
 }

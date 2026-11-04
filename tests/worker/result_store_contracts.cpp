@@ -106,5 +106,16 @@ void result_store_contract(const std::filesystem::path &root) {
     fs::remove(retained/"busy");
     {std::unique_lock<std::mutex> lock(state);store.reap_locked(lock);}
     check(!fs::exists(retained) && diagnostics==2,"maintenance did not finish retained deletion");
+    {std::ofstream output(file);output<<"prefixpayGAPloadsuffix";}
+    manifest.identity.query_id="scatterstore";
+    const auto scattered=[&](const ResultManifest &value,uint32_t index) {
+        auto source=acquire(value,index);source->block.segmented=true;
+        source->block.segments=std::make_shared<const std::vector<FileSegment>>(std::vector<FileSegment>{{0,6,3},{3,12,4}});
+        return source;
+    };
+    const auto scatter=store.hold(manifest,0,fingerprint.sha256,1000,scattered);
+    check(fingerprint_local_file(root/"results"/(scatter+".parquet")).sha256==fingerprint.sha256,
+        "scattered retention included container gaps");
+    check(store.release(scatter),"scattered retained result did not release");
 }
 } // namespace cspark::test::worker_contracts

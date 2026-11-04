@@ -70,18 +70,25 @@ public:
     const std::string &encoded_fragment() const { return encoded_fragment_; }
     uint32_t required_protocol() const { return required_protocol_; }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
+    const std::vector<std::shared_ptr<const TaskComputationBase>> &children() const { return children_; }
 private:
     TaskComputationBase(const TaskComputationBase &) = delete;
     TaskComputationBase &operator=(const TaskComputationBase &) = delete;
-    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region)
-        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)) {}
+    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region,
+        std::vector<std::shared_ptr<const TaskComputationBase>> children = {})
+        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)), children_(std::move(children)) {}
     NativeTaskFragment fragment_;
     std::string encoded_fragment_;
     uint32_t required_protocol_;
     std::shared_ptr<const NativeTaskRegion> region_;
+    std::vector<std::shared_ptr<const TaskComputationBase>> children_;
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
+    friend std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
+        std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>>);
 };
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
+std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
+    std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>> = {});
 struct TaskSpec {
     TaskIdentity identity;
     std::vector<TaskInput> inputs;
@@ -91,6 +98,7 @@ struct TaskSpec {
     std::optional<TableOutput> table_output = {};
     std::optional<NativeTaskFragment> native_fragment = {};
     std::shared_ptr<const TaskComputationBase> computation_base = {};
+    bool sparse_shuffle = false; // Task57: explicit empty Shuffle blocks and mixed empty inputs.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);
@@ -144,6 +152,7 @@ void write_result_manifest(const std::filesystem::path &path, const ResultManife
 ResultManifest read_result_manifest(const std::filesystem::path &path);
 
 // Match the exact dispatched attempt and require complete, uniquely partitioned files.
+bool empty_shuffle_output(const TaskSpec &spec,const OutputFile &output);
 ResultManifest accept_result(const TaskSpec &spec);
 
 } // namespace cspark

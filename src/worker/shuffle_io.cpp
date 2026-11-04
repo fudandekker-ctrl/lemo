@@ -39,25 +39,40 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
     if(!written_blocks.empty()) {
         if(written_blocks.size()!=manifest.outputs.size() || written_hashes.size()!=written_blocks.size())
             throw std::runtime_error("incomplete direct Shuffle receipts");
-        std::map<std::filesystem::path,uint64_t> ends;
+        std::map<std::filesystem::path,std::vector<FileSegment>> spans;
         for(size_t i=0;i<written_blocks.size();++i) {
             check_cancelled();const auto &block=written_blocks[i];const auto &output=manifest.outputs[i];
+            if(empty_shuffle_output(spec,output)) {
+                if(!block.file.empty() || block.offset || block.bytes || block.segmented || block.segments ||
+                    block.sha256!=fingerprint_bytes("").sha256 || block.sha256!=written_hashes[i])
+                    throw std::runtime_error("invalid empty Shuffle receipt");
+                continue;
+            }
             if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
                 block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
                 block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
                 !std::filesystem::is_regular_file(std::filesystem::symlink_status(block.file)) ||
                 block.offset>uint64_t(INT64_MAX) || block.bytes>uint64_t(INT64_MAX)-block.offset)
                 throw std::runtime_error("invalid direct Shuffle receipt");
-            auto &end=ends[block.file];
-            if(end!=block.offset)throw std::runtime_error("Shuffle segments overlap or have gaps");
-            end+=block.bytes;
+            if(block.segments) {
+                if(!block.segmented || block.offset || validate_file_segments(*block.segments,std::filesystem::file_size(block.file))!=block.bytes)
+                    throw std::runtime_error("invalid scattered Shuffle receipt");
+                auto &parts=spans[block.file];parts.insert(parts.end(),block.segments->begin(),block.segments->end());
+            } else spans[block.file].push_back({0,block.offset,block.bytes});
             if(!block.segmented && (block.offset || block.file!=output.path))
                 throw std::runtime_error("invalid direct Shuffle file");
             if(block.segmented && mode!=MaterializedShuffleMode::Consolidated)
                 throw std::runtime_error("unexpected Shuffle container receipt");
         }
-        for(const auto &end : ends)if(std::filesystem::file_size(end.first)!=end.second)
-            throw std::runtime_error("direct Shuffle output missing or resized");
+        for(auto &file:spans) {
+            auto &parts=file.second;std::sort(parts.begin(),parts.end(),[](const auto &a,const auto &b){return a.offset<b.offset;});
+            uint64_t end=0;
+            for(const auto &part:parts) {
+                if(part.offset!=end || part.bytes>uint64_t(INT64_MAX)-end)throw std::runtime_error("Shuffle segments overlap or have gaps");
+                end+=part.bytes;
+            }
+            if(std::filesystem::file_size(file.first)!=end)throw std::runtime_error("direct Shuffle output missing or resized");
+        }
         return written_blocks;
     }
     // Legacy callers may still provide ordinary closed files. Consolidation is
@@ -175,8 +190,8 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
     try {
         auto local=server.acquire_local_artifact(request.source.key,request.source.bytes);
         if(!local)return {};
-        const auto actual=local->sha256.empty() ? fingerprint_local_segment(local->file,local->offset,local->bytes,check) :
-            FileFingerprint{local->bytes,local->sha256};
+        const auto actual=local->sha256.empty() ? (local->segments ? fingerprint_local_segments(local->file,*local->segments,check) :
+            fingerprint_local_segment(local->file,local->offset,local->bytes,check)) : FileFingerprint{local->bytes,local->sha256};
         if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
             throw ShuffleFetchFailure(request.input,"local Shuffle input digest differs from selected output");
         auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;block->local=std::move(*local);
@@ -337,6 +352,38 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
         for(auto block:entry->blocks) {block.hold=entry;block.downloaded=created && !block.local;result.blocks.push_back(std::move(block));}
         lock.unlock();leave();return result;
     } catch(...) {leave();throw;}
+}
+
+std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_many(const RemoteTask &task,
+        ShuffleReadBudget &budget,std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+        const std::function<void()> &check_cancelled,const LogContext &context,const LocalShuffleInputResolver &local) {
+    check_cancelled();
+    std::vector<std::optional<BroadcastObjectLease>> result(task.broadcasts.size());
+    if(result.empty())return result;
+    if(result.size()==1) {
+        result[0]=acquire(task,task.broadcasts[0],budget,std::move(memory),check_cancelled,context,local);return result;
+    }
+    std::atomic<size_t> next{0};std::atomic<bool> stopped{false};
+    std::exception_ptr failure,launch_failure;
+    const auto check=[&] {if(stopped)throw Cancelled();check_cancelled();};
+    const auto parent=current_rpc_trace_parent();
+    std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size()));
+    try {
+        for(size_t worker=0;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back([&] {
+            RpcTraceContext trace(parent);
+            try {
+                for(;;) {
+                    check();const auto index=next.fetch_add(1);if(index>=result.size())break;
+                    result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
+                }
+            } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
+        });
+    } catch(...) {launch_failure=std::current_exception();stopped=true;}
+    for(auto &worker:workers)worker.join();
+    check_cancelled();
+    if(launch_failure)std::rethrow_exception(launch_failure);
+    if(failure)std::rethrow_exception(failure);
+    return result;
 }
 
 // Compatibility for explicit block-cache users. Production Broadcast domains

@@ -241,7 +241,11 @@ void run(const fs::path &executable,const fs::path &root) {
         sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
         "local and remote memory Shuffle inputs changed row values");
     {
+        const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
+        setenv("CSPARK_SHUFFLE_STAGING_BYTES",std::to_string(file.bytes).c_str(),1);
         Worker disk_worker(executable,root/"disk-input",0);NetworkClient disk(disk_worker.endpoint,1000);
+        if(saved)setenv("CSPARK_SHUFFLE_STAGING_BYTES",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STAGING_BYTES");
         auto disk_consume=consume;disk_consume.spec.identity.stage_id=28;
         disk.submit(disk_worker.incarnation,disk_consume);auto disk_result=success(disk_worker,disk_consume);
         const auto path=root/"disk-result.parquet";disk.download(key(disk_result),disk_result.outputs[0].bytes,path);
@@ -249,6 +253,20 @@ void run(const fs::path &executable,const fs::path &root) {
             ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
             sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(path.string())+"))) differences")==0,
             "disk fallback changed Shuffle rows");
+        auto windowed=disk_consume;windowed.spec.identity.stage_id=27;
+        windowed.spec.inputs.assign(3,disk_consume.spec.inputs.front());windowed.files.assign(3,disk_consume.files.front());
+        windowed.spec.input_ports.front().inputs={0,1,2};
+        windowed.input_sha256={{0,produced_hashes[0]},{1,produced_hashes[0]},{2,produced_hashes[0]}};
+        disk.submit(disk_worker.incarnation,windowed);const auto windowed_result=success(disk_worker,windowed);
+        require(windowed_result.outputs[0].rows==3*consumed.outputs[0].rows,
+            "disk window rejected an input set larger than its budget or lost repeated inputs");
+        const auto windowed_file=root/"windowed-result.parquet";
+        disk.download(key(windowed_result),windowed_result.outputs[0].bytes,windowed_file);
+        const auto repeated="read_parquet(["+sql_string(downloaded.string())+","+sql_string(downloaded.string())+","+sql_string(downloaded.string())+"])";
+        require(scalar(oracle,"SELECT count(*)::BIGINT FROM ((SELECT * FROM read_parquet("+sql_string(windowed_file.string())+
+            ") EXCEPT ALL SELECT * FROM "+repeated+") UNION ALL (SELECT * FROM "+repeated+
+            " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(windowed_file.string())+"))) differences")==0,
+            "bounded disk window changed the repeated input bag");
         const auto close_deadline=std::chrono::steady_clock::now()+5s;
         while(!disk.close_query(disk_worker.incarnation,"native-network")) {
             require(std::chrono::steady_clock::now()<close_deadline,"disk fallback query did not drain");std::this_thread::sleep_for(10ms);

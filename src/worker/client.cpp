@@ -65,6 +65,8 @@ void NetworkClient::submit(const std::string &incarnation, const RemoteTask &tas
     const auto capabilities=inventory(incarnation);
     if(!task.broadcasts.empty() && capabilities.remote_protocol<9)
         throw WorkerCapabilityError("Worker does not support Broadcast objects");
+    if(capabilities.remote_protocol<10 && std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();}))
+        throw WorkerCapabilityError("Worker does not support empty broadcast proofs");
     if(!task_protocol_compatible(task.spec,capabilities.task_protocol))
         throw WorkerCapabilityError("Worker does not support native fragments");
     auto request=session_request<wire::SubmitTaskRequest>(incarnation); *request.mutable_task()=protobuf::to_wire(task);
@@ -210,6 +212,8 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                         validate_worker_resources(inventory.resource_config);
                         if(self->request.task().broadcasts_size() && inventory.remote_protocol<9)
                             throw WorkerCapabilityError("Worker does not support Broadcast objects");
+                        if(inventory.remote_protocol<10 && std::any_of(self->request.task().broadcasts().begin(),self->request.task().broadcasts().end(),
+                            [](const auto &object){return object.empty_blocks_size()!=0;}))throw WorkerCapabilityError("Worker does not support empty broadcast proofs");
                         if (!task_protocol_compatible(spec, inventory.task_protocol))
                             throw WorkerCapabilityError("Worker does not support native fragments");
                     } catch (...) { self->reply.finish(0, std::current_exception()); return; }

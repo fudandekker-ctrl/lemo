@@ -66,6 +66,7 @@ struct CompiledRegion {
     std::vector<CompiledPartition> partitions;
     std::vector<PlanExchange> exchanges;
     std::optional<TableOutput> table_output;
+    std::vector<std::shared_ptr<const TaskComputationBase>> checked_computations;
 };
 // Native compilation owns templates and bindings, never dispatchable Tasks.
 class CompiledExecutionPlan {

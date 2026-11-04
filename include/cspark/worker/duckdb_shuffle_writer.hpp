@@ -12,7 +12,7 @@ class DuckDBShuffleWriter {
 public:
     DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
         const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false,
-        PartitionWriteMode mode = PartitionWriteMode::Immediate, bool consolidated = false);
+        PartitionWriteMode mode = PartitionWriteMode::Immediate, bool consolidated = false, bool sparse = false);
     void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
     void append_range(duckdb_data_chunk chunk, const NativeRangeContract &range);

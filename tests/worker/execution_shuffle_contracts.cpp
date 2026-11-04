@@ -124,6 +124,62 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
         require(std::chrono::steady_clock::now()<close_until,"local broadcast reader lease prevented query cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    auto sparse=local;sparse.spec.identity={"sparse-shuffle",1,0,0};
+    sparse.spec.sparse_shuffle=true;sparse.spec.output_ports={{0,OutputLayout::Hash,16,0,1}};
+    const auto replay=decode_remote_task(encode_remote_task(sparse));
+    require(replay.spec.sparse_shuffle && required_task_protocol(replay.spec)==57,"sparse capability lost in checkpoint");
+    require(!task_protocol_compatible(sparse.spec,41),"old Worker accepted sparse Shuffle capability");
+    const auto sparse_result=await_local(sparse);
+    const auto sparse_hashes=client.output_hashes(worker.incarnation(),sparse_result);
+    size_t empty=0;auto mixed=local;mixed.spec.identity={"sparse-shuffle",2,0,0};
+    mixed.spec.inputs.clear();mixed.files.clear();mixed.input_sha256.clear();mixed.spec.input_ports[0].inputs.clear();
+    BroadcastObject sparse_object=object;sparse_object.blocks.clear();
+    for(size_t i=0;i<sparse_result.outputs.size();++i) {
+        const auto &file=sparse_result.outputs[i];mixed.spec.input_ports[0].inputs.push_back(static_cast<uint32_t>(i));
+        if(!file.rows) {
+            ++empty;require(!file.bytes && sparse_hashes[i]==fingerprint_bytes("").sha256,"empty bucket retained a Parquet payload");
+            mixed.spec.inputs.push_back({{},0,{},true});mixed.files.push_back({});
+            sparse_object.empty_blocks.push_back({static_cast<uint32_t>(i),sparse.spec.identity,worker.incarnation(),file.port,file.partition});
+        } else {
+            mixed.spec.inputs.push_back({"/network/nonempty.parquet",file.bytes});
+            mixed.files.push_back({worker.endpoint(),remote_task_key(sparse.spec.identity)+output_suffix(file.port,file.partition),file.bytes,{},{},InputOrigin::ExchangeOutput});
+            mixed.input_sha256.emplace(static_cast<uint32_t>(i),sparse_hashes[i]);
+            sparse_object.blocks.push_back({static_cast<uint32_t>(i),sparse.spec.identity,worker.incarnation(),file.port,file.partition});
+        }
+    }
+    require(empty==15,"sparse fixture did not exercise empty buckets");
+    bool absent=false;
+    for(const auto &file:sparse_result.outputs)if(!file.rows) {
+        try {client.download(remote_task_key(sparse.spec.identity)+output_suffix(file.port,file.partition),0,directory/"unexpected-empty");}
+        catch(const NetworkError &){absent=true;}
+        break;
+    }
+    require(absent,"empty Shuffle bucket published a downloadable artifact");
+    mixed.broadcast_inputs=mixed.input_sha256;sparse_object.version=broadcast_version(mixed,sparse_object);mixed.broadcasts={sparse_object};
+    const auto mixed_replay=decode_remote_task(encode_remote_task(mixed));
+    require(mixed_replay.broadcasts.at(0).empty_blocks.size()==15,"empty producer proofs were lost in checkpoint");
+    auto replaced=sparse_object;++replaced.empty_blocks.front().producer.attempt_id;
+    require(broadcast_version(mixed,replaced)!=sparse_object.version,"empty producer replacement retained an old Broadcast version");
+    require(await_local(mixed).outputs.at(0).rows==1,"mixed empty/nonempty port changed rows");
+    auto all_empty=local;all_empty.spec.identity={"sparse-shuffle",3,0,0};
+    all_empty.spec.inputs={{{},0,{},true},{{},0,{},true}};all_empty.files={{},{}};
+    all_empty.spec.input_ports[0].inputs={0,1};
+    auto empty_object=sparse_object;empty_object.blocks.clear();empty_object.empty_blocks.resize(2);
+    empty_object.empty_blocks[0].input=0;empty_object.empty_blocks[1].input=1;
+    empty_object.version=broadcast_version(all_empty,empty_object);all_empty.broadcasts={empty_object};
+    require(await_local(all_empty).outputs.at(0).rows==0,"all-empty port changed native empty semantics");
+    auto empty_producer=sparse;empty_producer.spec.identity.stage_id=4;
+    empty_producer.spec.inputs={{{},0,{},true}};empty_producer.files={{}};
+    const auto empty_result=await_local(empty_producer);
+    const auto empty_hashes=client.output_hashes(worker.incarnation(),empty_result);
+    require(empty_result.outputs.size()==16 && empty_hashes.size()==16 &&
+        std::all_of(empty_result.outputs.begin(),empty_result.outputs.end(),[](const auto &file){return !file.rows && !file.bytes;}),
+        "all-empty Shuffle did not retain complete logical bucket coverage");
+    while(!client.close_query(worker.incarnation(),"sparse-shuffle")) {
+        require(std::chrono::steady_clock::now()<close_until+std::chrono::seconds(5),"sparse Shuffle cleanup did not drain");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
 }
 void broadcast_object_contract(const std::filesystem::path &directory) {
     const auto payload=directory/"broadcast-object-payload";
@@ -162,6 +218,22 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     auto old=cache.acquire(task,object,budget,memory,[]{});require(bool(old),"destroy crossed materialization versions");
     old.reset();reloaded.reset();require(cache.release_query("object-query") && memory->used()==0,"query did not release broadcasts");
     {
+        BroadcastInputCache parallel(directory/"broadcast-parallel",0);
+        auto parallel_task=task;auto another=object;another.id=std::string(64,'b');
+        another.version=broadcast_version(parallel_task,another);parallel_task.broadcasts={object,another};
+        std::atomic<unsigned> entered{0};
+        const auto together=[&](const ShuffleReadRequest &request,const std::function<void()> &check) {
+            ++entered;const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(entered<2) {
+                check();require(std::chrono::steady_clock::now()<deadline,"broadcast objects were prepared serially");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return borrow_local_shuffle_input(producer,request,check);
+        };
+        auto joined=parallel.acquire_many(parallel_task,budget,memory,[]{},{},together);
+        require(joined.size()==2 && joined[0] && joined[1] && joined[0]->blocks[0].local && joined[1]->blocks[0].local,
+            "parallel broadcast preparation lost local leases");
+        joined.clear();require(parallel.release_query("object-query"),"parallel object preparation retained readers");
         producer.publish_segments({{"local-payload",payload,0,proof.bytes,{},proof.sha256}});
         auto local_task=task;local_task.files[0].key="local-payload";
         auto local_object=object;local_object.version=broadcast_version(local_task,local_object);

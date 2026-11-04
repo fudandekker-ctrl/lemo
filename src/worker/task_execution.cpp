@@ -108,12 +108,12 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         for (const auto &port : spec.input_ports) {
             TaskInputBinding binding; binding.port = port.port;
             for (auto index : port.inputs) {
-                if (spec.inputs[index].empty) binding.empty = true;
-                else {
+                if (!spec.inputs[index].empty) {
                     binding.locations.push_back(locations[index]);
                     binding.ranges.push_back(spec.inputs[index].range);
                 }
             }
+            binding.empty=binding.locations.empty();
             bindings.push_back(std::move(binding));
         }
         manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),

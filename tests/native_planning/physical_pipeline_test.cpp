@@ -272,6 +272,18 @@ void verify_default_execution_regions(const TableCatalog &tables) {
         CompiledQuery shared=compile_native_query(scan,multiple,3,options);
         check(shared.stages.size()==1 && shared.stages[0].tasks.size()==4 && shared.stages[0].native_variants.empty(),
             "identical computation changed per-file Task bindings");
+        check(shared.validation && !shared.stages[0].checked_computations.empty(),"compiler lost checked computations");
+        const auto checked=shared.stages[0].checked_computations[0];
+        const auto snapshot=make_plan_snapshot_from_validation(shared,"compiled-inspection",shared.validation);
+        check(snapshot->task_base(shared.stages[0].id,0)->computation()==checked,
+            "first snapshot rebuilt compiler computation");
+        check(describe_plan(*snapshot)==describe_plan(shared),"checked description changed semantics");
+        const auto &analysis=snapshot->shuffle_read_analysis(shared.stages[0].id);
+        check(analysis.groups==analyze_physical_shuffle_reads(shared,shared.stages[0]).groups,
+            "cached read inspection differs from current bindings");
+        auto stale=shared.stages[0];stale.native_fragment->payload+=" trailing";
+        bool rejected=false;try{(void)checked_stage_computation(stale,0);}catch(const std::exception &){rejected=true;}
+        check(rejected,"mutable fragment used stale compiler evidence");
         validate_plan(shared);
     }
     {

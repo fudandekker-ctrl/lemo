@@ -25,6 +25,20 @@ template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { rejected = true; }
     require(rejected, "unsupported task accepted");
 }
+void sparse_roundtrip(TaskSpec task) {
+    task.sparse_shuffle=true;
+    const auto wire=encode_task_spec(task);
+    require(required_task_protocol(task)==57 && !task_protocol_compatible(task,56),"sparse Shuffle lost Task57 gate");
+    require(encode_task_spec(decode_task_spec(wire))==wire &&
+        encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==wire &&
+        encode_task_spec(make_task_spec_snapshot(task))==wire,"sparse Shuffle changed wrapped computation");
+    auto wrong=wire;
+    const auto at=wrong.find("computation_task_protocol ");
+    require(at!=std::string::npos,"sparse Shuffle lost inner Task version");
+    const auto end=wrong.find('\n',at);
+    wrong.replace(at,end-at,"computation_task_protocol 6");
+    if(wrong!=wire) rejects([&]{(void)decode_task_spec(wrong);});
+}
 void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     static_assert(!std::is_copy_constructible_v<TaskComputationBase> &&
         !std::is_copy_assignable_v<TaskComputationBase>, "base must not acquire a mutable shared alias");
@@ -312,6 +326,7 @@ int main() {
                 check_fragment_size(candidate);
                 auto top_task=task;top_task.native_fragment=make_native_region({{{1,candidate,{{1,0,1,{}}}}}},candidate.sources);
                 TaskInput empty;empty.empty=true;top_task.inputs={empty};top_task.input_ports={{1,{0}}};
+                sparse_roundtrip(top_task);
                 const auto wire=encode_task_spec(top_task);
                 require(native_task_protocol(*top_task.native_fragment)==42 && !task_protocol_compatible(top_task,41),
                     "codec TopN lost its Task42 gate");
@@ -329,7 +344,8 @@ int main() {
                 generator.partitioning={NativePartitionScope::RowLocal,{}};
                 auto selected=task; selected.native_fragment=generator;
                 TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{generator.sources.front().port,{0}}};
-                const auto version=codec?52u:51u;const auto wire=encode_task_spec(selected);
+                const auto version=codec?52u:51u;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
                 require(native_task_protocol(generator)==version && !task_protocol_compatible(selected,version-1),"partitioned Generator capability gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"partitioned Generator roundtrip");
@@ -345,7 +361,8 @@ int main() {
                 local.output_lineage.clear(); local.partitioning={NativePartitionScope::RowLocal,{}};
                 auto selected=task; selected.native_fragment=local;
                 TaskInput empty; empty.empty=true; selected.inputs={empty}; selected.input_ports={{local.sources.front().port,{0}}};
-                const auto version=codec?50u:49u; const auto wire=encode_task_spec(selected);
+                const auto version=codec?50u:49u; sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
                 require(native_task_protocol(local)==version && !task_protocol_compatible(selected,version-1),"local pipeline version gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"local pipeline roundtrip");
@@ -427,7 +444,8 @@ int main() {
                 selected.output_ports={{0,OutputLayout::Single,1,0,0}};selected.table_output.reset();
                 for(const auto &source:offset.sources){TaskInput empty;empty.empty=true;
                     const auto index=static_cast<uint32_t>(selected.inputs.size());selected.inputs.push_back(empty);selected.input_ports.push_back({source.port,{index}});}
-                check_fragment_size(offset);const auto wire=encode_task_spec(selected);const auto version=codec?54u:53u;
+                check_fragment_size(offset);sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);const auto version=codec?54u:53u;
                 require(native_task_protocol(offset)==version && !task_protocol_compatible(selected,version-1),"Offset old Worker gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Offset text/protobuf roundtrip");
@@ -447,7 +465,8 @@ int main() {
                 sorted.range=NativeRangeContract{NativeRangeRole::Sort,3,port,0,1,{{0,false,false}},"duckdb-v2.0.0:BIGINT",{{0,false,false}}};
                 auto selected=task;selected.native_fragment=sorted;TaskInput empty;empty.empty=true;
                 selected.inputs={empty};selected.input_ports={{port,{0}}};selected.output_ports={{0,OutputLayout::Single,1,0,0}};
-                selected.table_output.reset();check_fragment_size(sorted);const auto wire=encode_task_spec(selected);
+                selected.table_output.reset();check_fragment_size(sorted);sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
                 require(native_task_protocol(sorted)==55 && !task_protocol_compatible(selected,54),"Range output proof old Worker gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Range output proof text/protobuf roundtrip");
@@ -467,6 +486,7 @@ int main() {
                 summary.range=NativeRangeContract{NativeRangeRole::LocalBounds,3,port,0,0,{{0,false,true}},"duckdb-v2.0.0:BIGINT"};
                 auto sample_task=task;sample_task.native_fragment=summary;
                 TaskInput empty;empty.empty=true;sample_task.inputs={empty};sample_task.input_ports={{port,{0}}};
+                sparse_roundtrip(sample_task);
                 const auto wire=encode_task_spec(sample_task);
                 require(native_task_protocol(summary)==43 && !task_protocol_compatible(sample_task,42),"local extrema lost Task43 gate");
                 require(encode_task_spec(decode_task_spec(wire))==wire &&
@@ -489,6 +509,7 @@ int main() {
                 check_fragment_size(groups);
                 auto grouped_task=task;grouped_task.native_fragment=make_native_region({{{1,groups,{{1,0,1,{}}}}}},groups.sources);
                 TaskInput empty;empty.empty=true;grouped_task.inputs={empty};grouped_task.input_ports={{1,{0}}};
+                sparse_roundtrip(grouped_task);
                 const auto wire=encode_task_spec(grouped_task);
                 require(native_task_protocol(*grouped_task.native_fragment)==56 && !task_protocol_compatible(grouped_task,55),
                     "local groups lost its old Worker gate");
@@ -571,6 +592,14 @@ int main() {
             auto region_base = make_task_computation_base(*region_task.native_fragment);
             region_request.spec.computation_base = region_base;
             region_request.spec.native_fragment.reset();
+            const auto structured=make_native_region_base(graph,{});
+            require(structured->encoded_fragment()==region_base->encoded_fragment(),"structured region changed wire contract");
+            const auto rebuilt=make_native_region_base(graph,{},structured->children());
+            require(rebuilt->children()==structured->children(),"region construction rebuilt checked child computations");
+            auto wrong_child=graph;wrong_child.nodes.front().fragment.payload+=" changed";
+            rejects([&]{(void)make_native_region_base(wrong_child,{},structured->children());});
+            auto bad_edge=graph;bad_edge.nodes.back().inputs.front().node=bad_edge.nodes.size();
+            rejects([&]{(void)make_native_region_base(bad_edge,{});});
             const auto parsed = region_base->region();
             require(parsed && parsed->nodes.size() == graph.nodes.size(), "immutable base lost parsed region");
             for (uint32_t partition=0; partition<128; ++partition) {

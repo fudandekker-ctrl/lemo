@@ -13,7 +13,10 @@ void adaptive_compilation_contract() {
     PlanStage stage;
     stage.id = 7;
     stage.native_fragment = NativeTaskFragment{};
+    stage.native_fragment->engine_version="v2.0.0";
+    stage.native_fragment->build_id=native_fragment_build_id;
     stage.native_fragment->payload = "original";
+    stage.native_fragment->output_schema={{1,"v",{},true}};
     lowered.execution.stages.push_back(stage);
     p::FragmentRequest request;
     request.node.id = p::NodeId(3);
@@ -28,7 +31,8 @@ void adaptive_compilation_contract() {
     callbacks.encode = [](const auto &) -> p::EncodedPhysicalFragment {
         throw std::runtime_error("eligible region used fallback encoder");
     };
-    callbacks.inspect = [&](const NativeTaskFragment &original) {
+    callbacks.inspect = [&](const std::shared_ptr<const TaskComputationBase> &checked) {
+        const auto &original=checked->fragment();
         p::AdaptiveFragmentTemplate capability;
         capability.computation = 11;
         capability.keys = {{2, 0}, {5, 0}};

@@ -299,6 +299,10 @@ struct NetworkCoordinator::Impl {
                 const auto &task = *tasks.at(identity.task_id);
                 RemoteTask request;
                 request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
+                request.spec.sparse_shuffle=identity.stage_id!=snapshot->plan().result_stage &&
+                    std::any_of(request.spec.output_ports.begin(),request.spec.output_ports.end(),[](const auto &port) {
+                        return partitioned_output(port.layout) && port.buckets>1;
+                    });
                 request.spec.inputs.clear();
                 for (const auto &input : task.inputs) {
                     if (!input.uri.empty() || input.empty) {
@@ -312,10 +316,12 @@ struct NetworkCoordinator::Impl {
                         std::string sha256;
                         const auto &ref = *input.producer;
                         const auto &selected = *inputs.at({ref.stage_id, ref.task_id});
-                        const auto found = std::find_if(selected.local.outputs.begin(), selected.local.outputs.end(),
-                            [&](const auto &output) { return output.port == ref.port && output.partition == ref.partition; });
-                        check(found != selected.local.outputs.end(), "unknown output port/partition");
-                        const auto offset = static_cast<size_t>(found - selected.local.outputs.begin());
+                        const auto offset = selected.output_index(ref.port,ref.partition);
+                        const auto &output=selected.local.outputs.at(offset);
+                        if(!output.rows && !output.bytes) {
+                            check(selected.sha256.at(offset)==fingerprint_bytes("").sha256,"empty Shuffle proof mismatch");
+                            request.spec.inputs.push_back({{},0,{},true});request.files.push_back({});continue;
+                        }
                         file = selected.sources.at(offset);
                         sha256 = selected.sha256.at(offset);
                         const auto index = static_cast<uint32_t>(request.files.size());
@@ -343,11 +349,13 @@ struct NetworkCoordinator::Impl {
                     // Producer output coordinates distinguish exchanges whose numeric
                     // IDs are local to different stages; no endpoint participates.
                     for(auto index:port.inputs) {
-                        const auto &input=task.inputs.at(index);if(input.empty)continue;
+                        const auto &input=task.inputs.at(index);
+                        if(request.spec.inputs.at(index).empty && !input.producer)continue;
                         check(input.producer.has_value(),"broadcast requires selected output");
                         const auto &ref=*input.producer;
                         const auto &selected=*inputs.at({ref.stage_id,ref.task_id});
-                        object.blocks.push_back({index,selected.local.identity,selected.worker.incarnation,ref.port,ref.partition});
+                        auto &proofs=request.spec.inputs.at(index).empty?object.empty_blocks:object.blocks;
+                        proofs.push_back({index,selected.local.identity,selected.worker.incarnation,ref.port,ref.partition});
                         identity_key << ' ' << ref.stage_id << ' ' << ref.port;
                     }
                     object.id=fingerprint_bytes(identity_key.str()).sha256;

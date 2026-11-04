@@ -33,7 +33,7 @@ public:
     MaterializedShuffleBlock output_block_locked(const Record &,uint32_t index) const;
     std::vector<std::string> output_hashes(const MetadataRead &,const ResultManifest &,
         const std::function<void()> &check_cancelled) const;
-    void publish_locked(const std::string &key,const Record &,ResultManifest,
+    void publish_locked(const std::string &key,const Record &,const TaskSpec &,ResultManifest,
         std::vector<MaterializedShuffleBlock>,std::shared_ptr<const LogContext>);
     bool revoke_locked(const std::string &key);
     // Caller keeps the original cleanup claim and has confirmed execution exit

@@ -63,7 +63,7 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     std::unique_ptr<ArtifactLifecycle::MetadataRead> reader,second;
     {
         std::lock_guard<std::mutex> lock(state);
-        artifacts.publish_locked(key,record,manifest,{{file,0,hash.bytes,false,hash.sha256}},context);
+        artifacts.publish_locked(key,record,TaskSpec{},manifest,{{file,0,hash.bytes,false,hash.sha256}},context);
         reader=artifacts.read_metadata_locked(record,"artifact");
         second=artifacts.read_metadata_locked(record,"artifact");
     }

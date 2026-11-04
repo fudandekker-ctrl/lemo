@@ -163,8 +163,14 @@ void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &ser
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
             if(loss && id.stage_id!=shared->id && !removed) {
                 const auto key=remote_task_key({id.query_id,shared->id,0,0});
-                require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/
-                    output_file_name(0,0)),"cannot remove shared diamond output");
+                const auto output=root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output";
+                const auto &port=shared->tasks[0].output_ports[0];
+                bool deleted=false;
+                for(uint32_t partition=0;partition<port.buckets && !deleted;++partition) {
+                    const auto path=output/output_file_name(port.port,partition);
+                    if(fs::is_regular_file(path)) deleted=fs::remove(path);
+                }
+                require(deleted,"cannot remove nonempty shared diamond output");
                 removed=true;
             }
             return true;
@@ -392,8 +398,14 @@ int main() {
             if (loss) hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
                 if(id.stage_id==2 && !removed) {
                     const auto key=remote_task_key({id.query_id,0,0,0});
-                    const auto name=output_file_name(native_plan.stages[0].tasks[0].output_ports[0].port,0);
-                    require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/name),"cannot remove typed shuffle output");
+                    const auto output=root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output";
+                    const auto &port=native_plan.stages[0].tasks[0].output_ports[0];
+                    bool deleted=false;
+                    for(uint32_t partition=0;partition<port.buckets && !deleted;++partition) {
+                        const auto path=output/output_file_name(port.port,partition);
+                        if(fs::is_regular_file(path)) deleted=fs::remove(path);
+                    }
+                    require(deleted,"cannot remove nonempty typed shuffle output");
                     require(!fs::exists(job/"mirror"),"typed shuffle retained a Master mirror"); removed=true;
                 }
                 return true;

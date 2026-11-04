@@ -3,10 +3,12 @@
 
 namespace cspark {
 std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragment(
-    std::shared_ptr<NativePlanningSession> session, const NativeTaskFragment &original) {
+    std::shared_ptr<NativePlanningSession> session, const NativeTaskFragment &original,
+    std::shared_ptr<const TaskComputationBase> checked) {
     const bool region = is_native_region(original);
     NativeTaskRegion program;
-    if (region) program = decode_native_region(original);
+    if(!checked || !same_native_task_fragment(checked->fragment(),original))checked=make_task_computation_base(original);
+    if (region) program = *checked->region();
     const auto &join = region ? program.nodes.front().fragment : original;
     if (join.partitioning.scope != NativePartitionScope::HashJoin ||
         join.partitioning.keys.size() != 2) return {};
@@ -34,7 +36,7 @@ std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragme
         !join.topn && !join.range && !join.any_join && !join.set_operations &&
         !join.values && !join.subqueries && !join.generators && join.output_lineage.empty();
     result.encode = [session = std::move(session), region, program = std::move(program),
-                     sources = original.sources](const physical::FragmentRequest &request) {
+                     sources = original.sources, checked = std::move(checked)](const physical::FragmentRequest &request) {
         auto encoded = encode_native_region(*session, request);
         if (region) {
             auto revised = program;
@@ -54,9 +56,13 @@ std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragme
                 port.native_port = binding->external;
             }
             revised.nodes.front().fragment = encoded.fragment;
-            encoded.fragment = make_native_region(std::move(revised), sources);
+            auto children=checked->children();
+            children.front()=make_task_computation_base(encoded.fragment);
+            auto result=make_native_region_base(std::move(revised),sources,std::move(children));
+            encoded.fragment=result->fragment();
+            encoded.checked=std::move(result);
         }
-        validate_native_task_fragment(encoded.fragment);
+        if(!encoded.checked)encoded.checked=make_task_computation_base(encoded.fragment);
         return encoded;
     };
     return result;

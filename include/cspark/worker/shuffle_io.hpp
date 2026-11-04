@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/common/file_segments.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include <condition_variable>
 #include <functional>
@@ -24,6 +25,7 @@ struct MaterializedShuffleBlock {
     uint64_t offset = 0, bytes = 0;
     bool segmented = false;
     std::string sha256;
+    FileSegmentList segments;
 };
 // Called after local Task acceptance, before any remote artifact is published.
 // Direct preserves final bucket files without copying. Consolidated optionally
@@ -48,6 +50,7 @@ class ShuffleReadBudget {
 public:
     explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4, uint32_t reads_per_owner = 2);
     std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
+    uint64_t staging_limit() const {return staging_limit_;}
     std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled);
 private:
@@ -91,6 +94,11 @@ public:
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context = {});
     std::optional<BroadcastObjectLease> acquire(const RemoteTask &task, const BroadcastObject &object,
+        ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
+        const std::function<void()> &check_cancelled, const LogContext &log_context = {},
+        const LocalShuffleInputResolver &local = {});
+    // Bounded object preparation; preserves each object's atomic ready/lease contract.
+    std::vector<std::optional<BroadcastObjectLease>> acquire_many(const RemoteTask &task,
         ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
         const std::function<void()> &check_cancelled, const LogContext &log_context = {},
         const LocalShuffleInputResolver &local = {});
