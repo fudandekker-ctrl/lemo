@@ -548,13 +548,21 @@ void offset_contracts() {
         auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         require(same_native_task_fragment(decoded,task),"Offset text roundtrip changed contract");
         (void)restore_native_task_plan(receiver,task);
-        set_native_task_partition(receiver,7);
+
         std::vector<NativeFragmentInput> inputs;
         inputs.push_back({definitions[0],query(receiver,role==NativeOffsetRole::Prefix?
             "SELECT * FROM (VALUES (2::BIGINT,3::BIGINT),(7::BIGINT,2::BIGINT),(9::BIGINT,8::BIGINT)) t(k,v)":
             "SELECT * FROM (VALUES (5::BIGINT,50::BIGINT),(1::BIGINT,10::BIGINT),(3::BIGINT,30::BIGINT)) t(k,v)")});
         if(role==NativeOffsetRole::Apply)inputs.push_back({definitions[1],query(receiver,"SELECT * FROM (VALUES (2::BIGINT,4::BIGINT),(7::BIGINT,1::BIGINT),(9::BIGINT,0::BIGINT)) t(pid,skip)")});
         auto restored=restore_native_fragment(receiver,fragment,inputs);
+        bind_native_task_partition(*restored,7);
+        struct PartitionMarkers : d::LogicalOperatorVisitor {
+            size_t count=0;
+            d::unique_ptr<d::Expression> VisitReplace(d::BoundFunctionExpression &call,d::unique_ptr<d::Expression> *) override {
+                count+=native_task_partition_identity(call);return nullptr;
+            }
+        } markers;
+        markers.VisitOperator(*restored);require(markers.count==0,"Task partition callback survived binding");
         auto actual=collect(*receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored))));
         if(role==NativeOffsetRole::Count) {
             require(actual==Rows{{"7","3"}},"Offset COUNT task identity/cardinality mismatch");
