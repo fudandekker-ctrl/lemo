@@ -38,17 +38,18 @@ def assemble(directory, config):
     read = lambda p: json.loads(p.read_text())
     items = []
     for q in range(1,100):
-        item = {'query':q,'cspark':[],'spark':[],'checks':[],'oracle_checks':[]}
+        item = {'query':q,'cspark':[],'spark':[],'checks':[],'oracle_checks':[],'spark_oracle_checks':[]}
         ref = read(directory/'oracle'/('q%d.json'%q))
         for r in range(4):
             prefix = 'q%d-r%d'%(q,r)
             timings = [read(directory/folder/(prefix+'-timing.json')) for folder in ('results','spark-results')]
             item['cspark'].append(timings[0]);item['spark'].append(timings[1])
             ordered,keys = ref.get('ordered', True),ref.get('order_keys')
-            for field in ('checks','oracle_checks'):
+            for field in ('checks','oracle_checks','spark_oracle_checks'):
                 check={'round':r,'comparison_ok':False,'status':'not_compared'}
-                if timings[0]['status']=='succeeded' and (timings[1]['status']=='succeeded' if field=='checks' else ref['status']=='succeeded'):
-                    actual=read(directory/'results'/(prefix+'-actual.json'))
+                actual_engine = 1 if field == 'spark_oracle_checks' else 0
+                if timings[actual_engine]['status']=='succeeded' and (timings[1]['status']=='succeeded' if field=='checks' else ref['status']=='succeeded'):
+                    actual=read(directory/('spark-results' if actual_engine else 'results')/(prefix+'-actual.json'))
                     if field=='checks':
                         schema=read(directory/'spark-results'/(prefix+'-schema.json'))
                         types=[v['type'] for v in schema['fields']]
@@ -56,7 +57,7 @@ def assemble(directory, config):
                     else:
                         types=ref['types'];expected=ref['rows']
                     try:
-                        check.update(compare(normalize(actual,types,field=='oracle_checks'),normalize(expected,types,field=='oracle_checks'),ordered,keys))
+                        check.update(compare(normalize(actual,types,field!='checks'),normalize(expected,types,field!='checks'),ordered,keys))
                         check['status']='compared'
                         if field=='oracle_checks':
                             # Require the PG Describe evidence; a DOUBLE must remain DOUBLE.

@@ -260,6 +260,12 @@ python3 scripts/run_tests.py --nightly
 
 观测输出必须是新目录，完整记录两引擎每条四个轮次、逐轮状态和耗时；`checks` / `oracle_checks` 用 `round` 与 `comparison_ok` 记录比较结论，缺比较证据显示未验证。报告由同一模板生成 `nightly.json`、`nightly.html`，包含顶部结论、65/91/99 固定清单总时间、环境与过程、折叠功能明细和 Spark SQL 性能对比。失败尝试计时保留并标注，不算完成相同工作的性能成绩。该步骤只生成临时预览，不改测试文档、历史或趋势。
 
+### Nightly 报告固定格式与计数口径
+
+结论摘要保持简洁：表前用一行文字列出 cspark / Spark 各自执行成功和失败数，以及 cspark 与 oracle 相同数；只保留一张 65/91/99 固定集合汇总表，列为 SQL 集合、cspark 秒、Spark SQL 秒、cspark / Spark、执行失败（cspark / Spark）、双引擎结果一致、oracle 相同（cspark / Spark）。不另设宽功能汇总表或错误汇总表。逐条功能明细默认折叠，分别保留两引擎执行状态、cspark oracle 与双引擎比较状态；cspark 和 Spark 均须使用保存的原始结果独立比较同一 oracle，不从双引擎一致推断正确。比较记录分别为 `oracle_checks` 与 `spark_oracle_checks`，报告按 cspark / Spark 显示两边 oracle 相同数。基本信息与测试过程默认折叠。
+
+执行状态以正式轮 R1–R3 为准，任一正式轮失败即将该 SQL 计为对应引擎执行失败，不按失败轮次数累计；R0 仅为预热。失败列使用两个引擎各自的失败数，以“cspark / Spark”放在同一列；oracle 相同列同样按此顺序显示，未直接校验的一方显示“—”。oracle 不一致与执行失败分开，缺少比较证据显示“未验证”，不得算作一致或已确认差异。65/91/99 为相互包含的固定集合，计数不可相加。耗时排除 R0，逐 SQL 取 R1–R3 均值后求和；保留失败尝试耗时，但只对双方执行成功且结果一致的 SQL 标记可比，不能用包含失败或结果差异的总耗时宣称等价性能。
+
 用户看过报告并明确要求保留后执行：
 
 ```sh
@@ -270,7 +276,7 @@ python3 scripts/run_tests.py --retain-nightly runs/<本次观测目录>
 
 ### 默认远程环境与认证
 
-`--nightly --list` 只读核对注册；`--nightly --check-only` 先核验已登记制品与当前构建输入一致，再经 SSH 校验 SF10 每个 Parquet、固定依赖归档、Spark JAR、Java、oracle 模块、镜像 ID、端口和当前容量，不创建容器或运行 SQL。`--prepare-only` 新建远端目录，打包当前 checkout（含未提交源码），远端通过同一 runner 准备与构建；PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建，产出校验过的发布包，不执行任何查询。正式运行只核验和复制现成制品，不调用构建；双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器；失败保留必要证据，不停止别人的进程。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
+`--nightly --list` 只读核对注册；`--nightly --check-only` 先核验已登记制品与当前构建输入一致，再经 SSH 校验 SF10 每个 Parquet、固定依赖归档、Spark JAR、Java、oracle 模块、镜像 ID、端口和当前容量，不创建容器或运行 SQL。`--prepare-only` 新建远端目录，打包当前 checkout（含未提交源码），远端通过同一 runner 准备与构建；PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建；`cmake/GrpcSource.cmake` 显式关闭 `gRPC_DOWNLOAD_ARCHIVES`，避免配置期间隐式联网。构建失败会在本次目录保留 `build-prepare.log` 和 `build-runner/` 中的 runner 报告及命令日志，并将可识别的编译或 CMake 错误写入状态报告。成功后产出校验过的发布包，不执行任何查询。正式运行只核验和复制现成制品，不调用构建；双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器；失败保留必要证据，不停止别人的进程。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
 
 Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一只读挂载；Scala 驱动先于 C++ 构建编译，环境故障尽早失败。
 
