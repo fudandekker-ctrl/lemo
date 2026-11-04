@@ -224,6 +224,19 @@ Registry 的未知占用规则针对当前有效成员域：成员仍有效但�
 <a id="51-资源管理的范围与状态归属"></a>
 ### 资源管理的范围与状态归属
 
+
+#### 资源配置控制器的实现边界
+
+`worker_detail::ResourceConfiguration`（`cspark_worker` 内部）拥有有效/目标配置、配置版本、Master 确认状态、更新请求去重及磁盘回执，以及原有资源更新线程。`WorkerServer` 只转换请求、组装依赖和按既定顺序停止；不再修改资源状态字段。控制器不拥有 Task 队列、Attempt 容器、执行实例或数据模块的预算。
+
+Task 运行时通过状态锁内的排空谓词与线程增长入口交接；WorkerNode 通过锁外配置入口应用引擎参数。准入在同一 Worker 状态锁内读取控制器的可用性、有效槽位和版本，并登记 Attempt；有效槽位从已发布配置读取，不另设可偏离的容量副本。Master 的跨节点预留账本保持原所有者。
+
+锁与线程顺序保持既有合同：配置请求先取得独立请求串行锁，再短暂取得 Worker 状态锁；等待旧资源线程 join 时不持有状态锁。仅线程预算变化进入 draining；受集群管理时先等待 Master 确认同一更新请求，再等待已接纳 Attempt 排空。条件等待释放状态锁，配置及回滚调用也在锁外进行；线程增长、持久化完成后的状态发布和准入快照交接仍在原状态锁内。持久化失败不能发布新有效版本，回滚成功为 failed，回滚失败为 unavailable；状态、请求回执、重启恢复和错误文本沿原实现。
+
+停止仍由 Worker 设置共享停止标志并唤醒等待；传输排空后在状态锁外 join 控制器的原更新线程，再 join Task 执行线程。共享互斥量、条件变量、Task 状态和 WorkerNode 均须活到该线程退出。控制器不增加后台线程、独立状态锁、资源策略或进程硬隔离。
+
+上游边界核对采用 Spark v4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoarseGrainedExecutorBackend.scala`（RegisteredExecutor、LaunchTask、Shutdown）及同版本 `CoarseGrainedExecutorBackendSuite.scala` 的资源解析和不足拒绝测试：服务接入、Task 执行和资源描述分别交接，退出不能在 RPC 回调内等待自身传输关闭。上述源码没有被用来宣称已迁移在线配置事务；本切片保留 cspark 原配置回执、版本和回滚机制，不引入 Spark 进程布局或资源插件。DuckDB 配置继续沿既有 WorkerNode→DuckDBInstance 路径，未修改其局部线程、内存、spill 或计算机制。另核对固定 DuckDB v2.0.0 源码归档中的 `src/parallel/task_scheduler.cpp` 的 `SetThreads/SetThreadsInternal` 及 `test/sql/settings/setting_threads.test`，确认线程设置继续由引擎入口处理；不将这些设置测试当作 cspark 配置事务或回滚的证明。未执行上游套件。
+
 本节定义目标设计，不代表两种策略、配置更新接口或在线调整已经实现；当前实现与使用见[Worker 说明](../guides/deployment/worker.md#资源策略与在线管理)。资源管理面向 master 已分配的 Task/Attempt，不决定 SQL 能力、Stage 划分或 Shuffle 分区与写出算法。
 
 Worker 持有本地资源策略、实例/槽位归属、配置版本和 Attempt 资源租约；master 的集群模块继续拥有跨查询的槽位预留账本。两者分别检查本地可执行性和全局可派发容量，不能增加一个独立的查询调度权威。执行槽位是 Attempt 准入单位，不等于一个 CPU 核；原生共享模式的一个 Attempt 可以利用实例的多个执行线程。

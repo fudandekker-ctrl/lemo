@@ -10,7 +10,7 @@
 #include "staging_cleanup.hpp"
 #include "shuffle_inputs.hpp"
 #include "cancellation_marks.hpp"
-#include "resource_publication.hpp"
+#include "resource_configuration.hpp"
 #include "result_store.hpp"
 #include "../common/runtime_sessions.hpp"
 #include "../common/runtime_log.hpp"
@@ -23,12 +23,6 @@ namespace cspark {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
-// DuckDB 2.0 rebuilds the thread pool even when increasing its size.
-// Wait outside the node/instance locks so status, heartbeat and cancellation
-// remain available while an existing PROCESS_ALL task finishes.
-bool resource_update_requires_drain(const WorkerResourceConfig &current,const WorkerResourceConfig &target) {
-    return current.threads!=target.threads;
-}
 uint64_t shuffle_staging_limit() {
     const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
     const auto limit = value ? integer(value, INT64_MAX) : 8ULL * 1024 * 1024 * 1024;
@@ -96,11 +90,11 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
         value.task_protocol=41; value.remote_protocol=9; value.hash_semantics="duckdb_hash_2_0_0";
-        value.slots=execution_slots; value.threads=resource_status.effective.threads;
-        value.memory_bytes=resource_status.effective.memory_bytes;
+        value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
+        value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:running_attempts) value.active_attempts.push_back(item.first);
-        value.resource_revision=resource_status.revision; value.resource_ready=resources_ready();
-        value.resource_config=resource_status.effective; value.result_lease_protocol=2; value.task_status_protocol=1;
+        value.resource_revision=resources->status_locked().revision; value.resource_ready=resources->ready_locked();
+        value.resource_config=resources->status_locked().effective; value.result_lease_protocol=2; value.task_status_protocol=1;
         value.registration_protocol=cluster_managed ? 1 : 0;
         value.installed_registration=cluster_registration;
         for (const auto &item:receipts)
@@ -154,11 +148,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     bool cluster_managed = false;
     uint64_t registration_sequence = 0, registration_request_sequence = 0;
     std::set<std::string> registration_cleanup_queries;
-    uint32_t execution_slots = WorkerNode::execution_slots;
-    WorkerResourceStatus resource_status;
-    std::mutex resource_request_mutex;
-    std::thread resource_thread;
-    std::string master_observed_request;
     std::unique_ptr<WorkerNode> node;
     std::atomic<bool> stopping{false};
     std::mutex mutex, cleanup_mutex;
@@ -171,6 +160,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
     std::shared_ptr<worker_detail::ShuffleInputStore> shuffle_inputs;
     std::condition_variable task_ready;
+    std::unique_ptr<worker_detail::ResourceConfiguration> resources;
     std::deque<std::shared_ptr<AttemptReceipt>> queue;
     std::map<std::string, std::shared_ptr<AttemptReceipt>> receipts;
     // Only queued/running attempts count against execution admission. Completed
@@ -257,23 +247,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         },8*1024*1024);
         fs::create_directory(session_root / "results");
         broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit(), worker_context());
-        const auto saved = root / "resources.state";
-        if (fs::exists(saved)) {
-            require(fs::is_regular_file(fs::symlink_status(saved)) && fs::file_size(saved)<=65536, "invalid saved resource state");
-            std::ifstream in(saved); std::string wire((std::istreambuf_iterator<char>(in)), {});
-            resource_status = decode_worker_resource_status(wire);
-            if(resource_status.request_id.empty()) resource_status.effective=resource_status.target=WorkerNode::environment_configuration();
-            if (resource_status.state=="applying" || resource_status.state=="draining") {
-                resource_status.effective=resource_status.target;
-                resource_status.revision=resource_status.target_revision;
-                resource_status.state="applied"; resource_status.error.clear();
-            }
-        } else resource_status.effective=resource_status.target=WorkerNode::environment_configuration();
-        node = std::make_unique<WorkerNode>(session_root, resource_status.effective);
-        execution_slots=resource_status.effective.slots;
-        resource_status.confirmed_revision=resource_status.revision;
-        if (resource_status.state=="unavailable") resource_status.state="failed";
-        save_resources();
+        resources=std::make_unique<worker_detail::ResourceConfiguration>(root,mutex,task_ready,stopping,
+            worker_detail::ResourceConfiguration::Hooks{
+                [this] {return cluster_managed;},
+                [this] {return running_attempts.empty();},
+                [this](const WorkerResourceConfig &config) {node->configure(config);},
+                [this](uint32_t slots) {grow_threads(slots);}},
+            [] {return WorkerNode::environment_configuration();});
+        node=std::make_unique<WorkerNode>(session_root,resources->status_locked().effective);
+        resources->initialize();
         results=std::make_unique<worker_detail::ResultStore>(session_root/"results",mutex,cleanup_mutex,stopping,transport,
             [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
                 return node->open_result(path.string(),descriptor,bytes,digest);
@@ -303,59 +285,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         return closing_queries.count(query) || closed_queries.contains(query);
     }
 
-    bool resources_ready() const { return resource_status.state=="applied" || resource_status.state=="failed"; }
-    void save_resources() { save_resources(resource_status); }
-    void save_resources(const WorkerResourceStatus &status) {
-        const auto wire=encode_worker_resource_status(status);
-        const auto write=[&](const fs::path &file) {
-            const auto temporary=fs::path(file.string()+".tmp");
-            { std::ofstream out(temporary);out<<wire;out.close();require(bool(out),"cannot persist resources"); }
-            Socket fd(::open(temporary.c_str(),O_RDONLY|O_CLOEXEC));
-            require(fd.fd>=0 && ::fsync(fd.fd)==0,"cannot sync resources");fs::rename(temporary,file);
-        };
-        write(root/"resources.state");
-        if(!status.request_id.empty())write(root/("resource-request-"+status.request_id+".state"));
-        Socket directory(::open(root.c_str(),O_RDONLY|O_CLOEXEC));
-        require(directory.fd>=0 && ::fsync(directory.fd)==0,"cannot sync resource directory");
-    }
-    void apply_resources(bool drain) {
-        WorkerResourceConfig target, previous;
-        uint64_t previous_revision=0;
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            target=resource_status.target; previous=resource_status.effective;previous_revision=resource_status.revision;
-            if (drain) task_ready.wait(lock,[&] {
-                if(stopping)return true;
-                if(cluster_managed && master_observed_request!=resource_status.request_id)return false;
-                return running_attempts.empty();
-            });
-            if(stopping)return;
-        }
-        try {
-            node->configure(target);
-            std::lock_guard<std::mutex> lock(mutex);
-            grow_threads(target.slots);
-            auto applied=resource_status;
-            applied.effective=target;applied.revision=applied.target_revision;
-            applied.state="applied";
-            if(!cluster_managed)applied.confirmed_revision=applied.revision;
-            worker_detail::publish_resource_status(resource_status,std::move(applied),
-                [this](const WorkerResourceStatus &candidate) { save_resources(candidate); });
-            execution_slots=target.slots;
-            task_ready.notify_all();
-        } catch(const std::exception &error) {
-            std::string message=error.what();bool restored=true;
-            try { node->configure(previous); } catch(const std::exception &rollback) { restored=false;message+="; restoration failed: "+std::string(rollback.what()); }
-            std::lock_guard<std::mutex> lock(mutex);
-            resource_status.effective=previous;resource_status.revision=previous_revision;
-            resource_status.confirmed_revision=std::min(resource_status.confirmed_revision,previous_revision);
-            execution_slots=previous.slots;
-            resource_status.state=restored?"failed":"unavailable";
-            resource_status.error=message.substr(0,8192);
-            try { save_resources(); } catch(const std::exception &e) { resource_status.state="unavailable";resource_status.error=e.what(); }
-            task_ready.notify_all();
-        }
-    }
+
 
     // Caller holds mutex. Active threads own their directories until unwind ends.
     void status_changed(const AttemptReceipt &entry) {
@@ -534,56 +464,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             response.inventory = inventory_value(); return response;
         }
         if (command == Operation::Resources) {
-            if (!call.config) { std::lock_guard<std::mutex> lock(mutex);
-                response.resources=resource_status; return response;
-            }
-            const auto expected=call.revision;
-            auto id=call.request_id;
-            require(valid_key(id) && id.size()<=80,"invalid resource request id");
-            auto target=*call.config; validate_worker_resources(target);
-            std::lock_guard<std::mutex> request_lock(resource_request_mutex);
-            const auto receipt=root/("resource-request-"+id+".state");
-            if(fs::exists(receipt)) {
-                require(fs::is_regular_file(fs::symlink_status(receipt)) && fs::file_size(receipt)<=65536,"invalid resource receipt");
-                std::ifstream in(receipt);std::string wire((std::istreambuf_iterator<char>(in)),{});
-                const auto saved=decode_worker_resource_status(wire);
-                require(saved.request_id==id && saved.target==target && expected<UINT64_MAX && saved.target_revision==expected+1,"resource request id conflict");
-                response.resources=saved;return response;
-            }
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                if (resource_status.request_id==id) {
-                    require(resource_status.target==target && resource_status.target_revision==expected+1,"resource request id conflict");
-                    response.resources=resource_status; return response;
-                }
-                require(resources_ready(),"resource update already active or unavailable");
-                require(expected==resource_status.revision && expected<UINT64_MAX,"stale resource revision");
-            }
-            if (resource_thread.joinable()) resource_thread.join();
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                require(!stopping,"Worker stopping");
-                const bool drain=resource_update_requires_drain(resource_status.effective,target);
-                resource_status.target=target;resource_status.target_revision=expected+1;
-                resource_status.request_id=id;resource_status.error.clear();master_observed_request.clear();
-                resource_status.state=drain?"draining":"applying";
-                try {
-                    save_resources();
-                    resource_thread=std::thread([this,drain] { apply_resources(drain); });
-                } catch(const std::exception &error) {
-                    resource_status.state="failed";resource_status.error=std::string(error.what()).substr(0,8192);
-                    try { save_resources(); } catch(...) { resource_status.state="unavailable"; }
-                    throw;
-                }
-                response.resources=resource_status;
-            }
+            response.resources=call.config ? resources->update(call.revision,call.request_id,*call.config) : resources->snapshot();
             return response;
         }
         if (command == Operation::Capacity) {
             std::lock_guard<std::mutex> lock(mutex);
             uint32_t running = 0;
             for (const auto &entry : running_attempts) running += entry.second->active;
-            response.capacity={execution_slots,running,static_cast<uint32_t>(queue.size())};
+            response.capacity={resources->slots_locked(),running,static_cast<uint32_t>(queue.size())};
             return response;
         }
         if(command==Operation::BroadcastLifecycle) {
@@ -654,10 +542,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     require(existing->second->canonical == canonical, "same attempt submitted with different payload");
                 } else {
                     const bool pre_cancelled=cancelled_attempts.contains(key);
-                    if (!pre_cancelled && (!resources_ready() || running_attempts.size() >= execution_slots)) { reply(3, "worker execution capacity busy"); return response; }
+                    if (!pre_cancelled && (!resources->ready_locked() || running_attempts.size() >= resources->slots_locked())) { reply(3, "worker execution capacity busy"); return response; }
                     auto entry = std::make_shared<AttemptReceipt>();
                     entry->trace_parent=current_rpc_trace_parent();
-                    entry->resource_revision=resource_status.revision;
+                    entry->resource_revision=resources->status_locked().revision;
                     entry->log_context=std::make_shared<const LogContext>(attempt_context(request));
                     entry->identity = request.spec.identity;
                     entry->registration = request.registration;
@@ -1176,7 +1064,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 }
             }
         });
-        grow_threads(execution_slots);
+        grow_threads(resources->slots_locked());
         transport.start();
     }
     void grow_threads(uint32_t count) {
@@ -1185,7 +1073,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 std::shared_ptr<AttemptReceipt> entry;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    task_ready.wait(lock, [&] { return stopping || (i < execution_slots && !queue.empty()); });
+                    task_ready.wait(lock, [&] { return stopping || (i < resources->slots_locked() && !queue.empty()); });
                     if (stopping) return;
                     entry = queue.front(); queue.pop_front();
                     entry->state = "running"; entry->execution->active = true; ++entry->executions; ++total_executions;
@@ -1251,7 +1139,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         if(retained_reaper.joinable())retained_reaper.join();
         task_ready.notify_all();
         transport.join();
-        if (resource_thread.joinable()) resource_thread.join();
+        resources->join();
         for (auto &thread : execution_threads) if (thread.joinable()) thread.join();
         // No execution or transport reader remains. Make one final cleanup
         // attempt; failures stay in diagnostics and are not claimed reclaimed.
@@ -1282,7 +1170,7 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
         impl_->registration_sequence=request_sequence;
     }
     impl_->cluster_managed = true;
-    if(registration.empty()) { impl_->resource_status.confirmed_revision=0;impl_->master_observed_request.clear(); }
+    if(registration.empty())impl_->resources->registration_cleared_locked();
     if (registration==impl_->cluster_registration) return;
     impl_->cluster_registration = registration;
     for (auto &item:impl_->receipts) {
@@ -1326,19 +1214,15 @@ void WorkerServer::acknowledge_task_status(const std::string &registration,const
     }
 }
 uint64_t WorkerServer::resource_revision() const {
-    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->resource_status.revision;
+    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->resources->status_locked().revision;
 }
 std::string WorkerServer::resource_update_id() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->resources_ready() ? std::string{} : impl_->resource_status.request_id;
+    return impl_->resources->ready_locked() ? std::string{} : impl_->resources->status_locked().request_id;
 }
 void WorkerServer::confirm_resource_revision(uint64_t revision,const std::string &registration,const std::string &update_id) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if(registration==impl_->cluster_registration && revision<=impl_->resource_status.revision) {
-        impl_->resource_status.confirmed_revision=std::max(revision,impl_->resource_status.confirmed_revision);
-        if(!update_id.empty() && update_id==impl_->resource_status.request_id)impl_->master_observed_request=update_id;
-        impl_->task_ready.notify_all();
-    }
+    if(registration==impl_->cluster_registration)impl_->resources->confirm_locked(revision,update_id);
 }
 void WorkerServer::publish(const std::string &key, const fs::path &file) { impl_->transport.publish(key, file); }
 void WorkerServer::start() { impl_->start(); }

@@ -113,7 +113,7 @@ target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVA
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/resource_configuration.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
   src/worker/server.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
@@ -225,7 +225,7 @@ if(BUILD_TESTING)
   set_tests_properties(transport_artifact_churn PROPERTIES TIMEOUT 90)
   add_test(NAME transport_artifact_cross_process COMMAND transport_rpc_test --artifact-cross-process-only)
   set_tests_properties(transport_artifact_cross_process PROPERTIES TIMEOUT 90)
-  add_executable(worker_node_test tests/worker/worker_test.cpp)
+  add_executable(worker_node_test tests/worker/worker_test.cpp tests/worker/resource_configuration_contracts.cpp)
   target_link_libraries(worker_node_test PRIVATE cspark_worker cspark_entry)
   target_compile_options(worker_node_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME worker_node COMMAND worker_node_test)
