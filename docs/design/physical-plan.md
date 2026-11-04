@@ -896,7 +896,11 @@ owned 计划、节点、属性及复用合同校验归 plan；分布式可选决
 
 正常查询编译产物保留冻结的物理计划、原生区域模板和物理节点到 Stage 的关联。master 在依赖物化且消费者从未启动时，复用现有逐块/逐桶行数与存储字节、选中 Attempt 和 generation。没有新增数据扫描、列统计采集或独立输出权威。原生区域只使用本次固定绑定；保留物理规格及已安装的物理选择不代表完整 Spark 逻辑重优化。
 
-运行时先尝试动态广播，再尝试热点拆分，最后保留现有 coalesce；三条规则独立开关，总开关关闭仍使用合法初始计划。动态广播从 HashPartitionedJoin 的冻结规格构造 BroadcastJoin，按既有物理输入要求核验完整复制 build 和无 Hash/顺序保证的 probe，再使用同一原生编码接口替换冻结连续执行区域的 Join 叶节点。probe 按生产 map 块读取、build 读取完整当前物化；只在减少消费者数且复制预算成立时选择。显式 Shuffle 策略禁止动态广播，初始自动广播关闭不等于关闭运行时规则。现有候选使用 1MiB 存储大小阈值和 256MiB 复制字节上限；这些是保守选择启发式，不能把 Parquet 存储大小当作解码或 Hash 表内存，Worker 原有资源限制仍有效。
+物化报告属于整个 Stage；Join 的消费域由输入引用的生产 Stage 与输出端口共同确定。动态广播的大小判断、复制预算、map 域和 build 块枚举，以及热点识别的桶字节，只统计该 Exchange 输出端口；同一个多输出 Task 的其他数据集不得参与。完整报告的选中 Attempt、generation、块布局和统计校验仍覆盖全部输出，候选计划继续证明单数据集与完整读取域，不因筛选消费域跳过报告校验。
+
+固定 Spark v4.0.1 的 `AQEShuffleReadExec.shuffleRDD` 从指定 `ShuffleQueryStageExec.shuffle` 取得分区读取，`OptimizeSkewedJoin.tryOptimizeJoinChildren` 分别使用左右 `mapStats.shuffleId` 和该 Shuffle 的桶字节。已读 `AdaptiveQueryExecSuite` 的运行时广播转换与 Exchange reuse 测试；沿用逐 Exchange 的统计与读取域，本项目用 `(Stage, output port)` 对应该身份，适配一个 Stage 原子发布多个输出的布局。未迁入 JVM Shuffle，也未运行上游测试。
+
+运行时先尝试动态广播，再尝试热点拆分，最后保留现有 coalesce；三条规则独立开关，总开关关闭仍使用合法初始计划。动态广播从 HashPartitionedJoin 的冻结规格构造 BroadcastJoin，按既有物理输入要求核验完整复制 build 和无 Hash/顺序保证的 probe，再使用同一原生编码接口替换冻结连续执行区域的 Join 叶节点。probe 按所选输出的生产 map 块读取、build 读取该 Exchange 的完整当前物化；只在减少消费者数且复制预算成立时选择。显式 Shuffle 策略禁止动态广播，初始自动广播关闭不等于关闭运行时规则。现有候选使用 1MiB 存储大小阈值和 256MiB 复制字节上限；这些是保守选择启发式，不能把 Parquet 存储大小当作解码或 Hash 表内存，Worker 原有资源限制仍有效。
 
 热点拆分只准入可重新编码并证明的普通单等值键 Inner Hash Join；按每侧 `max(64MiB, median×5)` 识别热点，拆分目标不小于 64MiB，按完整生产块形成子集。单个巨块不能进一步切开，无法缩减则跳过；双侧子集形成完整 Cartesian 配对，复制字节和任务数量有界。Native HashJoin 计算资格不变，新增分区配对读取资格须在 Worker 从实际 LP 重证普通 Inner，不能用标志把 Outer 或未知计算放行。NULL、重复键及行重数服从原 Join 语义。
 
