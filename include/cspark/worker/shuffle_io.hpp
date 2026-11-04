@@ -8,6 +8,7 @@
 
 namespace cspark {
 namespace worker_detail {struct ShuffleInputBlock; class ShuffleInputStore;}
+class NetworkServer;
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
@@ -65,11 +66,18 @@ struct ShuffleReadRequest {
     std::string expected_sha256 = {};
     std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
 };
+// Borrow only this Worker's selected immutable artifact; validate its receipt
+// (or compute one for legacy callers). Miss/fallback retains the fetch path.
+std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(NetworkServer &server,
+    const ShuffleReadRequest &request,const std::function<void()> &check_cancelled);
+using LocalShuffleInputResolver=std::function<std::shared_ptr<worker_detail::ShuffleInputBlock>(
+    const ShuffleReadRequest &,const std::function<void()> &)>;
 struct BroadcastInputLease {
     std::filesystem::path path;
     std::shared_ptr<void> hold;
     bool downloaded = false;
     std::shared_ptr<worker_detail::ShuffleInputBlock> memory = {};
+    std::shared_ptr<worker_detail::ShuffleInputBlock> local = {};
 };
 struct BroadcastObjectLease {
     std::vector<BroadcastInputLease> blocks;
@@ -84,7 +92,8 @@ public:
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, const LogContext &log_context = {});
     std::optional<BroadcastObjectLease> acquire(const RemoteTask &task, const BroadcastObject &object,
         ShuffleReadBudget &budget, std::shared_ptr<worker_detail::ShuffleInputStore> memory,
-        const std::function<void()> &check_cancelled, const LogContext &log_context = {});
+        const std::function<void()> &check_cancelled, const LogContext &log_context = {},
+        const LocalShuffleInputResolver &local = {});
     // Nonblocking: false means active readers/loading/deletion still drain.
     // Unpersist preserves validity; destroy fences this exact object version.
     bool unpersist(const std::string &query, const std::string &id, const std::string &version);

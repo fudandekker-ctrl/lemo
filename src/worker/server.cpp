@@ -446,12 +446,19 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     // Caller holds state; the cleanup claim keeps identities resident while I/O
     // runs unlocked. Registration reconciliation still fences new submissions.
     void reap_registration(std::unique_lock<std::mutex> &lock) {
+        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+        if(!cleanup)return;
+        const std::vector<std::string> queries(registration_cleanup_queries.begin(),registration_cleanup_queries.end());
+        for(const auto &query:queries) {
+            const bool active=std::any_of(receipts.begin(),receipts.end(),[&](const auto &item) {
+                return item.second->identity.query_id==query && item.second->is_active();
+            });
+            if(!active)cleanup.run([&]{return broadcast_cache->release_query(query);});
+        }
         std::vector<std::string> keys;
         for(const auto &item:receipts)if(cluster_managed &&
             (item.second->registration_retired || item.second->registration!=cluster_registration) &&
             !item.second->is_active() && (!item.second->artifacts || !item.second->artifacts->metadata_readers) && transport.erase_artifacts(item.first+"-port-"))keys.push_back(item.first);
-        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
-        if(!cleanup)return;
         for(const auto &key:keys) {
             auto it=receipts.find(key);if(it==receipts.end())continue;
             auto entry=it->second;
@@ -459,7 +466,6 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(!remove_attempt_files(key,entry,true,cleanup))continue;
             pending_status.erase(key);receipts.erase(it);
         }
-        const std::vector<std::string> queries(registration_cleanup_queries.begin(),registration_cleanup_queries.end());
         for(const auto &query:queries) {
             const bool held=std::any_of(receipts.begin(),receipts.end(),[&](const auto &item) {
                 return item.second->identity.query_id==query;
@@ -469,14 +475,20 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     }
 
     bool reap_query(const std::string &query, std::unique_lock<std::mutex> &lock) {
+        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
+        if(!cleanup)return false;
+        const bool active=std::any_of(receipts.begin(),receipts.end(),[&](const auto &item) {
+            return item.second->identity.query_id==query && item.second->is_active();
+        });
+        // Retire cache ownership before erasing producer files. Consumer-held
+        // leases still prevent deletion until their native readers exit.
+        const bool cache_drained=!active && cleanup.run([&]{return broadcast_cache->release_query(query);});
         bool drained=true;
         std::vector<std::string> keys;
         for(const auto &item:receipts)if(item.second->identity.query_id==query) {
             if(item.second->is_active() || !transport.erase_artifacts(item.first+"-port-") || (item.second->artifacts && item.second->artifacts->metadata_readers))drained=false;
             else keys.push_back(item.first);
         }
-        worker_detail::CleanupClaim cleanup(lock,cleanup_mutex);
-        if(!cleanup)return false;
         for(const auto &key:keys) {
             auto it=receipts.find(key);if(it==receipts.end())continue;
             auto entry=it->second;
@@ -484,7 +496,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(!remove_attempt_files(key,entry,true,cleanup)) {drained=false;continue;}
             pending_status.erase(key);receipts.erase(it);
         }
-        const bool complete=drained && cleanup.run([&]{return broadcast_cache->release_query(query);});
+        const bool complete=drained && cache_drained;
         if(complete)closing_queries.erase(query);
         return complete;
     }
@@ -966,28 +978,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto digest=entry->execution->request.input_sha256.find(index);
             require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
             if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
-                try {
-                    auto local=transport.acquire_local_artifact(source.key,source.bytes);
-                    if(local) {
-                        auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;
-                        block->local=std::move(*local);block->check_cancelled=check_input;
-                        block->read_failed=[weak_inputs,index](const std::string &message) {
-                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
-                        };
-                        const auto actual=block->local.sha256.empty() ?
-                            fingerprint_local_segment(block->local.file,block->local.offset,block->bytes,check_cancel) :
-                            FileFingerprint{block->bytes,block->local.sha256};
-                        if(actual.bytes!=source.bytes || actual.sha256!=digest->second)
-                            throw FetchFailure(index,"local Shuffle input digest differs from selected output");
-                        runtime_inputs->add(index,block);cached_inputs.insert(index);
-                        continue;
-                    }
-                } catch(const Cancelled &) {throw;}
-                catch(const std::bad_alloc &) {throw;}
-                catch(const std::exception &error) {
-                    check_cancel();if(source.fallback_key.empty())throw FetchFailure(index,error.what());
+                auto block=borrow_local_shuffle_input(transport,{index,source,{},digest->second},check_cancel);
+                if(block) {
+                    block->check_cancelled=check_input;
+                    block->read_failed=[weak_inputs,index](const std::string &message) {
+                        if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                    };
+                    runtime_inputs->add(index,block);cached_inputs.insert(index);continue;
                 }
-                // Preserve the same selected block's fallback contract on a miss.
             } else if(source.owner.str()!=transport.endpoint().str()) {
                 auto block=shuffle_inputs->allocate(source.bytes);if(!block)continue;
                 block->check_cancelled=check_input;
@@ -1001,15 +999,19 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
         {
             for(const auto &object:entry->execution->request.broadcasts) {
-                auto lease=broadcast_cache->acquire(entry->execution->request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context);
+                auto lease=broadcast_cache->acquire(entry->execution->request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
+                    [this](const auto &request,const auto &check) {
+                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                    });
                 if(!lease)continue;
                 for(size_t i=0;i<object.blocks.size();++i) {
                     const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
-                    if(block.memory) {
+                    if(block.memory || block.local) {
+                        const auto &backing=block.local?block.local:block.memory;
                         // Per-task routing/cancellation must never mutate the
                         // shared payload's callbacks or buffer ownership.
                         auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
-                        input->bytes=block.memory->bytes;input->memory=block.memory->memory;
+                        input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
                         input->memory_lease=block.hold;input->check_cancelled=check_input;
                         input->read_failed=[weak_inputs,index](const std::string &message) {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
