@@ -4,6 +4,7 @@
 #include "cspark/common/log_record.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/common/fingerprint.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "grpc_detail.hpp"
 #include <iostream>
 #include <sys/stat.h>
@@ -38,7 +39,8 @@ FileStamp file_stamp(const fs::path &path) {
 ServerOptions checked_options(ServerOptions options) {
     require(options.connection_limit > 0 && options.connection_limit <= 131072 && options.pending_limit > 0 &&
         options.pending_limit <= options.connection_limit && options.rpc_threads > 0 && options.rpc_threads <= 128 && options.lifecycle_threads > 0 && options.lifecycle_threads <= 128 &&
-        options.lifecycle_pending_limit > 0 && options.lifecycle_pending_limit <= options.connection_limit,
+        options.lifecycle_pending_limit > 0 && options.lifecycle_pending_limit <= options.connection_limit &&
+        options.artifact_read_bytes>=65536 && options.artifact_read_bytes<=1024*1024 && options.artifact_read_bytes%65536==0,
         "invalid RPC server limits");
     return options;
 }
@@ -181,6 +183,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         std::ifstream source;
         FileSegmentList segments;
         wire::ArtifactChunk chunk;
+        std::string buffered;
+        size_t cursor=0;
         bool held = false;
         std::atomic<bool> cancelled{false};
         FileStream(Impl &server, const wire::ArtifactRequest &request)
@@ -194,6 +198,13 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         void schedule(bool initial) {
             if (!owner.files.submit([this, initial] { next(initial); }))
                 Finish({grpc::StatusCode::RESOURCE_EXHAUSTED, "file dispatch queue full"});
+        }
+        void write_buffered() {
+            if(cancelled || owner.stopping){Finish({grpc::StatusCode::CANCELLED,"artifact transfer cancelled"});return;}
+            const auto count=std::min<size_t>(buffered.size()-cursor,65536);
+            chunk.mutable_data()->assign(buffered.data()+cursor,count);
+            cursor+=count;remaining-=count;
+            StartWrite(&chunk);
         }
         void next(bool initial) {
 
@@ -228,29 +239,32 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                     ++owner.files_sent; owner.bytes_sent.fetch_add(total);
                     Finish(grpc::Status::OK); return;
                 }
-                const auto size = static_cast<size_t>(std::min<uint64_t>(remaining, 65536));
-                chunk.mutable_data()->resize(size);
+                const auto size = static_cast<size_t>(std::min<uint64_t>(remaining,owner.options.artifact_read_bytes));
+                buffered.resize(size);cursor=0;
                 if(segments) {
                     visit_file_segments(*segments,total-remaining,size,[&](uint64_t physical,uint64_t count,uint64_t copied) {
+                        if(cancelled || owner.stopping)throw Cancelled();
                         source.seekg(static_cast<std::streamoff>(physical));
-                        source.read(chunk.mutable_data()->data()+copied,static_cast<std::streamsize>(count));
+                        source.read(buffered.data()+copied,static_cast<std::streamsize>(count));
                         require(source.gcount()==static_cast<std::streamsize>(count),"artifact changed during segmented download");
                     });
                 } else {
-                    source.read(chunk.mutable_data()->data(),static_cast<std::streamsize>(size));
+                    source.read(buffered.data(),static_cast<std::streamsize>(size));
                     if(source.gcount()!=static_cast<std::streamsize>(size)) {
                         Finish({grpc::StatusCode::DATA_LOSS,"artifact changed during download"});return;
                     }
                 }
-                remaining -= size;
-                StartWrite(&chunk);
+                write_buffered();
+            } catch(const Cancelled &) {
+                Finish({grpc::StatusCode::CANCELLED,"artifact transfer cancelled"});
             } catch (const std::exception &error) {
                 Finish({grpc::StatusCode::INTERNAL, error.what()});
             }
         }
         void OnWriteDone(bool ok) override {
             if (!ok) { Finish({grpc::StatusCode::CANCELLED, "artifact stream closed"}); return; }
-            schedule(false);
+            try {if(cursor<buffered.size())write_buffered();else schedule(false);}
+            catch(const std::exception &error){Finish({grpc::StatusCode::INTERNAL,error.what()});}
         }
         void OnCancel() override { cancelled = true; }
         void OnDone() override {

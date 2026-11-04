@@ -40,16 +40,34 @@ int main() {
         }
         fs::remove(copy);
         }
-        for(unsigned repeat=0;repeat<3;++repeat) {
-            uint64_t bytes=0,chunks=0;
-            const auto started=std::chrono::steady_clock::now();
-            RpcClient(source.endpoint()).read_artifact("payload",data.size(),[&](const char *payload,size_t count){
-                if(!count || payload[0]!='x')throw std::runtime_error("invalid measured transport chunk");
-                bytes+=count;++chunks;
-            });
-            if(bytes!=data.size())throw std::runtime_error("measured transfer truncated");
-            std::cout<<"MEASURE transport bytes="<<bytes<<" callbacks="<<chunks<<" elapsed_us="
-                <<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<'\n';
+        for(size_t quantum:{size_t(65536),size_t(262144),size_t(1048576)}) {
+            ServerOptions options;options.artifact_read_bytes=quantum;
+            NetworkServer candidate({"127.0.0.1",0},"127.0.0.1",root/("source-"+std::to_string(quantum)),options);
+            candidate.start();candidate.publish("payload",file);
+            for(unsigned repeat=0;repeat<3;++repeat) {
+                uint64_t bytes=0,chunks=0;
+                const auto started=std::chrono::steady_clock::now();
+                RpcClient(candidate.endpoint()).read_artifact("payload",data.size(),[&](const char *payload,size_t count){
+                    if(!count || count>65536 || payload[0]!='x')throw std::runtime_error("invalid measured transport chunk");
+                    bytes+=count;++chunks;
+                });
+                if(bytes!=data.size() || chunks!=64)throw std::runtime_error("measured transfer wire contract changed");
+                std::cout<<"MEASURE transport read_bytes="<<quantum<<" bytes="<<bytes<<" callbacks="<<chunks<<" elapsed_us="
+                    <<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<'\n';
+            }
+            bool cancelled=false;unsigned calls=0;
+            try {RpcClient(candidate.endpoint()).read_artifact("payload",data.size(),[&](const char *,size_t){++calls;throw Cancelled();});}
+            catch(const Cancelled &){cancelled=true;}
+            if(!cancelled || calls!=1)throw std::runtime_error("buffered stream lost consumer cancellation");
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!candidate.erase_artifacts("payload")) {
+                if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("cancelled buffered stream retained reader");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            candidate.publish("payload",file);
+            uint64_t retried=0;RpcClient(candidate.endpoint()).read_artifact("payload",data.size(),[&](const char *,size_t count){retried+=count;});
+            if(retried!=data.size())throw std::runtime_error("buffered stream retry changed selected bytes");
+            candidate.stop();candidate.join();
         }
         source.stop();source.join();fs::remove_all(root);
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}
