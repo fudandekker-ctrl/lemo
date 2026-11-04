@@ -20,7 +20,7 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only
 python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-only
 ```
 
-内置 nightly 在专属容器中调用 `prepare_dev.py --phase all` 组合环境与构建阶段，然后打包并执行测试；组合调用只校验依赖一次，独立阶段入口保持可用；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。nightly 默认运行仍只消费现成制品，准备/构建须显式请求。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
+内置 nightly 在专属容器中调用 `prepare_dev.py --phase all` 组合环境与构建阶段，然后打包并执行测试；组合调用只校验依赖一次，独立阶段入口保持可用；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。用户要求跑 nightly 已包含必要环境准备与构建；代理按制品核验结果自动串联现有阶段，无需另行确认。执行命令本身仍只消费现成制品。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
 
 metadata 第三方依赖通过固定 Iceberg/gRPC 的上游 CMake install/export 生成独立 C++23 包，服务仅消费导入目标。默认缓存为 `~/.cache/cspark/metadata-v1`；`--metadata-dependency-cache` 可指定独立缓存，`--metadata-dependency-archive` 在缺包时导入匹配归档。`--dependency-reuse off` 改为当前 checkout 内独立包。身份包含平台、SDK、C/C++ 编译器路径/实际内容/版本、CMake、构建类型、环境参数、固定来源与依赖配方；服务源码与工作区路径不进入包身份。包按 runner 的 `--build-jobs` 预算并行读取并逐文件校验实际摘要及权限，并核对外部 C++ 运行库、Snappy/zstd 的实际文件；不匹配则拒绝复用并保留现场。导入包不要求生产方源码或构建目录存在；系统运行库仍须满足记录的兼容性要求。归档不自动上传外部制品库。固定 Iceberg 安装导出的适配仅补齐静态核心的 Zlib 相依，以及已有 FileIO 调用所需的原样 `arrow_io_internal.h`；不修改上游库代码，也不借用生产方源码 include 路径。包消费强制固定各 CMake 包的查找目录，避免旧 `*_DIR` 缓存混入另一个安装。
 
@@ -265,14 +265,16 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## Nightly 测试与显式归档
 
-Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的显式制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
+Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
 nightly 专用增量工作区保留固定依赖和 Ninja 状态，以构建镜像摘要分目录，由主机互斥锁保护，不复用其他活动 checkout。
 
 ```sh
 python3 scripts/run_tests.py --nightly --list
-python3 scripts/run_tests.py --nightly --check-only
+# 仅制品缺失或过期时执行；已有匹配制品则跳过此行
 python3 scripts/run_tests.py --nightly --prepare-only --build-jobs 4
+# 准备完成或复用合格制品后，先只读预检，再执行测试
+python3 scripts/run_tests.py --nightly --check-only
 python3 scripts/run_tests.py --nightly
 ```
 
@@ -306,6 +308,8 @@ Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一�
 
 ### 持续跟进与一分钟状态
 
-`--nightly --prepare-only` 是独立且必须显式授权的构建操作，成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 显式指定准备目录；逐文件核对构建输入、发布文件和 Spark 驱动摘要。缺失、不完整或不匹配直接失败，不隐式编译，不搜索任意旧版本替代。首次需要准备时必须明确告知用户；已有活动测试与构建不由本次改动接管或停止。
+用户要求跑 nightly 时，授权包含该次运行必要的环境准备与构建，代理无需为编译再次询问。先核验已登记制品：匹配则复用并执行 `--check-only`；缺失、不完整或构建输入不匹配时，代理自动调用独立的 `--nightly --prepare-only`，成功后再执行 `--check-only` 与 `--nightly`。阶段开始时同步准备或复用的决定；准备失败先处理或报告具体原因，不反复盲目重建。配置、认证、固定数据或容量失败不能通过编译、换旧制品或降规模绕过。
+
+`--prepare-only` 成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 指定准备目录；逐文件核对构建输入、发布文件和 Spark 驱动摘要。单独的执行/只读预检命令仍在制品不合格时停止并提示准备命令，不在阶段内部隐式编译。自动串联是代理的职责，不在脚本中另建一套构建逻辑。用户显式指定准备目录，或只要求预检、只测试、不构建时，按该范围执行，不能自动换目录或补建；已有活动测试与构建不接管或停止。
 
 运行从初始化阶段就输出 `nightly.html` 状态报告，每 60 秒刷新 `state.json` 与终端状态，并输出报告路径；等待时显示正在等待的引擎轮次或 oracle 阶段，失败时留下失败状态页。成功后最终报告替换状态页并输出实际成功数，始终不自动归档。终端周期输出不会自行向聊天发消息，聊天代理必须保持执行回合，持续等待工具会话直至结束，约每分钟主动同步；不得启动后台命令后结束回合。到终态后主动展示本次报告链接、功能/性能结论及清理异常。
