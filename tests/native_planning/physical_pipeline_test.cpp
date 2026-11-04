@@ -2331,7 +2331,11 @@ void verify_statistics_handoff(TableCatalog tables) {
         for (const auto &entry : build.plan.plan().nodes()) {
             if (entry.second->kind() == p::PhysicalNodeKind::HashPartitionedJoin) {
                 ++joins;
-                check(!build.plan.plan().estimates().count({entry.first,0}), "Join inherited source statistics");
+                const auto &estimate = build.plan.plan().estimates().at({entry.first,0});
+                check(!estimate.rows && !estimate.row_upper && !estimate.stored_bytes &&
+                    !estimate.estimated_rows && !estimate.bytes &&
+                    estimate.bytes_unavailable=="missing-input-cardinality",
+                    "Join inherited source facts or promoted an unknown input into a model");
             }
             if (entry.second->kind() != p::PhysicalNodeKind::Source) continue;
             const auto &source = build.plan.plan().sources().at(
@@ -2349,6 +2353,55 @@ void verify_statistics_handoff(TableCatalog tables) {
         auto optimized = p::optimize_physical_plan(std::move(build.plan), {enabled});
         auto prepared = p::prepare_physical_plan(std::move(optimized));
         check(prepared.plan().estimates().size() >= 2, "preparation lost source estimates");
+    }
+    // A multi-Join relation is a planning output, not another fixed table.
+    auto known_tables = tables;
+    known_tables.at("r").statistics = TableStatistics{4,128};
+    auto chained = test::join_query_fixture(known_tables,"l","r");
+    const auto schema = tables.at("l").schema;
+    chained.relational->relations.push_back({3,"l","third",TableDefinition({},schema)});
+    auto &block = chained.native_blocks.front();
+    block.inputs.push_back({3,0,"third",schema});
+    const auto first_join = block.join_root;
+    block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+    const auto leaf = static_cast<uint32_t>(block.joins.size());
+    block.joins.push_back({0,first_join,leaf,NativeJoinKind::Inner,test::join_key_fixture(
+        test::query_column(chained,1,"k"),test::query_column(chained,3,"k"))});
+    block.join_root = static_cast<uint32_t>(block.joins.size());
+    test::query_outputs(chained,{{"k",test::query_column(chained,1,"k")},
+        {"rv",test::query_column(chained,2,"v")},{"tv",test::query_column(chained,3,"v")}});
+    auto derived = build_native_physical_query(chained,known_tables);
+    size_t inner_models = 0;
+    for (const auto &entry : derived.plan.plan().nodes()) {
+        if (entry.second->kind()!=p::PhysicalNodeKind::HashPartitionedJoin) continue;
+        const auto &estimate = derived.plan.plan().estimates().at({entry.first,0});
+        check(estimate.estimated_rows && estimate.bytes && !estimate.rows && !estimate.row_upper &&
+            !estimate.stored_bytes && estimate.cardinality_origin=="duckdb-2.0.0/optimized-inner-join" &&
+            estimate.size_basis==p::PhysicalSizeBasis::EstimatedRows,
+            "Inner Join failed to hand off an independent native estimate");
+        ++inner_models;
+    }
+    check(inner_models==2,"statistics fixture lost the continuous Inner Join chain");
+    auto selected = p::optimize_physical_plan(std::move(derived.plan));
+    bool derived_consumer = false;
+    for (const auto &entry : selected.plan().broadcast_candidates()) {
+        const auto &node = selected.plan().node(entry.first);
+        for (size_t side = 0; side < node.inputs().size(); ++side) {
+            const auto estimate = selected.plan().estimates().find(node.inputs()[side].producer);
+            if (estimate!=selected.plan().estimates().end() && estimate->second.estimated_rows) {
+                check(entry.second.input_bytes[side]==estimate->second.bytes,
+                    "Broadcast policy lost the derived input's modeled bytes");
+                derived_consumer = true;
+            }
+        }
+    }
+    check(derived_consumer,"Broadcast policy did not consume a derived Join estimate");
+    auto cloned = selected.clone();
+    check(cloned.plan().estimates().size()==selected.plan().estimates().size(),"clone dropped Join estimates");
+    for (const auto &entry : selected.plan().estimates()) {
+        const auto &copy = cloned.plan().estimates().at(entry.first);
+        check(copy.estimated_rows==entry.second.estimated_rows && copy.cardinality_origin==entry.second.cardinality_origin &&
+            copy.size_basis==entry.second.size_basis,"clone changed estimate meaning or provenance");
     }
     auto filtered_query = test::scan_query_fixture("l", tables.at("l"));
     filtered_query.native_blocks[0].filter = comparison_expression(">", test::query_column(filtered_query,1,"k"), integer_expression(1));
