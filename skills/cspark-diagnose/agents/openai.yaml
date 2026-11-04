@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Diagnose"
+  short_description: "Trace cspark failures and distinguish evidence from hypotheses"
+  default_prompt: "Use $cspark-diagnose to investigate the reported cspark failure within the authorized scope and identify the smallest evidence-based next step."

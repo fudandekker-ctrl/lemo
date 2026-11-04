@@ -217,6 +217,9 @@ def positive(value):
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
+    result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
+    result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
@@ -578,11 +581,12 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
-        if self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG'):
+        if self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
-                     build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared)
+                     build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
+                     cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline)
             return 0
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
@@ -673,8 +677,25 @@ class Runner:
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.render_cspark_once:
+        if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
+            print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)
+            return 2
+        from nightly_report import preview_cspark_once
+        try:
+            target = args.render_cspark_once.resolve()
+            if not target.is_relative_to(ROOT / 'runs'):
+                raise ValueError('report evidence must belong to this checkout runs/')
+            report = preview_cspark_once(target, args.spark_baseline)
+            print('Report: ' + str(target / 'nightly.html'))
+            print('cspark execution %d/99; oracle %d/99; Spark reused, no SQL executed' % (
+                sum(q['cspark']['success'] for q in report['queries']), sum(q['oracle_checks'] is True for q in report['queries'])))
+            return 0
+        except (OSError, ValueError, KeyError) as error:
+            print('Report rendering error: ' + str(error), file=sys.stderr)
+            return 2
     if args.retain_nightly:
-        if args.nightly or args.tests or args.list or args.check_only or args.prepare_only:
+        if args.nightly or args.tpcds_cspark_once or args.tests or args.list or args.check_only or args.prepare_only:
             print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)
             return 2
         from nightly_report import retain
@@ -684,7 +705,10 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print(str(error), file=sys.stderr)
             return 2
-    if args.nightly:
+    if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+        print('cspark single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
+        return 2
+    if args.nightly or args.tpcds_cspark_once:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
             print('nightly owns the full test selection', file=sys.stderr)
             return 2
@@ -696,7 +720,8 @@ def main(argv=None):
             except (OSError, ValueError, KeyError) as error:
                 print('Nightly configuration error: ' + str(error), file=sys.stderr)
                 return 2
-        os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
+        if args.nightly:
+            os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         return Runner(ROOT, args).run()

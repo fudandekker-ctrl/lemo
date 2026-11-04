@@ -73,6 +73,8 @@ RANGE 目标定位复用有序最近匹配的语义：同源数据输出排序�
 
 统一验证范围为18项，首轮 `runs/test-runner/20261104T101450Z-0e270bd4/report.json` 的通过项涵盖既有窗口、位置窗口、GroupingSets/原生子查询、分布合同和片段 codec；其中3个失败入口不作为通过证据。共享键先准备再拆分、排名非空保证及相关门禁修正后，`runs/test-runner/20261104T102443Z-0a12ee52/report.json` 的11项检查全部通过，包括 PG 全局窗口54个主场景、分区窗口、分布式子查询17个场景（含下游聚合、窗口、DISTINCT、UNION/INTERSECT）、有界/无界窗口、公开边界、需求、错误及模块/文档检查。最终单行 NULL/负值和空消费夹具由 `runs/test-runner/20261104T103218Z-13513817/report.json` 的两项补验通过：动态无界和 RANGE 无界各14个场景。证明范围为本机双 Worker、三分区功能及结构，不外推为所有 SQL、物理多机或性能验收。
 
+有限帧语法不改变排名函数的完整分区语义。重叠分片路径只接纳聚合、FIRST_VALUE/LAST_VALUE/NTH_VALUE 及已证明的 LAG/LEAD；带帧偏移而未满足 GlobalRank 准入的排名窗口保留现有完整输入路径，不按 owner 重启排名，也不把 peer 排序改为唯一行号。回归场景对有限 ROWS 帧的 RANK/DENSE_RANK/PERCENT_RANK/CUME_DIST 比较完整结果，包含重复值、NULL、空输入和全 NULL 输入。
+
 ## 实际检查的上游依据
 
 DuckDB **v2.0.0**，本地固定源包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：

@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Design"
+  short_description: "Form scoped cspark designs grounded in source and contracts"
+  default_prompt: "Use $cspark-design to form or review a minimal complete cspark design with source evidence, tradeoffs and a verification plan."

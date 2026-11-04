@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Environment"
+  short_description: "Prepare scoped cspark dependencies and project artifacts"
+  default_prompt: "Use $cspark-environment to assess or prepare the requested cspark environment and report the actual completed stage."

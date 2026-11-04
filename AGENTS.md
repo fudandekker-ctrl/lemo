@@ -1,10 +1,20 @@
 # Agent Working Agreement
 
-This file defines how agents work in this repository. Project architecture, interfaces, capabilities and document ownership are maintained in the linked documents.
+This file defines how agents work in this repository. Detailed policies have one owning document; the reminders below do not replace those contracts.
+
+| Topic | Owning document |
+|---|---|
+| Architecture, execution boundaries and design choices | [Standard design](docs/design/README.md) and its detailed contracts |
+| Source ownership and module dependencies | [Module reference](docs/reference/modules.md) |
+| Build preparation, dependencies, test commands and nightly procedure | [Runner guide](docs/testing/runner.md) |
+| Verification selection, evidence and artifact retention | [Testing rules](docs/testing/README.md) |
+| Document ownership and maintenance | [Document index](docs/README.md#内容维护规则) |
+
+Review changes against these owners and the authorized scope; report implementation and verification separately.
 
 ## Before making changes
 
-- Confirm the user-assigned scope. Inspect relevant source, dependencies and Git state; preserve existing uncommitted work.
+- Establish the user-assigned scope from the request and existing authorization; ask only when it is unclear or must expand. Inspect relevant source, dependencies and Git state; preserve existing uncommitted work.
 - Read the [standard design](docs/design/README.md) and the detailed contracts relevant to the task. Check [module ownership](docs/reference/modules.md) before changing module boundaries or dependencies.
 - Use the [document index](docs/README.md) to find authoritative information. Historical work items and past authorizations do not authorize new work.
 - Batch independent read-only checks; perform dependent or risky operations in sequence.
@@ -26,12 +36,24 @@ This file defines how agents work in this repository. Project architecture, inte
 
 ## Making changes
 
-- Make the smallest complete change that satisfies the task. Explain any necessary scope expansion before proceeding beyond the assigned scope.
-- Work within the established architecture and technology choices. Do not independently change core responsibilities, the main execution path, public contracts or core runtime dependencies. If such a change is necessary, present source or reproduction evidence, impact and the smallest compatible alternative, then discuss it with the user.
-- Investigate missing capabilities along the existing implementation before proposing structural changes. Ordinary compatible implementation work within the authorized scope does not require repeated approval.
-- Preserve the [single-engine execution boundary](docs/design/README.md#single-engine-execution-boundary): provide fixed inputs and native pipelines, then consume outputs. Do not reimplement or intercept DuckDB local computation, aggregate buffers, memory management or spill, or inject transport pack/unpack, per-row serialization, reparsing or avoidable materialization into its computation pipeline. Prefer native vector/batch references at actual Task I/O boundaries. Necessary semantic or distributed-routing adapters must state why native facilities are insufficient, identify the owning boundary and correctness constraints, and provide focused correctness and performance evidence before adoption; existing scalar adapters are not precedent. Do not claim an optimization is free of regressions or that relocating serde eliminated its cost.
-- A Task boundary is not a serialization or materialization boundary. Exchange native column batches between local computations; only Shuffle owns intermediate transport and materialization during computation. Do not add a generic Task I/O codec or per-row/per-value Vector, BinarySerializer/Deserializer, BLOB envelope, or equivalent serde layer around native columns, even outside the DuckDB operator graph. Shuffle consumes native batches, computes partition routing at its batch boundary without injecting custom row functions into DuckDB, and uses its column/batch storage encoding; final result delivery and table writes retain their separate output contracts. Unsupported optional state layouts must retain a legal complete-aggregate plan rather than silently enabling row serde.
-- Follow the [document maintenance rules](docs/README.md#内容维护规则). Update the owning document when behavior or contracts change; link to existing conclusions instead of copying them. Prefer editing the existing owner; add a document only for a durable question it cannot hold. Remove superseded conclusions and disposable process records instead of appending updates or automatically archiving them. Review duplicate ownership and distinguish experiments from current capabilities at delivery.
+- For performance analysis, comparison planning or optimization claims, read the project [cspark-performance skill](skills/cspark-performance/SKILL.md); separate comparable measurements, causal hypotheses and proven gains.
+
+- For failure investigation, read the project [cspark-diagnose skill](skills/cspark-diagnose/SKILL.md); separate observed symptoms, causal hypotheses and verified fixes, within the authorized scope.
+
+- For design proposals, mechanism analysis or architecture tradeoffs, read the project [cspark-design skill](skills/cspark-design/SKILL.md); forming a design does not authorize implementation.
+
+- Make the smallest complete change that satisfies the task. Investigate missing capabilities along the existing implementation before proposing structural changes.
+- Follow the scope-confirmation rules above and the [architecture change policy](docs/design/README.md#architecture-change-policy). Changes to core responsibilities, the main execution path, public contracts or core runtime dependencies require evidence, impact and the smallest compatible alternative, then discussion before implementation. Ordinary compatible work within the authorized scope does not require repeated approval.
+- Preserve the [single-engine execution boundary](docs/design/README.md#single-engine-execution-boundary): DuckDB owns local computation, aggregate state, memory management and spill. Task boundaries do not authorize a generic codec or row/value serde layer; Shuffle owns intermediate transport and materialization. The owning design defines native batch handoff, routing, adapter evidence and separate final-result/table-write contracts.
+- For documentation review or maintenance, read the project [cspark-documentation skill](skills/cspark-documentation/SKILL.md); distinguish semantic review from static checks.
+- Follow the [document maintenance rules](docs/README.md#内容维护规则): update the existing owner, link rather than duplicate, remove superseded conclusions, and distinguish experiments from current capabilities.
+
+## Code Review Rules
+
+- For code reviews, read the project [cspark-review skill](skills/cspark-review/SKILL.md); distinguish change reviews from explicitly scoped module/repository audits and read only the relevant owners. Review is read-only unless additional actions are authorized.
+- Prioritize concrete behavior and contract regressions: unique state authority, legal plans with optional optimizations disabled, and affected failure/cleanup boundaries. Follow existing owners rather than introducing a second rule list.
+- Report actionable findings with triggering conditions, impact and precise current locations. Check safe counterexamples; do not infer a data-path violation from serializer names or report unrelated pre-existing issues as newly introduced defects.
+- Separate confirmed defects from evidence gaps; no findings is allowed and does not prove complete correctness. A skill link alone does not prove every built-in review entry has loaded it.
 
 ## Protecting work and artifacts
 
@@ -41,13 +63,15 @@ This file defines how agents work in this repository. Project architecture, inte
 
 ## Verification and delivery
 
-- MUST use `python3 scripts/prepare_dev.py` for daily C++/PG builds; use `--dependencies-only` when only the environment is needed. Do not invent bootstrap/CMake commands, point at another worktree's dependencies/build, disable caching, or change build type as a preparation shortcut. The default consumes an independent user-level dependency package and delegates to the runner. Use the runner directly for affected-test selection and execution; it uses the same package path. Root CMake configuration requires the runner's managed-build option. Exceptional dependency/toolchain work must state why the default cannot satisfy the assigned task. See [dependency reuse and preparation](docs/testing/runner.md).
-- Use `python3 scripts/run_tests.py` for every test-environment preparation, registration check and test run. Start with `--list`; choose `--suite`, exact `--tests` and, where supported, `--case` by affected behavior. Use `--check-only` for read-only preflight and `--prepare-only` for preparation/build without execution. Do not bypass this entry point with ad hoc `ctest`, dependency symlinks, `pip` or bootstrap commands; fix or extend the runner when a required path is missing. Calls inside the runner and its isolated contract fixtures are implementation details, not a second user entry point.
-- Control build and test concurrency through the runner's separate `--build-jobs` and `--jobs` parameters. Keep its resource accounting and existing `RUN_SERIAL` constraints; do not override fault intensity, data sizes or timeouts to obtain a pass. Never reuse another active checkout's build directory or mutate its dependencies. Explicit dependency overrides are read-only and must pass provenance checks.
-- Select verification by affected behavior and contracts using the [testing rules](docs/testing/README.md). During iteration, run focused affected tests; prepare code, documentation, build and environment before one final scope-appropriate regression.
-- Before running tests, name the changed behavior, selected scenarios and reusable evidence. At delivery or merge, fill only evidence gaps for the final artifact and affected interactions; do not run whole module tiers or repeat suites merely because a commit or merge occurred. Use full regression when the impact cannot be reliably bounded, and record why.
-- Preview test registration and labels. Do not repeat quick checks covered by acceptance; broaden verification only for changed artifacts, failures, unresolved risks or an explicit repository requirement.
-- Separate environment/bootstrap failures from product failures. Documentation-only changes require content, local-link and diff checks, not engine regression. Use the runner’s `documentation` check and review its advisory findings; it does not prove source/document agreement. Run the module-boundary check when changing ownership or includes, as specified in the module reference.
+- For handoff, integration or authorized Git publication, read the project [cspark-delivery skill](skills/cspark-delivery/SKILL.md); report final-artifact evidence and each operation status without adding automatic delivery regressions.
+
+- For dependency assessment or development preparation/builds, read the project [cspark-environment skill](skills/cspark-environment/SKILL.md); it does not replace test selection or the nightly workflow.
+- For verification selection, execution, evidence review or nightly work, read the project [cspark-testing skill](skills/cspark-testing/SKILL.md), which routes nightly requests to its dedicated reference. Project skills are maintained in [skills/](skills/README.md); detailed policies remain in their existing owners.
+
+- MUST use `python3 scripts/prepare_dev.py` for daily C++/PG builds (`--dependencies-only` for environment only), and `python3 scripts/run_tests.py` for test preparation, registration checks and execution. Follow the [runner guide](docs/testing/runner.md) for modes, managed builds, dependency provenance and separate `--build-jobs` / `--jobs` budgets. Do not bypass these entries with ad hoc bootstrap/CMake/CTest/pip commands, dependency symlinks, another checkout's build, disabled caching or a build-type preparation shortcut. Explain exceptional toolchain work before departing from the default; fix or extend the runner when a required path is missing. Runner internals and isolated contract fixtures are not a second caller entry point.
+- Start with `--list`, then select exact suites/tests/cases by affected behavior under the [testing rules](docs/testing/README.md#1-选择规则). Before execution, name the changed behavior, selected scenarios and reusable evidence. Iterate with focused checks; prepare code, documentation and environment before one final scope-appropriate regression. Fill evidence gaps rather than repeating checks solely for a commit or merge; acceptance that covers quick needs no extra quick run. Broaden only for changed artifacts, failures, unresolved risks or repository requirements; explain when impact cannot be bounded and full regression is needed.
+- Preserve resource accounting, `RUN_SERIAL`, fault intensity, data sizes and timeouts. Never mutate another checkout's dependencies; explicit dependency overrides must be read-only and provenance-checked under the runner guide.
+- Separate environment/bootstrap failures from product failures. Documentation-only changes use the runner's `documentation` check plus content, local-link and diff review, without engine regression; advisory findings do not prove source agreement. Ownership/include changes require the [module-boundary check](docs/reference/modules.md).
 - After every test run, include a clickable link to the actual report in the user-facing result (HTML when available, otherwise report.json). A test summary without its report link is incomplete.
 - Report the actual artifact, selected verification scope, results, remaining uncertainty and commit/push status. Distinguish design from implementation, and implementation from validation; do not extrapolate beyond the tested artifact or environment.
 - Keep commits focused on complete behavior boundaries and use imperative subjects.

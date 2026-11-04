@@ -34,6 +34,27 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         scenarios.push_back({std::string("global_rank_")+source+(ordered?"_ordered":"_unordered"),q,sql+" FROM "+input+(source=="empty"?" WHERE false":"")});
     }
     for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")}) {
+        auto q=test::scan_query_fixture(source,tables.at(source));
+        std::vector<BoundProjection> outputs{{"k",test::query_column(q,1,"k")},{"v",test::query_column(q,1,"v")}};
+        std::string sql="SELECT k,v";
+        for(const auto &name:{std::string("rank"),std::string("dense_rank"),std::string("percent_rank"),std::string("cume_dist")}) {
+            NativeQueryWindow w;w.function=name;
+            w.type={(name=="percent_rank" || name=="cume_dist")?TypeKind::Double:TypeKind::BigInt};
+            // Peers, duplicates and NULLs must survive the finite-frame syntax.
+            w.order={{test::query_column(q,1,"v"),false,false}};
+            w.frame_unit=NativeWindowFrameUnit::Rows;
+            w.start=NativeWindowBoundary::Preceding;w.start_offset=1;
+            w.end=NativeWindowBoundary::Following;w.end_offset=1;
+            q.native_blocks[0].windows.push_back(w);
+            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=q.native_blocks[0].windows.size();
+            outputs.push_back({name,std::make_shared<const BoundExpression>(ref)});
+            sql+=","+name+"() OVER (ORDER BY v ASC NULLS LAST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
+        }
+        test::query_outputs(q,outputs);
+        const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
+        scenarios.push_back({"global_framed_rank_"+source,q,sql+" FROM "+input+(source=="empty"?" WHERE false":"")});
+    }
+    for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")}) {
         for(const auto &function:{std::string("sum"),std::string("first_value"),std::string("lag"),std::string("lead")}) {
             auto q=test::scan_query_fixture(source,tables.at(source));
             NativeQueryWindow w;w.function=function;
@@ -222,7 +243,10 @@ void verify_global_window_plan(const ExecutionPlan &plan,const std::string &name
             }
         }
     }
-    if(!value_off && name.find("empty")==std::string::npos)check(value?phases>=4:(scan?state_windows==2:(bounded?phases>=8:(rank?phases==4:partials>0))),"global Window silently fell back to complete raw input");
+    if(name.find("global_framed_rank_")==0) {
+        if(name.find("empty")==std::string::npos)check(phases==4,"finite-frame ranking lost its proven GlobalRank path");
+    }
+    else if(!value_off && name.find("empty")==std::string::npos)check(value?phases>=4:(scan?state_windows==2:(bounded?phases>=8:(rank?phases==4:partials>0))),"global Window silently fell back to complete raw input");
     if(name.find("global_value_tail_")==0 && name.find("empty")==std::string::npos)
         check(state_windows>=2,"tail aggregate silently retained a complete raw input");
     if(rank && phases==4) {
