@@ -1,3 +1,7 @@
+#include <duckdb/common/serializer/memory_stream.hpp>
+#include <duckdb/common/serializer/binary_serializer.hpp>
+#include <duckdb/common/serializer/binary_deserializer.hpp>
+#include <duckdb/common/extension_type_info.hpp>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "cspark/native_planning/state.hpp"
@@ -130,6 +134,19 @@ inline void aggregate_state_contracts() {
             "different aggregate states share a PP identity");
         require(cspark::native_state_type_identity(average.type)==cspark::native_state_type_identity(pack_state(owner,"avg(v)").type),
             "same aggregate state changed its PP identity");
+        {
+            d::MemoryStream bytes;d::BinarySerializer::Serialize(average.type,bytes);
+            d::MemoryStream input(bytes.GetData(),bytes.GetPosition());
+            d::BinaryDeserializer decoder(input);decoder.Begin();
+            const auto restored=d::LogicalType::Deserialize(decoder);decoder.End();
+            require(restored.EqualsIncludingCollation(average.type) &&
+                cspark::native_state_type_identity(restored)==cspark::native_state_type_identity(average.type),
+                "native type roundtrip reordered state identity");
+            auto changed=d::make_uniq<d::ExtensionTypeInfo>(*average.type.GetExtensionInfo());
+            changed->properties["function_name"]=d::Value("count");
+            require(cspark::native_state_type_identity(average.type.WithExtensionInfo(std::move(changed)))!=
+                cspark::native_state_type_identity(average.type),"state identity discarded function metadata");
+        }
         require(cspark::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
             "scalar count state still uses a BLOB envelope");
         require(count.scalar.type() == d::LogicalType::BIGINT,

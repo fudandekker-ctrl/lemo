@@ -93,3 +93,94 @@ void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder 
         "constant Generator slicing changed output identity/types");
     op=std::move(restore);
 }
+
+bool building_generator_slices=false;
+std::optional<p::OutputRef> build_seeded_generator_slices(d::LogicalOperator &op,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    if(building_generator_slices || !global_windows || buckets<=1 || op.children.size()!=1)return {};
+    auto &get=op.Cast<d::LogicalGet>();
+    // A descendant Generator must not qualify a different table function at
+    // this root. The existing non-NULL proof verifies the exact builtin Get.
+    if(!native_generator_output_nonnull(op,0))return {};
+    // Static constant intervals were already split before physical selection.
+    // Do not multiply those branches again (or recompute their ordinality).
+    const auto *seed=get.children[0].get();
+    while(seed->type==d::LogicalOperatorType::LOGICAL_PROJECTION && seed->children.size()==1) {
+        bool constants=true;for(const auto &e:seed->expressions)
+            constants &= e->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT;
+        if(!constants)break;seed=seed->children[0].get();
+    }
+    if(seed->type==d::LogicalOperatorType::LOGICAL_DUMMY_SCAN)return {};
+    if(!get.projection_ids.empty() || get.GetColumnIds().size()!=get.returned_types.size() ||
+        get.children[0]->types.size()!=3+get.projected_input.size())return {};
+    for(size_t i=0;i<get.GetColumnIds().size();++i)
+        if(get.GetColumnIds()[i].GetPrimaryIndex()!=i)return {};
+    for(size_t i=0;i<get.projected_input.size();++i)if(get.projected_input[i]!=i+3)return {};
+    struct Guard {bool &value;explicit Guard(bool &v):value(v){value=true;}~Guard(){value=false;}} guard(building_generator_slices);
+    auto child_path=path;child_path.push_back(0);
+    const auto data=build(*op.children[0],draft,std::move(child_path));
+    const bool global_ordinal=get.ordinality_idx.IsValid() && get.projected_input.empty();
+    const auto width=op.children[0]->types.size();
+    auto seeds=data;
+    if(global_ordinal)seeds=rewrite_row_numbers(data,semantic_order[data],false,draft,path);
+    const uint32_t parts=std::min<uint32_t>(buckets,8);
+    std::vector<p::OutputRef> branches;
+    for(uint32_t part=0;part<parts;++part) {
+        auto source=range_input(0,seeds,draft);
+        const auto a=rewrite_field(source,0,"s"),z=rewrite_field(source,1,"s"),step=rewrite_field(source,2,"s");
+        const std::string ah="CAST("+a+" AS HUGEINT)",zh="CAST("+z+" AS HUGEINT)",dh="CAST("+step+" AS HUGEINT)";
+        // Wide position arithmetic handles both directions and extreme BIGINT
+        // endpoints. Invalid native parameters are evaluated once, by slice 0.
+        const auto valid="("+a+" IS NOT NULL AND "+z+" IS NOT NULL AND "+step+" IS NOT NULL AND "+step+"<>0 AND (("+
+            step+">0 AND "+a+"<="+z+") OR ("+step+"<0 AND "+a+">="+z+")))";
+        const auto n="(CASE WHEN "+valid+" THEN ("+zh+"-"+ah+")//NULLIF("+dh+",0)+1 ELSE 0 END)";
+        const auto base="("+n+"//"+std::to_string(parts)+")",rest="("+n+"%"+std::to_string(parts)+")";
+        const auto offset="("+base+"*"+std::to_string(part)+"+least("+rest+","+std::to_string(part)+"))";
+        const auto length="("+base+"+CASE WHEN "+std::to_string(part)+"<"+rest+" THEN 1 ELSE 0 END)";
+        // Keep the original native overflow behavior for domains whose single
+        // ordinality cannot be represented by the existing BIGINT contract.
+        const auto split="("+valid+" AND "+n+"<=9223372036854775807)";
+        const auto parameter=[&](const std::string &original,const std::string &position) {
+            return "CASE WHEN "+split+" THEN CASE WHEN "+length+">0 THEN CAST("+ah+"+"+dh+"*"+position+
+                " AS BIGINT) ELSE NULL::BIGINT END ELSE "+(part==0?original:"NULL::BIGINT")+" END";
+        };
+        std::string sql="SELECT "+parameter(a,offset)+" AS a,"+parameter(z,"("+offset+"+"+length+"-1)")+" AS z,"+step+" AS step";
+        for(size_t i=0;i<get.projected_input.size();++i)sql+=","+rewrite_field(source,i+3,"s")+" AS p"+std::to_string(i);
+        sql+=","+(global_ordinal?rewrite_field(source,width,"s"):"0::BIGINT")+" AS seed_id,CAST(CASE WHEN "+split+" THEN "+offset+" ELSE 0 END AS BIGINT) AS consumed";
+        auto body=bind_rewrite_query(sql+" FROM "+rewrite_scan(source,"s"));
+        connection->context->RunFunctionInTransaction([&] {
+            auto series=op.Copy(*connection->context);
+            auto &s=series->Cast<d::LogicalGet>();s.table_index=rewrite_table_index(*body.root);
+            s.projected_input.clear();for(size_t i=3;i<body.root->types.size();++i)s.projected_input.push_back(i);
+            s.children.clear();s.children.push_back(std::move(body.root));s.ResolveOperatorTypes();body.root=std::move(series);
+        });
+        auto branch=build_rewrite(std::move(body),{source},draft,path);
+        if(get.ordinality_idx.IsValid()) {
+            auto result=range_input(0,branch,draft);sql="SELECT ";
+            for(size_t i=0;i<op.types.size();++i){if(i)sql+=',';sql+=rewrite_field(result,i,"g");
+                if(i==get.ordinality_idx.GetIndex())sql+="+"+rewrite_field(result,op.types.size()+1,"g");
+                sql+=" AS c"+std::to_string(i);}
+            if(global_ordinal)sql+=","+rewrite_field(result,op.types.size(),"g")+" AS seed_id";
+            branch=build_rewrite_query(sql+" FROM "+rewrite_scan(result,"g"),{result},draft,path);
+        } else {
+            auto result=range_input(0,branch,draft);sql="SELECT ";
+            for(size_t i=0;i<op.types.size();++i){if(i)sql+=',';sql+=rewrite_field(result,i,"g");}
+            branch=build_rewrite_query(sql+" FROM "+rewrite_scan(result,"g"),{result},draft,path);
+        }
+        branches.push_back(branch);
+    }
+    auto description=range_description(branches,draft.plan().output(branches[0]).columns,draft,false);
+    description.regions.clear();const p::OutputRef united{description.id,0};
+    draft.add_node(std::make_unique<p::UnionAllNode>(std::move(description),p::UnionAllSpec{}));
+    auto result=united;
+    if(global_ordinal) {
+        const auto &columns=draft.plan().output(united).columns;
+        const auto key=[&](size_t i){return p::SortKey{{united,static_cast<uint32_t>(i),columns[i].value},false,false,comparison(columns[i].type)};};
+        result=rewrite_row_numbers(united,{key(op.types.size()),key(get.ordinality_idx.GetIndex())},false,draft,path);
+        auto input=range_input(0,result,draft);std::string sql="SELECT ";
+        for(size_t i=0;i<op.types.size();++i){if(i)sql+=',';
+            sql+=rewrite_field(input,i==get.ordinality_idx.GetIndex()?op.types.size()+1:i,"g");}
+        result=build_rewrite_query(sql+" FROM "+rewrite_scan(input,"g"),{input},draft,path);
+    }
+    semantic_order[result]={};return result;
+}

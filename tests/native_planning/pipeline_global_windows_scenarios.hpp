@@ -32,13 +32,62 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
         scenarios.push_back({std::string("global_rank_")+source+(ordered?"_ordered":"_unordered"),q,sql+" FROM "+input+(source=="empty"?" WHERE false":"")});
     }
+    for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")}) {
+        for(const auto &function:{std::string("sum"),std::string("first_value"),std::string("lag"),std::string("lead")}) {
+            auto q=test::scan_query_fixture(source,tables.at(source));
+            NativeQueryWindow w;w.function=function;
+            w.type=function=="sum"?DataType{TypeKind::Decimal,38,0}:DataType{TypeKind::BigInt};
+            w.arguments={test::query_column(q,1,"v")};
+            w.order={{test::query_column(q,1,"v"),true,true},{test::query_column(q,1,"k"),false,false}};
+            w.frame_unit=NativeWindowFrameUnit::Rows;
+            w.start=NativeWindowBoundary::Preceding;w.start_offset=2;
+            w.end=NativeWindowBoundary::Following;w.end_offset=1;
+            if(function=="lag" || function=="lead")w.arguments.push_back(integer_expression(2));
+            q.native_blocks[0].windows={w};
+            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+            Expression value=std::make_shared<const BoundExpression>(ref);
+            if(function=="sum") {
+                BoundExpression cast{ExpressionKind::Cast,w.type,true};cast.children={value};
+                value=std::make_shared<const BoundExpression>(cast);
+            }
+            test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"v",test::query_column(q,1,"v")},{"w",value}});
+            const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
+            scenarios.push_back({"global_bounded_"+source+"_"+function,q,
+                "SELECT k,v,"+function+"(v"+((function=="lag" || function=="lead")?",2":"")+") OVER (ORDER BY v DESC NULLS FIRST,k ASC NULLS LAST ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) FROM "+input+(source=="empty"?" WHERE false":"")});
+        }
+    }
+    for(const auto &source:{std::string("l"),std::string("empty"),std::string("allnull")})for(bool suffix:{false,true}) {
+        auto q=test::scan_query_fixture(source,tables.at(source));
+        NativeQueryWindow w;w.function="sum";w.type={TypeKind::Decimal,38,0};w.arguments={test::query_column(q,1,"v")};
+        w.order={{test::query_column(q,1,"k"),false,false}};
+        w.start=suffix?NativeWindowBoundary::CurrentRow:NativeWindowBoundary::UnboundedPreceding;
+        w.end=suffix?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;
+        q.native_blocks[0].windows={w};
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression cast{ExpressionKind::Cast,w.type,true};cast.children={std::make_shared<const BoundExpression>(ref)};
+        test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"w",std::make_shared<const BoundExpression>(cast)}});
+        const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
+        scenarios.push_back({"global_scan_"+source+(suffix?"_suffix":"_prefix"),q,
+            "SELECT k,sum(v) OVER (ORDER BY k ROWS BETWEEN "+std::string(suffix?"CURRENT ROW AND UNBOUNDED FOLLOWING":"UNBOUNDED PRECEDING AND CURRENT ROW")+") FROM "+input+(source=="empty"?" WHERE false":"")});
+    }
     return scenarios;
 }
 void verify_global_window_plan(const ExecutionPlan &plan,const std::string &name) {
     const bool rank=name.find("global_rank_")==0;
-    size_t phases=0, partials=0;
+    const bool bounded=name.find("global_bounded_")==0;
+    const bool scan=name.find("global_scan_")==0;
+    size_t phases=0, partials=0, state_windows=0;
     const auto expanded=expand_native_execution_regions_for_validation(plan);
     for(const auto &stage:expanded.stages) {
+        if(stage.native_fragment && stage.native_fragment->format_version==49) {
+            ++state_windows;auto fragment=*stage.native_fragment;
+            check(native_task_protocol(fragment)==60,"state Window capability gate");
+            duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
+            (void)restore_native_task_plan(receiver,fragment);
+            fragment.format_version=12;
+            bool rejected=false;try{(void)restore_native_task_plan(receiver,fragment);}catch(const std::exception &){rejected=true;}
+            check(rejected,"state Window accepted downgraded capability");
+        }
         partials+=stage.native_fragment && stage.native_fragment->partitioning.scope==NativePartitionScope::PartialAggregate;
         if(stage.native_fragment && stage.native_fragment->rank){++phases;
             auto decoded=*stage.native_fragment;
@@ -52,7 +101,7 @@ void verify_global_window_plan(const ExecutionPlan &plan,const std::string &name
             }
         }
     }
-    if(name.find("empty")==std::string::npos)check(rank?phases==4:partials>0,"global Window silently fell back to complete raw input");
+    if(name.find("empty")==std::string::npos)check(scan?state_windows==2:(bounded?phases>=8:(rank?phases==4:partials>0)),"global Window silently fell back to complete raw input");
     if(rank && phases==4) {
         const auto phase=[](auto &value,NativeRankRole role)->auto & {
             const auto found=std::find_if(value.stages.begin(),value.stages.end(),[&](const auto &s){return s.native_fragment && s.native_fragment->rank && s.native_fragment->rank->role==role;});

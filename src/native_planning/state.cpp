@@ -1,6 +1,8 @@
 #include "cspark/native_planning/state.hpp"
 #include "cspark/duckdb/types.hpp"
 #include <duckdb/common/serializer/binary_serializer.hpp>
+#include <duckdb/common/extension_type_info.hpp>
+#include <map>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
@@ -256,8 +258,21 @@ NativeBoundaryDecoder NativeBoundaryDecoder::project(const std::vector<uint64_t>
 }
 std::string native_value_type_identity(const d::LogicalType &type) {
     require(native_value_codec_type(type), "unsupported native value identity");
+    // Extension properties are semantically unordered. Native Copy/Deserialize
+    // can reverse their iteration order; comparison identities must not depend
+    // on that incidental order. Keep the native representation and all values,
+    // but rebuild the property map in one deterministic insertion order.
+    auto canonical=type;
+    if(type.HasExtensionInfo()) {
+        const auto &original=*type.GetExtensionInfo();
+        auto info=d::make_uniq<d::ExtensionTypeInfo>();info->modifiers=original.modifiers;
+        const std::map<std::string,d::Value> properties(original.properties.begin(),original.properties.end());
+        for(const auto &property:properties)info->properties.emplace(property.first,property.second);
+        canonical=type.WithExtensionInfo(std::move(info));
+        require(canonical.EqualsIncludingCollation(type),"canonical state type changed native semantics");
+    }
     d::MemoryStream stream;
-    d::BinarySerializer::Serialize(type, stream);
+    d::BinarySerializer::Serialize(canonical, stream);
     static constexpr char hex[] = "0123456789abcdef";
     std::string identity = std::string(native_fragment_build_id) + ":";
     for (size_t i = 0; i < stream.GetPosition(); ++i) {
