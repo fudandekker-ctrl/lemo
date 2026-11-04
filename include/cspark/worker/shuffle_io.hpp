@@ -50,6 +50,7 @@ class ShuffleReadBudget {
 public:
     explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4, uint32_t reads_per_owner = 2);
     std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
+    uint64_t staging_limit() const {return staging_limit_;}
     std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled);
 private:

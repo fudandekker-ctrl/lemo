@@ -103,14 +103,6 @@ Task v6 只接受格式 1，v7 只接受格式 2；客户端须确认 Worker Tas
 Stage 端还需证明任务数、输入域、分区覆盖与成对 Join 布局，见
 [执行图格式](execution-plan.md#原生-stage)和[实现记录](../../work-items/duckdb-native-hash-stage.md)。
 
-### Task42 空 Shuffle 块
-
-`sparse_shuffle`（TaskSpec protobuf 字段11）声明中间分区输出允许显式空块；Task42 在 `output_directory` 前编码该标志。混合多个非空/empty 输入的端口同样要求 Task42，标志为 false 时仍保留普通输出文件。当前 master 只给非结果 Stage 的分区输出启用此能力；旧 Worker 在执行前按能力拒绝，不把空块解释为缺失文件。
-
-空 Shuffle 桶保留完整输出坐标和 Manifest 记录，以 rows=0、bytes=0、空内容 SHA256 表示，无物理文件、artifact 或下载。Worker 发布前校验空回执；master 只把已选中的这种块绑定为 Schema 来自原片段的 typed empty，保留原 input 索引；同一端口的非空输入继续正常读取，全空端口仍执行 DuckDB 原生空输入语义。非空块返回零字节仍是 FetchFailed。最终结果及表输出保留其文件合同。重放、完整桶覆盖、Attempt 失效和取消发布围栏继续沿原路径。
-
-采用固定 Spark v4.0.1 `MapOutputTracker.convertMapStatuses` 对零长块的过滤、`IndexShuffleBlockResolverSuite` 含零长分区的提交测试，以及 `ShuffleBlockFetcherIteratorSuite` 对非空请求收到零长缓冲的失败断言。cspark 额外保留完整 Schema 和空内容摘要，不迁入 Spark 记录序列化；未运行上游测试。
-
 ### Task v8 分组聚合分区合同
 
 原生格式 2 新增 scope HashAggregate(3)：必须恰有一个来源和一个来源字段键；
@@ -573,3 +565,13 @@ Worker 恢复重新证明实际窗口分区键至来源字段的直接映射，�
 region V3 在拓扑节点后保存 `outputs` 和 `(port,node)`；首项必须是 port=0，端口与节点唯一，覆盖所有 Task 输出。每个输出独立匹配叶节点 Schema、布局和桶域；内部引用或输出重复消费同一节点时必须声明共享。V1/V2 仍表示末节点单输出，固定 native build 围栏阻止与旧 Worker 混用。编译校验可展开为独立证明节点，运行时保持一个原生共享 CTE 图，各 Shuffle sink 直接消费借用批次。任一 sink 失败不得发布其余端口，取消中断同一连接；见[共享计算合同](../../work-items/native-task-multi-output.md)。
 
 Range role 新增 PartialBounds=3、FinalBounds=4，scope 新增 RangePartialBounds=18。前者在每个原始分区以原生 MIN/MAX 产生两列摘要，Gather 仅收摘要；后者合并后 Broadcast。Route 必须证明摘要与回放数据来自同一求值，不用重新计算原表达式代替。
+
+## Task42：空 Shuffle 块
+
+`sparse_shuffle`（TaskSpec protobuf 字段11）声明中间分区输出允许显式空块；Task42 在 `output_directory` 前编码该标志。混合多个非空/empty 输入的端口同样要求 Task42，标志为 false 时仍保留普通输出文件。当前 master 只给非结果 Stage 的分区输出启用此能力；旧 Worker 在执行前按能力拒绝，不把空块解释为缺失文件。
+
+空 Shuffle 桶保留完整输出坐标和 Manifest 记录，以 rows=0、bytes=0、空内容 SHA256 表示，无物理文件、artifact 或下载。Worker 发布前校验空回执；master 只把已选中的这种块绑定为 Schema 来自原片段的 typed empty，保留原 input 索引；同一端口的非空输入继续正常读取，全空端口仍执行 DuckDB 原生空输入语义。非空块返回零字节仍是 FetchFailed。最终结果及表输出保留其文件合同。重放、完整桶覆盖、Attempt 失效和取消发布围栏继续沿原路径。
+
+Remote10 的 BroadcastObject 增加 `empty_blocks`（protobuf 字段6）：仅保存显式空块的原输入路由、生产 Attempt、Worker incarnation 和输出坐标，不触发下载。空块生产者参与稳定逻辑 id 的坐标证明，并纳入版本，生产者重试必须得到新版本。Remote9 无空块证明的对象保持旧版本指纹及历史解码；当前注册要求 Remote10，独立客户端也拒绝向旧 Worker 提交含空块证明的对象。
+
+采用固定 Spark v4.0.1 `MapOutputTracker.convertMapStatuses` 对零长块的过滤、`IndexShuffleBlockResolverSuite` 含零长分区的提交测试，以及 `ShuffleBlockFetcherIteratorSuite` 对非空请求收到零长缓冲的失败断言。cspark 额外保留完整 Schema 和空内容摘要，不迁入 Spark 记录序列化；未运行上游测试。

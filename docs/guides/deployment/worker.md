@@ -99,7 +99,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 ## 输入准备与单输出执行
 
-Worker 使用有界并行下载准备完整输入，摘要校验通过后再创建计算连接。暂存空间仍按整任务预留；失败或取消按统一输入清理路径回收。任务只有一个执行输出端口，该端口可发布多个 Hash/Range 桶文件；完整桶覆盖、重复行和 NULL 语义保持。旧多输出任务可用于历史解码核对，但提交与执行会明确拒绝。
+Worker 登记固定输入后，文件读取等待对应块完成摘要验证；普通磁盘输入使用有界、可回读的窗口，不要求整个输入集同时落盘。暂存按窗口一次预留，单块必须能放下；失败或取消按统一输入清理路径回收，删除失败保留额度。Task 支持完整原生多输出区域，全部端口完成后原子发布；完整桶覆盖、共享计算单次求值、重复行和 NULL 语义保持。
 
 `Worker.Timings` 与 `Worker.AttemptTimings` 保留类型化计时消息；fetch 记录输入准备，execute 记录计算及写出，不再提供旧下载/计算流水线。
 
@@ -108,7 +108,7 @@ Worker 使用有界并行下载准备完整输入，摘要校验通过后再创�
 <a id="shuffle-storage-policy"></a>
 ## 物化 Shuffle 存储选择
 
-`CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将每个完整桶 payload 直接顺序写入每端口容器，由文件服务返回对应区间，不再完成桶文件后复制合并。后者减少物理文件数，但仍有桶缓冲、spill 和消费暂存成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/distributed-execution.md#shuffle-materialization)。
+`CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将各桶的逻辑 Parquet 流交错写入每端口容器，由不可变段索引恢复完整桶文件，不再全量缓冲所有桶或完成桶文件后复制合并。后者减少物理文件数，仍有原生行组缓冲、spill、段索引和消费窗口成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/distributed-execution.md#shuffle-materialization)。
 
 `CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 独立控制 Worker 编码适配，启动时固定，默认 `immediate`，空值/未知值拒绝启动。`partitioned` 先在共享 DuckDB 实例的受管列集合中缓冲多桶 Hash/Range 数据，按原内存/临时磁盘预算 spill，结束后逐桶按批次编码最终 Parquet；Single、单桶和表输出沿原路径。`partitioned` + `direct` 保留普通桶文件；`consolidated` 多桶必须顺序封闭每段，因此即使配置 immediate 也使用这条受管缓冲路径，Single/单桶/表输出保持原行为。此选项仍需按数据形状测量，可能增加内存复制、spill IO 和小行组；不自动切换，也不保证加速。资源及上游适配限制见[Writer 设计](../../design/distributed-execution.md#shuffle-writer-evolution)。
 

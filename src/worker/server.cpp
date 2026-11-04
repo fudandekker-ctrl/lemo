@@ -1038,12 +1038,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
 
         }
-        uint64_t staging_bytes = 0;
+        uint64_t staging_bytes=0,largest_block=0;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
             if (!entry->execution->request.spec.inputs[i].uri.empty() || entry->execution->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
             require(entry->execution->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
             staging_bytes += entry->execution->request.files[i].bytes;
+            largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
         }
+        if(largest_block>read_budget.staging_limit())throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
+        staging_bytes=std::min(staging_bytes,std::max(largest_block,std::min<uint64_t>(read_budget.staging_limit(),64ULL*1024*1024)));
         entry->artifacts->staging_lease = read_budget.reserve_staging(staging_bytes, check_cancel);
         struct InputCleanup {
             fs::path path;
@@ -1066,9 +1069,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
                 digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
         }
-        // Register every remote block before native binding. A file open waits
-        // for that block, not the whole Task's input set. Keep the downloader
-        // before execution handles and after InputCleanup in lifetime order.
+        // Register every selected disk block before binding. Native logical
+        // handles may reopen/seek; physical reads pin a verified cache entry.
+        // The window drains before private files and their quota are reclaimed.
         std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs;
         for(const auto &read:reads)if(!read.memory) {
             auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
@@ -1078,10 +1081,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             };
             runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
         }
-        auto prefetch=std::make_shared<ShufflePrefetch>(std::move(reads),read_budget,check_cancel);
-        for(const auto &input:pending_inputs)input.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(prefetch),index=input.first] {
-            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
-        };
+        auto window=std::make_shared<worker_detail::ShuffleReadWindow>(std::move(reads),read_budget,staging_bytes,check_cancel);
+        for(const auto &input:pending_inputs) {
+            const auto weak=std::weak_ptr<worker_detail::ShuffleReadWindow>(window);const auto index=input.first;
+            input.second->await_ready=[weak,index] {auto read=weak.lock();if(!read)throw Cancelled();read->wait(index);};
+            input.second->read_at=[weak,index](void *buffer,int64_t bytes,uint64_t offset) {
+                auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
+            };
+        }
         auto executor = node->open_task();
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -1110,9 +1117,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 // A selected-block fetch failure keeps its recovery identity,
                 // even if native binding reported a secondary file error.
                 const auto execution_error=std::current_exception();
-                check_cancel();memory_prefetch->finish();prefetch->finish();std::rethrow_exception(execution_error);
+                check_cancel();memory_prefetch->finish();window->finish();std::rethrow_exception(execution_error);
             }
-            memory_prefetch->finish();prefetch->finish();
+            memory_prefetch->finish();window->finish();
         }
         auto result=read_result_manifest(spec.output_directory/"manifest.txt");
         validate_result_layout(spec,result);
