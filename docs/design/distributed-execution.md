@@ -96,6 +96,8 @@ flowchart TD
 | [ShuffleReader / ReadBudget / Cache](../../src/worker/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
 | [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
 
+选中 Attempt 接纳时，从完整 Manifest 派生 `(port, partition) → 输出序号` 的不可变索引，Task 绑定与块解析复用它，不逐次扫描全部桶。索引不进入协议、检查点或选中身份，重放及替代 Attempt 均从已验证 Manifest 重建；旧输入快照保留自己的索引。固定 Spark v4.0.1 `IndexShuffleBlockResolver.getBlockData` 的分区索引定位提供按块坐标解析的依据；cspark 使用多输出端口索引，保留完整 Stage 就绪与原有 Attempt 校验。
+
 `OutputTracker::block` 与 `ShuffleBlockResolver::block` 始终要求生产 Stage 完整就绪；没有跳过检查的参数。取得消费 Stage 输入快照同样要求所有被引用生产 Stage 完整就绪。部分选中输出的观察使用 `selected()`，不授权下游绑定。
 
 正常读取按如下顺序交接：生产端完整候选及服务发布 → 调度选择完整 Attempt → Tracker 登记 → 依赖就绪及消费任务绑定 → Worker 本地块借用或远端内存/磁盘获取、长度与选中摘要核对 → 原生片段消费。远端 Shuffle 优先预留 Worker 共享内存缓冲；块过大、额度不足或分配失败时落盘，磁盘路径先写临时文件再改名。完整字节和内容摘要都合格才接受输入。缓存命中只省重复下载，不改变逻辑消费次数或输出权威。

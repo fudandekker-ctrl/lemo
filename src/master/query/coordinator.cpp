@@ -312,10 +312,7 @@ struct NetworkCoordinator::Impl {
                         std::string sha256;
                         const auto &ref = *input.producer;
                         const auto &selected = *inputs.at({ref.stage_id, ref.task_id});
-                        const auto found = std::find_if(selected.local.outputs.begin(), selected.local.outputs.end(),
-                            [&](const auto &output) { return output.port == ref.port && output.partition == ref.partition; });
-                        check(found != selected.local.outputs.end(), "unknown output port/partition");
-                        const auto offset = static_cast<size_t>(found - selected.local.outputs.begin());
+                        const auto offset = selected.output_index(ref.port,ref.partition);
                         file = selected.sources.at(offset);
                         sha256 = selected.sha256.at(offset);
                         const auto index = static_cast<uint32_t>(request.files.size());
