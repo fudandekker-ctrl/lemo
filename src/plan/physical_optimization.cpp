@@ -14,7 +14,7 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
     for (const auto &output : selected.retained_outputs) {
         const auto &node = plan.node(output.node);
         (void)plan.output(output);
-        require(single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
+        require(ordinary_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             ordinary_hash_window(node) ||
             (node.kind() == PhysicalNodeKind::HashPartitionedJoin &&
              dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
@@ -24,9 +24,9 @@ void validate_hash_partitioning_reuse(const PhysicalPlan &plan, const HashPartit
             "Hash partitioning reuse output is outside supported propagation");
     }
     for (const auto &consumer : selected.consumers)
-        require(single_group_aggregate(plan.node(consumer)) ||
+        require(ordinary_group_aggregate(plan.node(consumer)) ||
             plan.node(consumer).kind() == PhysicalNodeKind::HashPartitionedJoin,
-            "Hash partitioning reuse consumer requires a Hash Join or single-key aggregate");
+            "Hash partitioning reuse consumer requires a Hash Join or ordinary grouped aggregate");
 }
 void validate_window_group_limit_selection(const std::vector<WindowGroupLimitCandidate> &candidates,
     const std::vector<WindowGroupLimitCandidate> &selected) {

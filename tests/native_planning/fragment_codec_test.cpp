@@ -1039,6 +1039,51 @@ void codec_window_contracts() {
     fails([&]{(void)restore_native_task_plan(receiver,wrong_later);},"partition contract mismatch");
 
 }
+void composite_aggregate_lineage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"aggregate-tuple",{{7,"k",{},true},{9,"v",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for(unsigned mode=0;mode<3;++mode) {
+        const auto sql="SELECT k,v"+std::string(mode==0?",count(*) n":mode==1?",count(*) EXPORT_STATE n":"")+
+            " FROM "+native_source_function(1)+"() GROUP BY k,v";
+        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto fragment=mode==2?serialize_native_partial_groups_fragment(owner,plan):serialize_native_fragment(owner,plan);
+        attach_native_aggregate_lineage(fragment,plan,true);
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==62 && native_task_protocol(task)==73 && task.partitioning.keys.size()==2 &&
+            task.output_lineage.size()==2,"aggregate tuple lost complete group/source proof");
+        (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(task)));
+        auto wrong=task;std::swap(wrong.partitioning.keys[0],wrong.partitioning.keys[1]);
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+        wrong=task;wrong.output_lineage.clear();fails([&]{validate_native_task_fragment(wrong);},"aggregate tuple");
+        wrong=task;wrong.format_version=54;fails([&]{validate_native_task_fragment(wrong);},"aggregate lineage");
+        if(mode==0) {
+            wrong=task;wrong.output_lineage.push_back({schema.back().id,{1,7}});
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"lineage");
+        }
+    }
+    {
+        d::DuckDB wide_db(nullptr),wide_remote(nullptr);d::Connection wide(wide_db),wide_receiver(wide_remote);
+        NativeFragmentSource typed{1,"wide-group",{"k","v"},{d::LogicalType::HUGEINT,d::LogicalType::BIGINT}};
+        register_native_fragment_source(wide,typed);
+        auto graph=plan_native_query(wide,parse(wide,"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v"));
+        auto encoded=serialize_native_fragment(wide,graph);attach_native_aggregate_lineage(encoded,graph,true);
+        auto storage=graph.types;for(auto &type:storage)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(storage);for(size_t i=0;i<schema.size();++i)schema[i].name=encoded.names[i];
+        NativeTaskSource wire{1,"wide-group",{{7,"k",{TypeKind::Uuid},true},{9,"v",{},true}}};
+        const auto task=native_task_fragment(encoded,{wire},schema);
+        require(task.state_codec && task.output_lineage.size()==2,"wide ordinary grouping tuple lost direct-key proof");
+        (void)restore_native_task_plan(wide_receiver,task);
+    }
+    auto grouping=plan_native_query(owner,parse(owner,"SELECT k,v,count(*) n FROM "+native_source_function(1)+
+        "() GROUP BY GROUPING SETS ((k,v),(k))"));
+    auto fragment=serialize_native_fragment(owner,grouping);
+    fails([&]{attach_native_aggregate_lineage(fragment,grouping,true);},"ordinary grouped aggregate");
+}
+
 void aggregate_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1250,6 +1295,7 @@ int main() {
         preserved_join_lineage_contracts();
         composite_join_contracts();
         aggregate_lineage_contracts();
+        composite_aggregate_lineage_contracts();
         codec_lineage_contracts();
         composite_window_contracts();
         window_lineage_contracts();

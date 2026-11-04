@@ -316,6 +316,80 @@ void verify_window_hash_reuse(TableCatalog tables,const fs::path &root,
     }
 }
 
+void verify_composite_aggregate_reuse(TableCatalog tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    tables.at("r")=tables.at("l");tables.at("r").files.push_back(tables.at("r").files.front());
+    std::string right="read_parquet([";
+    for(size_t i=0;i<tables.at("r").files.size();++i)right+=(i?",":"")+sql_string(tables.at("r").files[i].string());
+    right+="])";
+    for(bool states:{false,true})for(bool from_join:{false,true})for(bool null_safe:{false,true}) {
+        const std::string equality=null_safe?" IS NOT DISTINCT FROM ":"=";
+        size_t largest_gain=0;
+        for(bool reverse_groups:{false,true})for(bool reverse_join:{false,true}) {
+            auto query=from_join?test::join_query_fixture(tables,"l","r"):test::scan_query_fixture("l",tables.at("l"));
+            query.native_query_version=20;
+            if(from_join) {
+                query.native_blocks.front().joins.back().condition=boolean_expression(ExpressionKind::And,{
+                    test::join_key_fixture(test::query_column(query,1,"k"),test::query_column(query,2,"k"),null_safe),
+                    test::join_key_fixture(test::query_column(query,1,"v"),test::query_column(query,2,"v"),null_safe)});
+                test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"v",test::query_column(query,1,"v")}});
+                query.native_blocks.front().parent=2;
+            }
+            NativeQueryBlock aggregate=from_join?NativeQueryBlock{}:query.native_blocks.front();
+            if(from_join){aggregate.inputs={{0,1,"j",query.native_blocks.front().output_schema}};aggregate.joins={{1,0,0,NativeJoinKind::Inner,{}}};aggregate.join_root=1;}
+            const auto k=bind_column(1,aggregate.inputs.front().alias,aggregate.inputs.front().schema,"k");
+            const auto v=bind_column(1,aggregate.inputs.front().alias,aggregate.inputs.front().schema,"v");
+            aggregate.aggregation=true;aggregate.groups=reverse_groups?std::vector<Expression>{v,k}:std::vector<Expression>{k,v};
+            aggregate.aggregates={{"count_star",{}, {}}};
+            aggregate.projections={{"alias_k",k},{"alias_v",v},{"n",test::aggregate_reference({},1,false)}};
+            aggregate.output_schema={{1,"alias_k",{},true},{2,"alias_v",{},true},{3,"n",{},true}};
+            aggregate.parent=from_join?3:2;
+            if(from_join)query.native_blocks.push_back(aggregate);else query.native_blocks.front()=aggregate;
+            const uint32_t source=from_join?3:2;
+            TableDefinition fixed({},tables.at("r").schema);fixed.snapshot=tables.at("r").snapshot;
+            query.relational->relations.push_back({source,"r","t",fixed});
+            NativeQueryBlock outer;outer.inputs={{0,from_join?2u:1u,"g",aggregate.output_schema},{source,0,"t",fixed.schema}};
+            const auto gk=bind_column(1,"g",aggregate.output_schema,"alias_k"),gv=bind_column(1,"g",aggregate.output_schema,"alias_v");
+            const auto ck=test::join_key_fixture(gk,bind_column(2,"t",fixed.schema,"k"),null_safe);
+            const auto cv=test::join_key_fixture(gv,bind_column(2,"t",fixed.schema,"v"),null_safe);
+            outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,
+                boolean_expression(ExpressionKind::And,reverse_join?std::vector<Expression>{cv,ck}:std::vector<Expression>{ck,cv})}};
+            outer.join_root=3;outer.projections={{"alias_k",gk},{"alias_v",gv},{"n",bind_column(1,"g",aggregate.output_schema,"n")}};
+            outer.output_schema=aggregate.output_schema;query.native_blocks.push_back(outer);query.native_root=from_join?3:2;
+            const auto input=from_join?"(SELECT l.k,l.v FROM "+left+" l JOIN "+right+" r ON l.k"+equality+"r.k AND l.v"+equality+"r.v) j":left;
+            auto expected=rows(db,"SELECT g.k,g.v,g.n FROM (SELECT k,v,count(*) n FROM "+input+" GROUP BY k,v) g JOIN "+
+                right+" t ON g.k"+equality+"t.k AND g.v"+equality+"t.v");std::sort(expected.begin(),expected.end());
+            size_t baseline=0;
+            for(bool enabled:{false,true}) {
+                NativePlanningOptions options;options.auto_broadcast=false;options.exchange_reuse=false;options.reuse_hash_partitioning=enabled;options.state_aggregates=states;
+                options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+                options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+                const auto plan=compile_native_query(query,tables,3,options);
+                size_t exchanges=0;for(const auto &stage:plan.stages)exchanges+=stage.exchanges.size();
+                if(!enabled)baseline=exchanges;
+                else {
+                    check(exchanges<=baseline,"tuple aggregate reuse added exchanges");largest_gain=std::max(largest_gain,baseline-exchanges);
+                    if(exchanges<baseline) {
+                        auto proof=expand_native_execution_regions_for_validation(plan);bool checked=false;
+                        for(auto &stage:proof.stages)if(stage.native_fragment->format_version==62) {
+                            check(native_task_protocol(*stage.native_fragment)==73,"aggregate tuple proof lost capability");
+                            stage.native_fragment->output_lineage.clear();checked=true;break;
+                        }
+                        bool rejected=false;try{validate_plan(proof);}catch(const std::exception &){rejected=true;}
+                        check(checked && rejected,"tuple aggregate reused unproved group output");
+                    }
+                }
+                const auto label="aggregate-tuple-"+std::to_string(states)+std::to_string(from_join)+std::to_string(null_safe)+std::to_string(reverse_groups)+std::to_string(reverse_join)+std::to_string(enabled);
+                const auto persisted=decode_plan(encode_plan(plan,label),label);
+                test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+                auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+                std::sort(actual.begin(),actual.end());check(actual==expected,"tuple aggregate reuse changed group multiplicities");
+            }
+        }
+        check(largest_gain>=(from_join?2u:1u),"tuple aggregate consumer/output retained redundant exchanges");
+    }
+}
+
 // A complete ordered tuple survives a row-local Filter/alias projection.
 void verify_composite_hash_reuse(TableCatalog tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {

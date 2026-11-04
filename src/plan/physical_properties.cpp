@@ -33,10 +33,10 @@ SortKeys output_order(const PhysicalNode &node, SortKeys keys) {
 }
 // A direct retained ValueId is established by native lowering, never by display names.
 // Retain ordinary modulo facts; optional Exchange omission remains a separate decision.
-void retain_hash(const PhysicalNode &node, const OutputProperties &input, OutputProperties &output, bool composite = false, std::optional<ValueId> group = {}) {
+void retain_hash(const PhysicalNode &node, const OutputProperties &input, OutputProperties &output, bool composite = false, const PhysicalKey *groups = nullptr) {
     auto retain = [&](PartitioningGuarantee layout) {
         const auto width=layout.keys.size();
-        if(group && (width!=1 || layout.keys.front().value!=*group)) return;
+        if(groups && !same_keys(layout.keys,*groups)) return;
         if (layout.kind != PartitioningKind::Hash || !width || (!composite && width!=1) || !layout.hash ||
             layout.hash->key_types.size()!=width || layout.hash->comparisons.size()!=width ||
             !layout.partitions || !layout.bucket_groups.empty()) return;
@@ -392,15 +392,15 @@ public:
         if (c.children) {
             require(distribution_satisfies(child(node, c), r.distribution), "aggregate input domain is incomplete");
             if (single(child(node, c))) establish_single(c);
-            else if(spec.groups.size()==1) retain_hash(node,child(node,c),c.output,false,spec.groups.front().value);
+            else if(!spec.groups.empty()) retain_hash(node,child(node,c),c.output,true,&spec.groups);
         }
     }
     void visit(const PartialAggregateNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
         c.requirements = {any(node.inputs().front().port)};
         if (c.children && single(child(node, c))) establish_single(c);
-        if(c.children && !single(child(node,c)) && node.parameters().groups.size()==1)
-            retain_hash(node,child(node,c),c.output,false,node.parameters().groups.front().value);
+        if(c.children && !single(child(node,c)) && !node.parameters().groups.empty())
+            retain_hash(node,child(node,c),c.output,true,&node.parameters().groups);
         // Partial output state roles/signatures remain those of the selected Spec.
     }
     static void aggregate_states(const PhysicalNode &node, const AggregateSpec &spec, ContractContext &c) {
@@ -416,7 +416,7 @@ public:
         if (c.children) {
             require(distribution_satisfies(child(node, c), r.distribution), "aggregate state input domain is incomplete");
             if (single(child(node, c))) establish_single(c);
-            else if(spec.groups.size()==1) retain_hash(node,child(node,c),c.output,false,spec.groups.front().value);
+            else if(!spec.groups.empty()) retain_hash(node,child(node,c),c.output,true,&spec.groups);
         }
     }
     void visit(const MergeAggregateNode &node, VisitContext &ctx) override {

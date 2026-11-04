@@ -31,8 +31,6 @@ master 组合入口创建服务生命周期的 `NativePlanningRuntime`，同时�
 <a id="分区非等值-inner-join"></a>
 ### 分区非等值与任意条件 Join
 
-普通单组键聚合可保留已有 Hash 输出保证，前提是输入路由键就是该组键且输出保留相同值身份、类型、比较域及完整桶域。组内聚合不移动输入桶，Partial 不凭局部哈希表推断全局 Hash。是否省略后续 Exchange 仍由独立复用选择决定；首批消费者为同键 Hash Join，原生聚合输出证明和关闭回退边界见[Hash 沿用](../reference/optimizer-framework.md#已有单键-hash-分区利用)。
-
 `PartitionedNestedLoopJoinNode`（O29）让保留侧沿已有 RDD 分区域执行，另一侧完整复制；Right 交换 streamed/build 角色。Inner/Cross、Left/Right、Semi/Anti 与 Full 分解的精确合同、上游依据及容量差异见[非等值与任意条件 Join](#非等值与任意条件-joindistinct-on)。原生 codec 重证实际类型、来源和角色，全图拒绝 streamed 桶重复、build 缺块或角色交换。原有格式20/Task29仍限于普通非等值 Inner；扩展能力通过独立格式和 Task 门禁接入，见[Task 协议](../reference/protocols/task.md)。恢复、取消及 Attempt 选择权威不变，不能由此推断跨 Join 融合或巨大 build 状态问题已经解决。
 
 普通确定性 INNER/CROSS 可选择双侧分区配对（`cartesian`）：输出域为父分区数 P×Q，按父域顺序用除法/取余定位左右输入，支持非连续父分区编号。两侧要求 Any/PerPartition，输出不继承 keyed layout 或顺序。可选优化器在右侧已有大小估计且满足自动广播门限时保留完整复制；显式 BroadcastRight 也保留旧路径，禁用自动广播或估计未知时采用配对。任务数沿用 10000 上限，超出明确拒绝，不放宽容量限制。LEFT/RIGHT/FULL/SEMI/ANTI 不进入配对。
@@ -872,7 +870,7 @@ Draft 的“可变”指其拥有者可以替换节点表条目，不是开放�
 | `PhysicalEstimate` | 行数、字节、估计来源与未知状态，单独关联输出。可保留现有策略所需估计；首期不新增成本搜索，估计不能构造分区或资源保证 |
 | `PropertyEvidence` | 本次编译/修订标识、输出端口、字段映射、规则及父证据引用；来源布局、Exchange 和选中物化边界分别标记。用于校验和 Explain，不是可跨重启复用的授权 |
 
-第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v34 显式传输复合键，旧 Worker 不准入需要 v34 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 对现有桶的合并/子集读取不改变 Hash 元组或模数。Join 的单等式选键、Distinct/Window 的选键策略不在该设计扩展中。
+第一版键匹配采用保守的完整匹配，以及显式证明的替代单键保证。后续可增加 Clustered 的子集键匹配，但必须独立定义同值聚集与共同分区规则：按 `k` Hash 可使 `(k,x)` 相同的行聚集，反向一般不成立；无分组键的全局聚合仍要求 Single。普通聚合、完整状态导出和状态合并按完整有序组键生成 Hash；Stage Exchange 与 Task 输出的 `key_fields` 保留整个元组，单键/Range 沿用 `key_field`，两者不能混用。执行计划 v17 和 Task v34 显式传输复合键，旧 Worker 不准入需要 v34 的 Task。Writer 按固定 DuckDB v2.0.0 的 `DataChunk::Hash` 顺序调用 `VectorOperations::Hash`/`CombineHash`，再对原始桶数做 unsigned modulo；Immediate/Buffered 共用同一分桶路径。NULL、NaN、宽数值和已登记 codec 继续服从固定引擎及既有类型合同，AQE 对现有桶的合并/子集读取不改变 Hash 元组或模数。Join、Distinct和Window的完整路由资格各受其独立原生证明约束，不借元组传输格式推断算子资格。
 
 源码对照：Spark v4.0.1 `partitioning.scala` 的 `ClusteredDistribution.createPartitioning`、`areAllClusterKeysMatched` 和 `HashPartitioningLike.satisfies0`，`EnsureRequirements.scala` 及 `EnsureRequirementsSuite.scala` 中复合键/不兼容 Shuffle 场景；采用有序完整键、签名和分布兼容校验，不改用 Spark Murmur3。DuckDB v2.0.0 已读取 `data_chunk.cpp::Hash`、`vector_hash.cpp::Hash/CombineHash` 和 `hash_func.test`，采用其向量化元组 Hash；未运行上游测试。项目验证由 `task_protocol`、`partitioned_output`、`native_physical_contract`、`native_physical_pipeline` 覆盖传输、固定引擎分桶、篡改拒绝及多列/NULL/空输入聚合；远端性能观察仅限 Q67，不代表 TPC-DS 99 条回归。
 
@@ -963,7 +961,7 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 Join 的路由键是左右有序对应的键元组。每个键位置的类型与比较域须兼容，两侧使用同一 Hash 合同及桶域；重复键 occurrence 不单边去重。实际路由在 Shuffle 批次边界组合原生 Hash，局部 Join 保留完整谓词。复合元组的构造和编码合同见[优化器参考](../reference/optimizer-framework.md#join-的复合等值键路由)，单键沿用选择不自动授予复合布局跨算子沿用。
 
-Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键合法 BroadcastJoin / 普通Hash Window及普通单组键聚合的输出，以及HashJoin/普通单组键聚合消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
+Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键合法 BroadcastJoin / 普通Hash Window及普通分组聚合的输出，以及HashJoin/普通分组聚合消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
 
 合法 BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码带能力门禁的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Join 的合法保留侧、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。HashJoin 的 LEFT/SEMI/ANTI 仅保留左侧，RIGHT/RIGHT_SEMI/RIGHT_ANTI 仅保留右侧；FULL 不保留多分区 Hash。片段版本和旧 Worker 拒绝边界见[Task 协议](../reference/protocols/task.md#保留侧-join-血缘格式50--task61)。复合HashJoin经格式60/Task71接通，复合Broadcast与AQE桶组仍不进入跨计算省交换，见[Task71](../reference/protocols/task.md#task71复合-hash-join-沿用)。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
 
@@ -1247,3 +1245,7 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 选中结果统计以受检基底绑定每个 Task，再保留 Manifest 身份、输出覆盖和数值溢出检查。快照显式 wire 输出及首次 SHA 计算复用各基底的规范编码；SHA 的字节定义不变，原始值的导出/独立物化入口仍保留完整 wire 验证。
 
 无界聚合窗口的 EXCLUDE 与有序整帧复用既有坐标、原生状态扫描和有界状态重叠；按左/当前/右子帧有序合并，完整消费及状态资格不足时保留原路径。实现与尚未构建/测试的边界见[所属工作项](../work-items/native-global-window.md#无界聚合帧的排除与有序状态)。
+
+### 普通复合组键的 Hash 沿用
+
+普通分组Complete/Partial/Merge/Final保留已满足完整有序组键、全部键可见的输入普通Hash；Partial在未知输入或键序/类型/比较域不匹配时保持Unknown。全局无组聚合仍Single，GroupingSets不借用普通组证明。完整分布事实与可选省Exchange选择分开，普通分组聚合可作为同元组消费者。旧单键54/56证明保持原合同，复合元组使用[格式62/Task73](../reference/protocols/task.md#task73复合聚合分布证明)。状态计算、内存和spill继续归DuckDB，未新增阶段或计算中间编码。

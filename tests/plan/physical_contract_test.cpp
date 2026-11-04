@@ -610,6 +610,24 @@ void aggregate_retained_hash_contract() {
         result.partitioning.keys.front().output==p::OutputRef{p::NodeId(3),0},"complete aggregate lost existing Hash");
     p::PartialAggregateNode partial(description,spec);
     check(partial.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Hash,"partial aggregate lost existing Hash");
+    auto tuple_description=description;auto tuple_spec=spec;auto tuple_input=input;
+    const auto extra=columns(2,true).front();
+    tuple_description.inputs.front().columns.push_back(extra);tuple_description.inputs.front().bindings.push_back({1,1,extra.value});
+    tuple_description.outputs.front().columns.push_back(extra);
+    tuple_spec.groups.push_back({port.producer,1,extra.value});
+    tuple_spec.hash->key_types.push_back(extra.type);tuple_spec.hash->comparisons.push_back(extra.comparison);
+    tuple_input.partitioning.keys=tuple_spec.groups;tuple_input.partitioning.hash=tuple_spec.hash;
+    p::CompleteAggregateNode tuple_complete(tuple_description,tuple_spec);
+    p::PartialAggregateNode tuple_partial(tuple_description,tuple_spec);
+    check(tuple_complete.derive_output_properties({{0,tuple_input}}).at(0).partitioning.keys.size()==2 &&
+        tuple_partial.derive_output_properties({{0,tuple_input}}).at(0).partitioning.keys.size()==2,"aggregate erased existing tuple Hash");
+    auto swapped=tuple_input;std::swap(swapped.partitioning.keys[0],swapped.partitioning.keys[1]);
+    check(tuple_partial.derive_output_properties({{0,swapped}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "partial aggregate treated reordered tuple as the original Hash");
+    auto hidden_tuple=tuple_description;hidden_tuple.outputs.front().columns.pop_back();
+    p::CompleteAggregateNode hidden_groups(hidden_tuple,tuple_spec);
+    check(hidden_groups.derive_output_properties({{0,tuple_input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "aggregate retained a partially visible tuple");
     auto different_count=input;different_count.partitioning.partitions=4;
     check(partial.derive_output_properties({{0,different_count}}).at(0).partitioning.partitions==4,"aggregate rewrote actual bucket count");
     auto different_hash=input;different_hash.partitioning.hash->algorithm="another_hash";

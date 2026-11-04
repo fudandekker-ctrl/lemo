@@ -216,7 +216,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             hash_reuse_eligible.emplace(ref, eligible);
             const bool retained_hash = output.second.partitioning.kind == PartitioningKind::Hash &&
                 (node->kind() == PhysicalNodeKind::PartitionLocal || node->kind() == PhysicalNodeKind::HashPartitionedJoin ||
-                 node->kind() == PhysicalNodeKind::BroadcastJoin || node->kind() == PhysicalNodeKind::Window || single_group_aggregate(*node));
+                 node->kind() == PhysicalNodeKind::BroadcastJoin || node->kind() == PhysicalNodeKind::Window || ordinary_group_aggregate(*node));
             const bool tuple=retained_hash && output.second.partitioning.keys.size()>1;
             require(properties.emplace(ref, std::move(output.second)).second, "duplicate physical property");
             evidence.push_back({original.identity(), ref, retained_hash ? (tuple?"RetainCompositeHash":"RetainSingleKeyHash") : rule, parents});

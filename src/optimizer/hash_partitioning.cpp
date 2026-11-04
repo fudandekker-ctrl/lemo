@@ -8,10 +8,10 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
         const bool join = node.kind() == PhysicalNodeKind::HashPartitionedJoin;
-        if (single_group_aggregate(node) ||
+        if (ordinary_group_aggregate(node) ||
             join)
             result.consumers.insert(node.id());
-        if (single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
+        if (ordinary_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
             ordinary_hash_window(node) ||
             (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&

@@ -992,7 +992,33 @@ struct GroupedUnionProof {
     }
 };
 #include "fragment_window_limit.inc"
-NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false,bool composite_distinct_keys=false,bool composite_set_keys=false) {
+NativePartitionContract ordinary_aggregate_partition(d::LogicalOperator &root) {
+    auto *op=&root;
+    while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children.front().get();
+    if(op->type!=d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size()!=1)return {};
+    std::vector<uint32_t> ports;
+    if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
+    const auto &aggregate = op->Cast<d::LogicalAggregate>();
+    if (aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1) return {};
+    if (!aggregate.grouping_sets.empty()) {
+        const auto &set = aggregate.grouping_sets.front();
+        if (set.size() != aggregate.groups.size()) return {};
+        for (size_t i = 0; i < aggregate.groups.size(); ++i) if (!set.count(d::ProjectionIndex(i))) return {};
+    }
+    NativePartitionContract contract{NativePartitionScope::HashAggregate, {}};
+    for (const auto &group : aggregate.groups) {
+        if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+            group->Cast<d::BoundColumnRefExpression>().Depth()) return {};
+        const auto &type = group->GetReturnType();
+        if (!native_join_hash_type(type, true) && !(native_value_codec_type(type) && !type.IsAggregateState())) return {};
+        const auto key = source_key(*op->children[0], group->Cast<d::BoundColumnRefExpression>().Binding());
+        if (!key) return {};
+        contract.keys.push_back(*key);
+    }
+    return contract;
+
+}
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false,bool composite_distinct_keys=false,bool composite_set_keys=false,bool composite_aggregate=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     std::set<uint32_t> union_ports; bool has_union = false;
@@ -1034,6 +1060,11 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         return result;
     }
     const bool partial=native_partial_aggregate(*op) && !filtered;
+    if(partial && composite_aggregate) {
+        auto result=ordinary_aggregate_partition(*op);
+        if(result.scope!=NativePartitionScope::HashAggregate || result.keys.size()<2)return {};
+        result.scope=NativePartitionScope::PartialAggregate;return result;
+    }
     if(partial) {
         op=op->children[0].get();ports.clear();
         if(row_local(*op,ports) && ports.size()==1)return {NativePartitionScope::PartialAggregate,{}};
@@ -1060,28 +1091,8 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         op=op->children[0].get();
         while((op->type==d::LogicalOperatorType::LOGICAL_PROJECTION || op->type==d::LogicalOperatorType::LOGICAL_FILTER) && op->children.size()==1)op=op->children[0].get();
     }
-    if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1) {
-        ports.clear();
-        if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
-        const auto &aggregate = op->Cast<d::LogicalAggregate>();
-        if (aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1) return {};
-        if (!aggregate.grouping_sets.empty()) {
-            const auto &set = aggregate.grouping_sets.front();
-            if (set.size() != aggregate.groups.size()) return {};
-            for (size_t i = 0; i < aggregate.groups.size(); ++i) if (!set.count(d::ProjectionIndex(i))) return {};
-        }
-        NativePartitionContract contract{NativePartitionScope::HashAggregate, {}};
-        for (const auto &group : aggregate.groups) {
-            if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
-                group->Cast<d::BoundColumnRefExpression>().Depth()) return {};
-            const auto &type = group->GetReturnType();
-            if (!native_join_hash_type(type, true) && !(native_value_codec_type(type) && !type.IsAggregateState())) return {};
-            const auto key = source_key(*op->children[0], group->Cast<d::BoundColumnRefExpression>().Binding());
-            if (!key) return {};
-            contract.keys.push_back(*key);
-        }
-        return contract;
-    }
+    if(op->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op->children.size()==1)
+        return ordinary_aggregate_partition(*op);
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
     if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
@@ -1418,7 +1429,7 @@ size_t range_functions(d::LogicalOperator &root) {
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;
 }
-std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding, bool preserved_join, bool aggregate_lineage = false, bool window_lineage = false) {
+std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::ColumnBinding binding, bool preserved_join, bool aggregate_lineage = false, bool window_lineage = false, bool composite_aggregate = false) {
     using O=d::LogicalOperatorType;
     if(node.type==O::LOGICAL_COMPARISON_JOIN) {
         const auto type=node.Cast<d::LogicalComparisonJoin>().join_type;
@@ -1431,7 +1442,7 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
             auto &child=node.children[side];
             const auto bindings=child->GetColumnBindings();
             if(std::find(bindings.begin(),bindings.end(),binding)!=bindings.end())
-                return retained_source_key(*child,binding,preserved_join,aggregate_lineage,window_lineage);
+                return retained_source_key(*child,binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate);
         }
         return {};
     }
@@ -1442,10 +1453,10 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
         if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};
         const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
         if(ref.Depth())return {};
-        return retained_source_key(*node.children.at(0),ref.Binding(),preserved_join,aggregate_lineage,window_lineage);
+        return retained_source_key(*node.children.at(0),ref.Binding(),preserved_join,aggregate_lineage,window_lineage,composite_aggregate);
     }
     if(node.type==O::LOGICAL_FILTER && node.children.size()==1)
-        return retained_source_key(*node.children[0],binding,preserved_join,aggregate_lineage,window_lineage);
+        return retained_source_key(*node.children[0],binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate);
     if(window_lineage && node.type==O::LOGICAL_WINDOW && node.children.size()==1) {
         const auto bindings=node.children.front()->GetColumnBindings();
         if(std::find(bindings.begin(),bindings.end(),binding)==bindings.end())return {};
@@ -1453,23 +1464,27 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
     }
     if(aggregate_lineage && node.type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && node.children.size()==1) {
         const auto &aggregate=node.Cast<d::LogicalAggregate>();
-        if(aggregate.groups.size()!=1 || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1 ||
-            (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front()!=d::GroupingSet{d::ProjectionIndex(0)})) return {};
-        const auto bindings=node.GetColumnBindings();
-        if(bindings.empty() || binding!=bindings.front()) return {};
-        const auto &group=*aggregate.groups.front();
+        if(aggregate.groups.empty() || (!composite_aggregate && aggregate.groups.size()!=1) ||
+            !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size()>1)return {};
+        if(!aggregate.grouping_sets.empty()) {
+            const auto &set=aggregate.grouping_sets.front();if(set.size()!=aggregate.groups.size())return {};
+            for(size_t i=0;i<aggregate.groups.size();++i)if(!set.count(d::ProjectionIndex(i)))return {};
+        }
+        if(binding.table_index!=aggregate.group_index || binding.column_index.GetIndexUnsafe()>=aggregate.groups.size())return {};
+        const auto &group=*aggregate.groups[binding.column_index.GetIndexUnsafe()];
         if(group.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) return {};
         const auto &ref=group.Cast<d::BoundColumnRefExpression>();
-        if(ref.Depth() || !native_join_hash_type(ref.GetReturnType(),true)) return {};
-        return retained_source_key(*node.children.front(),ref.Binding(),false,true);
+        if(ref.Depth() || (!native_join_hash_type(ref.GetReturnType(),true) &&
+            !(composite_aggregate && native_value_codec_type(ref.GetReturnType()) && !ref.GetReturnType().IsAggregateState()))) return {};
+        return retained_source_key(*node.children.front(),ref.Binding(),false,true,false,composite_aggregate);
     }
     return source_key(node,binding);
 }
-std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}, bool preserved_join = false, bool aggregate_lineage = false, bool window_lineage = false) {
+std::vector<NativeOutputLineage> retained_lineage(d::LogicalOperator &root, std::optional<uint32_t> source_port = {}, bool preserved_join = false, bool aggregate_lineage = false, bool window_lineage = false, bool composite_aggregate = false) {
     std::vector<NativeOutputLineage> result;
     const auto bindings=root.GetColumnBindings();
     for(size_t i=0;i<bindings.size();++i)
-        if(const auto key=retained_source_key(root,bindings[i],preserved_join,aggregate_lineage,window_lineage))
+        if(const auto key=retained_source_key(root,bindings[i],preserved_join,aggregate_lineage,window_lineage,composite_aggregate))
             if (!source_port || key->port == *source_port) result.push_back({static_cast<uint32_t>(i),*key});
     return result;
 }
@@ -1791,11 +1806,16 @@ void attach_native_window_lineage(NativeFragment &fragment,NativeLogicalPlan &pl
     fragment.window_lineage=true;
 }
 
-void attach_native_aggregate_lineage(NativeFragment &fragment,NativeLogicalPlan &plan) {
+void attach_native_aggregate_lineage(NativeFragment &fragment,NativeLogicalPlan &plan,bool composite) {
     require(fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashAggregate ||
         fragment.partitioning->scope==NativePartitionScope::PartialAggregate || fragment.partitioning->scope==NativePartitionScope::PartialGroups),
         "aggregate lineage requires ordinary grouped aggregate");
-    fragment.output_lineage=retained_lineage(*plan.root,{},false,true);
+    if(composite) {
+        const auto actual=ordinary_aggregate_partition(*plan.root);
+        require(actual.scope==NativePartitionScope::HashAggregate && actual.keys.size()>1,"aggregate tuple proof missing");
+        fragment.partitioning->keys=actual.keys;fragment.composite_aggregate_lineage=true;
+    }
+    fragment.output_lineage=retained_lineage(*plan.root,{},false,true,false,composite);
     require(!fragment.output_lineage.empty(),"aggregate lineage has no direct visible grouping key");
     fragment.aggregate_lineage=true;
 }
@@ -2007,7 +2027,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.subqueries && !fragment.values && !fragment.generators, "local pipeline mixed capabilities");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
-        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys,fragment.composite_distinct_keys,fragment.composite_set_keys);
+        auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys,fragment.composite_distinct_keys,fragment.composite_set_keys,fragment.composite_aggregate_lineage);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);
@@ -2067,7 +2087,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups) {
             require(partial_groups_graph(*root),"invalid local grouping graph");
-            actual_partition=NativePartitionContract{NativePartitionScope::PartialGroups,{}};
+            actual_partition=NativePartitionContract{NativePartitionScope::PartialGroups,fragment.composite_aggregate_lineage?ordinary_aggregate_partition(*root).keys:std::vector<NativeHashKey>{}};
         }
         if(fragment.ordered_distinct) {
             require(fragment.composition && fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashDistinct &&
@@ -2091,7 +2111,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             std::optional<uint32_t> retained_port;
             if (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin)
                 retained_port=fragment.partitioning->broadcast->probe_port;
-            require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage,fragment.aggregate_lineage,fragment.window_lineage),
+            require(fragment.output_lineage==retained_lineage(*root,retained_port,fragment.preserved_join_lineage,fragment.aggregate_lineage,fragment.window_lineage,fragment.composite_aggregate_lineage),
                 "native output lineage differs from actual computation");
         }
         rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);

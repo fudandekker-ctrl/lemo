@@ -247,14 +247,20 @@ bool ordinary_hash_window(const PhysicalNode &node) {
     return true;
 }
 
-bool single_group_aggregate(const PhysicalNode &node) {
+const PhysicalKey *aggregate_group_keys(const PhysicalNode &node) {
     switch(node.kind()) {
-    case PhysicalNodeKind::CompleteAggregate: return dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups.size()==1;
-    case PhysicalNodeKind::PartialAggregate: return dynamic_cast<const PartialAggregateNode &>(node).parameters().groups.size()==1;
-    case PhysicalNodeKind::MergeAggregate: return dynamic_cast<const MergeAggregateNode &>(node).parameters().groups.size()==1;
-    case PhysicalNodeKind::FinalAggregate: return dynamic_cast<const FinalAggregateNode &>(node).parameters().groups.size()==1;
-    default: return false;
+    case PhysicalNodeKind::CompleteAggregate: return &dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups;
+    case PhysicalNodeKind::PartialAggregate: return &dynamic_cast<const PartialAggregateNode &>(node).parameters().groups;
+    case PhysicalNodeKind::MergeAggregate: return &dynamic_cast<const MergeAggregateNode &>(node).parameters().groups;
+    case PhysicalNodeKind::FinalAggregate: return &dynamic_cast<const FinalAggregateNode &>(node).parameters().groups;
+    default: return nullptr;
     }
+}
+bool ordinary_group_aggregate(const PhysicalNode &node) {
+    const auto *groups=aggregate_group_keys(node);return groups && !groups->empty();
+}
+bool single_group_aggregate(const PhysicalNode &node) {
+    const auto *groups=aggregate_group_keys(node);return groups && groups->size()==1;
 }
 
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {

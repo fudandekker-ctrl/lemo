@@ -341,6 +341,23 @@ int main() {
                     bad=partial;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
                 }
             }
+            for(auto scope:{NativePartitionScope::HashAggregate,NativePartitionScope::PartialAggregate,NativePartitionScope::PartialGroups}) {
+                auto aggregate=identity;aggregate.format_version=62;aggregate.state_codec=scope==NativePartitionScope::PartialAggregate;
+                const NativeHashKey key{aggregate.sources.front().port,aggregate.sources.front().schema.front().id};
+                aggregate.partitioning={scope,{key,key}};aggregate.output_lineage={{aggregate.output_schema.front().id,key}};
+                auto selected=task;selected.native_fragment=aggregate;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{key.port,{0}}};
+                require(native_task_protocol(aggregate)==73 && !task_protocol_compatible(selected,72),"aggregate tuple accepted old Worker");
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,aggregate,{{key.port,0,key.port,{}}}}}},aggregate.sources);
+                require(native_task_protocol(region)==73,"region hid aggregate tuple proof");selected.native_fragment=region;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
+                require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"aggregate tuple protobuf roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 73").size(),"CSPARK_TASK 72");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=aggregate;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=aggregate;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=aggregate;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for(bool codec:{false,true})for(bool tuple:{false,true}) {
                 auto window=identity;window.format_version=61;window.window=true;window.window_frames=true;window.state_codec=codec;
                 const auto source=window.sources.front().port,field=window.sources.front().schema.front().id;
