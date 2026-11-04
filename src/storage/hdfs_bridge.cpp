@@ -94,7 +94,8 @@ struct HdfsRangeBridge::Impl {
         listener = ::socket(AF_INET, SOCK_STREAM, 0);
         require(listener >= 0, "cannot create listener");
         try {
-            require(::fcntl(listener, F_SETFD, FD_CLOEXEC) == 0, "cannot protect listener descriptor");
+            require(::fcntl(listener, F_SETFD, FD_CLOEXEC) == 0 &&
+                ::fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "cannot protect listener descriptor");
             sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             require(::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0 && ::listen(listener, 16) == 0,
                 "cannot bind loopback listener");
@@ -108,7 +109,14 @@ struct HdfsRangeBridge::Impl {
         stopped = true;
         reader.request_stop();
         metadata.request_stop();
-        { std::lock_guard<std::mutex> lock(socket_mutex); if (active >= 0) ::shutdown(active, SHUT_RDWR); }
+        {
+            std::lock_guard<std::mutex> lock(socket_mutex);
+            if (active >= 0) ::shutdown(active, SHUT_RDWR);
+            // Native HTTP reads may reconnect after a short body. shutdown on
+            // a listening socket is not portable (macOS returns ENOTCONN).
+            // Serialize close with accept so no reused descriptor is accepted.
+            if (listener >= 0) { ::close(listener); listener = -1; }
+        }
     }
     ~Impl() {
         stop();
@@ -197,11 +205,20 @@ struct HdfsRangeBridge::Impl {
     }
     void serve() noexcept {
         while (!stopped) {
-            pollfd event{listener, POLLIN, 0};
+            int listening;
+            { std::lock_guard<std::mutex> lock(socket_mutex); if(stopped)break; listening=listener; }
+            pollfd event{listening, POLLIN, 0};
             if (::poll(&event, 1, 100) <= 0) continue;
-            const auto fd = ::accept(listener, nullptr, nullptr); if (fd < 0) continue;
-            if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) { ::close(fd); continue; }
-            { std::lock_guard<std::mutex> lock(socket_mutex); if (stopped) { ::close(fd); break; } active = fd; }
+            int fd;
+            {
+                std::lock_guard<std::mutex> lock(socket_mutex);
+                if(stopped)break;
+                fd=::accept(listener, nullptr, nullptr);if(fd<0)continue;
+                // Darwin inherits the listener's nonblocking flag; request
+                // reads remain blocking with the existing socket deadlines.
+                if(::fcntl(fd,F_SETFD,FD_CLOEXEC)!=0 || ::fcntl(fd,F_SETFL,0)!=0){::close(fd);continue;}
+                active=fd;
+            }
             timeval timeout{5, 0};
             ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
             ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
