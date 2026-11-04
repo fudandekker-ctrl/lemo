@@ -229,6 +229,12 @@ void check_boundary_metadata(const std::string &metadata,const d::vector<d::Logi
         require(stored[i].EqualsIncludingCollation(expected[i]), "native boundary function/type mismatch");
 }
 }
+namespace {
+d::LogicalType cached_storage_descriptor(const d::LogicalType &type) {
+    try {return native_boundary_storage_type(type);}
+    catch(const UnsupportedTypeEncoding &){return d::LogicalType(d::LogicalTypeId::INVALID);}
+}
+}
 NativeBoundaryDecoder::NativeBoundaryDecoder(const std::vector<d::LogicalType> &types,
     const std::vector<uint64_t> &columns, const std::vector<std::string> &file_metadata) {
     // Normalize the expected identity once per binding, not per file/thread.
@@ -244,6 +250,7 @@ NativeBoundaryDecoder::NativeBoundaryDecoder(const std::vector<d::LogicalType> &
             types_.push_back(types[column]);
         }
     }
+    for(const auto &type:types_)storage_types_.push_back(cached_storage_descriptor(type));
 }
 NativeBoundaryDecoder NativeBoundaryDecoder::project(const std::vector<uint64_t> &columns) const {
     auto result=*this;result.types_.clear();
@@ -254,6 +261,8 @@ NativeBoundaryDecoder NativeBoundaryDecoder::project(const std::vector<uint64_t>
             result.types_.push_back(types_[column]);
         }
     }
+    result.storage_types_.clear();
+    for(const auto &type:result.types_)result.storage_types_.push_back(cached_storage_descriptor(type));
     return result;
 }
 std::string native_value_type_identity(const d::LogicalType &type) {
@@ -285,61 +294,69 @@ std::string native_state_type_identity(const d::LogicalType &type) {
     require(type.IsAggregateState(), "state identity requires an aggregate state");
     return native_value_type_identity(type);
 }
-d::unique_ptr<d::DataChunk> encode_native_boundary(d::DataChunk &input) {
-    auto result=d::make_uniq<d::DataChunk>(); d::vector<d::LogicalType> types;
-    d::vector<bool> allocate;
-    for(const auto &vector:input.data) {
-        types.push_back(native_boundary_storage_type(vector.GetType()));
-        allocate.push_back(unsigned_wide_boundary(vector.GetType()));
-    }
-    result->Initialize(d::Allocator::DefaultAllocator(),types,allocate,input.size());
-    result->SetChildCardinality(input.size());
-    for(d::idx_t column=0;column<input.ColumnCount();++column) {
-        const auto &type=input.data[column].GetType();
-        if(!native_value_codec_type(type)) result->data[column].Reference(input.data[column]);
-        else if(types[column].id()==d::LogicalTypeId::STRUCT)
-            result->data[column].Reference(adapt_struct_boundary(input.data[column],type,true,input.size()));
-        else if(unsigned_wide_boundary(type))
-            copy_wide_boundary<d::uhugeint_t,d::hugeint_t>(input.data[column],result->data[column],input.size());
-        else result->data[column].Reinterpret(input.data[column]);
-    }
-    return result;
-}
 namespace {
-d::unique_ptr<d::DataChunk> decode_boundary(d::DataChunk &input, const std::vector<d::LogicalType> &types, bool verified) {
+template<class Types> void reset_boundary_wrapper(d::DataChunk &output,const Types &types,d::idx_t count) {
+    if(!output.ColumnCount())output.InitializeEmpty(d::vector<d::LogicalType>(types.begin(),types.end()));
+    require(output.ColumnCount()==types.size(),"boundary wrapper width changed");
+    for(size_t i=0;i<types.size();++i){d::Vector empty(types[i],nullptr);output.data[i].ReferenceAndSetType(empty);}
+    output.SetChildCardinality(count);
+}
+void decode_boundary_into(d::DataChunk &input,const std::vector<d::LogicalType> &types,
+    const std::vector<d::LogicalType> &storage,bool verified,d::DataChunk &output) {
     require(input.ColumnCount()==types.size(),"native boundary width mismatch");
-    auto result=d::make_uniq<d::DataChunk>();
-    d::vector<bool> allocate;
-    for(const auto &type:types) {
-        (void)native_boundary_storage_type(type);
-        allocate.push_back(unsigned_wide_boundary(type));
-    }
-    result->Initialize(d::Allocator::DefaultAllocator(),d::vector<d::LogicalType>(types.begin(),types.end()),allocate,input.size());
-    result->SetChildCardinality(input.size());
+    reset_boundary_wrapper(output,types,input.size());
     for(d::idx_t column=0;column<types.size();++column) {
         const auto &type=types[column];
+        const auto storage_type=storage[column].id()==d::LogicalTypeId::INVALID?native_boundary_storage_type(type):storage[column];
         if(!native_value_codec_type(type)) {
             require(input.data[column].GetType().EqualsIncludingCollation(type),"native boundary column type mismatch");
-            result->data[column].Reference(input.data[column]);continue;
+            output.data[column].Reference(input.data[column]);continue;
         }
-        const auto storage=native_boundary_storage_type(type);
         require(verified,"native scalar value requires verified file metadata");
-        require(input.data[column].GetType().EqualsIncludingCollation(storage),"native boundary scalar storage mismatch");
-        if(storage.id()==d::LogicalTypeId::STRUCT)
-            result->data[column].Reference(adapt_struct_boundary(input.data[column],type,false,input.size()));
-        else if(unsigned_wide_boundary(type))
-            copy_wide_boundary<d::hugeint_t,d::uhugeint_t>(input.data[column],result->data[column],input.size());
-        else result->data[column].Reinterpret(input.data[column]);
+        require(input.data[column].GetType().EqualsIncludingCollation(storage_type),"native boundary scalar storage mismatch");
+        if(storage_type.id()==d::LogicalTypeId::STRUCT)
+            output.data[column].Reference(adapt_struct_boundary(input.data[column],type,false,input.size()));
+        else if(unsigned_wide_boundary(type)) {
+            output.data[column].Initialize(d::VectorDataInitialization::UNINITIALIZED,input.size());
+            copy_wide_boundary<d::hugeint_t,d::uhugeint_t>(input.data[column],output.data[column],input.size());
+        } else output.data[column].Reinterpret(input.data[column]);
     }
-    return result;
 }
 }
-d::unique_ptr<d::DataChunk> decode_native_boundary(d::DataChunk &input, const std::vector<d::LogicalType> &types) {
-    return decode_boundary(input, types, false);
+d::DataChunk &NativeBoundaryEncoder::encode(d::DataChunk &input) {
+    if(!prepared_) {
+        for(const auto &value:input.data){native_types_.push_back(value.GetType());storage_types_.push_back(native_boundary_storage_type(value.GetType()));}
+        prepared_=true;
+    }
+    require(input.ColumnCount()==native_types_.size(),"native boundary width changed");
+    reset_boundary_wrapper(output_,storage_types_,input.size());
+    for(d::idx_t column=0;column<input.ColumnCount();++column) {
+        const auto &type=native_types_[column];
+        require(type.EqualsIncludingCollation(input.data[column].GetType()),"native boundary type changed");
+        if(!native_value_codec_type(type))output_.data[column].Reference(input.data[column]);
+        else if(storage_types_[column].id()==d::LogicalTypeId::STRUCT)
+            output_.data[column].Reference(adapt_struct_boundary(input.data[column],type,true,input.size()));
+        else if(unsigned_wide_boundary(type)) {
+            output_.data[column].Initialize(d::VectorDataInitialization::UNINITIALIZED,input.size());
+            copy_wide_boundary<d::uhugeint_t,d::hugeint_t>(input.data[column],output_.data[column],input.size());
+        } else output_.data[column].Reinterpret(input.data[column]);
+    }
+    return output_;
+}
+d::unique_ptr<d::DataChunk> encode_native_boundary(d::DataChunk &input) {
+    NativeBoundaryEncoder encoder;auto result=d::make_uniq<d::DataChunk>();
+    auto &batch=encoder.encode(input);result->Move(batch);return result;
+}
+d::unique_ptr<d::DataChunk> decode_native_boundary(d::DataChunk &input,const std::vector<d::LogicalType> &types) {
+    std::vector<d::LogicalType> storage;for(const auto &type:types)storage.push_back(native_boundary_storage_type(type));
+    auto result=d::make_uniq<d::DataChunk>();decode_boundary_into(input,types,storage,false,*result);return result;
+}
+void NativeBoundaryDecoder::decode_into(d::DataChunk &input,d::DataChunk &output) const {
+    require(verified_ || !input.size(),"native boundary input has no verified file");
+    decode_boundary_into(input,types_,storage_types_,verified_,output);
 }
 d::unique_ptr<d::DataChunk> NativeBoundaryDecoder::decode(d::DataChunk &input) const {
-    require(verified_ || !input.size(), "native boundary input has no verified file");
-    return decode_boundary(input, types_, verified_);
+    auto result=d::make_uniq<d::DataChunk>();decode_into(input,*result);return result;
 }
 bool native_partial_aggregate(d::LogicalOperator &op) {
     if(op.type!=d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.expressions.empty())return false;

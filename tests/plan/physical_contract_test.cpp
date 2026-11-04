@@ -678,6 +678,26 @@ void statistics_contract() {
     const auto filtered = p::project_physical_estimate(projected, one, one, true);
     check(!filtered.rows && filtered.row_upper == 7 && filtered.bytes == 160,
         "filter invented an exact count or selectivity");
+    auto expected = p::with_physical_cardinality({},50,one,"test-native-model");
+    check(expected.estimated_rows==50 && expected.bytes==800 && !expected.rows &&
+        !expected.row_upper && !expected.stored_bytes && expected.size_basis==p::PhysicalSizeBasis::EstimatedRows,
+        "cardinality estimate became a count/storage fact");
+    const auto wider = p::project_physical_estimate(expected,one,two,false);
+    check(wider.estimated_rows==50 && wider.bytes==1200 && wider.cardinality_origin=="test-native-model",
+        "projection lost native cardinality or failed to model new output width");
+    const auto expected_filter = p::project_physical_estimate(expected,one,one,true);
+    check(!expected_filter.estimated_rows && expected_filter.cardinality_origin.empty() &&
+        !expected_filter.rows && !expected_filter.row_upper && expected_filter.bytes==800 &&
+        expected_filter.size_basis==p::PhysicalSizeBasis::ScaledInput,
+        "filter retained a parent point estimate as its own output count");
+    const auto empty_estimate = p::with_physical_cardinality({},0,one,"test-native-empty");
+    check(empty_estimate.estimated_rows==0 && empty_estimate.bytes==1 && !empty_estimate.rows,
+        "estimated zero became a proven empty input");
+    check(!p::with_physical_cardinality({},UINT64_MAX,two,"test-overflow").bytes,
+        "native cardinality overflow became a small candidate");
+    auto unsupported = one; unsupported.front().type=duckdb::LogicalTypeId::ANY;
+    check(!p::with_physical_cardinality({},1,unsupported,"test-unsupported").bytes,
+        "unsupported cardinality width invented a size");
     p::PhysicalEstimate unknown;
     check(!p::project_physical_estimate(unknown, one, one, false).bytes,
         "missing bytes became a small candidate");

@@ -765,6 +765,22 @@ bool builtin_bigint_add(const d::Expression &expression) {
         draft.add_node(std::move(node));
         if (type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             const auto join_type = op.Cast<d::LogicalComparisonJoin>().join_type;
+            if (join_type == d::JoinType::INNER) {
+                p::PhysicalEstimate estimate;
+                bool supported_inputs = true;
+                for (const auto &parent : parents) {
+                    const auto input = draft.plan().estimates().find(parent);
+                    supported_inputs &= input != draft.plan().estimates().end() &&
+                        (input->second.rows || input->second.row_upper || input->second.estimated_rows);
+                    if (input != draft.plan().estimates().end())
+                        estimate.average_widths.insert(input->second.average_widths.begin(),input->second.average_widths.end());
+                }
+                if (supported_inputs && op.has_estimated_cardinality)
+                    estimate = p::with_physical_cardinality(std::move(estimate),op.estimated_cardinality,
+                        draft.plan().output(result).columns,"duckdb-2.0.0/optimized-inner-join");
+                else estimate.bytes_unavailable = supported_inputs ? "missing-native-cardinality" : "missing-input-cardinality";
+                draft.set_estimate(result,std::move(estimate));
+            }
             // Spark SizeInBytesOnlyStatsPlanVisitor.visitJoin: Semi/Anti cannot
             // multiply the preserved side. Keep its size estimate, not its exact count.
             if (join_type == d::JoinType::SEMI || join_type == d::JoinType::ANTI ||
@@ -844,9 +860,15 @@ bool builtin_bigint_add(const d::Expression &expression) {
         auto node = std::make_unique<p::PartitionLocalNode>(description, std::move(spec));
         cut_region(op, description, path); freeze_computation(*node); draft.add_node(std::move(node));
         const auto estimate = draft.plan().estimates().find(parent);
-        if (estimate != draft.plan().estimates().end())
-            draft.set_estimate(result, p::project_physical_estimate(estimate->second, parent_output.columns,
-                columns, op.type == d::LogicalOperatorType::LOGICAL_FILTER));
+        if (estimate != draft.plan().estimates().end()) {
+            auto output_estimate = p::project_physical_estimate(estimate->second,parent_output.columns,
+                columns,op.type == d::LogicalOperatorType::LOGICAL_FILTER);
+            if (op.type == d::LogicalOperatorType::LOGICAL_FILTER && estimate->second.estimated_rows &&
+                op.has_estimated_cardinality)
+                output_estimate = p::with_physical_cardinality(std::move(output_estimate),op.estimated_cardinality,
+                    columns,"duckdb-2.0.0/optimized-filter");
+            draft.set_estimate(result,std::move(output_estimate));
+        }
         return result;
     }
     p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,

@@ -783,13 +783,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         // Per-task routing/cancellation must never mutate the
                         // shared payload's callbacks or buffer ownership.
                         auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                        input->physical_identity=backing->physical_identity;
                         input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
                         input->memory_lease=block.hold;input->check_cancelled=check_input;
                         input->read_failed=[weak_inputs,index](const std::string &message) {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                         };
                         runtime_inputs->add(index,std::move(input));
-                    } else spec.inputs[index].path=block.path;
+                    } else {
+                        auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                        input->physical_identity=block.physical_identity;
+                        input->bytes=entry->execution->request.files.at(index).bytes;
+                        input->local.file=block.path;input->local.bytes=input->bytes;input->local.hold=block.hold;
+                        input->check_cancelled=check_input;
+                        input->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        runtime_inputs->add(index,std::move(input));
+                    }
                     cached_inputs.insert(index);broadcast_leases.push_back(std::move(block));
                 }
             }

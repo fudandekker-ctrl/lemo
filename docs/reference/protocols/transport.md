@@ -57,3 +57,5 @@ artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 r
 ## 广播对象生命周期
 
 Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version 和 destroy 标志。false 表示驱逐本地副本且保留获取资格，true 表示围栏该精确版本后回收；回复 `closed`/`draining`；draining 也可能表示未取得清理 claim，不能当作围栏已安装或删除完成。该 claim 与查询/注册清理串行，避免查询关闭后的退役标记复活。读者/加载排空及删除失败重试归 Worker 缓存；调用方负责停止新版本绑定。RPC 不改变 OutputTracker 或组织重算，当前无跨 Worker 广播副本服务，详见[通用 Broadcast](../../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)。
+
+服务端允许在固定上限内合并磁盘读取，再拆成原来的至多 64 KiB 消息；这不增加远端字节范围请求或改变 ArtifactChunk 合同。取消排空、reader 持有和消息错误校验沿原协议；资源边界见[执行边界开销](../../design/distributed-execution.md#执行边界开销收敛)。

@@ -164,7 +164,7 @@ LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物�
 
 `TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并NULL和包含范围须完整覆盖；NDV不跨文件相加。各指标可独立未知，清单及回退见[统计信息策略](../reference/optimizer-statistics.md)。固定来源约束与元信息读取边界见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
 
-来源统计不等于中间关系实测，也不建立第二份持久 Catalog 统计权威。关系估计交给固定 DuckDB 规划内核，分布式策略只消费有来源和单位的统计。
+来源统计不等于中间关系实测，也不建立第二份持久 Catalog 统计权威。关系估计交给固定 DuckDB 规划内核，分布式策略只消费有来源和单位的统计。物理计划以 `OutputRef` 关联统计描述：已知行数、预计行数、行数上界、固定来源存储字节和模型输出大小分别保留含义；预计行数有独立来源，不能转为计数事实、空关系或上界证明。native_planning 交接已优化的原生关系估计，plan 的公共模型负责大小计算和传播，optimizer 只消费估计选择分布实现。节点替换使既有估计失效；缺少有效映射和输入依据时保持未知。当前算子覆盖和字节模型以[统计信息参考](../reference/optimizer-statistics.md#原生物理计划的统计交接)为准。
 
 AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle NDV 必须用可合并 sketch 或实际全局去重，不能累加各分区 NDV。统计单位与采集边界见[统计信息参考](../reference/optimizer-statistics.md)。
 

@@ -15,7 +15,7 @@ struct PartitionRowSelection {
 // interprets values, NULLs, engine vectors, storage formats or task identities.
 class PartitionRowSplitter {
 public:
-    PartitionRowSplitter(uint32_t partitions, uint32_t max_rows);
+    PartitionRowSplitter(uint32_t partitions, uint32_t max_rows, bool dense_fallback = true);
     void split_hashes(const uint64_t *hashes, uint32_t count);
     // Already planned Range bucket IDs; optional borrowed source selection.
     // No sampling or range-bound computation; selected indices must be valid.
@@ -26,7 +26,7 @@ private:
     void begin(const void *input, uint32_t count);
     void group(uint32_t count);
     uint32_t partitions_, max_rows_;
-    bool ready_ = false;
+    bool ready_ = false, dense_fallback_;
     std::vector<uint32_t> row_partitions_, rows_, offsets_, positions_, counts_, active_;
 };
 } // namespace cspark

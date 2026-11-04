@@ -48,5 +48,7 @@
   "deadline_seconds": 144000,
   "auth_file": "~/.config/cspark/nightly-auth.json",
   "spark_jars_sha256": "5a50ed8a9669cbcc93cca4b5d116efd379c8d9d51fa54e5198f83877d4da4f44",
-  "pg_archive": "/mnt/disk1/cspark-bench-main-00ab90cb-20261104/postgresql-17.4.tar.bz2"
+  "pg_archive": "/mnt/disk1/cspark-bench-main-00ab90cb-20261104/postgresql-17.4.tar.bz2",
+  "java_tzdb": "/usr/share/javazi-1.8/tzdb.dat",
+  "java_tzdb_sha256": "37f65482d939012ff32391166df1b42d2eb7cf6330fc55946c8cc8a2806785b1"
 }

@@ -2,6 +2,7 @@
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/extension_type_info.hpp>
+#include <chrono>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "cspark/native_planning/state.hpp"
@@ -285,8 +286,21 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
             return collect(*result);
         };
         auto twice=expected;twice.insert(twice.end(),expected.begin(),expected.end());
-        require(fixed_files(fragment,{1,{good.string(),good.string()},false,{}})==twice,
-            "direct native scan changed multi-file bag");
+        auto preparation=std::make_shared<NativeFilePreparation>();
+        auto identity=std::make_shared<const char>(0);
+        NativeFileInput repeated{1,{good.string(),good.string()},false,{}};
+        repeated.preparation=preparation;repeated.physical_files={identity,identity};
+        const auto started=std::chrono::steady_clock::now();
+        require(fixed_files(fragment,repeated)==twice,"direct native scan changed multi-file bag");
+        require(preparation->binds==1 && preparation->schema_reads==1 && preparation->metadata_reads==1,
+            "verified aliases repeated binding or metadata preparation");
+        std::cout<<"MEASURE native_prepare type="<<type.ToString()<<" logical_files=2 binds="<<preparation->binds
+            <<" schema_reads="<<preparation->schema_reads<<" metadata_reads="<<preparation->metadata_reads
+            <<" elapsed_us="<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<'\n';
+        auto independent=std::make_shared<NativeFilePreparation>();
+        repeated.preparation=independent;repeated.physical_files={std::make_shared<const char>(0),std::make_shared<const char>(0)};
+        require(fixed_files(fragment,repeated)==twice && independent->schema_reads==2 && independent->metadata_reads==2,
+            "independent physical identities incorrectly shared verification");
         require(fixed_files(fragment,{1,{good.string(),good.string()},false,
             {ParquetReadRange{0,1},ParquetReadRange{1,2}}})==expected,
             "direct native scan range filter changed fixed file rows");
@@ -338,6 +352,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
 
 }
 inline void vector_batch_contracts() {
+    cspark::NativeBoundaryEncoder encoder;
     std::vector<d::unique_ptr<d::DataChunk>> batches;
     std::vector<Rows> expected;
     std::vector<d::LogicalType> types;
@@ -365,15 +380,22 @@ inline void vector_batch_contracts() {
             }
             expected.push_back(std::move(rows));
             types.clear();for(const auto &column:chunk->data)types.push_back(column.GetType());
-            batches.push_back(cspark::encode_native_boundary(*chunk));
+            auto &wrapped=encoder.encode(*chunk);
+            auto retained=d::make_uniq<d::DataChunk>();retained->InitializeEmpty(wrapped.GetTypes());retained->Reference(wrapped);
+            batches.push_back(std::move(retained));
         }
     }
     require(batches.size()>1,"I/O test did not cross native batches");
+    d::DataChunk reused_decoder_output;
+    d::unique_ptr<d::DataChunk> retained_decoder_output;
     for(size_t batch=0;batch<batches.size();++batch) {
         std::vector<uint64_t> columns;
         for(size_t column=0;column<types.size();++column)columns.push_back(column);
         cspark::NativeBoundaryDecoder decoder(types,columns,{cspark::native_boundary_metadata(types)});
-        auto decoded=decoder.decode(*batches[batch]);Rows actual;
+        decoder.decode_into(*batches[batch],reused_decoder_output);
+        auto decoded=d::make_uniq<d::DataChunk>();decoded->InitializeEmpty(reused_decoder_output.GetTypes());decoded->Reference(reused_decoder_output);
+        if(!batch){retained_decoder_output=d::make_uniq<d::DataChunk>();retained_decoder_output->InitializeEmpty(decoded->GetTypes());retained_decoder_output->Reference(*decoded);}
+        Rows actual;
         for(d::idx_t row=0;row<decoded->size();++row) {
             std::vector<std::string> values;
             for(d::idx_t col=0;col<decoded->ColumnCount();++col) {
@@ -394,6 +416,12 @@ inline void vector_batch_contracts() {
                 "verified Decoder projection changed native values");
         fails([&]{decoder.project({uint64_t(types.size())});},"projected column outside layout");
     }
+    require(bool(retained_decoder_output),"decoder did not retain a batch");
+    for(size_t column=0;column<types.size();++column) {
+        const auto value=retained_decoder_output->GetValue(column,0);
+        require((value.IsNull()?"<NULL>":value.ToString())==expected[0][0][column],"reused decoder overwrote a retained batch");
+    }
+
 }
 inline void borrowed_struct_children_contract() {
     d::child_list_t<d::LogicalType> fields;

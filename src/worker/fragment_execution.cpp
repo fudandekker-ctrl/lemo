@@ -26,6 +26,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const bool sinks=region && !region->outputs.empty();
     std::map<uint32_t,std::shared_ptr<DuckDBShuffleWriter>> writers;
     std::map<uint32_t,NativeTaskFragment> leaves;
+    std::map<uint32_t,NativeBoundaryEncoder> encoders;
     for (const auto &output : spec.output_ports) {
         const NativeTaskFragment *leaf_ptr=&fragment;
         if(region) {
@@ -34,6 +35,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             leaf_ptr=&region->nodes.at(region->outputs.empty()?region->nodes.size()-1:found->node-1).fragment;
         }
         const auto &leaf=*leaf_ptr;
+        encoders.try_emplace(output.port);
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
             table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output));
@@ -65,8 +67,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());}))
             writer.append(chunk);
         else {
-            auto wire=encode_native_boundary(native);
-            writer.append(reinterpret_cast<duckdb_data_chunk>(wire.get()));
+            auto &wire=encoders.at(output).encode(native);
+            writer.append(reinterpret_cast<duckdb_data_chunk>(&wire));
         }
     };
     struct WriterRegistration {
@@ -77,7 +79,16 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
     } writer_registration{executor, hdfs};
     std::vector<NativeFileInput> inputs;
-    for (const auto &binding : bindings) inputs.push_back({binding.port, binding.locations, binding.empty, binding.ranges});
+    const auto preparation=std::make_shared<NativeFilePreparation>();
+    for (const auto &binding : bindings) {
+        NativeFileInput input{binding.port,binding.locations,binding.empty,binding.ranges};
+        input.preparation=preparation;
+        for(const auto &path:binding.locations) {
+            const auto block=runtime_inputs?runtime_inputs->store->find(path):nullptr;
+            input.physical_files.push_back(block?block->physical_identity:nullptr);
+        }
+        inputs.push_back(std::move(input));
+    }
     DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation](duckdb::Connection &connection) {
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
@@ -85,14 +96,13 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             if(std::find(systems.begin(),systems.end(),"cspark_shuffle_inputs")==systems.end())
                 fs.RegisterSubSystem(shuffle_input_file_system(runtime_inputs->store));
         });
-        if(fragment.rank)set_native_task_partition(connection,spec.identity.task_id);
         NativeTaskOutputFactory outputs;
         if(sinks) outputs=[&](uint32_t output,const auto &types) {
             set_native_metadata(output,types);
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation);
-        if(fragment.offset)bind_native_task_partition(*root,spec.identity.task_id);
+        if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
         if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);
         return root;
