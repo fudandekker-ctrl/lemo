@@ -45,7 +45,7 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
         }
         std::string reason;
         if (fragment.partition_pairs) reason = "partition-pair-read";
-        else if (fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
+        else if (fragment.rank || fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
         else if (!region_compatible && scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
             scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::HashDistinct &&
             scope != NativePartitionScope::HashWindow && scope != NativePartitionScope::HashJoin &&

@@ -7,6 +7,7 @@
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include "cspark/native_planning/fragment.hpp"
 #include "cspark/native_planning/offset.hpp"
+#include "cspark/native_planning/rank.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "window_limit.hpp"
 #include "cspark/native_planning/distribution.hpp"
@@ -1442,6 +1443,7 @@ NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRan
     return {NativePartitionScope::RangeSort,{}};
 }
 #include "fragment_offset.inc"
+#include "fragment_rank.inc"
 } // namespace
 bool native_subquery_graph(d::LogicalOperator &root) {return subqueries_graph(root);}
 bool native_subquery_repeatable(d::LogicalOperator &root) {return repeatable_subquery(root);}
@@ -1501,6 +1503,13 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
     return result;
 }
 
+NativeFragment serialize_native_rank_fragment(d::Connection &connection,NativeLogicalPlan &plan,const NativeRankContract &rank) {
+    auto canonical=native_rank_plan(connection,rank,native_fragment_sources(*plan.root));
+    auto result=serialize_fragment(connection,plan,{});result.rank=rank;
+    connection.context->RunFunctionInTransaction([&]{result.partitioning=rank_partition(*plan.root,rank,*canonical.root);});
+    result.join_keys=false;
+    return result;
+}
 NativeFragment serialize_native_offset_fragment(d::Connection &connection,NativeLogicalPlan &plan,const NativeOffsetContract &offset) {
     auto sources=native_fragment_sources(*plan.root);
     auto canonical=native_offset_plan(connection,offset,sources);
@@ -1681,7 +1690,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs,
     std::map<d::TableIndex,uint32_t> *shared_references) {
     check_version();
-    if(fragment.offset)register_native_offset_functions(connection);
+    if(fragment.offset || fragment.rank)register_native_offset_functions(connection);
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
     require(!fragment.topn_codec_candidate || (fragment.topn && fragment.topn->role==NativeTopNRole::Local &&
@@ -1698,6 +1707,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);
         offset_canonical=native_offset_plan(connection,*fragment.offset,sources);
     }
+    NativeLogicalPlan rank_canonical;
+    if(fragment.rank){std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);rank_canonical=native_rank_plan(connection,*fragment.rank,sources);}
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
@@ -1737,7 +1748,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             "native set operations require complete Single or proven HashSet domain");
         require(bool(subquery_map) || !fragment.any_join || (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::Single ||
             (fragment.extended_nested_loop && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)) && fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
-        require(bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
+        const auto rank_proof=fragment.rank?std::optional<NativePartitionContract>(rank_partition(*root,*fragment.rank,*rank_canonical.root)):std::nullopt;
+        require((rank_proof && fragment.partitioning && *rank_proof==*fragment.partitioning) || bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && fragment.partitioning->keys.size()==1 && !fragment.composition))),"native window domain contract");
@@ -1766,7 +1778,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition=seeded_generator_contract(*root);
         }
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
-            if(fragment.offset)actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
+            if(fragment.rank)actual_partition=rank_partition(*root,*fragment.rank,*rank_canonical.root);
+            else if(fragment.offset)actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
             else if(subquery_map)actual_partition=*subquery_map;
             else {
                 require(fragment.join_keys && !fragment.composition && !fragment.window && !fragment.topn && !fragment.range, "Map pipeline mixed capability");
@@ -1793,8 +1806,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");
         if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range);}
-        require(bool(fragment.offset) || !offset_partition_functions(*root),"Offset task context requires explicit capability");
-        if(fragment.offset) actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
+        require(bool(fragment.offset) || bool(fragment.rank) || !offset_partition_functions(*root),"Offset task context requires explicit capability");
+        if(fragment.rank) actual_partition=rank_partition(*root,*fragment.rank,*rank_canonical.root);
+        else if(fragment.offset) actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {

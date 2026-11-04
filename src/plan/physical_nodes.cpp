@@ -242,6 +242,12 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
             if (!same_key(left[i], right[i])) return false;
         return true;
     };
+    if (frozen.kind() == PhysicalNodeKind::GlobalRank) {
+        const auto &a=dynamic_cast<const GlobalRankNode &>(frozen).parameters();
+        const auto &b=dynamic_cast<const GlobalRankNode &>(selected).parameters();
+        return a.role==b.role && a.computation==b.computation && a.data_columns==b.data_columns &&
+            a.functions==b.functions && same_order(a.order,b.order);
+    }
     if (frozen.kind() == PhysicalNodeKind::Offset) {
         const auto &a = dynamic_cast<const OffsetNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const OffsetNode &>(selected).parameters();
@@ -679,6 +685,29 @@ void validate_parameters(const SetSpec &spec, const NodeDescription &node, Physi
 void validate_parameters(const OrderSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "Sort has no ordering"); check_order(spec.keys, node);
     require(static_cast<unsigned>(spec.scope) <= static_cast<unsigned>(OrderScope::Global), "invalid order scope");
+}
+void validate_parameters(const GlobalRankSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(unsigned(spec.role)<=unsigned(GlobalRankPhase::Apply),"invalid GlobalRank phase");
+    check_region(spec.computation,node); check_order(spec.order,node);
+    require(spec.data_columns && spec.data_columns<=9996 && !spec.functions.empty() && spec.functions.size()<=10000-spec.data_columns,"GlobalRank dimensions");
+    for(const auto &f:spec.functions) require(f.kind<=5 && (f.kind==5?(f.tiles && f.tiles<=uint64_t(INT64_MAX)):!f.tiles),"GlobalRank function");
+    const bool apply=spec.role==GlobalRankPhase::Apply, prefix=spec.role==GlobalRankPhase::Prefix;
+    require(node.inputs.size()==(apply?2u:1u),"GlobalRank arity");
+    require(node.inputs[0].domain==(prefix?ConsumptionDomain::Complete:ConsumptionDomain::PerPartition),"GlobalRank input domain");
+    if(apply) require(node.inputs[1].kind==InputKind::Metadata && node.inputs[1].domain==ConsumptionDomain::ReplicatedBuild,"GlobalRank metadata domain");
+    const auto metadata=[&](const Columns &cols,size_t size) {
+        require(cols.size()==size,"GlobalRank metadata width");
+        for(const auto &c:cols)require(c.type==duckdb::LogicalType::BIGINT && !c.nullable,"GlobalRank metadata type");
+    };
+    const auto &out=node.outputs.front().columns;
+    if(prefix) {metadata(node.inputs[0].columns,3);metadata(out,4);}
+    else if(spec.role==GlobalRankPhase::Count) {require(node.inputs[0].columns.size()==spec.data_columns+4,"GlobalRank count width");metadata(out,3);}
+    else {
+        require(node.inputs[0].columns.size()==spec.data_columns+(apply?4:0) && out.size()==spec.data_columns+(apply?spec.functions.size():4),"GlobalRank data width");
+        for(size_t i=0;i<spec.data_columns;++i)require(out[i].type==node.inputs[0].columns[i].type,"GlobalRank data type");
+        for(size_t i=spec.data_columns;i<out.size();++i)require(out[i].type==((apply && (spec.functions[i-spec.data_columns].kind==3 || spec.functions[i-spec.data_columns].kind==4))?duckdb::LogicalType::DOUBLE:duckdb::LogicalType::BIGINT),"GlobalRank result type");
+        if(apply) metadata(node.inputs[1].columns,4);
+    }
 }
 void validate_parameters(const OffsetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(spec.role == OffsetPhase::Count || spec.role == OffsetPhase::Prefix || spec.role == OffsetPhase::Apply,

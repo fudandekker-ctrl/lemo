@@ -321,6 +321,19 @@ struct SliceSpec {
     SliceRole role = SliceRole::GlobalFinal;
     SortKeys required_order; // Must be re-established after a Gather if necessary.
 };
+enum class GlobalRankPhase { Local, Count, Prefix, Apply };
+struct RankFunctionSpec {
+    uint32_t kind = 0;
+    uint64_t tiles = 0;
+};
+inline bool operator==(const RankFunctionSpec &a,const RankFunctionSpec &b) { return a.kind==b.kind && a.tiles==b.tiles; }
+struct GlobalRankSpec {
+    GlobalRankPhase role = GlobalRankPhase::Local;
+    RegionRef computation;
+    uint32_t data_columns = 0;
+    SortKeys order;
+    std::vector<RankFunctionSpec> functions;
+};
 enum class OffsetPhase { Count, Prefix, Apply };
 struct OffsetSpec {
     OffsetPhase role = OffsetPhase::Count;

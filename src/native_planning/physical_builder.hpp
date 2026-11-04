@@ -54,7 +54,7 @@ bool state_aggregate_subtree_eligible(const duckdb::LogicalOperator &);
 std::optional<physical::OutputRef> build_range_sort(RangeBuildContext &, duckdb::LogicalOperator &,
     physical::DraftPhysicalPlan &, const std::vector<uint32_t> &, std::optional<physical::OutputRef> existing_data = {});
 std::optional<physical::OutputRef> build_state_aggregate(AggregateBuildContext &, duckdb::LogicalOperator &,
-    physical::DraftPhysicalPlan &, const std::vector<uint32_t> &);
+    physical::DraftPhysicalPlan &, const std::vector<uint32_t> &, std::optional<physical::OutputRef> existing_data = {});
 struct SharedBuildContext {
     RegionBuildServices services;
     std::function<void(physical::ValueId, const duckdb::LogicalType &)> register_type;

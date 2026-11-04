@@ -99,6 +99,7 @@ struct NativeFragment {
     bool extended_nested_loop = false; // Task44: exact preserved-side or Cartesian contract.
     bool topn_codec_candidate = false; // Wire format32; independent of the internal payload version.
     std::optional<NativeOffsetContract> offset;
+    std::optional<NativeRankContract> rank;
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
 // Logical child path to the only input whose row domain may be partitioned.
@@ -124,6 +125,7 @@ NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &co
 NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 
+NativeFragment serialize_native_rank_fragment(duckdb::Connection &, NativeLogicalPlan &, const NativeRankContract &);
 NativeFragment serialize_native_offset_fragment(duckdb::Connection &, NativeLogicalPlan &, const NativeOffsetContract &);
 
 struct NativeFragmentInput {

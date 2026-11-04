@@ -134,6 +134,16 @@ message NativeOffsetContract {
   repeated NativeTopNKey keys = 5;
   repeated string key_types = 6;
 }
+message NativeRankFunction { uint32 kind = 1; uint64 tiles = 2; }
+message NativeRankContract {
+  uint32 role = 1;
+  uint32 data_port = 2;
+  uint32 metadata_port = 3;
+  uint32 data_columns = 4;
+  repeated NativeTopNKey keys = 5;
+  repeated string key_types = 6;
+  repeated NativeRankFunction functions = 7;
+}
 message NativeTaskFragment {
   uint32 format_version = 1;
   string engine_version = 2;
@@ -159,6 +169,7 @@ message NativeTaskFragment {
   repeated NativeOutputLineage output_lineage = 22;
   bool partition_pairs = 23;
   NativeOffsetContract offset = 24;
+  NativeRankContract rank = 25;
 }
 message TaskSpec {
   TaskIdentity identity = 1;

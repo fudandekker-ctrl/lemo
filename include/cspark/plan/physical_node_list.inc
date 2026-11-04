@@ -32,3 +32,4 @@ CSPARK_PHYSICAL_NODE(29, PartitionedNestedLoopJoin, PartitionedNestedLoopJoinSpe
 CSPARK_PHYSICAL_NODE(30, WindowGroupLimit, WindowGroupLimitSpec, UnaryPhysicalNode, 1, 1)
 CSPARK_PHYSICAL_NODE(31, RangeSummary, BoundsSpec, UnaryPhysicalNode, 1, 1)
 CSPARK_PHYSICAL_NODE(32, Offset, OffsetSpec, VariableInputPhysicalNode, 1, 2)
+CSPARK_PHYSICAL_NODE(33, GlobalRank, GlobalRankSpec, VariableInputPhysicalNode, 1, 2)

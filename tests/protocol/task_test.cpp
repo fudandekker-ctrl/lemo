@@ -426,6 +426,34 @@ int main() {
                 auto wrong=selection;wrong.partitioning.keys.clear();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=selection;wrong.composition=false;rejects([&]{validate_native_task_fragment(wrong);});
             }
+            for(bool codec:{false,true})for(auto role:{NativeRankRole::Local,NativeRankRole::Count,NativeRankRole::Prefix,NativeRankRole::Apply}) {
+                auto ranked=identity;ranked.format_version=codec?48:47;ranked.state_codec=codec;ranked.output_lineage.clear();
+                const auto metadata=[](uint32_t width){Schema schema;for(uint32_t i=1;i<=width;++i)schema.push_back({i,"rank_meta_"+std::to_string(i),{},false});return schema;};
+                Schema data{{1,"value",{},true}};
+                for(uint32_t i=0;i<4;++i)data.push_back({i+2,"rank_helper_"+std::to_string(i),{},false});
+                const bool local=role==NativeRankRole::Local,prefix=role==NativeRankRole::Prefix,apply=role==NativeRankRole::Apply;
+                ranked.rank=NativeRankContract{role,ranked.sources[0].port,0,1,{}, {},{{NativeRankKind::RowNumber,0}}};
+                ranked.sources[0].schema=prefix?metadata(3):local?Schema{data[0]}:data;
+                ranked.output_schema=prefix?metadata(4):role==NativeRankRole::Count?metadata(3):data;
+                if(apply) {
+                    ranked.sources.push_back({2,"rank-metadata",metadata(4)});ranked.rank->metadata_port=2;
+                    ranked.output_schema={data[0],{2,"rank",{},true}};
+                }
+                ranked.window=local || prefix;ranked.window_frames=prefix;
+                ranked.partitioning={prefix?NativePartitionScope::Single:apply?NativePartitionScope::MapPipeline:NativePartitionScope::RowLocal,{}};
+                if(apply){ranked.partitioning.probe_port=ranked.rank->data_port;ranked.partitioning.build_ports={2};}
+                auto selected=task;selected.native_fragment=ranked;selected.inputs.clear();selected.input_ports.clear();selected.table_output.reset();
+                for(const auto &source:ranked.sources){TaskInput empty;empty.empty=true;const auto i=uint32_t(selected.inputs.size());selected.inputs.push_back(empty);selected.input_ports.push_back({source.port,{i}});}
+                for(bool sparse:{false,true}) {
+                    selected.sparse_shuffle=sparse;const auto wire=encode_task_spec(selected);const auto version=codec?59u:58u;
+                    require(required_task_protocol(selected)==version && !task_protocol_compatible(selected,version-1),"GlobalRank capability lost under sparse wrapper");
+                    require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire && encode_task_spec(make_task_spec_snapshot(selected))==wire,"GlobalRank roundtrip changed capability/formula");
+                    auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 58").size(),"CSPARK_TASK 57");rejects([&]{(void)decode_task_spec(downgraded);});
+                }
+                check_fragment_size(ranked);
+                auto wrong=ranked;wrong.rank.reset();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=ranked;wrong.rank->functions[0].kind=NativeRankKind::Ntile;rejects([&]{validate_native_task_fragment(wrong);});
+            }
             for(const bool codec:{false,true})for(const auto role:{NativeOffsetRole::Count,NativeOffsetRole::Prefix,NativeOffsetRole::Apply}) {
                 auto offset=identity;offset.format_version=codec?44:43;offset.output_lineage.clear();offset.state_codec=codec;
                 const auto port=offset.sources[0].port;

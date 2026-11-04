@@ -18,7 +18,7 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
         return physical::select_window_group_limits(candidates);
     };
     result.buckets = buckets; result.optimizer = options.optimizer;
-    result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; return result;
+    result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; result.global_windows = options.global_windows; return result;
 }
 CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options) {
     physical::PhysicalOptimizerOptions optimizer;

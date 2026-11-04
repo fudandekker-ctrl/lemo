@@ -2732,6 +2732,7 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 #include "pipeline_joins_scenarios.hpp"
 #include "range_batch_contracts.hpp"
 #include "pipeline_ordering_scenarios.hpp"
+#include "pipeline_global_windows_scenarios.hpp"
 #include "pipeline_aggregates_scenarios.hpp"
 #include "pipeline_aggregate_states_scenarios.hpp"
 #include "pipeline_aggregate_finalize_scenarios.hpp"
@@ -2755,7 +2756,7 @@ int main(int argc,char **argv) {
     const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
     if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "codec" &&
         pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
-        pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
+        pipeline_group != "global-windows" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
@@ -2872,6 +2873,7 @@ int main(int argc,char **argv) {
             verify_range_batch_contracts(db);
             scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
         }
+        else if (pipeline_group == "global-windows") scenarios=make_pipeline_global_windows_scenarios(tables,left);
         else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
@@ -2889,6 +2891,7 @@ int main(int argc,char **argv) {
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
                 if (pipeline_group == "ordering") verify_task_boundary_codecs(plan);
+                if(pipeline_group=="global-windows")verify_global_window_plan(plan,scenario.name);
                 if(scenario.name.find("range_typed_")==0)
                     check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
                         return stage.native_fragment && stage.native_fragment->range &&

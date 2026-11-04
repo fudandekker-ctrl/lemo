@@ -93,6 +93,26 @@ inline bool operator==(const NativeOffsetContract &a, const NativeOffsetContract
     return a.role == b.role && a.offset == b.offset && a.data_port == b.data_port &&
         a.metadata_port == b.metadata_port && a.keys == b.keys && a.key_types == b.key_types;
 }
+enum class NativeRankRole { Local, Count, Prefix, Apply };
+enum class NativeRankKind { RowNumber, Rank, DenseRank, PercentRank, CumeDist, Ntile };
+struct NativeRankFunction {
+    NativeRankKind kind = NativeRankKind::RowNumber;
+    uint64_t tiles = 0;
+};
+inline bool operator==(const NativeRankFunction &a,const NativeRankFunction &b) {
+    return a.kind==b.kind && a.tiles==b.tiles;
+}
+struct NativeRankContract {
+    NativeRankRole role = NativeRankRole::Local;
+    uint32_t data_port = 0, metadata_port = 0, data_columns = 0;
+    std::vector<NativeTopNKey> keys;
+    std::vector<std::string> key_types;
+    std::vector<NativeRankFunction> functions;
+};
+inline bool operator==(const NativeRankContract &a,const NativeRankContract &b) {
+    return a.role==b.role && a.data_port==b.data_port && a.metadata_port==b.metadata_port &&
+        a.data_columns==b.data_columns && a.keys==b.keys && a.key_types==b.key_types && a.functions==b.functions;
+}
 inline constexpr const char *native_fragment_build_id =
     "duckdb-v2.0.0:7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00:cspark-native-13";
 struct NativeTaskSource {
@@ -126,6 +146,7 @@ struct NativeTaskFragment {
     std::optional<NativeRangeContract> range = {}; // Format19, strict min/max range proof, terminal or intermediate.
     std::vector<NativeOutputLineage> output_lineage; // Format21/28: direct retained columns; 28 also carries a codec.
     std::optional<NativeOffsetContract> offset;
+    std::optional<NativeRankContract> rank;
 };
 // Exact owned-value equality; this does not establish protocol validity.
 inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {
@@ -142,7 +163,7 @@ inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeT
         a.set_operations == b.set_operations && a.window_values == b.window_values &&
         a.subqueries == b.subqueries && a.values == b.values && a.window_ranges == b.window_ranges &&
         a.generators == b.generators && a.partition_pairs == b.partition_pairs &&
-        a.join_keys == b.join_keys && a.range == b.range && a.offset == b.offset && a.output_lineage == b.output_lineage;
+        a.join_keys == b.join_keys && a.range == b.range && a.offset == b.offset && a.rank == b.rank && a.output_lineage == b.output_lineage;
 }
 // A Stage executes this whole graph as one native plan. Internal edges carry
 // values, not file coordinates; constituent contracts remain independently
