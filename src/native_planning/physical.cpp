@@ -963,6 +963,11 @@ bool builtin_bigint_add(const d::Expression &expression) {
                         for (const auto parent : parents)
                             nullable = nullable || draft.plan().output(parent).columns.at(i).nullable;
                     }
+                    if(type==d::LogicalOperatorType::LOGICAL_EXCEPT || type==d::LogicalOperatorType::LOGICAL_INTERSECT) {
+                        const auto left=draft.plan().output(parents.at(0)).columns.at(i).nullable;
+                        const auto right=draft.plan().output(parents.at(1)).columns.at(i).nullable;
+                        nullable=type==d::LogicalOperatorType::LOGICAL_EXCEPT?left:left && right;
+                    }
                     if (type == d::LogicalOperatorType::LOGICAL_GET)
                         nullable = !native_generator_output_nonnull(op, i);
                     if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {

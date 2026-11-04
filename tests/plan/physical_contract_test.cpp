@@ -572,6 +572,14 @@ void set_tuple_contract() {
     children.at(1).partitioning.keys.resize(1);children.at(1).partitioning.hash->key_types.resize(1);children.at(1).partitioning.hash->comparisons.resize(1);
     rejects([&]{(void)node.derive_output_properties(children);},"Set accepted a right-side tuple prefix");
     spec.keys.back().ordinal=0;rejects([&]{p::SetOperationNode bad(description,spec);},"Set accepted mismatched tuple positions");
+    for(bool left_nonnull:{false,true})for(bool right_nonnull:{false,true})for(auto mode:{p::SetMode::Except,p::SetMode::Intersect}) {
+        auto declared=description;declared.inputs[0].columns[0].nullable=!left_nonnull;declared.inputs[1].columns[0].nullable=!right_nonnull;
+        declared.outputs[0].columns[0].nullable=false;auto selected=node.parameters();selected.mode=mode;
+        const bool proved=mode==p::SetMode::Except?left_nonnull:left_nonnull || right_nonnull;
+        if(proved){p::SetOperationNode valid(declared,selected);}
+        else rejects([&]{p::SetOperationNode invalid(declared,selected);},"Set accepted an unproved NOT NULL output");
+    }
+
 }
 
 void aggregate_retained_hash_contract() {

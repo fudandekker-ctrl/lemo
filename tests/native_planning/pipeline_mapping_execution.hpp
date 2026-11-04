@@ -119,6 +119,42 @@ void verify_composite_set_execution(const fs::path &root,WorkerServer &first,Wor
     }
 }
 
+void verify_set_output_nullability(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto nonnull=root/"set-nonnull.parquet",nullable=root/"set-nullable.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,(i%8)::BIGINT id FROM range(64) t(i)) TO "+sql_string(nonnull.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CASE WHEN i%5=0 THEN NULL ELSE 'CN' END::VARCHAR country,(i%8)::BIGINT id FROM range(64) t(i)) TO "+sql_string(nullable.string())+" (FORMAT PARQUET)");
+    for(bool left_nonnull:{false,true})for(bool right_nonnull:{false,true})for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
+        const Schema left_fields{{1,"country",{TypeKind::Varchar},!left_nonnull},{2,"id",{},true}};
+        auto right_fields=left_fields;right_fields[0].nullable=!right_nonnull;
+        const auto lf=left_nonnull?nonnull:nullable,rf=right_nonnull?nonnull:nullable;
+        TableCatalog tables{{"nonnull_left",TableDefinition({lf,lf},left_fields)},{"nonnull_right",TableDefinition({rf},right_fields)}};
+        auto query=test::scan_query_fixture("nonnull_left",tables.at("nonnull_left"));
+        auto right=test::scan_query_fixture("nonnull_right",tables.at("nonnull_right"));
+        auto relation=right.relational->relations.front();relation.id=2;query.relational->relations.push_back(relation);
+        right.native_blocks[0].inputs[0].source=2;
+        const bool all=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::ExceptAll;
+        const bool intersect=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::IntersectDistinct;
+        const bool output_nullable=intersect?(!left_nonnull && !right_nonnull):!left_nonnull;
+        NativeQueryBlock operation;operation.kind=kind;operation.left=1;operation.right=2;operation.output_schema=left_fields;
+        operation.output_schema[0].nullable=output_nullable;
+        query.native_blocks={query.native_blocks[0],right.native_blocks[0],operation};query.native_root=3;
+        const auto plan=compile_native_query(query,tables,3);
+        check(stage_output_schema(*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==plan.result_stage;}),plan.result_port)[0].nullable==output_nullable,
+            "Set lost its public non-null contract");
+        const auto name="set-nonnull-"+std::to_string(left_nonnull)+"-"+std::to_string(right_nonnull)+"-"+std::to_string(unsigned(kind));
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(plan).string())+")");
+        auto expected=rows(db,"SELECT * FROM read_parquet(["+sql_string(lf.string())+","+sql_string(lf.string())+"])"+
+            (intersect?" INTERSECT":" EXCEPT")+(all?" ALL ":" ")+"SELECT * FROM read_parquet("+sql_string(rf.string())+")");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());check(actual==expected,"Set non-null proof changed NULL/multiplicity results");
+        if(output_nullable) {
+            auto forged=query;forged.native_blocks.back().output_schema[0].nullable=false;
+            bool rejected=false;try{(void)compile_native_query(forged,tables,3);}catch(const std::exception &error){rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;}
+            check(rejected,"Set trusted an unproved public NOT NULL declaration");
+        }
+    }
+}
+
 void verify_composite_window_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
     const auto file=root/"window-tuples.parquet";
     db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,"
@@ -189,6 +225,7 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     verify_composite_distinct_execution(root,first,second,db);
     verify_composite_ordered_distinct_execution(root,first,second,db);
     verify_composite_set_execution(root,first,second,db);
+    verify_set_output_nullability(root,first,second,db);
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

@@ -709,6 +709,7 @@ void validate_parameters(const UnionAllSpec &, const NodeDescription &node, Phys
 }
 void validate_parameters(const SetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SetMode::Except), "invalid set mode");
+    require(node.inputs.size()==2,"Set requires two inputs");
     check_region(spec.comparison, node);check_buckets(spec.buckets);
     if(spec.hash) {
         const auto left=set_routing_keys(spec,0);
@@ -721,7 +722,17 @@ void validate_parameters(const SetSpec &spec, const NodeDescription &node, Physi
             require(node.inputs[side].domain==ConsumptionDomain::CoPartitioned,"Set requires complete co-partitioned groups");
         }
     } else {require(spec.keys.empty() && spec.buckets==1,"Single Set has distributed keys");check_complete_domain(node);}
-    validate_parameters(UnionAllSpec{}, node, PhysicalNodeKind::UnionAll);
+    const auto &output=node.outputs.front().columns;
+    for(const auto &input:node.inputs) {
+        require(input.columns.size()==output.size(),"Set output width mismatch");
+        for(size_t i=0;i<output.size();++i)
+            require(input.columns[i].type.EqualsIncludingCollation(output[i].type),"Set output type mismatch");
+    }
+    for(size_t i=0;i<output.size();++i) {
+        const bool nullable=spec.mode==SetMode::Except?node.inputs[0].columns[i].nullable:
+            node.inputs[0].columns[i].nullable && node.inputs[1].columns[i].nullable;
+        require(output[i].nullable || !nullable,"Set output requires a non-null input proof");
+    }
 }
 void validate_parameters(const OrderSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "Sort has no ordering"); check_order(spec.keys, node);

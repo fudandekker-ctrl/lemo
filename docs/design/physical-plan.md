@@ -276,6 +276,12 @@ INTERSECT/EXCEPT的ALL和DISTINCT使用同一完整对应元组路由合同：�
 实际读取固定 DuckDB v2.0.0 `src/planner/binder/expression/bind_window_expression.cpp::BindRangeExpression/BindWindowExpression` 的边界绑定与共同类型提升、`src/planner/expression/bound_cast_expression.cpp::CastIsInvertible` 的可逆证明（BOOL、FLOAT/DOUBLE、有损数值转换等拒绝），及 `test/sql/window/test_window_range.test_slow` 的 numeric 类型与 RANGE 场景。采用其原生操作数类型和可逆判定，不放松片段身份校验、不新增窗口执行算法。归档摘要同上，未执行上游套件；已有 PG RANGE 场景和最终交互验证见[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)。
 
 
+### 集合输出的非空证明
+
+EXCEPT（含ALL）的输出值来自左输入，对应列只从左输入继承非空证明；右输入非空不能证明左输出非空。INTERSECT（含ALL）按NULL安全相等匹配，任一侧对应列已证明非空时，结果该列可证明非空；两侧均可能NULL时仍保持保守nullable。推导沿真实物理输入列，不采信公开输出Schema要求的NOT NULL。SetSpec独立验证上述规则，不能复用UNION的“任一侧可空则可空”规则；UNION的规则不变。类型、宽度、完整输入域和分桶证明保持原要求，不增加执行阶段或协议。
+
+依据固定DuckDB v2.0.0 `plan_set_operation.cpp` 的NOT DISTINCT比较、EXCEPT的ANTI与INTERSECT的SEMI保留左值语义，以及固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的DataFrameSetOperationsSuite中except/intersect/exceptAll/intersectAll的nullability断言；采用相同非空约束，不移植节点内算法。`native_physical_distribution_contract` 验证合法及伪造声明，`native_physical_mapping` 覆盖四种模式/两侧非空组合、真实NULL、多重集和公开类型结果；无法证明时公开NOT NULL校验仍拒绝。上游测试未执行。
+
 ### 窗口 COUNT 的非空证明
 
 物理规划对原生绑定为 BIGINT `count` / `count_star` 的窗口聚合保留非空输出证明：空帧、全 NULL、FILTER 与排除边界仍由 DuckDB 内核计算，COUNT 返回计数值；其他窗口结果继续保守标记为可能 NULL。证明来自绑定后的函数身份和返回类型，不采信调用者要求的非空 Schema，也不改变窗口算法或执行分布。
