@@ -238,6 +238,10 @@ std::optional<p::OutputRef> build_global_rank_window(d::LogicalOperator &op,
         (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
     if(!first->OrderBy().empty() && (!range_sort || !native_range_type(first->OrderBy()[0].expression->GetReturnType())))return {};
     auto child_path=path;child_path.push_back(0);auto data=build(*op.children[0],draft,std::move(child_path));
+    // The specialized global path must consume the same proven local candidates
+    // as an ordinary Window, before exchanging and assigning global ranks.
+    const auto candidate=window_limits.find(&op);
+    if(candidate!=window_limits.end())data=window_candidates(op,data,draft,path,candidate->second);
     if(!first->OrderBy().empty()) {
         d::unique_ptr<d::LogicalOperator> ordered;
         connection->context->RunFunctionInTransaction([&]{

@@ -93,7 +93,7 @@ Spark **v4.0.1** 官方源文件：
 
 - [WindowExecBase.scala](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala)：无 partitionSpec 仍为 AllTuples，不能据此声称普通 Window 已有通用分布式算法。
 - [ZippedWithIndexRDD.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rdd/ZippedWithIndexRDD.scala) 与 `RDDSuite.scala` 的 zipWithIndex 测试：按分区计数、前缀索引与分区内编号。
-- `WindowGroupLimitExec.scala` 的 Partial/Final 与 `DataFrameWindowFunctionsSuite.scala` 排名、NTILE、完整帧测试。
+- `WindowGroupLimitExec.scala` 的 Partial/Final 与 `DataFrameWindowFunctionsSuite.scala` 排名、NTILE、完整帧测试。固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `InferWindowGroupLimit::apply/isExpandingWindow` 及 SPARK-45543 同帧/整分区函数反例要求：仅在资格证明允许时先裁候选，再求最终窗口。cspark 的全局 `GlobalRank` 专用路径同样在 Range 交换前消费已选局部候选；不放宽函数/帧/大小依赖门禁。关闭 WindowGroupLimit 保留原始完整排名路径；GlobalRank 关闭时由普通 Window 路径消费候选，不依赖两个优化同时开启。`native_window_group_limit` 核对局部候选实际存在、协议与双 Worker 行袋；不迁移 Spark 的逐行迭代器，也不声称消除候选本地窗口计算成本。
 
 采用原生聚合状态语义及分区计数前缀机制；将排名适配为本项目 Range 文件 Exchange 和显式摘要阶段。Spark 普通 Window 并未提供本项目整条排名分解实现；不能称为直接移植。没有运行上游测试，也未审查其完整 spill、故障恢复与所有窗口函数。
 
