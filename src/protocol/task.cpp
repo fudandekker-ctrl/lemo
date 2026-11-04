@@ -78,7 +78,11 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
         "native fragment input count mismatch");
     require(!spec.output_ports.empty() && spec.output_ports.size() <= 128, "native output count");
     std::set<uint32_t> output_ports;
-    const auto region = is_native_region(*fragment) ? decode_native_region(*fragment) : NativeTaskRegion{};
+    std::optional<NativeTaskRegion> owned_region;
+    const auto *cached_region = spec.computation_base ? spec.computation_base->region().get() : nullptr;
+    if (is_native_region(*fragment) && !cached_region) owned_region = decode_native_region(*fragment);
+    const NativeTaskRegion empty_region;
+    const auto &region = cached_region ? *cached_region : (owned_region ? *owned_region : empty_region);
     require(spec.output_ports.size() == (region.outputs.empty() ? 1 : region.outputs.size()), "native output coverage");
     for (const auto &output : spec.output_ports) {
         require(output_ports.insert(output.port).second, "duplicate native output port");
@@ -331,7 +335,7 @@ void TaskSpecValidator::validate(const TaskSpec &spec) {
     if (!fragment_ || !same_native_task_fragment(*fragment_,*spec.native_fragment))
         fragment_ = *spec.native_fragment;
 }
-void validate_native_task_fragment(const NativeTaskFragment &fragment) {
+static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bool inspect_region) {
     require((fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 19 || fragment.format_version == 20 || fragment.format_version == 21 || fragment.format_version == 22 || fragment.format_version == 23 || fragment.format_version == 24 || fragment.format_version == 25 || fragment.format_version == 26 || fragment.format_version == 27 || fragment.format_version == 28 || fragment.format_version == 29 || fragment.format_version == 30) && fragment.engine_version == "v2.0.0" &&
         fragment.build_id == native_fragment_build_id, "unsupported native fragment format/engine/build");
     require((fragment.format_version==27)==fragment.partition_pairs,"partition pair capability requires format27");
@@ -388,7 +392,7 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
             !fragment.window_values && !fragment.window_ranges && !fragment.any_join &&
             !fragment.set_operations && !fragment.values && !fragment.subqueries &&
             !fragment.generators && !fragment.join_keys, "region envelope has operator flags");
-        (void)decode_native_region(fragment);
+        if (inspect_region) (void)decode_native_region(fragment);
         return;
     }
     require((fragment.format_version==5)==bool(fragment.topn),"native Top-N requires format 5");
@@ -537,6 +541,9 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
         }
     }
 }
+void validate_native_task_fragment(const NativeTaskFragment &fragment) {
+    validate_native_fragment_impl(fragment, true);
+}
 bool is_native_region(const NativeTaskFragment &fragment) { return fragment.format_version == 26; }
 NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     require(is_native_region(fragment), "not a native execution region");
@@ -628,7 +635,7 @@ NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, ui
     return region.nodes.at(found->node-1).fragment;
 }
 
-uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
+static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region) {
     const auto nested = [](const Schema &schema) {
         return std::any_of(schema.begin(), schema.end(), [](const auto &field) { return internal_storage_type(field.type); });
     };
@@ -639,7 +646,8 @@ uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
     if(fragment.format_version==28)return 38;
     if(fragment.partition_pairs)return 37;
     if (is_native_region(fragment)) {
-        uint32_t required=36;for(const auto &node:decode_native_region(fragment).nodes)required=std::max(required,native_task_protocol(node.fragment));return required;
+        const auto decoded = region ? NativeTaskRegion{} : decode_native_region(fragment);
+        uint32_t required=36;for(const auto &node:(region ? *region : decoded).nodes)required=std::max(required,native_task_protocol(node.fragment));return required;
     }
     if(fragment.format_version==25)return 35;
     if (fragment.partitioning.scope == NativePartitionScope::HashAggregate && fragment.partitioning.keys.size() > 1) return 34;
@@ -647,6 +655,9 @@ uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
 }
 std::string encode_native_task_fragment(const NativeTaskFragment &fragment) {
     validate_native_task_fragment(fragment); std::ostringstream out; native_fragment(out, fragment); return out.str();
+}
+uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
+    return native_protocol_impl(fragment, nullptr);
 }
 WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment) {
     WireSizeCounter counter;
@@ -664,13 +675,14 @@ const NativeTaskFragment *task_native_fragment(const TaskSpec &spec) {
     return spec.native_fragment ? &*spec.native_fragment : nullptr;
 }
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment) {
-    const auto encoded = encode_native_task_fragment(fragment);
+    validate_native_fragment_impl(fragment, false);
+    auto region = is_native_region(fragment) ?
+        std::make_shared<const NativeTaskRegion>(decode_native_region(fragment)) : nullptr;
+    std::ostringstream out; native_fragment(out, fragment);
+    auto encoded = out.str();
     require(encoded.size() <= 16 * 1024 * 1024 && encoded.find('\0') == std::string::npos, "task base payload limit/NUL");
-    std::istringstream in(encoded);
-    auto canonical = native_fragment(in); end(in);
-    std::ostringstream out; native_fragment(out, canonical);
-    const auto protocol = native_task_protocol(canonical);
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(std::move(canonical), out.str(), protocol));
+    const auto protocol = native_protocol_impl(fragment, region.get());
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), protocol, std::move(region)));
 }
 
 uint32_t required_task_protocol(const TaskSpec &spec) {

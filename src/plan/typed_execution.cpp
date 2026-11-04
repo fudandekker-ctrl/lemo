@@ -230,7 +230,7 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
                     if (found != previous->regions.end() && same_native_task_fragment(fragment,
                             plan_native_fragment(previous->original,task))) decoded = found->second;
                 }
-                if (!decoded) decoded = std::make_shared<const NativeTaskRegion>(decode_native_region(fragment));
+                if (!decoded) decoded = task_bases.at(task.native_variant)->region();
                 cached = regions.emplace(task.native_variant,std::move(decoded)).first;
             }
             const auto &region = *cached->second;

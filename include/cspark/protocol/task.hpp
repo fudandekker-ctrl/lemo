@@ -69,14 +69,16 @@ public:
     const NativeTaskFragment &fragment() const { return fragment_; }
     const std::string &encoded_fragment() const { return encoded_fragment_; }
     uint32_t required_protocol() const { return required_protocol_; }
+    const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
 private:
     TaskComputationBase(const TaskComputationBase &) = delete;
     TaskComputationBase &operator=(const TaskComputationBase &) = delete;
-    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol)
-        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol) {}
+    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region)
+        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)) {}
     NativeTaskFragment fragment_;
     std::string encoded_fragment_;
     uint32_t required_protocol_;
+    std::shared_ptr<const NativeTaskRegion> region_;
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
 };
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
