@@ -570,6 +570,7 @@ struct Scenario {
     std::string expected;
     bool ordered = false;
     NativePlanningOptions options;
+    std::string expected_error = {};
 };
 // One uncorrelated scalar filter under an ordinary grouping. The right input
 // is selected by the fixture, never by SQL text/table-name recognition.
@@ -670,6 +671,65 @@ void verify_fragment_local_ports(const TableCatalog &tables) {
         return encoded;
     });
     check(repeated,"fragment port fixture did not encode a materialized input");
+}
+
+void verify_cartesian_partitions(const NativeQuery &query,const TableCatalog &tables) {
+    namespace p=physical;
+    PhysicalBuildOptions build_options;build_options.buckets=3;
+    for(bool small:{false,true}) {
+        auto candidate=build_native_physical_query(query,tables,build_options);
+        for(const auto &entry:candidate.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
+            p::PhysicalEstimate estimate;estimate.bytes=small?1:100000000;
+            candidate.plan.set_estimate(entry.second->inputs()[1].producer,estimate);
+        }
+        candidate.plan=p::optimize_physical_plan(std::move(candidate.plan));
+        for(const auto &entry:candidate.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin)
+            check(dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second).parameters().cartesian!=small,"non-equi size selection ignored threshold");
+    }
+    auto build=build_native_physical_query(query,tables,build_options);
+    p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
+    build.plan=p::optimize_physical_plan(std::move(build.plan),options);
+    p::NodeId join_id;
+    for(const auto &entry:build.plan.plan().nodes()) if(entry.second->kind()==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
+        check(dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second).parameters().cartesian,"Cartesian not selected");join_id=entry.first;
+    }
+    check(bool(join_id),"missing Cartesian Join");
+    auto prepared=p::prepare_physical_plan(std::move(build.plan));
+    const auto &join=prepared.plan().node(join_id);
+    check(join.inputs()[0].domain==p::ConsumptionDomain::PerPartition && join.inputs()[1].domain==p::ConsumptionDomain::PerPartition,
+        "Cartesian retained replicated input");
+    check(prepared.properties().at({join_id,0}).partitioning.kind==p::PartitioningKind::Unknown,"Cartesian inherited streamed partitioner");
+    const auto split=[](const p::FixedSource &source) {
+        auto parts=p::fixed_source_partitions(source);
+        for(size_t i=0;i<parts.size();++i)parts[i].id=static_cast<uint32_t>(7+i*11);
+        return parts;
+    };
+    auto partitioned=p::lower_physical_partitions(prepared,split);
+    const auto left=partitioned.output(join.inputs()[0].producer).partitions;
+    const auto right=partitioned.output(join.inputs()[1].producer).partitions;
+    const p::OutputRef output{join_id,0};
+    check(partitioned.output(output).partitions.size()==left.size()*right.size(),"Cartesian lost partition pairs");
+    for(uint32_t i=0;i<left.size()*right.size();++i) {
+        check(partitioned.reads(output,join.inputs()[0].port,i).front().partition==left.at(i/right.size()),"Cartesian left mapping");
+        check(partitioned.reads(output,join.inputs()[1].port,i).front().partition==right.at(i%right.size()),"Cartesian right mapping");
+    }
+    const auto lowered=p::lower_physical_stages(prepared,partitioned,[&](const p::FragmentRequest &request){return encode_native_region(*build.session,request);});
+    validate_plan(lowered.execution);
+    const auto plan=expand_native_execution_regions_for_validation(lowered.execution);
+    const auto found=std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==53;});
+    check(found!=plan.stages.end() && found->tasks.size()==left.size()*right.size(),"Cartesian Task domain changed");
+    check(native_task_protocol(*found->native_fragment)==64,"Cartesian Task capability missing");
+    auto reject=[&](auto mutate,const char *message) {
+        auto bad=plan;auto &stage=*std::find_if(bad.stages.begin(),bad.stages.end(),[&](const auto &s){return s.id==found->id;});
+        mutate(stage);bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}check(rejected,message);
+    };
+    reject([](auto &stage){auto copy=stage.tasks.front();copy.id=9999;stage.tasks.push_back(copy);},"duplicate Cartesian pair accepted");
+    if(found->tasks.size()>1)reject([](auto &stage){stage.tasks.pop_back();},"missing Cartesian pair accepted");
+    reject([](auto &stage){stage.tasks.front().input_ports.front().kind=PartitionReadKind::Narrow;},"Cartesian accepted narrow read contract");
+    auto invalid_graph=partitioned.graph();invalid_graph.rdds.at(invalid_graph.outputs.at(output)).cartesian_inputs=false;
+    bool rejected=false;try{p::validate_physical_rdd_graph(prepared,invalid_graph);}catch(const std::exception &){rejected=true;}
+    check(rejected,"Cartesian accepted missing RDD marker");
+
 }
 
 void verify_partitioned_non_equi(const NativeQuery &query, const TableCatalog &tables) {
@@ -1621,7 +1681,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
             dynamic_cast<const p::ExchangeNode &>(gather).parameters().mode==p::ExchangeMode::Gather &&
             build.plan.plan().node(gather.inputs().front().producer.node).kind()==p::PhysicalNodeKind::RangeBounds &&
             dynamic_cast<const p::RangeBoundsNode &>(build.plan.plan().node(gather.inputs().front().producer.node)).parameters().phase==p::BoundsPhase::Partial,
-            "Range boundary construction gathers original rows instead of local extrema");
+            "Range boundary construction gathers original rows instead of local samples");
     }
     auto prepared = p::prepare_physical_plan(std::move(build.plan)); auto partitions = p::lower_physical_partitions(prepared);
     auto lowered=p::lower_physical_stages(prepared,partitions,[&](const p::FragmentRequest &request) {
@@ -1635,6 +1695,7 @@ void verify_range_computation_contracts(const TableCatalog &tables) {
             forged = request; forged.range->key_type_identity += ":forged"; reject(forged);
             forged = request; forged.range->keys[0].column_index = 99; reject(forged);
             forged = request; forged.range->data_port += 17; reject(forged);
+            forged = request; forged.range->sampled=!forged.range->sampled; reject(forged);
             forged = request; forged.selected_node.reset(); reject(forged);
         }
         auto encoded=encode_native_region(*build.session,request);
@@ -2884,7 +2945,7 @@ int main(int argc,char **argv) {
     const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
     if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "codec" &&
         pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
-        pipeline_group != "global-windows" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
+        pipeline_group != "global-windows" && pipeline_group != "global-window-positions" && pipeline_group != "global-window-halos" && pipeline_group != "global-window-dynamic-tails" && pipeline_group != "global-window-range-tails" && pipeline_group != "global-window-state-exclude" && pipeline_group != "global-window-ordered-states" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
         std::cerr << "unknown physical pipeline group\n"; return 1;
     }
@@ -2940,6 +3001,8 @@ int main(int argc,char **argv) {
                 if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
+                    verify_aggregate_hash_reuse(tables,root,first,second,db,left);
+                    verify_composite_join_execution(root,first,second,db);
                     verify_broadcast_hash_retention(tables,root,first,second,db,left);
                 } else if(group=="adaptive-skew") {
                     verify_runtime_skew(root,first,second,db);
@@ -2999,9 +3062,18 @@ int main(int argc,char **argv) {
         if (pipeline_group == "joins") scenarios = make_pipeline_joins_scenarios(tables,root,db,left,right);
         else if (pipeline_group == "ordering") {
             verify_range_batch_contracts(db);
+            verify_sampled_range_batch_contracts(db);
+            verify_sampled_range_phases();
             scenarios = make_pipeline_ordering_scenarios(tables,root,db,left,right);
         }
-        else if (pipeline_group == "global-windows") scenarios=make_pipeline_global_windows_scenarios(tables,left);
+        else if (pipeline_group == "global-window-state-exclude" || pipeline_group == "global-window-ordered-states")
+            scenarios=make_pipeline_global_window_state_frame_scenarios(tables,left,pipeline_group == "global-window-ordered-states");
+        else if (pipeline_group == "global-window-dynamic-tails" || pipeline_group == "global-window-range-tails")
+            scenarios=make_pipeline_global_window_tail_scenarios(tables,left,pipeline_group == "global-window-range-tails");
+        else if (pipeline_group == "global-window-halos")
+            scenarios=make_pipeline_global_window_halo_scenarios(tables,left);
+        else if (pipeline_group == "global-windows" || pipeline_group == "global-window-positions")
+            scenarios=make_pipeline_global_windows_scenarios(tables,left,pipeline_group == "global-window-positions");
         else if (pipeline_group == "aggregates") scenarios = make_pipeline_aggregates_scenarios(tables,root,left);
         else if (pipeline_group == "aggregate-states") scenarios = make_pipeline_aggregate_states_scenarios(tables,root,db,left);
         else if (pipeline_group == "aggregate-finalize") scenarios = make_pipeline_aggregate_finalize_scenarios(tables,root,left);
@@ -3018,8 +3090,16 @@ int main(int argc,char **argv) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
+                if(scenario.name=="cartesian_six_pairs") {
+                    const auto proof=expand_native_execution_regions_for_validation(plan);
+                    std::set<uint32_t> parents;
+                    for(const auto &stage:proof.stages) if(stage.native_fragment->format_version==53)
+                        for(const auto &input:stage.tasks.front().inputs) if(input.producer)parents.insert(input.producer->stage_id);
+                    check(!parents.empty(),"Cartesian recovery fixture has no selected parents");
+                    test::verify_exchange_reuse_recovery(proof,root/"cartesian-recovery",parents);
+                }
                 if (pipeline_group == "ordering") verify_task_boundary_codecs(plan);
-                if(pipeline_group=="global-windows")verify_global_window_plan(plan,scenario.name);
+                if(pipeline_group=="global-windows" || pipeline_group=="global-window-positions" || pipeline_group=="global-window-halos" || pipeline_group=="global-window-dynamic-tails" || pipeline_group=="global-window-range-tails" || pipeline_group=="global-window-state-exclude" || pipeline_group=="global-window-ordered-states")verify_global_window_plan(plan,scenario.name);
                 if(scenario.name.find("range_typed_")==0)
                     check(std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
                         return stage.native_fragment && stage.native_fragment->range &&
@@ -3029,6 +3109,17 @@ int main(int argc,char **argv) {
                     check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");
                 test::RegisteredCoordinator coordinator(root/scenario.name, {first.endpoint(),second.endpoint()});
+                if(!scenario.expected_error.empty()) {
+                    bool oracle_failed=false,product_failed=false;
+                    try{(void)rows(db,scenario.expected);}catch(const std::exception &error){
+                        oracle_failed=std::string(error.what()).find(scenario.expected_error)!=std::string::npos;
+                    }
+                    try{(void)coordinator.execute(plan);}catch(const std::exception &error){
+                        product_failed=std::string(error.what()).find(scenario.expected_error)!=std::string::npos;
+                    }
+                    check(oracle_failed && product_failed,scenario.name+": native frame error changed");
+                    std::cout << "PASS " << scenario.name << std::endl;continue;
+                }
                 const auto result = coordinator.execute(plan);
                 auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
                 auto expected = rows(db, scenario.expected);

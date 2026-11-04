@@ -60,7 +60,7 @@ void broadcast_selection_contract() {
     rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
 }
 // Owned descriptors only: no files, native planning session or master builder.
-p::DraftPhysicalPlan join_plan(p::JoinType type=p::JoinType::Inner) {
+p::DraftPhysicalPlan join_plan(p::JoinType type=p::JoinType::Inner, size_t key_count=1) {
     p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
     std::vector<p::InputPort> inputs;
     for (uint64_t id : {1,2}) {
@@ -87,6 +87,10 @@ p::DraftPhysicalPlan join_plan(p::JoinType type=p::JoinType::Inner) {
     key.right = {{p::NodeId(2),0},0,p::ValueId(2)}; spec.keys = {key};
     spec.hash = {"v2.0.0","duckdb_hash","unsigned_hash_modulo",
         {duckdb::LogicalType::BIGINT},{inputs[0].columns[0].comparison}};
+    for(size_t i=1;i<key_count;++i) {
+        spec.keys.push_back(key);spec.hash.key_types.push_back(spec.hash.key_types.front());
+        spec.hash.comparisons.push_back(spec.hash.comparisons.front());
+    }
     draft.add_node(std::make_unique<p::HashPartitionedJoinNode>(node,spec));
     p::ResultContract result;
     result.root = {p::NodeId(3),0}; result.columns = inputs[0].columns;
@@ -134,6 +138,13 @@ void hash_partitioning_selection_contract() {
         check(p::select_hash_partitioning_reuse(candidate.plan(),false).retained_outputs.empty(),
             "disabled Hash reuse selected preserved-side output");
     }
+    auto tuple=join_plan(p::JoinType::Inner,2);
+    const auto tuple_choice=p::select_hash_partitioning_reuse(tuple.plan());
+    check(tuple_choice.retained_outputs.empty() && tuple_choice.consumers.empty(),
+        "composite Join silently enabled tuple reuse");
+    const auto tuple_broadcast=p::optimize_physical_plan(tuple.clone());
+    check(tuple_broadcast.plan().node(p::NodeId(3)).kind()==p::PhysicalNodeKind::BroadcastJoin,
+        "composite Join lost automatic broadcast eligibility");
     auto broadcast = p::optimize_physical_plan(draft.clone());
     const auto &join=dynamic_cast<const p::BroadcastJoinNode &>(broadcast.plan().node(p::NodeId(3)));
     p::OutputProperties probe,build;

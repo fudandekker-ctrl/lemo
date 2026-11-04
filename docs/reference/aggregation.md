@@ -32,7 +32,7 @@ DISTINCT 先建立完整去重域。AVG 合并原生 count/sum 状态，不平�
 有序聚合或不支持的存储布局保持原完整组 Hash/Gather。只有分组键的普通 GROUP BY 使用局部分组后完整组归并，
 不虚构状态。Final 在一个原生管道中合并并最终化，无独立 Merge 物化边界。
 
-局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的固定标量状态直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。
+局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的已准入标量状态（含原生 VARCHAR/BLOB）直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。
 
 顶层 HUGEINT（含底层类型为 HUGEINT 的聚合状态）在 Task I/O 使用 UUID 作为内部固定 16 字节载体，按 Vector 引用交接；业务计算仍为 HUGEINT，不插入 SQL UUID cast 或自定义函数。UUID 仅描述文件中的存储布局，完整原生类型仍在 footer 逐文件校验，业务 UUID 不能冒充 HUGEINT。NULL 和选择向量随缓冲区保留。
 
@@ -91,3 +91,15 @@ FILTER 保留组域，只将满足谓词的行计入聚合；参数表达式的�
 聚合、HAVING 与状态降低的职责见[SQL 转换契约](sql-foundations.md#分组聚合与-filter)，不以历史实验的图形或版本限制当前实现。
 
 STRUCT 的源码依据为固定 DuckDB v2.0.0 的 `struct_vector.hpp/cpp`、`StructColumnWriter::Prepare/Write/FinalizeSchema`、`StructColumnReader::Read`、`vector_hash.cpp::StructLoopHash`，以及 `writer/write_struct.test` 和 `writer/parquet_empty_struct.test`。采用原生子列读写与父层 definition levels，不修改引擎内核。`StructLoopHash` 递归读取子列，因此 I/O 输出规范父 NULL 下的后代有效位；NULL STRUCT 与字段全部 NULL 的 STRUCT 可以 Hash 碰撞，但仍须保留不同的原生值。内部 Schema 增加受限递归描述，公共 Schema 继续拒绝该类型；见 [Task41](protocols/task.md#task41-internal-struct)。上述为源码依据，未执行上游测试；项目验证范围见原生状态路径及实际 runner 报告。
+
+VARCHAR/BLOB 状态准入复用原生列引用及字符串堆生命周期；BLOB 仅表示状态本身的原生二进制值，不提供通用 BLOB/LIST 状态信封。此次字符串 MIN/MAX 状态补充及顺序敏感窗口的源码依据、回退和未构建/未测试边界见[无界帧排除与有序状态](../work-items/native-global-window.md#无界聚合帧的排除与有序状态)。
+
+### 已有入口的标量状态布局核查
+
+BLOB MIN/MAX 的导出状态保持 BLOB 列类型，现与 VARCHAR 一样经过已有 `Vector::Reinterpret` 引用及完整状态身份元数据校验，不插入 CAST、传输函数或逐值编解码。资格仍先检查原生完整状态类型、combine 与成对 import/export 回调；本次只补底层 BLOB 列布局准入，不扩大公开函数、排序键或查询协议。状态导入、长二进制值分配及合并继续由 DuckDB 管理，失败、取消、重算仍使用既有 Task/Attempt 合同。
+
+源码依据为固定 DuckDB **v2.0.0** `src/function/aggregate/distributive/minmax.cpp::MinMaxStringState/GetMinMaxOperator/StringMinMaxBase::Combine/Finalize`：`StateString<StateReturnType>` 保留 BLOB 返回类型，按原生字符串物理布局处理二进制值，空状态忽略、目标未设置时复制源。另读取 `aggregate_state_serialization.cpp::DeserializeField` 的 PRIMITIVE/OWNED 字符串分配与 NULL 分支，以及 `minmax_export_state.test` 的 BLOB 类型、空输入、全 NULL、长值和所有类型导出/导入对照。采用原生状态列与所有权机制，未迁移内核实现或引入新恢复机制，未执行上游测试。
+
+逐项比对当前公开 `native_aggregate_contract`、`decode_duckdb_type` 与状态存储准入：整型、无符号整型、浮点、DECIMAL、BOOLEAN、DATE/TIME/TIMESTAMP/TIMESTAMPTZ、UUID、VARCHAR/BLOB 的标量列均已有对应分支；HUGEINT/UHUGEINT 与受支持 STRUCT 继续沿既有专用列路径。此静态比对未发现另一个已公开标量类型被同类白名单遗漏，不等于证明所有函数/类型绑定都提供可合并状态。INTERVAL、BIT、额外时间精度、LIST/MAP/ARRAY 不是当前公开标量入口，不在本次扩展；残留 DISTINCT、参数内排序缓冲及缺少回调的调用继续完整聚合。
+
+本次未构建、未运行测试。已扩充 `native_state_codec` 夹具，覆盖 BLOB MIN/MAX 的内嵌 NUL、非 UTF-8、非内联长值、NULL/全 NULL/空输入、生产者销毁后跨实例恢复和 BLOB/VARCHAR 身份混用拒绝；这些是待执行场景，尚无本次运行证据，也没有性能结论。

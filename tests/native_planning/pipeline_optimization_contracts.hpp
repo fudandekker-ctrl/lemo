@@ -1,3 +1,70 @@
+// Ordinary one-key aggregate output can feed the same-key Hash Join directly.
+void verify_aggregate_hash_reuse(const TableCatalog &tables,const fs::path &root,
+    WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
+    namespace p=physical;
+    for(bool states:{false,true}) for(unsigned shape=0;shape<3;++shape) {
+        const bool aliases=shape==1,computed=shape==2;
+        auto query=test::join_query_fixture(tables,"l","r",NativeJoinKind::Inner,aliases);
+        auto joined=query.native_blocks.front();
+        auto aggregate=test::scan_query_fixture("l",tables.at("l")).native_blocks.front();
+        const auto key=bind_column(1,aggregate.inputs.front().alias,aggregate.inputs.front().schema,"k");
+        aggregate.aggregation=true;aggregate.groups={key};aggregate.aggregates={{"count_star",{}, {}}};
+        const std::string name=aliases?"renamed_key":"k";
+        aggregate.projections={{name,key},{"n",test::aggregate_reference({},1,false)}};
+        aggregate.output_schema={{1,name,{},true},{2,"n",{},false}};
+        joined.inputs.front()={0,1,"g",aggregate.output_schema};
+        const auto group_key=bind_column(1,"g",aggregate.output_schema,name);
+        const auto count=bind_column(1,"g",aggregate.output_schema,"n");
+        const auto right_key=bind_column(2,joined.inputs[1].alias,joined.inputs[1].schema,"k");
+        const auto value=bind_column(2,joined.inputs[1].alias,joined.inputs[1].schema,"v");
+        const auto join_key=computed?arithmetic_expression(ExpressionKind::Add,group_key,integer_expression(1)):group_key;
+        joined.joins.back().condition=test::join_key_fixture(join_key,right_key,aliases);
+        joined.projections={{"k",group_key},{"n",count},{"v",value}};
+        joined.output_schema={{1,"k",{},true},{2,"n",{},false},{3,"v",{},true}};
+        query.native_blocks={aggregate,joined};query.native_root=2;
+        const auto right="read_parquet("+sql_string(tables.at("r").files.front().string())+")";
+        const auto sql="SELECT g.k,g.n,r.v FROM (SELECT k,count(*) n FROM "+left+" GROUP BY k) g JOIN "+right+
+            " r ON "+std::string(computed?"g.k+1":"g.k")+(aliases?" IS NOT DISTINCT FROM ":"=")+"r.k";
+        auto expected=rows(db,sql);std::sort(expected.begin(),expected.end());
+        size_t previous_exchanges=0;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.auto_broadcast=false;options.state_aggregates=states;
+            options.reuse_hash_partitioning=enabled;options.exchange_reuse=false;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            const auto proof=expand_native_execution_regions_for_validation(plan);
+            size_t exchanges=0;bool lineage=false;
+            for(const auto &stage:plan.stages)exchanges+=stage.exchanges.size();
+            for(const auto &stage:proof.stages)lineage|=stage.native_fragment->format_version==54;
+            if(!enabled)previous_exchanges=exchanges;
+            else if(computed) check(exchanges==previous_exchanges && !lineage,"computed Join key incorrectly inherited aggregate Hash");
+            else check(exchanges+1==previous_exchanges && lineage,"aggregate output retained a redundant Hash Exchange");
+            check(enabled || !lineage,"disabled reuse emitted aggregate lineage");
+            const auto label="aggregate-hash-"+std::to_string(states)+"-"+std::to_string(shape)+"-"+std::to_string(enabled);
+            test::RegisteredCoordinator coordinator(root/label,{first.endpoint(),second.endpoint()});
+            const auto output=coordinator.execute(plan);
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");std::sort(actual.begin(),actual.end());
+            check(actual==expected,"aggregate Hash reuse changed NULL/duplicate/alias result");
+            if(enabled && !computed) {
+                const auto found=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==54;});
+                check(found!=proof.stages.end(),"missing aggregate proof stage");
+                const auto &fragment=*found->native_fragment;
+                check(native_task_protocol(fragment)==65,"aggregate proof lost Task65");
+                const auto wire=encode_plan(plan,"aggregate-proof");
+                (void)decode_plan(wire,"aggregate-proof");
+                auto reject=[&](auto mutate,const char *message) {
+                    auto bad=proof;auto &stage=*std::find_if(bad.stages.begin(),bad.stages.end(),[&](const auto &stage){return stage.id==found->id;});
+                    mutate(stage);bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}check(rejected,message);
+                };
+                reject([](auto &stage){stage.native_fragment->output_lineage.clear();},"aggregate accepted missing output proof");
+                reject([](auto &stage){stage.tasks.front().partition_id=999;},"aggregate accepted foreign bucket identity");
+                if(found->tasks.size()>1)reject([](auto &stage){stage.tasks.pop_back();},"aggregate accepted missing bucket owner");
+            }
+        }
+    }
+}
+
 // Included inside the physical pipeline fixture namespace.
 void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
@@ -55,6 +122,88 @@ void verify_exchange_reuse_execution(TableCatalog tables, const fs::path &root,
         }
     }
 }
+void verify_composite_join_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto a=root/"tuple-left-a.parquet",b=root/"tuple-left-b.parquet",r=root/"tuple-right.parquet";
+    const std::string l="SELECT 1::BIGINT k,('v'||(i%8)::VARCHAR)::VARCHAR v,i::BIGINT p FROM range(24) t(i) "
+        "UNION ALL SELECT 1,'v1',1 UNION ALL SELECT NULL,'v0',3 UNION ALL SELECT 1,NULL,4";
+    const std::string right_values="SELECT 1::BIGINT k,('v'||i::VARCHAR)::VARCHAR v,(i+12)::BIGINT p FROM range(8) t(i) "
+        "UNION ALL SELECT 1,'v1',31 UNION ALL SELECT NULL,'v0',3 UNION ALL SELECT 1,NULL,9";
+    for(const auto &entry:std::vector<std::pair<fs::path,std::string>>{{a,"SELECT * FROM ("+l+") q WHERE p<12"},
+            {b,"SELECT * FROM ("+l+") q WHERE p>=12"},{r,right_values}})
+        db.query("COPY ("+entry.second+") TO "+sql_string(entry.first.string())+" (FORMAT PARQUET)");
+    TableCatalog tables{{"l",discover_parquet_table({a,b})},{"r",discover_parquet_table({r})}};
+    const auto left="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
+    const auto right="read_parquet("+sql_string(r.string())+")";
+    for(const auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full})
+        for(bool broadcast:{false,true}) for(bool reuse:{false,true}) for(bool computed:{false,true}) {
+            if(broadcast && (kind==NativeJoinKind::Right || kind==NativeJoinKind::Full))continue;
+            auto query=test::join_query_fixture(tables,"l","r",kind);
+            auto &condition=query.native_blocks.front().joins.back().condition;
+            const auto key=[&](uint32_t side,const std::string &name)->Expression {
+                auto column=test::query_column(query,side,name);
+                if(!computed)return column;
+                if(name=="v")return scalar_expression("lower",{column});
+                return std::make_shared<const BoundExpression>(BoundExpression{
+                    ExpressionKind::Coalesce,column->type,false,0,0,{},{},0,{column,integer_expression(-1)}});
+            };
+            condition=boolean_expression(ExpressionKind::And,{
+                comparison_expression("=",key(1,"k"),key(2,"k")),
+                comparison_expression("=",key(1,"v"),key(2,"v")),
+                comparison_expression("<=",test::query_column(query,1,"p"),test::query_column(query,2,"p"))});
+            test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"v",test::query_column(query,1,"v")},
+                {"lp",test::query_column(query,1,"p")},{"rp",test::query_column(query,2,"p")}});
+            NativePlanningOptions options;options.auto_broadcast=false;options.exchange_reuse=false;options.reuse_hash_partitioning=reuse;
+            options.join_strategy=broadcast?JoinStrategy::BroadcastRight:JoinStrategy::Shuffle;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            const auto plan=compile_native_query(query,tables,3,options);
+            size_t hashes=0,broadcasts=0;
+            for(const auto &stage:plan.stages)for(const auto &exchange:stage.exchanges) {
+                if(exchange.kind==ExchangeKind::Hash) {
+                    ++hashes;check(exchange.hash_fields().size()==2,"composite Join did not route both keys");
+                }
+                broadcasts+=exchange.kind==ExchangeKind::Broadcast;
+            }
+            check(broadcast?(broadcasts==1 && hashes==0):(hashes==2 && broadcasts==0),
+                "composite Join strategy ignored broadcast/Shuffle policy");
+            if(!broadcast && !reuse && !computed && kind==NativeJoinKind::Inner) {
+                auto missing=expand_native_execution_regions_for_validation(plan);bool changed=false;
+                for(auto &stage:missing.stages) {
+                    if(stage.exchanges.empty())continue;
+                    auto &exchange=stage.exchanges.front();
+                    if(exchange.kind!=ExchangeKind::Hash)continue;
+                    exchange.key_fields.pop_back();
+                    for(auto &task:stage.tasks)for(auto &port:task.output_ports)
+                        if(port.port==exchange.port)port.key_fields=exchange.key_fields;
+                    changed=true;break;
+                }
+                bool rejected=false;try{validate_plan(missing);}catch(const std::exception &){rejected=true;}
+                check(changed && rejected,"plan accepted an incomplete composite Shuffle tuple");
+            }
+            const auto expanded=expand_native_execution_regions_for_validation(plan);bool checked=false;
+            for(const auto &stage:expanded.stages)if(stage.native_fragment->format_version==51) {
+                check(stage.native_fragment->partitioning.keys.size()==4,"composite Join wire tuple width");
+                auto forged=*stage.native_fragment;const auto width=forged.partitioning.keys.size()/2;
+                std::swap(forged.partitioning.keys[width],forged.partitioning.keys[width+1]);
+                duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);bool rejected=false;
+                try{(void)restore_native_task_plan(connection,forged);}catch(const std::exception &){rejected=true;}
+                check(rejected,"Worker accepted composite tuple permutation");checked=true;
+            }
+            check(checked,"composite Join lost format51 proof");
+            const auto name="composite-join-"+std::to_string(static_cast<int>(kind))+std::to_string(broadcast)+std::to_string(reuse)+std::to_string(computed);
+            test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+            const auto output=coordinator.execute(decode_plan(encode_plan(plan,name),name));
+            const std::string join=kind==NativeJoinKind::Left?"LEFT":kind==NativeJoinKind::Right?"RIGHT":kind==NativeJoinKind::Full?"FULL":"INNER";
+            const std::string predicate=computed?
+                "coalesce(l.k,-1)=coalesce(r.k,-1) AND lower(l.v)=lower(r.v)":"l.k=r.k AND l.v=r.v";
+            auto expected=rows(db,"SELECT l.k,l.v,l.p,r.p FROM "+left+" l "+join+" JOIN "+right+
+                " r ON "+predicate+" AND l.p<=r.p");
+            auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+")");
+            std::sort(expected.begin(),expected.end());std::sort(actual.begin(),actual.end());
+            check(actual==expected,"composite Join changed distributed residual/NULL/duplicate semantics");
+        }
+}
+
 void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     namespace p=physical;

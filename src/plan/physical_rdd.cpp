@@ -131,6 +131,12 @@ std::vector<PhysicalPartitionRead> physical_partition_reads(
     require(found != child.inputs.end(), "unknown input port");
     const auto &parent = graph.rdds.at(found->parent);
     if (found->kind == DependencyKind::Narrow) {
+        if(child.cartesian_inputs) {
+            require(child.inputs.size()==2,"Cartesian input arity");
+            const auto width=graph.rdds.at(child.inputs[1].parent).partitions.size();
+            const auto ordinal=found==child.inputs.begin()?partition/width:partition%width;
+            return {{parent.partitions.at(ordinal),{}}};
+        }
         if (found->replicated_input) {
             require(parent.partitions == std::vector<uint32_t>{0}, "replicated input has an incomplete logical domain");
             return {{0, {}}};
@@ -177,6 +183,8 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         const auto &rdd = entry.second;
         require(bool(rdd.id) && rdd.id == entry.first && graph.outputs.at(rdd.output) == rdd.id, "RDD/output identity mismatch");
         const auto &node = plan.node(rdd.output.node);
+        require(rdd.cartesian_inputs==(node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin &&
+            dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().cartesian),"Cartesian domain marker differs");
         require(rdd.concatenated_inputs == (node.kind() == PhysicalNodeKind::UnionAll && !shared_union_partition_domain(prepared,graph,node)),
             "concatenated domain marker differs from physical kind");
         require(rdd.partition_local_union==(node.kind()==PhysicalNodeKind::UnionAll && !rdd.concatenated_inputs),
@@ -221,7 +229,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
             const bool replicated = (node.kind()==PhysicalNodeKind::GlobalRank && dynamic_cast<const GlobalRankNode &>(node).parameters().role==GlobalRankPhase::Apply && dependency.port==node.inputs()[1].port) || (node.kind() == PhysicalNodeKind::Offset &&
                 dynamic_cast<const OffsetNode &>(node).parameters().role == OffsetPhase::Apply && dependency.port == node.inputs()[1].port) || (node.kind() == PhysicalNodeKind::BroadcastJoin &&
                 dependency.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port) ||
-                (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin &&
+                (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin && !rdd.cartesian_inputs &&
                 dependency.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port) ||
                 (node.kind() == PhysicalNodeKind::RangeRoute && dependency.port == node.inputs()[1].port) ||
                 (node.kind()==PhysicalNodeKind::ClosedSubquery &&
@@ -256,7 +264,13 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
             } else {
                 require(dependency.kind == DependencyKind::Narrow && !dependency.exchange,
                     "non-Exchange node introduced a wide dependency");
-                if (replicated) {
+                if (rdd.cartesian_inputs) {
+                    const uint64_t count=uint64_t(graph.rdds.at(rdd.inputs[0].parent).partitions.size())*
+                        graph.rdds.at(rdd.inputs[1].parent).partitions.size();
+                    require(count && count<=10000,"Cartesian partition count limit");
+                    std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
+                    require(rdd.partitions==domain,"Cartesian pair coverage differs");
+                } else if (replicated) {
                     require(parent.partitions == std::vector<uint32_t>{0}, "Broadcast build domain is incomplete");
                 } else if (node.kind() == PhysicalNodeKind::UnionAll && rdd.concatenated_inputs) {
                     size_t count = 0;

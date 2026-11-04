@@ -397,6 +397,15 @@ void distribution_contracts() {
             "MARK Join loses cross-partition NULL semantics");
     }
     require(marked, "MARK fixture did not retain native MARK Join");
+    for(const auto &sql:{
+        "SELECT count(*) OVER (PARTITION BY wide) FROM (SELECT CAST(k AS HUGEINT) wide FROM cspark_fragment_input_1()) x",
+        "SELECT DISTINCT CAST(k AS HUGEINT) FROM cspark_fragment_input_1()",
+        "SELECT CAST(k AS HUGEINT) FROM cspark_fragment_input_1() EXCEPT ALL SELECT CAST(k AS HUGEINT) FROM cspark_fragment_input_2()"}) {
+        auto declined=cspark::plan_native_query(connection,parse(connection,sql));
+        for(const auto &entry:cspark::native_distribution_requirements(*declined.root,3))
+            for(const auto &child:entry.children)
+                require(child.kind!=K::Hash,"unsupported-only group keys acquired Hash routing");
+    }
     execute(connection, "PRAGMA enable_optimizer");
     auto plan = cspark::plan_native_query(connection, parse(connection,
         "SELECT x.v" + from + "JOIN" + right + "x.k=y.k ORDER BY x.v LIMIT 5"));
@@ -409,6 +418,64 @@ void distribution_contracts() {
     require(hash == 2 && single > 0, "optimized Join/global limit requirements missing");
     fails([&] { cspark::native_distribution_requirements(*plan.root, 0); }, "bucket count");
     fails([&] { cspark::native_distribution_requirements(*plan.root, 4097); }, "bucket count");
+}
+
+void composite_join_contracts() {
+    using namespace cspark;
+    for(unsigned kind:{0u,1u,2u,3u}) for(bool null_safe:{false,true}) for(bool repeated:{false,true}) {
+        d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+        execute(owner,"PRAGMA disable_optimizer");
+        NativeTaskSource left{1,"tuple-left",{{1,"k",{TypeKind::BigInt},true},
+            {2,"v",{TypeKind::Varchar},true},{3,"p",{TypeKind::BigInt},true}}};
+        auto right=left;right.port=2;right.identity="tuple-right";
+        for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
+        const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
+        const std::string join=kind==1?" LEFT JOIN ":kind==2?" RIGHT JOIN ":kind==3?" FULL JOIN ":" JOIN ";
+        const auto condition="a.k=b.k AND a.v"+equality+"b.v AND a.p<=b.p"+(repeated?" AND a.k=b.p":"");
+        auto graph=plan_native_query(owner,parse(owner,"SELECT a.k,a.v,a.p AS lp,b.p AS rp FROM cspark_fragment_input_1() a"+
+            join+"cspark_fragment_input_2() b ON "+condition));
+        const auto fragment=serialize_native_composite_join_fragment(owner,graph);
+        require(fragment.composite_join_keys && fragment.partitioning->keys.size()==(repeated?6u:4u),
+            "composite Join lost ordered key tuples");
+        const auto legacy=serialize_native_fragment(owner,graph);
+        require(legacy.partitioning->keys.size()==2,"legacy Join format silently changed key interpretation");
+        const auto sources=native_fragment_sources(*graph.root);
+        for(const auto &source:sources)register_native_fragment_source(receiver,source);
+        const std::string l="SELECT * FROM (VALUES (1::BIGINT,'x',2::BIGINT),(1,'y',3),(1,NULL,4),(1,'x',2),(NULL,'x',5)) t(k,v,p)";
+        const std::string r="SELECT * FROM (VALUES (1::BIGINT,'x',2::BIGINT),(1,'x',7),(1,'y',1),(1,NULL,9),(NULL,'x',10)) t(k,v,p)";
+        const auto inputs=[&]{std::vector<NativeFragmentInput> values;for(const auto &source:sources)
+            values.push_back({source,query(receiver,source.port==1?l:r)});return values;};
+        const auto run=[&](const NativeFragment &value){auto root=restore_native_fragment(receiver,value,inputs());
+            auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            auto values=collect(*result);std::sort(values.begin(),values.end());return values;};
+        auto expected=collect(*receiver.Query("SELECT a.k,a.v,a.p,b.p FROM ("+l+") a"+join+"("+r+") b ON "+condition));
+        std::sort(expected.begin(),expected.end());
+        require(run(fragment)==expected,"composite Join changed NULL/residual/duplicate bag");
+        if(kind!=3) {
+            const auto roles=kind==2?NativeBroadcastJoin{1,2}:NativeBroadcastJoin{2,1};
+            const auto broadcast=serialize_native_composite_join_fragment(owner,graph,roles);
+            require(run(broadcast)==expected,"composite Broadcast Join changed bag");
+        }
+        auto wrong=fragment;wrong.composite_join_keys=false;
+        fails([&]{(void)run(wrong);},"Join capability mismatch");
+        const auto width=fragment.partitioning->keys.size()/2;
+        wrong=fragment;std::swap(wrong.partitioning->keys[width],wrong.partitioning->keys[width+1]);
+        fails([&]{(void)run(wrong);},"partition contract mismatch");
+        wrong=fragment;wrong.partitioning->keys.pop_back();
+        fails([&]{(void)run(wrong);},"partition contract mismatch");
+        auto output_schema=native_intermediate_schema(graph.types);
+        for(size_t i=0;i<output_schema.size();++i)output_schema[i].name=fragment.names[i];
+        auto wire=native_task_fragment(fragment,{left,right},std::move(output_schema));
+        require(wire.format_version==51 && native_task_protocol(wire)==62,"composite tuple lost Task62 gate");
+        const auto encoded=encode_native_task_fragment(wire);
+        require(encode_native_task_fragment(decode_native_task_fragment(encoded))==encoded,"composite tuple wire roundtrip");
+        auto forged=wire;std::swap(forged.partitioning.keys[width],forged.partitioning.keys[width+1]);
+        fails([&]{validate_native_task_fragment(forged);},"tuple position/type mismatch");
+        forged=wire;forged.format_version=17;
+        fails([&]{validate_native_task_fragment(forged);},"key count");
+        forged=wire;forged.partitioning.keys[width].port=1;
+        fails([&]{validate_native_task_fragment(forged);},"tuple sides overlap");
+    }
 }
 
 void preserved_join_lineage_contracts() {
@@ -712,9 +779,9 @@ void set_partition_contracts() {
     NativeTaskSource left{1,"set-left",fields},right{2,"set-right",fields};
     register_native_fragment_source(owner,native_source_definition(left));
     register_native_fragment_source(owner,native_source_definition(right));
-    for(const auto &operation:{"EXCEPT","EXCEPT ALL","INTERSECT","INTERSECT ALL"}) for(bool codec:{false,true}) {
+    for(const auto &operation:{"EXCEPT","EXCEPT ALL","INTERSECT","INTERSECT ALL"}) for(unsigned layout:{0u,1u,2u}) {
         d::Parser parser(*owner.context);
-        const std::string projection=codec?"k,CAST(v AS HUGEINT) AS v":"k,v";
+        const std::string projection=layout==2?"CAST(k AS HUGEINT) AS k,v":layout==1?"k,CAST(v AS HUGEINT) AS v":"k,v";
         parser.ParseQuery("SELECT "+projection+" FROM "+native_source_function(1)+"() "+operation+" SELECT "+projection+" FROM "+native_source_function(2)+"()");
         auto plan=plan_native_query(owner,std::move(parser.statements[0]));
         // Binding DISTINCT set operations introduces an outer deduplication.
@@ -732,7 +799,9 @@ void set_partition_contracts() {
         require(task.format_version==30 && task.partitioning.scope==NativePartitionScope::HashSet,
             "Set operation lost its two-sided distribution proof");
         (void)restore_native_task_plan(receiver,task);
-        auto wrong=task;for(auto &key:wrong.partitioning.keys)key.field=9;
+        for(const auto &key:task.partitioning.keys)
+            require(key.field==(layout==2?9u:7u),"Set did not select the first legal tuple field");
+        auto wrong=task;for(auto &key:wrong.partitioning.keys)key.field=layout==2?7:9;
         fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
         auto old=task;old.format_version=11;
         fails([&]{validate_native_task_fragment(old);},"HashSet requires format30");
@@ -750,6 +819,25 @@ void set_partition_contracts() {
     (void)restore_native_task_plan(receiver,task);
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"format30 requires");
+    for(bool ordered:{false,true}) {
+        const auto sql=std::string("SELECT DISTINCT ")+(ordered?"ON (k,v) ":"")+
+            "k,v FROM (SELECT CAST(k AS HUGEINT) AS k,v FROM "+native_source_function(1)+"()) x";
+        auto later=plan_native_query(owner,parse(owner,sql));
+        const auto encoded=ordered?serialize_native_ordered_distinct_fragment(owner,later):serialize_native_fragment(owner,later);
+        require(encoded.partitioning && encoded.partitioning->scope==NativePartitionScope::HashDistinct &&
+            encoded.partitioning->keys.size()==1 && encoded.partitioning->keys[0].field==1,
+            "Distinct did not select its later legal target");
+        auto later_types=later.types;
+        for(auto &type:later_types)type=native_boundary_storage_type(type);
+        auto later_schema=native_intermediate_schema(later_types);
+        for(size_t i=0;i<later_schema.size();++i)later_schema[i].name=encoded.names.at(i);
+        const auto later_task=native_task_fragment(encoded,{left},later_schema);
+        require(later_task.format_version==(ordered?36u:30u),"codec Distinct changed ordered selection capability");
+        (void)restore_native_task_plan(receiver,later_task);
+        auto forged=later_task;forged.partitioning.keys.front().field=7;
+        fails([&]{(void)restore_native_task_plan(receiver,forged);},"partition contract mismatch");
+    }
+
 }
 void codec_window_contracts() {
     using namespace cspark;
@@ -772,7 +860,57 @@ void codec_window_contracts() {
     fails([&]{validate_native_task_fragment(legacy);},"window graph requires");
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"format29 requires");
+    auto later=plan_native_query(owner,parse(owner,
+        "SELECT SUM(v) OVER (PARTITION BY wide,v ORDER BY k) AS total FROM "
+        "(SELECT k,CAST(k AS HUGEINT) AS wide,v FROM "+native_source_function(1)+"()) x"));
+    const auto encoded=serialize_native_fragment(owner,later);
+    require(encoded.partitioning && encoded.partitioning->scope==NativePartitionScope::HashWindow &&
+        encoded.partitioning->keys.size()==1 && encoded.partitioning->keys[0].field==1,
+        "Window did not select its later legal partition key");
+    auto later_task=native_task_fragment(encoded,{source},schema);
+    (void)restore_native_task_plan(receiver,later_task);
+    auto wrong_later=later_task;wrong_later.partitioning.keys.front().field=7;
+    fails([&]{(void)restore_native_task_plan(receiver,wrong_later);},"partition contract mismatch");
+
 }
+void aggregate_lineage_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"aggregate-lineage",{{7,"k",{},true},{9,"v",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    for(bool wide:{false,true}) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT k AS renamed,"+std::string(wide?"sum(v)":"count(*)")+
+            " AS total FROM "+native_source_function(1)+"() GROUP BY k"));
+        auto fragment=serialize_native_fragment(owner,plan);attach_native_aggregate_lineage(fragment,plan);
+        require(fragment.output_lineage.size()==1 && fragment.output_lineage.front().output==0 &&
+            fragment.output_lineage.front().source.field==0,"aggregate proof included a computed aggregate output");
+        auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
+        auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
+        const auto task=native_task_fragment(fragment,{source},schema);
+        require(task.format_version==54 && native_task_protocol(task)==65,"aggregate output proof capability missing");
+        const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
+        (void)restore_native_task_plan(receiver,decoded);
+        auto wrong=task;wrong.partitioning.keys.front().field=9;wrong.output_lineage.front().source.field=9;
+        fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+        if(!wide) {
+            wrong=task;wrong.output_lineage.front().output=2;
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native output lineage differs");
+        }
+        wrong=task;wrong.format_version=wide?28:21;
+        fails([&]{validate_native_task_fragment(wrong);},"native lineage scope");
+    }
+    for(const auto &sql:{"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v",
+                        "SELECT k,count(*) n FROM "+native_source_function(1)+"() GROUP BY GROUPING SETS ((k),())"}) {
+        auto unsupported=plan_native_query(owner,parse(owner,sql));
+        auto encoded=serialize_native_fragment(owner,unsupported);
+        bool rejected=false;try{attach_native_aggregate_lineage(encoded,unsupported);}catch(const std::exception &){rejected=true;}
+        require(rejected,"aggregate proof admitted multi-key or synthetic NULL groups");
+    }
+    auto local=plan_native_query(owner,parse(owner,"SELECT k FROM "+native_source_function(1)+"()"));
+    auto fragment=serialize_native_fragment(owner,local);
+    fails([&]{attach_native_aggregate_lineage(fragment,local);},"requires ordinary grouped aggregate");
+}
+
 void codec_lineage_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr), remote(nullptr);
@@ -944,6 +1082,8 @@ int main() {
         distribution_contracts();
         join_key_capability_contracts();
         preserved_join_lineage_contracts();
+        composite_join_contracts();
+        aggregate_lineage_contracts();
         codec_lineage_contracts();
         codec_window_contracts();
         codec_topn_contracts();

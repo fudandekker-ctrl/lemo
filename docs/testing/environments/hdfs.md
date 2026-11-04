@@ -10,14 +10,9 @@
 d99a36c499d445152bb097531b3746d2bb4130c801d50fffa93aff63a13b43db135d06d636f9aaf6fcae5ebb882a069bd07ce53ade8edb66cff37b839049a2d9
 ```
 
-在 Linux 中运行（各依赖路径按环境替换）：
+旧独立 CLI 验证脚本已随入口退役，当前没有等价的常驻 master 真实服务自动化入口。已有 `hdfs_bridge` 场景由 runner 选择：先 `python3 scripts/run_tests.py --tests hdfs_bridge --list`，再按[统一阶段](../runner.md)准备与执行；它不等于真实 HDFS 端到端验收。
 
-旧独立 CLI 验证脚本已随入口退役；当前没有等价的常驻 master 真实服务自动化命令。应通过测试 runner 选择现有 provider/传输用例，不能将其视为真实服务端到端验收。
-
-输出目录必须不存在。脚本只格式化这个新目录中的私有 NameNode，使用随机回环端口，不连接既有 HDFS。按 [Apache 单机配置](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-common/SingleCluster.html) 的独立进程模式启动服务；使用 simple 身份与单副本。退出时只停止自己启动的进程，保留配置、服务日志、命令记录、数据和 `report.json`。脚本清除自身子进程的 HTTP 代理变量，防止本地服务流量经过外部代理。
-
-虚拟机的构建及验证目录应放在持久用户目录；`/tmp` 可能在重启时清理。实际目录由本次部署指定并记录。
-
+手工真实服务试验应使用尚不存在的私有数据目录、独立端口和持久工作目录。按 [Apache 单机配置](https://hadoop.apache.org/docs/r3.4.2/hadoop-project-dist/hadoop-common/SingleCluster.html) 部署 NameNode/DataNode；只格式化明确归该试验所有的新目录，只清理自有进程。记录服务版本、配置、引擎制品、访问日志和结果，不将旧脚本的退出码或产物格式描述为当前保证。
 
 ## 判断结果
 

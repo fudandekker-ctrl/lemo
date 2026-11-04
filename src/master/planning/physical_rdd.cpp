@@ -28,6 +28,8 @@ struct LowerContext : VisitContext {
         PhysicalRDD rdd; rdd.id = RddId(next_rdd++); rdd.output = {node.id(), output.port}; rdd.dataset = output.dataset;
         rdd.concatenated_inputs = node.kind() == PhysicalNodeKind::UnionAll &&
             !shared_union_partition_domain(prepared,graph,node);
+        rdd.cartesian_inputs=node.kind()==PhysicalNodeKind::PartitionedNestedLoopJoin &&
+            dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().cartesian;
         rdd.partition_local_union = node.kind()==PhysicalNodeKind::UnionAll && !rdd.concatenated_inputs;
         rdd.partitions = std::move(domain); rdd.source = source; rdd.source_partitions = std::move(splits);
         for (const auto &input : node.inputs()) {
@@ -37,7 +39,7 @@ struct LowerContext : VisitContext {
             if (node.kind() == PhysicalNodeKind::BroadcastJoin)
                 dependency.replicated_input = input.port == dynamic_cast<const BroadcastJoinNode &>(node).parameters().build_port;
             if (node.kind() == PhysicalNodeKind::PartitionedNestedLoopJoin)
-                dependency.replicated_input = input.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port;
+                dependency.replicated_input = !rdd.cartesian_inputs && input.port == dynamic_cast<const PartitionedNestedLoopJoinNode &>(node).parameters().replicated_port;
             if(node.kind()==PhysicalNodeKind::ClosedSubquery) {
                 const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(node).parameters();
                 dependency.replicated_input=spec.stream_port && input.port!=*spec.stream_port;
@@ -192,6 +194,12 @@ public:
     void visit(const PartitionedNestedLoopJoinNode &node, VisitContext &context) override {
         auto &c = get(context);
         const auto &spec=node.parameters();
+        if(spec.cartesian) {
+            const uint64_t count=uint64_t(c.parent(node,0).partitions.size())*c.parent(node,1).partitions.size();
+            require(count && count<=10000,"Cartesian partition pair count exceeds 10000");
+            std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
+            c.add(node,std::move(domain));return;
+        }
         const size_t stream=node.inputs()[0].port==spec.stream_port?0:1, replica=1-stream;
         require(c.parent(node,replica).partitions==std::vector<uint32_t>{0},"non-equi replica domain is incomplete");
         c.add(node,c.parent(node,stream).partitions);

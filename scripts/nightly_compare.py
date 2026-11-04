@@ -76,3 +76,46 @@ def assemble(directory, config):
     report={'status':'complete','main_commit':config['main_commit'],'source_sha256':config['source_sha256'],'groups':{'tpcds_sf10':items}}
     (directory/'comparison.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     return report
+
+
+def assemble_cspark_once(directory, config):
+    """A reduced observation, deliberately separate from the nightly schema/history."""
+    directory = Path(directory)
+    read = lambda p: json.loads(p.read_text())
+    items = []
+    for q in range(1, 100):
+        prefix = 'q%d-r0' % q
+        timing = read(directory/'results'/(prefix+'-timing.json'))
+        reference = read(directory/'oracle'/('q%d.json' % q))
+        check = {'status': 'not_compared', 'comparison_ok': False}
+        if timing['status'] == 'succeeded' and reference['status'] == 'succeeded':
+            try:
+                actual = read(directory/'results'/(prefix+'-actual.json'))
+                types = reference['types']
+                check.update(compare(normalize(actual, types, True),
+                    normalize(reference['rows'], types, True),
+                    reference.get('ordered', True), reference.get('order_keys')))
+                payload = bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
+                offset, oids = 2, []
+                for _ in range(struct.unpack_from('!H', payload)[0]):
+                    offset = payload.index(b'\0', offset) + 1
+                    oids.append(struct.unpack_from('!I', payload, offset+6)[0])
+                    offset += 18
+                check['comparison_ok'] &= len(oids) == len(types) and all(t != 'DOUBLE' or oid == 701 for t, oid in zip(types, oids))
+                check['status'] = 'compared'
+                if not check['comparison_ok']:
+                    check['first_rows'] = {'actual': actual[:3], 'reference': reference['rows'][:3]}
+            except (ValueError, OSError, IndexError, struct.error) as error:
+                check.update(status='comparison_error', error=str(error), comparison_ok=False)
+        items.append({'query': q, 'cspark': timing, 'oracle_status': reference['status'],
+                      'oracle_error': reference.get('error'), 'check': check})
+    report = {'status': 'complete', 'mode': 'cspark-single-round',
+              'main_commit': config['main_commit'], 'source_sha256': config['source_sha256'],
+              'scale': 10, 'engines': ['cspark'], 'rounds': [0], 'warmup': False,
+              'succeeded': sum(x['cspark']['status'] == 'succeeded' for x in items),
+              'oracle_matched': sum(x['check']['comparison_ok'] for x in items),
+              'queries': items}
+    (directory/'cspark-single-round.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
+    from nightly_report import preview_cspark_once
+    preview_cspark_once(directory, config['spark_baseline'])
+    return report

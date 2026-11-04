@@ -8,6 +8,11 @@
 #include <algorithm>
 
 namespace cspark {
+// Only sampled Range leaves need the larger bounded native computation recipe.
+constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
+    return (format == 52 ? 2u : 1u) * 1024u * 1024u;
+}
+
 // Scope 9 is retired and must never be reused.
 enum class NativePartitionScope { Single, RowLocal, HashJoin, HashAggregate, PartialAggregate, HashJoinAggregate, HashDistinct, HashWindow, BroadcastJoin = 8, RangeRoute = 10, RangeSort, PartitionedNestedLoopJoin, MapPipeline, UnionLocal, GroupedUnionLocal, PartialWindow, HashSet, RangePartialBounds, PartialGroups };
 struct NativeHashKey {
@@ -72,14 +77,15 @@ struct NativeRangeContract {
     uint32_t buckets = 1, data_port = 0, bounds_port = 0, bucket_column = 0;
     // Column positions (0-based), not public schema field IDs. Route keys refer
     // to data input; bucket_column is produced only by the Shuffle writer.
-    // Route native output is data + low/high; storage is data + bucket. Sort uses data input.
+    // Route native output is data + low/high, or sampled key + boundary STRUCT; storage is data + bucket. Sort uses data input.
     std::vector<NativeTopNKey> keys;
     std::string key_type_identity; // Proven decoded comparison domain of the routing prefix.
     std::vector<NativeTopNKey> output_keys; // Actual retained output positions, proved through projections.
+    bool sampled = false; // Native bounded priority sample and weighted order-key boundaries.
 };
 inline bool operator==(const NativeRangeContract &a,const NativeRangeContract &b) {
     return a.role==b.role && a.buckets==b.buckets && a.data_port==b.data_port &&
-        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys && a.key_type_identity==b.key_type_identity && a.output_keys==b.output_keys;
+        a.bounds_port==b.bounds_port && a.bucket_column==b.bucket_column && a.keys==b.keys && a.key_type_identity==b.key_type_identity && a.output_keys==b.output_keys && a.sampled==b.sampled;
 }
 enum class NativeOffsetRole { Count, Prefix, Apply };
 struct NativeOffsetContract {
@@ -141,7 +147,7 @@ struct NativeTaskFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
-    bool partition_pairs = false; // Complete Cartesian block-pair domain for ordinary Inner Join.
+    bool partition_pairs = false; // Format27: Hash-bucket Inner pairs; format53: global INNER/CROSS partition pairs.
     bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict min/max range proof, terminal or intermediate.
     std::vector<NativeOutputLineage> output_lineage; // Format21/28: direct retained columns; 28 also carries a codec.

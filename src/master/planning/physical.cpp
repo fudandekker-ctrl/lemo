@@ -206,7 +206,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             hash_reuse_eligible.emplace(ref, eligible);
             const bool retained_hash = output.second.partitioning.kind == PartitioningKind::Hash &&
                 (node->kind() == PhysicalNodeKind::PartitionLocal || node->kind() == PhysicalNodeKind::HashPartitionedJoin ||
-                 node->kind() == PhysicalNodeKind::BroadcastJoin);
+                 node->kind() == PhysicalNodeKind::BroadcastJoin || single_group_aggregate(*node));
             require(properties.emplace(ref, std::move(output.second)).second, "duplicate physical property");
             evidence.push_back({original.identity(), ref, retained_hash ? "RetainSingleKeyHash" : rule, parents});
         }

@@ -70,7 +70,7 @@ def main():
             query(ddl)
         idle()
         (P / 'cspark.ready').write_text('ready')
-        for round_id in range(4):
+        for round_id in CONFIG.get('rounds', range(4)):
             while not (P / ('turn-cspark-%d' % round_id)).exists():
                 time.sleep(.25)
             for q in range(1, 100):

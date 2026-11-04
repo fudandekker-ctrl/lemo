@@ -99,6 +99,8 @@ bool same_hash_contract(const HashContract &, const HashContract &);
 // Producer identities and source positions may change; semantic values may not.
 // Also proves a HashJoin -> BroadcastJoin distribution-only implementation change.
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected);
+// Scope of optional single-key aggregate output partitioning reuse.
+bool single_group_aggregate(const PhysicalNode &);
 bool distribution_satisfies(const OutputProperties &, const DistributionRequirement &);
 bool ordering_satisfies(const OrderingGuarantee &, const SortKeys &);
 

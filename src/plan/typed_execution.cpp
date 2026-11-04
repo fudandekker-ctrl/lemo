@@ -46,6 +46,49 @@ std::set<Block> blocks(const PlanStage &stage, uint32_t port) {
 // Cartesian block-pair domain without enumerating individual row pairs.
 void validate_partition_pairs(const ExecutionPlan &plan, const PlanStage &stage) {
     const auto &fragment=*stage.native_fragment;
+    if(fragment.format_version==53) {
+        require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified Cartesian pairs");
+        using Ref=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+        std::set<Ref> complete[2],seen_left;
+        std::map<Ref,std::set<Ref>> owners;
+        std::map<std::set<Ref>,std::set<Ref>> pairs;
+        const auto roles=*fragment.partitioning.broadcast;
+        const uint32_t ports[2]={roles.probe_port,roles.build_port};
+        for(size_t side=0;side<2;++side) {
+            const auto &first=stage.tasks.front();
+            const auto port=std::find_if(first.input_ports.begin(),first.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
+            require(port!=first.input_ports.end() && !port->inputs.empty(),"missing Cartesian input");
+            const auto &input=first.inputs.at(port->inputs.front());
+            require(bool(input.producer),"Cartesian input needs producer");
+            const auto ref=*input.producer;
+            const auto parent=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &p){return p.id==ref.stage_id;});
+            require(parent!=plan.stages.end(),"missing Cartesian producer");
+            for(const auto &block:blocks(*parent,ref.port))complete[side].emplace(ref.stage_id,std::get<0>(block),std::get<1>(block),std::get<2>(block));
+        }
+        for(const auto &task:stage.tasks) {
+            require(task.input_ports.size()==2,"Cartesian input arity");
+            std::set<Ref> selected[2];
+            for(size_t side=0;side<2;++side) {
+                const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==ports[side];});
+                require(port!=task.input_ports.end() && port->kind==PartitionReadKind::PartitionPairs && !port->inputs.empty(),"Cartesian pair read kind");
+                for(auto index:port->inputs) {
+                    const auto &input=task.inputs.at(index);require(bool(input.producer),"Cartesian input needs selected output");
+                    const auto &ref=*input.producer;
+                    const Ref value{ref.stage_id,ref.task_id,ref.port,ref.partition};
+                    require(complete[side].count(value) && selected[side].insert(value).second,"foreign/duplicate Cartesian block");
+                }
+            }
+            for(const auto &ref:selected[0]) {
+                const auto owner=owners.emplace(ref,selected[0]);
+                require(owner.second || owner.first->second==selected[0],"overlapping Cartesian left domains");seen_left.insert(ref);
+            }
+            auto &right=pairs[selected[0]];
+            for(const auto &ref:selected[1])require(right.insert(ref).second,"duplicate Cartesian pair");
+        }
+        require(seen_left==complete[0],"incomplete Cartesian left coverage");
+        for(const auto &pair:pairs)require(pair.second==complete[1],"incomplete Cartesian right coverage");
+        return;
+    }
     require(fragment.partition_pairs && fragment.partitioning.keys.size()==2 && stage.native_variants.empty(),"unqualified partition pairs");
     using Ref=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
     std::map<std::set<Ref>,std::set<Ref>> pairs;
@@ -394,7 +437,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
         }
         if (stage.native_fragment) {
             require((stage.native_fragment->format_version == 2 || stage.native_fragment->format_version == 3 ||
-                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33 || stage.native_fragment->format_version == 34 || stage.native_fragment->format_version == 35 || stage.native_fragment->format_version == 36 || stage.native_fragment->format_version == 37 || stage.native_fragment->format_version == 38 || stage.native_fragment->format_version == 39 || stage.native_fragment->format_version == 40 || stage.native_fragment->format_version == 41 || stage.native_fragment->format_version == 42 || stage.native_fragment->format_version == 43 || stage.native_fragment->format_version == 44 || stage.native_fragment->format_version == 45 || stage.native_fragment->format_version == 46 || stage.native_fragment->format_version==47 || stage.native_fragment->format_version==48 || stage.native_fragment->format_version==49 || stage.native_fragment->format_version==50), "native Stage requires supported native formats (18 and 31 retired)");
+                stage.native_fragment->format_version == 4 || stage.native_fragment->format_version == 5 || stage.native_fragment->format_version == 6 || stage.native_fragment->format_version == 7 || stage.native_fragment->format_version == 8 || stage.native_fragment->format_version == 9 || stage.native_fragment->format_version == 10 || stage.native_fragment->format_version == 11 || stage.native_fragment->format_version == 12 || stage.native_fragment->format_version == 13 || stage.native_fragment->format_version == 14 || stage.native_fragment->format_version == 15 || stage.native_fragment->format_version == 16 || stage.native_fragment->format_version == 17 || stage.native_fragment->format_version == 19 || stage.native_fragment->format_version == 20 || stage.native_fragment->format_version == 21 || stage.native_fragment->format_version == 22 || stage.native_fragment->format_version == 23 || stage.native_fragment->format_version == 24 || stage.native_fragment->format_version == 25 || stage.native_fragment->format_version == 26 || stage.native_fragment->format_version == 27 || stage.native_fragment->format_version == 28 || stage.native_fragment->format_version == 29 || stage.native_fragment->format_version == 30 || stage.native_fragment->format_version == 32 || stage.native_fragment->format_version == 33 || stage.native_fragment->format_version == 34 || stage.native_fragment->format_version == 35 || stage.native_fragment->format_version == 36 || stage.native_fragment->format_version == 37 || stage.native_fragment->format_version == 38 || stage.native_fragment->format_version == 39 || stage.native_fragment->format_version == 40 || stage.native_fragment->format_version == 41 || stage.native_fragment->format_version == 42 || stage.native_fragment->format_version == 43 || stage.native_fragment->format_version == 44 || stage.native_fragment->format_version == 45 || stage.native_fragment->format_version == 46 || stage.native_fragment->format_version==47 || stage.native_fragment->format_version==48 || stage.native_fragment->format_version==49 || stage.native_fragment->format_version==50 || stage.native_fragment->format_version==51 || stage.native_fragment->format_version==52 || stage.native_fragment->format_version==53 || stage.native_fragment->format_version==54), "native Stage requires supported native formats (18 and 31 retired)");
             (void)checked_stage_computation(stage,0);
             if (stage.native_fragment->partitioning.scope == NativePartitionScope::Single)
                 require(stage.tasks.size() == 1, "native global operator requires one complete Task");
@@ -662,6 +705,16 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                         }), "Union local requires independent source reads");
                     continue;
                 }
+                if(plan_native_fragment(stage,task).format_version==54) {
+                    std::optional<NativeLayout> retained;
+                    for(const auto &lineage:plan_native_fragment(stage,task).output_lineage) {
+                        const auto actual=native_layout(task,lineage.source.port,lineage.source.field,0);
+                        require(actual.second==std::set<uint32_t>{task.partition_id.value_or(task.id)} &&
+                            (!retained || *retained==actual),"aggregate output changed logical bucket identity");
+                        retained=actual;
+                    }
+                    require(retained.has_value(),"aggregate output lacks Hash lineage");
+                }
                 if (contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = complete_partition_reads(stage,task);
                 if (complete) continue;
@@ -672,7 +725,9 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 for (const auto &key : contract.keys) {
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });
                     require(port != task.input_ports.end(), "native keyed operator missing input");
-                    if (contract.scope==NativePartitionScope::HashJoin && port->kind==PartitionReadKind::Narrow) {
+                    require(contract.scope!=NativePartitionScope::HashJoin || contract.keys.size()==2 ||
+                        port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
+                    if ((contract.scope==NativePartitionScope::HashJoin || plan_native_fragment(stage,task).format_version==54) && port->kind==PartitionReadKind::Narrow) {
                         const auto actual=native_layout(task,key.port,key.field,0);
                         require(!layout || *layout==actual,"native Join bucket ownership mismatch");layout=actual;
                         continue;
@@ -917,8 +972,8 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                     origin_stage->native_fragment->range->role==NativeRangeRole::PartialBounds,"final Range Bounds require proven summaries");
                 bound_contract=&*origin_stage->native_fragment->range;
             }
-            require(bound_contract->buckets==range.buckets && bound_contract->keys.size()==1 &&
-                same_key(bound_contract->keys[0],range.keys[0]),"native Range Bounds key/count mismatch");
+            require(bound_contract->buckets==range.buckets && bound_contract->sampled==range.sampled && bound_contract->keys.size()==range.keys.size() &&
+                std::equal(bound_contract->keys.begin(),bound_contract->keys.end(),range.keys.begin(),same_key),"native Range Bounds key/count mismatch");
             for(const auto &task : origin_stage->tasks) require(range_parent(task,range_read(task,bound_contract->data_port))==*evaluated,
                 "native Range Bounds uses another evaluated bag");
             const auto data_source=std::find_if(fragment.sources.begin(),fragment.sources.end(),[&](const auto &source){return source.port==range.data_port;});
@@ -938,7 +993,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 require(actual==expected,"native Range Sort incomplete bucket");
             }
             const auto &route_stage=*stages.at(route_binding->first);require(route_stage.native_fragment && route_stage.native_fragment->range && route_stage.native_fragment->range->role==NativeRangeRole::Route,"native Range Sort unproven Route");
-            const auto &route=*route_stage.native_fragment->range;require(route.key_type_identity==range.key_type_identity && route.buckets==range.buckets && route.bucket_column==range.bucket_column && route.keys.size()==1 && !range.keys.empty() && same_key(route.keys.front(),range.keys.front()),"native Range Sort routing/order mismatch");
+            const auto &route=*route_stage.native_fragment->range;require(route.key_type_identity==range.key_type_identity && route.buckets==range.buckets && route.bucket_column==range.bucket_column && !range.keys.empty() && (route.sampled ? route.keys==range.keys : route.keys.size()==1 && same_key(route.keys.front(),range.keys.front())),"native Range Sort routing/order mismatch");
         }
     }
     std::map<uint32_t, std::set<uint32_t>> dependencies;
@@ -988,6 +1043,7 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 const bool complete_narrow = complete_partition_reads(stage,task);
                 const bool row_narrow = (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
+                    plan_native_fragment(stage,task).format_version==54 ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || complete_narrow || probe || (range_route && port.port==plan_native_fragment(stage, task).range->data_port)) && port.kind == PartitionReadKind::Narrow;
                 const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 // Concatenated branch tasks share one row-local identity
@@ -1034,14 +1090,15 @@ static std::vector<uint32_t> validate_typed_impl(const ExecutionPlan &plan, cons
                 require(parent_port.second || parent_port.first->second == std::make_pair(ref.stage_id,ref.port), "one input port mixes datasets");
                 require(task_blocks.emplace(ref.task_id,ref.port,ref.partition).second, "duplicate block within input port");
                 dependencies[stage.id].insert(ref.stage_id);
-                if (port.kind == PartitionReadKind::Narrow) require(!port.exchange, "narrow read has exchange");
+                if (port.kind == PartitionReadKind::Narrow || (port.kind==PartitionReadKind::PartitionPairs && !port.exchange)) require(!port.exchange, "narrow read has exchange");
                 else {
                     auto exchange = exchanges.find(port.exchange);
                     require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second->port == ref.port, "read exchange identity mismatch");
                     const auto kind = exchange->second.second->kind;
                     require(((port.kind == PartitionReadKind::Shuffle || port.kind==PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange) && partitioned_exchange(kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
-                        (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
+                        (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather) ||
+                        (port.kind==PartitionReadKind::PartitionPairs && plan_native_fragment(stage,task).format_version==53), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {
                         auto owner = bucket_owners.emplace(std::make_pair(logical_port,ref.partition),task.id);
                         require(owner.second || owner.first->second == task.id, "shuffle bucket split across consumers");

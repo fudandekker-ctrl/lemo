@@ -292,6 +292,7 @@ struct PartitionedNestedLoopJoinSpec {
     JoinType type = JoinType::Inner;
     RegionRef predicate;
     uint32_t stream_port = 0, replicated_port = 1;
+    bool cartesian = false; // INNER/CROSS: each left/right partition pair exactly once.
 };
 struct SingleJoinSpec { JoinType type = JoinType::Inner; std::optional<RegionRef> predicate; };
 enum class SubqueryMode { Scalar, Mark, Single, Delim };
@@ -385,7 +386,7 @@ struct WindowGroupLimitSpec {
     SortKeys order;
     std::string function;
 };
-enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1 };
+enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1, SampledRangeV1 };
 enum class BoundsPhase { Direct, Partial, Final };
 struct BoundsSpec {
     BoundsId bounds;
@@ -394,7 +395,7 @@ struct BoundsSpec {
     BoundsAlgorithm algorithm = BoundsAlgorithm::ExistingNativeRangeV1;
     BoundsPhase phase = BoundsPhase::Direct;
 };
-struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; };
+struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; bool sampled = false; };
 struct SharedSpec { SharedId shared; bool complete_production = true; };
 struct SharedReadSpec { SharedId shared; uint64_t occurrence = 0; };
 enum class SingleRegionReason { SourceFree, ClosedEvaluation, ClosedNativeRegion };

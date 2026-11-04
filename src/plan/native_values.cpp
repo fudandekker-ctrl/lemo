@@ -306,7 +306,7 @@ void validate_native_composition(const NativeQuery &p) {
                 require(!offsets || window.order.size()==1,"native RANGE offsets require one order key");
             }
             std::set<uint32_t> no_sources;
-            const auto numeric_offset=[&](const Expression &e){if(!e)return;allow_range_numeric=true;check(e,0,false,&no_sources);allow_range_numeric=false;require(e->type.kind==TypeKind::Decimal || e->type.kind==TypeKind::Double || e->type.kind==TypeKind::Float || e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt,"native RANGE numeric type");};
+            const auto numeric_offset=[&](const Expression &e){if(!e)return;allow_range_numeric=true;check(e,0,false,range?&no_sources:nullptr);allow_range_numeric=false;require(e->type.kind==TypeKind::Decimal || e->type.kind==TypeKind::Double || e->type.kind==TypeKind::Float || e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt,"native RANGE numeric type");};
             numeric_offset(window.start_expression);numeric_offset(window.end_expression);
             std::function<void(const CalendarOffset &,unsigned)> calendar=[&](const CalendarOffset &v,unsigned depth){
                 require(depth<64 && ++entries<=100000 && v.operation<=6 && !v.infinity,"native calendar metadata limit/infinity");

@@ -1,6 +1,6 @@
 # 内部表 transaction
 
-本页从[元信息与表访问设计](metadata.md#内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。当前实现入口和验证分别见[使用说明](../guides/tables/internal.md)及[交付记录](../work-items/T01-internal-transactions.md)。
+本页从[元信息与表访问设计](metadata.md#内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。操作入口见[使用说明](../guides/tables/internal.md)，测试选择及验证要求见[测试规则](../testing/README.md)。
 
 ## 存储与事务模型
 
@@ -22,7 +22,7 @@ prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可�
 
 读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；legacy 桥接与 parent 重合时根去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
 
-manifest 分层减少快照及候选日志中的数据描述复制；引用索引复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。接口与使用范围见[内部表说明](../guides/tables/internal.md)，既有验证证据见[事务集成记录](../work-items/transactions-direct-integration.md)，不作为性能测量结论。
+manifest 分层减少快照及候选日志中的数据描述复制；引用索引复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。接口与使用范围见[内部表说明](../guides/tables/internal.md)；功能验证与性能测量须分别给出制品、范围和实际报告。
 
 <a id="catalog-两层引用索引t05"></a>
 ## Catalog 两层引用索引
