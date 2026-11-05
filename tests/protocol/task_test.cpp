@@ -251,6 +251,66 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             for(bool codec:{false,true}) {
+                auto window=identity;window.format_version=55;window.state_codec=codec;window.window=true;window.window_frames=true;
+                const auto port=window.sources.front().port,field=window.sources.front().schema.front().id;
+                window.partitioning={NativePartitionScope::HashWindow,{{port,field},{port,field}}};
+                const auto wire=encode_native_task_fragment(window);
+                require(same_native_task_fragment(window,decode_native_task_fragment(wire)) && native_task_protocol(window)==66,"Window tuple text capability roundtrip");
+                auto selected=task;selected.native_fragment=window;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,window,{{port,0,port,{}}}}}},window.sources);
+                require(native_task_protocol(region)==66,"region hid composite Window capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 66").size(),"CSPARK_TASK 65");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=window;wrong.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=window;wrong.format_version=9;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(bool codec:{false,true}) {
+                auto distinct=identity;distinct.format_version=57;distinct.composition=true;distinct.state_codec=codec;
+                const auto port=distinct.sources.front().port,field=distinct.sources.front().schema.front().id;
+                distinct.partitioning={NativePartitionScope::HashDistinct,{{port,field},{port,field}}};
+                require(native_task_protocol(distinct)==68 && same_native_task_fragment(distinct,
+                    decode_native_task_fragment(encode_native_task_fragment(distinct))),"Distinct tuple text capability roundtrip");
+                auto selected=task;selected.native_fragment=distinct;TaskInput empty;empty.empty=true;
+                selected.inputs={empty};selected.input_ports={{port,{0}}};sparse_roundtrip(selected);
+                const auto region=make_native_region({{{1,distinct,{{port,0,port,{}}}}}},distinct.sources);
+                require(native_task_protocol(region)==68,"region hid composite Distinct capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 68").size(),"CSPARK_TASK 67");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto bad=distinct;bad.partitioning.keys.resize(1);rejects([&]{validate_native_task_fragment(bad);});
+                bad=distinct;bad.format_version=7;rejects([&]{validate_native_task_fragment(bad);});
+                bad=distinct;bad.set_operations=true;rejects([&]{validate_native_task_fragment(bad);});
+                bad=distinct;bad.partitioning.keys.resize(10001,bad.partitioning.keys.front());rejects([&]{validate_native_task_fragment(bad);});
+                auto ordered=distinct;ordered.format_version=58;
+                require(native_task_protocol(ordered)==69 && same_native_task_fragment(ordered,
+                    decode_native_task_fragment(encode_native_task_fragment(ordered))),"DISTINCT ON tuple capability roundtrip");
+                selected.native_fragment=ordered;sparse_roundtrip(selected);
+                const auto ordered_region=make_native_region({{{1,ordered,{{port,0,port,{}}}}}},ordered.sources);
+                require(native_task_protocol(ordered_region)==69,"region hid DISTINCT ON tuple capability");
+                old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 69").size(),"CSPARK_TASK 68");
+                rejects([&]{(void)decode_task_spec(old);});
+                bad=ordered;bad.format_version=36;rejects([&]{validate_native_task_fragment(bad);});
+
+            }
+            for(bool codec:{false,true}) {
+                auto set=identity;set.format_version=59;set.composition=true;set.set_operations=true;set.state_codec=codec;
+                const auto left=set.sources.front();auto right=left;right.port=left.port+1;right.identity="tuple-set-right";set.sources.push_back(right);
+                const auto field=left.schema.front().id;
+                set.partitioning={NativePartitionScope::HashSet,{{left.port,field},{left.port,field},{right.port,field},{right.port,field}}};
+                require(native_task_protocol(set)==70 && same_native_task_fragment(set,
+                    decode_native_task_fragment(encode_native_task_fragment(set))),"Set tuple text capability roundtrip");
+                auto selected=task;selected.native_fragment=set;TaskInput empty;empty.empty=true;
+                selected.inputs={empty,empty};selected.input_ports={{left.port,{0}},{right.port,{1}}};sparse_roundtrip(selected);
+                const auto region=make_native_region({{{1,set,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},set.sources);
+                require(native_task_protocol(region)==70,"region hid composite Set capability");
+                auto old=encode_task_spec(selected);old.replace(0,std::string("CSPARK_TASK 70").size(),"CSPARK_TASK 69");
+                rejects([&]{(void)decode_task_spec(old);});
+                auto bad=set;bad.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(bad);});
+                bad=set;bad.format_version=30;rejects([&]{validate_native_task_fragment(bad);});
+                bad=set;bad.partitioning.keys.resize(10002,bad.partitioning.keys.front());rejects([&]{validate_native_task_fragment(bad);});
+            }
+            for(bool codec:{false,true}) {
                 auto aggregate=identity;aggregate.format_version=54;aggregate.state_codec=codec;
                 const auto source=aggregate.sources.front().port,field=aggregate.sources.front().schema.front().id;
                 aggregate.partitioning={NativePartitionScope::HashAggregate,{{source,field}}};
@@ -266,6 +326,78 @@ int main() {
                 rejects([&]{(void)decode_task_spec(old);});
                 auto bad=aggregate;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
                 bad=aggregate;bad.format_version=21;rejects([&]{validate_native_task_fragment(bad);});
+                if(codec) {
+                    auto partial=aggregate;partial.format_version=56;
+                    partial.partitioning={NativePartitionScope::PartialAggregate,{}};
+                    require(native_task_protocol(partial)==67 && same_native_task_fragment(partial,
+                        decode_native_task_fragment(encode_native_task_fragment(partial))),"partial aggregate lineage capability roundtrip");
+                    selected.native_fragment=partial;sparse_roundtrip(selected);
+                    auto wrapped=make_native_region({{{1,partial,{{source,0,source,{}}}}}},partial.sources);
+                    require(native_task_protocol(wrapped)==67,"region hid partial aggregate lineage capability");
+                    auto downgraded=encode_task_spec(selected);downgraded.replace(0,std::string("CSPARK_TASK 67").size(),"CSPARK_TASK 66");
+                    rejects([&]{(void)decode_task_spec(downgraded);});
+                    bad=partial;bad.format_version=54;rejects([&]{validate_native_task_fragment(bad);});
+                    bad=partial;bad.state_codec=false;rejects([&]{validate_native_task_fragment(bad);});
+                    bad=partial;bad.output_lineage.clear();rejects([&]{validate_native_task_fragment(bad);});
+                }
+            }
+            for(bool set:{false,true})for(bool tuple:{false,true}) {
+                auto dedup=identity;dedup.format_version=63;dedup.composition=true;dedup.set_operations=set;
+                const auto left=dedup.sources.front();const NativeHashKey key{left.port,left.schema.front().id};
+                std::vector<NativeHashKey> keys{key};if(tuple)keys.push_back(key);
+                if(set) {
+                    auto right=left;right.port=left.port+1;right.identity="dedup-right";dedup.sources.push_back(right);
+                    const auto width=keys.size();for(size_t i=0;i<width;++i)keys.push_back({right.port,key.field});
+                }
+                dedup.partitioning={set?NativePartitionScope::HashSet:NativePartitionScope::HashDistinct,keys};
+                dedup.output_lineage={{dedup.output_schema.front().id,key}};
+                auto selected=task;selected.native_fragment=dedup;TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{left.port,{0}}};
+                if(set){selected.inputs.push_back(empty);selected.input_ports.push_back({dedup.sources.back().port,{1}});}
+                require(native_task_protocol(dedup)==74 && !task_protocol_compatible(selected,73),"dedup proof accepted old Worker");sparse_roundtrip(selected);
+                std::vector<NativeExecutionRegionInput> inputs;for(const auto &source:dedup.sources)inputs.push_back({source.port,0,source.port,{}});
+                auto region=make_native_region({{{1,dedup,inputs}}},dedup.sources);require(native_task_protocol(region)==74,"region hid dedup proof");
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"dedup protobuf roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 74").size(),"CSPARK_TASK 73");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=dedup;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=dedup;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(auto scope:{NativePartitionScope::HashAggregate,NativePartitionScope::PartialAggregate,NativePartitionScope::PartialGroups}) {
+                auto aggregate=identity;aggregate.format_version=62;aggregate.state_codec=scope==NativePartitionScope::PartialAggregate;
+                const NativeHashKey key{aggregate.sources.front().port,aggregate.sources.front().schema.front().id};
+                aggregate.partitioning={scope,{key,key}};aggregate.output_lineage={{aggregate.output_schema.front().id,key}};
+                auto selected=task;selected.native_fragment=aggregate;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{key.port,{0}}};
+                require(native_task_protocol(aggregate)==73 && !task_protocol_compatible(selected,72),"aggregate tuple accepted old Worker");
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,aggregate,{{key.port,0,key.port,{}}}}}},aggregate.sources);
+                require(native_task_protocol(region)==73,"region hid aggregate tuple proof");selected.native_fragment=region;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
+                require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"aggregate tuple protobuf roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 73").size(),"CSPARK_TASK 72");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=aggregate;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=aggregate;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=aggregate;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(bool codec:{false,true})for(bool tuple:{false,true}) {
+                auto window=identity;window.format_version=61;window.window=true;window.window_frames=true;window.state_codec=codec;
+                const auto source=window.sources.front().port,field=window.sources.front().schema.front().id;
+                window.partitioning={NativePartitionScope::HashWindow,{{source,field}}};
+                if(tuple)window.partitioning.keys.push_back({source,field});
+                window.output_lineage={{window.output_schema.front().id,{source,field}}};
+                auto selected=task;selected.native_fragment=window;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{source,{0}}};
+                require(native_task_protocol(window)==72 && !task_protocol_compatible(selected,71),"Window proof accepted old Worker");
+                sparse_roundtrip(selected);
+                auto region=make_native_region({{{1,window,{{source,0,source,{}}}}}},window.sources);
+                require(native_task_protocol(region)==72,"region hid Window proof capability");
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                const auto wire=encode_task_spec(selected);
+                require(encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"Window proof protobuf roundtrip");
+                auto old=wire;old.replace(0,std::string("CSPARK_TASK 72").size(),"CSPARK_TASK 71");rejects([&]{(void)decode_task_spec(old);});
+                auto wrong=window;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=window;wrong.window=false;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=window;wrong.partitioning.scope=NativePartitionScope::RowLocal;rejects([&]{validate_native_task_fragment(wrong);});
             }
             for(bool codec:{false,true}) {
                 auto tuple=identity;tuple.format_version=51;tuple.state_codec=codec;tuple.join_keys=true;
@@ -286,6 +418,21 @@ int main() {
                 sparse_roundtrip(selected);
                 auto old=encoded;old.replace(0,std::string("CSPARK_TASK 62").size(),"CSPARK_TASK 61");
                 rejects([&]{(void)decode_task_spec(old);});
+                for(bool proof:{false,true}) {
+                    auto inherited=tuple;inherited.format_version=60;
+                    if(proof)inherited.output_lineage={{inherited.output_schema.front().id,lk}};
+                    auto wrapped=make_native_region({{{1,inherited,{{left.port,0,left.port,{}},{right.port,0,right.port,{}}}}}},inherited.sources);
+                    selected.native_fragment=wrapped;
+                    require(required_task_protocol(selected)==71 && !task_protocol_compatible(selected,70),"inherited tuple accepted old Worker");
+                    sparse_roundtrip(selected);
+                    const auto wire=encode_task_spec(selected);
+                    require(encode_task_spec(decode_task_spec(wire))==wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire,"inherited tuple text/protobuf roundtrip");
+                    auto downgraded=wire;downgraded.replace(0,std::string("CSPARK_TASK 71").size(),"CSPARK_TASK 70");
+                    rejects([&]{(void)decode_task_spec(downgraded);});
+                    auto wrong=inherited;wrong.partitioning.scope=NativePartitionScope::BroadcastJoin;
+                    rejects([&]{validate_native_task_fragment(wrong);});
+                }
                 auto wrong=tuple;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=tuple;wrong.format_version=17;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=tuple;wrong.partitioning.keys.resize(10002,lk);rejects([&]{validate_native_task_fragment(wrong);});

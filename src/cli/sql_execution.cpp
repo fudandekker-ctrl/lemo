@@ -20,7 +20,7 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; result.global_windows = options.global_windows; return result;
 }
-CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options) {
+CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options, bool &source_expanded) {
     physical::PhysicalOptimizerOptions optimizer;
     optimizer.auto_broadcast = options.auto_broadcast;
     optimizer.auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes;
@@ -34,7 +34,26 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     physical::PhysicalPreparationOptions preparation;
     preparation.hash_reuse = physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);
     auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
-    auto partitioned = physical::lower_physical_partitions(prepared);
+    if (!options.source_partition_bytes) throw physical::InvalidPhysicalPlan("zero source partition byte target");
+    source_expanded = false;
+    auto partitioned = physical::lower_physical_partitions(prepared, [&](const physical::FixedSource &source) {
+        auto parts = options.source_row_group_splitting ? physical::parquet_source_partitions(source, options.source_partition_bytes) :
+            physical::fixed_source_partitions(source);
+        source_expanded |= !source.empty && parts.size() > source.ranges.size();
+        return parts;
+    });
+    if (source_expanded) {
+        // Bound prospective dependency references before Stage expansion can materialize a
+        // maps x buckets (or paired-source) product. Counting unfused reads is conservative.
+        uint64_t references = 0;
+        for (const auto &entry : partitioned.graph().rdds) for (auto part : entry.second.partitions)
+            for (const auto &input : entry.second.inputs) {
+                const auto reads = partitioned.reads(entry.second.output, input.port, part);
+                if (reads.size() > 100000 - references)
+                    throw PlanCapacityExceeded("source split dependency reference budget");
+                references += reads.size();
+            }
+    }
     ExchangeReuseOptions reuse_options; reuse_options.enabled = options.exchange_reuse;
     const auto reuse = analyze_native_exchange_reuse(*build.session, prepared, partitioned, reuse_options);
     const auto verify = [&](const physical::PreparedPhysicalPlan &actual,
@@ -82,13 +101,22 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy,
 CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog &tables,
                                    uint32_t buckets, const NativePlanningOptions &options) {
     auto selected = build_options(buckets, options);
-    try {
-        return compile_physical(build_native_physical_query(query, tables, selected), options);
-    } catch (const physical::EvaluationBoundaryUnavailable &) {
-        // Only a rejected optional proof retries planning. Product/encoding
-        // failures and all runtime errors retain their ordinary failure path.
-        selected.scalar_boundary_separation = false;
-        return compile_physical(build_native_physical_query(query, tables, selected), options);
+    bool source_expanded = false;
+    const auto compile = [&](const NativePlanningOptions &current) {
+        try {
+            return compile_physical(build_native_physical_query(query, tables, selected), current, source_expanded);
+        } catch (const physical::EvaluationBoundaryUnavailable &) {
+            selected.scalar_boundary_separation = false;
+            return compile_physical(build_native_physical_query(query, tables, selected), current, source_expanded);
+        }
+    };
+    try { return compile(options); }
+    catch (const PlanCapacityExceeded &) {
+        // Retry only optional split expansion and explicit capacity rejection. Broken
+        // contracts, metadata, binding/encoding errors and runtime failures are not fallback.
+        if (!options.source_row_group_splitting || !source_expanded) throw;
+        auto whole = options; whole.source_row_group_splitting = false;
+        return compile(whole);
     }
 }
 } // namespace cspark

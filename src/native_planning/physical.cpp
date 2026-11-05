@@ -100,8 +100,8 @@ struct NativePlanningSession::Impl {
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
-        bool window_group_limit = false;
-        bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false;
+        bool window_group_limit = false, composite_window_keys = false, composite_distinct_keys = false, composite_set_keys = false;
+        bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false, window_lineage = false, composite_aggregate_lineage = false, dedup_lineage = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeOffsetContract> offset;
@@ -184,21 +184,26 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
         else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
+        else if(program->composite_set_keys) fragment=serialize_native_composite_set_fragment(encoding,body);
+        else if(program->composite_distinct_keys && !program->ordered_distinct) fragment=serialize_native_composite_distinct_fragment(encoding,body);
+        else if(program->composite_window_keys) fragment=serialize_native_composite_window_fragment(encoding,body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
         else if (program->local_pipeline) fragment = serialize_native_local_pipeline_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
-        else if (program->composite_join_keys) fragment = serialize_native_composite_join_fragment(encoding,body,program->broadcast);
+        else if (program->composite_join_keys) fragment = serialize_native_composite_join_fragment(encoding,body,program->broadcast,program->hash_lineage);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
             serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);
-        else if (program->ordered_distinct) fragment = serialize_native_ordered_distinct_fragment(encoding, body);
+        else if (program->ordered_distinct) fragment = serialize_native_ordered_distinct_fragment(encoding, body,program->composite_distinct_keys);
         else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
         else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
         else fragment = serialize_native_fragment(encoding, body);
-        if(program->aggregate_lineage) attach_native_aggregate_lineage(fragment,body);
+        if(program->aggregate_lineage) attach_native_aggregate_lineage(fragment,body,program->composite_aggregate_lineage);
+        if(program->window_lineage) attach_native_window_lineage(fragment,body);
+        if(program->dedup_lineage) attach_native_dedup_lineage(fragment,body);
         if (program->single_domain) fragment.partitioning = NativePartitionContract{};
         auto result = native_task_fragment(fragment, program->sources, program->output_schema);
         return result;
@@ -366,8 +371,36 @@ bool builtin_bigint_add(const d::Expression &expression) {
         binding.snapshot = fixed.snapshot;
         binding.columns = columns;
         binding.empty = fixed.empty_source;
-        for (const auto &file : fixed.files) binding.ranges.push_back({file.string(), {}});
-        for (const auto &uri : fixed.object_uris) binding.ranges.push_back({uri, {}});
+        size_t group_budget = 100000;
+        // The native file_row_number helper cannot coexist with a real column of that name.
+        const bool row_number_available = std::none_of(definition.schema.begin(), definition.schema.end(),
+            [](const auto &field) { return d::Identifier(field.name) == d::Identifier("file_row_number"); });
+        const auto add_occurrence = [&](const std::string &location) {
+            p::SourceRange range{location, {}};
+            const auto groups = fixed.file_row_groups.find(location);
+            if (groups != fixed.file_row_groups.end()) {
+                const auto stats = fixed.file_statistics.find(location);
+                if (stats == fixed.file_statistics.end() || !stats->second.rows_known) {
+                    binding.ranges.push_back(std::move(range));
+                    return; // Optional hints cannot establish a complete row domain without its fixed count.
+                }
+                uint64_t position = 0;
+                for (const auto &group : groups->second) {
+                    require(group.row_start == position && group.rows <= uint64_t(INT64_MAX) - position,
+                        "fixed row-group metadata has a gap/overlap or row overflow");
+                    position += group.rows;
+                }
+                require(position == stats->second.rows, "fixed row groups differ from fixed row count");
+                if (row_number_available && position && groups->second.size() <= group_budget) {
+                    for (const auto &group : groups->second) if (group.rows)
+                        range.row_groups.push_back({{group.row_start, group.row_start + group.rows}, group.compressed_bytes});
+                    group_budget -= range.row_groups.size();
+                }
+            }
+            binding.ranges.push_back(std::move(range));
+        };
+        for (const auto &file : fixed.files) add_occurrence(file.string());
+        for (const auto &uri : fixed.object_uris) add_occurrence(uri);
         draft.add_source(std::move(binding));
         draft.add_node(std::make_unique<p::SourceNode>(description, p::SourceSpec{source_id}));
         p::PhysicalEstimate estimate;
@@ -960,6 +993,11 @@ bool builtin_bigint_add(const d::Expression &expression) {
                         for (const auto parent : parents)
                             nullable = nullable || draft.plan().output(parent).columns.at(i).nullable;
                     }
+                    if(type==d::LogicalOperatorType::LOGICAL_EXCEPT || type==d::LogicalOperatorType::LOGICAL_INTERSECT) {
+                        const auto left=draft.plan().output(parents.at(0)).columns.at(i).nullable;
+                        const auto right=draft.plan().output(parents.at(1)).columns.at(i).nullable;
+                        nullable=type==d::LogicalOperatorType::LOGICAL_EXCEPT?left:left && right;
+                    }
                     if (type == d::LogicalOperatorType::LOGICAL_GET)
                         nullable = !native_generator_output_nonnull(op, i);
                     if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
@@ -1026,19 +1064,37 @@ bool builtin_bigint_add(const d::Expression &expression) {
             if (distinct.distinct_type == d::DistinctType::DISTINCT_ON) {
                 p::OrderedDistinctSpec spec; spec.keys = std::move(keys); spec.computation = ref;
                 if (distinct.order_by) spec.selection_order = orders(distinct.order_by->orders);
-                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                const auto requirement=native_distribution_requirements(op,buckets,false,false,false,true).front().children.front();
                 if(requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
-                    select_routing_key(spec.keys,*requirement.key_field);
-                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    if(requirement.key_fields.size()>1) {
+                        const auto &columns=draft.plan().output(parents.front()).columns;
+                        spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                        for(auto field:requirement.key_fields) {
+                            spec.hash->key_types.push_back(columns.at(field).type);
+                            spec.hash->comparisons.push_back(columns.at(field).comparison);
+                        }
+                    } else {
+                        select_routing_key(spec.keys,*requirement.key_field);
+                        spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    }
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
                 node = std::make_unique<p::OrderedDistinctNode>(description, std::move(spec));
             } else {
                 p::DistinctSpec spec{std::move(keys),ref};
-                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                const auto requirement=native_distribution_requirements(op,buckets,false,false,false,true).front().children.front();
                 if (requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
-                    select_routing_key(spec.keys,*requirement.key_field);
-                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    if(requirement.key_fields.size()>1) {
+                        const auto &columns=draft.plan().output(parents.front()).columns;
+                        spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                        for(auto field:requirement.key_fields) {
+                            spec.hash->key_types.push_back(columns.at(field).type);
+                            spec.hash->comparisons.push_back(columns.at(field).comparison);
+                        }
+                    } else {
+                        select_routing_key(spec.keys,*requirement.key_field);
+                        spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    }
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
                 node=std::make_unique<p::DistinctNode>(description,std::move(spec));
@@ -1052,18 +1108,27 @@ bool builtin_bigint_add(const d::Expression &expression) {
         } else if (type == d::LogicalOperatorType::LOGICAL_EXCEPT || type == d::LogicalOperatorType::LOGICAL_INTERSECT) {
             auto &set = op.Cast<d::LogicalSetOperation>();
             p::SetSpec spec{type==d::LogicalOperatorType::LOGICAL_EXCEPT?p::SetMode::Except:p::SetMode::Intersect,set.setop_all,ref};
-            const auto requirements=native_distribution_requirements(op,buckets).front().children;
+            const auto requirements=native_distribution_requirements(op,buckets,false,false,false,false,true).front().children;
             if (requirements.size()==2 && requirements[0].kind==NativeDistributionKind::Hash &&
                 requirements[1].kind==NativeDistributionKind::Hash) {
                 for(size_t side=0;side<2;++side) {
                     require(requirements[side].key_field && requirements[side].key_field==requirements[0].key_field,
                         "Set routing key differs between branches");
-                    const auto ordinal=*requirements[side].key_field;
-                    const auto &column=draft.plan().output(parents[side]).columns.at(ordinal);
-                    spec.keys.push_back({parents[side],ordinal,column.value});
+                    const auto fields=requirements[side].key_fields.empty()?std::vector<uint32_t>{*requirements[side].key_field}:requirements[side].key_fields;
+                    require(fields==(requirements[0].key_fields.empty()?std::vector<uint32_t>{*requirements[0].key_field}:requirements[0].key_fields),"Set routing tuples differ between branches");
+                    for(auto ordinal:fields) {
+                        const auto &column=draft.plan().output(parents[side]).columns.at(ordinal);
+                        spec.keys.push_back({parents[side],ordinal,column.value});
+                    }
                     description.inputs[side].domain=p::ConsumptionDomain::CoPartitioned;
                 }
-                spec.hash=hash(draft.plan().output(parents.front()).columns.at(spec.keys.front().ordinal));spec.buckets=buckets;
+                const auto width=spec.keys.size()/2;const auto &columns=draft.plan().output(parents.front()).columns;
+                spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                for(size_t i=0;i<width;++i) {
+                    spec.hash->key_types.push_back(columns.at(spec.keys[i].ordinal).type);
+                    spec.hash->comparisons.push_back(columns.at(spec.keys[i].ordinal).comparison);
+                }
+                spec.buckets=buckets;
             }
             node=std::make_unique<p::SetOperationNode>(description,std::move(spec));
         } else if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
@@ -1094,10 +1159,19 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 const auto &other = expression->Cast<d::BoundWindowExpression>();
                 require(same_window_spec(window, other), "Window region contains unsplit specifications");
             }
-            const auto requirements=native_distribution_requirements(op,buckets).front().children.front();
+            const auto requirements=native_distribution_requirements(op,buckets,false,false,true).front().children.front();
             if (requirements.kind==NativeDistributionKind::Hash && requirements.key_field) {
-                select_routing_key(spec.partition_keys,*requirements.key_field);
-                spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                if(requirements.key_fields.size()>1) {
+                    const auto &columns=draft.plan().output(parents.front()).columns;
+                    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                    for(auto field:requirements.key_fields) {
+                        spec.hash->key_types.push_back(columns.at(field).type);
+                        spec.hash->comparisons.push_back(columns.at(field).comparison);
+                    }
+                } else {
+                    select_routing_key(spec.partition_keys,*requirements.key_field);
+                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                }
                 spec.buckets=buckets;
                 description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
             }
@@ -2902,7 +2976,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(bool(request.selected_node),"Window computation snapshot is missing");
             const auto &spec=dynamic_cast<const p::WindowNode &>(*request.selected_node).parameters();
             std::vector<NativeHashKey> expected;
-            if (spec.hash) expected={{request.node.inputs.front().port,spec.partition_keys.front().ordinal}};
+            if (spec.hash) for(const auto &key:p::window_routing_keys(spec)) expected.push_back({request.node.inputs.front().port,key.ordinal});
+            program->composite_window_keys=expected.size()>1;
             require(request.partition_keys==expected,"Window request changed selected partition key");
         }
         if (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation || request.kind==p::PhysicalNodeKind::OrderedDistinct) {
@@ -2910,18 +2985,24 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             std::vector<NativeHashKey> expected;
             if (request.kind==p::PhysicalNodeKind::Distinct) {
                 const auto &spec=dynamic_cast<const p::DistinctNode &>(*request.selected_node).parameters();
-                if (spec.hash) expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+                if(spec.hash)for(const auto &key:p::distinct_routing_keys(spec))expected.push_back({request.node.inputs.front().port,key.ordinal});
+                program->composite_distinct_keys=expected.size()>1;
             } else if(request.kind==p::PhysicalNodeKind::OrderedDistinct) {
                 const auto &spec=dynamic_cast<const p::OrderedDistinctNode &>(*request.selected_node).parameters();
-                if(spec.hash)expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+                if(spec.hash)for(const auto &key:p::distinct_routing_keys(spec))expected.push_back({request.node.inputs.front().port,key.ordinal});
+                program->composite_distinct_keys=expected.size()>1;
             } else {
                 const auto &spec=dynamic_cast<const p::SetOperationNode &>(*request.selected_node).parameters();
-                if (spec.hash) for(size_t side=0;side<2;++side) expected.push_back({request.node.inputs[side].port,spec.keys[side].ordinal});
+                if(spec.hash)for(uint32_t side=0;side<2;++side)for(const auto &key:p::set_routing_keys(spec,side))expected.push_back({request.node.inputs[side].port,key.ordinal});
+                program->composite_set_keys=expected.size()>2;
             }
             require(request.partition_keys==expected,"set request changed selected partition keys");
         }
-        program->aggregate_lineage = request.hash_lineage && request.selected_node && p::single_group_aggregate(*request.selected_node);
-        program->hash_lineage = request.hash_lineage && !program->aggregate_lineage;
+        program->aggregate_lineage = request.hash_lineage && request.selected_node && p::ordinary_group_aggregate(*request.selected_node);
+        program->composite_aggregate_lineage = program->aggregate_lineage && p::aggregate_group_keys(*request.selected_node)->size()>1;
+        program->window_lineage = request.hash_lineage && request.kind==p::PhysicalNodeKind::Window;
+        program->dedup_lineage = request.hash_lineage && (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation);
+        program->hash_lineage = request.hash_lineage && !program->aggregate_lineage && !program->window_lineage && !program->dedup_lineage;
         program->composite_join_keys=(request.kind==p::PhysicalNodeKind::HashPartitionedJoin ||
             request.kind==p::PhysicalNodeKind::BroadcastJoin) && request.partition_keys.size()>2;
         program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();

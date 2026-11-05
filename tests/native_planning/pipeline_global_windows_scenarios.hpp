@@ -460,7 +460,12 @@ std::vector<Scenario> make_pipeline_global_window_state_frame_scenarios(const Ta
         q.native_blocks[0].windows.push_back(second);
         BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
         Expression value=std::make_shared<const BoundExpression>(ref);
-        if(!ordered)value=cast_expression(value,w.type);
+        if(!ordered) {
+            // The annotation is the public result type, not SUM(BIGINT)'s
+            // inferred HUGEINT. An identity-eliding helper would lose this cast.
+            BoundExpression cast{ExpressionKind::Cast,w.type,true};cast.children={value};
+            value=std::make_shared<const BoundExpression>(cast);
+        }
         auto other=ref;other.integer=2;other.type=second.type;other.nullable=ordered;
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"s",value},{"n",std::make_shared<const BoundExpression>(other)}});
         NativePlanningOptions options;if(off)options.global_windows=false;
@@ -469,7 +474,8 @@ std::vector<Scenario> make_pipeline_global_window_state_frame_scenarios(const Ta
         const auto input=allnull?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
         result.push_back({std::string(off || finite || (ordered && variant==5)?"global_value_off_state_":"global_value_tail_state_")+
             (ordered?"ordered_":"exclude_")+std::to_string(variant)+(empty?"_empty":""),q,
-            "SELECT k,sum("+std::string(ordered?"v::DOUBLE":"v")+") OVER (ORDER BY "+order+" "+frame+"),"+
+            "SELECT k,"+std::string(ordered?"":"CAST(")+"sum("+std::string(ordered?"v::DOUBLE":"v")+") OVER (ORDER BY "+order+" "+frame+")"+
+            (ordered?"": " AS DECIMAL(38,0))")+","+
             (ordered?"avg(v::DOUBLE)":"count(v)")+" OVER (ORDER BY "+order+" "+frame+") FROM "+input+
             (empty?" WHERE false":"")+(finite?" LIMIT 1":""),false,options});
     }

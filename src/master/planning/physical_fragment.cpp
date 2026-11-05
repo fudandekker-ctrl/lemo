@@ -57,18 +57,18 @@ FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, cons
         r.aggregate_states = spec.states;
         for (const auto &key : spec.groups) r.partition_keys.push_back({node.inputs().front().port, key.ordinal});
     }
-    if(node.kind()==PhysicalNodeKind::OrderedDistinct) {const auto &spec=dynamic_cast<const OrderedDistinctNode &>(node).parameters();if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};}
+    if(node.kind()==PhysicalNodeKind::OrderedDistinct) {const auto &spec=dynamic_cast<const OrderedDistinctNode &>(node).parameters();if(spec.hash)for(const auto &key:distinct_routing_keys(spec))r.partition_keys.push_back({node.inputs().front().port,key.ordinal});}
     if(node.kind()==PhysicalNodeKind::Distinct) {
         const auto &spec=dynamic_cast<const DistinctNode &>(node).parameters();
-        if(spec.hash)r.partition_keys={{node.inputs().front().port,spec.keys.front().ordinal}};
+        if(spec.hash)for(const auto &key:distinct_routing_keys(spec))r.partition_keys.push_back({node.inputs().front().port,key.ordinal});
     }
     if(node.kind()==PhysicalNodeKind::SetOperation) {
         const auto &spec=dynamic_cast<const SetOperationNode &>(node).parameters();
-        if(spec.hash)for(size_t side=0;side<2;++side)r.partition_keys.push_back({node.inputs()[side].port,spec.keys[side].ordinal});
+        if(spec.hash)for(uint32_t side=0;side<2;++side)for(const auto &key:set_routing_keys(spec,side))r.partition_keys.push_back({node.inputs()[side].port,key.ordinal});
     }
     if (node.kind()==PhysicalNodeKind::Window) {
         const auto &spec=dynamic_cast<const WindowNode &>(node).parameters();
-        if (spec.hash) r.partition_keys={{node.inputs().front().port,spec.partition_keys.front().ordinal}};
+        if (spec.hash) for(const auto &key:window_routing_keys(spec)) r.partition_keys.push_back({node.inputs().front().port,key.ordinal});
     }
     if (node.kind() == PhysicalNodeKind::PartialAggregate)
         r.aggregate_states = dynamic_cast<const PartialAggregateNode &>(node).parameters().states;

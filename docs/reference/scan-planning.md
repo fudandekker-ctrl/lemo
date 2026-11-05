@@ -4,11 +4,21 @@
 
 ## 数据流与接口
 
-生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区；默认 `fixed_source_partitions` 为每个固定文件/对象出现次数生成一个完整读取分区，空来源保留一个有 Schema 的空分区。重复文件保留袋重数，运行中重试沿用固定输入身份。默认入口没有接入按字节打包或按行组拆分的自动策略，也不提供扫描大小、打开开销、最小分区数 CLI 配置。
+生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区。默认启用固定 Parquet row group 分片：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，master 的 `parquet_source_partitions` 将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，沿现有 SourceSplitProvider、RDD、Stage/Task 展开。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
 
-固定范围编码和 Worker 读取能力继续保留：原生片段范围沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。有明确范围的任务按单文件过滤并移除辅助列。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI，Worker 按固定范围直接读取存储；master 不提供输入文件下载或补传。
+`NativePlanningOptions.source_row_group_splitting=false` 独立关闭该策略，使用 `fixed_source_partitions` 的每 occurrence 整文件方案；`source_partition_bytes` 为正字节目标，默认128MiB。单个 row group 不可分，即使超过目标也完整读取。没有足够元信息、零行文件、真实列名与辅助 `file_row_number` 冲突、或切分超出10000分区预算时保留整文件。组合图在Stage展开前还按未融合依赖保守预检100000引用预算；Union/Cartesian分区域及总RDD分区容量超限用明确的容量异常报告。只有本次确实增加来源分片且遭遇容量拒绝，编译入口才关闭该策略重建整文件计划；合同/元信息/绑定错误和运行时异常不触发此回退。缺失元信息不伪造行数；已提供但错误的元信息不能静默回退。该开关和目标目前属于编译选项，尚无独立 CLI/GUC 配置。
 
-按字节打包和行组拆分的旧独立 helper、配置与专属测试已删除。未来如接入自动扫描策略，应沿现有 `SourceSplitProvider` 实现，并独立验证完整覆盖与重复来源语义。此前实现与验收仅见[历史工作项](../work-items/native-source-scans.md)，不代表当前生产能力。
+固定范围编码和 Worker 读取继续沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。每个范围是单物理文件内零起始半开行号；Worker 的原生 `file_row_number` 过滤投影移除辅助列，DuckDB 负责页组裁剪。master 在展开前核对完整、无重叠覆盖和 row group 边界；已冻结的文件 occurrence、范围随计划保存和 Attempt 重派发沿用，重复文件不能去重。来源仍须遵守不可变与保留合同，范围不是对象摘要。测试中的 Attempt 请求一致性不等于已经覆盖全部故障恢复交错。
+
+本次不将不同文件装入同一分区，不处理小文件打包，也不采用 Spark 通用字节截断或另加文件读取代理。空来源保留一个有 Schema 的空分区；实际零行 Parquet 文件仍有一个整文件读取分区。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI；master 不提供输入文件下载或补传。可用的固定元信息可来自相应来源适配；未取得元信息的远端来源仍为整文件，不能据本地测试宣称已验证各远端存储故障路径。
+
+### 固定上游依据与差异
+
+检查 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [`PartitionedFileUtil.splitFiles`](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/PartitionedFileUtil.scala)、`FilePartition.getFilePartitions/maxSplitBytes`、`FileScanRDD.compute` 及 `FileSourceStrategySuite` 的大文件切分、不可切分和多文件分区断言。采用固定分片交给普通Task执行、在合法边界拆分及无可切分依据时保守整文件的机制；不迁移 Hadoop 文件系统、字节分片、位置偏好、小文件打包或资源择优公式。
+
+检查固定 DuckDB v2.0.0（源归档SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `extension/parquet/reader/row_number_column_reader.cpp::InitializeRead/Filter`、`parquet_row_number.test` 和 `multi_file_file_row_number.test`：行号在文件内跨row group累计、逐文件归零，范围过滤可利用原生行号统计裁剪。复用既有Task25读取路径，不实现第二套行号、decoder或逐行serde。失败、取消及重试仍由原有Task/Attempt和Worker作用域负责，不移植Spark/DuckDB调度或生命周期；未运行上游测试。实际读取字节及端到端性能收益需要另行测量，Task数变化不是性能结论。
+
+旧独立扫描 helper/config 已删除，历史 M5A 的实现与验证见[历史工作项](../work-items/native-source-scans.md)，不能替代上述当前生产合同。
 
 ## 来源快照固定
 

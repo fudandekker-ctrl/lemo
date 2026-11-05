@@ -6,6 +6,8 @@
 
 问题身份、分类、处理状态和有效结论由对应 owner 的问题节维护，归属及退出遵守[问题生命周期](../README.md#问题归属与生命周期)。本目录仅在需要独立源码对照或复杂取舍时承载详细分析，不为每次巡检新建工作项；roadmap 链接 owner 的方向与依赖，单次巡检覆盖报告不在这里累积。
 
+- [算子与分布式执行源码审查（基线 6ec2f6bf，含后续核查规划）](operator-review.html)
+
 ## 原生查询、语义与类型
 
 - [Saved BoundPlan 故障夹具对齐](adapter-recovery-fixture.md)

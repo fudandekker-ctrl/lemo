@@ -33,10 +33,10 @@ SortKeys output_order(const PhysicalNode &node, SortKeys keys) {
 }
 // A direct retained ValueId is established by native lowering, never by display names.
 // Retain ordinary modulo facts; optional Exchange omission remains a separate decision.
-void retain_hash(const PhysicalNode &node, const OutputProperties &input, OutputProperties &output, bool composite = false, std::optional<ValueId> group = {}) {
+void retain_hash(const PhysicalNode &node, const OutputProperties &input, OutputProperties &output, bool composite = false, const PhysicalKey *groups = nullptr) {
     auto retain = [&](PartitioningGuarantee layout) {
         const auto width=layout.keys.size();
-        if(group && (width!=1 || layout.keys.front().value!=*group)) return;
+        if(groups && !same_keys(layout.keys,*groups)) return;
         if (layout.kind != PartitioningKind::Hash || !width || (!composite && width!=1) || !layout.hash ||
             layout.hash->key_types.size()!=width || layout.hash->comparisons.size()!=width ||
             !layout.partitions || !layout.bucket_groups.empty()) return;
@@ -125,22 +125,46 @@ public:
     }
     void visit(const SingleJoinNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
     void visit(const GroupingSetsAggregateNode &node, VisitContext &ctx) override { complete(node, context(ctx)); }
-    template<class Node> static void set_groups(const Node &node, ContractContext &c) {
+    static void set_groups(const SetOperationNode &node, ContractContext &c) {
         const auto &spec=node.parameters();
         if (!spec.hash) { complete(node,c);return; }
         for(size_t side=0;side<node.inputs().size();++side) {
             auto r=any(node.inputs()[side].port);
             r.distribution.kind=DistributionKind::Clustered;
-            r.distribution.keys={spec.keys.at(side)};
+            r.distribution.keys=set_routing_keys(spec,side);
             r.distribution.hash=spec.hash;r.distribution.partitions=spec.buckets;
             c.requirements.push_back(r);
             if(c.children) require(distribution_satisfies(c.children->at(r.port),r.distribution),
                 "set input splits a complete tuple group");
         }
         if(c.children && single(child(node,c))) establish_single(c);
+        else if(c.children) {
+            auto layout=child(node,c).partitioning;
+            const auto &columns=node.outputs().front().columns;
+            if(layout.kind!=PartitioningKind::Hash || !layout.hash || !layout.bucket_groups.empty())return;
+            for(size_t i=0;i<layout.keys.size();++i) {
+                const auto ordinal=layout.keys[i].ordinal;
+                if(ordinal>=columns.size() || !columns[ordinal].type.EqualsIncludingCollation(layout.hash->key_types.at(i)) ||
+                    !same_comparison(columns[ordinal].comparison,layout.hash->comparisons.at(i)))return;
+                layout.keys[i]={{node.id(),node.outputs().front().port},ordinal,columns[ordinal].value};
+            }
+            c.output.partitioning=std::move(layout);
+        }
     }
-    void visit(const DistinctNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
+    template<class Node> static void distinct_groups(const Node &node, ContractContext &c) {
+        const auto &spec=node.parameters();
+        if(!spec.hash){complete(node,c);return;}
+        auto r=any(node.inputs().front().port);r.distribution.kind=DistributionKind::Clustered;
+        r.distribution.keys=distinct_routing_keys(spec);r.distribution.hash=spec.hash;r.distribution.partitions=spec.buckets;
+        c.requirements={r};
+        if(c.children)require(distribution_satisfies(child(node,c),r.distribution),"Distinct input splits a complete tuple group");
+        if(c.children && single(child(node,c)))establish_single(c);
+    }
     void visit(const SetOperationNode &node, VisitContext &ctx) override { set_groups(node,context(ctx)); }
+    void visit(const DistinctNode &node, VisitContext &ctx) override {
+        auto &c=context(ctx);distinct_groups(node,c);
+        if(c.children && node.parameters().hash && !single(child(node,c)))retain_hash(node,child(node,c),c.output,true);
+    }
     void visit(const ClosedSubqueryNode &node, VisitContext &ctx) override {
         auto &c=context(ctx);const auto &spec=node.parameters();
         if(!spec.stream_port) {complete(node,c);return;}
@@ -160,7 +184,7 @@ public:
         // Concatenated branch partitions have a new domain, no inherited layout or order.
     }
     void visit(const OrderedDistinctNode &node, VisitContext &ctx) override {
-        auto &c = context(ctx); set_groups(node,c);
+        auto &c = context(ctx); distinct_groups(node,c);
         // The keyed native DISTINCT_ON region retains order_by on FIRST itself;
         // input-file order is not its selection proof. Legacy Single retains its
         // stronger external ordering requirement.
@@ -177,7 +201,7 @@ public:
         if (spec.hash) {
             auto r=any(node.inputs().front().port);
             r.distribution.kind=DistributionKind::Clustered;
-            r.distribution.keys={spec.partition_keys.front()};
+            r.distribution.keys=window_routing_keys(spec);
             r.distribution.partitions=spec.buckets;
             r.distribution.hash=spec.hash;
             c.requirements={r};
@@ -185,6 +209,7 @@ public:
                 require(distribution_satisfies(child(node,c),r.distribution),
                     "Window input splits a complete partition group");
                 if (single(child(node,c))) establish_single(c);
+                else retain_hash(node,child(node,c),c.output,true);
             }
             // DuckDB PhysicalWindow owns partition/order sorting. The frozen
             // WindowSpec and native region retain the full order and frame;
@@ -248,14 +273,14 @@ public:
                     key = output_value(node,key.value);
                 }
                 c.output.partitioning = std::move(layout);
-                retain_hash(node,child(node,c),c.output);
+                retain_hash(node,child(node,c),c.output,true);
             } else establish_single(c);
             if (c.children) c.output.ordering.keys = output_order(node, order);
         } else {
             c.requirements = {any(node.inputs().front().port)};
             if (c.children) {
                 if (single(child(node, c))) establish_single(c);
-                else retain_hash(node, child(node, c), c.output);
+                else retain_hash(node, child(node, c), c.output,true);
             }
         }
         // Hash retention does not imply ordering or a file-read guarantee.
@@ -382,15 +407,15 @@ public:
         if (c.children) {
             require(distribution_satisfies(child(node, c), r.distribution), "aggregate input domain is incomplete");
             if (single(child(node, c))) establish_single(c);
-            else if(spec.groups.size()==1) retain_hash(node,child(node,c),c.output,false,spec.groups.front().value);
+            else if(!spec.groups.empty()) retain_hash(node,child(node,c),c.output,true,&spec.groups);
         }
     }
     void visit(const PartialAggregateNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
         c.requirements = {any(node.inputs().front().port)};
         if (c.children && single(child(node, c))) establish_single(c);
-        if(c.children && !single(child(node,c)) && node.parameters().groups.size()==1)
-            retain_hash(node,child(node,c),c.output,false,node.parameters().groups.front().value);
+        if(c.children && !single(child(node,c)) && !node.parameters().groups.empty())
+            retain_hash(node,child(node,c),c.output,true,&node.parameters().groups);
         // Partial output state roles/signatures remain those of the selected Spec.
     }
     static void aggregate_states(const PhysicalNode &node, const AggregateSpec &spec, ContractContext &c) {
@@ -406,7 +431,7 @@ public:
         if (c.children) {
             require(distribution_satisfies(child(node, c), r.distribution), "aggregate state input domain is incomplete");
             if (single(child(node, c))) establish_single(c);
-            else if(spec.groups.size()==1) retain_hash(node,child(node,c),c.output,false,spec.groups.front().value);
+            else if(!spec.groups.empty()) retain_hash(node,child(node,c),c.output,true,&spec.groups);
         }
     }
     void visit(const MergeAggregateNode &node, VisitContext &ctx) override {

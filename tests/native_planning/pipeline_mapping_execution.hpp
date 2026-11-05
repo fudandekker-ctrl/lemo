@@ -1,8 +1,338 @@
 #pragma once
 // Included after the native query builders; each group owns a registered two-Worker fixture.
+void verify_composite_distinct_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"distinct-tuples.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id FROM range(1024) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},false},{2,"user_id",{},true}};
+    TableCatalog tables{{"distinct_tuple",TableDefinition({file,file},schema)}};
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned shape=0;shape<3;++shape) {
+        auto query=test::scan_query_fixture("distinct_tuple",tables.at("distinct_tuple"));
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id");
+        std::vector<BoundProjection> outputs=shape==1?std::vector<BoundProjection>{{"user_id",user},{"country",country}}:
+            std::vector<BoundProjection>{{"country",country},{"user_id",user}};
+        if(shape==2)outputs.push_back({"country_again",country});
+        test::query_outputs(query,outputs);query.native_blocks[0].distinct=true;
+        const auto plan=compile_native_query(query,tables,7);
+        const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto target=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==57;});
+        check(target!=proof.stages.end() && target->native_fragment->partitioning.keys.size()>1 && target->tasks.size()==7,
+            "Distinct tuple retained a single routing key");
+        auto forged=proof;auto &bad=*std::find_if(forged.stages.begin(),forged.stages.end(),[&](const auto &stage){return stage.id==target->id;});
+        bad.tasks.pop_back();bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Distinct tuple accepted incomplete bucket coverage");
+        const auto name="distinct-tuple-"+std::to_string(shape);
+        const auto persisted=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+        auto expected=rows(db,"SELECT DISTINCT "+std::string(shape==1?"user_id,country":shape==2?"country,user_id,country":"country,user_id")+" FROM "+source);
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"Distinct tuple changed duplicate/NULL/output-position semantics");
+        if(shape==0) {
+            const auto input=target->tasks.front().input_ports.front();const PlanStage *producer=nullptr;const PlanExchange *exchange=nullptr;
+            for(const auto &stage:proof.stages)for(const auto &candidate:stage.exchanges)if(candidate.id==input.exchange){producer=&stage;exchange=&candidate;}
+            check(producer && exchange && exchange->key_fields.size()==2,"Distinct tuple lacks multi-column Shuffle");
+            const auto fields=stage_output_schema(*producer,exchange->port);std::vector<size_t> tuple;
+            for(auto id:exchange->key_fields) {
+                auto field=std::find_if(fields.begin(),fields.end(),[&](const auto &field){return field.id==id;});
+                check(field!=fields.end(),"Distinct exchange key disappeared");tuple.push_back(field-fields.begin());
+            }
+            size_t nonempty[2]{};
+            for(unsigned mode=0;mode<2;++mode) {
+                const auto directory=root/("distinct-writer-"+std::to_string(mode));fs::create_directory(directory);
+                std::vector<fs::path> files;for(unsigned i=0;i<7;++i)files.push_back(directory/(std::to_string(i)+".parquet"));
+                ParquetOutputWriter writer(db,fields,files,{},false,false,PartitionWriteMode::Buffered,mode?tuple:std::vector<size_t>{tuple.front()});
+                db.query("SELECT * FROM read_parquet("+sql_string(file.string())+")",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+                uint64_t count=0;for(const auto &part:writer.finish()){nonempty[mode]+=part.rows!=0;count+=part.rows;}
+                check(count==1024,"Distinct tuple writer lost rows");
+            }
+            check(nonempty[0]==1 && nonempty[1]==7,"constant first Distinct key collapsed tuple buckets");
+            std::cout<<"PASS Distinct routing: first-key nonempty=1, tuple nonempty=7, rows=1024"<<std::endl;
+        }
+    }
+}
+
+void verify_composite_ordered_distinct_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"ordered-distinct-tuples.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,i::BIGINT seq FROM range(1024) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},false},{2,"user_id",{},true},{3,"seq",{},false}};
+    TableCatalog tables{{"ordered_tuple",TableDefinition({file,file},schema)}};
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned shape=0;shape<3;++shape) {
+        auto query=test::scan_query_fixture("ordered_tuple",tables.at("ordered_tuple"));
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id"),seq=test::query_column(query,1,"seq");
+        const auto outputs=shape==0?std::vector<BoundProjection>{{"country",country},{"user_id",user},{"seq",seq}}:
+            shape==1?std::vector<BoundProjection>{{"seq",seq},{"user_id",user},{"country",country}}:std::vector<BoundProjection>{{"seq",seq}};
+        test::query_outputs(query,outputs);auto &block=query.native_blocks[0];
+        block.distinct_on={country,user};block.order={{country,false,false},{user,false,false},{seq,true,false}};
+        const auto plan=compile_native_query(query,tables,7);const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto target=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==58;});
+        check(target!=proof.stages.end() && target->native_fragment->partitioning.keys.size()==2 && target->tasks.size()==7,
+            "DISTINCT ON tuple retained a single routing key");
+        const auto name="ordered-distinct-tuple-"+std::to_string(shape);
+        const auto persisted=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+        auto expected=rows(db,"SELECT DISTINCT ON (country,user_id) "+std::string(shape==0?"country,user_id,seq":shape==1?"seq,user_id,country":"seq")+
+            " FROM "+source+" ORDER BY country NULLS LAST,user_id NULLS LAST,seq DESC NULLS LAST");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"DISTINCT ON tuple changed selected rows/hidden keys/output order");
+    }
+}
+
+void verify_composite_set_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto l=root/"set-tuples-left.parquet",r=root/"set-tuples-right.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id FROM range(1024) t(i)) TO "+sql_string(l.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%32 END::BIGINT user_id FROM range(512) t(i)) TO "+sql_string(r.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},true},{2,"user_id",{},true}};
+    const auto left_sql="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"])";
+    for(bool empty:{false,true})for(bool candidates:{false,true})for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
+        TableCatalog tables{{"tuple_left",TableDefinition({l,l},schema)},{"tuple_right",TableDefinition({r},schema)}};
+        if(empty){tables.at("tuple_right").files.clear();tables.at("tuple_right").empty_source=true;}
+        auto query=test::scan_query_fixture("tuple_left",tables.at("tuple_left"));
+        auto right=test::scan_query_fixture("tuple_right",tables.at("tuple_right"));
+        auto relation=right.relational->relations.front();relation.id=2;query.relational->relations.push_back(relation);
+        right.native_blocks[0].inputs[0].source=2;
+        NativeQueryBlock operation;operation.kind=kind;operation.left=1;operation.right=2;
+        operation.output_schema=query.native_blocks[0].output_schema;
+        query.native_blocks={query.native_blocks[0],right.native_blocks[0],operation};query.native_root=3;
+        NativePlanningOptions options;options.state_aggregates=candidates;
+        const auto plan=compile_native_query(query,tables,7,options);const auto proof=expand_native_execution_regions_for_validation(plan);
+        if(!empty) {
+            const auto target=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==59;});
+            check(target!=proof.stages.end() && target->native_fragment->partitioning.keys.size()==4 && target->tasks.size()==7,
+                "Set retained single-column routing");
+            auto forged=proof;auto &bad=*std::find_if(forged.stages.begin(),forged.stages.end(),[&](const auto &stage){return stage.id==target->id;});
+            bad.tasks.pop_back();bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+            check(rejected,"Set tuple accepted incomplete bucket coverage");
+        }
+        const bool all=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::ExceptAll;
+        const bool intersect=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::IntersectDistinct;
+        const auto name="set-tuple-"+std::to_string(empty)+"-"+std::to_string(candidates)+"-"+std::to_string(unsigned(kind));
+        const auto persisted=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(persisted).string())+")");
+        auto expected=rows(db,"SELECT * FROM "+left_sql+(intersect?" INTERSECT":" EXCEPT")+(all?" ALL ":" ")+
+            "SELECT * FROM read_parquet("+sql_string(r.string())+")"+(empty?" WHERE false":""));
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"Set tuple changed NULL/ALL multiplicities/empty-side results");
+    }
+}
+
+void verify_set_output_nullability(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto nonnull=root/"set-nonnull.parquet",nullable=root/"set-nullable.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,(i%8)::BIGINT id FROM range(64) t(i)) TO "+sql_string(nonnull.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT CASE WHEN i%5=0 THEN NULL ELSE 'CN' END::VARCHAR country,(i%8)::BIGINT id FROM range(64) t(i)) TO "+sql_string(nullable.string())+" (FORMAT PARQUET)");
+    for(bool left_nonnull:{false,true})for(bool right_nonnull:{false,true})for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
+        const Schema left_fields{{1,"country",{TypeKind::Varchar},!left_nonnull},{2,"id",{},true}};
+        auto right_fields=left_fields;right_fields[0].nullable=!right_nonnull;
+        const auto lf=left_nonnull?nonnull:nullable,rf=right_nonnull?nonnull:nullable;
+        TableCatalog tables{{"nonnull_left",TableDefinition({lf,lf},left_fields)},{"nonnull_right",TableDefinition({rf},right_fields)}};
+        auto query=test::scan_query_fixture("nonnull_left",tables.at("nonnull_left"));
+        auto right=test::scan_query_fixture("nonnull_right",tables.at("nonnull_right"));
+        auto relation=right.relational->relations.front();relation.id=2;query.relational->relations.push_back(relation);
+        right.native_blocks[0].inputs[0].source=2;
+        const bool all=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::ExceptAll;
+        const bool intersect=kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::IntersectDistinct;
+        const bool output_nullable=intersect?(!left_nonnull && !right_nonnull):!left_nonnull;
+        NativeQueryBlock operation;operation.kind=kind;operation.left=1;operation.right=2;operation.output_schema=left_fields;
+        operation.output_schema[0].nullable=output_nullable;
+        query.native_blocks={query.native_blocks[0],right.native_blocks[0],operation};query.native_root=3;
+        const auto plan=compile_native_query(query,tables,3);
+        check(stage_output_schema(*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==plan.result_stage;}),plan.result_port)[0].nullable==output_nullable,
+            "Set lost its public non-null contract");
+        const auto name="set-nonnull-"+std::to_string(left_nonnull)+"-"+std::to_string(right_nonnull)+"-"+std::to_string(unsigned(kind));
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(plan).string())+")");
+        auto expected=rows(db,"SELECT * FROM read_parquet(["+sql_string(lf.string())+","+sql_string(lf.string())+"])"+
+            (intersect?" INTERSECT":" EXCEPT")+(all?" ALL ":" ")+"SELECT * FROM read_parquet("+sql_string(rf.string())+")");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());check(actual==expected,"Set non-null proof changed NULL/multiplicity results");
+        if(output_nullable) {
+            auto forged=query;forged.native_blocks.back().output_schema[0].nullable=false;
+            bool rejected=false;try{(void)compile_native_query(forged,tables,3);}catch(const std::exception &error){rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;}
+            check(rejected,"Set trusted an unproved public NOT NULL declaration");
+        }
+    }
+}
+
+void verify_composite_window_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"window-tuples.parquet";
+    db.query("COPY (SELECT 'CN'::VARCHAR country,CASE WHEN i%127=0 THEN NULL ELSE i%64 END::BIGINT user_id,"
+        "i::BIGINT seq,(i%11)::BIGINT amount FROM range(1024) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const Schema schema{{1,"country",{TypeKind::Varchar},false},{2,"user_id",{},true},{3,"seq",{},false},{4,"amount",{},false}};
+    TableCatalog tables{{"window_tuple",TableDefinition({file,file},schema)}};
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned shape=0;shape<3;++shape) {
+        auto query=test::scan_query_fixture("window_tuple",tables.at("window_tuple"));
+        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id"),seq=test::query_column(query,1,"seq");
+        call.partitions=shape==1?std::vector<Expression>{user,country}:std::vector<Expression>{country,user};
+        if(shape==2)call.partitions.push_back(country);
+        call.order={{seq,shape==1,true}};
+        if(shape==1){call.start=NativeWindowBoundary::Preceding;call.start_offset=2;}
+        query.native_blocks.front().windows={call};
+        BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_window";reference.integer=1;
+        auto outputs=query.native_blocks.front().projections;outputs.push_back({"n",std::make_shared<const BoundExpression>(reference)});
+        test::query_outputs(query,outputs);
+        auto plan=compile_native_query(query,tables,7);
+        const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto window=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage){return stage.native_fragment->format_version==55;});
+        check(window!=proof.stages.end() && window->native_fragment->partitioning.keys.size()>1,"multi-key Window retained a single routing key");
+        check(window->tasks.size()==7 && native_task_protocol(*window->native_fragment)==66,"Window tuple lost bucket/capability contract");
+        auto forged=proof;
+        auto &target=*std::find_if(forged.stages.begin(),forged.stages.end(),[&](const auto &stage){return stage.id==window->id;});
+        target.tasks.pop_back();bool rejected=false;try{validate_plan(forged);}catch(const std::exception &){rejected=true;}
+        check(rejected,"Window tuple accepted incomplete bucket coverage");
+        test::RegisteredCoordinator coordinator(root/("window-tuple-"+std::to_string(shape)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(plan);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+        auto expected=rows(db,"SELECT *,count(*) OVER (PARTITION BY "+std::string(shape==1?"user_id,country":shape==2?"country,user_id,country":"country,user_id")+
+            " ORDER BY seq "+(shape==1?"DESC":"ASC")+" NULLS FIRST ROWS BETWEEN "+(shape==1?"2 PRECEDING":"UNBOUNDED PRECEDING")+" AND CURRENT ROW) n FROM "+source);
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());check(actual==expected,"Window tuple changed duplicate/NULL/frame results");
+        if(shape==0) {
+            // Feed exactly the selected Exchange tuple through the production batch writer.
+            const auto input=window->tasks.front().input_ports.front();
+            const PlanStage *producer=nullptr;const PlanExchange *exchange=nullptr;
+            for(const auto &stage:proof.stages)for(const auto &candidate:stage.exchanges)if(candidate.id==input.exchange){producer=&stage;exchange=&candidate;}
+            check(producer && exchange && exchange->key_fields.size()==2,"Window tuple has no actual multi-column Shuffle");
+            const auto fields=stage_output_schema(*producer,exchange->port);
+            check(fields.size()==schema.size(),"Window fixture source projection changed");
+            std::vector<size_t> tuple;
+            for(auto id:exchange->key_fields) {
+                auto field=std::find_if(fields.begin(),fields.end(),[&](const auto &f){return f.id==id;});
+                check(field!=fields.end(),"Window Exchange selected missing field");tuple.push_back(field-fields.begin());
+            }
+            unsigned nonempty[2]={};
+            for(unsigned mode=0;mode<2;++mode) {
+                const auto directory=root/(mode?"window-tuple-buckets":"window-prefix-buckets");fs::create_directory(directory);
+                std::vector<fs::path> files;for(unsigned i=0;i<7;++i)files.push_back(directory/(std::to_string(i)+".parquet"));
+                ParquetOutputWriter writer(db,fields,files,{},false,false,PartitionWriteMode::Buffered,mode?tuple:std::vector<size_t>{tuple.front()});
+                db.query("SELECT * FROM read_parquet("+sql_string(file.string())+")",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+                const auto written=writer.finish();uint64_t count=0;
+                for(size_t i=0;i<written.size();++i){nonempty[mode]+=written[i].rows!=0;count+=written[i].rows;}
+                check(count==1024,"Window tuple writer lost rows");
+            }
+            check(nonempty[0]==1 && nonempty[1]==7,"constant first Window key collapsed composite buckets");
+            std::cout<<"PASS Window routing: first-key nonempty=1, tuple nonempty=7, rows=1024"<<std::endl;
+        }
+    }
+}
+
+void verify_source_split_combination_budgets() {
+    // Pure planning fixture: metadata is fixed input, so this never opens the named file.
+    TableDefinition table({"/fixed/source-split-budget.parquet"},{{1,"k",{},true},{2,"v",{},true}});
+    TableStatistics stats;stats.rows=101;stats.data_bytes=101;table.statistics=stats;
+    table.file_statistics.emplace(table.files[0].string(),stats);
+    for(uint64_t i=0;i<101;++i)table.file_row_groups[table.files[0].string()].push_back({i,1,1});
+    const TableCatalog tables{{"l",table},{"r",table}};
+    for(bool cartesian:{false,true}) {
+        auto query=cartesian?test::join_query_fixture(tables,"l","r"):test::scan_query_fixture("l",table);
+        auto &block=query.native_blocks[0];
+        if(cartesian)block.joins.back().condition=comparison_expression("<",test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+        else {
+            block.aggregation=true;block.groups={test::query_column(query,1,"k")};
+            block.aggregates={{"count_star",{}, {},false,{}}};
+            test::query_outputs(query,{{"k",block.groups[0]},{"n",test::aggregate_reference({},1,false)}});
+        }
+        NativePlanningOptions options;options.source_partition_bytes=1;options.auto_broadcast=false;
+        options.join_strategy=JoinStrategy::Shuffle;options.state_aggregates=false;
+        const auto plan=compile_native_query(query,tables,cartesian?3:1024,options);
+        size_t sources=0;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            if(!input.producer){++sources;check(!input.range,"over-budget split graph did not fall back to whole files");}
+        check(sources>0,"capacity fallback removed the fixed source domain");
+        validate_plan(plan);
+    }
+}
+
+void verify_row_group_source_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"scan-row-groups.parquet",right=root/"scan-row-groups-right.parquet";
+    db.query("COPY (SELECT (i%16)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT v,CAST(CASE WHEN i%17=0 THEN NULL ELSE i END AS DECIMAL(38,0)) w FROM range(8192) t(i)) TO "+
+        sql_string(file.string())+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    db.query("COPY (SELECT i::BIGINT k,(i*2)::BIGINT v FROM range(3) t(i)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+    auto table=discover_parquet_table({file,file});
+    const auto groups=table.file_row_groups.at(file.string());check(groups.size()>1,"real footer has no split boundaries");
+    TableCatalog tables{{"split",table},{"right",discover_parquet_table({right})}};
+    const auto input="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned mode=0;mode<4;++mode)for(bool enabled:{false,true}) {
+        auto query=mode==3?test::join_query_fixture(tables,"split","right"):test::scan_query_fixture("split",table);
+        auto &block=query.native_blocks[0];std::string expected="SELECT * FROM "+input;
+        if(mode==1) {
+            block.filter=comparison_expression("<",test::query_column(query,1,"k"),integer_expression(3));
+            test::query_outputs(query,{{"renamed",test::query_column(query,1,"v")},{"k",test::query_column(query,1,"k")}});
+            expected="SELECT v,k FROM "+input+" WHERE k<3";
+        }
+        if(mode==2) {
+            block.aggregation=true;block.groups={test::query_column(query,1,"k")};
+            block.aggregates={{"count_star",{}, {},false,{}}};
+            test::query_outputs(query,{{"k",block.groups[0]},{"n",test::aggregate_reference({},1,false)}});
+            expected="SELECT k,count(*) FROM "+input+" GROUP BY k";
+        }
+        if(mode==3)expected="SELECT a.k,a.v,a.w FROM "+input+" a JOIN read_parquet("+sql_string(right.string())+") b ON a.k=b.k";
+        NativePlanningOptions options;options.source_row_group_splitting=enabled;options.source_partition_bytes=1;
+        options.join_strategy=JoinStrategy::Shuffle;
+        const auto plan=compile_native_query(query,tables,3,options);
+        size_t parts=0;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+            if(!in.producer && in.uri=="file://"+file.string()) {
+                ++parts;check(bool(in.range)==enabled,"source split switch did not control frozen Task range");
+                if(enabled) {
+                    check(std::any_of(groups.begin(),groups.end(),[&](const auto &g){return in.range->begin==g.row_start && in.range->end==g.row_start+g.rows;}),
+                        "Task range cut inside a row group");
+                    const auto spec=plan_task_spec(plan,stage,task,{"split-proof",stage.id,task.id,0},root/"split-task");
+                    const auto encoded=encode_task_spec(spec);check(encode_task_spec(decode_task_spec(encoded))==encoded,"Task lost source range");
+                    auto retried=plan_task_spec(plan,stage,task,{"split-proof",stage.id,task.id,1},root/"split-task-retry");
+                    check(retried.inputs.size()==spec.inputs.size() && retried.inputs[0].uri==spec.inputs[0].uri &&
+                        retried.inputs[0].range->begin==spec.inputs[0].range->begin && retried.inputs[0].range->end==spec.inputs[0].range->end,
+                        "Attempt retry changed fixed source range");
+                }
+            }
+        check(parts==(enabled?groups.size()*2:2),"source split changed duplicate occurrence coverage or Task count");
+        const auto name="source-row-groups-"+std::to_string(mode)+(enabled?"-on":"-off");
+        const auto saved=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(saved).string())+")");
+        auto oracle=rows(db,expected);std::sort(actual.begin(),actual.end());std::sort(oracle.begin(),oracle.end());
+        check(actual==oracle,"row-group split changed result bag/NULLs/repeated file semantics");
+    }
+    // Missing footer hints and an actual file_row_number column preserve whole-file plans.
+    NativePlanningOptions options;options.source_partition_bytes=1;
+    const auto whole_file = [&](const TableDefinition &value) {
+        auto plan=compile_native_query(test::scan_query_fixture("split",value),{{"split",value}},3,options);
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+            if(!in.producer)check(!in.range,"ineligible metadata invented source ranges");
+        return plan;
+    };
+    table.file_row_groups.clear();(void)whole_file(table);
+    table=discover_parquet_table({file});table.file_statistics.clear();(void)whole_file(table);
+    table=discover_parquet_table({file});table.file_statistics.at(file.string()).rows_known=false;(void)whole_file(table);
+    const auto empty_file=root/"scan-empty-file.parquet";
+    db.query("COPY (SELECT 1::BIGINT k WHERE false) TO "+sql_string(empty_file.string())+" (FORMAT PARQUET)");
+    const auto empty=whole_file(discover_parquet_table({empty_file}));
+    test::RegisteredCoordinator empty_coordinator(root/"source-row-groups-empty",{first.endpoint(),second.endpoint()});
+    check(rows(db,"SELECT * FROM read_parquet("+sql_string(empty_coordinator.execute(empty).string())+")").empty(),
+        "zero-row Parquet source invented rows");
+    table=discover_parquet_table({file});table.file_row_groups.at(file.string())[1].row_start++;
+    bool rejected=false;try{(void)compile_native_query(test::scan_query_fixture("split",table),{{"split",table}},3,options);}
+    catch(const std::exception &){rejected=true;}check(rejected,"malformed row-group metadata became fallback");
+    const auto conflict=root/"scan-row-number-name.parquet";
+    db.query("COPY (SELECT i AS FILE_ROW_NUMBER,i AS v FROM range(8192) t(i)) TO "+sql_string(conflict.string())+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    table=discover_parquet_table({conflict});(void)whole_file(table);
+    table=discover_parquet_table({file});++table.file_statistics.at(file.string()).rows;
+    rejected=false;try{(void)compile_native_query(test::scan_query_fixture("split",table),{{"split",table}},3,options);}
+    catch(const std::exception &){rejected=true;}check(rejected,"fixed row-count mismatch was ignored");
+}
+
 void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
+    verify_source_split_combination_budgets();
+    verify_row_group_source_execution(root,first,second,db);
+    verify_composite_window_execution(root,first,second,db);
+    verify_composite_distinct_execution(root,first,second,db);
+    verify_composite_ordered_distinct_execution(root,first,second,db);
+    verify_composite_set_execution(root,first,second,db);
+    verify_set_output_nullability(root,first,second,db);
     auto join = test::join_query_fixture(tables,"l","r");
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});

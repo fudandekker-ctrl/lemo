@@ -8,10 +8,14 @@ HashPartitioningReusePlan select_hash_partitioning_reuse(const PhysicalPlan &pla
     for (const auto &entry : plan.nodes()) {
         const auto &node = *entry.second;
         const bool join = node.kind() == PhysicalNodeKind::HashPartitionedJoin;
-        if (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size()==1) result.consumers.insert(node.id());
-        if (single_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
-            (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size() == 1 &&
-             dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
+        if (ordinary_group_aggregate(node) ||
+            join)
+            result.consumers.insert(node.id());
+        if (ordinary_group_aggregate(node) || node.kind() == PhysicalNodeKind::PartitionLocal ||
+            ordinary_hash_window(node) ||
+            (node.kind()==PhysicalNodeKind::Distinct && dynamic_cast<const DistinctNode &>(node).parameters().hash.has_value()) ||
+            (node.kind()==PhysicalNodeKind::SetOperation && dynamic_cast<const SetOperationNode &>(node).parameters().hash.has_value()) ||
+            (join && dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().type != JoinType::Full) ||
             (node.kind() == PhysicalNodeKind::BroadcastJoin &&
              dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.keys.size() == 1 &&
              dynamic_cast<const BroadcastJoinNode &>(node).parameters().join.type != JoinType::Full))

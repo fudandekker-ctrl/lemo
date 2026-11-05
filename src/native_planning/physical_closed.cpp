@@ -946,7 +946,10 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
             // Native statistics may replace a complete build by a typed empty
             // result. Reuse the existing EmptyNode input contract rather than
             // losing the independent probe domain when that scan disappears.
-            const bool external_empty = node.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT;
+            // A self-contained ordered root owns its native empty leaves too.
+            // Extracting one would invent an external input for a SourceFree region.
+            const bool external_empty = !independent_ordered_domain &&
+                node.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT;
             const bool external_shared = node.type == d::LogicalOperatorType::LOGICAL_CTE_REF &&
                 ctx_.has_shared(node.Cast<d::LogicalCTERef>().cte_index.index);
             // A state-producing CTE and every state-bearing descendant stay in

@@ -182,7 +182,8 @@ public:
         }
         size_t count = 0;
         for (size_t side = 0; side < node.inputs().size(); ++side) count += c.parent(node, side).partitions.size();
-        require(count && count <= 10000, "Union partition count limit");
+        require(count > 0, "empty Union partition domain");
+        if (count > 10000) throw PlanCapacityExceeded("Union partition count limit");
         std::vector<uint32_t> domain(count); std::iota(domain.begin(), domain.end(), 0);
         c.add(node, std::move(domain));
     }
@@ -196,7 +197,8 @@ public:
         const auto &spec=node.parameters();
         if(spec.cartesian) {
             const uint64_t count=uint64_t(c.parent(node,0).partitions.size())*c.parent(node,1).partitions.size();
-            require(count && count<=10000,"Cartesian partition pair count exceeds 10000");
+            require(count > 0,"empty Cartesian partition domain");
+            if (count > 10000) throw PlanCapacityExceeded("Cartesian partition pair count exceeds 10000");
             std::vector<uint32_t> domain(count);std::iota(domain.begin(),domain.end(),0);
             c.add(node,std::move(domain));return;
         }

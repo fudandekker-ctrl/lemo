@@ -1519,6 +1519,7 @@ print(json.dumps(result))
                 ('join_consumer','SELECT a.id,b.id AS other,ROW_NUMBER() OVER (PARTITION BY a.label ORDER BY a.id,b.id) AS n FROM business.items a JOIN business.items b ON a.active=b.active',True),
                 ('global_window','SELECT id,COUNT(*) OVER () AS n FROM business.items',False),
                 ('empty','SELECT id,COUNT(*) OVER (PARTITION BY label) AS n FROM business.items WHERE id<0',False),
+                ('empty_ordered','SELECT id,ROW_NUMBER() OVER (PARTITION BY label,active ORDER BY id) AS n FROM business.items WHERE id<0 ORDER BY id',False),
             ]
             records=[];window_workers=set();window_executions=set()
             for name,sql,distributed in scenarios:

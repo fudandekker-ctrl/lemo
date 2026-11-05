@@ -59,7 +59,7 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
         for(unsigned mode=0;mode<2;++mode) {
             std::cout<<"RUN WindowGroupLimit "<<scenario<<" mode "<<mode<<std::endl;
             NativePlanningOptions options;options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=mode!=0;const auto plan=compile_native_query(query,tables,3,options);
-            check(candidate_count(plan)==(mode?1:0),"WindowGroupLimit switch/recognition changed");
+            check(candidate_count(plan)==(mode?1:0),"WindowGroupLimit switch/recognition changed: candidates="+std::to_string(candidate_count(plan)));
             if(mode)for(const auto &stage:expand_native_execution_regions_for_validation(plan).stages)if(stage.native_fragment->partitioning.scope==NativePartitionScope::PartialWindow) {
                 check(stage.tasks.size()>=3,"local candidates collapsed the input partitions");
                 TaskSpec spec;spec.identity={"window-limit-wire",1,1,0};spec.output_directory=root/"wire-only";
@@ -90,6 +90,19 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
             std::sort(actual.begin(),actual.end());check(actual==expected,"WindowGroupLimit changed NULL/tie/partition/rank results");
         }
         ++scenario;
+    }
+    // Local candidate pruning remains independent of global rank decomposition.
+    for(bool enabled:{false,true}) {
+        auto global=make_query("rank",0,false);
+        NativePlanningOptions options;options.global_windows=false;
+        options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit]=enabled;
+        const auto plan=compile_native_query(global,tables,3,options);
+        check(candidate_count(plan)==(enabled?1:0),"GlobalRank switch disabled independent local candidates");
+        test::RegisteredCoordinator coordinator(root/(enabled?"window-limit-global-off-on":"window-limit-global-off-off"),{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(plan).string())+")");
+        auto expected=rows(db,"SELECT * FROM (SELECT *,rank() OVER (ORDER BY v DESC NULLS LAST) rk FROM "+scan+") WHERE rk<=2");
+        std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+        check(actual==expected,"GlobalRank-off candidates changed the final global ranks");
     }
     auto query=make_query("rank",1,false);
     // Native construction remains independent of the optional optimizer.
