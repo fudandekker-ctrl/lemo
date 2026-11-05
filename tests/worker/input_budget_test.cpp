@@ -193,6 +193,28 @@ int main() {
             const bool observed=ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
             stopped=true;if(!observed){held.reset();held2.reset();}
             require(pending.get() && observed,"window quota wait ignored cancellation");held.reset();held2.reset();cancelled.reset();
+            for (const size_t descriptor_limit : {size_t(0),size_t(64)}) {
+                for (const bool warm : {false,true}) {
+                    for (const bool replace : {false,true}) {
+                        const auto copy=cache/("identity-copy-"+std::to_string(descriptor_limit)+
+                            "-"+std::to_string(warm)+"-"+std::to_string(replace));
+                        ShuffleReadWindow checked({{0,{source.endpoint(),"a",5},copy,digest}},quota,5,[]{},descriptor_limit);
+                        checked.wait(0);checked.finish();
+                        char value[5];
+                        if(warm)checked.read(0,value,5,0);
+                        const auto modified=std::filesystem::last_write_time(copy);
+                        const auto target=replace?cache/"replacement":copy;
+                        {std::ofstream out(target,std::ios::binary|std::ios::trunc);out<<"XXXXX";}
+                        if(replace)std::filesystem::rename(target,copy);
+                        // Explicitly move mtime so this does not depend on the
+                        // filesystem clock resolution or scheduling delays.
+                        std::filesystem::last_write_time(copy,modified+std::chrono::seconds(2));
+                        bool rejected=false;
+                        try {checked.read(0,value,5,0);}catch(const ShuffleStagingError &) {rejected=true;}
+                        require(rejected,"verified window accepted replaced or modified cache bytes");
+                    }
+                }
+            }
             source.stop();source.join();
         }
 

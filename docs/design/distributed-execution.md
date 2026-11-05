@@ -181,6 +181,10 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 窗口只在实际物理 Read 期间持有块，逻辑文件句柄不长期持有物理 FD；没有读取或加载中的副本可按最近使用顺序删除，确认删除后才复用窗口空间。原生句柄后续随机读或重开时，沿原选中地址、备用地址与摘要重新取得完整块。窗口不重新选择 Attempt，不按“已经读过”推断 DuckDB 不再读取，也不管理 DuckDB 页缓存、内存或 spill。淘汰可能增加下载及摘要计算，当前实现不保证吞吐改善。未被计算消费的选中块仍在发布前验证；源失败保留原 input 编号，暂存/删除故障保持 Task 资源失败。
 
+磁盘窗口在下载及选中摘要校验完成时保存缓存文件的 device/inode、长度及纳秒级 mtime/ctime；每次物理读取前后均核对路径与实际打开的描述符，不能以首次打开或重新打开时的文件身份替代验证基线。缓存文件被替换或同长度改写时，沿现有 `ShuffleStagingError` 拒绝，不能将改变后的字节交给原生计算；关闭描述符缓存同样执行检查。正常淘汰后重新下载、验摘要并建立新的基线。该检查防止验证后可观测的文件变化，不代替初次 SHA256，也不承诺抵御文件系统隐瞒元信息变化的损坏。
+
+完整性边界对照 Spark v4.0.1 `ShuffleBlockFetcherIterator.next` 的损坏读取检测及 `ShuffleBlockFetcherIteratorSuite` 的 `retry corrupt blocks`、`big blocks are also checked for corruption`：读取阶段仍须拒绝损坏内容。cspark 保留完整块 SHA256 和本地暂存故障分类，以文件身份检查适配可随机读取的磁盘窗口，不迁移 Spark 流包装或改变生产者恢复策略；未运行上游测试。项目 `worker_input_budget` 覆盖首次读取前替换、同长度改写、已打开描述符及缓存关闭路径，并保留淘汰重取、取消和额度检查。
+
 采用固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与输入流关闭释放 ManagedBuffer 的有界持有原则；固定 DuckDB v2.0.0 `CachingFileHandle::ReadUncached/GetFileHandle` 可在长寿命句柄上继续随机读，不能直接照搬 Spark 的顺序迭代释放点。因此最小适配位于 Shuffle 文件系统的物理 Read：窗口副本可重取，逻辑文件与原生计算不变。取消排空初始预取后再删除 Task 私有文件；删除失败继续持有原窗口暂存额度，确认删除才归还。没有跨查询缓存或新增恢复权威。
 
 完整广播对象与普通 Shuffle 共用 `borrow_local_shuffle_input`：仅在同一完整 Worker endpoint 命中本进程 artifact 时借用，核对字节/选中 SHA256，持有原文件/容器段读者。缓存条目统一拥有本地租约、内存或磁盘介质；Task 只复制路由和取消回调，不修改共享块。销毁版本仍拒绝重开，unpersist/destroy 等最后读者退出后归还租约；查询及注册退出先等待相关 Task 停止，再退役广播缓存并释放缓存持有的本地租约，最后回收生产文件；实际读者仍阻止删除。借用失败按同一选中摘要走原主/备用地址，未验证块不得交接；远端块复用已有受限 `fetch_many` 并发和 owner 许可，全部成功后才发布完整对象。固定 Spark 4.0.1 `TorrentBroadcast.readBlocks/releaseBlockManagerLock` 及 `BroadcastSuite` 的本地、多线程、unpersist/destroy 测试提供本地优先、校验和锁持有依据；cspark 不迁入 JVM 反序列化或另一份输出权威。
