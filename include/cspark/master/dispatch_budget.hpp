@@ -85,6 +85,21 @@ class DispatchBudget {
         return credit;
     }
 public:
+    struct Snapshot {
+        DispatchPipelineLimits limits;
+        size_t prepared_tasks, sends, query_prepared_tasks, query_sends;
+        uint64_t prepared_bytes, send_bytes, query_prepared_bytes, query_send_bytes;
+    };
+    // On-demand observation only; never wait behind admission or credit release.
+    std::optional<Snapshot> snapshot(const std::string &query = {}) const {
+        std::unique_lock<std::mutex> lock(state_->mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return {};
+        const auto prepared = usage(state_->prepared_queries, query);
+        const auto sends = usage(state_->sending_queries, query);
+        return Snapshot{state_->limits, state_->prepared.count, state_->sends.count,
+            prepared.count, sends.count, state_->prepared.bytes, state_->sends.bytes,
+            prepared.bytes, sends.bytes};
+    }
     explicit DispatchBudget(DispatchPipelineLimits limits) : state_(std::make_shared<State>(limits)) {
         if (!limits.preparation_threads || !limits.sender_threads || !limits.prepared_tasks || !limits.query_prepared_tasks ||
             !limits.sends || !limits.query_sends || !limits.worker_sends || !limits.prepared_bytes ||

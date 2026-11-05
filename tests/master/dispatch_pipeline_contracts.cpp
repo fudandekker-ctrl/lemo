@@ -3,6 +3,8 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <sstream>
+#include <iomanip>
 
 using namespace cspark;
 using cspark::test::control::AsyncGate;
@@ -21,6 +23,10 @@ void dispatch_budget_contract() {
     check(a && !budget.prepare("a",1) && !budget.prepare("b",600),"ready queue ignored Query/byte limits");
     auto b=budget.prepare("b",400);
     check(b && !budget.prepare("c",1),"ready queue ignored count limit");
+    const auto observed=budget.snapshot("a");
+    check(observed && observed->prepared_tasks==2 && observed->prepared_bytes==1000 &&
+        observed->query_prepared_tasks==1 && observed->query_prepared_bytes==600 &&
+        observed->limits.query_prepared_tasks==1,"budget snapshot changed scope or units");
     auto alias=a;a.reset();
     check(!budget.prepare("a",1),"shared credit released before its last owner");
     alias.reset();b.reset();check(bool(budget.prepare("a",1024)),"ready credits leaked");
@@ -30,6 +36,9 @@ void dispatch_budget_contract() {
     check(a && !budget.send("a",1,w2) && !budget.send("b",1,w1),"send credits ignored Query/Worker limits");
     b=budget.send("b",400,w2);check(b && !budget.send("c",1,w2),"send credits ignored global count/bytes");
     a.reset();b.reset();check(bool(budget.send("a",1024,w1)),"send credits leaked");
+    const auto empty=budget.snapshot("a");
+    check(empty && !empty->prepared_tasks && !empty->sends && !empty->query_sends,
+        "budget observation retained or fabricated credits");
     rejects([&]{budget.send("a",1025,w1);});
 }
 struct PipelineReplies {
@@ -124,6 +133,32 @@ void dispatch_pipeline_contract(const fs::path &) {
         while(!predicate()){check(std::chrono::steady_clock::now()<deadline,"dispatch pipeline deadline");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     };
     wait([&]{return slow.entered && replies->outstanding==32;});
+    wait([&] {
+        std::istringstream lines(owner.diagnostics());std::string line;
+        while(std::getline(lines,line)) {
+            if(line.rfind("query \"pipeline-main\" ",0)!=0 || line.find("unavailable=")!=line.npos)continue;
+            std::istringstream fields(line);std::string kind,id,field;fields>>kind>>std::quoted(id);
+            std::map<std::string,uint64_t> values;
+            while(fields>>field) {auto equal=field.find('=');values[field.substr(0,equal)]=std::stoull(field.substr(equal+1));}
+            return values["preparing"]>=1 && values["unprepared"]>0 && values["ready"]>0 &&
+                values["sends"]==32 && values["sends_limit"]==32 && values["prepared"]<=48;
+        }
+        return false;
+    });
+    std::future<std::string> busy_snapshot;bool nonblocking=false;
+    {
+        auto lock=main->lock_state();
+        busy_snapshot=std::async(std::launch::async,[&] {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+            std::string text;
+            do {text=owner.diagnostics();if(text.find("query \"pipeline-main\" unavailable=query_busy")!=text.npos)return text;
+                std::this_thread::yield();} while(std::chrono::steady_clock::now()<deadline);
+            return text;
+        });
+        nonblocking=busy_snapshot.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+    }
+    check(nonblocking && busy_snapshot.get().find("unavailable=query_busy")!=std::string::npos,
+        "diagnostics waited for the Query state lock or fabricated an empty snapshot");
     {
         auto lock = main->lock_state();
         check(main->default_parallelism_locked()==10000,"busy slots reduced AQE planning capacity");
@@ -142,6 +177,11 @@ void dispatch_pipeline_contract(const fs::path &) {
     main->detach();
     {std::lock_guard<std::mutex> lock(ledger);check(reservations.empty(),"pipeline leaked reservations");}
     check(replies->sends==257 && !replies->outstanding,"pipeline duplicated sends or leaked in-flight work");
+    std::vector<std::shared_ptr<TaskSchedulerQuery>> diagnostic_queries;
+    for(unsigned i=0;i<260;++i)diagnostic_queries.push_back(owner.create_query("diagnostic-"+std::to_string(i),{},
+        resources,callbacks(),std::make_unique<AsyncBackend>()));
+    wait([&]{const auto text=owner.diagnostics();const auto header=text.substr(0,text.find('\n'));
+        return header.find("sampled_entries=256 truncated=1")!=header.npos;});
     std::cout << "PASS pipeline: 10000 logical Workers, 256 Tasks, 32 concurrent sends, slow preparation unreserved, peer progressed\n";
 }
 void cancelled_pipeline_preparation() {

@@ -79,6 +79,11 @@ int main() {
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
         WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
+        const auto dispatch_diagnostics=call("diagnostics");
+        check(dispatch_diagnostics.find("CSPARK_DISPATCH 1")!=std::string::npos &&
+            dispatch_diagnostics.find("CSPARK_SCHEDULING 1")!=std::string::npos &&
+            dispatch_diagnostics.find("CSPARK_QUERIES 1")!=std::string::npos,
+            "diagnostic RPC omitted pipeline state or replaced an existing section");
         const auto context=decode_read_context(call("read_context 1 \"reader\" 1 \"orders\""));
         const auto binding=decode_source_binding(context.at(0));
         check(binding.source_name=="orders" && binding.source_schema==raw_schema(),"read context source");

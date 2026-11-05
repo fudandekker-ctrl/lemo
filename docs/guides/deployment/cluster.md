@@ -119,7 +119,23 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 | `waiting_capacity` | pending 总数大于0 | 不证明 Worker 槽位不足；本地发送额度等条件也可能阻止推进 |
 | `no_ready_tasks` | pending 总数为0 | 不证明查询无剩余工作；尚未准备及准备中的任务不计入该总数 |
 
-遇到持续等待时，结合多次诊断中的 Worker slots/reserved/occupied、查询状态及同一 Attempt 的事件核对进展。`scheduling.log` 中已有预留事件也不能证明发送或执行已经完成；没有新预留事件不能直接归因为 Worker 容量不足。当前诊断不展示准备/发送额度的占用及具体阻塞原因，现有快照不足以判定时保留原因未明，不仅凭等待标签决定扩容。该观察缺口见[调度等待诊断](../../design/master.md#scheduling-wait-diagnostics)。
+遇到持续等待时，结合多次诊断中的 Worker slots/reserved/occupied、查询状态及同一 Attempt 的事件核对进展。`scheduling.log` 中已有预留事件也不能证明发送或执行已经完成；没有新预留事件不能直接归因为 Worker 容量不足。准备/发送状态另看下方按需快照；现有快照不足以判定时保留原因未明，不仅凭等待标签决定扩容。尚未闭合的归因与测量边界见[调度等待诊断](../../design/master.md#scheduling-wait-diagnostics)。
+
+### 按需派发快照
+
+`cluster-diagnostics` 在原诊断段之外追加 `CSPARK_DISPATCH 1`。只在收到请求时读取现有状态，不增加后台轮询、逐任务日志或调度热路径计数器。调度器、查询和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。
+
+| 字段 | 含义与边界 |
+|---|---|
+| `unprepared` | 活跃 TaskSet 尚未提交独立准备的任务数 |
+| `preparing` | 已提交且尚未消费完成的独立准备工作数，包括正在排空的退役 TaskSet；不等于正在占用 CPU 的线程数 |
+| `ready` | 活跃独立准备管线中已准备、尚未预留的任务数；不能单独证明 Worker 容量不足 |
+| `legacy_pending` | 未使用独立准备管线的 TaskSet pending 数，不能假定已完成准备 |
+| `prepared` / `prepared_bytes` | 额度账本持有的准备/就绪任务数及计费字节；与上面队列统计不构成互斥分类 |
+| `sends` / `send_bytes` | 额度账本持有的发送数及计费字节，不是 Worker 正在执行的任务数 |
+| `*_limit` | 相应全局或查询额度上限；全局行另展示单 Worker 发送上限，不遍历所有 Worker 统计其占用 |
+
+全局行与各查询行的额度分别读取；队列和额度也分别取样，不承诺跨锁原子快照。诊断最多检查256个调度器查询条目、每查询1024个TaskSet，`sampled_entries` / `sampled_tasksets` 表示采样量，`truncated=1` 表示后续条目未计入；已过期弱引用不产生查询行，`query_entries` 不是存活查询数。截断或繁忙时不外推完整总量。准备/发送接近上限可辅助解释等待，不能据此断言唯一原因、实际 CPU/内存压力或应当扩容。
 
 Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 `stage-rounds/` 恢复标记。查询目录 `events.log` 记录 Attempt 事件，并以 `round=N` 关联执行轮次；诊断文件不授权 master 重启后接管查询。有效数据统计只使用验收并选中的完整输出，不累加历史失败或重复 Attempt。
 

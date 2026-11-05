@@ -4,8 +4,68 @@
 #include <stdexcept>
 #include <thread>
 #include <limits>
+#include <iomanip>
+#include <sstream>
 
 namespace cspark {
+std::optional<TaskSchedulerQuery::PipelineSnapshot> TaskSchedulerQuery::pipeline_snapshot(size_t limit) {
+    std::unique_lock<std::recursive_mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return {};
+    PipelineSnapshot snapshot;
+    for (const auto &entry : task_sets_) {
+        if (snapshot.tasksets == limit) { snapshot.truncated = true; break; }
+        ++snapshot.tasksets;
+        const auto &manager = *entry.second;
+        snapshot.preparing += manager.producing_.size();
+        if (manager.zombie_) continue;
+        snapshot.unprepared += manager.unprepared_.size();
+        if (manager.pipeline_) snapshot.ready += manager.pending_.size();
+        else snapshot.legacy_pending += manager.pending_.size();
+    }
+    return snapshot;
+}
+std::string TaskSchedulerImpl::diagnostics() {
+    constexpr size_t query_limit = 256, task_set_limit = 1024;
+    std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
+    queries.reserve(query_limit);
+    size_t entries = 0, sampled = 0;
+    {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) return "CSPARK_DISPATCH 1 unavailable=scheduler_busy";
+        entries = queries_.size();
+        for (const auto &entry : queries_) {
+            if (sampled == query_limit) break;
+            ++sampled;
+            if (auto query = entry.lock()) queries.push_back(std::move(query));
+        }
+    }
+    std::ostringstream out;
+    out << "CSPARK_DISPATCH 1 query_entries=" << entries << " sampled_entries=" << sampled
+        << " truncated=" << (sampled < entries);
+    const auto global = dispatch_budget_.snapshot();
+    if (!global) out << "\nglobal unavailable=budget_busy";
+    else out << "\nglobal prepared=" << global->prepared_tasks << " prepared_limit=" << global->limits.prepared_tasks
+        << " prepared_bytes=" << global->prepared_bytes << " prepared_bytes_limit=" << global->limits.prepared_bytes
+        << " sends=" << global->sends << " sends_limit=" << global->limits.sends
+        << " send_bytes=" << global->send_bytes << " send_bytes_limit=" << global->limits.send_bytes
+        << " worker_sends_limit=" << global->limits.worker_sends
+        << " worker_send_bytes_limit=" << global->limits.worker_send_bytes;
+    for (const auto &query : queries) {
+        const auto state = query->pipeline_snapshot(task_set_limit);
+        out << "\nquery " << std::quoted(query->query_);
+        if (!state) out << " unavailable=query_busy";
+        else out << " unprepared=" << state->unprepared << " preparing=" << state->preparing << " ready=" << state->ready
+            << " legacy_pending=" << state->legacy_pending << " sampled_tasksets=" << state->tasksets
+            << " truncated=" << state->truncated;
+        const auto budget = dispatch_budget_.snapshot(query->query_);
+        if (!budget) out << " budget_unavailable=budget_busy";
+        else out << " prepared=" << budget->query_prepared_tasks << " prepared_limit=" << budget->limits.query_prepared_tasks
+            << " prepared_bytes=" << budget->query_prepared_bytes << " prepared_bytes_limit=" << budget->limits.query_prepared_bytes
+            << " sends=" << budget->query_sends << " sends_limit=" << budget->limits.query_sends
+            << " send_bytes=" << budget->query_send_bytes << " send_bytes_limit=" << budget->limits.query_send_bytes;
+    }
+    return out.str();
+}
 namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);

@@ -332,11 +332,11 @@ flowchart LR
 
 
 <a id="scheduling-wait-diagnostics"></a>
-**调度等待诊断无法区分资源层次（静态风险；待核实）**。在 `3416356d`，`TaskSchedulerQuery::announce_pending` 只上报 `manager.pending_.size()`；主路径 `enable_pipeline` 把未准备任务移入 `unprepared_`，准备中的任务也不在 pending。`FifoTaskQueue::describe` 只按该计数输出 `waiting_capacity` 或 `no_ready_tasks`，QueryService 的 `diagnostics` 组合此摘要、Registry 和 Query 状态，不提供准备/发送额度的占用及阻塞原因。因此发送额度耗尽而 ready backlog 非空时仍显示 `waiting_capacity`，慢独立准备时可能显示 `no_ready_tasks`；它们不能单独证明 Worker 槽不足或 DAG 没有待执行任务。用户按容量不足扩 Worker，可能无法解决本地管线阻塞；实际误诊和时延影响未运行验证。
+**调度等待原因的进一步定位（证据缺口；部分补齐）**。主 owner 为本节。FIFO 标签仍只表达最近上报的 pending 数；`TaskSchedulerImpl::diagnostics` 已通过现有 QueryService 诊断请求补充只读准备/就绪队列和全局/查询派发额度快照。具体字段、繁忙及截断含义由[操作指南](../guides/deployment/cluster.md#按需派发快照)维护，不另设资源权威或调整调度策略。读取只在请求时发生，复制既有计数，使用非等待锁并限制采样条目，不增加周期采集、逐Task扫描或热路径计数更新；锁内短时读取及请求整理仍有成本，不声称绝对零性能影响。
 
-[操作指南](../guides/deployment/cluster.md#fifo-与执行诊断)已明确两个等待标签仅表示最近上报的 pending 计数，并说明结合容量及 Attempt 事件排查的边界；标签说明子项已闭合。准备/发送额度及实际阻塞原因仍未在诊断中区分，父问题继续保留，不能用文档澄清替代运行取证或诊断能力补齐。
+该只读方式对照固定 Spark 4.0.1 的 [TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 锁归属及 `getExecutorsAliveOnHost/isExecutorBusy`、[TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 SPARK-32653、SPARK-16106 与 executor 丢失状态断言：状态仍由原调度器维护，观察不成为调度依据。cspark 的准备/发送阶段、try-lock 和有界采样是本项目适配，不迁入 JVM、Spark UI/status store 或其采集机制；上游测试未执行。
 
-本项为产品可诊断性风险，不是错误调度或资源泄漏的证明，也不重复查询公平性或 Busy 目标策略。反证是 Registry 已展示 slots/reserved/occupied，Attempt 日志能辅助关联；这些快照不是原子采集，且没有本地额度的相应观察。现有 `dispatch_pipeline_contracts` 有慢准备不预留、发送额度饱和和其他查询继续推进的断言，但不核对上述诊断分流。最小下一步是在相同场景同时采集现有诊断和实际等待位置，确认操作指引是否足够；再讨论补充有界只读状态或收窄等待标签解释，保留原调度与容量权威，不先改策略。
+已闭合的是基础只读状态观察子项。`master_dispatch_pipeline` 在原慢准备屏障和32个在途发送的场景中核对相应快照、查询锁忙返回与截断；原有不提前预留、其他查询推进和取消排空断言保留，`plan_service` 检查真实诊断RPC保留旧段并提供新段。剩余范围：未测量真实集群误诊频率、诊断请求压力或墙钟影响，未提供逐Worker占用和唯一阻塞原因。单次或非原子快照不能区分所有额度、能力、成员变化和执行拖尾。父问题继续保留；最小下一步是在实际持续等待场景关联多次诊断与Attempt事件，再判断是否需要独立的归因或容量测量，不据计数直接更改策略。
 
 <a id="planning-cancellation-cooperation"></a>
 **规划期间取消缺少协作中断（静态风险；待核实影响）**。在 `3416356d` 静态核对 `QueryService::cancel_execution/execute_query/dispatch/shutdown`：尚未安装 Coordinator 时接受取消、关闭排队资格，但正在执行的同步 `plan_resolver/write_resolver` 直到返回或异常后才检查取消。`ClusterPlanResolver` 不带取消上下文；生产 `cluster.cpp::fixed_sources` 逐关系调用 `resolve`，循环也不检查 Query 取消。因此取消在一项来源获取期间被接受后，后续来源仍可能开始读取事务，随后继续原生编译；调用者退出前仍占最多64个 caller之一，停服也要等待这些线程退出。独立元信息客户端 `metadata_rpc_client.cpp::exchange` 的单次 RPC 总期限为300000ms，Query 取消没有传给该调用；这是期限设置，不是实测取消延迟或整段规划上界。

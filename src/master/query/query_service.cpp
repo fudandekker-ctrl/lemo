@@ -594,7 +594,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if (command=="diagnostics") {
             std::ostringstream out;
-            out << scheduling_queue.describe() << '\n' << registry.describe()<<"\nCSPARK_LOGGING 1 "<<logging_status_json();
+            out << scheduling_queue.describe() << '\n' << registry.describe()<<"\nCSPARK_LOGGING 1 "<<logging_status_json()
+                << '\n' << task_scheduler->diagnostics();
             std::lock_guard<std::mutex> guard(mutex);
 
             out << "\nCSPARK_QUERIES 1 " << queries.size();
