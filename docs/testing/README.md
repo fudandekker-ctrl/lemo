@@ -252,6 +252,28 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 故障场景必须实际到达目标边界：运行中故障、终态交付失败、查询重新提交和表提交未知分别表达。暂停 Portal 不证明计算仍在运行；不得删除终态记录伪造可接管状态。既有强度、数据和等待不因提速或获得通过而减少。
 
+<a id="native-advanced-oracle-fidelity"></a>
+### Native advanced 比较器的精确值与 NaN 行袋缺口
+
+分类：确认缺陷（测试比较器，已用结果变异探针复现）；影响范围待定；状态：待修复，L1。核查基线为 `cd331011`。本项不证明引擎已错算，也不把所有 PG 专项或独立 nightly 比较器判为失效。
+
+[`pg_native_query_checks.py`](../../scripts/pg_native_query_checks.py) 的 `native_advanced_rows` 把所有非 NULL/布尔值转为 `float`，`native_advanced_check` 再统一使用 `isclose(rel_tol=1e-9, abs_tol=1e-10)`。这会丢掉 BIGINT/DECIMAL 的精确差异，并在行袋比较前合并原本不同的精确值；排序键也直接使用浮点 NaN，不能形成稳定的全序。该 helper 被 GroupingSets、窗口/RANGE、COUNT 等部分原生查询专项使用；其他采用 Decimal、精确文本或双向 EXCEPT ALL 的路径须单独核对，不能据此一并降级。
+
+[变异探针报告](../../runs/test-runner/20261105T174036Z-6854e887/report.json)通过真实 resident 夹具构造原有 helper，参考结果仍由固定 DuckDB SQL 独立产生，只向比较器注入受控 actual。四项应拒绝的错误全部被接受：`1000000000000::BIGINT` 加一、`9007199254740993::BIGINT` 减一、`DECIMAL(38,18)` 相差最后一位，以及两个不同 BIGINT 被替换为重复行；没有 ORDER BY 的 `{0,1,NaN}` 同一行袋换序反而被拒绝。探针以 `CSPARK_AUDIT_ORACLE_MUTATIONS=1` 显式运行，断言失败是比较器误判证据，不是服务执行这些错误结果的证据。原有小整数样本中的单位差异不一定被容差掩盖；尚未确认已有具体绿测漏过真实引擎缺陷。
+
+最小下一步：保留参考列类型，对整数/精确数值按原类型比较，只对确有浮点语义的列使用具名容差；为 NaN/NULL 建立与行袋合同一致的规范化，再以这些拒绝/接纳探针验证比较器。当前仅记录并保留复现，未修改 helper 或引擎。
+
+<a id="legacy-recovery-storage-premise"></a>
+### 旧文件恢复夹具未固定输出后端
+
+分类：确认缺陷（测试注册/故障注入前提）；影响：S2，默认回归中的具名恢复场景不能到达预定故障；状态：待修复，L1。基线 `cd331011` 包含默认512MiB受管输出，未设置 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 时仍注册不带存储覆盖的 `network_concurrent_recovery`。
+
+[`network_test.cpp::run_concurrent_recovery`](../../tests/master/network_test.cpp) 只用环境变量是否存在决定故障后端：未设置时删除旧的 `output/port-0-part-0.parquet`；受管模式则要求预算恰为1，删除已选 spill。Worker 的真实未设置默认值已是512MiB，因此旧文件不再存在。该差异是夹具假设失效，不是生产者输出丢失恢复失败。
+
+[默认配置实跑](../../runs/test-runner/20261105T181130Z-3b872d63/report.json)中，`network_concurrent_recovery` 在注入处报 `cannot remove concurrent producer output`，尚未真正注入 FetchFailed；同轮显式预算1的 `network_managed_recovery` 通过。仅将前者以环境预算0运行后，[原场景通过](../../runs/test-runner/20261105T181339Z-a451aa32/report.json)，保留了生产者重算、无关 sibling 仍运行及最终结果断言。没有关闭校验或改引擎。
+
+最小下一步：在旧文件场景的注册处显式固定预算0，与现有预算1的受管恢复场景分开；需要默认后端故障验证时，另按真实artifact/驻留状态注入，不假定逻辑输出路径必有物理文件。不应为使旧夹具通过而回退产品默认值。当前仅记录，未修改注册或夹具。
+
 ## 6. 按行为选择 SQL 专项
 
 以下是候选入口，不是每次都要运行的整组；实际名称以统一入口 `--list` 为准。协议、规划或 Worker 同时变化时，按第 2 节追加相关契约与真实交接。

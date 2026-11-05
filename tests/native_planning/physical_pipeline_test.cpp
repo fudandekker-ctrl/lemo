@@ -3183,6 +3183,19 @@ int main(int argc,char **argv) {
                 std::cout << "RUN " << scenario.name << std::endl;
                 const auto plan = compile_native_query(scenario.query, tables, 3, scenario.options);
                 check(!plan.stages.empty(), scenario.name + ": no stages");
+                if (std::getenv("CSPARK_AUDIT_RANGE_TOPOLOGY") && scenario.name == "range_sort") {
+                    for (const auto &stage : plan.stages) {
+                        std::set<uint32_t> parents;
+                        for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+                            if (input.producer) parents.insert(input.producer->stage_id);
+                        std::cout << "AUDIT_RANGE_TOPOLOGY stage=" << stage.id << " tasks=" << stage.tasks.size()
+                                  << " ports=" << stage.tasks.front().output_ports.size() << " parents=";
+                        for (auto parent : parents) std::cout << parent << ',';
+                        if (stage.native_fragment && stage.native_fragment->range)
+                            std::cout << " range_role=" << static_cast<int>(stage.native_fragment->range->role);
+                        std::cout << std::endl;
+                    }
+                }
                 if(scenario.name=="cartesian_six_pairs") {
                     const auto proof=expand_native_execution_regions_for_validation(plan);
                     std::set<uint32_t> parents;
