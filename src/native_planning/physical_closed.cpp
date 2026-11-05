@@ -9,6 +9,7 @@
 #include "cspark/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/function/scalar/compressed_materialization_utils.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <cspark/native_planning/state.hpp>
@@ -102,6 +103,152 @@ bool ClosedRegionBuilder::owns_subquery_expression(d::LogicalOperator &op) {
         });
     });
     return found;
+}
+
+// A positive proof for the pinned uncorrelated scalar lowering, not a general
+// exemption for trees containing FIRST/error. The original native guard remains
+// one complete computation; only its ordinary ancestors may become PP nodes.
+ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::LogicalOperator &root) {
+    using K = d::LogicalOperatorType;
+    ScalarBoundarySelection selection;
+    auto &ancestors = selection.ordinary;
+    std::vector<const d::LogicalOperator *> parents;
+    bool safe = ctx_.closed_input_pushdown && ctx_.evaluation.closures.empty() && native_subquery_repeatable(root);
+    size_t scalars = 0;
+    const auto pure = [&](d::LogicalOperator &node, bool retains_complete_evaluation = false) {
+        bool result = true;
+        d::LogicalOperatorVisitor::EnumerateExpressions(node, [&](d::unique_ptr<d::Expression> *expression) {
+            d::ExpressionIterator::EnumerateExpression(*expression, [&](d::Expression &value) {
+                result &= (!value.CanThrow() || retains_complete_evaluation) && !value.IsVolatile() &&
+                    value.GetExpressionClass() != d::ExpressionClass::BOUND_CASE &&
+                    value.GetExpressionClass() != d::ExpressionClass::BOUND_SUBQUERY;
+                if (value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF)
+                    result &= value.Cast<d::BoundColumnRefExpression>().Depth() == 0;
+            });
+        });
+        return result;
+    };
+    const auto scalar = [&](d::LogicalOperator &node) {
+        if (node.type != K::LOGICAL_PROJECTION || node.expressions.size() != 1 || node.children.size() != 1 ||
+            node.expressions[0]->GetExpressionClass() != d::ExpressionClass::BOUND_CASE ||
+            node.children[0]->type != K::LOGICAL_AGGREGATE_AND_GROUP_BY) return false;
+        auto &aggregate = node.children[0]->Cast<d::LogicalAggregate>();
+        const auto &choice = node.expressions[0]->Cast<d::BoundCaseExpression>();
+        if (!aggregate.groups.empty() || !aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1 ||
+            aggregate.expressions.size() != 2 ||
+            choice.CaseChecks().size() != 1 || aggregate.children.size() != 1 ||
+            !owns_subquery_expression(node) || !native_subquery_repeatable(node) ||
+            !closed_input(node, true, true, true)) return false;
+        for (size_t i = 0; i < 2; ++i) {
+            if (aggregate.expressions[i]->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
+            const auto &call = aggregate.expressions[i]->Cast<d::BoundAggregateExpression>();
+            if (call.Function().GetName().GetIdentifierName() != (i ? "count_star" : "first") ||
+                call.GetChildren().size() != (i ? 0 : 1) ||
+                call.IsDistinct() || call.GetFilter() || call.GetOrderBys()) return false;
+        }
+        const auto references = [&](const d::Expression &expression, size_t index) {
+            if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+            const auto &column = expression.Cast<d::BoundColumnRefExpression>();
+            return column.Depth() == 0 && column.Binding() == aggregate.GetColumnBindings().at(index);
+        };
+        const auto &when = *choice.CaseChecks()[0].when_expr;
+        const auto &then = *choice.CaseChecks()[0].then_expr;
+        if (!d::BoundComparisonExpression::IsComparison(when) ||
+            when.GetExpressionType() != d::ExpressionType::COMPARE_GREATERTHAN ||
+            then.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+            !references(choice.Else(), 0)) return false;
+        if (then.Cast<d::BoundFunctionExpression>().Function().GetStability() == d::FunctionStability::CONSISTENT)
+            return false;
+        const auto &comparison = when.Cast<d::BoundFunctionExpression>();
+        const auto &one = d::BoundComparisonExpression::Right(comparison);
+        if (!references(d::BoundComparisonExpression::Left(comparison), 1) ||
+            one.GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT ||
+            one.Cast<d::BoundConstantExpression>().GetValue() != d::Value::BIGINT(1)) return false;
+        // Guard recognition above checks the pinned callback/message. Its input
+        // may not hide another guard, a finite/conditional domain or effects.
+        std::function<bool(d::LogicalOperator &)> input_safe = [&](d::LogicalOperator &input) {
+            if (input.type != K::LOGICAL_GET && input.type != K::LOGICAL_FILTER &&
+                input.type != K::LOGICAL_PROJECTION && input.type != K::LOGICAL_EMPTY_RESULT) return false;
+            if (owns_subquery_expression(input) || !pure(input) || input.HasSideEffects()) return false;
+            for (auto &child : input.children) if (!input_safe(*child)) return false;
+            return true;
+        };
+        return input_safe(*aggregate.children[0]);
+    };
+    std::function<void(d::LogicalOperator &, bool)> visit = [&](d::LogicalOperator &node, bool scalar_build) {
+        if (!safe) return;
+        if (scalar(node)) {
+            // A scalar on the native build side is an eager dependency. Do not
+            // extract a possibly skipped probe expression or a correlated input.
+            safe &= scalar_build;
+            ++scalars;
+            return;
+        }
+        // Checked expressions stay in their native operator. A possibly skipped
+        // output requires the entire path to its complete consumer to remain one
+        // inlined native tree. Master verifies that proof after Exchange selection.
+        const auto demand = ctx_.evaluation.outputs.find(&node);
+        const bool expression_owner = node.type == K::LOGICAL_PROJECTION || node.type == K::LOGICAL_FILTER ||
+            node.type == K::LOGICAL_COMPARISON_JOIN;
+        bool routing_safe = true;
+        if (node.type == K::LOGICAL_COMPARISON_JOIN) {
+            for (const auto &condition : node.Cast<d::LogicalComparisonJoin>().conditions)
+                if (condition.IsComparison() &&
+                    (condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ||
+                     condition.GetComparisonType() == d::ExpressionType::COMPARE_NOT_DISTINCT_FROM) &&
+                    (condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow())) routing_safe = false;
+        }
+        if (owns_subquery_expression(node) || !routing_safe || !pure(node, expression_owner)) { safe = false; return; }
+        if (!pure(node)) {
+            const bool complete = demand != ctx_.evaluation.outputs.end() &&
+                demand->second.kind == native_query_detail::DemandKind::Complete && !demand->second.may_skip;
+            if (!complete) {
+                const d::LogicalOperator *producer = &node;
+                bool reached_complete = false;
+                for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+                    selection.inline_dependencies.emplace_back(producer,*it);
+                    producer = *it;
+                    const auto consumer = ctx_.evaluation.outputs.find(producer);
+                    if (consumer != ctx_.evaluation.outputs.end() &&
+                        consumer->second.kind == native_query_detail::DemandKind::Complete && !consumer->second.may_skip) {
+                        reached_complete = true;
+                        break;
+                    }
+                }
+                if (!reached_complete) { safe = false; return; }
+            }
+        }
+        // An ordinary PP cut must not expose a private/unsupported intermediate
+        // that the old complete computation could keep inside DuckDB.
+        try { check_materialized_types(node.types); }
+        catch (const std::invalid_argument &) { safe = false; return; }
+        bool join = false;
+        switch (node.type) {
+        case K::LOGICAL_GET: case K::LOGICAL_EMPTY_RESULT:
+        case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER:
+        case K::LOGICAL_AGGREGATE_AND_GROUP_BY: case K::LOGICAL_ORDER_BY:
+            break;
+        case K::LOGICAL_TOP_N:
+            if (!node.Cast<d::LogicalTopN>().limit) { safe = false; return; }
+            break;
+        case K::LOGICAL_COMPARISON_JOIN: {
+            const auto type = node.Cast<d::LogicalComparisonJoin>().join_type;
+            if (type != d::JoinType::INNER && type != d::JoinType::SEMI) { safe = false; return; }
+            join = true;
+            break;
+        }
+        case K::LOGICAL_CROSS_PRODUCT: join = true; break;
+        default: safe = false; return;
+        }
+        if (node.HasSideEffects() && node.type == K::LOGICAL_GET) { safe = false; return; }
+        ancestors.insert(&node);
+        parents.push_back(&node);
+        for (size_t i = 0; i < node.children.size(); ++i) visit(*node.children[i], join && i == 1);
+        parents.pop_back();
+    };
+    visit(root, false);
+    if (!safe || !scalars) return {};
+    return selection;
 }
 
 // Proofs for the closed grouping region's public output. These come from
@@ -240,8 +387,21 @@ bool ClosedRegionBuilder::closed_input(d::LogicalOperator &root, bool full_input
                 // Ordinary PP materialization may split descendants into tasks, so
                 // demand must reach each expression. A private complete region
                 // retains the original internal demand/guard placement intact.
+                // CMHelper::CreateDefaultStatsAwareCast marks only optimizer-
+                // generated casts whose input domain was proven by native stats.
+                // Keep that cast unchanged; an ordinary user cast has no CM bind
+                // identity and still requires its original evaluation domain.
+                bool proven_compression_cast = false;
+                if (value.GetExpressionClass() == d::ExpressionClass::BOUND_FUNCTION) {
+                    const auto &call = value.Cast<d::BoundFunctionExpression>();
+                    proven_compression_cast = d::CMUtils::GetExpressionType(call) == d::CMExpressionType::CAST &&
+                        call.GetChildren().size() == 1 &&
+                        call.GetChildren()[0]->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                        d::TypeIsIntegral(call.GetReturnType().InternalType()) &&
+                        d::TypeIsIntegral(call.GetChildren()[0]->GetReturnType().InternalType());
+                }
                 if(!demand && !retain_evaluation && !(private_intermediates && full_input) &&
-                    (value.IsVolatile() || value.CanThrow())) safe=false;
+                    (value.IsVolatile() || (value.CanThrow() && !proven_compression_cast))) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_SUBQUERY) safe=false;
                 if(value.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) {
                     const auto &ref=value.Cast<d::BoundColumnRefExpression>();
@@ -783,6 +943,13 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
                 }
             }
             const bool external_source = node.type == d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node);
+            // Native statistics may replace a complete build by a typed empty
+            // result. Reuse the existing EmptyNode input contract rather than
+            // losing the independent probe domain when that scan disappears.
+            // A self-contained ordered root owns its native empty leaves too.
+            // Extracting one would invent an external input for a SourceFree region.
+            const bool external_empty = !independent_ordered_domain &&
+                node.type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT;
             const bool external_shared = node.type == d::LogicalOperatorType::LOGICAL_CTE_REF &&
                 ctx_.has_shared(node.Cast<d::LogicalCTERef>().cte_index.index);
             // A state-producing CTE and every state-bearing descendant stay in
@@ -812,10 +979,10 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
             // input; private intermediate values remain inside native execution.
             const bool grouping_input=eligible && grouping && !subtree &&
                 closed_input(node,full_demand,true,true);
-            if (!retained_state && !retained_compression && (external_source || external_shared || subtree || grouping_input)) {
+            if (!retained_state && !retained_compression && (external_source || external_empty || external_shared || subtree || grouping_input)) {
                 auto source_path = path; source_path.insert(source_path.end(), position.begin(), position.end());
                 const auto producer = grouping_input ? closed_subquery(node,draft,source_path,nullptr,ClosedRegionKind::GroupingInput) :
-                    subtree ? ctx_.services.build(node,draft,source_path) : external_source ? ctx_.source(node, draft, source_path) :
+                    (subtree || external_empty) ? ctx_.services.build(node,draft,source_path) : external_source ? ctx_.source(node, draft, source_path) :
                     *ctx_.shared(node, draft, source_path);
                 auto proxy = ctx_.proxy(node);
                 leaves.push_back({std::move(position), producer, std::move(proxy),node.GetColumnBindings(),&node});

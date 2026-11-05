@@ -30,14 +30,14 @@ python3 scripts/demo_external_catalog.py
 ## 管理接口
 
 ```sh
-./build/cspark metadata-catalog HOST:PORT attach lake iceberg-hadoop-local /warehouse/iceberg attach-lake-1
-./build/cspark metadata-catalog HOST:PORT attach logs hudi-cow-local /warehouse/hudi attach-logs-1
-./build/cspark metadata-catalog HOST:PORT describe-v2 lake
-./build/cspark metadata-namespace HOST:PORT list lake
-./build/cspark metadata-tables HOST:PORT lake analytics
-./build/cspark metadata-describe-v2 HOST:PORT lake.analytics.orders
-./build/cspark metadata-catalog HOST:PORT refresh lake
-./build/cspark metadata-catalog HOST:PORT detach lake detach-lake-1
+./build/test-runner/cspark metadata-catalog HOST:PORT attach lake iceberg-hadoop-local /warehouse/iceberg attach-lake-1
+./build/test-runner/cspark metadata-catalog HOST:PORT attach logs hudi-cow-local /warehouse/hudi attach-logs-1
+./build/test-runner/cspark metadata-catalog HOST:PORT describe-v2 lake
+./build/test-runner/cspark metadata-namespace HOST:PORT list lake
+./build/test-runner/cspark metadata-tables HOST:PORT lake analytics
+./build/test-runner/cspark metadata-describe-v2 HOST:PORT lake.analytics.orders
+./build/test-runner/cspark metadata-catalog HOST:PORT refresh lake
+./build/test-runner/cspark metadata-catalog HOST:PORT detach lake detach-lake-1
 ```
 
 v2 新命令：`catalog-attach OPERATION NAME CONNECTOR WAREHOUSE`、`catalog-detach OPERATION NAME`、`catalog-refresh NAME`，字符串使用现有 quoted 编码；成功返回 ok。v2 另接受 catalogs/namespaces/namespace-describe/tables/table-exists，集合编码与 v1 相同。既有 v1 发现也能观察新挂接，但不改变原编码。v1 外部执行请求仍限制在原 1—5 错误范围；不支持类请求映射为 Validation，v2 使用 Unsupported。
@@ -64,6 +64,12 @@ Hudi 的 instant 不转换为 Iceberg snapshot 或 Catalog revision：对应数�
 
 外部 Catalog 只声明发现/描述、refresh 和 detach，表仅声明描述/布局及必要的身份范围标记，不声明 table.scan 或写入。旧原始 catalog-drop 不替代显式 detach，所有外部 namespace/table 管理和业务执行请求均围栏。
 
-构建 Hudi bridge 用原有 bootstrap_hudi.py。测试 oracle 仅在环境准备阶段运行 `python3 scripts/bootstrap_metadata_oracle.py --java-home JDK17`，固定 Java Iceberg 1.9.1 / Hadoop 3.3.6，不改变生产 iceberg-cpp 版本。CMake 在 oracle、Hudi bridge/oracle 和 metadata binary 均存在时注册 external_catalog；它使用真实原生发布、版本演进和重启，不以手写响应代替连接器。
+Hudi bridge、固定 Java Iceberg 1.9.1 / Hadoop 3.3.6 oracle 及 C++23 metadata 服务均由 runner 的环境阶段准备，不改变生产 iceberg-cpp 版本。需要 JDK 17 和支持 C++23 的编译器；参数及独立阶段见[统一入口](../../testing/runner.md)。
 
-聚焦：`ctest --test-dir build -R '^external_catalog$' --output-on-failure`。测试包括源文件摘要不变、版本提示滞后、压缩后继拒绝、真实 Hudi commit Schema、源不可达、挂接回执回滚/重放、别名复用和执行围栏。最终结果见[交付记录](../../work-items/external-catalog.md)。
+```sh
+python3 scripts/run_tests.py --tests external_catalog --list
+python3 scripts/run_tests.py --tests external_catalog --prepare-only --prepare-timeout 2400 --java-home /path/to/jdk17
+python3 scripts/run_tests.py --tests external_catalog --execute-only --java-home /path/to/jdk17
+```
+
+场景覆盖原生发布、版本演进、重启、来源摘要、挂接回执重放和执行围栏；注册或准备成功不等于测试已通过，以该次 runner 报告为准。

@@ -1,6 +1,6 @@
 # 统一测试入口
 
-仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。
+仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、关闭缓存或更换构建类型作为准备捷径；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 
@@ -8,7 +8,7 @@
 python3 scripts/prepare_dev.py
 ```
 
-该固定入口先调用 runner 的 `--list`，再分别以 `--environment-only` 准备依赖、`--build-only` 构建 `build/test-runner/cspark` 与 `build/test-runner/cspark_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `CSPARK_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
+该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 在同一进程中依次准备依赖和构建 `build/test-runner/cspark` 与 `build/test-runner/cspark_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `CSPARK_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
 
 C++/PG 主工程和独立 C++23 metadata 服务共用环境准备、项目构建和测试执行三个阶段：runner 的 `--environment-only` 只准备所选依赖（含 gRPC 安装），`--build-only` 只读核验依赖后配置和编译项目，`--execute-only` 只读核验依赖及构建回执后执行测试。后两种模式缺少或过期的依赖/制品会失败，不隐式补建；原 `--prepare-only` 和默认测试命令保留组合行为。各阶段通过既有校验和构建回执交接，不放宽来源、工具链或文件校验。
 
@@ -20,7 +20,15 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only
 python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-only
 ```
 
-内置 nightly 在专属容器中依次调用 `prepare_dev.py --phase environment` 和 `--phase build`，然后打包并执行测试；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。nightly 默认运行仍只消费现成制品，准备/构建须显式请求。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
+内置 nightly 在专属容器中调用 `prepare_dev.py --phase all` 组合环境与构建阶段，然后打包并执行测试；组合调用只校验依赖一次，独立阶段入口保持可用；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。用户要求跑 nightly 已包含必要环境准备与构建；代理按制品核验结果自动串联现有阶段，无需另行确认。执行命令本身仍只消费现成制品。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
+
+metadata 第三方依赖通过固定 Iceberg/gRPC 的上游 CMake install/export 生成独立 C++23 包，服务仅消费导入目标。默认缓存为 `~/.cache/cspark/metadata-v1`；`--metadata-dependency-cache` 可指定独立缓存，`--metadata-dependency-archive` 在缺包时导入匹配归档。`--dependency-reuse off` 改为当前 checkout 内独立包。身份包含平台、SDK、C/C++ 编译器路径/实际内容/版本、CMake、构建类型、环境参数、固定来源与依赖配方；服务源码与工作区路径不进入包身份。包按 runner 的 `--build-jobs` 预算并行读取并逐文件校验实际摘要及权限，并核对外部 C++ 运行库、Snappy/zstd 的实际文件；不匹配则拒绝复用并保留现场。导入包不要求生产方源码或构建目录存在；系统运行库仍须满足记录的兼容性要求。归档不自动上传外部制品库。固定 Iceberg 安装导出的适配仅补齐静态核心的 Zlib 相依，以及已有 FileIO 调用所需的原样 `arrow_io_internal.h`；不修改上游库代码，也不借用生产方源码 include 路径。包消费强制固定各 CMake 包的查找目录，避免旧 `*_DIR` 缓存混入另一个安装。
+
+依赖包的身份只包含实际构建配方和固定输入，缓存校验/导入流程修改不使库包失效。当前 checkout 的依赖构建树按工具链和固定来源登记复用，配方改变后仍通过 CMake/Ninja 推进必要的增量构建；不借用其他 checkout 的对象文件。归档依赖的版本探测不向上读取 cspark Git HEAD，固定上游来源由包回执保存。
+
+metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配置主工程。CMake 配置复用要求请求参数、相关 CMake 源码摘要和实际 CMakeCache 摘要都匹配；变化时重新配置，源码编译仍由 Ninja 的依赖图推进。完整依赖内容校验没有改为时间戳校验。报告的 `timings` 区分环境准备/校验、构建/制品校验及测试执行，`elapsed_seconds` 记录入口整体耗时；阶段未完成时以状态和命令日志为准。
+
+`--debug-link-mode standard|fast` 控制 Apple Debug 链接时是否跳过相同函数合并，默认 fast；`standard` 独立关闭该优化。fast 保留完整调试信息，可能增加二进制大小；Release 不受影响，其他平台保留原链接行为。该选项通过开发入口与 runner 一致传递，不改变依赖包的 ABI 或复用主工程的 C++17 库。
 
 ## 选择范围与模式
 
@@ -124,9 +132,9 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 原大包末尾依赖 `native_single`、`native_left/right/full/multi`、`native_composition` 的缓存撤权检查分别迁回 core、joins/join_trees、scopes；各组自行准备权限角色。windows、window_values、range、aggregates、grouping_sets 与 counts 各自建立原 `native_window_reader` 角色，不依赖先运行另一组。原 SQL、错误/Describe/缓存/Portal 断言保留，独立运行所需前提各自准备；E2E 不再固定 Stage 数/ID、旧策略文字、片段 scope/protocol 编号或强制无 Gather。公共原生路径、禁用 fallback、EXPLAIN 不执行与 ANALYZE 执行、行袋/顺序和元信息仍由这些入口验证；节点、分布/端口、优化选择和能力号的合同归现有物理/codec/Worker 入口。不扩充功能覆盖或调整数据规模/超时。默认测试集合包含十八项；单独 `pg_native_query` 或 `--case native-query` 不再代表迁出场景通过。
 
-旧计划形状断言已按上述责任整理，普通 GROUP BY 的隐含 grouping set、RIGHT JOIN 的扩展统计隔离、RANGE 可逆类型提升和精确字段 STRUCT codec 已实现。拆分后的 core/排序/Portal取消/窗口帧/窗口值五组、外连接/计算键/多关系 Join、作用域、INTERSECT/EXCEPT 五组，以及窗口/RANGE、标量/参数/公开类型五组通过；拆分后的聚合函数语义、GROUPING SETS、聚合执行三组通过；counts 仍在 DOUBLE 复合键被拒绝，后续场景不能记为通过。集成时一次 ROLLUP 超时在独立 grouping 入口中未复现，尚未定位根因。历史临时诊断与各制品的实际验证范围归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)，不得把拆分完成写成全部入口已通过。
+旧计划形状断言按上述责任整理，产品入口验证行袋/顺序、错误、Describe、缓存和 Portal，物理/codec 入口维护节点、分布、端口及能力号合同。拆分或注册完成不代表这些入口已运行通过；历史有界结果见[源码与测试边界记录](../work-items/native-planning-completion.md#pg-native-query-split-open)，当前制品结论只来自该次 runner 报告。
 
-明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。提速依据与验证见[夹具优化记录](../work-items/resident-fixture-speedup-20261029.md)。
+明确不依赖TPC-DS的case按显式清单省略原Schema测试表的创建、数据写入和绑定；需要原SQL的关联专项、完整入口及未知手动case继续保留完整夹具。每次输出`fixture-manifest.json`说明实际表清单与公共检查归属；`CSPARK_RESIDENT_TIMING=1`另存分阶段计时。它们用于检查夹具范围和计时，不构成跨制品提速承诺。
 
 `pg_resident --case physical-cte-inputs` 验证完整分组 Union 输入中的共享/依赖 CTE、scalar AVG、NULL/空输入、CASE 守卫和标量多行错误；域外标量读取的预期能力拒绝单列记录，不算 SQL 执行通过。合同覆盖范围及固定源码依据见[物理计划设计](../design/physical-plan.md)。
 
@@ -134,7 +142,7 @@ resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `-
 
 `pg_resident --case physical-evaluation-demand` 复用上述记录格式，追加多前缀/Offset、过滤、普通 Project、完整 producer 内有限输入、完整读者顺序及零需求；每条 oracle 在独立进程中限时采集，`oracle_blocked` 单列基线失败；最终强制有效 oracle 且逐项 matched，不能把观测完成当作产品通过。合同正反例由 `native_physical_contract` / `native_physical_pipeline` 覆盖。`physical-shared-prefix-rows` 独立验证确定性的多有限读者排序/Offset 行袋与有限 Cross Join 的公开输出槽，不替代晚错误探针；基线实际结果不满足探针前提时也保留 oracle_blocked 与实际产品结果，不算通过。
 
-C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/Project/空输入；Join 及消费者选 `--tests native_physical_joins`，排序/Range/截取及嵌套 Top-N 选 `--tests native_physical_ordering`，完整聚合/非空计数/压缩键选 `--tests native_physical_aggregates`，状态传输/分阶段矩阵选 `--tests native_physical_aggregate_states`，分组/全局/混合收尾选 `--tests native_physical_aggregate_finalize`，Limit/共享消费者需求选 `--tests native_physical_aggregate_demand`；独立边界合同选 `--tests native_physical_boundaries`，状态/内部值 codec 选 `--tests native_state_codec`，列/端口映射和 Exchange 读取选 `--tests native_physical_mapping`，运行错误传播及 Worker 载荷拒绝选 `--tests native_physical_errors`。这十一组共同承接原默认入口，均保留 60 秒和原 resource_2；mapping/errors 各自准备原查询对象并启动双 Worker，不依赖默认组先执行。边界和 codec 复用固定文件/Schema 夹具但不启动 Worker。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出合同。精确责任归下方链接的夹具职责表，制品及验证状态归[当前工作项](../work-items/native-planning-completion.md#pg-native-query-split-open)，不据组名声明全仓通过。本批聚合四组通过，其他未变入口复用上一轮十二入口报告中的对应通过项；本批范围与精确制品见工作项，不代表十五个现行 C++ 入口重新全部运行。
+C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/Project/空输入；Join 及消费者选 `--tests native_physical_joins`，排序/Range/截取及嵌套 Top-N 选 `--tests native_physical_ordering`，完整聚合/非空计数/压缩键选 `--tests native_physical_aggregates`，状态传输/分阶段矩阵选 `--tests native_physical_aggregate_states`，分组/全局/混合收尾选 `--tests native_physical_aggregate_finalize`，Limit/共享消费者需求选 `--tests native_physical_aggregate_demand`；独立边界合同选 `--tests native_physical_boundaries`，状态/内部值 codec 选 `--tests native_state_codec`，列/端口映射和 Exchange 读取选 `--tests native_physical_mapping`，运行错误传播及 Worker 载荷拒绝选 `--tests native_physical_errors`。这十一组共同承接原默认入口，均保留 60 秒和原 resource_2；mapping/errors 各自准备原查询对象并启动双 Worker，不依赖默认组先执行。边界和 codec 复用固定文件/Schema 夹具但不启动 Worker。默认集合包含所有组，单项 pipeline 通过不再覆盖迁出合同。精确责任归下方链接的夹具职责表，历史验证边界见[源码记录](../work-items/native-planning-completion.md#pg-native-query-split-open)，不据组名声明全仓通过。当前各入口是否通过须读取所测制品的实际报告，不能把迁出前某个组合入口的通过外推为所有新入口验收。
 
 `CSPARK_AQE_SNAPSHOT_PLAN=/absolute/path/execution.plan` 可配合 `--tests native_physical_adaptive` 对已有计划做快照专项计时：先核对原始文本与显式导出逐字节一致，再交替比较七组直接对象快照和编码→完整解码，打印各自中位毫秒数，并另测整图复制、移动冻结、完整图校验和带基版本的未变图复用（`reuse_snapshot_median_ms`）。未变图指标不代表真实改写成本。它不派发保存计划、不重跑原 SQL，也没有性能通过阈值；仍执行该入口原有功能断言。Debug/Release、机器负载及计划制品必须随计时说明，不将快照时间等同于完整 AQE 或查询耗时。
 
@@ -257,20 +265,28 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## Nightly 测试与显式归档
 
-Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的显式制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
+Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
 nightly 专用增量工作区保留固定依赖和 Ninja 状态，以构建镜像摘要分目录，由主机互斥锁保护，不复用其他活动 checkout。
 
 ```sh
 python3 scripts/run_tests.py --nightly --list
-python3 scripts/run_tests.py --nightly --check-only
+# 仅制品缺失或过期时执行；已有匹配制品则跳过此行
 python3 scripts/run_tests.py --nightly --prepare-only --build-jobs 4
+# 准备完成或复用合格制品后，先只读预检，再执行测试
+python3 scripts/run_tests.py --nightly --check-only
 python3 scripts/run_tests.py --nightly
 ```
 
 内置配置固定完整查询与轮次。外部驱动配置沿用上节远程字段，必须 `queries=[1,...,99]`、`rounds=[0,1,2,3]`、`engines=["cspark","spark"]`，新增 `nightly` 对象：`time` 为带时区的测试时间，`series` 标识相同数据/资源/配置/SQL 清单/比较规则的可比系列；`environment`、`resources`、`dataset`、`procedure` 记录实际环境、两引擎分配、数据位置/规模/摘要和步骤。`dataset.scale=10`；`cohorts` 的 `65`、`91`、`99` 分别为固定、无重复的 SQL ID 清单，不能从通过数量猜测或每次选择最快查询。配置不能包含凭据，SSH 认证由操作端提供；缺配置明确失败，不自动退回小规模或旧版记录。默认内置驱动自动生成该运行配置，不需要每次手工提供。仍可用 `CSPARK_TPCDS_REMOTE_CONFIG` 显式选择已有操作端驱动；该扩展路径沿用上述完整观测合同。
 
 观测输出必须是新目录，完整记录两引擎每条四个轮次、逐轮状态和耗时；`checks` / `oracle_checks` 用 `round` 与 `comparison_ok` 记录比较结论，缺比较证据显示未验证。报告由同一模板生成 `nightly.json`、`nightly.html`，包含顶部结论、65/91/99 固定清单总时间、环境与过程、折叠功能明细和 Spark SQL 性能对比。失败尝试计时保留并标注，不算完成相同工作的性能成绩。该步骤只生成临时预览，不改测试文档、历史或趋势。
+
+### cspark 单轮专项
+
+用户明确要求省略 Spark、仅执行一轮时，使用独立入口 `python3 scripts/run_tests.py --tpcds-cspark-once --list`、`--tpcds-cspark-once --check-only`，然后 `--tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory`。运行与预检都须指定已有完整 nightly 的 Spark 原始结果目录。它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据、99 SQL、资源限制、主机锁、独立目录、所有权校验与清理。只启动 cspark 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后同文件 DuckDB oracle；不启动 Spark。预检仍核对完整站点固定依赖。
+
+原始本轮结果保存在 `cspark-single-round.json`；`nightly.html` 与 `cspark-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 cspark、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`cspark-single-round-report.json` 保存带来源的汇总，注明本次 cspark 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-cspark-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
 ### Nightly 报告固定格式与计数口径
 
@@ -284,7 +300,7 @@ python3 scripts/run_tests.py --nightly
 python3 scripts/run_tests.py --retain-nightly runs/<本次观测目录>
 ```
 
-归档不运行测试，复核原始记录与预览一致后，以内容摘要创建不可变记录；重复保留同一记录幂等。仅复制结构化报告、原始 comparison 与配置，生成 `docs/testing/nightly-history/README.md`、`history.json`、HTML 历史趋势和每次报告。大数据与完整日志不复制；保留边界仍依测试规则。历史只纳入明确保留的完整观测，允许保留失败结果，不用成功筛选美化趋势；不同 series 分开显示。Git 提交与推送另按授权处理。
+归档不运行测试，复核原始记录与预览一致后，以内容摘要创建不可变记录；重复保留同一记录幂等。仅复制结构化报告、原始 comparison 与配置，生成 `docs/testing/nightly-history/README.md`、`history.json`、HTML 历史趋势和每次报告。总览沿用统一报告的深色侧栏、流程说明、最新指标卡和历史列表，提供“测试与结果 / 趋势汇总”切换及单次报告入口；时间显示为 UTC+08:00。列表、归档数和趋势覆盖同一批明确保留的记录，包括首条历史基线；单条记录也展示真实观测点。列表按时间倒序，趋势横轴按时间正序，归档序号稳定。不同系列分开展示，只有数据、资源、配置、SQL 清单及采样方式相同的相邻观测才连线；采样不同不计算性能提升百分比。每个点展示时间、版本、采样方式、真实数值并链接原报告；未验证显示缺失标记或断点，不计作 0，执行、oracle 与双引擎一致分别展示。不填充演示点。总览验收使用“基线＋完整 nightly＋同配置后续记录＋未验证数据”的组合场景，核对两页记录覆盖、真实数值、连线与缺失断点、排序、详情链接及原始证据不变；实际检查两个导航页及窄屏显示，界面工具不可用时须明确未验收项。另核对实际归档数、最新记录的真实时间顺序、两引擎执行与 oracle 计数、未验证状态、历史详情链接，以及导航切换和页面显示；不得只检查 HTML 文件存在。原型样式不携带示例成绩，展示更新不得改写原始证据。项目 README 链接固定总览与归档索引；统一历史以 `docs/testing/baselines/` 下已明确保留且附来源摘要的首条基线开始，后续明确保留的结果依次追加；索引、总览按测试时间倒序展示，最新在前，原归档序号保持不变；归档数包含基线，重复归档幂等，重新生成总览不得丢失旧记录。保留原采样说明和详情入口；采样或配置不同只影响趋势可比性，不影响历史保留。大数据与完整日志不复制；保留边界仍依测试规则。后续 nightly 只纳入明确保留的完整观测，允许保留失败结果，不用成功筛选美化趋势；不同 series 分开显示。Git 提交与推送另按授权处理。
 
 ### 默认远程环境与认证
 
@@ -298,6 +314,8 @@ Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一�
 
 ### 持续跟进与一分钟状态
 
-`--nightly --prepare-only` 是独立且必须显式授权的构建操作，成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 显式指定准备目录；逐文件核对构建输入、发布文件和 Spark 驱动摘要。缺失、不完整或不匹配直接失败，不隐式编译，不搜索任意旧版本替代。首次需要准备时必须明确告知用户；已有活动测试与构建不由本次改动接管或停止。
+用户要求跑 nightly 时，授权包含该次运行必要的环境准备与构建，代理无需为编译再次询问。先核验已登记制品：匹配则复用并执行 `--check-only`；缺失、不完整或构建输入不匹配时，代理自动调用独立的 `--nightly --prepare-only`，成功后再执行 `--check-only` 与 `--nightly`。阶段开始时同步准备或复用的决定；准备失败先处理或报告具体原因，不反复盲目重建。配置、认证、固定数据或容量失败不能通过编译、换旧制品或降规模绕过。
+
+`--prepare-only` 成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 指定准备目录；逐文件核对构建输入、发布文件和 Spark 驱动摘要。单独的执行/只读预检命令仍在制品不合格时停止并提示准备命令，不在阶段内部隐式编译。自动串联是代理的职责，不在脚本中另建一套构建逻辑。用户显式指定准备目录，或只要求预检、只测试、不构建时，按该范围执行，不能自动换目录或补建；已有活动测试与构建不接管或停止。
 
 运行从初始化阶段就输出 `nightly.html` 状态报告，每 60 秒刷新 `state.json` 与终端状态，并输出报告路径；等待时显示正在等待的引擎轮次或 oracle 阶段，失败时留下失败状态页。成功后最终报告替换状态页并输出实际成功数，始终不自动归档。终端周期输出不会自行向聊天发消息，聊天代理必须保持执行回合，持续等待工具会话直至结束，约每分钟主动同步；不得启动后台命令后结束回合。到终态后主动展示本次报告链接、功能/性能结论及清理异常。

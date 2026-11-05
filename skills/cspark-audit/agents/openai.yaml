@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Audit"
+  short_description: "Audit current cspark contracts, drift and existing issues"
+  default_prompt: "Use $cspark-audit to audit the requested cspark snapshot against its design, reassess existing issues, and report evidence, ownership and coverage within the authorized scope."

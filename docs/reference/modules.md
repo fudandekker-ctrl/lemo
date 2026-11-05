@@ -1,6 +1,6 @@
 # 当前源码与构建模块
 
-本页按 2026-10-24 运行时收尾 `2cbc192` 核对现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](../design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
+本页维护源码与构建模块的职责入口，不定义新的服务能力或演进路线。主体归属核对始于 2026-10-24 的 `2cbc192`，主链路与生命周期表保留其 2026-10-30 `f710057aa22a` 静态阅读基线；后续模块条目随对应实现更新。2026-11-04 在 `2a58026a` 上补核构建入口、独立 metadata 依赖和内部类型交接，未重新审计整页全部函数或执行引擎回归。目标职责以[标准架构](../design/README.md)为准，目录、构建库和进程不要求一一对应。
 
 模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<cspark/...>` 项目头文件；外部系统头文件不按项目目录推断所有者；frontend 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属，不证明运行时正确性。
 
@@ -163,6 +163,8 @@ PG 首片范围和证据见[接入记录](../work-items/pg-native-query.md)。
 `plan/physical_optimization.hpp` 维护 Hash 复用选择与已证明窗口候选的值合同。`optimizer/hash_partitioning.cpp` 和 `optimizer/window_group_limit.cpp` 拥有选择规则；`plan/physical_optimization.cpp` 的身份/候选来源校验、master 准备中的真实属性推导及桥接中的窗口语义证明仍独立。Hash 选择只控制额外 Exchange 的省略，不清空算子属性；Inner Broadcast 探测侧证明范围见[PP 属性合同](../design/physical-plan.md#pp-职责与-spark-对照审视)。生产入口显式传 Hash 记录及窗口选择器，native_planning 不链接优化库，未注入时采用保守方案。
 
 `native_planning/physical.hpp` / `physical.cpp` 在既有 `cspark_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `cspark_plan`；`master/planning/physical.cpp` 在 `cspark_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
+
+PP 的 `NativeEvaluationDependency` 只表达须保持同一原生求值区域的生产者/消费者路径；由 native_planning 生成，plan 的 clone/替换与 master 的 Exchange 准备保留，master 的 region 选择在编码/派发前校验。入口只对专用可选证明拒绝重建保守候选；该证明不引入 DuckDB→master 依赖、Worker 字段或新的运行状态权威。合同见[闭合子查询](../design/physical-plan.md#闭合子查询的外层分区域执行)。
 
 `plan/rdd.hpp` 定义 `physical::PhysicalRDDGraph` / `PartitionedPhysicalPlan` 和物理端口读取描述。`master/planning/physical_rdd.cpp` 把 Prepared 的已选节点具体化为分区及窄宽依赖；`plan/physical_rdd.cpp` 校验固定源出现次数、范围覆盖、物理来源与分区域。ExecutionPlan/Stage/Task 用于派发和固定任务夹具，合同见[物理计划设计](../design/physical-plan.md)。
 
@@ -340,7 +342,7 @@ table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得
 
 阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。
 
-`cspark_cluster_client` 拥有无角色实现依赖的类型化查询/成员客户端；`plan/query_wire` / `protocol/local_plan_wire` / `protocol/worker_wire` / `transport/value_wire` 在原 owned 值与生成消息间转换。统一 gRPC channel 缓存和按端点/类别准入 `src/transport/rpc_pool.cpp`、RPC 拦截与上下文 `src/transport/rpc_trace.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
+`cspark_cluster_client` 拥有无角色实现依赖的类型化查询/成员客户端；`plan/query_wire` / `protocol/local_plan_wire` / `protocol/worker_wire` / `transport/value_wire` 在原 owned 值与生成消息间转换。统一 gRPC channel 缓存和按端点/类别准入 `src/transport/rpc_pool.cpp`、RPC 拦截与上下文 `src/transport/rpc_trace.cpp` 与 transport client/server 在主C++17和独立metadata C++23各自编译，不能跨工具链链接同一对象；独立 metadata 的第三方库由 C++23 独立依赖包导入，不链接主工程的 C++17 包；准备/构建阶段及校验归属见[统一入口](../testing/runner.md)。独立metadata foundations同步补齐该源码，模块边界清单按两个工具链拥有者核对。
 
 原生窗口帧扩展沿 frontend 的 v11 owned 值、plan codec、native_planning 原生 WindowExpression
 与完整分区域证明接入，格式9/Task15 由实际图推导；无新增库依赖，见[帧扩展](../work-items/native-window-frames.md)。

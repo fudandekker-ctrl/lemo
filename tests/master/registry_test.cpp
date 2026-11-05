@@ -542,7 +542,7 @@ int main(int argc,char **argv) {
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
             check(inventory.scan_preparation_protocol==1,"Worker lost optional scan preparation capability");
-            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==60 && inventory.remote_protocol==10 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
+            check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==74 && inventory.remote_protocol==10 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");

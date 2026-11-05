@@ -195,6 +195,16 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         for (auto &output : node->derive_output_properties(children)) {
             OutputRef ref{node->id(), output.first};
             bool eligible = node->kind() == PhysicalNodeKind::Exchange;
+            if (eligible) {
+                const auto &exchange = dynamic_cast<const ExchangeNode &>(*node).parameters();
+                // A repeated input slot needs an alias-equivalence proof at the
+                // Shuffle boundary. Keep a conservative Exchange without it.
+                if (exchange.mode == ExchangeMode::Hash && exchange.keys.size() > 1) {
+                    std::map<ValueId, size_t> occurrences;
+                    for (const auto &column : node->outputs().front().columns) ++occurrences[column.value];
+                    for (const auto &key : exchange.keys) eligible = eligible && occurrences[key.value] == 1;
+                }
+            }
             if (options.hash_reuse && options.hash_reuse->retained_outputs.count(ref)) {
                 eligible = true;
                 for (const auto &input : node->inputs()) {
@@ -206,9 +216,11 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
             hash_reuse_eligible.emplace(ref, eligible);
             const bool retained_hash = output.second.partitioning.kind == PartitioningKind::Hash &&
                 (node->kind() == PhysicalNodeKind::PartitionLocal || node->kind() == PhysicalNodeKind::HashPartitionedJoin ||
-                 node->kind() == PhysicalNodeKind::BroadcastJoin);
+                 node->kind() == PhysicalNodeKind::BroadcastJoin || node->kind() == PhysicalNodeKind::Window || node->kind() == PhysicalNodeKind::Distinct ||
+                 node->kind() == PhysicalNodeKind::SetOperation || ordinary_group_aggregate(*node));
+            const bool tuple=retained_hash && output.second.partitioning.keys.size()>1;
             require(properties.emplace(ref, std::move(output.second)).second, "duplicate physical property");
-            evidence.push_back({original.identity(), ref, retained_hash ? "RetainSingleKeyHash" : rule, parents});
+            evidence.push_back({original.identity(), ref, retained_hash ? (tuple?"RetainCompositeHash":"RetainSingleKeyHash") : rule, parents});
         }
         result.add_node(std::move(node));
     };
@@ -292,6 +304,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
         contract.ordered_partition_consumption = true;
     }
     result.set_result(std::move(contract));
+    result.set_native_evaluation_dependencies(original.native_evaluation_dependencies());
     for (const auto &entry : original.estimates())
         if (done.count(entry.first.node)) result.set_estimate(entry.first, entry.second);
     for (const auto &entry : original.broadcast_candidates())

@@ -22,9 +22,9 @@
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=/absolute/a.parquet --frontend-role "$USER"
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=/absolute/a.parquet --frontend-role "$USER"
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
 内部 gRPC channel 缓存默认保留 128 项。需要调整时，在各进程启动环境设置 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY`（1..131072）；配置及淘汰语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
@@ -32,9 +32,9 @@
 按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
 
 ```sh
-./build/cspark cluster-members 127.0.0.1:19090
-./build/cspark cluster-status 127.0.0.1:19090 REQUEST_ID
-./build/cspark cluster-cancel 127.0.0.1:19090 REQUEST_ID
+./build/test-runner/cspark cluster-members 127.0.0.1:19090
+./build/test-runner/cspark cluster-status 127.0.0.1:19090 REQUEST_ID
+./build/test-runner/cspark cluster-cancel 127.0.0.1:19090 REQUEST_ID
 ```
 
 跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
@@ -69,11 +69,11 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/cspark cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
+./build/test-runner/cspark cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
 # 将输出 accepted query_id= 后面的值设为 QUERY_ID
-./build/cspark cluster-status 127.0.0.1:19090 "$QUERY_ID"
-./build/cspark cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
-./build/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
+./build/test-runner/cspark cluster-status 127.0.0.1:19090 "$QUERY_ID"
+./build/test-runner/cspark cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
+./build/test-runner/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
 cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。每次提交由 master 分配新查询 ID；首次提交回复丢失不自动重发，主动重做属于新查询。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
@@ -105,8 +105,8 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，再让各 TaskSet 的 pending 队列消费共享资源 offers。顺序不再按单个 Task 的全局就绪登记时间确定。同一注册表一轮共享容量快照，预留时仍原子核对当前成员资格和容量；资源变化可以使快照过期，但不能超额预留。仅排队或编译中的前序查询不占槽，不抢占在途任务；无可用资源的 TaskSet 允许后续使用剩余容量。查询状态锁忙时跳过该查询，避免其准备工作阻塞其他查询，此时不保证严格先后。普通重试保留查询优先级；输入失效使原 TaskSet 退役，DAG 在原查询内提交新的缺失任务子集，未知终止仍保留预留。
 
 ```sh
-./build/cspark cluster-diagnostics 127.0.0.1:19090
-./build/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
+./build/test-runner/cspark cluster-diagnostics 127.0.0.1:19090
+./build/test-runner/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
 `diagnostics` 返回 FIFO 接纳序号、TaskSet pending 总数、累计派发数和等待状态（`no_ready_tasks` / `waiting_capacity`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 任务自进入 pending 至预留成功的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
@@ -128,8 +128,8 @@ Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程�
 members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
 
 ```sh
-./build/cspark cluster-drain 127.0.0.1:19090 WORKER_ID
-./build/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
+./build/test-runner/cspark cluster-drain 127.0.0.1:19090 WORKER_ID
+./build/test-runner/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
 ```
 
 draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。新上报心跳路径将未完成的 query close 交给有界后台核对，只有确认关闭后才回收对应资源；旧心跳接口保留同步核对。

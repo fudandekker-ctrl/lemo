@@ -135,6 +135,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ### 测试产物的保留边界
 
+已保留结果见 [Nightly 总览与历史趋势](nightly-history/index.html)及[归档索引](nightly-history/README.md)。基线为统一历史的第一条，后续明确保留的结果依次追加；采样可比性单独判断，不影响历史保留。
+
 Nightly 完整观测默认只预览；明确要求保留后才进入测试文档和历史趋势，见 [Nightly 流程](runner.md#nightly-测试与显式归档)。此归档是显式选择的测试证据，不改变其他临时现场的清理规则。
 
 验证证据通常指实际命令、源码/制品与依赖摘要、配置、结果报告及定位问题所需的日志；不等于每次运行的完整目录。成功测试的临时数据库、复制的模块、Worker 中间输出及可重新生成的输入不作长期证据保留。失败或中断时，仅为尚未解决的问题暂留必要现场；问题关闭后可以回收，不因曾经失败而永久保存。
@@ -339,3 +341,7 @@ Worker 测试链接生产 `cspark_worker`。worker_server_fixture 提供资源�
 cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 使用生产协议续租。活查询输出失效修复与 master 退出后查询失败分别验证。控制台预置数据由 metadata_seed_fixture 准备；传输/provider 单元测试不替代真实 HDFS/S3 服务验收。
 
 原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `CSPARK_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。
+
+## 固定测试基线
+
+首轮 SF10 单轮 cspark 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。

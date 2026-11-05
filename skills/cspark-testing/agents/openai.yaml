@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Testing"
+  short_description: "Select cspark verification and handle nightly workflows"
+  default_prompt: "Use $cspark-testing to select the necessary evidence and complete the authorized cspark verification task."

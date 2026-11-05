@@ -1038,7 +1038,12 @@ print(json.dumps(result))
                     scopes=[tuple(map(int,line.split()[1::2])) for line in described.splitlines() if line.startswith('format ')]
                     # Partial Bounds may be fused with the shared source into a multi-output region.
                     # Final Bounds still consumes the complete gathered summaries in Single.
-                    assert any(fmt in (19,33) and scope==0 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and any(scope==11 for _,scope in scopes),(name,described)
+                    # Local Sort may be fused with its retained projection in the
+                    # result execution region. Native contract tests inspect the
+                    # leaf; this entry point checks Range wiring and actual order.
+                    result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+                    fused_result=f'stage {result_stage} native_fragment\nformat 26 scope 0\n' in described
+                    assert any(fmt in (19,33,52) and scope==0 for fmt,scope in scopes) and any(scope==10 for _,scope in scopes) and (any(scope==11 for _,scope in scopes) or fused_result),(name,described)
                 output=execute_native(root/name,options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual=db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall()
@@ -1223,6 +1228,14 @@ print(json.dumps(result))
             outer='(SELECT id,amount,active FROM business.items GROUP BY id,amount,active) o'
             scenarios=[(name,sql.replace('FROM business.items o','FROM '+outer)) for name,sql in scenarios]
             scenarios.append(('duplicate_outer', 'SELECT o.id,o.active IN (SELECT i.active FROM business.items i) AS m FROM (SELECT id,active FROM business.items UNION ALL SELECT id,active FROM business.items) o'))
+            marked='SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<9) AS m FROM '+outer
+            scenarios.extend([
+                ('consumer_group','SELECT m,count(*) AS n FROM ('+marked+') q GROUP BY m'),
+                ('consumer_distinct','SELECT DISTINCT m FROM ('+marked+') q'),
+                ('consumer_window','SELECT id,row_number() OVER (ORDER BY id) AS n FROM ('+marked+') q WHERE m IS NOT FALSE'),
+                ('consumer_union','('+marked+') UNION ALL ('+marked+')'),
+                ('consumer_intersect','('+marked+') INTERSECT ('+marked+')'),
+            ])
             records=[];executions=set();executed_workers=set()
             for name,sql in scenarios:
                 record=native_oracle(sql,ordered=False)
@@ -1242,7 +1255,7 @@ print(json.dumps(result))
                 for line in described.splitlines():
                     if line.startswith('stage '):current=int(line.split()[1]);task_counts[current]=0
                     elif line.startswith('task '):task_counts[current]+=1
-                expected_parts=2 if name=='duplicate_outer' else 3
+                expected_parts=2 if name=='duplicate_outer' else 6 if name=='consumer_union' else 3
                 assert task_counts[result_stage]==expected_parts,(name,described)
                 output=execute_native(root/(name+'-execution'),options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -1266,6 +1279,49 @@ print(json.dumps(result))
             try:execute_native(root/'cardinality-error-execution',options)
             except RuntimeError as failure:assert 'more than one row' in str(failure).lower(),str(failure)
             else:raise AssertionError('partitioned scalar subquery lost its multiple-row error')
+            # Scalar-domain separation must agree with the pinned engine even
+            # when an outer filter/CASE/Limit does not consume its scalar value.
+            scalar_boundary_cases = [
+                ('scalar_filter_group', 'SELECT o.id,sum(o.amount::double precision) FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1) GROUP BY o.id'),
+                ('scalar_checked_projection', 'SELECT o.id,o.amount::numeric(1,0) FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_unreached_projection', 'SELECT o.id,o.amount::numeric(1,0) FROM business.items o WHERE o.id%31=30 AND o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_checked_join', 'SELECT o.id FROM business.items o JOIN business.items j ON o.id=j.id AND o.amount::numeric(38,2)*1.1>j.amount WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_matched_overflow', 'SELECT o.id FROM business.items o JOIN business.items j ON o.id=j.id AND o.amount::numeric(38,2)*999999999999999999999999999999999999.99>j.amount WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+                ('scalar_zero', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id<0)'),
+                ('scalar_null', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT NULL::integer FROM business.items i WHERE i.id=1)'),
+                ('scalar_duplicate_error', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT 1 FROM business.items i WHERE i.id<3)'),
+                ('scalar_filtered_error', 'SELECT o.id FROM business.items o WHERE o.id%31=30 AND o.id=(SELECT i.id FROM business.items i WHERE i.id<3)'),
+                ('scalar_case_demand', 'SELECT CASE WHEN o.id%31=30 THEN (SELECT i.id FROM business.items i WHERE i.id<3) ELSE 0 END FROM business.items o'),
+                ('scalar_zero_demand', 'SELECT o.id,(SELECT i.id FROM business.items i WHERE i.id<3) FROM business.items o LIMIT 0'),
+                ('scalar_finite_input', 'SELECT o.id FROM business.items o WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id<3 LIMIT 1)'),
+                ('scalar_unmatched_checked_join', 'SELECT o.id FROM business.items o JOIN business.items j ON o.id=j.id+1000 AND o.amount::numeric(38,2)*999999999999999999999999999999999999.99>j.amount WHERE o.id=(SELECT i.id FROM business.items i WHERE i.id=1)'),
+            ]
+            for name,sql in scalar_boundary_cases:
+                reference=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                expected_error=None
+                try:db.execute(reference).fetchall()
+                except duckdb.Error as failure:
+                    message=str(failure).lower()
+                    expected=next((text for text in ('more than one row','could not cast','overflow') if text in message),None)
+                    assert expected is not None,(name,str(failure))
+                    expected_error=('XX000',expected)
+                if name=='scalar_unmatched_checked_join':
+                    saved=root/'scalar-unmatched.bound'
+                    saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    audit=[]
+                    for mode in ('off','on'):
+                        options=['--native-query',saved,'--partitions','3','--aqe','off',
+                                 '--native-optimizer-rule','closed-input-pushdown='+mode]
+                        (root/('scalar-unmatched-'+mode+'-plan.txt')).write_text(explain_native(options))
+                        try:
+                            execute_native(root/('scalar-unmatched-'+mode),options)
+                            audit.append({'mode':mode,'error':None})
+                        except RuntimeError as failure:audit.append({'mode':mode,'error':str(failure)})
+                    (root/'scalar-unmatched-audit.json').write_text(json.dumps(audit,indent=2))
+                    assert all(x['error'] is None for x in audit),(name,audit,str(root))
+                record=native_oracle(sql,ordered=False,error=expected_error)
+                record.update(name=name);records.append(record)
+                print('PASS distributed-subqueries '+name,flush=True)
             deadline=time.monotonic()+5
             while len(executed_workers)<2:
                 for log in root.glob('worker-policy-*.log'):
@@ -1386,6 +1442,35 @@ print(json.dumps(result))
                 ('cumulative_range','SELECT id,SUM(amount) OVER (ORDER BY amount%30 DESC NULLS FIRST) AS s,COUNT(*) OVER (ORDER BY amount%30 DESC NULLS FIRST) AS n FROM business.items'),
                 ('cumulative_groups','SELECT id,AVG(amount::double precision) OVER (ORDER BY amount%30 GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS s FROM business.items'),
                 ('bounded_values','SELECT id,FIRST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS f,LAST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS l,NTH_VALUE(amount,2) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS n FROM business.items'),
+                ('cumulative_offset_rows','SELECT id,SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS s,COUNT(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS n FROM business.items'),
+                ('cumulative_offset_suffix','SELECT id,MIN(amount) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS s,COUNT(*) OVER (ORDER BY id ROWS BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS n FROM business.items'),
+                ('cumulative_offset_groups','SELECT id,SUM(amount) OVER (ORDER BY amount%30 GROUPS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s FROM business.items'),
+                ('cumulative_offset_empty','SELECT id,COUNT(*) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 99999 PRECEDING) AS n FROM business.items'),
+                ('value_prefix','SELECT id,FIRST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS f,LAST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS l,NTH_VALUE(amount,2) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS n FROM business.items'),
+                ('value_suffix_exclude','SELECT id,FIRST_VALUE(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS f,NTH_VALUE(amount,CASE WHEN active THEN 1 ELSE 3 END) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS n FROM business.items'),
+                ('value_group_exclude','SELECT id,FIRST_VALUE(active) OVER (ORDER BY active GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS f,LAST_VALUE(active) OVER (ORDER BY active GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS l FROM business.items'),
+                ('ntile_mixed_rank','SELECT id,NTILE(CASE WHEN active THEN 2 ELSE 3 END) OVER (ORDER BY id) AS n,ROW_NUMBER() OVER (ORDER BY id) AS r FROM business.items'),
+                ('ntile_empty','SELECT id,NTILE(0) OVER (ORDER BY id) AS n FROM business.items WHERE id<0'),
+                ('halo_range_both','SELECT id,SUM(amount) OVER (ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) AS s,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) AS n FROM business.items'),
+                ('halo_range_desc','SELECT id,COUNT(*) OVER (ORDER BY amount DESC NULLS FIRST RANGE BETWEEN 15 PRECEDING AND 10 FOLLOWING EXCLUDE CURRENT ROW) AS n FROM business.items'),
+                ('halo_range_null_peers','SELECT id,COUNT(*) OVER (ORDER BY CASE WHEN active THEN 1 WHEN active IS NULL THEN NULL::integer ELSE 0 END NULLS LAST RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) AS n FROM business.items'),
+                ('halo_range_values','SELECT id,FIRST_VALUE(active) OVER (ORDER BY CASE WHEN active THEN 1 WHEN active IS NULL THEN NULL::integer ELSE 0 END NULLS FIRST RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS f,NTH_VALUE(active,2) OVER (ORDER BY CASE WHEN active THEN 1 WHEN active IS NULL THEN NULL::integer ELSE 0 END NULLS FIRST RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items'),
+                ('halo_range_calendar','SELECT id,COUNT(*) OVER (ORDER BY day RANGE BETWEEN INTERVAL \'1 day\' PRECEDING AND INTERVAL \'2 days\' FOLLOWING) AS n FROM business.items'),
+                ('halo_range_empty_frame','SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 4 FOLLOWING AND 2 FOLLOWING) AS n FROM business.items'),
+                ('tail_range_prefix','SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS n,NTH_VALUE(id,2) OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS v FROM business.items'),
+                ('tail_range_suffix','SELECT id,SUM(amount) OVER (ORDER BY id DESC RANGE BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS n,FIRST_VALUE(id) OVER (ORDER BY id DESC RANGE BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS v FROM business.items'),
+                ('tail_range_calendar',"SELECT id,COUNT(*) OVER (ORDER BY day RANGE BETWEEN UNBOUNDED PRECEDING AND INTERVAL '1 day' PRECEDING) AS n,LAST_VALUE(day) OVER (ORDER BY day RANGE BETWEEN UNBOUNDED PRECEDING AND INTERVAL '1 day' PRECEDING) AS v FROM business.items"),
+                ('tail_range_null','SELECT id,COUNT(*) OVER (ORDER BY CASE WHEN active THEN 1 WHEN active IS NULL THEN NULL::integer ELSE 0 END NULLS FIRST RANGE BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING) AS n FROM business.items'),
+                ('mixed_frame_families','SELECT id,RANK() OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS r,COUNT(*) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS n,LAG(id,2) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS p FROM business.items'),
+                ('mixed_prefix_families','SELECT id,COUNT(*) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS n,FIRST_VALUE(id) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS v,ROW_NUMBER() OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS r FROM business.items'),
+                ('state_exclude_prefix','SELECT id,SUM(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) AS s,COUNT(amount) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) AS n FROM business.items'),
+                ('state_exclude_suffix','SELECT id,SUM(amount) FILTER (WHERE active) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS s FROM business.items'),
+                ('state_exclude_group','SELECT id,COUNT(*) OVER (ORDER BY active GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS n FROM business.items'),
+                ('state_exclude_ties','SELECT id,SUM(amount) OVER (ORDER BY id%3 GROUPS BETWEEN UNBOUNDED PRECEDING AND 2 FOLLOWING EXCLUDE TIES) AS n FROM business.items'),
+                ('state_exclude_range','SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 2 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS n FROM business.items'),
+                ('state_exclude_whole','SELECT id,SUM(amount) OVER (ORDER BY id%3 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) AS n FROM business.items'),
+                ('state_ordered_whole','SELECT id,SUM(amount::double precision) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS s,AVG(amount::double precision) OVER (ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS a FROM business.items'),
+                ('text_state_whole','SELECT id,MIN(label) OVER () AS lo,MAX(label) OVER () AS hi FROM business.items'),
             ]
             records=[]
             for name,sql in scenarios:
@@ -1395,8 +1480,10 @@ print(json.dumps(result))
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
-                if name in ('bounded_groups','bounded_groups_ties','bounded_range_peers','sliding','bounded_both','bounded_empty','bounded_exclude','navigation','navigation_dynamic','navigation_null','bounded_values','rank_peers','fractional','row_number','ntile','unordered','all_peers','consumer','mixed_aggregate_rank'):
+                if name.startswith(('state_','tail_','mixed_frame_','mixed_prefix_','halo_','value_','ntile_dynamic','ntile_null','ntile_mixed_rank')) or name in ('bounded_groups','bounded_groups_ties','bounded_range_peers','sliding','bounded_both','bounded_empty','bounded_exclude','navigation','navigation_dynamic','navigation_null','bounded_values','rank_peers','fractional','row_number','ntile','unordered','all_peers','consumer','mixed_aggregate_rank'):
                     assert sum(line.startswith(('format 47 ','format 48 ')) for line in described.splitlines())>=4,(name,described)
+                if name.startswith('state_'):
+                    assert sum(line=='required_task_protocol 60' for line in described.splitlines())>=2,(name,described)
                 if name.startswith('cumulative_'):
                     assert sum(line=='required_task_protocol 60' for line in described.splitlines())>=2,(name,described)
                 output=execute_native(root/(name+'-distributed'),options)
@@ -1407,6 +1494,15 @@ print(json.dumps(result))
                 record.update(name=name,explain=explanation,distributed_plan=described);records.append(record)
                 (root/'distributed-global-windows.json').write_text(json.dumps({'scenarios':records},indent=2)+'\n')
                 print('PASS distributed-global-windows '+name,flush=True)
+            for sql in [
+                'SELECT id,NTILE(CASE WHEN active THEN 0 ELSE 2 END) OVER (ORDER BY id) FROM business.items',
+                'SELECT id,NTILE(-1) OVER (ORDER BY id) FROM business.items',
+                'SELECT id,NTILE(0) OVER (ORDER BY id) FROM business.items LIMIT 0',
+                'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN -1 PRECEDING AND 1 FOLLOWING) FROM business.items',
+                'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND -1 FOLLOWING) FROM business.items',
+                'SELECT id,COUNT(*) OVER (ORDER BY id RANGE BETWEEN -1 PRECEDING AND 1 FOLLOWING) FROM business.items LIMIT 0',
+            ]:
+                native_baseline(sql,ordered=False,integer_slots=(1,) if 'NTILE(' in sql else ())
             print('PASS distributed-global-windows native PG, two Workers, aggregate/rank consumers',flush=True)
             return
         if args.case=='partitioned-window':
@@ -1423,6 +1519,7 @@ print(json.dumps(result))
                 ('join_consumer','SELECT a.id,b.id AS other,ROW_NUMBER() OVER (PARTITION BY a.label ORDER BY a.id,b.id) AS n FROM business.items a JOIN business.items b ON a.active=b.active',True),
                 ('global_window','SELECT id,COUNT(*) OVER () AS n FROM business.items',False),
                 ('empty','SELECT id,COUNT(*) OVER (PARTITION BY label) AS n FROM business.items WHERE id<0',False),
+                ('empty_ordered','SELECT id,ROW_NUMBER() OVER (PARTITION BY label,active ORDER BY id) AS n FROM business.items WHERE id<0 ORDER BY id',False),
             ]
             records=[];window_workers=set();window_executions=set()
             for name,sql,distributed in scenarios:

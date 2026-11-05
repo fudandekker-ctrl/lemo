@@ -286,6 +286,19 @@ int main(){
                 auto framed=windowed;auto &aggregate_window=framed.native_blocks[0].windows[0];aggregate_window.function="count";aggregate_window.arguments={left};aggregate_window.start=NativeWindowBoundary::Preceding;aggregate_window.end=NativeWindowBoundary::Following;aggregate_window.start_offset=3;aggregate_window.end_offset=2;
                 const auto framed_wire=encode_native_query(framed);check(encode_native_query(decode_native_query(framed_wire))==framed_wire);
                 invalid_window=framed;invalid_window.native_blocks[0].windows[0].end_offset=UINT64_MAX;rejects([&]{encode_native_query(invalid_window);});
+                for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Groups}) {
+                    auto dynamic=framed;dynamic.native_query_version=19;
+                    auto &w=dynamic.native_blocks[0].windows[0];w.frame_unit=unit;
+                    w.start_offset=w.end_offset=0;w.start_expression=left;w.end_expression=left;
+                    const auto wire=encode_native_query(dynamic);
+                    check(encode_native_query(decode_native_query(wire))==wire);
+                    auto bad=dynamic;bad.native_query_version=18;rejects([&]{encode_native_query(bad);});
+                    bad=dynamic;auto outside=*left;outside.relation_id=99;
+                    bad.native_blocks[0].windows[0].start_expression=std::make_shared<const BoundExpression>(outside);
+                    rejects([&]{encode_native_query(bad);});
+                    bad=dynamic;bad.native_blocks[0].windows[0].start_expression=ref;
+                    rejects([&]{encode_native_query(bad);});
+                }
                 auto extended=framed;extended.native_query_version=11;
                 auto &extended_window=extended.native_blocks[0].windows[0];
                 extended_window.frame_unit=NativeWindowFrameUnit::Groups;extended_window.exclusion=NativeWindowExclusion::Ties;

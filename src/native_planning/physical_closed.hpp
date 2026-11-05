@@ -6,6 +6,10 @@ namespace cspark::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 using ClosedLeafProofs = std::map<const d::LogicalOperator *, p::Columns>;
+struct ScalarBoundarySelection {
+    std::set<const d::LogicalOperator *> ordinary;
+    std::vector<std::pair<const d::LogicalOperator *, const d::LogicalOperator *>> inline_dependencies;
+};
 enum class ClosedRegionKind { Subquery, GroupingSets, GroupingInput, PrivateGroupingState, Evaluation, Compression, GlobalAggregateFinalize, GroupedAggregateFinalize, AggregateDemand, IndependentOrdered, PrivateAggregate };
 struct ClosedBuildContext {
     duckdb::Connection &connection;
@@ -25,6 +29,7 @@ class ClosedRegionBuilder {
 public:
     explicit ClosedRegionBuilder(ClosedBuildContext context) : ctx_(std::move(context)) {}
     bool owns_subquery_expression(d::LogicalOperator &op);
+    ScalarBoundarySelection separable_scalar_ancestors(duckdb::LogicalOperator &root);
     bool closed_input(d::LogicalOperator &root, bool full_input, bool private_intermediates = false,
                       bool preserve_scalar_guards = false, bool retain_evaluation = false);
     bool evaluation_closure(d::LogicalOperator &op);

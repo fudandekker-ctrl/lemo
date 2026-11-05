@@ -61,7 +61,7 @@ void broadcast_selection_contract() {
     rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
 }
 // Owned descriptors only: no files, native planning session or master builder.
-p::DraftPhysicalPlan join_plan(uint32_t right_key = 0) {
+p::DraftPhysicalPlan join_plan(p::JoinType type=p::JoinType::Inner, size_t key_count=1, uint32_t right_key=0) {
     p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
     std::vector<p::InputPort> inputs;
     for (uint64_t id : {1,2}) {
@@ -85,12 +85,16 @@ p::DraftPhysicalPlan join_plan(uint32_t right_key = 0) {
     }
     const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
     p::NodeDescription node{p::NodeId(3),inputs,{{0,p::DatasetId(3),inputs[0].columns}},{region},{}};
-    p::JoinSpec spec; spec.predicate = region; spec.buckets = 3;
+    p::JoinSpec spec; spec.type=type; spec.predicate = region; spec.buckets = 3;
     p::JoinKey key;
     key.left = {{p::NodeId(1),0},0,p::ValueId(1)};
     key.right = {{p::NodeId(2),0},right_key,right_key?p::ValueId(20):p::ValueId(2)}; spec.keys = {key};
     spec.hash = {"v2.0.0","duckdb_hash","unsigned_hash_modulo",
         {duckdb::LogicalType::BIGINT},{inputs[0].columns[0].comparison}};
+    for(size_t i=1;i<key_count;++i) {
+        spec.keys.push_back(key);spec.hash.key_types.push_back(spec.hash.key_types.front());
+        spec.hash.comparisons.push_back(spec.hash.comparisons.front());
+    }
     draft.add_node(std::make_unique<p::HashPartitionedJoinNode>(node,spec));
     p::ResultContract result;
     result.root = {p::NodeId(3),0}; result.columns = inputs[0].columns;
@@ -128,6 +132,24 @@ void hash_partitioning_selection_contract() {
         on.consumers == std::set<p::NodeId>{p::NodeId(3)}, "Hash reuse selected unsupported nodes");
     check(off.retained_outputs.empty() && off.consumers.empty(), "disabled Hash reuse retained choices");
     p::validate_hash_partitioning_reuse(draft.plan(),on);
+    for (auto type : {p::JoinType::Left,p::JoinType::Right,p::JoinType::LeftSemi,p::JoinType::LeftAnti,
+            p::JoinType::RightSemi,p::JoinType::RightAnti,p::JoinType::Full}) {
+        auto candidate=join_plan(type);
+        const auto choice=p::select_hash_partitioning_reuse(candidate.plan());
+        check(bool(choice.retained_outputs.count({p::NodeId(3),0}))==(type!=p::JoinType::Full),
+            "Hash reuse selected the wrong preserved-side Join type");
+        p::validate_hash_partitioning_reuse(candidate.plan(),choice);
+        check(p::select_hash_partitioning_reuse(candidate.plan(),false).retained_outputs.empty(),
+            "disabled Hash reuse selected preserved-side output");
+    }
+    auto tuple=join_plan(p::JoinType::Inner,2);
+    const auto tuple_choice=p::select_hash_partitioning_reuse(tuple.plan());
+    check(tuple_choice.retained_outputs.count({p::NodeId(3),0}) && tuple_choice.consumers.count(p::NodeId(3)),
+        "composite Hash Join lost tuple reuse selection");
+    p::validate_hash_partitioning_reuse(tuple.plan(),tuple_choice);
+    const auto tuple_broadcast=p::optimize_physical_plan(tuple.clone());
+    check(tuple_broadcast.plan().node(p::NodeId(3)).kind()==p::PhysicalNodeKind::BroadcastJoin,
+        "composite Join lost automatic broadcast eligibility");
     auto broadcast = p::optimize_physical_plan(draft.clone());
     const auto &join=dynamic_cast<const p::BroadcastJoinNode &>(broadcast.plan().node(p::NodeId(3)));
     p::OutputProperties probe,build;
@@ -186,7 +208,7 @@ void runtime_filter_selection_contract() {
     const auto selected=p::select_runtime_filters(plan.plan(),proof,options);
     check(selected.size()==1 && selected[0].build.node==p::NodeId(2) && selected[0].source==p::SourceId(1) &&
         selected[0].source_column==0 && selected[0].build_column==0,"runtime filter reversed build/probe lineage");
-    auto reordered=p::optimize_physical_plan(join_plan(1));
+    auto reordered=p::optimize_physical_plan(join_plan(p::JoinType::Inner,1,1));
     const auto other_key=p::select_runtime_filters(reordered.plan(),proof,options);
     check(other_key.size()==1 && other_key[0].build_column==1,"runtime filter lost a non-leading build key");
     options.maximum_build_bytes=99;

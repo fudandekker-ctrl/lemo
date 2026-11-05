@@ -183,9 +183,14 @@ PhysicalEstimate with_physical_cardinality(PhysicalEstimate, uint64_t estimated_
 PhysicalEstimate project_physical_estimate(const PhysicalEstimate &, const Columns &input,
                                            const Columns &output, bool filter);
 struct ReadRange { uint64_t begin = 0, end = 0; };
+struct SourceRowGroup {
+    ReadRange rows;
+    uint64_t compressed_bytes = 0;
+};
 struct SourceRange {
     std::string location;
     std::optional<ReadRange> rows;
+    std::vector<SourceRowGroup> row_groups = {}; // Fixed footer facts; not an execution/read directive.
 };
 struct FixedSource {
     SourceId id;
@@ -228,6 +233,15 @@ class PhysicalCapabilityUnavailable : public std::logic_error {
 public:
     explicit PhysicalCapabilityUnavailable(const std::string &message)
         : std::logic_error("physical_capability_unavailable: " + message) {}
+};
+// Optional native-boundary selection was legal only if these computations stayed
+// in one native region. This refusal occurs before dispatch, never at runtime.
+class EvaluationBoundaryUnavailable : public PhysicalCapabilityUnavailable {
+public:
+    explicit EvaluationBoundaryUnavailable(const std::string &message) : PhysicalCapabilityUnavailable(message) {}
+};
+struct NativeEvaluationDependency {
+    NodeId producer, consumer;
 };
 
 struct SourceSpec { SourceId source; };
@@ -283,6 +297,7 @@ struct PartitionedNestedLoopJoinSpec {
     JoinType type = JoinType::Inner;
     RegionRef predicate;
     uint32_t stream_port = 0, replicated_port = 1;
+    bool cartesian = false; // INNER/CROSS: each left/right partition pair exactly once.
 };
 struct SingleJoinSpec { JoinType type = JoinType::Inner; std::optional<RegionRef> predicate; };
 enum class SubqueryMode { Scalar, Mark, Single, Delim };
@@ -321,6 +336,7 @@ struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionR
 struct UnionAllSpec {};
 enum class SetMode { Intersect, Except };
 struct SetSpec { SetMode mode = SetMode::Intersect; bool all = false; RegionRef comparison;
+    // Left tuple followed by the corresponding right tuple; width comes from hash.
     PhysicalKey keys; std::optional<HashContract> hash; uint32_t buckets=1; };
 enum class OrderScope { PartitionLocal, Global };
 struct OrderSpec { SortKeys keys; OrderScope scope = OrderScope::PartitionLocal; };
@@ -376,7 +392,7 @@ struct WindowGroupLimitSpec {
     SortKeys order;
     std::string function;
 };
-enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1 };
+enum class BoundsAlgorithm { ExistingNativeRangeV1, LocalExtremaV1, MergedExtremaV1, SampledRangeV1 };
 enum class BoundsPhase { Direct, Partial, Final };
 struct BoundsSpec {
     BoundsId bounds;
@@ -385,7 +401,7 @@ struct BoundsSpec {
     BoundsAlgorithm algorithm = BoundsAlgorithm::ExistingNativeRangeV1;
     BoundsPhase phase = BoundsPhase::Direct;
 };
-struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; };
+struct RouteSpec { BoundsId bounds; SortKeys order; uint32_t buckets = 1; ValueId bucket_output; bool sampled = false; };
 struct SharedSpec { SharedId shared; bool complete_production = true; };
 struct SharedReadSpec { SharedId shared; uint64_t occurrence = 0; };
 enum class SingleRegionReason { SourceFree, ClosedEvaluation, ClosedNativeRegion };

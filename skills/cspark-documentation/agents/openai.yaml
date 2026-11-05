@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Documentation"
+  short_description: "Review cspark design documents, ownership and evidence"
+  default_prompt: "Use $cspark-documentation to review or update the requested cspark documentation against its owning design and evidence."

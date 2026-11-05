@@ -16,6 +16,49 @@ void rejects(const std::function<void()> &action, const char *message) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error(message);
 }
+void source_row_group_contract() {
+    p::FixedSource source; source.id=p::SourceId(1); source.identity="row-group-source";
+    const p::SourceRange file{"file:///fixed.parquet",{},{{{0,10},6},{{10,20},6},{{20,25},3}}};
+    source.ranges={file,file,{"s3://bucket/unknown.parquet",{}}};
+    auto split=p::parquet_source_partitions(source,10);
+    check(split.size()==5 && split[0].slices[0].rows->end==10 && split[1].slices[0].rows->begin==10 &&
+        split[1].slices[0].rows->end==25 && split[2].slices[0].range==1 && !split.back().slices[0].rows,
+        "row-group split lost grouping, multiplicity or unknown fallback");
+    p::validate_source_partitions(source,split);
+    check(p::fixed_source_partitions(source).size()==3,"whole-file policy changed");
+    check(p::parquet_source_partitions(source,100).size()==3,"small occurrences were split/packed");
+    rejects([&]{p::parquet_source_partitions(source,0);},"zero partition target accepted");
+    for(unsigned mutation=0;mutation<5;++mutation) {
+        auto bad=split;
+        if(mutation==0)bad.erase(bad.begin());
+        if(mutation==1){auto copy=bad[0];copy.id=99;bad.push_back(copy);}
+        if(mutation==2){bad[0].slices[0].rows->end=11;bad[1].slices[0].rows->begin=11;}
+        if(mutation==3)bad[0].slices[0].rows.reset();
+        if(mutation==4)bad.back().slices[0].rows=p::ReadRange{0,1};
+        rejects([&]{p::validate_source_partitions(source,bad);},"invalid row-group coverage accepted");
+    }
+    for(unsigned mutation=0;mutation<3;++mutation) {
+        auto bad=source;
+        if(mutation==0)bad.ranges[0].row_groups[1].rows.begin=11;
+        if(mutation==1)bad.ranges[0].rows=p::ReadRange{0,26};
+        if(mutation==2)bad.ranges[0].row_groups.back().rows.end=UINT64_MAX;
+        p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
+        rejects([&]{draft.add_source(bad);},"invalid fixed row-group facts accepted");
+    }
+    source.ranges={file};
+    for(auto &g:source.ranges[0].row_groups)g.compressed_bytes=100ULL*1024*1024;
+    check(p::parquet_source_partitions(source).size()==3,"default 128MiB source target was not applied");
+    source.ranges[0]=file;source.ranges[0].location="s3://bucket/fixed.parquet";
+    check(p::parquet_source_partitions(source,10).size()==2,"fixed object hints were not eligible for the same pure policy");
+    source.ranges[0].row_groups[0].compressed_bytes=UINT64_MAX;
+    check(p::parquet_source_partitions(source,10).size()==2,"oversized row group overflowed byte target");
+    source.ranges[0].row_groups.clear();
+    for(uint64_t i=0;i<10001;++i)source.ranges[0].row_groups.push_back({{i,i+1},1});
+    const auto bounded=p::parquet_source_partitions(source,1);
+    check(bounded.size()==1 && !bounded[0].slices[0].rows,"optional splitting exceeded Task budget");
+    source.ranges.clear();source.empty=true;
+    check(p::parquet_source_partitions(source,1).size()==1,"typed empty domain disappeared");
+}
 void native_type_boundaries() {
     static_assert(std::is_same<decltype(p::PhysicalColumn::type), duckdb::LogicalType>::value,
         "physical values must retain native types");
@@ -516,6 +559,140 @@ void mapped_columns_contract() {
             "public mapping overwrote an internal nonnull proof");
     }
 }
+void window_tuple_contract() {
+    auto fields=columns(1,true);auto second=fields.front();second.value=p::ValueId(2);second.type=duckdb::LogicalType::VARCHAR;
+    fields.push_back(second);
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::InputPort port;port.producer={p::NodeId(1),0};port.domain=p::ConsumptionDomain::CoPartitioned;
+    port.columns=fields;port.bindings={{0,0,fields[0].value},{1,1,fields[1].value}};
+    p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),fields}},{region},{}};
+    p::WindowSpec spec;spec.functions=region;spec.buckets=3;
+    for(uint32_t i=0;i<2;++i)spec.partition_keys.push_back({port.producer,i,fields[i].value});
+    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type,fields[1].type},{fields[0].comparison,fields[1].comparison}};
+    p::WindowNode node(description,spec);
+    check(p::ordinary_hash_window(node),"ordinary Window lost output reuse eligibility");
+    auto private_desc=description;auto state=fields.front();state.value=p::ValueId(99);state.role=p::ValueRole::AggregateState;
+    private_desc.inputs.front().columns.push_back(state);private_desc.inputs.front().bindings.push_back({2,2,state.value});
+    private_desc.outputs.front().columns.push_back(state);
+    p::WindowNode private_node(private_desc,spec);
+    check(!p::ordinary_hash_window(private_node),"private state Window obtained ordinary output reuse grant");
+    const auto requirement=node.required_inputs().front().distribution;
+    check(requirement.keys.size()==2 && requirement.hash->key_types.size()==2,"Window discarded a tuple routing key");
+    p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;input.partitioning.partitions=3;
+    input.partitioning.keys=spec.partition_keys;input.partitioning.hash=spec.hash;
+    const auto inherited=node.derive_output_properties({{0,input}}).at(0);
+    check(inherited.partitioning.keys.size()==2 && inherited.partitioning.keys.front().output==p::OutputRef{p::NodeId(3),0} &&
+        inherited.ordering.keys.empty(),"Window erased Hash tuple or invented materialized ordering");
+    auto hidden=description;hidden.outputs.front().columns.pop_back();
+    p::WindowNode hidden_node(hidden,spec);
+    check(hidden_node.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "Window retained a partially visible tuple");
+    input.partitioning.keys.resize(1);input.partitioning.hash->key_types.resize(1);input.partitioning.hash->comparisons.resize(1);
+    rejects([&]{(void)node.derive_output_properties({{0,input}});},"Window tuple accepted prefix-only distribution");
+    p::DistinctSpec distinct;distinct.comparison=region;distinct.buckets=3;
+    distinct.keys=spec.partition_keys;distinct.hash=spec.hash;
+    p::DistinctNode distinct_node(description,distinct);
+    check(distinct_node.required_inputs().front().distribution.keys.size()==2,"Distinct discarded a tuple routing key");
+    rejects([&]{(void)distinct_node.derive_output_properties({{0,input}});},"Distinct tuple accepted prefix-only distribution");
+    input.partitioning.keys=distinct.keys;input.partitioning.hash=distinct.hash;
+    check(distinct_node.derive_output_properties({{0,input}}).at(0).partitioning.keys.size()==2,"Distinct erased existing tuple Hash");
+    p::OrderedDistinctSpec ordered;ordered.computation=region;ordered.buckets=3;
+    ordered.keys=distinct.keys;ordered.hash=distinct.hash;
+    p::OrderedDistinctNode ordered_node(description,ordered);
+    check(ordered_node.required_inputs().front().distribution.keys.size()==2,"DISTINCT ON discarded a tuple routing key");
+    (void)ordered_node.derive_output_properties({{0,input}});
+    input.partitioning.keys.resize(1);input.partitioning.hash->key_types.resize(1);input.partitioning.hash->comparisons.resize(1);
+    rejects([&]{(void)ordered_node.derive_output_properties({{0,input}});},"DISTINCT ON accepted prefix-only distribution");
+}
+
+void set_tuple_contract() {
+    auto left=columns(1,true),right=columns(3,true);
+    auto second=left[0];second.value=p::ValueId(2);second.type=duckdb::LogicalType::VARCHAR;left.push_back(second);
+    second=right[0];second.value=p::ValueId(4);second.type=duckdb::LogicalType::VARCHAR;right.push_back(second);
+    p::InputPort a;a.producer={p::NodeId(1),0};a.columns=left;a.bindings={{0,0,left[0].value},{1,1,left[1].value}};a.domain=p::ConsumptionDomain::CoPartitioned;
+    auto b=a;b.port=1;b.producer={p::NodeId(2),0};b.columns=right;b.bindings={{0,0,right[0].value},{1,1,right[1].value}};
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::NodeDescription description{p::NodeId(4),{a,b},{{0,p::DatasetId(4),left}},{region},{}};
+    p::SetSpec spec;spec.comparison=region;spec.buckets=3;
+    for(const auto &input:description.inputs)for(uint32_t i=0;i<2;++i)spec.keys.push_back({input.producer,i,input.columns[i].value});
+    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{left[0].type,left[1].type},{left[0].comparison,left[1].comparison}};
+    p::SetOperationNode node(description,spec);const auto demands=node.required_inputs();
+    check(demands.size()==2 && demands[0].distribution.keys.size()==2 && demands[1].distribution.keys.size()==2,"Set lost a routing tuple side");
+    p::ChildProperties children;
+    for(uint32_t side=0;side<2;++side) {
+        p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;input.partitioning.partitions=3;
+        input.partitioning.keys=p::set_routing_keys(spec,side);input.partitioning.hash=spec.hash;children.emplace(side,input);
+    }
+    const auto layout=node.derive_output_properties(children).at(0).partitioning;
+    check(layout.keys.size()==2 && layout.keys.front().output==p::OutputRef{p::NodeId(4),0},"Set erased left tuple Hash");
+    auto renamed=description;renamed.outputs.front().columns[0].value=p::ValueId(101);renamed.outputs.front().columns[1].value=p::ValueId(102);
+    p::SetOperationNode renamed_node(renamed,spec);
+    const auto rebound=renamed_node.derive_output_properties(children).at(0).partitioning;
+    check(rebound.keys.size()==2 && rebound.keys[0].value==p::ValueId(101) && rebound.keys[1].value==p::ValueId(102),
+        "Set mapped output by obsolete input ValueId instead of corresponding position");
+    children.at(1).partitioning.keys.resize(1);children.at(1).partitioning.hash->key_types.resize(1);children.at(1).partitioning.hash->comparisons.resize(1);
+    rejects([&]{(void)node.derive_output_properties(children);},"Set accepted a right-side tuple prefix");
+    spec.keys.back().ordinal=0;rejects([&]{p::SetOperationNode bad(description,spec);},"Set accepted mismatched tuple positions");
+    for(bool left_nonnull:{false,true})for(bool right_nonnull:{false,true})for(auto mode:{p::SetMode::Except,p::SetMode::Intersect}) {
+        auto declared=description;declared.inputs[0].columns[0].nullable=!left_nonnull;declared.inputs[1].columns[0].nullable=!right_nonnull;
+        declared.outputs[0].columns[0].nullable=false;auto selected=node.parameters();selected.mode=mode;
+        const bool proved=mode==p::SetMode::Except?left_nonnull:left_nonnull || right_nonnull;
+        if(proved){p::SetOperationNode valid(declared,selected);}
+        else rejects([&]{p::SetOperationNode invalid(declared,selected);},"Set accepted an unproved NOT NULL output");
+    }
+
+}
+
+void aggregate_retained_hash_contract() {
+    const auto fields=columns(1,true);
+    p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{fields[0].type},{fields[0].comparison}};
+    p::OutputProperties input;input.partitioning.kind=p::PartitioningKind::Hash;
+    input.partitioning.partitions=3;input.partitioning.hash=hash;
+    input.partitioning.keys={{{p::NodeId(1),0},0,fields[0].value}};
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::InputPort port;port.producer={p::NodeId(1),0};port.columns=fields;port.bindings={{0,0,fields[0].value}};
+    p::NodeDescription description{p::NodeId(3),{port},{{0,p::DatasetId(3),fields}},{region},{}};
+    p::AggregateSpec spec;spec.computation=region;spec.groups=input.partitioning.keys;spec.hash=hash;spec.buckets=3;
+    p::CompleteAggregateNode complete(description,spec);
+    auto result=complete.derive_output_properties({{0,input}}).at(0);
+    check(result.partitioning.kind==p::PartitioningKind::Hash && result.partitioning.partitions==3 &&
+        result.partitioning.keys.front().output==p::OutputRef{p::NodeId(3),0},"complete aggregate lost existing Hash");
+    p::PartialAggregateNode partial(description,spec);
+    check(partial.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Hash,"partial aggregate lost existing Hash");
+    auto tuple_description=description;auto tuple_spec=spec;auto tuple_input=input;
+    const auto extra=columns(2,true).front();
+    tuple_description.inputs.front().columns.push_back(extra);tuple_description.inputs.front().bindings.push_back({1,1,extra.value});
+    tuple_description.outputs.front().columns.push_back(extra);
+    tuple_spec.groups.push_back({port.producer,1,extra.value});
+    tuple_spec.hash->key_types.push_back(extra.type);tuple_spec.hash->comparisons.push_back(extra.comparison);
+    tuple_input.partitioning.keys=tuple_spec.groups;tuple_input.partitioning.hash=tuple_spec.hash;
+    p::CompleteAggregateNode tuple_complete(tuple_description,tuple_spec);
+    p::PartialAggregateNode tuple_partial(tuple_description,tuple_spec);
+    check(tuple_complete.derive_output_properties({{0,tuple_input}}).at(0).partitioning.keys.size()==2 &&
+        tuple_partial.derive_output_properties({{0,tuple_input}}).at(0).partitioning.keys.size()==2,"aggregate erased existing tuple Hash");
+    auto swapped=tuple_input;std::swap(swapped.partitioning.keys[0],swapped.partitioning.keys[1]);
+    check(tuple_partial.derive_output_properties({{0,swapped}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "partial aggregate treated reordered tuple as the original Hash");
+    auto hidden_tuple=tuple_description;hidden_tuple.outputs.front().columns.pop_back();
+    p::CompleteAggregateNode hidden_groups(hidden_tuple,tuple_spec);
+    check(hidden_groups.derive_output_properties({{0,tuple_input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "aggregate retained a partially visible tuple");
+    auto different_count=input;different_count.partitioning.partitions=4;
+    check(partial.derive_output_properties({{0,different_count}}).at(0).partitioning.partitions==4,"aggregate rewrote actual bucket count");
+    auto different_hash=input;different_hash.partitioning.hash->algorithm="another_hash";
+    rejects([&]{(void)complete.derive_output_properties({{0,different_hash}});},"aggregate ignored incompatible Hash contract");
+    p::OutputProperties unknown;
+    check(partial.derive_output_properties({{0,unknown}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"partial aggregate manufactured Hash");
+    auto grouped=input;grouped.partitioning.bucket_groups={{0,{0,1}}};
+    check(partial.derive_output_properties({{0,grouped}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"aggregate accepted grouped bucket reuse");
+    auto changed=description;changed.outputs.front().columns.front().value=p::ValueId(99);
+    p::CompleteAggregateNode missing(changed,spec);
+    check(missing.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"aggregate retained deleted key");
+    changed=description;changed.outputs.front().columns.front().comparison.collation="different";
+    p::CompleteAggregateNode comparison(changed,spec);
+    check(comparison.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,"aggregate retained changed comparison");
+}
+
 void retained_hash_contract() {
     const auto fields = columns(1,true);
     p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
@@ -567,6 +744,99 @@ void retained_hash_contract() {
     p::PartitionLocalNode mapped(description,spec);
     check(mapped.derive_output_properties({{0,input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
         "AQE mapping retained ordinary modulo guarantee");
+}
+void composite_join_properties_contract() {
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    auto left=columns(1,true),right=columns(3,true);
+    left.push_back(columns(2,true)[0]);right.push_back(columns(4,true)[0]);
+    left[1].type=right[1].type=duckdb::LogicalType::DOUBLE;
+    left[1].comparison.domain=right[1].comparison.domain="contract:DOUBLE";
+    p::InputPort l;l.port=0;l.producer={p::NodeId(1),0};l.columns=left;
+    l.bindings={{0,0,left[0].value},{1,1,left[1].value}};l.domain=p::ConsumptionDomain::CoPartitioned;
+    auto r=l;r.port=1;r.producer={p::NodeId(2),0};r.columns=right;
+    r.bindings={{0,0,right[0].value},{1,1,right[1].value}};
+    p::JoinSpec spec;spec.type=p::JoinType::Left;spec.predicate=region;spec.buckets=3;
+    spec.hash={"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+        {left[0].type,left[1].type},{left[0].comparison,left[1].comparison}};
+    for(uint32_t i=0;i<2;++i)spec.keys.push_back({{l.producer,i,left[i].value},{r.producer,i,right[i].value},p::EqualityMode::Ordinary});
+    p::NodeDescription desc{p::NodeId(3),{l,r},{{0,p::DatasetId(3),left}},{region},{}};
+    p::HashPartitionedJoinNode node(desc,spec);
+    p::ChildProperties children;
+    for(const auto &input:desc.inputs) {
+        auto &layout=children[input.port].partitioning;layout.kind=p::PartitioningKind::Hash;
+        layout.partitions=3;layout.hash=spec.hash;
+        for(uint32_t i=0;i<2;++i)layout.keys.push_back({input.producer,i,input.columns[i].value});
+    }
+    const auto requirements=node.required_inputs();
+    check(requirements[0].distribution.keys.size()==2 && requirements[0].distribution.key_match==p::KeyMatch::Exact,
+        "composite Join used single-key alternative requirement");
+    const auto properties=node.derive_output_properties(children).at(0);
+    check(properties.partitioning.keys.size()==2 && properties.partitioning.keys[1].value==left[1].value,
+        "composite Join lost preserved-side tuple facts");
+    auto local_input=l;local_input.producer={p::NodeId(3),0};local_input.domain=p::ConsumptionDomain::PerPartition;
+    p::NodeDescription local_desc{p::NodeId(4),{local_input},{{0,p::DatasetId(4),left}},{region},{}};
+    for(auto kind:{p::LocalStepKind::Filter,p::LocalStepKind::Project}) {
+        p::LocalRegionSpec local_spec;local_spec.steps={{kind,region}};
+        p::PartitionLocalNode local(local_desc,local_spec);
+        check(local.derive_output_properties({{0,properties}}).at(0).partitioning.keys.size()==2,
+            "local region erased retained tuple");
+        auto hidden_desc=local_desc;hidden_desc.outputs.front().columns.pop_back();
+        p::PartitionLocalNode hidden_local(hidden_desc,local_spec);
+        check(hidden_local.derive_output_properties({{0,properties}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+            "partial tuple retained complete Hash proof");
+    }
+    auto bad=children;std::swap(bad[1].partitioning.keys[0],bad[1].partitioning.keys[1]);
+    rejects([&]{node.derive_output_properties(bad);},"composite Join accepted permuted right tuple");
+    bad=children;bad[1].partitioning.partitions=4;
+    rejects([&]{node.derive_output_properties(bad);},"composite Join accepted mismatched bucket counts");
+    desc.outputs[0].columns.pop_back();p::HashPartitionedJoinNode hidden(desc,spec);
+    check(hidden.derive_output_properties(children).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+        "composite Join retained a partially visible tuple");
+}
+void join_retained_hash_contract() {
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    auto left=columns(1,true), right=columns(2,true);
+    p::HashContract hash{"v2.0.0","duckdb_hash","unsigned_hash_modulo",
+        {left[0].type},{left[0].comparison}};
+    p::InputPort l; l.port=0; l.producer={p::NodeId(1),0}; l.columns=left;
+    l.bindings={{0,0,left[0].value}}; l.domain=p::ConsumptionDomain::CoPartitioned;
+    auto r=l; r.port=1; r.producer={p::NodeId(2),0}; r.columns=right;
+    r.bindings={{0,0,right[0].value}};
+    p::OutputProperties lp,rp;
+    lp.partitioning={p::PartitioningKind::Hash,3,{{l.producer,0,left[0].value}},hash,{}, {}};
+    rp.partitioning={p::PartitioningKind::Hash,3,{{r.producer,0,right[0].value}},hash,{}, {}};
+    for (auto type : {p::JoinType::Inner,p::JoinType::Left,p::JoinType::Right,p::JoinType::Full,
+            p::JoinType::LeftSemi,p::JoinType::LeftAnti,p::JoinType::RightSemi,p::JoinType::RightAnti}) {
+        const bool right_side=type==p::JoinType::Right || type==p::JoinType::RightSemi || type==p::JoinType::RightAnti;
+        p::JoinSpec spec; spec.type=type; spec.predicate=region; spec.buckets=3; spec.hash=hash;
+        spec.keys={{{l.producer,0,left[0].value},{r.producer,0,right[0].value},p::EqualityMode::Ordinary}};
+        auto output=right_side?right:left;
+        if (type==p::JoinType::Inner || type==p::JoinType::Full) output.push_back(right[0]);
+        p::NodeDescription desc{p::NodeId(3),{l,r},{{0,p::DatasetId(3),output}},{region},{}};
+        p::HashPartitionedJoinNode join(desc,spec);
+        const auto properties=join.derive_output_properties({{0,lp},{1,rp}}).at(0);
+        check((properties.partitioning.kind==p::PartitioningKind::Hash)==(type!=p::JoinType::Full),
+            "Join retained the wrong preserved-side Hash guarantee");
+        if (type!=p::JoinType::Full) {
+            check(properties.partitioning.keys[0].value==output[0].value,"Join retained wrong side");
+            desc.outputs[0].columns=columns(9,true);
+            p::HashPartitionedJoinNode hidden(desc,spec);
+            check(hidden.derive_output_properties({{0,lp},{1,rp}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
+                "Join retained an invisible key");
+        }
+        if (type==p::JoinType::Full) continue;
+        desc.outputs[0].columns=output;
+        const uint32_t probe=right_side?1:0, build=1-probe;
+        desc.inputs[probe].domain=p::ConsumptionDomain::PerPartition;
+        desc.inputs[build].domain=p::ConsumptionDomain::ReplicatedBuild;
+        p::BroadcastJoinSpec broadcast; broadcast.join=spec; broadcast.probe_port=probe; broadcast.build_port=build;
+        auto children=p::ChildProperties{{0,lp},{1,rp}};
+        children[build]={}; children[build].partitioning.kind=p::PartitioningKind::Replicated;
+        children[build].partitioning.partitions=1;
+        p::BroadcastJoinNode node(desc,broadcast);
+        check(node.derive_output_properties(children).at(0).partitioning.keys[0].value==output[0].value,
+            "Broadcast Join lost probe Hash");
+    }
 }
 void ordered_local_contract() {
     p::DraftPhysicalPlan draft({p::PlanId(5),0},p::SessionId(5));

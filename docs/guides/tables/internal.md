@@ -1,18 +1,18 @@
 # 内部 Parquet 表
 
-内部表由 cspark 自己实现快照和事务，数据格式当前为 Parquet；与 `metadata-*` 的 Iceberg 格式入口、Hudi 原生适配及普通文件入口分开。设计见[内部事务](../../design/internal-transactions.md)，交付及验证见[T01](../../work-items/T01-internal-transactions.md)。
+内部表由 cspark 自己实现快照和事务，数据格式当前为 Parquet；与 `metadata-*` 的 Iceberg 格式入口、Hudi 原生适配及普通文件入口分开。设计见[内部事务](../../design/internal-transactions.md)。
 
 ## 通过常驻 master 使用
 
 内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
 
 ```sh
-./build/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
-./build/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
-./build/cspark coordinator-serve 127.0.0.1:19090 /absolute/master-session \
+./build/test-runner/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
+./build/test-runner/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
+./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 /absolute/master-session \
   --catalog 127.0.0.1:9100 --internal-table orders=orders \
   --internal-warehouse /absolute/warehouse --frontend-role business_user
-./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
+./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
 ```
 
 Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
@@ -30,10 +30,10 @@ Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 ## 确认、恢复与放弃
 
 ```sh
-./build/cspark internal-status 127.0.0.1:9100 /absolute/warehouse append-001
-./build/cspark internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
-./build/cspark internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
-./build/cspark internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/cspark internal-status 127.0.0.1:9100 /absolute/warehouse append-001
+./build/test-runner/cspark internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
+./build/test-runner/cspark internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/cspark internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
 ```
 
 resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
@@ -47,8 +47,8 @@ T01 历史验证：macOS 13.5.1 ARM64、本地/回环；完整回归 57/57。该
 T02 在现有入口新增内部表注册。Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
-./build/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+./build/test-runner/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
+./build/test-runner/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
 ```
 
 在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
@@ -83,16 +83,7 @@ Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT �
 
 用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，执行 internal-status/internal-resume；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。本期不承诺跨连接自动恢复或 master HA。
 
-PG core 补丁允许非 RETURNING INSERT 经过既有外部 Portal 分派，仍禁止业务 Executor/CustomScan。需要新补丁摘要匹配的 PG 构建；用新目录保留旧安装：
-
-```sh
-python3 scripts/bootstrap_pg.py --deps .deps/pg-internal
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-internal" -DCSPARK_PQ_LIBRARY="$PWD/.deps/pg-internal/install/lib/libpq.dylib"
-```
-
-上面的库文件名用于 macOS；Linux 应使用对应 libpq.so。当前新链路验证平台仍为 macOS ARM64、本地/回环，具体交付见 [T02](../../work-items/T02-resident-internal-tables.md)。
-
-T02 验证：正常常驻 PG 链路通过；完整回归首轮 57/58，唯一既有调度断言原码单项复验 1/1 通过，失败记录保留。首版与本次交付证据分别记录，不能把 57/58 写成完整全绿。
+PG core 补丁允许非 RETURNING INSERT 经过外部 Portal 分派，仍禁止业务 Executor/CustomScan。依赖准备及升级统一使用 `python3 scripts/prepare_dev.py`；PG 路径从构建回执读取，部署使用新的 frontend 目录并保留旧安装，见[升级隔离](../deployment/frontend.md#升级与部署隔离)。不要直接运行 bootstrap 或手工指定旧 libpq 路径。
 
 ## 并发 append（T03）
 
@@ -102,7 +93,7 @@ overwrite 保持严格基准检查。overwrite 先提交时，后来的 append �
 
 每次 seal/commit 最多 8 次刷新，commit 退避 10–320ms；单 operation 累计最多 64 轮。耗尽返回冲突（PG 为 40001），仍可使用原 operation 查询状态、恢复或显式放弃。网络/存储错误保持结果未知，不自动换身份、放弃或删除。恢复命令不变，禁止通过重新运行 SQL 代替原操作确认。
 
-操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。初次交付仅编译及静态检查，未执行测试；后续 T03—T05 已纳入 `60d29bc` 组合验收，主仓库 68/68、独立服务 2/2，原始失败与修复见[集成记录](../../work-items/transactions-direct-integration.md)。该历史证据不代表当前 HEAD 重验。
+操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。测试选择见[测试规则](../../testing/README.md)，当前制品是否通过须读取该次报告，不沿用历史通过数。
 
 ## Manifest 快照（T04）
 

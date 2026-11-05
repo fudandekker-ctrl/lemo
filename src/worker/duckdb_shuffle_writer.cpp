@@ -45,7 +45,7 @@ void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRang
     auto &input=*reinterpret_cast<duckdb::DataChunk *>(handle);
     const auto width=range.bucket_column;
     if(range.role!=NativeRangeRole::Route || port_.layout!=OutputLayout::Range ||
-        range.buckets!=port_.buckets || range.keys.size()!=1 || input.ColumnCount()!=width+2 ||
+        range.buckets!=port_.buckets || (range.sampled?range.keys.empty():range.keys.size()!=1) || input.ColumnCount()!=width+2 ||
         range.keys[0].column_index>=width)
         throw std::invalid_argument("shuffle writer: invalid Range batch contract");
     if(!range_batch_) {
@@ -67,7 +67,8 @@ void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRang
     duckdb::FlatVector::SetSize(buckets,input.size());
     routed.data[width].Reference(buckets);
     const auto &key=range.keys[0];
-    route_native_range_batch(input,key.column_index,width,range.buckets,key.descending,key.nulls_first,routed.data[width]);
+    if(range.sampled)route_native_sampled_range_batch(input,width,range.buckets,routed.data[width]);
+    else route_native_range_batch(input,key.column_index,width,range.buckets,key.descending,key.nulls_first,routed.data[width]);
     if (std::any_of(routed.data.begin(),routed.data.end(),[](const auto &value) { return native_value_codec_type(value.GetType()); })) {
         auto &storage=range_batch_->encoder.encode(routed);
         writer_->append(reinterpret_cast<duckdb_data_chunk>(&storage));

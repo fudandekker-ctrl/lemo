@@ -69,10 +69,11 @@ def pinned_wheel(root):
     return wheels[key]
 
 
-def configure_metadata(build, compiler, build_type, hudi_bridge, compiler_launcher):
+def configure_metadata(build, compiler, build_type, hudi_bridge, compiler_launcher, dependency_prefix=""):
     expected = {'CMAKE_BUILD_TYPE': build_type, 'CMAKE_CXX_COMPILER': compiler,
                 'CMAKE_C_COMPILER_LAUNCHER': compiler_launcher,
-                'CMAKE_CXX_COMPILER_LAUNCHER': compiler_launcher}
+                'CMAKE_CXX_COMPILER_LAUNCHER': compiler_launcher,
+                'CSPARK_METADATA_PREFIX': str(dependency_prefix)}
     if hudi_bridge:
         expected['CSPARK_HUDI_BRIDGE'] = str(hudi_bridge.resolve())
     command = ['cmake', '-S', str(ROOT / 'services/catalog'), '-B', str(build), '-G', 'Ninja',
@@ -100,6 +101,7 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--build-type", choices=["Debug", "Release", "RelWithDebInfo"], default="Release")
     parser.add_argument("--compiler-launcher", default="", help="Verified runner compiler cache launcher")
+    parser.add_argument("--dependency-prefix", default="", help="Verified independent metadata dependency package")
     parser.add_argument("--configure-only", action="store_true")
     parser.add_argument("--build-dir", type=Path, help="Independent metadata build directory")
     parser.add_argument("--hudi-bridge", type=Path, help="Hudi launcher for this metadata build")
@@ -221,7 +223,7 @@ def main(argv=None):
     if compiler is None:
         parser.error('C++23 compiler not found: ' + args.compiler)
     build = (args.build_dir or deps / "metadata-build").resolve()
-    configure_metadata(build, compiler, args.build_type, args.hudi_bridge, args.compiler_launcher)
+    configure_metadata(build, compiler, args.build_type, args.hudi_bridge, args.compiler_launcher, args.dependency_prefix)
     if not args.configure_only:
         subprocess.run(["cmake", "--build", str(build), "-j", str(args.jobs)], check=True)
     print(f"Pinned iceberg-cpp {REVISION}; metadata build: {build}")

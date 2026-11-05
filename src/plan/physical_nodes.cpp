@@ -29,7 +29,7 @@ void check_columns(const Columns &columns) {
                 column.type.id() == duckdb::LogicalTypeId::STRUCT,
                 "private value wire type must be BLOB, UUID or restricted STRUCT");
         if (column.type.id() == duckdb::LogicalTypeId::STRUCT) {
-            require(column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState,
+            require(column.role == ValueRole::NativeValue || column.role == ValueRole::AggregateState || column.role==ValueRole::BoundsMetadata,
                 "STRUCT storage requires a private native role");
             (void)encode_duckdb_storage_type(column.type);
         }
@@ -55,6 +55,7 @@ void check_columns(const Columns &columns) {
             case duckdb::LogicalTypeId::TIMESTAMP:
             case duckdb::LogicalTypeId::TIMESTAMP_TZ:
             case duckdb::LogicalTypeId::UUID:
+            case duckdb::LogicalTypeId::VARCHAR:
             case duckdb::LogicalTypeId::BLOB:
             case duckdb::LogicalTypeId::STRUCT: scalar = true; break;
             default: break;
@@ -208,6 +209,61 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
     }
 }
 
+PhysicalKey window_routing_keys(const WindowSpec &spec) {
+    if(!spec.hash) return {};
+    const auto width=spec.hash->key_types.size();
+    require(width && width<=spec.partition_keys.size(),"Window routing tuple width");
+    return {spec.partition_keys.begin(),spec.partition_keys.begin()+width};
+}
+
+PhysicalKey distinct_routing_keys(const DistinctSpec &spec) {
+    if(!spec.hash)return {};
+    const auto width=spec.hash->key_types.size();
+    require(width && width<=spec.keys.size(),"Distinct routing tuple width");
+    return {spec.keys.begin(),spec.keys.begin()+width};
+}
+
+PhysicalKey distinct_routing_keys(const OrderedDistinctSpec &spec) {
+    if(!spec.hash)return {};
+    const auto width=spec.hash->key_types.size();
+    require(width && width<=spec.keys.size(),"DISTINCT ON routing tuple width");
+    return {spec.keys.begin(),spec.keys.begin()+width};
+}
+
+PhysicalKey set_routing_keys(const SetSpec &spec,uint32_t side) {
+    if(!spec.hash)return {};
+    const auto width=spec.hash->key_types.size();
+    require(side<2 && width && spec.keys.size()==2*width,"Set routing tuple width");
+    return {spec.keys.begin()+side*width,spec.keys.begin()+(side+1)*width};
+}
+
+bool ordinary_hash_window(const PhysicalNode &node) {
+    if(node.kind()!=PhysicalNodeKind::Window || !dynamic_cast<const WindowNode &>(node).parameters().hash)return false;
+    const auto state_column=[](const PhysicalColumn &column) {
+        return column.role==ValueRole::AggregateState || column.type.IsAggregateState() ||
+            (column.comparison.decoded_type && column.comparison.decoded_type->IsAggregateState());
+    };
+    for(const auto &input:node.inputs())if(std::any_of(input.columns.begin(),input.columns.end(),state_column))return false;
+    for(const auto &output:node.outputs())if(std::any_of(output.columns.begin(),output.columns.end(),state_column))return false;
+    return true;
+}
+
+const PhysicalKey *aggregate_group_keys(const PhysicalNode &node) {
+    switch(node.kind()) {
+    case PhysicalNodeKind::CompleteAggregate: return &dynamic_cast<const CompleteAggregateNode &>(node).parameters().groups;
+    case PhysicalNodeKind::PartialAggregate: return &dynamic_cast<const PartialAggregateNode &>(node).parameters().groups;
+    case PhysicalNodeKind::MergeAggregate: return &dynamic_cast<const MergeAggregateNode &>(node).parameters().groups;
+    case PhysicalNodeKind::FinalAggregate: return &dynamic_cast<const FinalAggregateNode &>(node).parameters().groups;
+    default: return nullptr;
+    }
+}
+bool ordinary_group_aggregate(const PhysicalNode &node) {
+    const auto *groups=aggregate_group_keys(node);return groups && !groups->empty();
+}
+bool single_group_aggregate(const PhysicalNode &node) {
+    const auto *groups=aggregate_group_keys(node);return groups && groups->size()==1;
+}
+
 bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &selected) {
     const bool broadcast_conversion = frozen.kind() == PhysicalNodeKind::HashPartitionedJoin &&
         selected.kind() == PhysicalNodeKind::BroadcastJoin;
@@ -273,7 +329,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::RangeRoute) {
         const auto &a = dynamic_cast<const RangeRouteNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const RangeRouteNode &>(selected).parameters();
-        return a.bounds == b.bounds && a.buckets == b.buckets && a.bucket_output == b.bucket_output && same_order(a.order,b.order);
+        return a.bounds == b.bounds && a.buckets == b.buckets && a.bucket_output == b.bucket_output && a.sampled==b.sampled && same_order(a.order,b.order);
     }
     if (frozen.kind() == PhysicalNodeKind::SharedBoundary || frozen.kind() == PhysicalNodeKind::SharedRead) {
         if (frozen.kind() == PhysicalNodeKind::SharedBoundary) {
@@ -353,7 +409,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a = dynamic_cast<const PartitionedNestedLoopJoinNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionedNestedLoopJoinNode &>(selected).parameters();
         return a.type == b.type && a.predicate == b.predicate && a.stream_port == b.stream_port &&
-            a.replicated_port == b.replicated_port;
+            a.replicated_port == b.replicated_port; // Cartesian is a separately validated distribution choice.
     }
     if (frozen.kind() == PhysicalNodeKind::SingleJoin) {
         const auto &a = dynamic_cast<const SingleJoinNode &>(frozen).parameters();
@@ -570,10 +626,11 @@ void validate_parameters(const PartitionedNestedLoopJoinSpec &spec, const NodeDe
     require(spec.type==JoinType::Inner || spec.type==JoinType::Cross || spec.type==JoinType::Left || right ||
         spec.type==JoinType::LeftSemi || spec.type==JoinType::LeftAnti,"unsupported partitioned nested-loop Join semantics");
     check_region(spec.predicate,node);
+    require(!spec.cartesian || spec.type==JoinType::Inner || spec.type==JoinType::Cross,"Cartesian requires Inner/Cross");
     require(spec.stream_port==node.inputs[right?1:0].port && spec.replicated_port==node.inputs[right?0:1].port &&
         spec.stream_port!=spec.replicated_port,"partitioned nested-loop Join preserved side differs");
     require(node.inputs[right?1:0].domain==ConsumptionDomain::PerPartition &&
-        node.inputs[right?0:1].domain==ConsumptionDomain::ReplicatedBuild,"partitioned nested-loop Join domains");
+        node.inputs[right?0:1].domain==(spec.cartesian?ConsumptionDomain::PerPartition:ConsumptionDomain::ReplicatedBuild),"partitioned nested-loop Join domains");
 }
 void validate_parameters(const SingleJoinSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_join_type(spec.type); check_complete_domain(node);
@@ -646,7 +703,7 @@ void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, 
     check_keys(spec.keys, node); check_region(spec.comparison, node);check_buckets(spec.buckets);
     if(spec.hash) {
         require(!spec.keys.empty(),"partitioned Distinct has no complete tuple key");
-        check_hash(*spec.hash,{spec.keys.front()},node);
+        check_hash(*spec.hash,distinct_routing_keys(spec),node);
         require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"Distinct requires complete co-partitioned groups");
     } else {require(spec.buckets==1,"Single Distinct has multiple buckets");check_complete_domain(node);}
 }
@@ -655,7 +712,7 @@ void validate_parameters(const OrderedDistinctSpec &spec, const NodeDescription 
     check_keys(spec.keys, node); check_order(spec.selection_order, node);
     check_region(spec.computation, node); check_buckets(spec.buckets);
     if(spec.hash) {
-        check_hash(*spec.hash,{spec.keys.front()},node);
+        check_hash(*spec.hash,distinct_routing_keys(spec),node);
         require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,"DISTINCT ON requires complete co-partitioned target groups");
     } else {require(spec.buckets==1,"Single DISTINCT ON has multiple buckets");check_complete_domain(node);}
 }
@@ -670,17 +727,30 @@ void validate_parameters(const UnionAllSpec &, const NodeDescription &node, Phys
 }
 void validate_parameters(const SetSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(static_cast<unsigned>(spec.mode) <= static_cast<unsigned>(SetMode::Except), "invalid set mode");
+    require(node.inputs.size()==2,"Set requires two inputs");
     check_region(spec.comparison, node);check_buckets(spec.buckets);
     if(spec.hash) {
-        require(spec.keys.size()==2,"partitioned Set requires both routing keys");
-        for(size_t side=0;side<2;++side) {
-            require(spec.keys[side].output==node.inputs[side].producer && spec.keys[side].ordinal==0,
-                "Set routing key differs from its input tuple");
-            check_hash(*spec.hash,{spec.keys[side]},node);
+        const auto left=set_routing_keys(spec,0);
+        for(uint32_t side=0;side<2;++side) {
+            const auto keys=set_routing_keys(spec,side);
+            for(size_t i=0;i<keys.size();++i)
+                require(keys[i].output==node.inputs[side].producer && keys[i].ordinal==left[i].ordinal,
+                    "Set routing key differs from its input tuple");
+            check_hash(*spec.hash,keys,node);
             require(node.inputs[side].domain==ConsumptionDomain::CoPartitioned,"Set requires complete co-partitioned groups");
         }
     } else {require(spec.keys.empty() && spec.buckets==1,"Single Set has distributed keys");check_complete_domain(node);}
-    validate_parameters(UnionAllSpec{}, node, PhysicalNodeKind::UnionAll);
+    const auto &output=node.outputs.front().columns;
+    for(const auto &input:node.inputs) {
+        require(input.columns.size()==output.size(),"Set output width mismatch");
+        for(size_t i=0;i<output.size();++i)
+            require(input.columns[i].type.EqualsIncludingCollation(output[i].type),"Set output type mismatch");
+    }
+    for(size_t i=0;i<output.size();++i) {
+        const bool nullable=spec.mode==SetMode::Except?node.inputs[0].columns[i].nullable:
+            node.inputs[0].columns[i].nullable && node.inputs[1].columns[i].nullable;
+        require(output[i].nullable || !nullable,"Set output requires a non-null input proof");
+    }
 }
 void validate_parameters(const OrderSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     require(!spec.keys.empty(), "Sort has no ordering"); check_order(spec.keys, node);
@@ -755,7 +825,7 @@ void validate_parameters(const WindowSpec &spec, const NodeDescription &node, Ph
     check_buckets(spec.buckets);
     if (spec.hash) {
         require(!spec.partition_keys.empty(), "partitioned Window has no partition key");
-        check_hash(*spec.hash,{spec.partition_keys.front()},node);
+        check_hash(*spec.hash,window_routing_keys(spec),node);
         require(node.inputs.front().domain==ConsumptionDomain::CoPartitioned,
             "partitioned Window requires complete co-partitioned groups");
     } else {
@@ -785,8 +855,8 @@ void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription
                 "WindowGroupLimit changed retained value/type/comparison");
 }
 void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(bool(spec.bounds) && spec.order.size() == 1, "Range bounds require one key and identity");
-    require(spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1, "unknown bounds algorithm");
+    require(bool(spec.bounds) && (!spec.order.empty() && (spec.algorithm==BoundsAlgorithm::SampledRangeV1 || spec.order.size()==1)), "Range bounds require one key and identity");
+    require((spec.algorithm == BoundsAlgorithm::ExistingNativeRangeV1 || spec.algorithm==BoundsAlgorithm::SampledRangeV1), "unknown bounds algorithm");
     check_buckets(spec.buckets); check_order(spec.order, node);
     require(spec.phase==BoundsPhase::Direct || spec.phase==BoundsPhase::Partial || spec.phase==BoundsPhase::Final,"unknown bounds phase");
     if(spec.phase!=BoundsPhase::Partial)check_complete_domain(node);
@@ -796,7 +866,7 @@ void validate_parameters(const BoundsSpec &spec, const NodeDescription &node, Ph
         require(column.role == ValueRole::BoundsMetadata, "bounds output is not metadata");
 }
 void validate_parameters(const RouteSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
-    require(bool(spec.bounds) && spec.order.size() == 1, "Range route requires bounds and one key");
+    require(bool(spec.bounds) && (!spec.order.empty() && (spec.sampled || spec.order.size()==1)), "Range route requires bounds and one key");
     check_buckets(spec.buckets); check_order(spec.order, node);
     require(node.inputs[0].kind == InputKind::Data && node.inputs[1].kind == InputKind::Metadata,
         "Range route requires data and metadata ports");

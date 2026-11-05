@@ -1,6 +1,6 @@
 # 开发进展
 
-核对日期：2026-11-02；源码基线 `84bfeb06`。本页维护当前实现概况和主要缺口，详细支持范围由[能力矩阵](capabilities.md)维护，目标与待讨论问题见[设计](../design/README.md)和[路线图](roadmap.md)。本次核对为当前调用链、选项默认值及能力门禁的静态阅读，未重新运行引擎或上游测试；不能把源码接通写成当前制品已通过验收。
+本页汇总实现概况与主要缺口，详细支持范围由[能力矩阵](capabilities.md)维护，目标与待讨论问题见[设计](../design/README.md)和[路线图](roadmap.md)。主体调用链静态核对基线为 2026-11-02 的 `84bfeb06`；共享规划实例条目来自 2026-11-03 的独立交付。2026-11-04 在 `2a58026a` 上补核内部列式 I/O 与准备/构建入口，未重新运行整仓引擎验收。各项证据只适用于其具名范围，不用页头日期替代逐项验证。
 
 ## 当前实现与主要缺口
 
@@ -12,13 +12,22 @@
 | 关系优化与统计 | 使用固定 DuckDB 内核，来源已知行数传入 cardinality；物理规模保存独立的可选估计，不能用估计证明分布 | [内核规则映射](../../src/native_planning/optimizer.cpp)、[来源绑定](../../src/native_planning/query.cpp)、[物理规模](../../src/native_planning/physical.cpp)。旧手写 RBO/CBO、关系估计、DP Join 搜索和反馈模型不属于当前能力；未审计全部内核规则 |
 | 初始物理优化 | 自动广播、已有单键 Hash 沿用、已有 Hash/Broadcast Exchange 复用均已接入且可独立关闭；连续执行区域属于执行编译；必要准备与验证始终执行 | [独立选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[Stage 组合](../../src/master/planning/physical_stages.cpp)。不代表通用表达式/子图等价、复合分布沿用或跨查询缓存 |
 | 调度与 AQE | 共享调度与选中输出驱动依赖修复；Coordinator 使用当前有效物化对未启动的受控前沿执行 coalesce、动态广播与普通 Inner 热点拆分 | [Coordinator](../../src/master/query/coordinator.cpp)、[当前选择器](../../src/master/planning/dataset.cpp)。范围见[有界物理修订](../design/physical-plan.md#物化输入上的物理-join-修订)，保留输出 Exchange、逐规则开关及旧协议编号；不支持 master 重启接续或跨对象原子安装保证 |
-| 内部值与结果边界 | AggregateState、HUGEINT/UHUGEINT 以固定构建/类型的信封跨物理边界无损传输；公共结果与内部计算证明分开 | [内部 codec](../../src/native_planning/state.cpp)、[物理值角色](../../src/native_planning/physical.cpp)。宽整数不成为公开列，状态不能作键，信封不提供排序；公共重复名称、零列及一般非空证明仍受门禁 |
+| 内部值与结果边界 | 内部状态、HUGEINT/UHUGEINT 与受限 STRUCT 沿可无损的原生列布局交接，公开结果与内部计算角色分开校验 | [内部 I/O](../../src/native_planning/state.cpp)、[聚合参考](../reference/aggregation.md)。不支持布局没有逐值信封回退；不据内部类型接入开放公共宽整数或嵌套列，AggregateState 不能作键 |
 | 集群成员 | Registry、Worker 注册与成员/资源交接实现有界核验、租约、注册代次围栏与跨查询资源预留 | [Registry](../../src/master/cluster/registry.cpp)、[成员协议](../reference/protocols/cluster.md)。已有旧传输的模拟成员实测不能证明当前 gRPC 的同等容量、物理万机或长期稳定性 |
-| master 规划资源 | 服务拥有一个长期 DuckDB 实例，分析/规划每请求独立 Connection；本项于 2026-11-03 接入并完成聚焦验证 | [共享规划实例](../design/physical-plan.md#master-共享规划实例)。内核优化器规则固定为服务配置，不同配置明确拒绝；普通失败隔离，实例级致命失效不自动重建；不代表长期容量或全 SQL 回归 |
+| master 规划资源 | 服务拥有一个长期 DuckDB 实例，分析/规划每请求独立 Connection；对应交付记录于 2026-11-03 完成聚焦验证，不代表当前 HEAD 全 SQL 验收 | [共享规划实例](../design/physical-plan.md#master-共享规划实例)。内核优化器规则固定为服务配置，不同配置明确拒绝；普通失败隔离，实例级致命失效不自动重建；不代表长期容量或全 SQL 回归 |
 | Worker 资源 | 仅 shared，单个长期 DuckDB 实例及独立任务连接；旧 fixed 多实例模式已退役 | [WorkerNode](../../src/worker/worker.cpp)。单实例内 Task 固定份额仍未实现；槽位、DuckDB 预算、外围 I/O 与进程 RSS 不是同一种限额 |
 | 表与提交 | NativeQuery 读来源和 INSERT 目标使用固定绑定；服务组合将选中表输出交内部事务确认，外部格式保持各自权威 | [StatementPlan](../../include/cspark/plan/statement.hpp)、[入口组合](../../src/cli/cluster.cpp)、[表指南](../guides/tables/internal.md)。受限 PG INSERT SELECT 不等于多语句、跨表或外部格式通用写入；本次未全面重审表格式实现 |
 
 配置与独立开关见[优化器参考](../reference/optimizer-framework.md)和[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。HA、自动读取持有释放、单实例固定份额、流式 Exchange、一般能力路由等仍按各自设计问题讨论，不由状态页预定机制。
+
+## 已知问题入口
+
+本节仅链接问题正文，不复制分类、处理状态或源码结论；不是全仓问题清单或覆盖完成声明。归属与退出规则见[文档维护约定](../README.md#问题归属与生命周期)。
+
+- [Task 分配路径问题](../design/master.md#分配路径问题与验证边界)。
+- [Worker 执行路径问题](../design/worker.md#执行路径问题与待验证项)。
+- [Shuffle 问题与待验证项](../design/distributed-execution.md#shuffle-代码问题与待验证项)。
+- [内部事务写入交接](../design/internal-transactions.md#写入交接问题与后续边界)。
 
 ## 验证边界
 

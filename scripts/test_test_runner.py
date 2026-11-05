@@ -36,6 +36,7 @@ class Contracts(unittest.TestCase):
                 env = Mock(grpc_prefix='/verified/grpc')
                 env.identity.return_value = {}
                 del env.package_info
+                del env.metadata_package_info
                 selection = {'main': ['module_boundaries'], 'metadata': [], 'auxiliary': []}
                 with patch.object(instance, 'selection', return_value=({}, selection)), \
                      patch.object(runner, 'features_for', return_value={'native'}), \
@@ -135,11 +136,13 @@ class Contracts(unittest.TestCase):
             env.cache_archives = Mock()
             env.bootstrap = Mock()
             env.command = Mock()
-            env.ensure({'metadata'}, prepare=True)
-            env.bootstrap.assert_called_once_with('bootstrap_iceberg.py', ['--dependencies-only'])
-            env.command.assert_not_called()
-            env.ensure({'metadata'}, prepare=False)
-            self.assertEqual(env.command.call_args.args[0][-1], '--check-only')
+            with patch('metadata_package.acquire', return_value=env.root / 'verified-kit') as acquire:
+                env.ensure({'metadata'}, prepare=True)
+                acquire.assert_called_once_with(env, True)
+                env.bootstrap.assert_not_called()
+                env.command.assert_not_called()
+                env.ensure({'metadata'}, prepare=False)
+                self.assertEqual(acquire.call_args.args, (env, False))
 
     def test_development_entry_composes_independent_phases(self):
         import prepare_dev
@@ -149,8 +152,58 @@ class Contracts(unittest.TestCase):
             self.assertEqual(prepare_dev.main(['--jobs', '1']), 0)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([command[-1] for command in commands],
-                         ['--list', '--environment-only', '--build-only'])
-        self.assertEqual(len({command[command.index('--report-dir') + 1] for command in commands}), 3)
+                         ['--list', '--prepare-only'])
+        self.assertEqual(len({command[command.index('--report-dir') + 1] for command in commands}), 2)
+
+    @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja'), 'CMake/Ninja required')
+    def test_fast_link_retains_program_behavior_and_applies_only_to_apple_debug(self):
+        import os
+        import platform
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'main.cpp').write_text('int a(){return 17;} int b(){return 17;} int main(){return a()+b()==34?0:1;}')
+            (root / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.20)\nproject(link_fixture LANGUAGES CXX)\n'
+                'include("' + str(runner.ROOT / 'cmake/DevelopmentLinking.cmake') + '")\n'
+                'add_executable(probe main.cpp)\n'
+                'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/options-$<CONFIG>.txt" '
+                'CONTENT "$<JOIN:$<TARGET_PROPERTY:probe,LINK_OPTIONS>,;>")\n')
+            for config in ('Debug', 'Release'):
+                build = root / config
+                result = subprocess.run(['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja',
+                                         '-DCMAKE_BUILD_TYPE=' + config], text=True, capture_output=True,
+                                        env=dict(os.environ, CSPARK_FAST_DEBUG_LINK='ON'))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                options = (build / ('options-' + config + '.txt')).read_text()
+                self.assertEqual('-no_deduplicate' in options, platform.system() == 'Darwin' and config == 'Debug')
+                result = subprocess.run(['cmake', '--build', str(build), '-j', '1'], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(subprocess.run([str(build / 'probe')]).returncode, 0)
+
+    def test_configuration_cache_requires_exact_cache_and_recipe_bytes(self):
+        import project_build
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'CMakeLists.txt').write_text('project(fixture NONE)')
+            build = root / 'build'
+            build.mkdir()
+            cache = build / 'CMakeCache.txt'
+            cache.write_text('CMAKE_BUILD_TYPE:STRING=Debug')
+            (build / 'build.ninja').write_text('fixture')
+            command = ['cmake', '-S', root, '-B', build]
+            requested = project_build.signature(root, command)
+            self.assertFalse(project_build.matches(build, requested))
+            project_build.save(build, requested)
+            self.assertTrue(project_build.matches(build, requested))
+            cache.write_text('CMAKE_BUILD_TYPE:STRING=Release')
+            self.assertFalse(project_build.matches(build, requested))
+            cache.write_text('CMAKE_BUILD_TYPE:STRING=Debug')
+            (root / 'CMakeLists.txt').write_text('project(changed NONE)')
+            self.assertFalse(project_build.matches(build, project_build.signature(root, command)))
+
+    def test_metadata_only_selection_needs_no_native_execution_dependencies(self):
+        selection = {'main': [], 'metadata': ['metadata_runtime'], 'auxiliary': []}
+        self.assertEqual(runner.features_for(selection, {}), {'metadata'})
 
     def test_private_dependencies_preserve_linking_without_exporting_compile_requirements(self):
         cmake = (runner.ROOT / 'CMakeLists.txt').read_text()
@@ -775,6 +828,15 @@ cspark_label_tests(tooling ok bad)
             (service / 'fixture.cpp').write_text('int main() { return 1; }')
             with self.assertRaisesRegex(runner.EnvironmentError, 'stale'):
                 invoke('--execute-only')
+
+    def test_no_change_build_reuses_configuration_and_recipe_change_reconfigures(self):
+        self.invoke('--tests', 'ok', '--build-only')
+        _, repeated = self.invoke('--tests', 'ok', '--build-only')
+        self.assertFalse(any(c['argv'][:2] == ['cmake', '-S'] for c in repeated.report['commands']))
+        labels = self.root / 'cmake/TestLabels.cmake'
+        labels.write_text(labels.read_text() + '\n# changed configuration recipe\n')
+        _, changed = self.invoke('--tests', 'ok', '--build-only')
+        self.assertTrue(any(c['argv'][:2] == ['cmake', '-S'] for c in changed.report['commands']))
 
     def test_configuration_replays_options_after_cmake_cache_reset(self):
         original = runner.Runner.command

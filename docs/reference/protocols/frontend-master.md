@@ -371,7 +371,7 @@ TextMeasure/TextPosition 的公开 INTEGER ABI 仍显式保持，用户声明的
 旧 Query1..17 继续按原编码和表达式合同解释，不以新 Describe 重解释历史计划。
 Statement Describe、Portal Describe 和实际返回共用已冻结签名；不能根据本次参数值偷偷改类型。
 实际 VALUES 图需[格式14 / Task21](task.md#task-v21-原生-values-图)，优化消除后按剩余图选协议。
-实现与尚待完成的场景验证见[迁移记录](../../work-items/native-planning-completion.md#原生-values-接入)。
+当时的固定源码依据见[接入记录](../../work-items/native-planning-completion.md#原生-values-接入)。
 
 ### 只规划解释 v1
 

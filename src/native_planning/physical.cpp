@@ -100,8 +100,8 @@ struct NativePlanningSession::Impl {
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
         bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
-        bool window_group_limit = false;
-        bool partial_groups = false;
+        bool window_group_limit = false, composite_window_keys = false, composite_distinct_keys = false, composite_set_keys = false;
+        bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false, window_lineage = false, composite_aggregate_lineage = false, dedup_lineage = false;
         std::optional<NativeBroadcastJoin> broadcast;
         std::optional<NativeRangeContract> range;
         std::optional<NativeOffsetContract> offset;
@@ -184,19 +184,26 @@ bool builtin_bigint_add(const d::Expression &expression) {
         else if(program->offset) fragment=serialize_native_offset_fragment(encoding,body,*program->offset);
         else if (program->range) fragment = serialize_native_range_fragment(encoding, body, *program->range);
         else if (program->partial_groups) fragment = serialize_native_partial_groups_fragment(encoding, body);
+        else if(program->composite_set_keys) fragment=serialize_native_composite_set_fragment(encoding,body);
+        else if(program->composite_distinct_keys && !program->ordered_distinct) fragment=serialize_native_composite_distinct_fragment(encoding,body);
+        else if(program->composite_window_keys) fragment=serialize_native_composite_window_fragment(encoding,body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
         else if (program->local_pipeline) fragment = serialize_native_local_pipeline_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
         else if (!program->builds.empty()) fragment = serialize_native_map_fragment(encoding, body, program->probe, program->builds);
+        else if (program->composite_join_keys) fragment = serialize_native_composite_join_fragment(encoding,body,program->broadcast,program->hash_lineage);
         else if (program->broadcast) fragment = program->nested_loop ?
             serialize_native_partitioned_nested_loop_fragment(encoding, body, *program->broadcast) :
             serialize_native_broadcast_fragment(encoding, body, *program->broadcast, program->hash_lineage);
-        else if (program->ordered_distinct) fragment = serialize_native_ordered_distinct_fragment(encoding, body);
+        else if (program->ordered_distinct) fragment = serialize_native_ordered_distinct_fragment(encoding, body,program->composite_distinct_keys);
         else if (program->hash_lineage) fragment = serialize_native_hash_lineage_fragment(encoding, body);
         else if (program->complete_aggregate) fragment = serialize_native_complete_aggregate_fragment(encoding, body);
         else fragment = serialize_native_fragment(encoding, body);
+        if(program->aggregate_lineage) attach_native_aggregate_lineage(fragment,body,program->composite_aggregate_lineage);
+        if(program->window_lineage) attach_native_window_lineage(fragment,body);
+        if(program->dedup_lineage) attach_native_dedup_lineage(fragment,body);
         if (program->single_domain) fragment.partitioning = NativePartitionContract{};
         auto result = native_task_fragment(fragment, program->sources, program->output_schema);
         return result;
@@ -260,8 +267,13 @@ bool builtin_bigint_add(const d::Expression &expression) {
     std::set<const d::LogicalOperator *> order_stops;
     std::map<p::OutputRef, p::SortKeys> semantic_order;
     native_query_detail::EvaluationDemands evaluation;
+    std::set<const d::LogicalOperator *> separable_scalar_ancestors;
+    std::vector<std::pair<const d::LogicalOperator *,const d::LogicalOperator *>> native_inline_dependencies;
+    std::map<const d::LogicalOperator *,p::OutputRef> built_outputs;
+    bool scalar_boundary_separation = true;
 
     explicit Impl(const PhysicalBuildOptions &options) : buckets(options.buckets), join_strategy(options.join_strategy), range_sort(options.range_sort), state_aggregates(options.state_aggregates), global_windows(options.global_windows) {
+        scalar_boundary_separation = options.scalar_boundary_separation;
         window_group_limit_selector = options.window_group_limit_selector;
         require(buckets > 0 && buckets <= 4096, "invalid physical build bucket count");
         const auto closed_input = options.optimizer.rules.find(NativeOptimizerRule::ClosedInputPushdown);
@@ -359,8 +371,36 @@ bool builtin_bigint_add(const d::Expression &expression) {
         binding.snapshot = fixed.snapshot;
         binding.columns = columns;
         binding.empty = fixed.empty_source;
-        for (const auto &file : fixed.files) binding.ranges.push_back({file.string(), {}});
-        for (const auto &uri : fixed.object_uris) binding.ranges.push_back({uri, {}});
+        size_t group_budget = 100000;
+        // The native file_row_number helper cannot coexist with a real column of that name.
+        const bool row_number_available = std::none_of(definition.schema.begin(), definition.schema.end(),
+            [](const auto &field) { return d::Identifier(field.name) == d::Identifier("file_row_number"); });
+        const auto add_occurrence = [&](const std::string &location) {
+            p::SourceRange range{location, {}};
+            const auto groups = fixed.file_row_groups.find(location);
+            if (groups != fixed.file_row_groups.end()) {
+                const auto stats = fixed.file_statistics.find(location);
+                if (stats == fixed.file_statistics.end() || !stats->second.rows_known) {
+                    binding.ranges.push_back(std::move(range));
+                    return; // Optional hints cannot establish a complete row domain without its fixed count.
+                }
+                uint64_t position = 0;
+                for (const auto &group : groups->second) {
+                    require(group.row_start == position && group.rows <= uint64_t(INT64_MAX) - position,
+                        "fixed row-group metadata has a gap/overlap or row overflow");
+                    position += group.rows;
+                }
+                require(position == stats->second.rows, "fixed row groups differ from fixed row count");
+                if (row_number_available && position && groups->second.size() <= group_budget) {
+                    for (const auto &group : groups->second) if (group.rows)
+                        range.row_groups.push_back({{group.row_start, group.row_start + group.rows}, group.compressed_bytes});
+                    group_budget -= range.row_groups.size();
+                }
+            }
+            binding.ranges.push_back(std::move(range));
+        };
+        for (const auto &file : fixed.files) add_occurrence(file.string());
+        for (const auto &uri : fixed.object_uris) add_occurrence(uri);
         draft.add_source(std::move(binding));
         draft.add_node(std::make_unique<p::SourceNode>(description, p::SourceSpec{source_id}));
         p::PhysicalEstimate estimate;
@@ -654,11 +694,15 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 auto left = value_ref(lhs, *op.children[0], parents[0], draft);
                 auto right = value_ref(rhs, *op.children[1], parents[1], draft);
                 spec.keys.push_back({left, right, condition.GetComparisonType() == d::ExpressionType::COMPARE_EQUAL ? p::EqualityMode::Ordinary : p::EqualityMode::NotDistinct});
-                spec.hash = hash(draft.plan().output(left.output).columns[left.ordinal]); break;
+                const auto &column=draft.plan().output(left.output).columns[left.ordinal];
+                if(spec.keys.size()==1) spec.hash=hash(column);
+                else { spec.hash.key_types.push_back(column.type); spec.hash.comparisons.push_back(column.comparison); }
             }
             if(spec.keys.empty() && join.join_type==d::JoinType::OUTER && !join.conditions.empty() &&
-                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison() &&
-                    condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL && condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;}) &&
+                // The decomposition depends on complete native predicate evaluation,
+                // not on inequality: an equality without an admitted Hash key
+                // has the same unmatched-row ownership requirements.
+                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
                 !op.HasSideEffects() && !op.HasVolatileExpressions()) return partitioned_full_join(op,parents,draft,path);
             const bool partitioned_non_equi = spec.keys.empty() && !join.conditions.empty() &&
                 std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
@@ -821,6 +865,16 @@ bool builtin_bigint_add(const d::Expression &expression) {
             } else {
                 const auto &expression = *op.expressions[i];
                 bool nonnull = intrinsic_nonnull(expression);
+                if (expression.GetExpressionClass()==d::ExpressionClass::BOUND_OPERATOR &&
+                    expression.GetExpressionType()==d::ExpressionType::OPERATOR_COALESCE) {
+                    for(const auto &argument:expression.Cast<d::BoundOperatorExpression>().GetChildren()) {
+                        if(argument->GetReturnType()!=expression.GetReturnType())continue;
+                        if(intrinsic_nonnull(*argument)){nonnull=true;break;}
+                        if(argument->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)continue;
+                        const auto &ref=argument->Cast<d::BoundColumnRefExpression>();
+                        if(!ref.Depth() && !bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable){nonnull=true;break;}
+                    }
+                }
                 if (builtin_bigint_add(expression)) {
                     nonnull=true;
                     for (const auto &argument : expression.Cast<d::BoundFunctionExpression>().GetChildren()) {
@@ -939,6 +993,11 @@ bool builtin_bigint_add(const d::Expression &expression) {
                         for (const auto parent : parents)
                             nullable = nullable || draft.plan().output(parent).columns.at(i).nullable;
                     }
+                    if(type==d::LogicalOperatorType::LOGICAL_EXCEPT || type==d::LogicalOperatorType::LOGICAL_INTERSECT) {
+                        const auto left=draft.plan().output(parents.at(0)).columns.at(i).nullable;
+                        const auto right=draft.plan().output(parents.at(1)).columns.at(i).nullable;
+                        nullable=type==d::LogicalOperatorType::LOGICAL_EXCEPT?left:left && right;
+                    }
                     if (type == d::LogicalOperatorType::LOGICAL_GET)
                         nullable = !native_generator_output_nonnull(op, i);
                     if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
@@ -970,6 +1029,16 @@ bool builtin_bigint_add(const d::Expression &expression) {
             }
             return keys;
         };
+        // The first physical key identifies routing; all logical keys remain
+        // in the native computation and the physical key list. Reordering this
+        // metadata does not reorder output columns or DISTINCT ON selection.
+        const auto select_routing_key=[&](p::PhysicalKey &keys,uint32_t ordinal) {
+            const auto selected=std::find_if(keys.begin(),keys.end(),[&](const auto &value){
+                return value.output==parents.front() && value.ordinal==ordinal;
+            });
+            require(selected!=keys.end(),"routing key is outside the complete logical key set");
+            std::rotate(keys.begin(),selected,selected+1);
+        };
         p::PhysicalNodePtr node;
         if (type == d::LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
             p::ValuesSpec spec{ref, parents.empty() ? p::SeedMode::Independent : p::SeedMode::PerSeedRow,
@@ -995,19 +1064,37 @@ bool builtin_bigint_add(const d::Expression &expression) {
             if (distinct.distinct_type == d::DistinctType::DISTINCT_ON) {
                 p::OrderedDistinctSpec spec; spec.keys = std::move(keys); spec.computation = ref;
                 if (distinct.order_by) spec.selection_order = orders(distinct.order_by->orders);
-                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                const auto requirement=native_distribution_requirements(op,buckets,false,false,false,true).front().children.front();
                 if(requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
-                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    if(requirement.key_fields.size()>1) {
+                        const auto &columns=draft.plan().output(parents.front()).columns;
+                        spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                        for(auto field:requirement.key_fields) {
+                            spec.hash->key_types.push_back(columns.at(field).type);
+                            spec.hash->comparisons.push_back(columns.at(field).comparison);
+                        }
+                    } else {
+                        select_routing_key(spec.keys,*requirement.key_field);
+                        spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    }
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
                 node = std::make_unique<p::OrderedDistinctNode>(description, std::move(spec));
             } else {
                 p::DistinctSpec spec{std::move(keys),ref};
-                const auto requirement=native_distribution_requirements(op,buckets).front().children.front();
+                const auto requirement=native_distribution_requirements(op,buckets,false,false,false,true).front().children.front();
                 if (requirement.kind==NativeDistributionKind::Hash && requirement.key_field) {
-                    require(!spec.keys.empty() && spec.keys.front().ordinal==*requirement.key_field,
-                        "Distinct distribution differs from its complete tuple");
-                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    if(requirement.key_fields.size()>1) {
+                        const auto &columns=draft.plan().output(parents.front()).columns;
+                        spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                        for(auto field:requirement.key_fields) {
+                            spec.hash->key_types.push_back(columns.at(field).type);
+                            spec.hash->comparisons.push_back(columns.at(field).comparison);
+                        }
+                    } else {
+                        select_routing_key(spec.keys,*requirement.key_field);
+                        spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirement.key_field));
+                    }
                     spec.buckets=buckets;description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
                 }
                 node=std::make_unique<p::DistinctNode>(description,std::move(spec));
@@ -1021,16 +1108,27 @@ bool builtin_bigint_add(const d::Expression &expression) {
         } else if (type == d::LogicalOperatorType::LOGICAL_EXCEPT || type == d::LogicalOperatorType::LOGICAL_INTERSECT) {
             auto &set = op.Cast<d::LogicalSetOperation>();
             p::SetSpec spec{type==d::LogicalOperatorType::LOGICAL_EXCEPT?p::SetMode::Except:p::SetMode::Intersect,set.setop_all,ref};
-            const auto requirements=native_distribution_requirements(op,buckets).front().children;
+            const auto requirements=native_distribution_requirements(op,buckets,false,false,false,false,true).front().children;
             if (requirements.size()==2 && requirements[0].kind==NativeDistributionKind::Hash &&
                 requirements[1].kind==NativeDistributionKind::Hash) {
                 for(size_t side=0;side<2;++side) {
-                    require(requirements[side].key_field && *requirements[side].key_field==0,"Set routing key differs between branches");
-                    const auto &column=draft.plan().output(parents[side]).columns.front();
-                    spec.keys.push_back({parents[side],0,column.value});
+                    require(requirements[side].key_field && requirements[side].key_field==requirements[0].key_field,
+                        "Set routing key differs between branches");
+                    const auto fields=requirements[side].key_fields.empty()?std::vector<uint32_t>{*requirements[side].key_field}:requirements[side].key_fields;
+                    require(fields==(requirements[0].key_fields.empty()?std::vector<uint32_t>{*requirements[0].key_field}:requirements[0].key_fields),"Set routing tuples differ between branches");
+                    for(auto ordinal:fields) {
+                        const auto &column=draft.plan().output(parents[side]).columns.at(ordinal);
+                        spec.keys.push_back({parents[side],ordinal,column.value});
+                    }
                     description.inputs[side].domain=p::ConsumptionDomain::CoPartitioned;
                 }
-                spec.hash=hash(draft.plan().output(parents.front()).columns.front());spec.buckets=buckets;
+                const auto width=spec.keys.size()/2;const auto &columns=draft.plan().output(parents.front()).columns;
+                spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                for(size_t i=0;i<width;++i) {
+                    spec.hash->key_types.push_back(columns.at(spec.keys[i].ordinal).type);
+                    spec.hash->comparisons.push_back(columns.at(spec.keys[i].ordinal).comparison);
+                }
+                spec.buckets=buckets;
             }
             node=std::make_unique<p::SetOperationNode>(description,std::move(spec));
         } else if (type == d::LogicalOperatorType::LOGICAL_WINDOW) {
@@ -1061,11 +1159,19 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 const auto &other = expression->Cast<d::BoundWindowExpression>();
                 require(same_window_spec(window, other), "Window region contains unsplit specifications");
             }
-            const auto requirements=native_distribution_requirements(op,buckets).front().children.front();
+            const auto requirements=native_distribution_requirements(op,buckets,false,false,true).front().children.front();
             if (requirements.kind==NativeDistributionKind::Hash && requirements.key_field) {
-                require(!spec.partition_keys.empty() && spec.partition_keys.front().ordinal==*requirements.key_field,
-                    "native Window distribution key differs from frozen partition");
-                spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                if(requirements.key_fields.size()>1) {
+                    const auto &columns=draft.plan().output(parents.front()).columns;
+                    spec.hash=p::HashContract{"v2.0.0","duckdb_hash","unsigned_hash_modulo",{}, {}};
+                    for(auto field:requirements.key_fields) {
+                        spec.hash->key_types.push_back(columns.at(field).type);
+                        spec.hash->comparisons.push_back(columns.at(field).comparison);
+                    }
+                } else {
+                    select_routing_key(spec.partition_keys,*requirements.key_field);
+                    spec.hash=hash(draft.plan().output(parents.front()).columns.at(*requirements.key_field));
+                }
                 spec.buckets=buckets;
                 description.inputs.front().domain=p::ConsumptionDomain::CoPartitioned;
             }
@@ -1099,11 +1205,68 @@ bool builtin_bigint_add(const d::Expression &expression) {
             d::Expression::Equals(left.StartExpr(), right.StartExpr()) &&
             d::Expression::Equals(left.EndExpr(), right.EndExpr());
     }
-    static bool needs_window_split(d::LogicalOperator &op) {
+    static bool dynamic_ntile(const d::BoundWindowExpression &window) {
+        if (!window.WindowFunction() || window.WindowFunction()->window_enum != d::ExpressionType::WINDOW_NTILE ||
+            window.GetChildren().size() != 1) return false;
+        const auto &arg = *window.GetChildren()[0];
+        if (arg.GetExpressionClass() != d::ExpressionClass::BOUND_CONSTANT || arg.GetReturnType() != d::LogicalType::BIGINT) return true;
+        const auto &value = arg.Cast<d::BoundConstantExpression>().GetValue();
+        return value.IsNull() || value.GetValue<int64_t>() <= 0;
+    }
+    static unsigned window_execution_family(const d::BoundWindowExpression &w,bool complete) {
+        const auto safe=[](const d::Expression &e){return !e.CanThrow() && !e.IsVolatile() && e.IsConsistent();};
+        for(const auto &arg:w.GetChildren())if(!safe(*arg))return 0;
+        for(const auto &key:w.OrderBy())if(!safe(*key.expression))return 0;
+        const bool ignores_frame=w.WindowFunction() &&
+            w.WindowFunction()->window_enum!=d::ExpressionType::WINDOW_FIRST_VALUE &&
+            w.WindowFunction()->window_enum!=d::ExpressionType::WINDOW_LAST_VALUE &&
+            w.WindowFunction()->window_enum!=d::ExpressionType::WINDOW_NTH_VALUE;
+        const auto boundary_safe=[&](const d::Expression &e){return ((complete && !ignores_frame) || !e.CanThrow()) && !e.IsVolatile() && e.IsConsistent();};
+        if((w.StartExpr() && !boundary_safe(*w.StartExpr())) || (w.EndExpr() && !boundary_safe(*w.EndExpr())) ||
+            (w.Filter() && !safe(*w.Filter())) || w.IgnoreNulls() || !w.ArgOrders().empty())return 0;
+        if(w.AggregateFunction())return 1;
+        if(!w.WindowFunction())return 0;
+        using E=d::ExpressionType;
+        switch(w.WindowFunction()->window_enum) {
+        case E::WINDOW_ROW_NUMBER:case E::WINDOW_RANK:case E::WINDOW_RANK_DENSE:
+        case E::WINDOW_PERCENT_RANK:case E::WINDOW_CUME_DIST:return 2;
+        case E::WINDOW_NTILE:return dynamic_ntile(w)?5:2;
+        case E::WINDOW_LEAD:case E::WINDOW_LAG:return 3;
+        case E::WINDOW_FIRST_VALUE:case E::WINDOW_LAST_VALUE:case E::WINDOW_NTH_VALUE:return 4;
+        default:return 0;
+        }
+    }
+    static bool same_window_execution_group(const d::BoundWindowExpression &left, const d::BoundWindowExpression &right,bool families,bool complete) {
+        return same_window_spec(left,right) && dynamic_ntile(left) == dynamic_ntile(right) &&
+            (!families || window_execution_family(left,complete)==window_execution_family(right,complete));
+    }
+    static bool shared_bounded_window_strategy(d::LogicalOperator &op) {
+        using B=d::WindowBoundary;using E=d::ExpressionType;
+        for(const auto &expression:op.expressions) {
+            const auto &w=expression->Cast<d::BoundWindowExpression>();
+            if(w.WindowStart()==B::UNBOUNDED_PRECEDING || w.WindowEnd()==B::UNBOUNDED_FOLLOWING)return false;
+            if(!w.WindowFunction())continue;
+            const auto kind=w.WindowFunction()->window_enum;
+            if(kind!=E::WINDOW_FIRST_VALUE && kind!=E::WINDOW_LAST_VALUE && kind!=E::WINDOW_NTH_VALUE &&
+                kind!=E::WINDOW_LEAD && kind!=E::WINDOW_LAG)return false;
+            const bool range=w.WindowStart()==B::EXPR_PRECEDING_RANGE || w.WindowStart()==B::EXPR_FOLLOWING_RANGE ||
+                w.WindowEnd()==B::EXPR_PRECEDING_RANGE || w.WindowEnd()==B::EXPR_FOLLOWING_RANGE;
+            if(range && (kind==E::WINDOW_LEAD || kind==E::WINDOW_LAG))return false;
+        }
+        return true;
+    }
+    bool complete_window_output(const d::LogicalOperator &op) const {
+        const auto found=evaluation.outputs.find(&op);
+        return found!=evaluation.outputs.end() && found->second.kind==native_query_detail::DemandKind::Complete &&
+            !found->second.finite_origin && !found->second.may_skip;
+    }
+    bool needs_window_split(d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_WINDOW && op.expressions.size() > 1) {
             const auto &first = op.expressions.front()->Cast<d::BoundWindowExpression>();
+            const bool complete=complete_window_output(op);
+            const bool families=!shared_bounded_window_strategy(op) && std::all_of(op.expressions.begin(),op.expressions.end(),[&](const auto &e){return window_execution_family(e->template Cast<d::BoundWindowExpression>(),complete)!=0;});
             for (const auto &expression : op.expressions)
-                if (!same_window_spec(first, expression->Cast<d::BoundWindowExpression>())) return true;
+                if (!same_window_execution_group(first, expression->Cast<d::BoundWindowExpression>(),families,complete)) return true;
         }
         for (auto &child : op.children) if (needs_window_split(*child)) return true;
         return false;
@@ -1117,10 +1280,12 @@ bool builtin_bigint_add(const d::Expression &expression) {
         }
         if (op->type == d::LogicalOperatorType::LOGICAL_WINDOW && op->expressions.size() > 1) {
             std::vector<std::vector<size_t>> groups;
+            const bool complete=complete_window_output(*op);
+            const bool families=!shared_bounded_window_strategy(*op) && std::all_of(op->expressions.begin(),op->expressions.end(),[&](const auto &e){return window_execution_family(e->template Cast<d::BoundWindowExpression>(),complete)!=0;});
             for (size_t i = 0; i < op->expressions.size(); ++i) {
                 const auto &window = op->expressions[i]->Cast<d::BoundWindowExpression>();
                 auto group = std::find_if(groups.begin(), groups.end(), [&](const auto &indices) {
-                    return same_window_spec(window, op->expressions[indices.front()]->template Cast<d::BoundWindowExpression>());
+                    return same_window_execution_group(window, op->expressions[indices.front()]->template Cast<d::BoundWindowExpression>(),families,complete);
                 });
                 if (group == groups.end()) groups.push_back({i}); else group->push_back(i);
             }
@@ -1310,11 +1475,11 @@ bool builtin_bigint_add(const d::Expression &expression) {
     }
     // Mandatory input construction: each remaining key occurrence becomes an
     // explicit column at its consumer boundary, without expression CSE/pushdown.
-    d::BindingReplacementGraph materialize_keys(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
+    d::BindingReplacementGraph materialize_keys(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,bool windows_only=false) {
         const auto before = op->GetColumnBindings();
         for (size_t side=0;side<op->children.size();++side) {
             const auto child_before=op->children[side]->GetColumnBindings();
-            const auto replacements=materialize_keys(op->children[side],binder);
+            const auto replacements=materialize_keys(op->children[side],binder,windows_only);
             if (!replacements.Empty()) d::ColumnBindingRewrite::ApplyToChild(op,side,child_before,replacements);
         }
         op->ResolveOperatorTypes();
@@ -1323,10 +1488,10 @@ bool builtin_bigint_add(const d::Expression &expression) {
             for (auto &item : items) keys.push_back(&item.expression);
         };
         const auto kind=op->type;
-        if (kind==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+        if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const auto visible=op->GetColumnBindings(); const auto visible_types=op->types;
-            std::vector<d::unique_ptr<d::Expression> *> join_keys(2,nullptr);
+            std::vector<std::vector<d::unique_ptr<d::Expression> *>> join_keys(2);
             const auto local_key=[](const d::Expression &expression,d::LogicalOperator &child) {
                 if (expression.IsVolatile() || expression.CanThrow()) return false;
                 const auto bindings=child.GetColumnBindings();
@@ -1337,8 +1502,8 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 });
                 return local && referenced;
             };
-            // Select one eligible equality just as JoinSpec does. Its residual
-            // predicates remain native; no expression CSE or predicate pushdown.
+            // Materialize every safe local equality in its existing order.
+            // Residual predicates remain native; no expression CSE or predicate pushdown.
             for (auto &condition:join.conditions) {
                 if (join.join_type==d::JoinType::MARK || join.join_type==d::JoinType::SINGLE) break;
                 if (!condition.IsComparison() ||
@@ -1348,23 +1513,28 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 if (!left->GetReturnType().EqualsIncludingCollation(right->GetReturnType()) ||
                     !native_join_hash_type(left->GetReturnType(),true) ||
                     !local_key(*left,*op->children[0]) || !local_key(*right,*op->children[1])) continue;
-                join_keys[0]=&left; join_keys[1]=&right; break;
+                join_keys[0].push_back(&left); join_keys[1].push_back(&right);
             }
             d::BindingReplacementGraph inputs;
             bool changed=false;
             for (size_t side=0;side<2;++side) {
-                auto *selected=join_keys[side];
-                if (!selected || (*selected)->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) continue;
+                if(std::none_of(join_keys[side].begin(),join_keys[side].end(),[](const auto *selected){
+                    return (*selected)->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF;
+                })) continue;
                 const auto original=op->children[side]->GetColumnBindings();
                 const auto types=op->children[side]->types;
                 const auto table=binder.GenerateTableIndex();
                 d::vector<d::unique_ptr<d::Expression>> expressions;
                 for (size_t i=0;i<original.size();++i)
                     expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i],original[i]));
-                auto &key=*selected; const auto type=key->GetReturnType();
-                const d::ColumnBinding slot(table,d::ProjectionIndex(expressions.size()));
-                expressions.push_back(std::move(key));
-                key=d::make_uniq<d::BoundColumnRefExpression>(type,slot);
+                for(auto *selected:join_keys[side]) {
+                    auto &key=*selected;
+                    if(key->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF) continue;
+                    const auto type=key->GetReturnType();
+                    const d::ColumnBinding slot(table,d::ProjectionIndex(expressions.size()));
+                    expressions.push_back(std::move(key));
+                    key=d::make_uniq<d::BoundColumnRefExpression>(type,slot);
+                }
                 auto projection=d::make_uniq<d::LogicalProjection>(table,std::move(expressions));
                 projection->children.push_back(std::move(op->children[side]));projection->ResolveOperatorTypes();
                 const auto projected=projection->GetColumnBindings();
@@ -1385,15 +1555,19 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 projection->children.push_back(std::move(op));projection->ResolveOperatorTypes();op=std::move(projection);
             }
         }
-        if (kind==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+        if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
             for (auto &group : op->Cast<d::LogicalAggregate>().groups) keys.push_back(&group);
-        } else if (kind==d::LogicalOperatorType::LOGICAL_ORDER_BY) orders(op->Cast<d::LogicalOrder>().orders);
-        else if (kind==d::LogicalOperatorType::LOGICAL_TOP_N) orders(op->Cast<d::LogicalTopN>().orders);
-        else if (kind==d::LogicalOperatorType::LOGICAL_DISTINCT) {
+        } else if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_ORDER_BY) orders(op->Cast<d::LogicalOrder>().orders);
+        else if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_TOP_N) orders(op->Cast<d::LogicalTopN>().orders);
+        else if (!windows_only && kind==d::LogicalOperatorType::LOGICAL_DISTINCT) {
             auto &distinct=op->Cast<d::LogicalDistinct>();
             for (auto &target : distinct.distinct_targets) keys.push_back(&target);
             if (distinct.order_by) orders(distinct.order_by->orders);
-        } else if (kind==d::LogicalOperatorType::LOGICAL_WINDOW && !op->expressions.empty()) {
+        } else if (kind==d::LogicalOperatorType::LOGICAL_WINDOW && !op->expressions.empty() &&
+            (!windows_only || std::all_of(op->expressions.begin(),op->expressions.end(),[&](const auto &e) {
+                return same_window_spec(op->expressions.front()->template Cast<d::BoundWindowExpression>(),
+                    e->template Cast<d::BoundWindowExpression>());
+            }))) {
             auto &window=op->expressions.front()->Cast<d::BoundWindowExpression>();
             for (auto &partition : window.PartitionsMutable()) keys.push_back(&partition);
             orders(window.OrderByMutable());
@@ -1610,8 +1784,8 @@ bool builtin_bigint_add(const d::Expression &expression) {
         }
         return result;
     }
-    void normalize(d::unique_ptr<d::LogicalOperator> &op) {
-        for (auto &child : op->children) normalize(child);
+    void normalize(d::unique_ptr<d::LogicalOperator> &op, bool keys_materialized=false) {
+        for (auto &child : op->children) normalize(child,keys_materialized);
         if(op->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
             auto &join=op->Cast<d::LogicalComparisonJoin>();
             const bool right=join.join_type==d::JoinType::RIGHT_SEMI || join.join_type==d::JoinType::RIGHT_ANTI;
@@ -1619,7 +1793,20 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 return condition.IsComparison() && condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
                     condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
             });
-            if(right && non_equi && !join.HasSideEffects() && !join.HasVolatileExpressions()) {
+            // Before key materialization only pure inequalities are known to
+            // need nested-loop execution. Afterwards mirror the actual Hash
+            // key admission, so safe equality expressions retain their Hash plan.
+            const bool unhashable=right && keys_materialized && !join.conditions.empty() &&
+                std::all_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){return condition.IsComparison();}) &&
+                std::none_of(join.conditions.begin(),join.conditions.end(),[](const auto &condition){
+                    if(condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL &&
+                        condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM)return false;
+                    const auto &lhs=condition.GetLHS(),&rhs=condition.GetRHS();
+                    return lhs.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
+                        rhs.GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF &&
+                        lhs.GetReturnType()==rhs.GetReturnType() && native_join_hash_type(lhs.GetReturnType(),true);
+                });
+            if(right && (non_equi || unhashable) && !join.HasSideEffects() && !join.HasVolatileExpressions()) {
                 const auto before=join.GetColumnBindings();const auto types=join.types;
                 std::swap(join.children[0],join.children[1]);
                 std::swap(join.left_projection_map,join.right_projection_map);
@@ -1843,6 +2030,28 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             [this](p::OutputRef parent, const p::DraftPhysicalPlan &draft) { return state_input(parent, draft); }};
         return native_physical::build_state_aggregate(context, op, draft, path, existing_data, preserve_state);
     }
+    p::OutputRef local_set_candidates(d::LogicalOperator &child, p::OutputRef parent,
+            p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
+        if (!state_aggregates || buckets <= 1 || child.types.empty() ||
+            !std::all_of(child.types.begin(), child.types.end(), [](const auto &type) {
+                return native_join_hash_type(type, true);
+            })) return parent;
+        d::unique_ptr<d::LogicalAggregate> groups;
+        connection->context->RunFunctionInTransaction([&] {
+            const auto group_index = rewrite_table_index(child);
+            d::vector<d::unique_ptr<d::Expression>> aggregates;
+            groups = d::make_uniq<d::LogicalAggregate>(group_index,
+                d::TableIndex(group_index.index + 1), std::move(aggregates));
+            const auto bindings = child.GetColumnBindings();
+            for (size_t i = 0; i < child.types.size(); ++i)
+                groups->groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(child.types[i], bindings[i]));
+            groups->children.push_back(child.Copy(*connection->context));
+            groups->ResolveOperatorTypes();
+        });
+        native_physical::AggregateBuildContext context{*connection, buckets, region_build_services(),
+            [this](p::OutputRef input, const p::DraftPhysicalPlan &plan) { return state_input(input, plan); }};
+        return native_physical::build_local_group_candidates(context, *groups, parent, draft, path).value_or(parent);
+    }
     p::OutputRef build_distributed_topn(d::LogicalOperator &op, p::DraftPhysicalPlan &draft,
             const std::vector<uint32_t> &path) {
         const auto &top=op.Cast<d::LogicalTopN>();
@@ -1912,6 +2121,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         return node->type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && state_aggregate_eligible(node->Cast<d::LogicalAggregate>());
     }
     p::OutputRef build(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path = {}) {
+        const auto output = build_node(op,draft,std::move(path));
+        built_outputs[&op] = output;
+        return output;
+    }
+    p::OutputRef build_node(d::LogicalOperator &op, p::DraftPhysicalPlan &draft, std::vector<uint32_t> path) {
         if (path.size() > 256) unavailable("native region depth limit");
         if(op.type==d::LogicalOperatorType::LOGICAL_GET && op.children.empty()) {
             const auto sources=native_fragment_sources(op);
@@ -1955,7 +2169,16 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         if (path.empty() && independent_ordered(op))
             return closed_subquery(op, draft, path, nullptr, native_physical::ClosedRegionKind::IndependentOrdered);
         if (auto shared = build_shared(op, draft, path)) return *shared;
-        if (native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+        // A downstream relational consumer does not own the child's Delim/
+        // MARK/SINGLE evaluation domain. Cut the closed child at its output,
+        // then give the consumer its ordinary distribution/state requirements.
+        const bool subquery_consumer=!op.children.empty() &&
+            (op.type==d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+             op.type==d::LogicalOperatorType::LOGICAL_WINDOW || op.type==d::LogicalOperatorType::LOGICAL_DISTINCT ||
+             op.type==d::LogicalOperatorType::LOGICAL_UNION || op.type==d::LogicalOperatorType::LOGICAL_INTERSECT ||
+             op.type==d::LogicalOperatorType::LOGICAL_EXCEPT) &&
+            !owns_subquery_expression(op);
+        if (!subquery_consumer && !separable_scalar_ancestors.count(&op) && native_subquery_graph(op) && op.type != d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             op.type != d::LogicalOperatorType::LOGICAL_TOP_N && op.type != d::LogicalOperatorType::LOGICAL_LIMIT &&
             ((op.type != d::LogicalOperatorType::LOGICAL_PROJECTION && op.type != d::LogicalOperatorType::LOGICAL_FILTER) ||
                 owns_subquery_expression(op)))
@@ -1963,8 +2186,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         if (global_windows && op.type == d::LogicalOperatorType::LOGICAL_WINDOW) {
             if (auto result = build_global_aggregate_window(op,draft,path)) return *result;
             if (auto result = build_global_rank_window(op,draft,path)) return *result;
+            if (auto result = build_global_dynamic_ntile(op,draft,path)) return *result;
             if (auto result = build_global_navigation_window(op,draft,path)) return *result;
             if (auto result = build_global_bounded_window(op,draft,path)) return *result;
+            if (auto result = build_global_state_frame_window(op,draft,path)) return *result;
+            if (auto result = build_global_framed_value_window(op,draft,path)) return *result;
             if (auto result = build_global_cumulative_window(op,draft,path)) return *result;
         }
         if (state_aggregates && op.type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -2027,6 +2253,30 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         for (size_t i = 0; i < op.children.size(); ++i) {
             auto child_path = path; child_path.push_back(static_cast<uint32_t>(i));
             parents.push_back(build(*op.children[i], draft, std::move(child_path)));
+        }
+        // DISTINCT is duplicate-insensitive, but ALL set operations consume
+        // multiplicities. Reuse the existing map grouping phase only before
+        // complete final DISTINCT/set evaluation, after the producer was built.
+        bool set_candidates = false;
+        if (op.type == d::LogicalOperatorType::LOGICAL_DISTINCT) {
+            const auto &distinct = op.Cast<d::LogicalDistinct>();
+            set_candidates = distinct.distinct_type == d::DistinctType::DISTINCT && !distinct.order_by &&
+                distinct.distinct_targets.size() == op.children.front()->types.size();
+            d::vector<d::ColumnBinding> targets;
+            for (const auto &target : distinct.distinct_targets) {
+                if (target->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+                    target->Cast<d::BoundColumnRefExpression>().Depth()) { set_candidates = false; break; }
+                const auto binding = target->Cast<d::BoundColumnRefExpression>().Binding();
+                if (std::find(targets.begin(), targets.end(), binding) == targets.end()) targets.push_back(binding);
+            }
+            const auto bindings = op.children.front()->GetColumnBindings();
+            set_candidates = set_candidates && targets.size() == bindings.size() &&
+                std::all_of(bindings.begin(), bindings.end(), [&](const auto &binding) { return std::find(targets.begin(), targets.end(), binding) != targets.end(); });
+        } else if (op.type == d::LogicalOperatorType::LOGICAL_INTERSECT || op.type == d::LogicalOperatorType::LOGICAL_EXCEPT)
+            set_candidates = !op.Cast<d::LogicalSetOperation>().setop_all;
+        if (set_candidates) for (size_t i = 0; i < parents.size(); ++i) {
+            auto child_path = path; child_path.push_back(static_cast<uint32_t>(i));
+            parents[i] = local_set_candidates(*op.children[i], parents[i], draft, child_path);
         }
         if(op.type==d::LogicalOperatorType::LOGICAL_WINDOW) {
             const auto candidate=window_limits.find(&op);
@@ -2114,14 +2364,14 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             const auto &spec = dynamic_cast<const p::RangeBoundsNode &>(*request.selected_node).parameters();
             require(range.role == (spec.phase==p::BoundsPhase::Partial?NativeRangeRole::PartialBounds:
                 spec.phase==p::BoundsPhase::Final?NativeRangeRole::FinalBounds:NativeRangeRole::Bounds) && range.data_port == request.node.inputs[0].port &&
-                range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
+                range.sampled==(spec.algorithm==p::BoundsAlgorithm::SampledRangeV1) && range.bounds_port == 0 && range.bucket_column == 0,"Range Bounds role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         } else {
             const auto &spec = dynamic_cast<const p::RangeRouteNode &>(*request.selected_node).parameters();
             const auto &columns = request.node.outputs[0].columns;
             const auto bucket = std::find_if(columns.begin(),columns.end(),[&](const p::PhysicalColumn &c) { return c.value == spec.bucket_output; });
             require(bucket != columns.end() && range.role == NativeRangeRole::Route && range.data_port == request.node.inputs[0].port &&
-                range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
+                range.sampled==spec.sampled && range.bounds_port == request.node.inputs[1].port && range.bucket_column == static_cast<uint32_t>(bucket-columns.begin()),
                 "Range Route role differs from selected computation");
             keys = spec.order; buckets = spec.buckets;
         }
@@ -2148,6 +2398,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 expected.push_back({static_cast<uint32_t>(found-columns.begin()),key.descending,key.nulls_first});
             }
             require(request.range->output_keys.empty() || request.range->output_keys==expected,"Range request changed retained output keys");
+        }
+        if(request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin) {
+            require(request.selected_node && request.partition_pairs==
+                dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*request.selected_node).parameters().cartesian,
+                "Cartesian request differs from selected distribution");
         }
         check_union_request(request);
         if (request.public_result) validate_schema(request.output_schema);
@@ -2487,7 +2742,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                     auto &query = proxy_queries[side];
                     replacements.push_back({info.inputs[side].proxy, std::move(query)});
                 }
-                rebind_native_fragment_inputs(*connection, body, replacements);
+                rebind_native_fragment_inputs(*connection, body, replacements,request.range && request.range->sampled);
             } else {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
@@ -2670,7 +2925,10 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(!request.public_result && body.root->types.size() == data_width + 2 &&
                 request.inputs.size() == 2 && request.inputs[1].columns.size() == 2,
                 "Range Route borrowed Bounds output dimensions differ");
-            for (size_t i = 0; i < 2; ++i)
+            if(request.range->sampled)require(body.root->types[data_width]==d::LogicalType::BLOB &&
+                body.root->types[data_width+1].EqualsIncludingCollation(computational_type(request.inputs[1].columns[0])),
+                "sampled Range key/boundary batch types differ");
+            else for (size_t i = 0; i < 2; ++i)
                 require(body.root->types[data_width+i].EqualsIncludingCollation(computational_type(request.inputs[1].columns[i])),
                     "Range Route borrowed Bounds computational type differs");
         }
@@ -2685,7 +2943,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         body.types = body.root->types; body.names.clear();
         for (size_t i = 0; i < (range_route ? data_width : request.output_schema.size()); ++i)
             body.names.emplace_back(request.output_schema[i].name);
-        if (range_route) { body.names.emplace_back("__range_low"); body.names.emplace_back("__range_high"); }
+        if (range_route) { body.names.emplace_back(request.range->sampled?"__range_key":"__range_low"); body.names.emplace_back(request.range->sampled?"__range_bounds":"__range_high"); }
         // Session proxy identities name immutable region templates. Wire ports
         // belong to this fragment only; rebuilding on a fresh connection keeps
         // port 1 reusable without replacing another template's source contract.
@@ -2708,7 +2966,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             local_inputs.push_back({original,
                 encoding_connection.TableFunction(native_source_function(port))->GetQueryNode()});
         }
-        rebind_native_fragment_inputs(encoding_connection, body, local_inputs);
+        rebind_native_fragment_inputs(encoding_connection, body, local_inputs,request.range && request.range->sampled);
         for (auto &binding : result.ports) binding.native_port = local_ports.at(binding.native_port);
         auto program = std::make_shared<TaskProgram>();
         program->body = std::move(body);
@@ -2718,7 +2976,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             require(bool(request.selected_node),"Window computation snapshot is missing");
             const auto &spec=dynamic_cast<const p::WindowNode &>(*request.selected_node).parameters();
             std::vector<NativeHashKey> expected;
-            if (spec.hash) expected={{request.node.inputs.front().port,spec.partition_keys.front().ordinal}};
+            if (spec.hash) for(const auto &key:p::window_routing_keys(spec)) expected.push_back({request.node.inputs.front().port,key.ordinal});
+            program->composite_window_keys=expected.size()>1;
             require(request.partition_keys==expected,"Window request changed selected partition key");
         }
         if (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation || request.kind==p::PhysicalNodeKind::OrderedDistinct) {
@@ -2726,17 +2985,26 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             std::vector<NativeHashKey> expected;
             if (request.kind==p::PhysicalNodeKind::Distinct) {
                 const auto &spec=dynamic_cast<const p::DistinctNode &>(*request.selected_node).parameters();
-                if (spec.hash) expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+                if(spec.hash)for(const auto &key:p::distinct_routing_keys(spec))expected.push_back({request.node.inputs.front().port,key.ordinal});
+                program->composite_distinct_keys=expected.size()>1;
             } else if(request.kind==p::PhysicalNodeKind::OrderedDistinct) {
                 const auto &spec=dynamic_cast<const p::OrderedDistinctNode &>(*request.selected_node).parameters();
-                if(spec.hash)expected={{request.node.inputs.front().port,spec.keys.front().ordinal}};
+                if(spec.hash)for(const auto &key:p::distinct_routing_keys(spec))expected.push_back({request.node.inputs.front().port,key.ordinal});
+                program->composite_distinct_keys=expected.size()>1;
             } else {
                 const auto &spec=dynamic_cast<const p::SetOperationNode &>(*request.selected_node).parameters();
-                if (spec.hash) for(size_t side=0;side<2;++side) expected.push_back({request.node.inputs[side].port,spec.keys[side].ordinal});
+                if(spec.hash)for(uint32_t side=0;side<2;++side)for(const auto &key:p::set_routing_keys(spec,side))expected.push_back({request.node.inputs[side].port,key.ordinal});
+                program->composite_set_keys=expected.size()>2;
             }
             require(request.partition_keys==expected,"set request changed selected partition keys");
         }
-        program->hash_lineage = request.hash_lineage;
+        program->aggregate_lineage = request.hash_lineage && request.selected_node && p::ordinary_group_aggregate(*request.selected_node);
+        program->composite_aggregate_lineage = program->aggregate_lineage && p::aggregate_group_keys(*request.selected_node)->size()>1;
+        program->window_lineage = request.hash_lineage && request.kind==p::PhysicalNodeKind::Window;
+        program->dedup_lineage = request.hash_lineage && (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation);
+        program->hash_lineage = request.hash_lineage && !program->aggregate_lineage && !program->window_lineage && !program->dedup_lineage;
+        program->composite_join_keys=(request.kind==p::PhysicalNodeKind::HashPartitionedJoin ||
+            request.kind==p::PhysicalNodeKind::BroadcastJoin) && request.partition_keys.size()>2;
         program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();
         program->window_group_limit = request.kind == p::PhysicalNodeKind::WindowGroupLimit;
         program->complete_aggregate = request.kind == p::PhysicalNodeKind::CompleteAggregate;
@@ -2811,14 +3079,20 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             auto bound=binder->Bind(static_cast<d::SQLStatement &>(statement));
             logical.root=std::move(bound.plan);
             detail::retain_row_domains(logical.root,*binder,row_witnesses);
+            // Shared Window keys must be materialized before strategy grouping.
+            // Otherwise a shared key cast can be duplicated across the split and
+            // its RANGE endpoint may retain a different binding identity.
+            materialize_keys(logical.root,*binder,true);
             d::Planner::VerifyPlan(*connection->context,logical.root);
         });
+        evaluation=native_query_detail::evaluation_demands(*logical.root);
         if (needs_window_split(*logical.root)) {
             connection->context->RunFunctionInTransaction([&] {
                 auto binder = d::Binder::CreateBinder(*connection->context);
                 d::LogicalPlanStatement statement(std::move(logical.root));
                 auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
                 logical.root = std::move(bound.plan);
+                evaluation=native_query_detail::evaluation_demands(*logical.root);
                 split_windows(logical.root, *binder);
                 logical.root->ResolveOperatorTypes();
                 d::Planner::VerifyPlan(*connection->context, logical.root);
@@ -2838,6 +3112,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             split_constant_generators(logical.root,*binder);
             defer_topn_payload(logical.root,*binder);
             materialize_keys(logical.root,*binder);
+            normalize(logical.root,true);
             logical.root->ResolveOperatorTypes();
             d::Planner::VerifyPlan(*connection->context,logical.root);
         });
@@ -2875,8 +3150,23 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         select_window_limits(*logical.root);
         closed_grouping_outputs=public_bindings;
         evaluation = native_query_detail::evaluation_demands(*logical.root);
+        if (scalar_boundary_separation) {
+            auto selection = closed_builder().separable_scalar_ancestors(*logical.root);
+            separable_scalar_ancestors = std::move(selection.ordinary);
+            native_inline_dependencies = std::move(selection.inline_dependencies);
+        }
         p::DraftPhysicalPlan result(identity, session);
         const auto root = build(*logical.root, result);
+        std::vector<p::NativeEvaluationDependency> dependencies;
+        std::set<std::pair<p::NodeId,p::NodeId>> unique_dependencies;
+        for (const auto &edge : native_inline_dependencies) {
+            const auto producer = built_outputs.find(edge.first), consumer = built_outputs.find(edge.second);
+            if (producer == built_outputs.end() || consumer == built_outputs.end())
+                throw p::EvaluationBoundaryUnavailable("native evaluation path was absorbed by another computation");
+            const auto a = producer->second.node, b = consumer->second.node;
+            if (a != b && unique_dependencies.emplace(a,b).second) dependencies.push_back({a,b});
+        }
+        result.set_native_evaluation_dependencies(std::move(dependencies));
         p::ResultContract contract;
         contract.root = root;
         contract.ordering = semantic_order[root];
@@ -2949,7 +3239,7 @@ p::EncodedPhysicalFragment encode_native_region(NativePlanningSession &owner, co
     auto &state = owner.state();
     std::lock_guard<std::mutex> guard(state.copy_mutex);
     auto result=state.encode(request);
-    if(request.partition_pairs){result.fragment.partition_pairs=true;result.fragment.format_version=27;}
+    if(request.partition_pairs){result.fragment.partition_pairs=true;result.fragment.format_version=request.kind==p::PhysicalNodeKind::PartitionedNestedLoopJoin?53:27;}
     validate_native_task_fragment(result.fragment);return result;
 }
 NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const TableCatalog &fixed,

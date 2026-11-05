@@ -24,12 +24,25 @@ struct ComputationContext : VisitContext {
         // Only consumers that actually omit an Exchange need persisted lineage.
         // Ordinary terminal Joins keep their existing fragment/protocol contract.
         std::vector<OutputRef> pending;
-        for(const auto &entry:p.plan().nodes()) if(entry.second->kind()==PhysicalNodeKind::HashPartitionedJoin)
-            for(const auto &input:entry.second->inputs()) pending.push_back(input.producer);
+        for(const auto &entry:p.plan().nodes()) {
+            const auto &node=*entry.second;
+            if(node.kind()==PhysicalNodeKind::HashPartitionedJoin) {
+                for(const auto &input:node.inputs()) pending.push_back(input.producer);
+                if(dynamic_cast<const HashPartitionedJoinNode &>(node).parameters().keys.size()>1 &&
+                    std::any_of(node.inputs().begin(),node.inputs().end(),[&](const auto &input) {
+                        return p.plan().node(input.producer.node).kind()!=PhysicalNodeKind::Exchange;
+                    }))pending.push_back({node.id(),node.outputs().front().port});
+            }
+            if(ordinary_group_aggregate(node) && node.kind()!=PhysicalNodeKind::PartialAggregate && !node.inputs().empty() &&
+                p.plan().node(node.inputs().front().producer.node).kind()!=PhysicalNodeKind::Exchange &&
+                p.properties().at({node.id(),node.outputs().front().port}).partitioning.kind==PartitioningKind::Hash)
+                pending.push_back({node.id(),node.outputs().front().port});
+        }
         while(!pending.empty()) {
             const auto ref=pending.back();pending.pop_back();const auto &node=p.plan().node(ref.node);
             if(node.kind()!=PhysicalNodeKind::PartitionLocal && node.kind()!=PhysicalNodeKind::HashPartitionedJoin &&
-               node.kind()!=PhysicalNodeKind::BroadcastJoin)continue;
+               node.kind()!=PhysicalNodeKind::BroadcastJoin && node.kind()!=PhysicalNodeKind::Window &&
+               node.kind()!=PhysicalNodeKind::Distinct && node.kind()!=PhysicalNodeKind::SetOperation && !ordinary_group_aggregate(node))continue;
             if(!hash_lineage_outputs.insert(ref).second)continue;
             for(const auto &input:node.inputs()) {
                 if(node.kind()==PhysicalNodeKind::BroadcastJoin && input.port!=
@@ -115,6 +128,7 @@ struct ComputationContext : VisitContext {
                         parent.partitions.size() == 1 && parent.partitions.count(0),
                         "replicated input requires one complete Broadcast domain");
                 input(task, port.native_port, parent, reads.front().partition);
+                if(rdd.cartesian_inputs) task.input_ports.back().kind=PartitionReadKind::PartitionPairs;
             }
             task.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
             output.partitions[partition] = {{stage.id, task.id, 0, 0}};
@@ -374,7 +388,10 @@ struct ComputationContext : VisitContext {
                 "unsupported selected Hash writer contract");
             const auto &columns = node.outputs().front().columns;
             for (const auto &value : spec.keys) {
-                const auto selected = std::find_if(columns.begin(), columns.end(),
+                // Equal ValueIds may occur in several output slots. Preserve
+                // the selected occurrence when the Exchange keeps its slot.
+                const auto selected = value.ordinal<columns.size() && columns[value.ordinal].value==value.value ?
+                    columns.begin()+value.ordinal : std::find_if(columns.begin(), columns.end(),
                     [&](const PhysicalColumn &column) { return column.value == value.value; });
                 require(selected != columns.end(), "Hash Exchange output omits its selected key");
                 keys.push_back(static_cast<uint32_t>(selected - columns.begin()) + 1);

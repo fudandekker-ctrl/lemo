@@ -237,9 +237,18 @@ DraftPhysicalPlan::DraftPhysicalPlan(PlanIdentity identity, SessionId session) :
 void DraftPhysicalPlan::add_source(FixedSource source) {
     require(bool(source.id) && !source.identity.empty(), "invalid fixed source identity");
     require(source.empty ? source.ranges.empty() : !source.ranges.empty(), "incomplete fixed source domain");
+    size_t row_groups = 0;
     for (const auto &range : source.ranges) {
         require(!range.location.empty(), "empty fixed source location");
         if (range.rows) require(range.rows->begin < range.rows->end, "invalid fixed source row range");
+        auto position = range.rows ? range.rows->begin : 0;
+        for (const auto &group : range.row_groups) {
+            require(++row_groups <= 100000 && group.rows.begin == position &&
+                group.rows.end > position && group.rows.end <= uint64_t(INT64_MAX), "invalid fixed row-group coverage/budget");
+            position = group.rows.end;
+        }
+        require(range.row_groups.empty() || !range.rows || position == range.rows->end,
+            "fixed row-group tail differs from source domain");
     }
     const auto id = source.id;
     require(plan_.sources_.emplace(id, std::move(source)).second, "duplicate SourceId");
@@ -265,12 +274,19 @@ void DraftPhysicalPlan::set_broadcast_candidate(NodeId id, BroadcastSelection se
     plan_.broadcast_candidates_[id] = std::move(selection);
 }
 void DraftPhysicalPlan::set_result(ResultContract result) { plan_.result_ = std::move(result); }
+void DraftPhysicalPlan::set_native_evaluation_dependencies(std::vector<NativeEvaluationDependency> dependencies) {
+    for (const auto &dependency : dependencies)
+        require(plan_.nodes_.count(dependency.producer) && plan_.nodes_.count(dependency.consumer) &&
+            dependency.producer != dependency.consumer, "native evaluation dependency has missing/equal endpoints");
+    plan_.native_evaluation_dependencies_ = std::move(dependencies);
+}
 DraftPhysicalPlan DraftPhysicalPlan::clone() const {
     DraftPhysicalPlan result(plan_.identity_, plan_.session_);
     result.plan_.sources_ = plan_.sources_;
     result.plan_.result_ = plan_.result_;
     result.plan_.estimates_ = plan_.estimates_;
     result.plan_.broadcast_candidates_ = plan_.broadcast_candidates_;
+    result.plan_.native_evaluation_dependencies_ = plan_.native_evaluation_dependencies_;
     for (const auto &entry : plan_.nodes_)
         result.add_node(entry.second->with_inputs(entry.second->inputs()));
     return result;

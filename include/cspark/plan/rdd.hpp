@@ -25,6 +25,10 @@ using SourceSplitProvider = std::function<std::vector<PhysicalSourcePartition>(c
 // Default: one complete occurrence per partition; an empty source has one typed
 // empty partition. No filesystem discovery or latest-snapshot lookup.
 std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &);
+// Optional policy: combine consecutive whole row groups within each occurrence.
+// Missing hints/budget exhaustion retain the complete occurrence; no file I/O.
+std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource &,
+    uint64_t target_bytes = 128ULL * 1024 * 1024);
 void validate_source_partitions(const FixedSource &, const std::vector<PhysicalSourcePartition> &);
 
 struct PhysicalRDDDependency {
@@ -42,6 +46,7 @@ struct PhysicalRDD {
     OutputRef output;
     DatasetId dataset;
     std::vector<uint32_t> partitions;
+    bool cartesian_inputs = false; // Ordinal quotient/remainder mapping to two parent domains.
     bool concatenated_inputs = false; // UnionAll: ordered branch domains, not same-ID narrow reads.
     bool partition_local_union = false; // Same-ID narrow Union; absent branch partitions are typed empty inputs.
     std::optional<SourceId> source;

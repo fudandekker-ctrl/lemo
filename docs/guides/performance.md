@@ -13,10 +13,10 @@
 ## 先判断时间花在哪里
 
 ```sh
-./build/cspark cluster-members 127.0.0.1:19090
-./build/cspark cluster-diagnostics 127.0.0.1:19090
-./build/cspark worker-resources 127.0.0.1:19091
-./build/cspark worker-stats 127.0.0.1:19091
+./build/test-runner/cspark cluster-members 127.0.0.1:19090
+./build/test-runner/cspark cluster-diagnostics 127.0.0.1:19090
+./build/test-runner/cspark worker-resources 127.0.0.1:19091
+./build/test-runner/cspark worker-stats 127.0.0.1:19091
 ```
 
 知道查询 ID 时可追加 `cluster-status ENDPOINT REQUEST_ID`。这些命令是诊断快照，不是同一时刻的全局原子视图。日志位置、等待原因和查询目录文件见[执行诊断](deployment/cluster.md#fifo-与执行诊断)。
@@ -61,4 +61,6 @@ SET cspark.partitions = 4;
 
 每个候选配置至少记录：改动参数、正确性核对、各轮端到端耗时、实际 Stage/Task/Exchange 数、主要资源现象和不确定性。结果不一致时先按正确性问题处理；结果未知时先核对原查询或写入操作，不能换身份反复执行写入。
 
-仅在目标工作负载中有重复证据时保留配置。无收益或出现资源压力时恢复基线，通过正常资源更新或服务重启应用；在途查询先妥善处理，保存原查询目录及诊断。现有小数据案例可从[优化规则对照记录](../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)阅读，不能外推为其他数据规模的推荐参数。
+仅在目标工作负载中有重复证据时保留配置。无收益或出现资源压力时恢复基线，通过正常资源更新或服务重启应用；在途查询先妥善处理，保存原查询目录及诊断。可选策略的资格与保守行为见[优化器参考](../reference/optimizer-framework.md)，小数据实验不能外推为其他规模的推荐参数。
+
+减少 Stage 或 Exchange 数量只是结构变化。历史 Q14/Q64 交错对比出现过 Stage 减少而延迟增加，因此需要对同一制品、输入和配置测量端到端时间及结果；不能按结构计数直接宣称提速。计量规则见[基准方法](../testing/benchmarking.md)。

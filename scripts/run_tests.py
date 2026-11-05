@@ -97,7 +97,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
 
 
 def features_for(selection, commands, prepare_targets=()):
-    features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or selection['metadata'] or prepare_targets else set()
+    features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
     for name in selection['main']:
         body = commands[name]
         for marker, feature in [('CSPARK_S3_TEST_PYTHON', 'python'),
@@ -217,6 +217,9 @@ def positive(value):
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
+    result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
+    result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
@@ -236,11 +239,14 @@ def parser():
     result.add_argument('--prepare-target', action='append', choices=['cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
+    result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
     result.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto', help='Use independent native package cache; off keeps checkout-local preparation')
     result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/cspark/native-v1)')
     result.add_argument('--dependency-archive', type=Path, help='Import a matching relocatable dependency archive on a cache miss')
+    result.add_argument('--metadata-dependency-cache', type=Path, help='Independent C++23 dependency cache')
+    result.add_argument('--metadata-dependency-archive', type=Path, help='Import a matching C++23 dependency archive')
     result.add_argument('--native-package-only', action='store_true', help='Prepare native dependency kit without compiling project targets; requires --prepare-only')
     result.add_argument('--grpc-prefix', type=Path, help='Read-only gRPC install with matching build identity and artifact checksums')
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
@@ -256,6 +262,7 @@ def parser():
     result.add_argument('--extensions-dir', type=Path, help='Read-only existing extensions, verified against pinned archives')
     result.add_argument('--java-home', type=Path)
     result.add_argument('--metadata-compiler')
+    result.add_argument('--metadata-build-dir', type=Path, help='Checkout-owned service build directory; dependency packages stay independent')
     return result
 
 
@@ -264,19 +271,22 @@ class Runner:
         self.root, self.args = Path(root).resolve(), args
         self.build = local_path(self.root, self.root / args.build_dir)
         self.output = None
+        self.started = time.monotonic()
         self.report = {'version': 1, 'root': str(self.root), 'suite': args.suite,
                        'jobs': args.jobs, 'build_jobs': args.build_jobs,
                        'status': 'preparing', 'commands': [], 'results': []}
 
     def save_report(self):
         if self.output:
+            self.report['elapsed_seconds'] = round(time.monotonic() - self.started, 3)
             temporary = self.output / 'report.json.tmp'
             temporary.write_text(json.dumps(self.report, indent=2) + '\n')
             temporary.replace(self.output / 'report.json')
 
     def command(self, args, env=None, capture=False, allow_failure=False, timeout=None):
         args = list(map(str, args))
-        env = dict(os.environ if env is None else env, PYTHONDONTWRITEBYTECODE='1')
+        env = dict(os.environ if env is None else env, PYTHONDONTWRITEBYTECODE='1',
+                   CSPARK_FAST_DEBUG_LINK='ON' if self.args.debug_link_mode == 'fast' else 'OFF')
         log = self.output / ('command-%03d.log' % (len(self.report['commands']) + 1)) if self.output else None
         started = time.monotonic()
         record = {'argv': args, 'log': str(log) if log else None}
@@ -377,7 +387,7 @@ class Runner:
         if 'native' in features and hasattr(environment, 'grpc') and not script_tests_only and self.args.grpc_build == 'cached':
             reused_prefix = getattr(environment, 'grpc_prefix', '')
             dependency_prefix = str(reused_prefix or build_cache.grpc_package(self.root, environment.grpc,
-                self.args.build_type, self.args.build_jobs, cache_launcher, self.command, prepare and not self.args.build_only))
+                self.args.build_type, self.args.build_jobs, cache_launcher, self.command, False))
             if prepare and not reused_prefix:
                 # The verified install is the reusable artifact. Object files in
                 # this dedicated staging tree are redundant after installation.
@@ -395,7 +405,9 @@ class Runner:
                                   '-DCMAKE_CXX_COMPILER=' + toolchain['CXX'][0]]
         cache_arguments = ['-DCMAKE_C_COMPILER_LAUNCHER=' + cache_launcher,
                            '-DCMAKE_CXX_COMPILER_LAUNCHER=' + cache_launcher,
-                           '-DCSPARK_GRPC_PREFIX=' + dependency_prefix, *compiler_arguments]
+                           '-DCSPARK_GRPC_PREFIX=' + dependency_prefix,
+                           '-DCSPARK_FAST_DEBUG_LINK=' + ('ON' if self.args.debug_link_mode == 'fast' else 'OFF'),
+                           *compiler_arguments]
         self.report['build_cache'] = {'compiler_launcher': cache_launcher, 'grpc_prefix': dependency_prefix}
         cache_status = ('enabled' if cache_launcher else
                         'disabled by request' if self.args.compiler_cache == 'off' else
@@ -410,41 +422,52 @@ class Runner:
                 raise EnvironmentError('Build directory belongs to another source checkout')
             self.build.mkdir(parents=True, exist_ok=True)
             (self.build / 'test-runner.json').write_text(json.dumps({'root': str(self.root), 'status': 'configuring'}))
-            configure = ['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
-                          '-DCSPARK_MANAGED_BUILD=ON',
-                          '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
-                          '-DCSPARK_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
-                          '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
-                          '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
-            # CMake may reset all -D options while changing the compiler in an
-            # existing build tree. Replay the requested configuration once before
-            # building; never silently fall back to embedded dependencies.
-            expected_options = dict(option[2:].split('=', 1) for option in cache_arguments)
-            for attempt in range(2):
-                configured = self.command(configure, allow_failure=True, timeout=self.args.prepare_timeout)
-                values = {}
-                if cache.exists():
-                    for line in cache.read_text().splitlines():
-                        if '=' in line and ':' in line.split('=', 1)[0]:
-                            name, value = line.split('=', 1)
-                            values[name.split(':', 1)[0]] = value
-                matches = all(values.get(name) == value for name, value in expected_options.items())
-                if configured.returncode == 0 and matches:
-                    break
-                if matches or attempt:
-                    raise EnvironmentError('CMake configuration failed or discarded requested cache settings; inspect ' +
-                                           str(self.report['commands'][-1]['log']))
-            targets = sorted(set(selected_targets(self.root, commands, selection['main'])) | set(self.args.prepare_target))
-            if targets:
-                self.command(['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets])
-            registrations = json.loads(self.command(['ctest', '--test-dir', self.build, '--show-only=json-v1'], capture=True).stdout)
+            if selection['main'] or self.args.prepare_target:
+                configure = ['cmake', '-S', self.root, '-B', self.build, '-G', 'Ninja',
+                              '-DCSPARK_MANAGED_BUILD=ON',
+                              '-DBUILD_TESTING=ON', '-DCSPARK_FRONTEND_ONLY=OFF',
+                              '-DCSPARK_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
+                              '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
+                              '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
+                import project_build
+                requested_configuration = project_build.signature(self.root, configure)
+                if not project_build.matches(self.build, requested_configuration):
+                    # CMake may reset all -D options while changing the compiler in an
+                    # existing build tree. Replay the requested configuration once before
+                    # building; never silently fall back to embedded dependencies.
+                    expected_options = dict(option[2:].split('=', 1) for option in cache_arguments)
+                    for attempt in range(2):
+                        configured = self.command(configure, allow_failure=True, timeout=self.args.prepare_timeout)
+                        values = {}
+                        if cache.exists():
+                            for line in cache.read_text().splitlines():
+                                if '=' in line and ':' in line.split('=', 1)[0]:
+                                    name, value = line.split('=', 1)
+                                    values[name.split(':', 1)[0]] = value
+                        matches = all(values.get(name) == value for name, value in expected_options.items())
+                        if configured.returncode == 0 and matches:
+                            break
+                        if matches or attempt:
+                            raise EnvironmentError('CMake configuration failed or discarded requested cache settings; inspect ' +
+                                                   str(self.report['commands'][-1]['log']))
+                else:
+                    print('Main CMake configuration unchanged; Ninja checks tracked inputs', flush=True)
+                targets = sorted(set(selected_targets(self.root, commands, selection['main'])) | set(self.args.prepare_target))
+                if targets:
+                    self.command(['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets])
+                registrations = json.loads(self.command(['ctest', '--test-dir', self.build, '--show-only=json-v1'], capture=True).stdout)
+                project_build.save(self.build, requested_configuration)
+            else:
+                registrations = {'tests': []}
+
         else:
             marker = self.build / 'test-runner.json'
             if not marker.is_file():
                 raise EnvironmentError('Prepared build receipt missing; use --prepare-only')
             saved = json.loads(marker.read_text())
             desired = environment.identity(features)
-            if (saved.get('compiler_cache', '') != cache_launcher
+            if (saved.get('debug_link_mode', 'standard') != self.args.debug_link_mode
+                    or saved.get('compiler_cache', '') != cache_launcher
                     or saved.get('script_tests_only', False) != script_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
@@ -477,7 +500,7 @@ class Runner:
                 'root': str(self.root),
                 'dependencies': environment.identity(features),
                 'artifacts_sha256': artifacts,
-                'compiler_cache': cache_launcher,
+                'compiler_cache': cache_launcher, 'debug_link_mode': self.args.debug_link_mode,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
                 'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
@@ -558,11 +581,12 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
-        if self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG'):
+        if self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
-                     build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared)
+                     build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
+                     cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline)
             return 0
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
@@ -590,16 +614,29 @@ class Runner:
             self.save_report()
             print('Report: ' + str(self.output / 'report.json'), flush=True)
             try:
+                self.report['timings'] = {}
+                phase_started = time.monotonic()
                 if features:
                     environment.ensure(features, prepare=not (self.args.build_only or self.args.execute_only))
-                    self.report['dependencies'] = environment.identity(features)
-                    if hasattr(environment, 'package_info'):
-                        self.report['native_package'] = environment.package_info
-                if self.args.environment_only:
-                    if 'native' in features and self.args.grpc_build == 'cached' and not getattr(environment, 'grpc_prefix', ''):
+                    if ('native' in features and self.args.grpc_build == 'cached'
+                            and hasattr(environment, 'grpc') and not getattr(environment, 'grpc_prefix', '')):
+                        preparing = not (self.args.build_only or self.args.execute_only)
                         environment.grpc_prefix = str(build_cache.grpc_package(
                             self.root, environment.grpc, self.args.build_type, self.args.build_jobs,
-                            build_cache.launcher(self.args.compiler_cache), self.command, True))
+                            build_cache.launcher(self.args.compiler_cache), self.command, preparing))
+                        if preparing:
+                            staging = local_path(self.root, Path(environment.grpc_prefix).parent / 'build')
+                            if staging.is_symlink():
+                                raise EnvironmentError('Refusing symlinked dependency staging directory')
+                            if staging.is_dir():
+                                shutil.rmtree(staging)
+                    self.report['dependencies'] = environment.identity(features)
+                    if hasattr(environment, 'metadata_package_info'):
+                        self.report['metadata_package'] = environment.metadata_package_info
+                    if hasattr(environment, 'package_info'):
+                        self.report['native_package'] = environment.package_info
+                self.report['timings']['environment_seconds'] = round(time.monotonic() - phase_started, 3)
+                if self.args.environment_only:
                     self.report['dependencies'] = environment.identity(features)
                     self.report['prepared_scope'] = 'environment'
                     self.report['status'] = 'prepared'
@@ -611,13 +648,17 @@ class Runner:
                     self.report['status'] = 'prepared'
                     return 0
                 if needs_engine:
+                    phase_started = time.monotonic()
                     self.prepare_build(environment, features, commands, selection, prepare=not self.args.execute_only)
+                    self.report['timings']['build_or_validation_seconds'] = round(time.monotonic() - phase_started, 3)
                 self.report['source_sha256'] = source_fingerprint(self.root)
                 if self.args.prepare_only or self.args.build_only:
                     self.report['status'] = 'prepared'
                     return 0
                 self.report['status'] = 'running'
+                phase_started = time.monotonic()
                 success = self.execute(environment, selection)
+                self.report['timings']['test_seconds'] = round(time.monotonic() - phase_started, 3)
                 self.report['status'] = 'passed' if success else 'test-failure'
                 return 0 if success else 1
             except KeyboardInterrupt:
@@ -636,8 +677,25 @@ class Runner:
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.render_cspark_once:
+        if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
+            print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)
+            return 2
+        from nightly_report import preview_cspark_once
+        try:
+            target = args.render_cspark_once.resolve()
+            if not target.is_relative_to(ROOT / 'runs'):
+                raise ValueError('report evidence must belong to this checkout runs/')
+            report = preview_cspark_once(target, args.spark_baseline)
+            print('Report: ' + str(target / 'nightly.html'))
+            print('cspark execution %d/99; oracle %d/99; Spark reused, no SQL executed' % (
+                sum(q['cspark']['success'] for q in report['queries']), sum(q['oracle_checks'] is True for q in report['queries'])))
+            return 0
+        except (OSError, ValueError, KeyError) as error:
+            print('Report rendering error: ' + str(error), file=sys.stderr)
+            return 2
     if args.retain_nightly:
-        if args.nightly or args.tests or args.list or args.check_only or args.prepare_only:
+        if args.nightly or args.tpcds_cspark_once or args.tests or args.list or args.check_only or args.prepare_only:
             print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)
             return 2
         from nightly_report import retain
@@ -647,7 +705,10 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print(str(error), file=sys.stderr)
             return 2
-    if args.nightly:
+    if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+        print('cspark single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
+        return 2
+    if args.nightly or args.tpcds_cspark_once:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
             print('nightly owns the full test selection', file=sys.stderr)
             return 2
@@ -659,7 +720,8 @@ def main(argv=None):
             except (OSError, ValueError, KeyError) as error:
                 print('Nightly configuration error: ' + str(error), file=sys.stderr)
                 return 2
-        os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
+        if args.nightly:
+            os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         return Runner(ROOT, args).run()

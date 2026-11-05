@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark Delivery"
+  short_description: "Integrate scoped changes and report verified delivery state"
+  default_prompt: "Use $cspark-delivery to prepare the requested cspark handoff or perform the authorized integration with accurate artifact, evidence and publication status."

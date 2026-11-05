@@ -22,19 +22,11 @@ init 只执行一次，复制构建模块、初始化 PG 数据目录、记录�
 
 Catalog 来源在 master 使用 `--catalog ENDPOINT --catalog-table orders=CATALOG_NAME --extensions /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
 
-## 独立构建前端
+## 构建前端及模块边界
 
-已准备固定 PG 17.4 后，可仅构建前端及必需公共库，无需配置 DuckDB、SQLite、CURL 或 Python：
+日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/cspark_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如 `python3 scripts/run_tests.py --tests pg_adapter --list` 后选择对应阶段；不直接配置 CMake 或运行 CTest。
 
-```sh
-cmake -S services/frontend -B build/frontend-only -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/frontend-only
-ctest --test-dir build/frontend-only --output-on-failure
-```
-
-制品为 `build/frontend-only/frontend/cspark_pg.so`。部署时给 init 增加 `--module /absolute/build/frontend-only/frontend/cspark_pg.so`；master/worker 仍另行部署。独立 CTest 仅验证 adapter，不代替真实 PG/master/worker 集成验证。根入口也支持 `-DCSPARK_FRONTEND_ONLY=ON`，应使用独立构建目录。
-
-生产模块不链接 libpq；CLI compile-only libpq 客户端在完整构建中保留。模块分层和公共契约边界见[前端整体设计](../../design/frontend.md)。
+源码仍保留 `services/frontend` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。生产模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
 
 ## 查询路径与权限
 
@@ -53,7 +45,7 @@ SQL 支持范围统一见[能力矩阵](../../development/capabilities.md)，类
 
 缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。管理员需同步 ALTER FOREIGN TABLE 映射、重新 PREPARE；不声称已经具备远端 Catalog 自动失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
 
-Portal 接管、权限、取消和租约的历史范围见[P06 交付](../../work-items/P06-result.md)，不由服务部署成功外推当前组合制品、性能或其他平台已验收。
+Portal 接管、权限、取消和租约的有效合同见[前端设计](../../design/frontend.md)，不由服务部署成功外推当前组合制品、性能或其他平台已验收。
 
 frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。master 游标保留最近编码批次、一个待发行和一个 DuckDB chunk，构造下一批时短暂共存新旧编码；结果实例配置共享 64 MB 内存预算。DuckDB 预算不是进程 RSS 硬上限，chunk 的原生分配不等于 wire 上限；未做堆峰值/容量或性能基线测量。
 
@@ -76,24 +68,14 @@ EXECUTE ranged(NULL, 25);
 DEALLOCATE ranged;
 ```
 
-实现、验证和平台边界见 [P07](../../work-items/P07-bound-parameters.md)。
+权限与参数交接的实现合同见[前端设计](../../design/frontend.md)；验证范围以实际所测制品和 runner 报告为准。
 
-内部表读写的正常使用与结果未知处理见[内部表指南](../tables/internal.md)，对应初次验收保留在[T02](../../work-items/T02-resident-internal-tables.md)。FROM 派生表及 CTE 的当前边界见[能力矩阵](../../development/capabilities.md)，默认安全多引用内联和显式共享物化分别遵守各自契约。
+内部表读写的正常使用与结果未知处理见[内部表指南](../tables/internal.md)。FROM 派生表及 CTE 的当前边界见[能力矩阵](../../development/capabilities.md)，默认安全多引用内联和显式共享物化分别遵守各自契约。
 
 ## 升级与部署隔离
 
-PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核 EXECUTE 权限。旧 ABI 1 的 PG 安装和 frontend 部署目录应保留；升级应构建匹配的新 PG/模块并初始化新部署，不能把新模块覆盖到旧 PG 上。已有部署应选未使用的新依赖目录；以下名称仅作示例，若已存在且补丁摘要不同，应换一个新名称：
+PG Portal ABI 2 保留转换前原始函数 OID 并在每次 Portal 启动复核 EXECUTE 权限。旧 ABI 1 的 PG 安装和 frontend 部署目录应保留；升级不能把新模块覆盖到旧 PG 上。
 
-```sh
-python3 scripts/bootstrap_pg.py --deps .deps/pg-sql-inline
-python3 scripts/run_tests.py --tests module_boundaries --prepare-target cspark --prepare-target cspark_pg \
-  --pg-deps "$PWD/.deps/pg-sql-inline" --list
-python3 scripts/run_tests.py --tests module_boundaries --prepare-target cspark --prepare-target cspark_pg \
-  --pg-deps "$PWD/.deps/pg-sql-inline" --prepare-only
-```
+先运行 `python3 scripts/prepare_dev.py` 获取与当前补丁及工具链匹配的独立依赖包和模块，再从 `build/test-runner/test-runner.json` 读取 PG 路径，使用新的 frontend 目录执行前述 init/start/bind。包身份变化不会覆盖旧依赖包，部署目录由操作者分别管理。`--pg-deps` 仅用于通过来源校验的现成只读安装，不负责修补旧安装；依赖包导入见[统一入口](../../testing/runner.md#编译缓存与固定依赖复用)。
 
-当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包含 CONCAT_WS 单参数和多参数 COUNT 兼容签名。旧部署不自动注册；升级通过新 frontend 目录完成，不修改旧安装。干净安装可以使用默认依赖目录。部署前核对 PG、模块与配置匹配；原函数权限须在规范化前保存，并在 Portal 使用时重新检查；不能仅检查降低后的实现函数。
-
-## SQL 基础能力依赖与部署
-
-现有 PG 安装补丁摘要不同则保留旧目录，在新的依赖目录运行 `python3 scripts/bootstrap_pg.py --deps .deps/pg-sql-inline`，并配置 `-DCSPARK_PG_FRONTEND_DEPS=$PWD/.deps/pg-sql-inline`。使用新的 frontend 部署目录与匹配模块；当前补丁包括安全 SQL 表达式 UDF 的 inline-only API，Portal ABI 仍为 2，新部署还安装仅供转换的标量基数签名。不要覆盖旧安装或将缺失签名降级为 PG 业务执行。
+当前新部署的 `frontend.json` 使用 `builtin_compatibility_revision=2`，包括 CONCAT_WS 单参数、多参数 COUNT 和仅供转换的标量基数签名。当前 PG 补丁也提供安全 SQL 表达式 UDF 的 inline-only API。旧部署不自动注册或迁移；须使用匹配的新 PG、模块和部署配置。原函数权限在规范化前保存，并在 Portal 使用时重新检查，不仅检查降低后的实现函数。
