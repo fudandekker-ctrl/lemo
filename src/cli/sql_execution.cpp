@@ -23,7 +23,7 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; result.global_windows = options.global_windows; return result;
 }
-CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options, bool &source_repartitioned, uint32_t source_parallelism) {
+CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options, bool &source_repartitioned, uint32_t source_parallelism, const NativeQuery &query) {
     physical::PhysicalOptimizerOptions optimizer;
     optimizer.auto_broadcast = options.auto_broadcast;
     optimizer.auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes;
@@ -98,6 +98,9 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     ExecutionPreparationFactory preparation_factory;
     if(filter!=options.optimizer.rules.end() && filter->second) {
         physical::RuntimeFilterOptions policy;policy.enabled=true;
+        policy.build_has_filter=[&](const auto &node) {
+            return native_scan_filter_has_predicate(*session,node,query);
+        };
         const auto candidates=physical::select_runtime_filters(prepared.plan(),[&](const auto &node,auto value) {
             return native_scan_filter_path_proven(*session,node,value);
         },policy);
@@ -125,10 +128,10 @@ CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog 
     bool source_repartitioned = false;
     const auto compile = [&](const NativePlanningOptions &current) {
         try {
-            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets);
+            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets,query);
         } catch (const physical::EvaluationBoundaryUnavailable &) {
             selected.scalar_boundary_separation = false;
-            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets);
+            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets,query);
         }
     };
     try { return compile(options); }

@@ -8,6 +8,9 @@ struct RuntimeFilterOptions {
     bool enabled = false;
     uint64_t maximum_build_bytes = 1024 * 1024;
     uint32_t maximum_filters = 16;
+    // Native owner reports an effective business predicate, not expression
+    // structure. Missing evidence conservatively disables candidate admission.
+    std::function<bool(const PhysicalNode &)> build_has_filter;
 };
 // The native owner proves expression safety through each opaque local region.
 // Policy code cannot inspect or reconstruct the engine's expression graph.

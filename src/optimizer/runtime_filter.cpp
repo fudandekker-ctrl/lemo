@@ -1,4 +1,5 @@
 #include "cspark/optimizer/runtime_filter.hpp"
+#include "cspark/common/log_record.hpp"
 #include <algorithm>
 #include <set>
 
@@ -23,6 +24,7 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
     std::vector<RuntimeFilterCandidate> result;
     if (!options.enabled || !options.maximum_filters || !options.maximum_build_bytes || !prove) return result;
     plan.validate();
+    uint64_t skipped_no_reduction=0;
     std::map<OutputRef,size_t> consumers;
     for(const auto &entry:plan.nodes())for(const auto &input:entry.second->inputs())++consumers[input.producer];
     for (const auto &entry : plan.nodes()) {
@@ -55,6 +57,18 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
         }
         if (estimate == plan.estimates().end() || !estimate->second.bytes ||
             *estimate->second.bytes > options.maximum_build_bytes) continue;
+        // Like Doris' effective-source pruning, require a reducing business
+        // predicate on the safe build chain. A small unfiltered dimension is
+        // not evidence of useful probe reduction. Unknown statistics do not
+        // justify inventing an NDV or a selectivity estimate.
+        const auto filtered_build=[&](const auto &self,OutputRef output)->bool {
+            const auto &current=plan.node(output.node);
+            if(options.build_has_filter && options.build_has_filter(current))return true;
+            if((current.kind()==PhysicalNodeKind::Exchange || current.kind()==PhysicalNodeKind::PartitionLocal) &&
+                current.inputs().size()==1)return self(self,current.inputs().front().producer);
+            return false;
+        };
+        if(!filtered_build(filtered_build,build.producer)) {++skipped_no_reduction;continue;}
         for (const auto &key : spec.join.keys) {
             if (key.equality != EqualityMode::Ordinary) continue;
             const auto &build_key = build.producer == key.left.output ? key.left : key.right;
@@ -96,6 +110,11 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
             walk(walk, probe.producer, probe_key.value);
         }
     }
+    capture_log([&] {
+        LogRecord record("master","runtime_filter","INFO","runtime_filter_admission");
+        record.field("skipped_no_reduction",skipped_no_reduction).field("candidates",result.size());
+        emit_log(std::clog,std::move(record));
+    });
     return result;
 }
 } // namespace cspark::physical

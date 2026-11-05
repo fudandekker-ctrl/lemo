@@ -31,6 +31,8 @@
 
 首期只接纳 Inner 普通等值 Join、同类型有符号整数直接键和已选小型广播 build。向上游 Source 的路径仅允许经过已证明安全的逐行 Filter/Project、Inner Join 和 Exchange；对重复值槽、共享输出、多消费域、未知/超预算规模、类型转换、函数计算、聚合、外连接、Anti、LIMIT、窗口与不明确映射保守跳过。build 仅接受可证明重复读取语义稳定的固定来源及简单 Filter/Project。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
 
+收益准入先采用保守的有效过滤来源策略：小型 build 还必须在自己的安全来源链上具有原生 owner 可识别的业务过滤谓词。owner 通过只读回调提供事实，独立 optimizer 规则决定准入；probe 的过滤不能当作 build 的过滤。首期按原始 owned Query 的直接来源实例及当前作用域输入序号，识别 WHERE 中列与常量的比较以及保守的 AND/OR 组合；不以优化后谓词的存在代替来源证明，Join 推导的值域条件和 `IS NOT NULL`、常量条件或可选动态过滤均不算依据。同一输入来源端口重复出现、子查询结果再过滤或无法识别时保守跳过，不能把一个别名的过滤借给另一个别名；无回调也跳过。`runtime_filter_admission` 记录 `skipped_no_reduction` 和后续候选数量。该策略不构造缺失的 NDV，不把存在谓词等同于已测净收益；未筛选但实际键域很窄的 build 也会保守跳过。列统计交集、完整成本模型、运行时暂停及原生过滤对象跨 Task 接入不在此范围。关闭开关仍完全不调用准入回调，不改变固定执行图。
+
 编译附件保留业务 Join，只额外声明 build 输出到原始 Scan 的完整键域限制。首期策略有限等待 100ms，之后照常提交；就绪的过滤输入由当前选中输出绑定到请求。Worker 能力不足时客户端去掉可选扫描准备，仍提交原业务 Task。
 
 候选映射还要求已证明的业务 Join 与目标 Source 不在同一个 Stage。Join 身份来自物理候选、执行区域来自 lowering trace；同一 Stage 已能由 DuckDB 沿原有业务 Join 提供本地过滤，不重复添加扫描 SEMI。缺失或多义的 Join 映射保守跳过；此规则只决定可选附件，不修改 Stage/Task 图或业务 Join。`runtime_filter_selection` 记录候选、安装、同区域及多义跳过数量，Worker 的 `optional_scan_input_ready` 记录实际辅助输入准备；采集容器日志必须保留 stdout 和 stderr。
@@ -46,6 +48,8 @@
 ### 上游依据与验证边界
 
 实际核对 Doris `3.0.8-rc01` 提交 `09b0cc49a60ffdd444df3e40e5f3dc180299b561` 的 `RuntimeFilterGenerator`、`RuntimeFilterPushDownVisitor`、`IRuntimeFilter::publish`、`RuntimeFilterMgr` 与 `RuntimeFilterConsumer`：采用规划证明过滤关系、只使用完整生产域、过滤可选和有界等待的语义。不同之处是本项目不从引擎内部抽取哈希状态、不设置独立过滤合并服务，首期复用现成的小广播文件且只在启动前绑定。
+
+收益准入另核对同提交的 `RuntimeFilterPruner::visitPhysicalHashJoin/visitPhysicalFilter/isEffectiveRuntimeFilter`，采用有效业务过滤来源准入及无依据时保守裁剪的策略。Doris 的列统计 NDV 交集分支和有效过滤器传播未移植；本项目使用更窄的原生谓词识别，并排除仅由 Join 产生的非空守卫，不承诺与 Doris 选择相同候选。未运行 Doris 上游测试。
 
 实际阅读固定 DuckDB v2.0.0（源码归档 SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `join_filter_pushdown_optimizer.cpp`、`physical_hash_join.cpp` 和对应头文件，以及 `test/optimizer/pushdown/join_filter_pushdown.test`、`test/sql/join/external/external_join_runtime_filter.test`。复用原生动态过滤的类型/Join 限制，保留 build spill 与错误估算不能丢失匹配行的约束；未运行上游测试，也未证明完整 Doris 机制迁移。仓库聚焦测试入口为 `runtime_filter_contract`、`physical_optimizer`、`task_protocol`、`master_control`、`master_control_recovery` 和 `native_runtime_filter`；实际报告才是运行证据。
 

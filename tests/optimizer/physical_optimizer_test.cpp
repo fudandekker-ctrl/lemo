@@ -201,10 +201,17 @@ void runtime_filter_selection_contract() {
     const p::RuntimeFilterPathProof proof=[](const auto &,auto){return true;};
     check(p::select_runtime_filters(plan.plan(),proof).empty(),"runtime filter was not opt-in");
     p::RuntimeFilterOptions options;options.enabled=true;
+    p::RuntimeFilterOptions disabled;
+    disabled.build_has_filter=[](const auto &)->bool {throw std::runtime_error("disabled benefit callback");};
+    check(p::select_runtime_filters(plan.plan(),proof,disabled).empty(),"disabled filter evaluated benefit callback");
     check(p::select_runtime_filters(plan.plan(),{},options).empty(),"runtime filter bypassed native proof provider");
     check(p::select_runtime_filters(plan.plan(),[](const auto &,auto){return false;},options).empty(),
         "runtime filter bypassed a failed native proof");
     check(p::select_runtime_filters(join_plan().plan(),proof,options).empty(),"Shuffle Join entered the broadcast-only first scope");
+    check(p::select_runtime_filters(plan.plan(),proof,options).empty(),"unknown build reduction admitted a filter");
+    options.build_has_filter=[](const auto &node){return node.id()==p::NodeId(1);};
+    check(p::select_runtime_filters(plan.plan(),proof,options).empty(),"probe predicate was treated as build reduction");
+    options.build_has_filter=[](const auto &node){return node.id()==p::NodeId(2);};
     const auto selected=p::select_runtime_filters(plan.plan(),proof,options);
     check(selected.size()==1 && selected[0].build.node==p::NodeId(2) && selected[0].source==p::SourceId(1) &&
         selected[0].source_column==0 && selected[0].build_column==0,"runtime filter reversed build/probe lineage");

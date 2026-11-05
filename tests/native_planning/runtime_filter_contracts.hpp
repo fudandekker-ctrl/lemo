@@ -62,11 +62,21 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
     for(const auto &name:{"l","r"}) {
         tables.at(name).statistics=TableStatistics{0,128ULL*1024*1024};tables.at(name).statistics->rows_known=false;
     }
+    // Trusted fixture ranges let the optimizer derive Join range guards.
+    // Such guards must not be mistaken for a declared business predicate.
+    for(const auto &name:{"l","r","dimension"}) {
+        auto &table=tables.at(name);
+        ColumnStatistics keys;keys.type=table.schema[0].type;
+        keys.minimum=1;keys.maximum=std::string(name)=="l"?4:2;
+        keys.range_evidence={StatisticsOrigin::FullScan,StatisticsUnavailable::None};
+        table.statistics->columns[table.schema[0].id]=keys;
+    }
     // A broadcast business Join already inside the source Task must not gain
     // an additional SEMI, even though its build is small and the key is safe.
     // The distributed fact/fact fixture below must retain its cross-Stage filter.
     {
         auto local_query=test::join_query_fixture(tables,"l","dimension");
+        local_query.native_blocks.front().filter=comparison_expression("<=",test::query_column(local_query,2,"k"),integer_expression(1));
         NativePlanningOptions options;
         options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
         options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
@@ -81,7 +91,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         test::RegisteredCoordinator coordinator(root/"filter-local-join",{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(local);
         auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
-        auto expected_local=rows(db,"SELECT l.k,l.v FROM "+left+" l JOIN "+right+" d ON l.k=d.k");
+        auto expected_local=rows(db,"SELECT l.k,l.v FROM "+left+" l JOIN "+right+" d ON l.k=d.k WHERE d.k<=1");
         std::sort(actual.begin(),actual.end());std::sort(expected_local.begin(),expected_local.end());
         check(actual==expected_local,"skipping redundant filter changed local business Join rows");
     }
@@ -93,7 +103,26 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
     block.join_root=5;
     test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"lv",test::query_column(query,1,"v")},
         {"rv",test::query_column(query,2,"v")},{"dv",test::query_column(query,3,"v")}});
-    auto expected=rows(db,"SELECT l.k,l.v,r.v,d.v FROM "+left+" l JOIN "+right+" r ON l.k=r.k JOIN "+right+" d ON l.k=d.k");
+    {
+        NativePlanningOptions options;
+        options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+        options.optimizer.rules[NativeOptimizerRule::RuntimeFilter]=true;
+        options.auto_broadcast_threshold_bytes=1024;
+        auto unfiltered=compile_native_query(query,tables,3,options);
+        check(!unfiltered.preparation,"small unfiltered build received a cross-Stage SEMI");
+        auto probe_only=query;
+        probe_only.native_blocks.front().filter=comparison_expression("<=",test::query_column(probe_only,1,"k"),integer_expression(1));
+        check(!compile_native_query(probe_only,tables,3,options).preparation,
+            "predicate propagated from probe was counted as build reduction");
+        auto nonnull=query;
+        BoundExpression guard;guard.kind=ExpressionKind::IsNotNull;guard.type={TypeKind::Boolean};guard.nullable=false;
+        guard.children={test::query_column(nonnull,3,"k")};
+        nonnull.native_blocks.front().filter=std::make_shared<const BoundExpression>(std::move(guard));
+        check(!compile_native_query(nonnull,tables,3,options).preparation,"NULL guard counted as selective build");
+    }
+    block.filter=comparison_expression("<=",test::query_column(query,3,"v"),integer_expression(101));
+    auto expected=rows(db,"SELECT l.k,l.v,r.v,d.v FROM "+left+" l JOIN "+right+" r ON l.k=r.k JOIN "+right+" d ON l.k=d.k WHERE d.v<=101");
     std::sort(expected.begin(),expected.end());
     const auto graph_contract=[](const ExecutionPlan &plan) {
         std::ostringstream out;
