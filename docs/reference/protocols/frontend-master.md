@@ -464,6 +464,10 @@ PG 的 QueryStatus 在原查询身份上，对短暂通信错误及登记锁 Bus
 
 类型化提交起即有消费租约，默认 30 秒。重复 Submit、QueryStatus/QueryArtifact、OpenResult、FetchBatch 续租；frontend 在等待和 Portal 挂起时也须定期查询状态。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。释放 tombstone 阻止迟到重执行。
 
+<a id="consumer-submit-documentation-drift"></a>
+**待修正文档：Submit 续租与释放围栏（确认缺陷；待修订）**。上段“重复 Submit 续租”和“释放 tombstone”与当前接口冲突。`3416356d` 静态核对：`query_service.cpp` 的提交入口为每次请求分配新 ID；`handle` 仅查现存 Query，释放后删除登记；本页接口总述及 master 设计也明确不保留历史释放集合。`tests/master/consumption_test.cpp` 包含释放后拒绝及无历史 ID 文件的断言，未在本次运行。客户端重发 Submit 会创建新查询，不能续租原查询；不能将此缺陷推断为已发生重复写入。已排除内部 operation ID 的独立幂等合同。最小下一步是修订上段与接口总述一致，并核对客户端指引；不需修改公共协议或实现。
+
+
 写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。
 
 Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池；不支持 master 重启后的查询恢复、Worker 重启后保留重建或持久游标偏移恢复。

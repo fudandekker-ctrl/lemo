@@ -28,10 +28,18 @@
 
 | 问题 | 唯一正文 |
 |---|---|
+| 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
+| 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
+| 扫描分区能力文档冲突 | [集群协议](../reference/protocols/cluster.md#scan-partition-documentation-drift) |
+| 扫描验证入口文档漂移 | [扫描规划](../reference/scan-planning.md#scan-verification-entry-drift) |
+| Submit 续租与释放围栏文档冲突 | [frontend–master 协议](../reference/protocols/frontend-master.md#consumer-submit-documentation-drift) |
+| AQE 规则名称文档冲突 | [集群操作指南](../guides/deployment/cluster.md#aqe-rule-documentation-drift) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
 | 小 TaskSet 放置偏向 | [master 调度](../design/master.md#placement-bias) |
+| 资源升级与旧报告重叠 | [集群报告](../design/master.md#resource-report-reordering) |
+| 调度等待诊断与本地额度 | [master 调度](../design/master.md#scheduling-wait-diagnostics) |
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |
 | 多查询候选重建成本 | [master 调度](../design/master.md#offer-candidate-rebuild) |
 | Shuffle 读许可公平性 | [Shuffle](../design/distributed-execution.md#shuffle-read-fairness) |

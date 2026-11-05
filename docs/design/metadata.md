@@ -153,6 +153,14 @@ pin 机制封装在 TM 内部；来源适配只知道单表只读事务及返回
 
 当前没有通用只读事务协调、自动租约或超时回收。resident 执行入口暂时保留活跃只读事务；多来源规划部分失败或 master 退出也不自动结束它们。已有保护记录继续保留，不自动迁移或解除。未来事务终态、续租、执行资格围栏和延迟回收应在 TM 的生命周期合同内闭合，不能仅凭 Query 终态或超时删除数据。
 
+本项分类为未实现目标，状态为待讨论；`3416356d` 的取消与退出边界静态复核补充如下，不另建相同根因的问题：
+
+- `cluster.cpp::resolve` 每次执行读取生成新的 `resident-tx-...` 身份，`begin_read_transaction` 返回后仅将 Schema、文件和版本描述交给计划；`SourceSnapshot`、`ClusterPlanResolver` 结果和 QueryService 均不保存事务身份。正常完成、编译异常及取消分支都没有调用读取事务结束接口，Query release 或消费租约到期也不能解除这份持有。
+- `query_service.cpp::execute_query` 在 resolver 返回后检查取消；取消在来源获取途中被接受时，后续获取尚可能继续。该取消活性风险单独归[master](master.md#planning-cancellation-cooperation)；它会增加潜在持有，但不是自动回收缺失之外的第二个 TM 释放缺陷。服务端 `begin-read` 先登记事务、后 `describe/PlanFiles`，后半段拒绝和丢回复仍可留下持有，不能只统计成功提交的 Query。
+- `coordinator.cpp::cleanup` 对每个精确 Worker 身份核对关闭，未确认时向 Registry 保留收尾责任；`worker/server.cpp::reap_query` 在活动 Attempt、产物读者或删除尚未完成时不确认 closed。Query 终态、Worker 关闭与 TM 事务结束仍是独立边界，不能从前两者推导第三者，也不能把持有保留改成超时即删。
+
+最小下一步是在 TM 生命周期设计中明确获取身份的可恢复交接，以及正常、部分获取失败、取消和退出未知时的结束条件，再选择端到端取证。已读 `iceberg_store_test.cpp` 与 `metadata_runtime_test.cpp` 的固定版本、终态幂等、保护隔离和事务回滚断言；它们不覆盖 Query 取消到 TM 的自动收尾。本次未运行测试或测量持有量；当前主动快照过期和历史数据 GC 未开放，未据此确认提前删文件或查询数据错误。
+
 职责对照实际读取固定 PostgreSQL 17.4 的 [snapmgr.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/time/snapmgr.c) 中 GetTransactionSnapshot/AtEOXact_Snapshot：事务内部登记并在结束时解除快照引用；[transactions.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/transactions.sql) 提供 BEGIN/COMMIT/ABORT 的状态边界。采用事务拥有快照保护及终态负责释放的分工；cspark 使用自有持久身份、SQLite 原子状态转换和单表固定版本，不引入 PG 事务进程、MVCC 可见性或跨表隔离。未运行本项目及上游测试。
 
 调用链见[固定读取生命周期参考](../reference/scan-planning.md#固定读取上下文的生命周期核对)，管理接口见[读取事务](../guides/tables/iceberg.md#读取保护与回收)。

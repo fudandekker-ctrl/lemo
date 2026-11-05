@@ -131,6 +131,7 @@ Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由
 | 万级端点下的 channel 复用 | channel 缓存默认 128 项；超过容量后淘汰可能导致重复建连。扩大容量后，当前淘汰用 min_element 在线性扫描期间持有全局缓存锁 | 实际访问端点数、命中/重建频率，以及不同容量下的内存、FD 和锁开销；容量值不能直接当成 socket 数 |
 | 生命周期突发处理余量 | master 放大普通控制池，但心跳/状态通知等生命周期池仍使用默认独立预算；注册核验另有限额。普通控制池容量不代表续租吞吐 | 同时恢复和状态通知突发下的限流次数、重试分布与成员误失联情况；核对 CPU、线程和队列是否足够 |
 | 退休成员的真实持有 | 控制线程安全点只回收失效交接完成且无 Task/future 持有的节点；尚未完成的操作仍保留旧项 | 当前 gRPC 下长查询、多在途操作和反复重入的持有数量、排空时间及内存；聚焦测试不等于万机长期容量证明 |
+| <a id="resource-report-reordering"></a>资源升级与旧报告重叠（静态风险；待核实） | `3416356d` 静态核对：`ClusterRegistry::heartbeat/heartbeat_report` 在 `stale_inventory` 前先执行 `resource_update`，小于当前 resource_revision 的报告会被拒绝，不能进入旧快照忽略/续租分支；QueryService 仍同时公开拉取式 Heartbeat 与上报式 HeartbeatReport。若受支持调用者重叠发送，升级前报告迟到可能被当作心跳失败；并发合法性及实际失联影响尚未闭合。正常 `WorkerRegistration` 只允许一个在途注册/报告且只使用 HeartbeatReport，是重要反证 | 先确定兼容 Heartbeat 的受支持消费者及是否允许重叠，再核对资源升级后的旧报告应拒绝还是忽略。`registry_test` 覆盖旧 snapshot 不恢复 readiness 和在线升级，但未见跨 resource_revision 的迟到断言；本次未运行。不要因缺断言直接判缺陷或修改校验顺序 |
 | 当前传输的规模证明缺口 | 历史两机 12000 模拟成员结果使用旧传输；逻辑成员测试不建立同等数量的连接，membership_wire 仅为小规模 gRPC 协议交互 | 匹配当前制品的 gRPC 分级加入、稳态、过期重入与重连风暴证据；再按实际目标补业务负载和长期观察 |
 
 验证分别报告逻辑成员、真实协议模拟 Worker、真实 Worker 进程和物理多机业务查询；既有依据与验证边界见[证据索引](#master-evidence)，不能拼接为当前 gRPC 万机生产容量结论。
@@ -318,15 +319,30 @@ flowchart LR
 
 #### 分配路径问题与验证边界
 
-以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、Busy、候选构造与查询公平四项已在 `4bada02f` 静态复核；主 owner 为本节，均待核实或讨论，没有运行容量/公平性实验。目标绑定项未在此次完整复核。
+以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、Busy、候选构造与查询公平四项在 `3416356d` 静态复核；目标绑定及等待诊断也按同一基线核对。主 owner 为本节，均待核实或讨论，没有运行容量、公平性或操作演练。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
 | <a id="placement-bias"></a>偏移策略不保证均衡（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的放置起点为 `i + state.tries`，[SchedulingOfferBatch::reserve](../../src/master/scheduling/scheduling.cpp) 在候选域内从该起点轮转；多个小 TaskSet 可能反复偏向较小下标。现有轮转/拒绝断言不证明跨 Stage 均衡 | 先比较多 Stage、短任务集及异构槽位的分配分布、利用率和尾延迟；不要先改放置策略 |
 | <a id="busy-target-reservation"></a>Busy 后保持目标（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的 Busy 分支保留原目标、预留与发送额度，50ms 后重试；已存在 admission deadline，不能描述为无限等待。保留额度也防止饱和发送端积累更多预留 | 验证容量信息滞后、持续 Busy 且其他节点空闲时的等待；再讨论重选条件，保持未知提交的围栏，不隐式释放仍可能运行的 Attempt |
-| 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及 Busy 重试仍持有预留和发送额度 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
+| <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢或 Busy 时仍占原预留；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
 | <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；待测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 共享资源域 offers 后仍逐查询创建身份索引、候选和 shared-index 数组；每次候选选择还可能遍历可用节点。确认结构成本，尚未确认实际瓶颈或退化 | 测量大量 Worker×活跃查询下的候选构造 CPU、分配量和调度延迟；按占比决定共享/缓存范围，保留成员身份与占用更新合同 |
 | <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
+
+
+<a id="scheduling-wait-diagnostics"></a>
+**调度等待诊断无法区分资源层次（静态风险；待核实）**。在 `3416356d`，`TaskSchedulerQuery::announce_pending` 只上报 `manager.pending_.size()`；主路径 `enable_pipeline` 把未准备任务移入 `unprepared_`，准备中的任务也不在 pending。`FifoTaskQueue::describe` 只按该计数输出 `waiting_capacity` 或 `no_ready_tasks`，QueryService 的 `diagnostics` 组合此摘要、Registry 和 Query 状态，不提供准备/发送额度的占用及阻塞原因。因此发送额度耗尽而 ready backlog 非空时仍显示 `waiting_capacity`，慢独立准备时可能显示 `no_ready_tasks`；它们不能单独证明 Worker 槽不足或 DAG 没有待执行任务。用户按容量不足扩 Worker，可能无法解决本地管线阻塞；实际误诊和时延影响未运行验证。
+
+本项为产品可诊断性风险，不是错误调度或资源泄漏的证明，也不重复查询公平性或 Busy 目标策略。反证是 Registry 已展示 slots/reserved/occupied，Attempt 日志能辅助关联；这些快照不是原子采集，且没有本地额度的相应观察。现有 `dispatch_pipeline_contracts` 有慢准备不预留、发送额度饱和和其他查询继续推进的断言，但不核对上述诊断分流。最小下一步是在相同场景同时采集现有诊断和实际等待位置，确认操作指引是否足够；再讨论补充有界只读状态或收窄等待标签解释，保留原调度与容量权威，不先改策略。
+
+<a id="planning-cancellation-cooperation"></a>
+**规划期间取消缺少协作中断（静态风险；待核实影响）**。在 `3416356d` 静态核对 `QueryService::cancel_execution/execute_query/dispatch/shutdown`：尚未安装 Coordinator 时接受取消、关闭排队资格，但正在执行的同步 `plan_resolver/write_resolver` 直到返回或异常后才检查取消。`ClusterPlanResolver` 不带取消上下文；生产 `cluster.cpp::fixed_sources` 逐关系调用 `resolve`，循环也不检查 Query 取消。因此取消在一项来源获取期间被接受后，后续来源仍可能开始读取事务，随后继续原生编译；调用者退出前仍占最多64个 caller之一，停服也要等待这些线程退出。独立元信息客户端 `metadata_rpc_client.cpp::exchange` 的单次 RPC 总期限为300000ms，Query 取消没有传给该调用；这是期限设置，不是实测取消延迟或整段规划上界。
+
+反证与边界：排队取消可阻止进入规划；resolver 返回后有取消检查，Coordinator 安装竞态也转交取消，不能据此称取消后的 Worker Task 仍会正常派发。RPC 有有限期限，不能称无限等待；未测量64个 caller 饱和、规划 CPU 或停服延迟，亦未证明全部 resolver 都会阻塞。读取事务继续保留归[元信息自动释放目标](metadata.md#自动释放的目标与尚未闭合处)，不在此重复登记为泄漏。
+
+局部执行证据：在 `3416356d` 加入仅测试夹具的受控 resolver 停顿，真实 QueryService 接受取消后仍处于 running、拒绝提前 release；放开停顿后后续回调工作执行一次，最终转 cancelled，再可 release。不取消的对照组执行相同工作后转 failed。以临时测试补丁 `runs/skill-validation/20261105-audit-exploration/planning-probe.patch` 扩展 `tests/master/plan_service_test.cpp`，场景经统一 runner 的 `plan_service` 通过；探针随后撤回，未作为永久回归要求保留；报告为 `runs/test-runner/20261105T060940Z-ccef97ee/report.json`，补丁和报告仅保留在本机，未纳入 Git。该证据确认回调没有收到协作中断，不证明实际后续元信息 RPC、TM 持有量、64个 caller 饱和、DuckDB 编译中断或300秒延迟；风险影响仍待测量。已读 `scripts/test_cluster_service.py` 的排队和有预留执行取消断言，它们不替代本规划窗口。
+
+最小下一步：分别核对真实元信息 RPC、DuckDB 编译的可中断边界，测量取消后 caller 占用与实际来源获取；确认需要后再讨论沿现有接口传递协作取消，不能用提前释放读取保护来缩短等待。
 
 ## 自适应执行
 
