@@ -36,14 +36,17 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
     std::set<uint32_t> tasks;
     std::set<std::filesystem::path> paths;
     std::map<uint32_t,StageTaskBase> computations;
+    std::map<uint32_t,const PlanTask *> task_index;
+    if(!definition)for(const auto &task:stage->tasks)task_index.emplace(task.id,&task);
     for (const auto &entry : selected) {
         const auto &manifest = manifest_value(entry);
         const auto &identity = manifest.identity;
         require(identity.query_id == query_id && identity.stage_id == stage_id, "wrong identity");
         require(tasks.insert(identity.task_id).second, "duplicate task or mixed attempts");
-        const auto task = std::find_if(stage->tasks.begin(), stage->tasks.end(),
-            [&](const auto &t) { return t.id == identity.task_id; });
-        require(task != stage->tasks.end(), "unknown task");
+        const auto found=task_index.find(identity.task_id);
+        const auto task=definition?definition->find_task(stage_id,identity.task_id):
+            (found==task_index.end()?nullptr:found->second);
+        require(task!=nullptr, "unknown task");
         if(definition)validate_result_layout(definition->task_base(stage_id,task->native_variant)->bind(*task,identity,"/validate"),manifest);
         else {
             auto checked=computations.find(task->native_variant);

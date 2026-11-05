@@ -14,6 +14,7 @@ class ExecutionPlanValidation {
 public:
     struct Stage {
         PlanStage original;
+        std::map<uint32_t,size_t> task_positions;
         PhysicalShuffleReadAnalysis shuffle_analysis;
         std::vector<PlanStage> expanded;
         std::map<uint32_t,uint32_t> output_nodes;
@@ -250,6 +251,7 @@ static ExecutionPlan expand_regions(const ExecutionPlan &plan,
         }
         auto proof = std::make_shared<ExecutionPlanValidation::Stage>();
         proof->original = stage; new_proofs.push_back(proof);
+        for(size_t i=0;i<stage.tasks.size();++i)proof->task_positions.emplace(stage.tasks[i].id,i);
         for (uint32_t variant = 0; variant <= stage.native_variants.size(); ++variant) {
             const auto &fragment = variant ? stage.native_variants.at(variant-1) : *stage.native_fragment;
             const bool same_action = previous && bool(stage.table_output)==bool(previous->original.table_output) &&
@@ -1221,6 +1223,13 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     reuse = {reused.size(),expanded.stages.size()-reused.size()};
     result = std::move(checked);
     return order;
+}
+const PlanTask *ExecutionPlanSnapshot::find_task(uint32_t stage,uint32_t task) const {
+    const auto found=validation_->stages.find(stage);
+    if(found==validation_->stages.end())return nullptr;
+    const auto &proof=*found->second;
+    const auto index=proof.task_positions.find(task);
+    return index==proof.task_positions.end()?nullptr:&proof.original.tasks.at(index->second);
 }
 const PhysicalShuffleReadAnalysis &ExecutionPlanSnapshot::shuffle_read_analysis(uint32_t stage) const {
     return validation_->stages.at(stage)->shuffle_analysis;

@@ -256,12 +256,15 @@ Coordinator 只发出一次关闭请求，保持原诊断及跨模块清理顺�
 此入口是 cspark 查询隔离与资源核对的适配，不声称 Spark 存在同名逐 Query Worker 关闭协议。Registry 自有心跳中的后续关闭核对保持既有实现；本切片不重构集群探测、文件传输、统计采集或 TaskSet 调度策略。
 
 <a id="selected-output-task-lookup"></a>
-### Stage 输出验收的 Task 查找成本
+### Stage 输出验收的只读 Task 查找
 
-- 分类：静态风险（性能/资源）；状态：二次结构成本已静态确认，实际性能影响尚未测量；基线 `35dfbfbf`，主 owner 为输出验收与物化交接。
-- 生产链路：[DAGScheduler::handle_events](../../src/master/query/dag_scheduler.cpp) 在每查询状态锁内执行 Stage 输出 collect、commit，再置 Completed 并通知下游。[OutputTracker::register_selected](../../src/master/query/output_tracker.cpp) 每接纳一份结果从 planned.tasks 起点线性查找 Task；首次非表 Stage complete 经 [MaterializationState::build](../../src/master/query/materialization.cpp) 调用 [summarize_validated_stage](../../src/master/query/stage_statistics.cpp)，每份 manifest 又从同一 Task 列表起点查找。首次正常完整完成且每个唯一合法 Task 接纳一次时，N 个 Task 的两处查找各累计 N(N+1)/2 次 ID 比较；这里只计查找，不计绑定、布局、路径、统计及输出规模成本。
-- 反证与边界：ready 后重复 complete 不重新汇总，表输出绕过第二处；失效后重建可再次发生。task_base 快照索引共享 Stage/variant 计算，selected outputs 的 map 索引也不替代上述计划 Task 查找。持有的是每查询状态锁，不是 Registry 全局锁；调度宿主对其他查询有 try-lock，不能推断阻塞所有查询。计划集合有条目及总字节限制，不外推无限规模；尚无锁竞争、SQL 耗时或吞吐证据。
-- 最小下一步：通过正式 runner 的受控场景固定每 Task 输出数量，改变单 Stage Task 数，分别观察 collect、首次 complete 和下游就绪延迟；保留身份、布局、路径唯一性、溢出及 generation 校验。先判断成本占比，再讨论不可变快照上的 Task 查找索引，不改变输出权威或协议。已读 stage_statistics 的小规模校验、重复 complete、失效 generation 与快照寿命断言，未运行；不作为规模或性能验证。
+输出接纳和已验证统计汇总通过当前 `ExecutionPlanSnapshot::find_task` 按 Stage/Task ID 查找定义，不逐份 manifest 重扫 Stage Task 列表。索引由已有不可变 Stage 验证记录持有，映射 Task ID 到该记录拥有的 Task 位置；仅随成功验证的快照发布，未知 Stage/Task 返回空。索引不保存 Attempt、选中输出或运行状态，也不替代身份、布局、路径唯一性、溢出与 generation 校验。
+
+新快照仅在原 Stage 完整验证记录可复用时共享索引；任务定义改变则重新生成。返回指针的有效期依赖快照持有，输出接纳使用当前已安装版本，旧快照的定义保持不变。独立 `summarize_stage/summarize_stages` 调用保留完整验证，并在单次 Stage 汇总内建只读查找表，不缓存调用方可变对象的地址。
+
+Task 查找从逐份线性扫描改为有序映射查找，索引构造及空间分别为每 Stage O(N log N) 和 O(N)；不代表整个输出验收都变成线性，也不省去 Stage 查找、布局绑定、统计聚合或输出规模成本。未量测锁等待、SQL 耗时、CPU 或吞吐收益。
+
+实际读取 Spark **v4.0.1** `TaskSetManager` 的 `partitionToIndex/taskInfos`、`handleSuccessfulTask/handleFailedTask` 及 `TaskSetManagerSuite` 的重复 Attempt/推测提交与 partition 完成断言：采用身份到定义位置的显式查找、索引与完成裁决分离的原则。cspark 的索引属于既有不可变验证记录，不迁移 Spark 可变 TaskInfo、TaskSet 调度、推测策略或 JVM 容器，未运行上游套件。`stage_statistics` 覆盖稀疏乱序 ID、未知/重复拒绝、修订隔离、独立/快照汇总一致和既有 overflow/失效/generation/快照寿命合同；运行与生产规模证明分别判断。
 
 ### 生命周期与不变量
 

@@ -205,6 +205,9 @@ public:
     const std::vector<uint32_t> &topological_order() const { return order_; }
     const PlanValidationReuse &validation_reuse() const { return reuse_; }
     std::shared_ptr<const StageTaskBase> task_base(uint32_t stage, uint32_t variant) const;
+    // Borrowed immutable definition; valid while this snapshot is retained.
+    // Unknown Stage or Task returns nullptr, without changing selection state.
+    const PlanTask *find_task(uint32_t stage, uint32_t task) const;
     const PhysicalShuffleReadAnalysis &shuffle_read_analysis(uint32_t stage) const;
 private:
     ExecutionPlanSnapshot(ExecutionPlan, std::string, const ExecutionPlanSnapshot * = nullptr,

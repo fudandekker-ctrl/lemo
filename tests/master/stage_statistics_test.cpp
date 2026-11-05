@@ -13,8 +13,37 @@ void check(bool ok) { if (!ok) throw std::runtime_error("statistics assertion fa
 void rejects(const std::function<void()> &f) {
     bool rejected = false; try { f(); } catch (const std::exception &) { rejected = true; } check(rejected);
 }
+void indexed_task_contract() {
+    auto plan=test::native_shuffle_tasks({"a","b"},2);
+    for(auto &stage:plan.stages)for(auto &task:stage.tasks) {
+        if(!task.partition_id)task.partition_id=task.id;
+        task.id=task.id?7:101;
+        for(auto &input:task.inputs)if(input.producer)input.producer->task_id=input.producer->task_id?7:101;
+    }
+    const auto snapshot=make_plan_snapshot(plan,"indexed");
+    check(!snapshot->find_task(999,101) && !snapshot->find_task(0,999));
+    const auto first=snapshot->find_task(0,101);
+    check(first && first->id==101 && snapshot->find_task(0,7)->id==7);
+    auto revision=plan;revision.stages[0].tasks[0].inputs[0].uri+="-revision";
+    const auto revised=make_plan_snapshot(revision,"indexed",snapshot);
+    check(revised->find_task(0,101)->inputs[0].uri==revision.stages[0].tasks[0].inputs[0].uri);
+    check(first->inputs[0].uri==plan.stages[0].tasks[0].inputs[0].uri);
+    std::vector<ResultManifest> selected{
+        {{"indexed",0,7,1},{{0,"/indexed/b0",0,15},{1,"/indexed/b1",4,25}}},
+        {{"indexed",0,101,2},{{0,"/indexed/a0",0,10},{1,"/indexed/a1",3,20}}}};
+    const auto expected=summarize_stage(plan,"indexed",snapshot->sha256(),0,selected);
+    OutputTracker tracker(snapshot,"indexed",snapshot->sha256());
+    test::register_outputs(tracker,selected);
+    const auto actual=tracker.complete(0);
+    check(encode_stage_statistics(expected)==encode_stage_statistics(actual->statistics));
+    check(expected.selected[0].task_id==7 && expected.selected[1].task_id==101);
+    check(tracker.complete(0)==actual && actual->generation==1);
+    auto invalid=plan;invalid.stages[0].tasks[1].id=101;
+    rejects([&]{make_plan_snapshot(invalid,"indexed");});
+}
 int main() {
     try {
+        indexed_task_contract();
         const auto plan = cspark::test::native_shuffle_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{

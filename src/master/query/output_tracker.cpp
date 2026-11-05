@@ -59,8 +59,8 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &id=value.local.identity;
     require(id.query_id==query_,"foreign query");
     const auto &planned=stage_definition(id.stage_id);
-    const auto task=std::find_if(planned.tasks.begin(),planned.tasks.end(),[&](const auto &t){return t.id==id.task_id;});
-    require(task!=planned.tasks.end(),"unknown task");
+    const auto task=materializations_.plan_->find_task(planned.id,id.task_id);
+    require(task!=nullptr,"unknown task");
     validate_result_layout(materializations_.plan_->task_base(planned.id,task->native_variant)->bind(*task,id,"/validate"),value.local);
     require(!value.worker.incarnation.empty() && value.worker.endpoint.port!=0,"missing producing Worker");
     require(value.sha256.size()==value.local.outputs.size(),"missing output hashes");
