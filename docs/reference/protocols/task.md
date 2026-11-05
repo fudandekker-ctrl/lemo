@@ -32,7 +32,7 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 旧 SQL Task 专属的 compute-profile 文件、Profile RPC 和 master 自动收集回调已删除；AttemptTimings 与选中输出统计继续沿现有接口提供。
 
-计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或Worker接纳缓存；独立片段的公开编解码和网络入口仍完整校验。
+计划内批量校验按 Stage/variant 复用受检不可变 `StageTaskBase`，逐 Task 绑定身份、路径、输入和输出布局；快照保留这些base供描述、派发和结果验收共享，不逐Task复制计算payload。输入绑定变化仍重新检查；计算或表输出合同变化重新创建base。`TaskSpecValidator` 保留给独立值调用者，只复用最近一次完全相同片段的合法性检查；两种路径都逐项检查Task动态合同，失败不更新证据。没有跨查询或跨Task计算缓存；Worker接纳中的[单请求计算复用](../../design/worker.md#admission-computation-reuse)沿既有不可变base实施。独立片段的公开编解码和网络入口仍完整校验。
 
 ### Remote9 广播对象
 

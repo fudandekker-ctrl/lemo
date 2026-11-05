@@ -449,6 +449,15 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         if (command == Operation::Submit) {
             require(call.task.has_value(), "missing task");
             auto request = *call.task;
+            // Share only this owned request's checked computation through
+            // binding validation, canonical replay encoding and execution.
+            const auto *fragment=task_native_fragment(request.spec);
+            if(fragment && !request.spec.computation_base &&
+                native_task_fragment_wire_size(*fragment).bytes<=16ULL*1024*1024) {
+                auto base=make_task_computation_base(*fragment);
+                request.spec.native_fragment.reset();
+                request.spec.computation_base=std::move(base);
+            }
             validate_task_spec(request.spec);
             require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
                 "current Worker requires complete Broadcast object descriptors");

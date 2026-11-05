@@ -229,6 +229,36 @@ void run(const fs::path &executable,const fs::path &root) {
     require(produced.outputs[0].rows>2048,"native producer did not cross chunk boundaries");
     auto conflicting=produce;conflicting.spec.native_fragment->sources[0].identity="another-identity";
     rejects([&]{left.submit(first.incarnation,conflicting);});
+    {
+        auto regional=produce;regional.spec.identity.stage_id=70;
+        const auto leaf=*regional.spec.native_fragment;
+        NativeExecutionRegionNode node;node.identity=1;node.fragment=leaf;
+        for(const auto &input:leaf.sources)node.inputs.push_back({input.port,0,input.port,{}});
+        regional.spec.native_fragment=make_native_region({{node}},leaf.sources);
+        regional.spec.sparse_shuffle=true;
+        left.submit(first.incarnation,regional);
+        const auto result=success(first,regional);
+        const auto original_file=root/"admission-original.parquet",wrapped_file=root/"admission-region.parquet";
+        left.download(key(produced),produced.outputs[0].bytes,original_file);
+        left.download(key(result),result.outputs[0].bytes,wrapped_file);
+        const auto original="SELECT * FROM read_parquet("+sql_string(original_file.string())+")";
+        const auto wrapped="SELECT * FROM read_parquet("+sql_string(wrapped_file.string())+")";
+        int64_t differences=-1;
+        oracle.query("SELECT count(*) FROM (("+original+" EXCEPT ALL "+wrapped+") UNION ALL ("+
+            wrapped+" EXCEPT ALL "+original+")) d",[&](duckdb_data_chunk batch) {
+            differences=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(batch,0)));return true;
+        });
+        require(differences==0,"admission base changed region result bag/NULLs/duplicates");
+        auto shared=regional;shared.spec.computation_base=make_task_computation_base(*shared.spec.native_fragment);
+        shared.spec.native_fragment.reset();
+        left.submit(first.incarnation,shared);success(first,shared);
+        auto changed=regional;changed.spec.inputs.front().uri="file://"+b.string();
+        rejects([&]{left.submit(first.incarnation,changed);});
+        auto invalid=regional;invalid.spec.identity.stage_id=71;invalid.spec.input_ports[0].inputs.push_back(10000);
+        rejects([&]{left.submit(first.incarnation,invalid);});
+        const auto replay=left.status(first.incarnation,regional.spec.identity);
+        require(replay.state=="succeeded" && replay.executions==1,"region replay or rejection restarted the Attempt");
+    }
     auto intermediate=source("selected-stage-0@attempt-0");
     const Schema output{{1,"renamed",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};
     auto consumer=compile("SELECT k AS renamed,v,unused FROM cspark_fragment_input_1() WHERE v IS NOT NULL ORDER BY renamed NULLS FIRST",

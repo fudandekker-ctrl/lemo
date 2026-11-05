@@ -99,6 +99,31 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     };
     RemoteTask request; request.spec = seed;
     equivalent(request);
+    // Admission may change the owned representation, never canonical content
+    // or per-Task validation. Compare with the public raw codec as the oracle.
+    for(bool regional:{false,true}) {
+        auto raw=request;
+        if(regional) {
+            const auto leaf=*raw.spec.native_fragment;
+            NativeExecutionRegionNode node;node.identity=1;node.fragment=leaf;
+            for(const auto &source:leaf.sources)node.inputs.push_back({source.port,0,source.port,{}});
+            raw.spec.native_fragment=make_native_region({{node}},leaf.sources);
+            raw.spec.sparse_shuffle=true;
+        }
+        const auto expected=encode_remote_task(raw);
+        auto owned=protobuf::from_wire(protobuf::to_wire(raw));
+        owned.spec.computation_base=make_task_computation_base(*owned.spec.native_fragment);
+        owned.spec.native_fragment.reset();
+        validate_task_spec(owned.spec);
+        require(encode_remote_task(owned)==expected,"admission base changed canonical replay bytes");
+        require(required_task_protocol(owned.spec)==required_task_protocol(raw.spec),
+            "admission base changed sparse wrapper or computation capability");
+        auto bad_binding=owned;bad_binding.spec.output_ports.front().buckets=0;
+        rejects([&]{validate_task_spec(bad_binding.spec);});
+        rejects([&]{(void)encode_remote_task(bad_binding);});
+        raw.spec.native_fragment->payload.front()^=1;
+        require(encode_remote_task(owned)==expected,"admission base retained mutable payload alias");
+    }
     auto retired=protobuf::to_wire(request);
     retired.GetReflection()->MutableUnknownFields(&retired)->AddLengthDelimited(3,"retired publication");
     rejects([&]{(void)protobuf::from_wire(retired);});
