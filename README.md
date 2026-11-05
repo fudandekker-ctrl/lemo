@@ -8,6 +8,10 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 
 当前支持范围只在[SQL 能力矩阵](docs/development/capabilities.md)维护，进展与验证边界见[开发状态](docs/development/README.md)。支持某个接口或累计查询正确，不代表完整 Spark/PG 兼容、最新制品完整回归、物理多机或生产容量证明。
 
+## 测试结果与归档
+
+固定入口：[Nightly 总览与历史趋势（HTML）](docs/testing/nightly-history/index.html) · [归档记录索引](docs/testing/nightly-history/README.md)。基线是统一归档历史的第一条，后续每次明确保留的测试依次追加；重复归档不新增记录。所有历史保留原始轮次和来源，采样差异只影响趋势比较，不影响归档展示。
+
 ## 第一轮测试基线
 
 已保留 [2026-11-04 第一轮结果（HTML）](docs/testing/baselines/round-01/report.html) · [逐查询记录（JSON）](docs/testing/baselines/round-01/report.json) · [来源与摘要](docs/testing/baselines/round-01/baseline-provenance.json)。这是固定历史基线，不代表后续 main 已完成验证。
