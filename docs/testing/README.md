@@ -79,7 +79,7 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 此前 `partitioned_output_types`、`worker_output_contract`、`native_physical_aggregate_states` 首轮失败、复核通过，原因未定位。当前修改只影响容量测试夹具，复用其他入口已取得的相应制品证据；没有再次完整回归，也不能拼接不同版本结果宣称最终全仓通过。未放宽超时、规模、故障强度或语义断言，未新增跳过。
 
-`cluster_service` 的 `service-join` Explain 在 `3308e876` 原基线及规划协作取消候选上，均因 `public NOT NULL output requires an unconnected expression proof: n` 失败；不能将该入口报告为通过或把失败归因于取消改动。问题定位范围为 `tests/plan/aggregate_contract_fixture.cpp` 的非空 `count_star` 输出签名与 `src/native_planning/physical.cpp` 的输出证明校验，尚未确认应修夹具还是产品证明。该项作为验证缺口按L2专项分析保留，接收人待分配；最小下一步是独立对照同名关系Join后的COUNT结果签名与有效输出合同，明确归属后再修复，不放宽非空断言或改为跳过。规划协作取消及其他入口的证据分别判断，不因该项失败否定已取得的独立场景结果，也不拼接为全仓通过。
+排查 COUNT 证明时，`native_physical_boundaries` 在尚未修改生产证明的首轮运行中，于 `Distinct routing tuple width` 校验失败；该次包含临时 COUNT 复现调用，不能据此直接判定纯基线或最终制品的同入口状态。本次 COUNT 专项最终选择不覆盖整个 boundaries，该入口不能宣称已恢复。作为 L2 验证缺口保留，接收人待分配；最小下一步是对纯基线与当前原始 boundaries 入口做同条件对照，区分夹具和产品归属后再决定修复范围，不放宽路由宽度校验或跳过测试。
 
 ## 1. 选择规则
 

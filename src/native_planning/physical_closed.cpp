@@ -294,16 +294,17 @@ bool ClosedRegionBuilder::closed_output_nonnull(d::LogicalOperator &op, size_t o
         const auto &expression = *aggregate.expressions[index];
         if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE) return false;
         const auto &call = expression.Cast<d::BoundAggregateExpression>();
-        const auto name = call.Function().GetName().GetIdentifierName();
-        return call.GetReturnType() == d::LogicalType::BIGINT && (name == "count" || name == "count_star");
+        return aggregate_nonnull(call);
     }
     if (op.children.size() != 1) return false;
     auto binding = outputs[ordinal];
     if (op.type == K::LOGICAL_PROJECTION) {
         const auto &expression = *op.expressions.at(ordinal);
         if (intrinsic_nonnull(expression)) return true;
-        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
-        const auto &reference = expression.Cast<d::BoundColumnRefExpression>();
+        const auto &source = builtin_count_state_finalize(expression) ?
+            *expression.Cast<d::BoundFunctionExpression>().GetChildren()[0] : expression;
+        if (source.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+        const auto &reference = source.Cast<d::BoundColumnRefExpression>();
         if (reference.Depth()) return false;
         binding = reference.Binding();
     } else if (op.type != K::LOGICAL_FILTER && op.type != K::LOGICAL_LIMIT &&
