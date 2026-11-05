@@ -44,6 +44,35 @@ std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &
         result.push_back({static_cast<uint32_t>(i), {{static_cast<uint32_t>(i), {}}}});
     return result;
 }
+std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource &source, uint64_t target_bytes) {
+    require(target_bytes > 0, "zero row-group partition target");
+    auto whole = fixed_source_partitions(source);
+    if (source.empty) return whole;
+    std::vector<PhysicalSourcePartition> result;
+    for (size_t i = 0; i < source.ranges.size(); ++i) {
+        const auto &fixed = source.ranges[i];
+        std::vector<ReadRange> ranges;
+        uint64_t bytes = 0;
+        for (const auto &group : fixed.row_groups) {
+            if (!ranges.empty() && group.compressed_bytes > target_bytes - std::min(bytes, target_bytes)) {
+                ranges.push_back(group.rows); bytes = group.compressed_bytes;
+            } else {
+                if (ranges.empty()) ranges.push_back(group.rows);
+                else ranges.back().end = group.rows.end;
+                bytes = group.compressed_bytes > target_bytes - std::min(bytes, target_bytes) ?
+                    target_bytes : bytes + group.compressed_bytes;
+            }
+        }
+        // No small-file packing. A single row group is indivisible even above target.
+        if (ranges.size() <= 1) result.push_back({static_cast<uint32_t>(result.size()), {{static_cast<uint32_t>(i), {}}}});
+        else for (const auto &range : ranges)
+            result.push_back({static_cast<uint32_t>(result.size()), {{static_cast<uint32_t>(i), range}}});
+        // Preserve a readable whole-file plan when optional splitting exceeds the Task budget.
+        if (result.size() > 10000) return whole;
+    }
+    validate_source_partitions(source, result);
+    return result;
+}
 void validate_source_partitions(const FixedSource &source, const std::vector<PhysicalSourcePartition> &partitions) {
     require(!partitions.empty() && partitions.size() <= 10000, "source partition count");
     require(source.ranges.size() <= std::numeric_limits<uint32_t>::max(), "source occurrence index overflow");
@@ -64,13 +93,23 @@ void validate_source_partitions(const FixedSource &source, const std::vector<Phy
             require(slice.range < source.ranges.size(), "source slice has unknown occurrence");
             const auto &fixed = source.ranges[slice.range];
             require(!fixed.location.empty(), "source occurrence has no fixed location");
-            if (!fixed.rows) {
-                require(!slice.rows && whole.insert(slice.range).second,
-                    "unbounded occurrence must be read whole exactly once");
+            if (!fixed.rows && !slice.rows) {
+                require(whole.insert(slice.range).second && !ranges.count(slice.range),
+                    "occurrence must be read whole exactly once without slices");
             } else {
-                const auto rows = slice.rows.value_or(*fixed.rows);
-                require(fixed.rows->begin < fixed.rows->end && rows.begin < rows.end &&
-                    rows.begin >= fixed.rows->begin && rows.end <= fixed.rows->end, "slice outside fixed row range");
+                require(fixed.rows || !fixed.row_groups.empty(), "unbounded occurrence cannot be sliced");
+                const auto domain = fixed.rows ? *fixed.rows : ReadRange{fixed.row_groups.front().rows.begin, fixed.row_groups.back().rows.end};
+                const auto rows = slice.rows.value_or(domain);
+                require(!whole.count(slice.range) && domain.begin < domain.end && rows.begin < rows.end &&
+                    rows.begin >= domain.begin && rows.end <= domain.end, "slice outside fixed row range");
+                if (!fixed.row_groups.empty()) {
+                    const auto boundary = [&](uint64_t value) {
+                        const auto found = std::lower_bound(fixed.row_groups.begin(), fixed.row_groups.end(), value,
+                            [](const auto &group, uint64_t position) { return group.rows.begin < position; });
+                        return value == domain.end || (found != fixed.row_groups.end() && found->rows.begin == value);
+                    };
+                    require(boundary(rows.begin) && boundary(rows.end), "slice splits a fixed row group");
+                }
                 ranges[slice.range].push_back(rows);
             }
         }
@@ -79,11 +118,13 @@ void validate_source_partitions(const FixedSource &source, const std::vector<Phy
     for (auto &entry : ranges) {
         auto &parts = entry.second;
         std::sort(parts.begin(), parts.end(), [](ReadRange a, ReadRange b) { return a.begin < b.begin; });
-        auto position = source.ranges[entry.first].rows->begin;
+        const auto &fixed = source.ranges[entry.first];
+        const auto domain = fixed.rows ? *fixed.rows : ReadRange{fixed.row_groups.front().rows.begin, fixed.row_groups.back().rows.end};
+        auto position = domain.begin;
         for (const auto &part : parts) {
             require(part.begin == position, "source row coverage has a gap or overlap"); position = part.end;
         }
-        require(position == source.ranges[entry.first].rows->end, "source row coverage has a missing tail");
+        require(position == domain.end, "source row coverage has a missing tail");
     }
 }
 
@@ -214,7 +255,8 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         }
         require(output.dataset == rdd.dataset, "RDD DatasetId differs from physical output");
         require(!rdd.partitions.empty() && rdd.partitions.size() <= 10000, "partition domain size");
-        partitions += rdd.partitions.size(); require(partitions <= 100000, "partition metadata limit");
+        partitions += rdd.partitions.size();
+        if (partitions > 100000) throw PlanCapacityExceeded("physical RDD partition metadata limit");
         const std::set<uint32_t> ids(rdd.partitions.begin(), rdd.partitions.end());
         require(ids.size() == rdd.partitions.size(), "duplicate RDD partition");
         require(rdd.inputs.size() == node.inputs().size(), "physical input arity differs");

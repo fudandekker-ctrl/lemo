@@ -16,6 +16,49 @@ void rejects(const std::function<void()> &action, const char *message) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error(message);
 }
+void source_row_group_contract() {
+    p::FixedSource source; source.id=p::SourceId(1); source.identity="row-group-source";
+    const p::SourceRange file{"file:///fixed.parquet",{},{{{0,10},6},{{10,20},6},{{20,25},3}}};
+    source.ranges={file,file,{"s3://bucket/unknown.parquet",{}}};
+    auto split=p::parquet_source_partitions(source,10);
+    check(split.size()==5 && split[0].slices[0].rows->end==10 && split[1].slices[0].rows->begin==10 &&
+        split[1].slices[0].rows->end==25 && split[2].slices[0].range==1 && !split.back().slices[0].rows,
+        "row-group split lost grouping, multiplicity or unknown fallback");
+    p::validate_source_partitions(source,split);
+    check(p::fixed_source_partitions(source).size()==3,"whole-file policy changed");
+    check(p::parquet_source_partitions(source,100).size()==3,"small occurrences were split/packed");
+    rejects([&]{p::parquet_source_partitions(source,0);},"zero partition target accepted");
+    for(unsigned mutation=0;mutation<5;++mutation) {
+        auto bad=split;
+        if(mutation==0)bad.erase(bad.begin());
+        if(mutation==1){auto copy=bad[0];copy.id=99;bad.push_back(copy);}
+        if(mutation==2){bad[0].slices[0].rows->end=11;bad[1].slices[0].rows->begin=11;}
+        if(mutation==3)bad[0].slices[0].rows.reset();
+        if(mutation==4)bad.back().slices[0].rows=p::ReadRange{0,1};
+        rejects([&]{p::validate_source_partitions(source,bad);},"invalid row-group coverage accepted");
+    }
+    for(unsigned mutation=0;mutation<3;++mutation) {
+        auto bad=source;
+        if(mutation==0)bad.ranges[0].row_groups[1].rows.begin=11;
+        if(mutation==1)bad.ranges[0].rows=p::ReadRange{0,26};
+        if(mutation==2)bad.ranges[0].row_groups.back().rows.end=UINT64_MAX;
+        p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
+        rejects([&]{draft.add_source(bad);},"invalid fixed row-group facts accepted");
+    }
+    source.ranges={file};
+    for(auto &g:source.ranges[0].row_groups)g.compressed_bytes=100ULL*1024*1024;
+    check(p::parquet_source_partitions(source).size()==3,"default 128MiB source target was not applied");
+    source.ranges[0]=file;source.ranges[0].location="s3://bucket/fixed.parquet";
+    check(p::parquet_source_partitions(source,10).size()==2,"fixed object hints were not eligible for the same pure policy");
+    source.ranges[0].row_groups[0].compressed_bytes=UINT64_MAX;
+    check(p::parquet_source_partitions(source,10).size()==2,"oversized row group overflowed byte target");
+    source.ranges[0].row_groups.clear();
+    for(uint64_t i=0;i<10001;++i)source.ranges[0].row_groups.push_back({{i,i+1},1});
+    const auto bounded=p::parquet_source_partitions(source,1);
+    check(bounded.size()==1 && !bounded[0].slices[0].rows,"optional splitting exceeded Task budget");
+    source.ranges.clear();source.empty=true;
+    check(p::parquet_source_partitions(source,1).size()==1,"typed empty domain disappeared");
+}
 void native_type_boundaries() {
     static_assert(std::is_same<decltype(p::PhysicalColumn::type), duckdb::LogicalType>::value,
         "physical values must retain native types");

@@ -50,6 +50,7 @@ void closed_evaluation_contract() {
 void run_physical_contract_group(const std::string &group) {
     if (group == "core") {
         native_type_boundaries();
+        source_row_group_contract();
         statistics_contract();
         closed_evaluation_contract();
         closed_seed_contract();

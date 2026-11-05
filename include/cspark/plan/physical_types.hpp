@@ -183,9 +183,14 @@ PhysicalEstimate with_physical_cardinality(PhysicalEstimate, uint64_t estimated_
 PhysicalEstimate project_physical_estimate(const PhysicalEstimate &, const Columns &input,
                                            const Columns &output, bool filter);
 struct ReadRange { uint64_t begin = 0, end = 0; };
+struct SourceRowGroup {
+    ReadRange rows;
+    uint64_t compressed_bytes = 0;
+};
 struct SourceRange {
     std::string location;
     std::optional<ReadRange> rows;
+    std::vector<SourceRowGroup> row_groups = {}; // Fixed footer facts; not an execution/read directive.
 };
 struct FixedSource {
     SourceId id;

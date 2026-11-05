@@ -16,7 +16,7 @@
 
 | 能力 | 实现与边界 | 源码入口 |
 |---|---|---|
-| Scan / Filter / Project / Empty / VALUES | 固定来源及完整列绑定；typed empty 零行、无源 seed 仅一次，VALUES 保留行袋与共同类型。内部零列关系以 RowWitness 保护行数，公开零列仍拒绝 | `physical.cpp::source/local/build/extended`、`query.cpp::composition_query` |
+| Scan / Filter / Project / Empty / VALUES | 固定来源已有页脚元信息可按完整 Parquet row group 分片，缺项/预算/辅助列冲突保留整文件；独立关闭与范围见[扫描规划](../reference/scan-planning.md)。固定来源及完整列绑定；typed empty 零行、无源 seed 仅一次，VALUES 保留行袋与共同类型。内部零列关系以 RowWitness 保护行数，公开零列仍拒绝 | `physical.cpp::source/local/build/extended`、`query.cpp::composition_query` |
 | Hash Join | 从真实 LP 选择首个可支持的同型直接等值或 NOT DISTINCT 键分桶；完整残余谓词继续执行。所选 Inner/Outer/Semi/Anti 仍分别接受原生类型与输入域核验，不声称复合分发键 | `physical.cpp::relational` |
 | Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、`optimizer/broadcast.cpp::select_broadcast_join/optimize_physical_plan` |
 | 非等值 / Cross / Any Join | 确定性 INNER/CROSS 可用左右分区配对（P×Q Task），右侧满足广播门限或显式 BroadcastRight 时保留复制；Left、Right、Semi/Anti 使用保留侧流分区、另一侧完整复制；Full 无可用 Hash 键的 comparison/Any 分解为共享已求值输入的 Left 与反向 Anti，再 UnionAll；comparison 的不可 Hash 等值准入补充尚未构建/测试。右侧 Semi/Anti 在键物化后无可用 Hash 键时补做既有换边归一化（本补充未构建/测试）；易变/副作用及未证明形态保留完整域，不提供失败后备 | `physical.cpp::relational/extended` |

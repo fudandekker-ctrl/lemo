@@ -218,9 +218,116 @@ void verify_composite_window_execution(const fs::path &root,WorkerServer &first,
     }
 }
 
+void verify_source_split_combination_budgets() {
+    // Pure planning fixture: metadata is fixed input, so this never opens the named file.
+    TableDefinition table({"/fixed/source-split-budget.parquet"},{{1,"k",{},true},{2,"v",{},true}});
+    TableStatistics stats;stats.rows=101;stats.data_bytes=101;table.statistics=stats;
+    table.file_statistics.emplace(table.files[0].string(),stats);
+    for(uint64_t i=0;i<101;++i)table.file_row_groups[table.files[0].string()].push_back({i,1,1});
+    const TableCatalog tables{{"l",table},{"r",table}};
+    for(bool cartesian:{false,true}) {
+        auto query=cartesian?test::join_query_fixture(tables,"l","r"):test::scan_query_fixture("l",table);
+        auto &block=query.native_blocks[0];
+        if(cartesian)block.joins.back().condition=comparison_expression("<",test::query_column(query,1,"k"),test::query_column(query,2,"k"));
+        else {
+            block.aggregation=true;block.groups={test::query_column(query,1,"k")};
+            block.aggregates={{"count_star",{}, {},false,{}}};
+            test::query_outputs(query,{{"k",block.groups[0]},{"n",test::aggregate_reference({},1,false)}});
+        }
+        NativePlanningOptions options;options.source_partition_bytes=1;options.auto_broadcast=false;
+        options.join_strategy=JoinStrategy::Shuffle;options.state_aggregates=false;
+        const auto plan=compile_native_query(query,tables,cartesian?3:1024,options);
+        size_t sources=0;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+            if(!input.producer){++sources;check(!input.range,"over-budget split graph did not fall back to whole files");}
+        check(sources>0,"capacity fallback removed the fixed source domain");
+        validate_plan(plan);
+    }
+}
+
+void verify_row_group_source_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    const auto file=root/"scan-row-groups.parquet",right=root/"scan-row-groups-right.parquet";
+    db.query("COPY (SELECT (i%16)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT v,CAST(CASE WHEN i%17=0 THEN NULL ELSE i END AS DECIMAL(38,0)) w FROM range(8192) t(i)) TO "+
+        sql_string(file.string())+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    db.query("COPY (SELECT i::BIGINT k,(i*2)::BIGINT v FROM range(3) t(i)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+    auto table=discover_parquet_table({file,file});
+    const auto groups=table.file_row_groups.at(file.string());check(groups.size()>1,"real footer has no split boundaries");
+    TableCatalog tables{{"split",table},{"right",discover_parquet_table({right})}};
+    const auto input="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(unsigned mode=0;mode<4;++mode)for(bool enabled:{false,true}) {
+        auto query=mode==3?test::join_query_fixture(tables,"split","right"):test::scan_query_fixture("split",table);
+        auto &block=query.native_blocks[0];std::string expected="SELECT * FROM "+input;
+        if(mode==1) {
+            block.filter=comparison_expression("<",test::query_column(query,1,"k"),integer_expression(3));
+            test::query_outputs(query,{{"renamed",test::query_column(query,1,"v")},{"k",test::query_column(query,1,"k")}});
+            expected="SELECT v,k FROM "+input+" WHERE k<3";
+        }
+        if(mode==2) {
+            block.aggregation=true;block.groups={test::query_column(query,1,"k")};
+            block.aggregates={{"count_star",{}, {},false,{}}};
+            test::query_outputs(query,{{"k",block.groups[0]},{"n",test::aggregate_reference({},1,false)}});
+            expected="SELECT k,count(*) FROM "+input+" GROUP BY k";
+        }
+        if(mode==3)expected="SELECT a.k,a.v,a.w FROM "+input+" a JOIN read_parquet("+sql_string(right.string())+") b ON a.k=b.k";
+        NativePlanningOptions options;options.source_row_group_splitting=enabled;options.source_partition_bytes=1;
+        options.join_strategy=JoinStrategy::Shuffle;
+        const auto plan=compile_native_query(query,tables,3,options);
+        size_t parts=0;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+            if(!in.producer && in.uri=="file://"+file.string()) {
+                ++parts;check(bool(in.range)==enabled,"source split switch did not control frozen Task range");
+                if(enabled) {
+                    check(std::any_of(groups.begin(),groups.end(),[&](const auto &g){return in.range->begin==g.row_start && in.range->end==g.row_start+g.rows;}),
+                        "Task range cut inside a row group");
+                    const auto spec=plan_task_spec(plan,stage,task,{"split-proof",stage.id,task.id,0},root/"split-task");
+                    const auto encoded=encode_task_spec(spec);check(encode_task_spec(decode_task_spec(encoded))==encoded,"Task lost source range");
+                    auto retried=plan_task_spec(plan,stage,task,{"split-proof",stage.id,task.id,1},root/"split-task-retry");
+                    check(retried.inputs.size()==spec.inputs.size() && retried.inputs[0].uri==spec.inputs[0].uri &&
+                        retried.inputs[0].range->begin==spec.inputs[0].range->begin && retried.inputs[0].range->end==spec.inputs[0].range->end,
+                        "Attempt retry changed fixed source range");
+                }
+            }
+        check(parts==(enabled?groups.size()*2:2),"source split changed duplicate occurrence coverage or Task count");
+        const auto name="source-row-groups-"+std::to_string(mode)+(enabled?"-on":"-off");
+        const auto saved=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(saved).string())+")");
+        auto oracle=rows(db,expected);std::sort(actual.begin(),actual.end());std::sort(oracle.begin(),oracle.end());
+        check(actual==oracle,"row-group split changed result bag/NULLs/repeated file semantics");
+    }
+    // Missing footer hints and an actual file_row_number column preserve whole-file plans.
+    NativePlanningOptions options;options.source_partition_bytes=1;
+    const auto whole_file = [&](const TableDefinition &value) {
+        auto plan=compile_native_query(test::scan_query_fixture("split",value),{{"split",value}},3,options);
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+            if(!in.producer)check(!in.range,"ineligible metadata invented source ranges");
+        return plan;
+    };
+    table.file_row_groups.clear();(void)whole_file(table);
+    table=discover_parquet_table({file});table.file_statistics.clear();(void)whole_file(table);
+    table=discover_parquet_table({file});table.file_statistics.at(file.string()).rows_known=false;(void)whole_file(table);
+    const auto empty_file=root/"scan-empty-file.parquet";
+    db.query("COPY (SELECT 1::BIGINT k WHERE false) TO "+sql_string(empty_file.string())+" (FORMAT PARQUET)");
+    const auto empty=whole_file(discover_parquet_table({empty_file}));
+    test::RegisteredCoordinator empty_coordinator(root/"source-row-groups-empty",{first.endpoint(),second.endpoint()});
+    check(rows(db,"SELECT * FROM read_parquet("+sql_string(empty_coordinator.execute(empty).string())+")").empty(),
+        "zero-row Parquet source invented rows");
+    table=discover_parquet_table({file});table.file_row_groups.at(file.string())[1].row_start++;
+    bool rejected=false;try{(void)compile_native_query(test::scan_query_fixture("split",table),{{"split",table}},3,options);}
+    catch(const std::exception &){rejected=true;}check(rejected,"malformed row-group metadata became fallback");
+    const auto conflict=root/"scan-row-number-name.parquet";
+    db.query("COPY (SELECT i AS FILE_ROW_NUMBER,i AS v FROM range(8192) t(i)) TO "+sql_string(conflict.string())+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+    table=discover_parquet_table({conflict});(void)whole_file(table);
+    table=discover_parquet_table({file});++table.file_statistics.at(file.string()).rows;
+    rejected=false;try{(void)compile_native_query(test::scan_query_fixture("split",table),{{"split",table}},3,options);}
+    catch(const std::exception &){rejected=true;}check(rejected,"fixed row-count mismatch was ignored");
+}
+
 void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
+    verify_source_split_combination_budgets();
+    verify_row_group_source_execution(root,first,second,db);
     verify_composite_window_execution(root,first,second,db);
     verify_composite_distinct_execution(root,first,second,db);
     verify_composite_ordered_distinct_execution(root,first,second,db);

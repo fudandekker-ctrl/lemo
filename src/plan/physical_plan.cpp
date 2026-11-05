@@ -237,9 +237,18 @@ DraftPhysicalPlan::DraftPhysicalPlan(PlanIdentity identity, SessionId session) :
 void DraftPhysicalPlan::add_source(FixedSource source) {
     require(bool(source.id) && !source.identity.empty(), "invalid fixed source identity");
     require(source.empty ? source.ranges.empty() : !source.ranges.empty(), "incomplete fixed source domain");
+    size_t row_groups = 0;
     for (const auto &range : source.ranges) {
         require(!range.location.empty(), "empty fixed source location");
         if (range.rows) require(range.rows->begin < range.rows->end, "invalid fixed source row range");
+        auto position = range.rows ? range.rows->begin : 0;
+        for (const auto &group : range.row_groups) {
+            require(++row_groups <= 100000 && group.rows.begin == position &&
+                group.rows.end > position && group.rows.end <= uint64_t(INT64_MAX), "invalid fixed row-group coverage/budget");
+            position = group.rows.end;
+        }
+        require(range.row_groups.empty() || !range.rows || position == range.rows->end,
+            "fixed row-group tail differs from source domain");
     }
     const auto id = source.id;
     require(plan_.sources_.emplace(id, std::move(source)).second, "duplicate SourceId");
