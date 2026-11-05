@@ -10,7 +10,9 @@
 
 普通 gRPC 消息上限为 8 MiB 加 1 KiB；角色可有更小上限。队列/配额耗尽使用 RESOURCE_EXHAUSTED，传输不可达、deadline 和取消仍按结果未知处理。应用错误使用结构化状态：Catalog 的 ABORTED 表示确定版本冲突，ALREADY_EXISTS 表示其他冲突；元信息客户端把 INVALID_ARGUMENT、ALREADY_EXISTS、NOT_FOUND、DATA_LOSS、FAILED_PRECONDITION、UNIMPLEMENTED、PERMISSION_DENIED 分别映射到原领域错误。Worker 客户端把进程代不符及 Attempt 不存在保持为 NetworkError，供原调度核对处理。Query 执行及消费错误的 SQLSTATE 在类型化响应中表达，不从消息文本猜测。
 
-`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
+`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。客户端在目标目录独占创建本次私有 `.cspark-download-<token>` 文件，完整取得并确认 stream OK、关闭文件后，用同目录硬链接原子发布且不覆盖现有目标，再移除私有暂存名；不承诺掉电持久化。目标预检不代替发布时的原子冲突检查，悬空符号链接同样属于已存在的目标。竞争、取消及失败只清理本次暂存文件，不截断、删除或接管其他下载及遗留 `.download` 路径；本地文件错误不改写为远端网络错误。发布成功后的暂存删除失败仍可能留下完整目标，不能因错误就删除目标。
+
+独占创建依据固定 DuckDB v2.0.0 `local_file_system.cpp::OpenFile` 的 `O_EXCL` 及 `test_file_system.cpp` 的 `exclusive create fails when the file exists`：冲突必须保留原内容。采用这一文件所有权约束，并沿用项目不可变发布的 no-replace 原则；transport 直接使用 POSIX 创建/写入和同目录硬链接，不链接 DuckDB 或 storage，不迁移引擎文件系统。`transport_rpc` 覆盖下载期间出现目标、两个下载竞争同一目标、遗留暂存文件/链接、悬空目标链接及成功/取消/失败后的私有暂存回收；未运行上游测试。
 
 RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关、异步 Task 通知关联及时间解释见[性能计量](../../testing/benchmarking.md#rpc-边界追踪)。文件发布者 LogContext 和 RemoteTask.log_context 仍为可选诊断纯值，不参与 Download 授权、读者计数、租约、撤销或规范请求身份。`TaskStatusUpdate.trace_parent` 仅为提交 RPC 上下文的可选关联，旧缺省值有效。Worker 内部 Timings/AttemptTimings RPC 已移除；QueryObservation 的旧计时字段 10/12 保留编号和名称，不再输出。
 
