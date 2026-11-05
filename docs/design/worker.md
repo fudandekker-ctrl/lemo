@@ -198,8 +198,12 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
 | <a id="writer-output-budget"></a>Writer 与外围资源缺少统一额度（未实现目标；待讨论） | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。候选输出、合并复制和 URI I/O 尚无统一外围额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 先界定输入暂存、DuckDB 管理内存、输出磁盘及外围缓冲的计量和负责者，再选择高桶数、宽行、并发及取消回收验证；不直接承诺进程硬隔离 |
-| 成功发布后的跨层清理交互（证据缺口；部分验证） | `server.cpp::execute` 在发布 artifact 后调用 `succeed_locked`；执行局部对象退出后，工作线程才调用 `execution_exited_locked` 并通知接纳。物理执行退出与 artifact 删除完成分别判断。`task_runtime_contracts` 直接覆盖单槽接纳：成功但未退出时允许相同 Attempt 重放、拒绝新任务；关闭查询仍保留成功状态和执行槽位；退出后允许新查询接纳，待清理 artifact 与原回执继续保留 | 仍需观察慢文件系统、输入删除失败及查询关闭下的完整执行线程、状态通知和清理交互；直接状态转换测试不证明这些并发路径的时延或活性 |
+| <a id="publication-cleanup-evidence"></a>成功发布后的跨层清理交互（证据缺口；部分验证） | `server.cpp::execute` 在发布 artifact 后调用 `succeed_locked`；执行局部对象退出后，工作线程才调用 `execution_exited_locked` 并通知接纳。物理执行退出与 artifact 删除完成分别判断。`task_runtime_contracts` 直接覆盖单槽接纳：成功但未退出时允许相同 Attempt 重放、拒绝新任务；关闭查询仍保留成功状态和执行槽位；退出后允许新查询接纳，待清理 artifact 与原回执继续保留 | 仍需观察慢文件系统、输入删除失败及查询关闭下的完整执行线程、状态通知和清理交互；直接状态转换测试不证明这些并发路径的时延或活性 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
+
+D2局部静态补证（`f44d239b`）：`fragment_execution.cpp::execute_fragment` 完成所有端口Writer后才返回；`task_execution.cpp` 校验完整布局、写manifest、检查停止后rename候选目录。`ArtifactLifecycle::publish_locked` 交整批对象给 `NetworkServer::publish_segments`，后者在登记前校验全部路径、区间、重复key及已有key，再锁内merge；`server.cpp::execute` 在Worker状态锁内检查取消、登记产物并设置成功，物理执行退出另由 `execution_exited_locked` 确认。普通产物清理受元信息读者及transport读者保护，删除失败不提前归还暂存额度。这些反证不支持“某端口失败仍发布部分成功”或“成功即执行资源已退出”的推断。
+
+已读 `tests/transport/rpc_test.cpp` 的批量冲突、缺失文件和重复key拒绝断言，以及 `tests/worker/artifact_lifecycle_contracts.cpp` 的多读者保护、独立结果持有和传输排空断言，未运行。它们不替代完整Worker下后端端口finish失败、候选rename后取消、批量登记失败和删除失败的组合交错；原证据缺口继续保留，影响等级待定，不登记成已发生错算或数据丢失。最小下一步是按这些窗口选择端到端故障取证，不能只以局部状态转换通过关闭本项。
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 

@@ -112,5 +112,8 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 - 分类：静态风险；状态：待核实；主 owner：内部事务，计算层只承担既有选中输出交接。 在 `4bada02f` 再次静态核对 `prepare/seal_locked` 与交接入口，未运行崩溃/清理测试；不改变前述条件风险的分类。
 - 触发与依据：`prepare` 持久化 operation 和临时源路径，`seal_locked` 才逐文件发布事务拥有的数据。两者之间崩溃或 seal 部分失败时，若未复制的源随查询/旧会话清理而消失，Prepared 操作可能无法继续完成。
-- 现有保护与边界：已发布持久副本可在恢复时复用；缺少副本和原输入时明确拒绝，不重跑计算。已提交数据受原持久回执及引用保护，尚未确认本项导致已提交数据损坏。未复核所有调用方清理时序，不能把条件风险写成必现泄漏或损坏。
+- 现有保护与边界：已发布持久副本可在恢复时复用；缺少副本和原输入时明确拒绝，不重跑计算。已提交数据受原持久回执及引用保护，尚未确认本项导致已提交数据损坏。已补核正常Query release和消费过期的目录清理路径；其余调用方与崩溃交错未穷尽，不能写成必现泄漏或损坏。
+- 交接补证（`f44d239b`，E3局部静态核查）：`Coordinator::finish_table` 将选中输出复制到查询目录的 `table-output`，仅设置进程内交接标记；`cluster.cpp` 的写入 publication 回调顺序调用 `tx.prepare→tx.seal→tx.commit`，异常按原 operation 报未确认。`QueryService::release` 在执行终态后删除 `root/query_id`，消费过期也走该释放路径。因此 seal 在全部持久副本形成前失败、且随后发生 Query release/过期清理时，未复制源有具体的删除路径；不是仅凭崩溃推测源会丢失。原 operation、已确认持久副本及 Catalog 证据不由该目录清理删除。
+- 性质与影响：生命周期设计/实现归因仍待讨论，影响为恢复可用性；若未复制源被清理导致该次操作无法 resume，条件影响可按 S2 评估，实际频率及规模待定。未确认已提交数据损坏或重复写入，不评为 S0/S1 数据损失。
+- 反证与证据界限：`InternalTransaction::commit` 优先查询原 operation 的持久提交回执，只有明确版本冲突才做有限 append refresh；`reclaim` 要求确认 Aborted 并核对所属目录和指纹。`tests/transaction/internal_test.cpp` 有 prepare后删除源、commit拒绝再abort的断言，以及prepare-only不被当作已发布回收的断言；本次只读，未运行。尚未核对全部Catalog底层原子性、真实RPC丢回复交错或跨进程清理实验，E3不标为全面完成。
 - 最小下一步与验证：核对临时源清理和恢复调用链，再确定事务接管时点、无法继续时的确认/放弃/回收责任；覆盖 prepare 后退出、部分复制失败、原源缺失和显式放弃。不能通过无限保留计算会话解决，也不能将提交未知当作可回滚。

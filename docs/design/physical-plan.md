@@ -1264,3 +1264,13 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 ### 普通复合组键的 Hash 沿用
 
 普通分组Complete/Partial/Merge/Final保留已满足完整有序组键、全部键可见的输入普通Hash；Partial在未知输入或键序/类型/比较域不匹配时保持Unknown。全局无组聚合仍Single，GroupingSets不借用普通组证明。完整分布事实与可选省Exchange选择分开，普通分组聚合可作为同元组消费者。旧单键54/56证明保持原合同，复合元组使用[格式62/Task73](../reference/protocols/task.md#task73复合聚合分布证明)。状态计算、内存和spill继续归DuckDB，未新增阶段或计算中间编码。
+
+<a id="union-shared-domain-traversal"></a>
+### Union 共享分区判断的重复遍历风险
+
+- 分类：静态风险；状态：待核实；主 owner：物理分区展开。B3局部静态核查基线 `f44d239b`。性质为规划实现/性能，实际影响等级待定；未确认错算或实测规划退化。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
+- 依据：`src/plan/physical_rdd.cpp::shared_union_partition_domain` 的局部递归 `shared` 对父子partition向量相同的输入继续搜索，没有按OutputRef记忆访问结果。若无SharedBoundary命中、又存在多条窄依赖路径汇合到同一上游子图，则该子图按路径重复遍历；depth>128只约束单条路径，不是总访问预算。Union各输入及图校验还可能重复调用该判断。此处不同于运行期多查询offers重建成本，不复用其问题身份。
+- 反证与可达性：Exchange和已拼接Union会截断搜索，SharedBoundary命中提前返回；普通链是线性遍历。生产共享CTE可能直接经过SharedBoundary，因此不能凭一般DAG形状认定生产查询已触发。尚未构造受支持生产入口的汇合窄依赖样例，或测量访问次数/CPU；图容量上限也限制了独立节点规模。
+- 最小下一步：先核对原生lowering能否生成上述形态，再对相同节点数的链与汇合DAG独立计数，观察总访问是否随路径数明显放大；若生产始终被Exchange/SharedBoundary截断，则收窄或排除该风险。未授权时只列取证，不直接添加缓存或修改分区判定。
+
+B3本次其他覆盖：已读 `physical_partition_reads` 的Cartesian商/余数配对、Union偏移映射和缺席分支空读取，图验证对完整分区域及必要属性的核对；`physical_stages.cpp` 按原input port展开来源/父输出。`physical_contract_test.cpp::union_contract` 包含非连续父分区ID、跨分支隔离和篡改marker拒绝断言，仅静态阅读，未运行；不据此声明所有融合/复用/空输入组合验证完毕。

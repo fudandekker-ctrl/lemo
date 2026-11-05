@@ -28,11 +28,17 @@
 
 | 问题 | 唯一正文 |
 |---|---|
+| 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
+| 控制台结果与历史保留预算 | [控制台指南](../guides/deployment/console.md#console-result-retention-budget) |
+| Union 共享分区判断的重复遍历 | [物理分区展开](../design/physical-plan.md#union-shared-domain-traversal) |
+| Catalog 重载失败后的缓存完整性 | [元信息目录管理](../design/metadata.md#catalog-reload-failure-cache) |
+| Bind 后函数撤权的执行边界 | [函数准入](../reference/sql-foundations.md#function-acl-bind-execute) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
 | 扫描分区能力文档冲突 | [集群协议](../reference/protocols/cluster.md#scan-partition-documentation-drift) |
 | 扫描验证入口文档漂移 | [扫描规划](../reference/scan-planning.md#scan-verification-entry-drift) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
+| 输出发布与执行退出的跨层清理 | [Worker](../design/worker.md#publication-cleanup-evidence) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
 | 槽位均衡与计算成本差异 | [master 调度](../design/master.md#placement-bias) |
