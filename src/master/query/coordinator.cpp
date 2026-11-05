@@ -228,6 +228,17 @@ struct NetworkCoordinator::Impl {
         }
         LogRecord record("master", "coordinator", "INFO", "attempt_state");
         record.context(attempt_context(attempt)).field("state",state).field("message",detail);
+        if(attempt.failure) {
+            const auto &failure=*attempt.failure;
+            record.field("failure_category",task_failure_category_name(failure.category));
+            if(failure.input)record.field("failed_input",uint64_t(*failure.input));
+            if(failure.engine) {
+                const auto &engine=*failure.engine;
+                record.field("engine",engine.engine).field("engine_version",engine.version)
+                    .field("engine_phase",engine_error_phase_name(engine.phase));
+                if(engine.code)record.field("engine_error_code",uint64_t(*engine.code));
+            }
+        }
         log_task_field(record,attempt.identity);
         if(clock.started)record.field("started_ms", clock.started_ms);
         if(clock.finished_ms)record.field("finished_ms", clock.finished_ms).field("duration_ns", clock.duration_ns);

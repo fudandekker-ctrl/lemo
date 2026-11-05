@@ -52,6 +52,24 @@ Worker 每 Attempt 最多保留一个待确认的最新状态，sequence 非零�
 
 TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，通过 `SchedulingHooks.completed` 归还 Registry 中该完整身份的预留及旧活动占用；普通 `release` 仍只撤销预留，不证明远端终止。重复完成、未知 Attempt 和旧注册回执不能释放其他资源。输出验收、选中与成员租约不由这个资源回执决定。
 
+<a id="task-attempt-failure"></a>
+### Task/Attempt 状态与失败事实
+
+Worker.TaskStatus 的 RemoteStatus 只在失败态携带 TaskFailure，取消原因与成功 ResultManifest 独立；已移除旧 detail/failed_input 平铺字段，不保留并行失败模型。同步与 callback 客户端共用 protobuf 转换与组合校验，当前内部节点和工具须使用匹配构建。纯 C++ 消费者也须遵守以下合同：
+
+| state | 唯一允许的终态载荷 |
+|---|---|
+| queued / running | 无 result、failure 或 cancellation_reason |
+| succeeded | 必须有 result；无 failure 或 cancellation_reason |
+| failed | Execution 类别的 failure；无 result 或 cancellation_reason |
+| fetch_failed | Fetch 类别的 failure，必须有原 input 索引；无 result 或 cancellation_reason |
+| lost | Infrastructure 类别的 failure；无 result 或 cancellation_reason |
+| cancelled | 可有 cancellation_reason；无 result 或 failure |
+
+TaskFailure 保存类别及原始 message。只有 Fetch 可携带 input，索引须小于协议输入上限并由 master 对本 Task 输入域再次校验；只有 Execution 可携带 EngineDiagnostic。后者保留 engine、version、Prepare/Pending/Execute/Fetch 阶段及可选数值 code，不将缺失值补成零，不按消息推断类型。未知类别/阶段、失败态缺少对象、类别与 state 矛盾或结果/失败/取消载荷混用均拒绝。引擎码是带引擎和版本域的诊断，不是通用 Task 类别或 retryable 标志。
+
+TaskRuntime 在原 Worker 状态锁内裁决失败与先行取消，完整对象跟随回执、日志和 TaskStatus；状态通知仍只携带观察序号、身份和 state。master 保留失败事实用于 Attempt 历史/日志与失败事件，重试、预算及上游修复继续由既有调度规则决定。此接口不承诺 Query/PG SQLSTATE 或业务表恢复语义。
+
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 忽略已安装序号及更早的活动/预算快照。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
 WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 40 / Remote 9 和 DuckDB 2.0.0 hash 语义；Remote 9 在完整 Exchange 摘要上增加广播对象身份/版本交接。消息版本不是调度或存储权威。

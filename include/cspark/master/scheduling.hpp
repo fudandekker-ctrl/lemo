@@ -23,8 +23,8 @@ struct StageExecutionIdentity {
     uint64_t round = 0;
 };
 enum class TaskFailureKind { None, TaskError, ExecutorLost, FetchFailed, Cancelled, InvalidResult };
-// The current Worker protocol reports generic SQL/input errors as permanent.
-// Do not infer retryability from error text; infrastructure loss is retryable.
+// Master treats Execution failures as permanent TaskError; infrastructure loss
+// is retryable. Engine codes/messages are diagnostics, never retry policy.
 struct TaskFailureReason {
     TaskFailureKind kind = TaskFailureKind::None;
     bool counts_towards_task_failures() const { return kind == TaskFailureKind::TaskError; }
@@ -40,6 +40,7 @@ struct TaskSetEvent {
     std::string detail;
     std::optional<RemoteTask> failed_task;
     std::optional<uint32_t> failed_input;
+    std::optional<TaskFailure> failure;
 };
 
 struct RemoteAttempt {
@@ -49,6 +50,7 @@ struct RemoteAttempt {
     std::string detail;
     uint64_t stage_round = 0;
     std::string incarnation = {}, registration = {}, worker_id = {};
+    std::optional<TaskFailure> failure;
 };
 
 // One Query control turn owns a shared offer array and an index of locally

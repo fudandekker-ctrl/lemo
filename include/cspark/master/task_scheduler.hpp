@@ -99,7 +99,8 @@ private:
     void announce_pending();
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
-    void record(size_t index, const std::string &state, const std::string &detail = {});
+    void record(size_t index, const std::string &state, const std::string &detail = {},
+        std::optional<TaskFailure> failure = {});
     bool receive_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
     bool post_task_status(const SchedulingWorker &worker,const TaskStatusUpdate &update);
     void consume_task_status();

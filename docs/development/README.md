@@ -30,7 +30,6 @@
 |---|---|
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
-| RPC 错误类型贯通 | [Worker](../design/worker.md#native-error-type) |
 | Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
 | 小 TaskSet 放置偏向 | [master 调度](../design/master.md#placement-bias) |
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |

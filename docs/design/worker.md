@@ -193,18 +193,24 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 #### 执行路径问题与待验证项
 
-以下是当前源码限制和待验证风险，未据此认定已发生故障。Writer 额度在 `4bada02f` 静态复核；错误类型的执行器及 Worker 诊断边界、剩余 RPC 交接见下文。其余项不据此更新核对基线或运行验证状态。
+以下是当前源码限制和待验证风险，未据此认定已发生故障。Writer 额度在 `4bada02f` 静态复核；任务失败事实、执行器诊断及 RPC 交接见下文。其余项不据此更新核对基线或运行验证状态。
 
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
 | <a id="writer-output-budget"></a>Writer 与外围资源缺少统一额度（未实现目标；待讨论） | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。候选输出、合并复制和 URI I/O 尚无统一外围额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 先界定输入暂存、DuckDB 管理内存、输出磁盘及外围缓冲的计量和负责者，再选择高桶数、宽行、并发及取消回收验证；不直接承诺进程硬隔离 |
 | 成功与本地退出存在时间差 | `server.cpp::execute` 在发布 artifact 后调用 `succeed_locked`；执行局部对象退出后，工作线程才调用 `execution_exited_locked` 并通知接纳。物理执行退出与 artifact 删除完成分别判断；普通接纳仍受活动/排队计数约束 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
-| <a id="native-error-type"></a>RPC 错误类型未贯通（未实现目标：结构化诊断；待讨论） | [native_plan.cpp](../../src/executor/native_plan.cpp) 在 Prepare/Pending/Fetch 保留内核提供的可选 type；[WorkerServer](../../src/worker/server.cpp) 将原生阶段和可选类型保留在 Attempt 诊断字段，并写入终止事件；RPC 仍只保存 Failed/detail。剩余缺口在 RPC 交接，不是 SQL 错算 | 核对公共错误模型及 RPC 消费者，讨论最小协议范围；验证类型、阶段和取消的跨层传递，禁止按消息文本推导自动重试 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
 
-原生执行器保留错误原文和失败阶段，通过 `QueryResult`/`QueryResultStream::GetErrorType` 或 `ErrorData` 取得内核类型；普通 C++ 适配错误及内核未知类型保持未设置，主动取消仍抛 `Cancelled`。类型数值映射对照固定 DuckDB v2.0.0 的 `common/exception.hpp`、`duckdb.h` 和 `main/capi/v1/helper-c.cpp::ErrorTypeToC`；采用其既有映射，不链接私有 C API helper。异常解码、流式错误和连接释放依据 `common/error_data.cpp`、`main/query_result_stream.cpp`，并阅读 `test/api/test_pending_query.cpp` 的绑定/流式执行错误及连接复用断言；未运行上游测试。本项目 [native_plan_test](../../tests/executor/native_plan_test.cpp) 覆盖 Prepare/Pending/Fetch 类型、原文、无类型适配异常、取消优先及出错后连接复用；Worker 的两条终止日志出口共用 Attempt 回执的 `duckdb_phase` 和可选 `duckdb_error_type`，并沿原 `error_reported` 标记只记录一次；普通错误不虚构类型，取消不附加原生错误字段。这些诊断不参与状态裁决、重试或 RPC 分类，不证明 RPC 已贯通。
+原生执行器保留错误原文和失败阶段，通过 `QueryResult`/`QueryResultStream::GetErrorType` 或 `ErrorData` 取得内核类型；普通 C++ 适配错误及内核未知类型保持未设置，主动取消仍抛 `Cancelled`。类型数值映射对照固定 DuckDB v2.0.0 的 `common/exception.hpp`、`duckdb.h` 和 `main/capi/v1/helper-c.cpp::ErrorTypeToC`；采用其既有映射，不链接私有 C API helper。异常解码、流式错误和连接释放依据 `common/error_data.cpp`、`main/query_result_stream.cpp`，并阅读 `test/api/test_pending_query.cpp` 的绑定/流式执行错误及连接复用断言；未运行上游测试。本项目 [native_plan_test](../../tests/executor/native_plan_test.cpp) 覆盖 Prepare/Pending/Fetch 类型、原文、无类型适配异常、取消优先及出错后连接复用；Worker、TaskStatus RPC 与 master 的 Attempt 历史和终止事件使用下面的同一失败对象；日志不再单独保存 DuckDB 字段。
+
+<a id="native-error-type"></a>
+TaskRuntime 在原状态锁内唯一保存 `TaskFailure`：类别为 Execution、Fetch 或 Infrastructure，携带原始消息；Fetch 必须携带原输入索引，Execution 可携带引擎名称/版本、阶段及可选原生错误码。普通执行异常不虚构引擎诊断，错误码不代替任务类别。两条终止日志出口共用该回执和 `error_reported`，TaskStatus 的同步/异步客户端及 master 消费同一对象，不分别拼装错误事实。字段与非法组合拒绝统一见[状态与失败协议](../reference/protocols/cluster.md#task-attempt-failure)。
+
+取消是独立终态：若取消已先裁决，执行退出异常只作为取消原因，不携带失败对象或 Fetch 索引；终态重放保持原分类与消息。成功状态有 ResultManifest 且无失败/取消原因，排队/运行无终态载荷；失败与结果不能共存。Worker 不发送 retryable 或失败预算决策，master 保持既有 Execution→永久 TaskError、Fetch→依赖修复、Infrastructure→Attempt 丢失处理，原预算与围栏不变。
+
+该分层对照 Spark v4.0.1 `TaskEndReason.scala` 的 ExceptionFailure、FetchFailed、ExecutorLostFailure、TaskKilled，以及 `TaskSetManagerSuite` 的异常失败、Fetch/ExecutorLost/TaskKilled 分类场景：采用失败事实与原生异常诊断分层、取消独立的边界，不复制 JVM Throwable、堆栈序列化或 Spark 异常重试策略。未运行上游套件。本项目协议拒绝、Worker 回执、真实同步/异步 RPC、master 终态分类和网络恢复分别由 task_protocol、worker_node、native_fragment_network、master_control 及 network/scheduler 专项观察；运行证据按最终交付报告解释，不外推 PG SQLSTATE 或表提交恢复。
 
 查询/注册退役及结果租约清理先在状态锁内撤销 artifact 读取资格，再非阻塞尝试取得独立清理互斥量；繁忙时保留记录并返回 draining 或交维护线程重试。持有清理资格时释放 Worker 状态锁进行文件删除及广播副本回收，成功后重新加锁删除去重记录、归还额度；删除失败仍保留记录和额度。任务 active、元信息读者和传输读者退出条件不变。扫描结果租约的候选期限须在每次实际清理前复核，避免锁外删除其他文件期间误清理已续租对象。广播缓存也在锁内标记删除、锁外做 I/O；删除中的同键获取回退私有下载，不复用其路径。
 

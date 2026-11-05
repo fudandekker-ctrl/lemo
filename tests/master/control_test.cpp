@@ -173,7 +173,7 @@ public:
             (!launched.count(30) || !launched.count(35))) return {"running",1,{},{},{}};
         if (fetch_failure && (stage == 30 || (stage == 35 && !completed_shared)) && identity.attempt_id == 0) {
             failure_seen = true; active.erase(stage);
-            return {"fetch_failed", 1, "test input loss", {}, 0};
+            return {"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"test input loss",0,{}},{},{}};
         }
         active.erase(stage);
         ResultManifest result{identity, {{0, fs::path("/objects") / (remote_task_key(identity) + "-port-0-part-0"), 1, 100}}};
@@ -531,8 +531,8 @@ public:
         if (id.stage_id==1 && !id.attempt_id && id.task_id==1 && !cancelled)return {"running",1,{},{},{}};
         active.erase(remote_task_key(id));
         if (!id.attempt_id && id.task_id == 0)
-            return executor_loss ? RemoteStatus{"lost",1,"test Executor loss",{}, {}} :
-                RemoteStatus{"fetch_failed",1,"test input loss",{},0};
+            return executor_loss ? RemoteStatus{"lost",1,TaskFailure{TaskFailureCategory::Infrastructure,"test Executor loss",{},{}},{},{}} :
+                RemoteStatus{"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"test input loss",0,{}},{},{}};
         ResultManifest result{id, {{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}};
         if (malformed) result.identity.task_id = 999;
         return {"succeeded",1,{},result,{}};
@@ -794,7 +794,7 @@ public:
     }
     std::future<RemoteStatus> status_async(size_t, const TaskIdentity &id,std::function<void()> done) override {
         std::promise<RemoteStatus> promise;auto future=promise.get_future();
-        if(id.task_id==0 && gate->entered)promise.set_value({"fetch_failed",1,"forced input loss",{},0});
+        if(id.task_id==0 && gate->entered)promise.set_value({"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"forced input loss",0,{}},{},{}});
         else promise.set_value({"running",1,{},{},{}});
         if(done)done();return future;
     }
@@ -1694,6 +1694,25 @@ void completed_readiness(const fs::path &root) {
     for (unsigned turn = 0; turn < 5 && events.empty(); ++turn) events = query.poll();
     check(events.size() == 1 && events[0].kind == TaskSetEventKind::Completed && pending == 0,
         "completed TaskSet retained pending summary");
+    struct LostBackend final : AsyncBackend {
+        RemoteStatus status(size_t,const TaskIdentity &) override {
+            return {"lost",1,TaskFailure{TaskFailureCategory::Infrastructure,"original infrastructure failure",{},{}},{},{}};
+        }
+    };
+    NetworkOptions options;options.max_attempts=1;
+    auto lost=query_owner.create_query("failure-exhaustion",options,{},cspark::test::with_dispatch(callbacks),std::make_unique<LostBackend>());
+    lost->initialize();lost->submit_tasks({1,1},{simulated_task("failure-exhaustion",1,0)});
+    events.clear();const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(events.empty()) {
+        events=lost->poll();
+        check(std::chrono::steady_clock::now()<deadline,"infrastructure failure did not exhaust its Attempt budget");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(events.size()==1 && events[0].kind==TaskSetEventKind::Failed &&
+        events[0].reason.kind==TaskFailureKind::ExecutorLost && events[0].failure &&
+        events[0].failure->category==TaskFailureCategory::Infrastructure &&
+        events[0].failure->message=="original infrastructure failure",
+        "Attempt exhaustion lost structured infrastructure failure or changed retry category");
 }
 void detached_readiness(const fs::path &root) {
     TaskSchedulerImpl owner;
@@ -1909,7 +1928,7 @@ public:
     RemoteStatus status(size_t worker, const TaskIdentity &id) override {
         if(!id.attempt_id && id.task_id==1) {
             if(!gate.entered.load())return {"running",1,{},{},{}};
-            return {"fetch_failed",1,"test sibling input loss",{},0};
+            return {"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"test sibling input loss",0,{}},{},{}};
         }
         return AsyncBackend::status(worker,id);
     }
@@ -2182,7 +2201,7 @@ void pushed_task_status(const fs::path &root) {
     check(query->poll().empty() && remote->reads==2,"late finished notification recreated a TaskSet");
 
     phase="failure dispatch";query->submit_tasks({2,1},{task(2,0),task(2,1)});wait([&]{return remote->submits==4;});
-    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(2,0).spec.identity)]={"fetch_failed",1,"fixture missing input",{},0};}
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(2,0).spec.identity)]={"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"fixture missing input",0,{}},{},{}};}
     owner.status_updates(worker,{{7,task(2,0).spec.identity,"fetch_failed"}});
     phase="fetch failure";check(event().kind==TaskSetEventKind::FetchFailed,"pushed fetch failure lost Stage semantics");
     wait([&]{return remote->cancels==1;});
@@ -2204,11 +2223,22 @@ void pushed_task_status(const fs::path &root) {
     owner.status_updates(replacement,{{1,retry,"succeeded"}});
     const auto done=event();check(done.kind==TaskSetEventKind::Completed && done.results[0].identity.attempt_id==1 && remote->reads==4 && released==5,"replacement notification lost Attempt fence");
     phase="permanent task failure";query->submit_tasks({4,1},{task(4,0)});wait([&]{return remote->submits==7;});
-    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(4,0).spec.identity)]={"failed",1,"fixture SQL error",{},{}};}
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(4,0).spec.identity)]={"failed",1,TaskFailure{TaskFailureCategory::Execution,"fixture SQL error",{},EngineDiagnostic{"duckdb","v2.0.0",EngineErrorPhase::Fetch,2}},{},{}};}
     owner.status_updates(replacement,{{2,task(4,0).spec.identity,"failed"}});
     const auto failed=event();check(failed.kind==TaskSetEventKind::Failed && failed.reason.kind==TaskFailureKind::TaskError && remote->reads==5 && released==6,"pushed TaskError changed retry/resource classification");
+    check(failed.failure && failed.failure->engine && failed.failure->engine->code==2 &&
+        failed.failure->category==TaskFailureCategory::Execution,"master discarded structured task failure");
+    {
+        auto lock=query->lock_state();
+        const auto &attempts=query->attempts();
+        const auto found=std::find_if(attempts.begin(),attempts.end(),[&](const auto &attempt) {
+            return attempt.identity==task(4,0).spec.identity;
+        });
+        check(found!=attempts.end() && found->failure && found->failure->engine && found->failure->engine->code==2,
+            "master attempt history lost engine diagnostic");
+    }
     phase="terminal cancellation";query->submit_tasks({5,1},{task(5,0)});wait([&]{return remote->submits==8;});
-    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(5,0).spec.identity)]={"cancelled",1,"fixture cancellation",{},{}};}
+    {std::lock_guard<std::mutex> lock(remote->reply_mutex);remote->replies[remote_task_key(task(5,0).spec.identity)]={"cancelled",1,{}, {},"fixture cancellation"};}
     owner.status_updates(replacement,{{3,task(5,0).spec.identity,"cancelled"}});
     const auto cancelled=event();check(cancelled.kind==TaskSetEventKind::Failed && cancelled.reason.kind==TaskFailureKind::Cancelled && remote->reads==6 && released==7,"pushed cancellation changed Task failure semantics");
     phase="contradictory terminal notice";query->submit_tasks({6,1},{task(6,0)});wait([&]{return remote->submits==9;});

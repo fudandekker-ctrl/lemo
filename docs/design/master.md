@@ -263,7 +263,7 @@ Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是�
 
 Stage 执行轮次由 DAGScheduler 的查询内存 Stage 记录分配并原样关联 TaskSet 及其完成/失败事件；单个 Task 的 Attempt 编号跨轮次保持单调。失效 TaskSet 即使仍有在途任务，也不能选择迟到输出或完成新轮次；资源只有确认终止后释放，无法确认时保留占用可能性。旧轮次只退役自身 TaskSet 与在途 Attempt，pending 摘要按 Stage 轮次核对，不能删除新轮次的就绪资格。节点重启/注册代次围栏与 Stage 轮次围栏共同生效，不互相替代。
 
-错误是否重试、是否计入任务失败次数和兼容性总 Attempt 上限分别表达；Worker 协议无法区分的通用 SQL/输入错误保持永久错误，不按诊断文本推断可恢复性。取消或终态停止新的接纳、派发与重试，所有在途处理遵守同一取消围栏。
+错误是否重试、是否计入任务失败次数和兼容性总 Attempt 上限分别表达；TaskFailure 的 Execution 类别仍按永久 TaskError 处理，Fetch 保持依赖修复，Infrastructure 保持 Attempt 丢失处理；可选引擎诊断仅用于观测，不按原生错误码或诊断文本推断可恢复性。取消或终态停止新的接纳、派发与重试，所有在途处理遵守同一取消围栏。
 
 
 ## 任务分配
@@ -441,11 +441,13 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | 根目录 `logs/scheduling.log` / TaskScheduler 接口 | `dispatch`；sequence、ticket、request_id、query_id、Task/Attempt、Worker、wait_ns |
 | `materializations.log` / StageOutputTracker | `materializations_opened/closed`、`materialization_ready/invalidated`；Query、Stage、generation 及原统计；`statistics` 是保留原统计编码的转义字符串，外层每条事件仍为一行 JSON |
 | `cleanup.log` / Coordinator | 远端结果保留/清理未确认、Worker close/资源清理、本地文件清理；保留原状态、路径、Worker 和错误 |
-| 根目录 `logs/worker.log` / WorkerServer | `attempt_diagnostic`；attempt_key、phase、原错误；原生执行失败附带 duckdb_phase 及内核可提供的数值 duckdb_error_type，取消和普通错误不虚构这些字段；写文件失败的 `diagnostic_write_failed` 输出到进程日志 |
+| 根目录 `logs/worker.log` / WorkerServer | `attempt_diagnostic`；attempt_key、phase、原错误；失败对象投影为 failure_category 及原输入身份；有引擎诊断时附带 engine、engine_version、engine_phase 和可选 engine_error_code，取消不携带失败对象；写文件失败的 `diagnostic_write_failed` 输出到进程日志 |
 | master 进程日志 | AQE、计时、统计及失败快照导出错误，查询清理未确认；在实际持有时同时记录 master_session/request_id/query_id/cursor_id |
 | Worker 进程日志 | 候选输出发布、HDFS 请求汇总及低层文件清理失败；保留原 Task、路径、计数与错误 |
 | transport 进程日志 | 由统一 `CSPARK_QUERY_TRACE=1` 启用的 `artifact_stream_phase`；endpoint、incarnation、key、phase、steady_ms |
 | transaction / CLI / metadata 进程日志 | 提交计时导出失败、命令失败与服务入口失败；退出码和提交权威保持 |
+
+TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失败事件中，Coordinator 的 `attempt_state` 日志从同一对象投影类别、输入身份和引擎诊断；原消息仍作为展示文本，不能成为第二份分类依据。TaskStatusUpdates 只通知状态，完整结果/失败仍在终态后取得；通知不新增选择或重试权威。
 
 ### 身份作用域与显式传递
 

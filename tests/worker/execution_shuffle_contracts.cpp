@@ -29,8 +29,8 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
     for(;;) {
         const auto status=client.status(worker.incarnation(),task.spec.identity);
         if(terminal_task_status(status.state)) {
-            require(status.state=="fetch_failed" && status.failed_input==0 && !status.result &&
-                status.detail.find("digest differs from selected output")!=std::string::npos,
+            require(status.state=="fetch_failed" && status.failed_input()==0 && !status.result &&
+                status.detail().find("digest differs from selected output")!=std::string::npos,
                 "ordinary Shuffle accepted same-length corrupt data or lost FetchFailed identity");break;
         }
         require(std::chrono::steady_clock::now()<deadline,"Shuffle digest failure did not finish");std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -54,8 +54,8 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
         for(;;) {
             const auto status=client.status(worker.incarnation(),task.spec.identity);
             if(terminal_task_status(status.state)) {
-                if(status.state!=expected)throw std::runtime_error("Worker broadcast attempt "+std::to_string(attempt)+" expected "+expected+" got "+status.state+": "+status.detail);
-                if(status.state=="fetch_failed")require(status.failed_input==0,"broadcast failure lost original input");
+                if(status.state!=expected)throw std::runtime_error("Worker broadcast attempt "+std::to_string(attempt)+" expected "+expected+" got "+status.state+": "+status.detail());
+                if(status.state=="fetch_failed")require(status.failed_input()==0,"broadcast failure lost original input");
                 break;
             }
             require(std::chrono::steady_clock::now()<until,"broadcast Worker task did not finish");
@@ -99,7 +99,7 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
             const auto status=client.status(worker.incarnation(),request.spec.identity);
             if(terminal_task_status(status.state)) {
                 require(status.state=="succeeded" && status.result.has_value(),
-                    ("same-Worker broadcast failed: "+status.detail).c_str());
+                    ("same-Worker broadcast failed: "+status.detail()).c_str());
                 return *status.result;
             }
             require(std::chrono::steady_clock::now()<limit,"same-Worker broadcast did not finish");

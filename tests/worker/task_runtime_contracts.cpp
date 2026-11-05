@@ -32,9 +32,9 @@ void task_runtime_contracts() {
     const auto cancel=runtime.cancel_locked(key);
     check(cancel.state=="accepted" && !cancel.queued && running->state()=="running" && runtime.active_locked().size()==1,
         "running cancellation released execution before unwind");
-    runtime.fail_locked(*running,TaskRuntime::Failure::FetchFailed,"bad input",3);
-    check(running->state()=="cancelled" && running->failed_input==3 && running->detail=="bad input",
-        "cancellation lost fetch identity or terminal outcome");
+    runtime.fail_locked(*running,{TaskFailureCategory::Fetch,"bad input",3,{}});
+    check(running->state()=="cancelled" && !running->failure && running->cancellation_reason=="bad input",
+        "cancellation retained failure facts or lost its original cause");
     runtime.execution_exited_locked(*running);
     check(runtime.active_locked().empty() && running->artifacts->cleanup_pending_locked() && runtime.receipts_locked().count(key),
         "execution exit discarded cleanup ownership or replay receipt");
@@ -95,7 +95,7 @@ void task_runtime_contracts() {
     generations.retire_registration_locked("replacement",[&](const auto &query) {check(query=="runtime","wrong retiring query");++retired;});
     check(retired==1 && old->cancelled() && old->registration_retired() && old->is_active(),
         "registration retirement forgot running execution");
-    generations.fail_locked(*old,TaskRuntime::Failure::Lost,"retired");generations.execution_exited_locked(*old);
+    generations.fail_locked(*old,{TaskFailureCategory::Infrastructure,"retired",{}, {}});generations.execution_exited_locked(*old);
     check(old->state()=="cancelled" && generations.active_locked().empty() && generations.receipts_locked().size()==1,
         "registration retirement discarded pending artifact cleanup");
     TaskRuntime stopping;

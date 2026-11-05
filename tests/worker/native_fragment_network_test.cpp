@@ -117,7 +117,7 @@ RemoteStatus await(const Worker &worker,const TaskIdentity &identity,bool runnin
 }
 ResultManifest success(const Worker &worker,const RemoteTask &request) {
     auto status=await(worker,request.spec.identity);
-    require(status.state=="succeeded" && status.result.has_value(),"native task failed: "+status.state+" "+status.detail);
+    require(status.state=="succeeded" && status.result.has_value(),"native task failed: "+status.state+" "+status.detail());
     validate_result_layout(request.spec,*status.result);
     require(status.executions==1,"native attempt executed more than once");
     return *status.result;
@@ -333,13 +333,13 @@ void run(const fs::path &executable,const fs::path &root) {
     require(diagnostics.find("\"registration\":")==std::string::npos,
         "standalone Worker claimed an unverified cluster registration");
     const auto preparation=diagnostic_line(second.root,bad.spec.identity);
-    require(preparation.find("\"duckdb_phase\":\"prepare\"")!=std::string::npos &&
-        preparation.find("\"duckdb_error_type\":"+std::to_string(DUCKDB_ERROR_SERIALIZATION))!=std::string::npos,
+    require(preparation.find("\"engine_phase\":\"prepare\"")!=std::string::npos &&
+        preparation.find("\"engine_error_code\":"+std::to_string(DUCKDB_ERROR_SERIALIZATION))!=std::string::npos,
         "Worker lost native deserialization phase/type");
     bad.log_context={"replayed-request",99}; // Advisory changes cannot make a duplicate a new execution.
     right.submit(second.incarnation,bad);
     const auto replayed=right.status(second.incarnation,bad.spec.identity);
-    require(replayed.state=="failed" && replayed.executions==1 && replayed.detail==failed.detail,
+    require(replayed.state=="failed" && replayed.executions==1 && replayed.detail()==failed.detail(),
         "cleanup lost terminal error or restarted a delayed duplicate");
     // Resource diagnostics can fail independently of output/storage writes.
     auto diagnostic_failure=produce;diagnostic_failure.spec.identity.stage_id=30;
@@ -373,13 +373,20 @@ void run(const fs::path &executable,const fs::path &root) {
     right.submit(second.incarnation,conversion);
     const auto converted=await(second,conversion.spec.identity);
     require(converted.state=="failed" && !converted.result,"native conversion error published output");
+    require(converted.failure && converted.failure->category==TaskFailureCategory::Execution && converted.failure->engine &&
+        converted.failure->engine->engine=="duckdb" && converted.failure->engine->version==DuckDBExecutor::version() &&
+        converted.failure->engine->phase==EngineErrorPhase::Fetch && converted.failure->engine->code==DUCKDB_ERROR_CONVERSION,
+        "Worker TaskStatus lost structured native error");
+    const auto asynchronous=right.status_async(second.incarnation,conversion.spec.identity,{}).get();
+    require(asynchronous.failure && asynchronous.failure->engine && asynchronous.failure->engine->code==converted.failure->engine->code &&
+        asynchronous.detail()==converted.detail(),"async TaskStatus changed structured failure");
     const auto typed=diagnostic_line(second.root,conversion.spec.identity);
-    require(typed.find("\"duckdb_phase\":\"fetch\"")!=std::string::npos &&
-        typed.find("\"duckdb_error_type\":"+std::to_string(DUCKDB_ERROR_CONVERSION))!=std::string::npos,
+    require(typed.find("\"engine_phase\":\"fetch\"")!=std::string::npos &&
+        typed.find("\"engine_error_code\":"+std::to_string(DUCKDB_ERROR_CONVERSION))!=std::string::npos,
         "Worker lost native conversion phase/type");
     right.submit(second.incarnation,conversion);
     const auto conversion_replay=right.status(second.incarnation,conversion.spec.identity);
-    require(conversion_replay.state=="failed" && conversion_replay.executions==1 && conversion_replay.detail==converted.detail,
+    require(conversion_replay.state=="failed" && conversion_replay.executions==1 && conversion_replay.detail()==converted.detail(),
         "structured diagnostic changed terminal replay");
     const auto reordered=root/"reordered.parquet";
     oracle.query("COPY (SELECT v,k,unused FROM read_parquet("+sql_string(a.string())+")) TO "+
@@ -389,9 +396,9 @@ void run(const fs::path &executable,const fs::path &root) {
     wrong_fields.files={{}};
     right.submit(second.incarnation,wrong_fields);
     const auto mismapped=await(second,wrong_fields.spec.identity);
-    require(mismapped.state=="failed" && !mismapped.result && mismapped.detail.find("physical schema mismatch")!=std::string::npos,
-        "same-type reordered field rejection mismatch: state="+mismapped.state+" detail="+mismapped.detail);
-    require(diagnostic_line(second.root,wrong_fields.spec.identity).find("duckdb_error_type")==std::string::npos,
+    require(mismapped.state=="failed" && !mismapped.result && mismapped.detail().find("physical schema mismatch")!=std::string::npos,
+        "same-type reordered field rejection mismatch: state="+mismapped.state+" detail="+mismapped.detail());
+    require(diagnostic_line(second.root,wrong_fields.spec.identity).find("engine_error_code")==std::string::npos,
         "adapter failure inherited the previous native engine error type");
     auto empty=produce;empty.spec.identity.stage_id=8;
     empty.spec.inputs={TaskInput{{},0,{},true}};empty.spec.input_ports={{1,{0}}};empty.files={RemoteFile{}};
@@ -463,8 +470,9 @@ void run(const fs::path &executable,const fs::path &root) {
     right.cancel(second.incarnation,cancelled.spec.identity);
     const auto stopped=await(second,cancelled.spec.identity);
     require(stopped.state=="cancelled" && !stopped.result,"cancelled native attempt published a result");
+    require(!stopped.failure,"cancelled TaskStatus carries engine failure");
     const auto cancellation_log=diagnostic_line(second.root,cancelled.spec.identity);
-    require(cancellation_log.find("duckdb_phase")==std::string::npos && cancellation_log.find("duckdb_error_type")==std::string::npos,
+    require(cancellation_log.find("engine_phase")==std::string::npos && cancellation_log.find("engine_error_code")==std::string::npos,
         "cancellation was diagnosed as a native engine failure");
     auto after=produce;after.spec.identity.stage_id=6;
     right.submit(second.incarnation,after);success(second,after);

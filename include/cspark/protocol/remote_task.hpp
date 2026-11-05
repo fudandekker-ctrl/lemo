@@ -100,15 +100,36 @@ RemoteTask decode_remote_task(const std::string &text);
 // quoting and parsing the entire TaskSpec again inside a Remote text envelope.
 RemoteTask make_remote_task_snapshot(RemoteTask task);
 
+enum class TaskFailureCategory { Execution = 1, Fetch = 2, Infrastructure = 3 };
+enum class EngineErrorPhase { Prepare = 1, Pending = 2, Execute = 3, Fetch = 4 };
+struct EngineDiagnostic {
+    std::string engine, version;
+    EngineErrorPhase phase = static_cast<EngineErrorPhase>(0);
+    std::optional<uint32_t> code;
+};
+// Immutable failure facts. Retry/failure-budget policy belongs to master.
+struct TaskFailure {
+    TaskFailureCategory category = static_cast<TaskFailureCategory>(0);
+    std::string message;
+    std::optional<uint32_t> input;
+    std::optional<EngineDiagnostic> engine;
+};
+void validate_task_failure(const TaskFailure &failure);
+const char *task_failure_category_name(TaskFailureCategory category);
+const char *engine_error_phase_name(EngineErrorPhase phase);
+
 struct RemoteStatus {
     std::string state;
     uint64_t executions = 0;
-    std::string detail;
+    std::optional<TaskFailure> failure;
     std::optional<ResultManifest> result;
-    std::optional<uint32_t> failed_input;
+    std::string cancellation_reason;
     // Same Worker observation order as inventory snapshots and status notices.
     uint64_t observation_sequence = 0;
+    const std::string &detail() const { return failure ? failure->message : cancellation_reason; }
+    std::optional<uint32_t> failed_input() const { return failure ? failure->input : std::nullopt; }
 };
+void validate_remote_status(const RemoteStatus &status);
 
 // Advisory, acknowledged state notification. Full results/errors are fetched
 // once after a terminal notice; this message never selects an Attempt.

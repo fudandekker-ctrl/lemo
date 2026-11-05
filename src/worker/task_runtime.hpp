@@ -22,11 +22,9 @@ struct AttemptReceipt {
     std::shared_ptr<AttemptArtifacts> artifacts;
     bool error_reported = false;
     bool is_active() const { return execution && execution->active; }
-    std::string detail;
-    // Diagnostic only: never controls Task state, retries or RPC classification.
-    std::optional<DuckDBQueryPhase> duckdb_phase;
-    std::optional<duckdb_error_type> duckdb_type;
-    std::optional<uint32_t> failed_input;
+    std::optional<TaskFailure> failure;
+    std::string cancellation_reason;
+    const std::string &detail() const {return failure ? failure->message : cancellation_reason;}
     std::string trace_parent;
     uint64_t resource_revision=1;
     const std::string &state() const {return state_;}
@@ -52,7 +50,6 @@ public:
         uint64_t resource_revision;
     };
     struct Accepted {Entry entry;bool inserted;};
-    enum class Failure {FetchFailed,Lost,Failed};
     struct Cancellation {std::string state;bool queued;};
     // The caller validates and canonically encodes the same owned request.
     Accepted admit_locked(RemoteTask request,std::string canonical,const Admission &,
@@ -64,7 +61,7 @@ public:
     Entry start_next_locked();
     void attach_executor_locked(AttemptReceipt &,std::shared_ptr<DuckDBExecutor>);
     void succeed_locked(AttemptReceipt &);
-    void fail_locked(AttemptReceipt &,Failure,const std::string &detail,std::optional<uint32_t> input = {});
+    void fail_locked(AttemptReceipt &,TaskFailure);
     void execution_exited_locked(AttemptReceipt &);
     void release_execution_locked(AttemptReceipt &);
     // Cleanup must first revoke transport reads, drain metadata readers and
