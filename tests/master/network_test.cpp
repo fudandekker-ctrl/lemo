@@ -242,6 +242,10 @@ cspark::NativeTaskFragment combined_fragment() {
 }
 
 void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
+    const auto storage=std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
+    check(storage && (std::string(storage)=="0" || std::string(storage)=="1"),
+        "recovery fixture requires explicit file (0) or managed spill (1) storage");
+    const bool managed=std::string(storage)=="1";
     fs::create_directories(root);
     cspark::DuckDBExecutor db((root/"spill").string());
     const auto a=root/"a.parquet", b=root/"b.parquet";
@@ -307,11 +311,9 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         if(!assigned)return assigned;
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {
             const auto key=cspark::remote_task_key({id.query_id,0,0,0});
-            const auto managed=std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
-            if(managed && std::string(managed)!="0") {
+            if(managed) {
                 // The managed recovery entry deliberately uses a sub-page
                 // memory budget: the selected block has only a spill copy.
-                check(std::string(managed)=="1","managed loss fixture requires deterministic disk residency");
                 const auto status=client.status(instance,{id.query_id,0,0,0});
                 check(bool(status.result),"producer result missing before managed block loss");
                 const auto hashes=client.output_hashes(instance,*status.result);

@@ -264,15 +264,11 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 最小下一步：保留参考列类型，对整数/精确数值按原类型比较，只对确有浮点语义的列使用具名容差；为 NaN/NULL 建立与行袋合同一致的规范化，再以这些拒绝/接纳探针验证比较器。当前仅记录并保留复现，未修改 helper 或引擎。
 
 <a id="legacy-recovery-storage-premise"></a>
-### 旧文件恢复夹具未固定输出后端
+### 恢复故障注入的存储前提
 
-分类：确认缺陷（测试注册/故障注入前提）；影响：S2，默认回归中的具名恢复场景不能到达预定故障；状态：待修复，L1。基线 `cd331011` 包含默认512MiB受管输出，未设置 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 时仍注册不带存储覆盖的 `network_concurrent_recovery`。
+`network_concurrent_recovery` 的注册命令显式设置 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0`，删除选中生产者的旧文件输出；`network_managed_recovery` 显式设置1，按选中摘要删除唯一spill。两者都在子进程启动前固定后端，不依赖未设置时的产品默认值或调用环境。夹具仅接受这两个明确配置，在创建Worker前拒绝其他/缺省配置，避免在错误介质上执行看似有效的故障注入。
 
-[`network_test.cpp::run_concurrent_recovery`](../../tests/master/network_test.cpp) 只用环境变量是否存在决定故障后端：未设置时删除旧的 `output/port-0-part-0.parquet`；受管模式则要求预算恰为1，删除已选 spill。Worker 的真实未设置默认值已是512MiB，因此旧文件不再存在。该差异是夹具假设失效，不是生产者输出丢失恢复失败。
-
-[默认配置实跑](../../runs/test-runner/20261105T181130Z-3b872d63/report.json)中，`network_concurrent_recovery` 在注入处报 `cannot remove concurrent producer output`，尚未真正注入 FetchFailed；同轮显式预算1的 `network_managed_recovery` 通过。仅将前者以环境预算0运行后，[原场景通过](../../runs/test-runner/20261105T181339Z-a451aa32/report.json)，保留了生产者重算、无关 sibling 仍运行及最终结果断言。没有关闭校验或改引擎。
-
-最小下一步：在旧文件场景的注册处显式固定预算0，与现有预算1的受管恢复场景分开；需要默认后端故障验证时，另按真实artifact/驻留状态注入，不假定逻辑输出路径必有物理文件。不应为使旧夹具通过而回退产品默认值。当前仅记录，未修改注册或夹具。
+两场景保留真实Worker的生产者重算、下游重试期间无关sibling仍运行、原Attempt预算和最终完整结果断言。预算1只使本场景输出确定驻留磁盘，不代表默认512MiB受管输出的驻留/迁移故障已被穷尽；产品默认值保持。此修复是测试故障前提与注册同步，不改变Shuffle恢复或输出权威。
 
 ## 6. 按行为选择 SQL 专项
 
