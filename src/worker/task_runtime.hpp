@@ -23,6 +23,9 @@ struct AttemptReceipt {
     bool error_reported = false;
     bool is_active() const { return execution && execution->active; }
     std::string detail;
+    // Diagnostic only: never controls Task state, retries or RPC classification.
+    std::optional<DuckDBQueryPhase> duckdb_phase;
+    std::optional<duckdb_error_type> duckdb_type;
     std::optional<uint32_t> failed_input;
     std::string trace_parent;
     uint64_t resource_revision=1;

@@ -441,7 +441,7 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | 根目录 `logs/scheduling.log` / TaskScheduler 接口 | `dispatch`；sequence、ticket、request_id、query_id、Task/Attempt、Worker、wait_ns |
 | `materializations.log` / StageOutputTracker | `materializations_opened/closed`、`materialization_ready/invalidated`；Query、Stage、generation 及原统计；`statistics` 是保留原统计编码的转义字符串，外层每条事件仍为一行 JSON |
 | `cleanup.log` / Coordinator | 远端结果保留/清理未确认、Worker close/资源清理、本地文件清理；保留原状态、路径、Worker 和错误 |
-| 根目录 `logs/worker.log` / WorkerServer | `attempt_diagnostic`；attempt_key、phase、原错误；写文件失败的 `diagnostic_write_failed` 输出到进程日志 |
+| 根目录 `logs/worker.log` / WorkerServer | `attempt_diagnostic`；attempt_key、phase、原错误；原生执行失败附带 duckdb_phase 及内核可提供的数值 duckdb_error_type，取消和普通错误不虚构这些字段；写文件失败的 `diagnostic_write_failed` 输出到进程日志 |
 | master 进程日志 | AQE、计时、统计及失败快照导出错误，查询清理未确认；在实际持有时同时记录 master_session/request_id/query_id/cursor_id |
 | Worker 进程日志 | 候选输出发布、HDFS 请求汇总及低层文件清理失败；保留原 Task、路径、计数与错误 |
 | transport 进程日志 | 由统一 `CSPARK_QUERY_TRACE=1` 启用的 `artifact_stream_phase`；endpoint、incarnation、key、phase、steady_ms |

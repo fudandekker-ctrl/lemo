@@ -262,12 +262,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         context.stage_round=identity.stage_round;context.registration=cluster_managed?request.registration:std::string{};return context;
     }
     void log_error(const std::string &key, const std::string &phase, const std::string &detail,
-        const LogContext &context, const char *key_field = "attempt_key") noexcept {
+        const LogContext &context, const char *key_field = "attempt_key",
+        std::optional<DuckDBQueryPhase> native_phase = {}, std::optional<duckdb_error_type> native_type = {}) noexcept {
         capture_log([&] {
             const auto *level = phase == "cleanup_completed" || phase == "result_cleanup_completed" ||
                 phase == "cancelled" || (phase.size()>=10 && phase.compare(phase.size()-10,10,"_recovered")==0) ? "INFO" : "ERROR";
             LogRecord record("worker", "worker_server", level, "attempt_diagnostic");
             record.context(context).field(key_field, key).field("phase", phase).field("message", detail);
+            if(phase=="failed" && native_phase) {
+                const char *name="";
+                switch(*native_phase) {
+                case DuckDBQueryPhase::Prepare: name="prepare";break;
+                case DuckDBQueryPhase::Pending: name="pending";break;
+                case DuckDBQueryPhase::Execute: name="execute";break;
+                case DuckDBQueryPhase::Fetch: name="fetch";break;
+                }
+                record.field("duckdb_phase",name);
+                if(native_type)record.field("duckdb_error_type",static_cast<uint64_t>(*native_type));
+            }
             error_events.append(std::move(record));
         });
     }
@@ -279,7 +291,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         if(entry->state()!="succeeded" && !entry->error_reported) {
             entry->error_reported=true;
             const auto state=entry->state(),detail=entry->detail;
-            cleanup.run([&] {log_error(key,state,detail,*entry->log_context);return true;});
+            const auto native_phase=entry->duckdb_phase;
+            const auto native_type=entry->duckdb_type;
+            cleanup.run([&] {log_error(key,state,detail,*entry->log_context,"attempt_key",native_phase,native_type);return true;});
         }
         attempts.release_execution_locked(*entry);
         return artifacts->remove_locked(key,entry->artifacts,whole_task,cleanup,*entry->log_context);
@@ -995,6 +1009,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 } catch (const NetworkError &error) {
                     std::lock_guard<std::mutex> lock(mutex);
                     attempts.fail_locked(*entry,worker_detail::TaskRuntime::Failure::Lost,error.what());
+                } catch (const DuckDBQueryError &error) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    attempts.fail_locked(*entry,worker_detail::TaskRuntime::Failure::Failed,error.what());
+                    if(entry->state()=="failed") {
+                        entry->duckdb_phase=error.phase();entry->duckdb_type=error.type();
+                    }
                 } catch (const std::exception &error) {
                     std::lock_guard<std::mutex> lock(mutex);
                     attempts.fail_locked(*entry,worker_detail::TaskRuntime::Failure::Failed,error.what());
@@ -1007,7 +1027,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         entry->error_reported=true;
                         const auto key=remote_task_key(entry->identity);
                         const auto state=entry->state(),detail=entry->detail;
-                        lock.unlock();log_error(key,state,detail,*entry->log_context);lock.lock();
+                        const auto native_phase=entry->duckdb_phase;
+                        const auto native_type=entry->duckdb_type;
+                        lock.unlock();log_error(key,state,detail,*entry->log_context,"attempt_key",native_phase,native_type);lock.lock();
                     }
                     attempts.execution_exited_locked(*entry);
                     status_changed(*entry);

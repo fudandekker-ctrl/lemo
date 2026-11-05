@@ -79,7 +79,7 @@ httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET 
 
 ## 错误与执行 API
 
-`DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；原生片段执行分支在 prepare/pending/fetch 保留内核提供的可选类型，普通适配异常仍可无类型。Worker 状态进一步保存 failed/detail，不承诺结构化类型端到端保留，也不按文本推断重试。主动取消抛 `Cancelled`。执行器边界和剩余交接缺口见 [Worker 错误类型](../../design/worker.md#native-error-type)。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
+`DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；原生片段执行分支在 prepare/pending/fetch 保留内核提供的可选类型，普通适配异常仍可无类型。Worker 的 `attempt_diagnostic` 日志为原生执行失败附带 `duckdb_phase` 和可选数值 `duckdb_error_type`；RPC 状态仍保存 failed/detail，不承诺结构化类型端到端保留，也不按文本推断重试。主动取消抛 `Cancelled`。执行器边界和剩余交接缺口见 [Worker 错误类型](../../design/worker.md#native-error-type)。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
 
 NativeTaskFragment 恢复原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。只执行一个指定输出根，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不执行多输出任务。
 
