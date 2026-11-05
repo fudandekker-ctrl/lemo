@@ -20,6 +20,7 @@
 
 集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
+<a id="query-submission-identity"></a>
 查询 ID 由 master 以本次服务启动身份和内部递增编号生成，只表达唯一身份，不参与执行或完成顺序。每次提交创建新查询；提交不携带查询 ID，也不自动重放。提交回复丢失时执行结果未知，客户端主动重做属于新查询；未取得 ID 的查询由消费租约回收。后续 request_id 字段均指返回的查询 ID。取消只作用于已登记查询；释放成功或租约清理完成后移除登记，未知、已释放或已过期 ID 明确拒绝，不保存历史取消/释放集合。写入 operation_id 由客户端在提交前生成，独立于查询 ID，事务层继续负责提交确认和幂等；提交未知不能盲目以新 operation_id 重写。
 
 提交请求的旧字段号 1 保留不用；服务端要求 submission_version=1，拒绝旧提交载荷后才允许登记和执行。客户端、master 和 PG 网关须使用匹配协议。
@@ -462,10 +463,8 @@ master 使用 4 工作线程、最多 64 排队作业的独立取数池。Worker
 
 PG 的 QueryStatus 在原查询身份上，对短暂通信错误及登记锁 Busy 使用固定 10 秒连续失败预算和可取消退避（50ms 至最多 250ms）；单次 RPC 仍为原配置截止，默认 500ms。成功响应由 master 接受续租，Busy 不续租，已过期/释放消费者不能复活；明确失败、取消或永久错误不重试。预算耗尽报告状态未知的 08006，写入继续保守分类为 08007，不扩大 Submit、写入或取数重放范围。状态读取只做无等待快照；计划描述、执行器取消及已结束线程 join 在查询登记锁外。
 
-类型化提交起即有消费租约，默认 30 秒。重复 Submit、QueryStatus/QueryArtifact、OpenResult、FetchBatch 续租；frontend 在等待和 Portal 挂起时也须定期查询状态。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。释放 tombstone 阻止迟到重执行。
-
 <a id="consumer-submit-documentation-drift"></a>
-**待修正文档：Submit 续租与释放围栏（确认缺陷；待修订）**。上段“重复 Submit 续租”和“释放 tombstone”与当前接口冲突。`3416356d` 静态核对：`query_service.cpp` 的提交入口为每次请求分配新 ID；`handle` 仅查现存 Query，释放后删除登记；本页接口总述及 master 设计也明确不保留历史释放集合。`tests/master/consumption_test.cpp` 包含释放后拒绝及无历史 ID 文件的断言，未在本次运行。客户端重发 Submit 会创建新查询，不能续租原查询；不能将此缺陷推断为已发生重复写入。已排除内部 operation ID 的独立幂等合同。最小下一步是修订上段与接口总述一致，并核对客户端指引；不需修改公共协议或实现。
+类型化提交起即有消费租约，默认 30 秒。QueryStatus/QueryArtifact、OpenResult、FetchBatch 等后续操作在原查询身份上续租；frontend 在等待和 Portal 挂起时也须定期查询状态。Submit 创建新查询，不能用作原查询的续租；重发提交、回复丢失及释放后的身份处理统一遵循[提交身份合同](#query-submission-identity)。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。
 
 
 写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。
