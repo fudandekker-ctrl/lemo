@@ -14,6 +14,7 @@
 | nightly 预检、准备、运行、解读或保留结果 | [cspark-testing 的 nightly 专项](cspark-testing/references/nightly.md) | 经 testing 分流，遵守专项授权与完整观测合同，不自动叠加普通回归 |
 | 审查文档是否符合设计、事实和归属规范 | [cspark-documentation](cspark-documentation/SKILL.md) | 改变设计决策用 design；验证范围用 testing |
 | 审查 diff、commit、PR，或明确范围的现有模块/项目快照 | [cspark-review](cspark-review/SKILL.md) | 先区分改动审查与现状审计，再按涉及的设计、测试证据或文档问题读取对应 skill |
+| 周期巡检当前代码与设计、复核已有问题或记录设计偏差 | [cspark-audit](cspark-audit/SKILL.md) | 缺陷判定用 review；问题归属用 documentation；不自动修复或创建定时任务 |
 | 定位错误、错误结果、超时或挂起的原因 | [cspark-diagnose](cspark-diagnose/SKILL.md) | 准备问题用 environment；测量归因用 performance；修复方案用 design |
 | 解释性能数据、找测量瓶颈或设计公平比较 | [cspark-performance](cspark-performance/SKILL.md) | 异常原因用 diagnose；机制方案用 design；运行验证用 testing |
 | 整理最终交付、集成或执行已授权的 Git 发布 | [cspark-delivery](cspark-delivery/SKILL.md) | 验证缺口用 testing；具体缺陷审查用 review；文档同步用 documentation |

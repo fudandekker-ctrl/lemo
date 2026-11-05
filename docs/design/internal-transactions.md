@@ -94,3 +94,23 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 ## 当前边界
 
 当前事务边界为本地、单表、单次写入、append/全表 overwrite；PG 接入见[内部表指南](../guides/tables/internal.md)；不包括跨表或多语句事务、全局一致快照、分区演进、Schema DDL、行级更新/删除、S3/HDFS 写入、HA 或物理多机。CLI 使用现有编译与分布式计算入口，不从 SQL 字符串中另建事务语义。扩展入口、数据格式和隔离级别须分别验收。
+
+
+## 写入交接问题与后续边界
+
+以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../src/master/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 组合](../../src/cli/cluster.cpp) 的 prepare→seal，以及[内部事务](../../src/transaction/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
+
+<a id="write-storage-handoff"></a>
+### 存储直写与元信息交接
+
+- 分类：未实现目标；状态：待讨论；主 owner：本节，存储接入配合。
+- 当前交接：Worker 生成 Parquet，Coordinator 将完整选中输出交接到 Master，再由内部事务发布到 warehouse。第三方存储接入后，目标是由 Worker 写入事务认可的存储，Master 只交接选中文件元信息；现有本地路径不是本项已确认缺陷。
+- 最小下一步：先明确第三方存储能力、事务接管与身份/完整性合同，再决定直写范围；验证选中 Attempt、未知提交及失败清理，不单独建设另一套临时传输机制。尚未形成直写接口或验证证据。
+
+<a id="write-preseal-ownership"></a>
+### 封存前数据接管与失败收尾
+
+- 分类：静态风险；状态：待核实；主 owner：内部事务，计算层只承担既有选中输出交接。
+- 触发与依据：`prepare` 持久化 operation 和临时源路径，`seal_locked` 才逐文件发布事务拥有的数据。两者之间崩溃或 seal 部分失败时，若未复制的源随查询/旧会话清理而消失，Prepared 操作可能无法继续完成。
+- 现有保护与边界：已发布持久副本可在恢复时复用；缺少副本和原输入时明确拒绝，不重跑计算。已提交数据受原持久回执及引用保护，尚未确认本项导致已提交数据损坏。未复核所有调用方清理时序，不能把条件风险写成必现泄漏或损坏。
+- 最小下一步与验证：核对临时源清理和恢复调用链，再确定事务接管时点、无法继续时的确认/放弃/回收责任；覆盖 prepare 后退出、部分复制失败、原源缺失和显式放弃。不能通过无限保留计算会话解决，也不能将提交未知当作可回滚。
