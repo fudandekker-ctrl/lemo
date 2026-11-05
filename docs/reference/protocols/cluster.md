@@ -150,6 +150,6 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 ## Worker 输出块驻留
 
-`CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认0，保持原文件输出；正整数开启受管输出块，范围0..INT64_MAX。`CSPARK_SHUFFLE_OUTPUT_DISK_BYTES` 默认8589934592（8GiB），允许0，独立限制该store的spill；内存开关关闭时不使用此磁盘预算。二者在WorkerNode启动时读取，不由运行时DuckDB资源更新修改。输入缓冲的 `CSPARK_SHUFFLE_MEMORY_BYTES`、私有下载暂存、Broadcast缓存及DuckDB执行/spill均保持原独立预算，不能把其中任一额度解释成进程RSS或整机磁盘上限；部署需为它们的并存留出空间。
+`CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认536870912（每Worker 512MiB），开启内存优先的受管输出块；显式设为0恢复原文件输出，范围0..INT64_MAX。`CSPARK_SHUFFLE_OUTPUT_DISK_BYTES` 默认8589934592（8GiB），允许0，独立限制该store的spill；内存开关关闭时不使用此磁盘预算。二者在WorkerNode启动时读取，不由运行时DuckDB资源更新修改。输入缓冲的 `CSPARK_SHUFFLE_MEMORY_BYTES`、私有下载暂存、Broadcast缓存及DuckDB执行/spill均保持原独立预算，不能把其中任一额度解释成进程RSS或整机磁盘上限；部署需为它们的并存留出空间。
 
 完整内存块可以发布，无需等待备份；压力触发后台迁移，尚未封存的输出在内存不足时可同步转入磁盘。磁盘预算0只适合工作集确实容纳于内存的配置；额度不足明确失败，不承诺永不背压或自动丢弃其他有效块。失败与后台删除重试、读者持有及结果/表边界见[块存储合同](../../design/distributed-execution.md#shuffle-block-storage)。内存输出、同机借用和输入内存三个开关可独立关闭；远端仍按原字节协议及摘要验收，不要求相同存储介质。

@@ -50,7 +50,7 @@ WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResource
 WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c) : configuration_(c) {
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
-    const auto output_memory=budget("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",0,INT64_MAX,0);
+    const auto output_memory=budget("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",512ULL*1024*1024,INT64_MAX,0);
     if(output_memory)output_store_=std::make_shared<ShuffleBlockStore>(root/"shuffle-blocks",output_memory,
         budget("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
 }
