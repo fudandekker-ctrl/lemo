@@ -35,7 +35,6 @@
 | Bind 后函数撤权的执行边界 | [函数准入](../reference/sql-foundations.md#function-acl-bind-execute) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
-| 扫描分区能力文档冲突 | [集群协议](../reference/protocols/cluster.md#scan-partition-documentation-drift) |
 | 扫描验证入口文档漂移 | [扫描规划](../reference/scan-planning.md#scan-verification-entry-drift) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | 输出发布与执行退出的跨层清理 | [Worker](../design/worker.md#publication-cleanup-evidence) |
