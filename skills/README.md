@@ -15,6 +15,7 @@
 | 审查文档设计符合性，或复核完成状态、失效结论与过期待办 | [cspark-documentation](cspark-documentation/SKILL.md) | 状态复核与过期清理使用该 skill 的专门模式；改变设计决策用 design，验证范围用 testing |
 | 审查 diff、commit、PR，或明确范围的现有模块/项目快照 | [cspark-review](cspark-review/SKILL.md) | 先区分改动审查与现状审计，再按涉及的设计、测试证据或文档问题读取对应 skill |
 | 周期巡检当前代码与设计、复核已有问题或记录设计偏差 | [cspark-audit](cspark-audit/SKILL.md) | 缺陷判定用 review；问题归属用 documentation；不自动修复或创建定时任务 |
+| 修复已有待办，或从待办选择一个独立问题并闭环 | [cspark-fix](cspark-fix/SKILL.md) | 直接承接唯一问题 owner；普通修复一次授权覆盖必要验证、review 和文档，不自动发布 |
 | 定位错误、错误结果、超时或挂起的原因 | [cspark-diagnose](cspark-diagnose/SKILL.md) | 准备问题用 environment；测量归因用 performance；修复方案用 design |
 | 解释性能数据、找测量瓶颈或设计公平比较 | [cspark-performance](cspark-performance/SKILL.md) | 异常原因用 diagnose；机制方案用 design；运行验证用 testing |
 | 整理最终交付、集成或执行已授权的 Git 发布 | [cspark-delivery](cspark-delivery/SKILL.md) | 验证缺口用 testing；具体缺陷审查用 review；文档同步用 documentation |

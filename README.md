@@ -10,7 +10,9 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 
 ## 测试结果与归档
 
-固定入口：[Nightly 总览与历史趋势（HTML）](docs/testing/nightly-history/index.html) · [归档记录索引](docs/testing/nightly-history/README.md)。基线是统一归档历史的第一条，后续每次明确保留的测试依次追加；重复归档不新增记录。所有历史保留原始轮次和来源，采样差异只影响趋势比较，不影响归档展示。
+固定入口：[Nightly 总览与历史趋势（HTML 源文件）](docs/testing/nightly-history/index.html) · [归档记录索引](docs/testing/nightly-history/README.md)。基线是统一归档历史的第一条，后续每次明确保留的测试依次追加；重复归档不新增记录。所有历史保留原始轮次和来源，采样差异只影响趋势比较，不影响归档展示。
+
+仓库内的 HTML 链接用于查看或下载源文件，GitLab 文件页不等于报告网页。当前 GitLab 实例未提供 Pages；检出仓库后，用浏览器打开 `docs/testing/nightly-history/index.html` 即可查看报告样式、切换趋势并进入历史详情。保持 `docs/testing/` 目录结构，才能正常访问归档和基线的相对链接。
 
 ## 第一轮测试基线
 
@@ -81,6 +83,25 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 ## 表与元信息入口
 
 内部 Parquet 表的创建、读写和提交恢复见[内部表指南](docs/guides/tables/internal.md)。独立 `cspark-metadata` 服务复用 iceberg-cpp，支持范围、C++23 构建依赖和配置见[Iceberg 指南](docs/guides/tables/iceberg.md)。该服务、旧 Catalog 写入 API 与内部表事务保持各自权威和入口边界。
+
+## 代理工作流程
+
+项目维护 **10 个 skills**，按当前任务选择入口；详细方法与配套关系见 [skills 索引](skills/README.md)，项目合同仍以各责任文档为准。
+
+| Skill | 用途 |
+|---|---|
+| [cspark-environment](skills/cspark-environment/SKILL.md) | 准备依赖、构建制品与检查环境缺项 |
+| [cspark-design](skills/cspark-design/SKILL.md) | 形成设计、核对上游机制与分析取舍 |
+| [cspark-testing](skills/cspark-testing/SKILL.md) | 选择和执行验证，判断证据是否充分 |
+| [cspark-diagnose](skills/cspark-diagnose/SKILL.md) | 定位失败、错误结果、超时或挂起 |
+| [cspark-performance](skills/cspark-performance/SKILL.md) | 分析性能、定位瓶颈与设计公平比较 |
+| [cspark-review](skills/cspark-review/SKILL.md) | 审查改动或明确范围的现有代码 |
+| [cspark-audit](skills/cspark-audit/SKILL.md) | 巡检代码与设计偏差，去重并记录问题 |
+| [cspark-fix](skills/cspark-fix/SKILL.md) | 承接已有待办，完成修复、验证、review 与状态收尾 |
+| [cspark-documentation](skills/cspark-documentation/SKILL.md) | 维护文档归属，复核完成状态与过期内容 |
+| [cspark-delivery](skills/cspark-delivery/SKILL.md) | 核对交付证据，执行已授权的集成与发布 |
+
+常用闭环是 **audit 发现并记录 → fix 修复 → delivery 交付**。完整 nightly 与 cspark 99 SQL 单轮＋历史 Spark 对比均由 [testing 的 nightly 专项](skills/cspark-testing/references/nightly.md)处理。只读、离线及发布授权边界按具体请求保持；加载 skill 不自动授权远端运行、提交或推送。
 
 ## 文档入口
 
