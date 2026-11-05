@@ -74,6 +74,14 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 支持的整数和有限 DATE 范围可来自页脚；DATE 以 epoch 天数表示，含无限日期、不支持类型或缺失/非法端点时保持未知。列统计按字段身份与类型校验；不改变公共 BoundPlan/Task 编码。执行过程中自然产生的实际输出统计仍沿既有输出验收取得，不为规划另跑业务数据扫描。估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。
 
+<a id="duplicate-fixed-source-resolution"></a>
+## 同名来源的重复固定读取准备
+
+- 分类：静态风险（性能/资源）；状态：额外调用成本已静态确认，性能影响尚未测量。主 owner 为固定读取准备交接，基线 `3308e876`；不作为已测瓶颈或容量故障。
+- 触发与依据：合法自连接保留同表的多个 relation occurrence；`Session::refresh` 已按表名去重描述请求，但执行 lower 中 [cluster.cpp::fixed_sources](../../src/cli/cluster.cpp) 委托 [resolve_native_sources](../../src/cli/sql_execution.cpp)，仍对每个 occurrence 先调用 `resolve` 再按表名 `emplace`（`5672041a` 提取循环并补规划取消检查，未消除此重复调用）。同名且固定 snapshot 一致时，k 个 occurrence 调用 k 次 resolver，map 只保留一项；[bind_sources](../../src/native_planning/query.cpp) 随后让各 occurrence 消费该项并校验 Schema/snapshot。这里确认的是调用与结果丢弃，不是物理 I/O 次数或耗时倍数。
+- 成本与反证：metadata 路径重复进入 begin-read RPC、文件规划及对象复制，Catalog 路径重复来源规划/文件核验，本地注册来源则主要复制已有定义；缓存可能减轻实际 I/O。各 occurrence 身份必须保留，不同 snapshot 冲突仍须拒绝，不能按表名盲目合并。本项与[读取事务自动结束](../design/metadata.md#自动释放的目标与尚未闭合处)的退出生命周期不同，不重复计为泄漏、结果错误或新增资源权威问题。
+- 最小下一步：在生产 fixed_sources 入口统计 resolver 调用，覆盖同表同 snapshot 两个别名、不同表和 snapshot 冲突；同时核对两侧来源身份及原拒绝语义。再按需要对 metadata/Catalog 场景测量准备延迟和资源成本，决定优先级。已读 PG adapter 自连接及原生来源校验断言，尚无该入口调用次数的运行证据，本次未执行测试。
+
 ## 显式共享本地文件
 
 `coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数仅支持类型化前端；旧 `--table` 入口已删除，传入时明确拒绝。

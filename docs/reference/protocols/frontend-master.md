@@ -477,6 +477,14 @@ Observe 返回 observed_at_ms 和最多最近 16 个活跃、16 个已释放查�
 
 Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、不 acquire 快照、不续租。Diagnostics 返回既有只读诊断内容。PG 的写入 operation ID 和结果 cursor ID 使用 backend PID 与随机数，查询 ID 取自 master 提交回复；控制台通过原生 PG 连接关联实际请求，不另行提交业务查询。
 
+<a id="remote-result-validation-copy"></a>
+## 远端结果校验的临时行构造成本
+
+- 分类：静态风险（性能/资源）；状态：额外调用和文本复制成本已静态确认，性能影响尚未测量；基线 `3308e876`，主 owner 为结果批次消费交接。
+- 生产链路：[NetworkClient::read_result](../../../src/worker/client.cpp) 对 Worker 批次执行并丢弃 `protobuf::from_wire` 的结果；[RemoteCursor::fetch](../../../src/master/query/query_service.cpp) 转发后，[ResultCursor::fetch_batch_shared](../../../src/result/cursor.cpp) 的回调分支再次执行并丢弃相同构造型校验结果。[from_wire](../../../src/protocol/result_wire.cpp) 除检查批次尺寸、字节和行宽，还逐非 NULL 单元格复制文本并构造完整 owned rows。因此正常远端新批次在 master 两处产生临时行表示；工作量随批次数、单元格及非 NULL 文本字节增长。
+- 反证与限制：同序号重放直接返回缓存批次，不重新走这两处转换；本地文件游标不走该远端回调分支。两份临时行表示生命周期不重叠，不能声称峰值内存翻倍；短文本可能使用 SSO，不能声称每格都有堆分配。协议边界校验仍必需；RemoteCursor 为外层序号和 EOF 重写而复制 protobuf 是另一项有用途的操作，不由本项推定可删除。未确认结果错误、容量故障或端到端瓶颈。
+- 最小下一步：先明确各信任边界的拒绝规则及只读验证与 owned-row 解码职责，再用非空宽/长文本批次、非法尺寸/行宽/字节和序号重放核对语义；性能需独立测量。已读 result_batch 的协议拒绝断言与 result_cursor 的回调/重放断言，未运行；现有零行 EOF 回调断言不能证明非空批次的复制成本。
+
 ## PG 私有函数权限元数据（Portal ABI 2）
 
 Query/PlannedStmt保存转换前原始函数OID列表，PG负责分析期/规划期和每次Portal适配的EXECUTE权限检查。数值重绑定、聚合降低和缓存重用不能丢原始身份；未知身份/权限不足在远端会话启动前失败。该列表不进入 NativeQuery，不授予 master 处理 PG 权限的职责。旧ABI安装/部署须保留并新目录升级，模块与PG补丁摘要/ABI必须一致。
