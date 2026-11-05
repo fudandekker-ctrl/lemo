@@ -775,7 +775,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(request->plan().size()<=512*1024,"plan explanation request too large");
                 const auto plan=decode_native_query(request->plan());
                 {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
-                auto compiled=plan_resolver(plan,request->partitions(),request->principal());
+                auto compiled=plan_resolver(plan,request->partitions(),request->principal(),[] {});
                 const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
                 const auto description=std::string("planning_path native")+
                     "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
@@ -986,11 +986,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->state="running";q->phase=QueryPhase::Planning;q->started_ms=now_ms();query_state(*q);
         }
         try {
-
+            const PlanningCheck check_cancelled = [this,q] {
+                std::lock_guard<std::mutex> guard(mutex);
+                if (q->cancel_accepted || stopping) throw Cancelled();
+            };
+            check_cancelled();
             std::optional<PreparedClusterWrite> writing;
             auto compiled=[&] {
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation);require(bool(writing->publish),"missing write publication callback");}
-                return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal);
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target},q->partitions,q->principal,q->operation,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
+                return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
             {
                 std::lock_guard<std::mutex> guard(mutex);

@@ -169,19 +169,17 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access) {
-                authorize(principal);cspark::TableCatalog fixed;
-                const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
-                    const auto table=resolve(name,snapshot,access);
-                    fixed.emplace(name,table);
-                };
-                if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
-                return fixed;
+        const auto fixed_sources = [resolve,authorize](const cspark::NativeQuery &plan,const std::string &principal,SourceAccess access,const cspark::PlanningCheck &check_cancelled = {}) {
+                if(check_cancelled)check_cancelled();
+                authorize(principal);
+                return cspark::resolve_native_sources(plan,[&](const auto &name,const auto &snapshot) {
+                    return resolve(name,snapshot,access);
+                },check_cancelled);
             };
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower = [planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal) {
-                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read);
+        const auto lower = [planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled) {
+                const auto fixed=fixed_sources(plan,principal,SourceAccess::Read,check_cancelled);
                 auto native_options=cspark::native_entry_options(strategy,native_optimizer);
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
@@ -190,6 +188,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 native_options.exchange_reuse=exchange_reuse;
                 native_options.adaptive_coalesce=adaptive_coalesce;
                 native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
+                check_cancelled();
                 return cspark::compile_native_query(plan,fixed,partitions,native_options);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
@@ -199,16 +198,20 @@ bool run_cluster_cli(int argc,char **argv) {
                 return bindings;
             },std::move(source_catalogs),
             [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse]
-            (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation) {
-                authorize(principal);cspark::validate_statement(statement);
+            (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,const cspark::PlanningCheck &check_cancelled) {
+                check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
                 if(!internal_tables.count(target.source_name))throw cspark::ClusterQueryError("0A000","INSERT target is not a registered internal table");
                 cspark::CatalogClient catalog(*catalog_endpoint);
+                check_cancelled();
                 const auto base=catalog.load(catalog_tables.at(target.source_name),target.snapshot->catalog_revision);
                 require(base.table_id==target.snapshot->table_id && base.metadata_uri==target.snapshot->metadata_uri &&
                         base.schema==target.source_schema && base.revision==target.snapshot->snapshot_id,"fixed INSERT target changed");
+                check_cancelled();
                 cspark::InternalTableFormat{}.plan(base,cspark::LocalFileIO{});
-                auto plan=lower(statement.query,partitions,principal);
+                check_cancelled();
+                auto plan=lower(statement.query,partitions,principal,check_cancelled);
+                check_cancelled();
                 cspark::append_internal_table_sink(plan,base.schema);
                 return cspark::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {

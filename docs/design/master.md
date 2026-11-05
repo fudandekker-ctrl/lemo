@@ -339,13 +339,15 @@ flowchart LR
 已闭合的是基础只读状态观察子项。`master_dispatch_pipeline` 在原慢准备屏障和32个在途发送的场景中核对相应快照、查询锁忙返回与截断；原有不提前预留、其他查询推进和取消排空断言保留，`plan_service` 检查真实诊断RPC保留旧段并提供新段。剩余范围：未测量真实集群误诊频率、诊断请求压力或墙钟影响，未提供逐Worker占用和唯一阻塞原因。单次或非原子快照不能区分所有额度、能力、成员变化和执行拖尾。父问题继续保留；最小下一步是在实际持续等待场景关联多次诊断与Attempt事件，再判断是否需要独立的归因或容量测量，不据计数直接更改策略。
 
 <a id="planning-cancellation-cooperation"></a>
-**规划期间取消缺少协作中断（静态风险；待核实影响）**。在 `3416356d` 静态核对 `QueryService::cancel_execution/execute_query/dispatch/shutdown`：尚未安装 Coordinator 时接受取消、关闭排队资格，但正在执行的同步 `plan_resolver/write_resolver` 直到返回或异常后才检查取消。`ClusterPlanResolver` 不带取消上下文；生产 `cluster.cpp::fixed_sources` 逐关系调用 `resolve`，循环也不检查 Query 取消。因此取消在一项来源获取期间被接受后，后续来源仍可能开始读取事务，随后继续原生编译；调用者退出前仍占最多64个 caller之一，停服也要等待这些线程退出。独立元信息客户端 `metadata_rpc_client.cpp::exchange` 的单次 RPC 总期限为300000ms，Query 取消没有传给该调用；这是期限设置，不是实测取消延迟或整段规划上界。
+**在途规划操作的中断与等待（静态风险；部分修复，剩余影响待测量）**。主 owner 为本节。`ClusterPlanResolver` 与 `ClusterWriteResolver` 已接收同步 `PlanningCheck`；QueryService 在现有锁下读取本查询的取消接纳及停服状态，检查失败抛出既有 `Cancelled`，没有第二份取消标志。回调只可在调用期间使用该检查，不得在返回后保存或异步调用。取消前已在队列中的查询仍沿原围栏退出；回调退出前查询保持规划中，不能提前 release，调用者退出仍由原线程终态确认。
 
-反证与边界：排队取消可阻止进入规划；resolver 返回后有取消检查，Coordinator 安装竞态也转交取消，不能据此称取消后的 Worker Task 仍会正常派发。RPC 有有限期限，不能称无限等待；未测量64个 caller 饱和、规划 CPU 或停服延迟，亦未证明全部 resolver 都会阻塞。读取事务继续保留归[元信息自动释放目标](metadata.md#自动释放的目标与尚未闭合处)，不在此重复登记为泄漏。
+生产入口通过 `resolve_native_sources` 在每个固定来源获取前后检查取消，进入原生编译前再次检查；写入准备在目标目录读取、目标格式规划及输入编译的步骤之间也检查。观察到取消后不再开始下一项来源获取或编译，不改变授权、固定版本、已取得的读取保护、Task 派发及写入 publication 的裁决。无Query的 Explain 使用显式空操作检查，描述接口仍不登记Query；本项不增加线协议字段或RPC方法。
 
-局部执行证据：在 `3416356d` 加入仅测试夹具的受控 resolver 停顿，真实 QueryService 接受取消后仍处于 running、拒绝提前 release；放开停顿后后续回调工作执行一次，最终转 cancelled，再可 release。不取消的对照组执行相同工作后转 failed。以临时测试补丁 `runs/skill-validation/20261105-audit-exploration/planning-probe.patch` 扩展 `tests/master/plan_service_test.cpp`，场景经统一 runner 的 `plan_service` 通过；探针随后撤回，未作为永久回归要求保留；报告为 `runs/test-runner/20261105T060940Z-ccef97ee/report.json`，补丁和报告仅保留在本机，未纳入 Git。该证据确认回调没有收到协作中断，不证明实际后续元信息 RPC、TM 持有量、64个 caller 饱和、DuckDB 编译中断或300秒延迟；风险影响仍待测量。已读 `scripts/test_cluster_service.py` 的排队和有预留执行取消断言，它们不替代本规划窗口。
+固定上游依据为 Spark 4.0.1 的 [InterruptibleIterator.hasNext](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/InterruptibleIterator.scala)、[TaskContextImpl.markInterrupted/killTaskIfInterrupted](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/TaskContextImpl.scala)，以及 [JobCancellationSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的 job group 屏障取消、取消后其他job推进和重新提交断言。采用原上下文记录取消、消费边界主动检查并抛出取消异常的约束；cspark 适配为现有Query状态和C++同步回调，不移植JVM线程中断、TaskContext生命周期或Spark调度器。上游测试未运行。
 
-最小下一步：分别核对真实元信息 RPC、DuckDB 编译的可中断边界，测量取消后 caller 占用与实际来源获取；确认需要后再讨论沿现有接口传递协作取消，不能用提前释放读取保护来缩短等待。
+`plan_service` 通过真实QueryService的取消/状态/release接口，在实际来源收集函数的第一个及最后一个获取回调中设置屏障；SELECT/写入准备分别对照取消和无取消路径，核对后续来源、编译入口、发布回调及回调退出前拒绝release。来源回调为受控测试替身，这不是实际元信息RPC取消或存储压力验证。
+
+已闭合的是步骤之间缺少协作检查的子项。剩余范围：已进入的同步元信息RPC和DuckDB编译仍须等其返回或原期限到达，单次元信息客户端交换期限仍为300000ms；检查与下一次调用之间的竞争也不提供原子“取消即停止”保证。未测量实际取消延迟、64个caller饱和或停服等待，不能宣称全部规划可立即中断。读取事务的自动释放仍归[元信息生命周期](metadata.md#自动释放的目标与尚未闭合处)。本项继续按L2专项分析保留剩余取证；下一步为真实元信息RPC及原生编译边界的延迟测量，只有取得需要更深中断的证据并确认机制后才扩展，不提前解除读取保护。
 
 ## 自适应执行
 

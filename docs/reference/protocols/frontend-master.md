@@ -384,7 +384,7 @@ CSPARK_CLUSTER 1 explain_plan 1 PARTITIONS "frontend-principal" "CSPARK_BOUND_PL
 principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 transport 消息限制。
 请求没有 query/request ID，不登记 Query、不入队、不建立结果游标或执行目录，
 不调用 write resolver，也不联系 Worker。master 解码后调用同一 `ClusterPlanResolver`，
-因此授权、固定来源校验及编译失败不能被 Explain 绕过。
+因此授权、固定来源校验及编译失败不能被 Explain 绕过。内部规划回调的 `PlanningCheck` 在此为显式空操作检查：请求不拥有Query取消身份，不把RPC结束解释为已登记查询的取消；执行查询的协作检查与剩余在途中断边界见[master设计](../../design/master.md#planning-cancellation-cooperation)。
 
 成功响应为不含 NUL、最多 512 KiB 的纯文本，前缀为：
 

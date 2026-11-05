@@ -156,7 +156,7 @@ pin 机制封装在 TM 内部；来源适配只知道单表只读事务及返回
 本项分类为未实现目标，状态为待讨论；`3416356d` 的取消与退出边界静态复核补充如下，不另建相同根因的问题：
 
 - `cluster.cpp::resolve` 每次执行读取生成新的 `resident-tx-...` 身份，`begin_read_transaction` 返回后仅将 Schema、文件和版本描述交给计划；`SourceSnapshot`、`ClusterPlanResolver` 结果和 QueryService 均不保存事务身份。正常完成、编译异常及取消分支都没有调用读取事务结束接口，Query release 或消费租约到期也不能解除这份持有。
-- `query_service.cpp::execute_query` 在 resolver 返回后检查取消；取消在来源获取途中被接受时，后续获取尚可能继续。该取消活性风险单独归[master](master.md#planning-cancellation-cooperation)；它会增加潜在持有，但不是自动回收缺失之外的第二个 TM 释放缺陷。服务端 `begin-read` 先登记事务、后 `describe/PlanFiles`，后半段拒绝和丢回复仍可留下持有，不能只统计成功提交的 Query。
+- QueryService 及生产来源收集步骤已接入协作取消检查，观察到取消后不再开始后续来源获取；已进入的获取仍须等待返回或原期限。该剩余取消活性边界单独归[master](master.md#planning-cancellation-cooperation)；已取得及在途产生的读取保护不因此自动结束，不是自动回收缺失之外的第二个 TM 释放缺陷。服务端 `begin-read` 先登记事务、后 `describe/PlanFiles`，后半段拒绝和丢回复仍可留下持有，不能只统计成功提交的 Query。
 - `coordinator.cpp::cleanup` 对每个精确 Worker 身份核对关闭，未确认时向 Registry 保留收尾责任；`worker/server.cpp::reap_query` 在活动 Attempt、产物读者或删除尚未完成时不确认 closed。Query 终态、Worker 关闭与 TM 事务结束仍是独立边界，不能从前两者推导第三者，也不能把持有保留改成超时即删。
 
 最小下一步是在 TM 生命周期设计中明确获取身份的可恢复交接，以及正常、部分获取失败、取消和退出未知时的结束条件，再选择端到端取证。已读 `iceberg_store_test.cpp` 与 `metadata_runtime_test.cpp` 的固定版本、终态幂等、保护隔离和事务回滚断言；它们不覆盖 Query 取消到 TM 的自动收尾。本次未运行测试或测量持有量；当前主动快照过期和历史数据 GC 未开放，未据此确认提前删文件或查询数据错误。

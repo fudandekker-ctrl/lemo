@@ -8,6 +8,20 @@
 #include "cspark/optimizer/runtime_filter.hpp"
 
 namespace cspark {
+TableCatalog resolve_native_sources(const NativeQuery &query,
+        const std::function<TableDefinition(const std::string &, const std::optional<SourceSnapshot> &)> &resolve,
+        const PlanningCheck &check_cancelled) {
+    if (check_cancelled) check_cancelled();
+    TableCatalog fixed;
+    if (const auto *relations = bound_relations(query)) for (const auto &relation : *relations) {
+        if (check_cancelled) check_cancelled();
+        auto table = resolve(relation.table, relation.definition.snapshot);
+        if (check_cancelled) check_cancelled();
+        fixed.emplace(relation.table, std::move(table));
+    }
+    if (check_cancelled) check_cancelled();
+    return fixed;
+}
 namespace {
 PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions &options) {
     if (!buckets || buckets > 4096) throw physical::InvalidPhysicalPlan("bucket count must be 1..4096");

@@ -170,7 +170,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     NetworkOptions execution_options; execution_options.aqe_enabled = false;
     const auto master_root = root / "audit-master";
     ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",master_root,execution_options,60000,
-        [&](const NativeQuery &submitted,uint32_t buckets,const std::string &principal) {
+        [&](const NativeQuery &submitted,uint32_t buckets,const std::string &principal,const cspark::PlanningCheck &) {
             check(encode_native_query(submitted)==encode_native_query(query) && buckets==3,
                 "resident audit changed its fixed query or bucket count");
             check(principal=="auto" || principal=="shuffle","unknown audit mode");

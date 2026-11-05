@@ -45,7 +45,7 @@ int main(int argc,char **argv) {
         }
         cspark::NetworkOptions options; options.rpc_timeout_ms=1000; options.admission_timeout_ms=15000;
         cspark::ClusterQueryService service({host,0},host,argv[1],options,1500,
-            [file=std::filesystem::path(argv[2]),query](const cspark::NativeQuery &submitted,uint32_t partitions,const std::string &scenario) {
+            [file=std::filesystem::path(argv[2]),query](const cspark::NativeQuery &submitted,uint32_t partitions,const std::string &scenario,const cspark::PlanningCheck &) {
                 if(cspark::encode_native_query(submitted)!=cspark::encode_native_query(query))throw std::invalid_argument("unknown fixture query");
                 if (scenario!="slow" && scenario!="fast" && scenario!="gated" && scenario!="slow-many" && scenario!="many") throw std::invalid_argument("unknown fixture");
                 if (scenario=="gated") {
