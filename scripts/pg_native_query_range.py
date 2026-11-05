@@ -4,7 +4,7 @@ import json
 import struct
 from test_pg_custom_scan import packet
 
-def run_range(*, assert_composition, client, literal, native_advanced_check, native_advanced_rows, native_expected, native_files, native_oracle, query, root):
+def run_range(*, assert_composition, client, literal, native_advanced_check, native_expected, native_files, native_oracle, query, root):
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     native_range_from=' FROM business.native_range_values'
     numeric_noop=[]
@@ -62,7 +62,8 @@ def run_range(*, assert_composition, client, literal, native_advanced_check, nat
         if native_range_reference_error:
             assert native_range_errors and native_range_errors[0]['C']!='0A000',(native_range_body,native_range_reference_error,native_range_errors,native_range_actual)
         else:
-            assert not native_range_errors and native_advanced_rows(native_range_actual)==native_advanced_rows(native_range_expected.elements()),(native_range_body,native_range_errors,native_range_actual)
+            assert not native_range_errors,(native_range_body,native_range_errors,native_range_actual)
+            native_advanced_check(native_range_body,actual=native_range_actual)
     for native_range_infinity in ['infinity','-infinity']:
         _,native_range_errors,_,_=client.query('EXECUTE native_range_interval_force_generic_plan('+literal(native_range_infinity)+')')
         assert native_range_errors and native_range_errors[0]['C']=='0A000',native_range_errors

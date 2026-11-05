@@ -2432,7 +2432,7 @@ print(json.dumps(result))
         if args.case in NATIVE_QUERY_CASES:
             query('SET cspark.partitions=5')
             from pg_native_query_checks import make_checks
-            assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_rows, native_advanced_check, sql, expected = make_checks(
+            assert_composition, native_stats, distributed_explain, native_expected, numeric_bag, native_ordered_expected, native_advanced_check, sql, expected = make_checks(
                 query=query, db=db, file=file, native_files=native_files, root=root, explain_native=explain_native, literal=literal)
             if args.case=='native-query':
                 from pg_native_query_core import run_core
@@ -2475,7 +2475,7 @@ print(json.dumps(result))
                 run_window_values(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, literal=literal, native_advanced_check=native_advanced_check, query=query)
             elif args.case=='native-query-range':
                 from pg_native_query_range import run_range
-                run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_advanced_rows=native_advanced_rows, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)
+                run_range(assert_composition=assert_composition, client=client, literal=literal, native_advanced_check=native_advanced_check, native_expected=native_expected, native_files=native_files, native_oracle=native_oracle, query=query, root=root)
             elif args.case=='native-query-aggregates':
                 from pg_native_query_aggregates import run_aggregates
                 run_aggregates(assert_composition=assert_composition, client=client, distributed_explain=distributed_explain, literal=literal, native_advanced_check=native_advanced_check, query=query)

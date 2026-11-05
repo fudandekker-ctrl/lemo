@@ -253,15 +253,13 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 故障场景必须实际到达目标边界：运行中故障、终态交付失败、查询重新提交和表提交未知分别表达。暂停 Portal 不证明计算仍在运行；不得删除终态记录伪造可接管状态。既有强度、数据和等待不因提速或获得通过而减少。
 
 <a id="native-advanced-oracle-fidelity"></a>
-### Native advanced 比较器的精确值与 NaN 行袋缺口
+### Native advanced 的类型与行袋比较合同
 
-分类：确认缺陷（测试比较器，已用结果变异探针复现）；影响范围待定；状态：待修复，L1。核查基线为 `cd331011`。本项不证明引擎已错算，也不把所有 PG 专项或独立 nightly 比较器判为失效。
+[`pg_native_query_checks.py`](../../scripts/pg_native_query_checks.py) 的 `native_advanced_check` 从同一次固定DuckDB参考查询保留列类型和原生值，再比较实际PG文本结果。整数与DECIMAL精确比较，布尔/NULL按类型比较；只有参考类型为FLOAT/REAL/DOUBLE的列使用 `rel_tol=1e-9, abs_tol=1e-10`。此helper只接纳具名数值/布尔类型；不从actual文本推断列类型，不把整数或DECIMAL统一转成float，也不改变独立nightly及其他oracle的规则。
 
-[`pg_native_query_checks.py`](../../scripts/pg_native_query_checks.py) 的 `native_advanced_rows` 把所有非 NULL/布尔值转为 `float`，`native_advanced_check` 再统一使用 `isclose(rel_tol=1e-9, abs_tol=1e-10)`。这会丢掉 BIGINT/DECIMAL 的精确差异，并在行袋比较前合并原本不同的精确值；排序键也直接使用浮点 NaN，不能形成稳定的全序。该 helper 被 GroupingSets、窗口/RANGE、COUNT 等部分原生查询专项使用；其他采用 Decimal、精确文本或双向 EXCEPT ALL 的路径须单独核对，不能据此一并降级。
+比较保持完整行袋和重复次数，NaN规范化后只与NaN匹配，NULL只与NULL匹配，无穷及有符号零保持浮点语义。先按精确列及浮点NULL/NaN位置分组；浮点容差不具传递性，因此不能依赖NaN排序、逐行排序配对、贪心匹配或先抵消相同行。只有完整袋精确相等时直接通过，否则在各组用增广路径检查一一匹配；实现为迭代搜索，避免递归深度限制。该比较器用于小规模参考fixture，不承诺大结果性能，也不提供ORDER BY顺序证明；有序结果仍由各自有序比较入口负责。
 
-[变异探针报告](../../runs/test-runner/20261105T174036Z-6854e887/report.json)通过真实 resident 夹具构造原有 helper，参考结果仍由固定 DuckDB SQL 独立产生，只向比较器注入受控 actual。四项应拒绝的错误全部被接受：`1000000000000::BIGINT` 加一、`9007199254740993::BIGINT` 减一、`DECIMAL(38,18)` 相差最后一位，以及两个不同 BIGINT 被替换为重复行；没有 ORDER BY 的 `{0,1,NaN}` 同一行袋换序反而被拒绝。探针以 `CSPARK_AUDIT_ORACLE_MUTATIONS=1` 显式运行，断言失败是比较器误判证据，不是服务执行这些错误结果的证据。原有小整数样本中的单位差异不一定被容差掩盖；尚未确认已有具体绿测漏过真实引擎缺陷。
-
-最小下一步：保留参考列类型，对整数/精确数值按原类型比较，只对确有浮点语义的列使用具名容差；为 NaN/NULL 建立与行袋合同一致的规范化，再以这些拒绝/接纳探针验证比较器。当前仅记录并保留复现，未修改 helper 或引擎。
+`native_query_oracle` 工程检查覆盖大整数单位变异、高精度DECIMAL末位差异、不同精确值被替换为重复行、NaN行袋换序、NULL/无穷、混合精确/浮点列、行宽/数量及非贪心匹配反例。真实 `pg_native_query_grouping_sets` 保留显式 `CSPARK_AUDIT_ORACLE_MUTATIONS=1` 探针，以固定DuckDB SQL产生参考并只注入actual；此模式验证比较器拒绝错误及接纳等价行袋，不将注入错误归因于引擎。共享helper的GroupingSets、窗口值、RANGE、聚合和COUNT消费者分别由具名PG专项验证，不能凭单一绿测外推全部SQL。
 
 <a id="legacy-recovery-storage-premise"></a>
 ### 恢复故障注入的存储前提

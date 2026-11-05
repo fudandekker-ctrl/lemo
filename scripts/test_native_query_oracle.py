@@ -1,0 +1,99 @@
+"""Mutation and multiplicity contracts for the typed native numeric oracle."""
+from decimal import Decimal
+from pathlib import Path
+import unittest
+
+from pg_native_query_checks import assert_native_numeric_bag, make_checks
+
+
+class NativeNumericOracleTests(unittest.TestCase):
+    def accepts(self, actual, expected, types):
+        assert_native_numeric_bag(actual, expected, types)
+
+    def rejects(self, actual, expected, types):
+        with self.assertRaises(AssertionError):
+            assert_native_numeric_bag(actual, expected, types)
+
+    def test_exact_integer_mutations(self):
+        for kind, maximum in [('BIGINT', 2**63-1), ('UBIGINT', 2**64-1),
+                              ('HUGEINT', 2**127-1), ('UHUGEINT', 2**128-1)]:
+            for value in (10**12, 2**53+1, maximum):
+                with self.subTest(kind=kind, value=value):
+                    self.accepts([[str(value)]], [(value,)], [kind])
+                    self.rejects([[str(value-1)]], [(value,)], [kind])
+        self.rejects([['9007199254740992'], ['9007199254740992']],
+                     [(9007199254740992,), (9007199254740993,)], ['BIGINT'])
+
+    def test_decimal_precision_and_representation(self):
+        value = Decimal('1.000000000000000001')
+        self.rejects([['1.000000000000000002']], [(value,)], ['DECIMAL(38,18)'])
+        self.accepts([['1.0000'], ['-0.00']], [(Decimal('0'),), (Decimal('1.00'),)], ['DECIMAL(38,18)'])
+        self.rejects([['NaN']], [(value,)], ['DECIMAL(38,18)'])
+
+    def test_nan_null_infinity_and_bag_multiplicity(self):
+        types = ['DOUBLE']
+        expected = [(None,), (float('nan'),), (float('inf'),), (-float('inf'),), (0.0,), (1.0,), (1.0,)]
+        actual = [['1'], ['NaN'], ['-Infinity'], ['0'], [None], ['Infinity'], ['1']]
+        self.accepts(actual, expected, types)
+        self.rejects(actual[:-1], expected, types)
+        changed = [row[:] for row in actual]
+        changed[-1] = ['NaN']
+        self.rejects(changed, expected, types)
+        self.rejects([['Infinity']], [(-float('inf'),)], types)
+        self.rejects([['NaN']], [(None,)], types)
+        self.accepts([['-0.0']], [(0.0,)], types)
+
+    def test_only_floating_columns_use_tolerance(self):
+        self.accepts([['1.0000000001', '9007199254740993']],
+                     [(1.0, 9007199254740993)], ['DOUBLE', 'BIGINT'])
+        self.rejects([['1.0000000001', '9007199254740992']],
+                     [(1.0, 9007199254740993)], ['DOUBLE', 'BIGINT'])
+        self.rejects([['1.00001']], [(1.0,)], ['FLOAT'])
+        self.accepts([['t', None], ['f', '0']], [(False, 0), (True, None)], ['BOOLEAN', 'BIGINT'])
+        self.rejects([['1']], [(True,)], ['BOOLEAN'])
+
+    def test_tolerance_matching_requires_reassignment(self):
+        # 0 can match either reference; the positive value can only match 0.
+        # Greedy matching or exact-row cancellation would reject this bag.
+        self.accepts([['0'], ['0.000000000075']], [(0.0,), (-0.000000000075,)], ['DOUBLE'])
+        # Sorting by a nearly equal float must not pair different exact keys.
+        self.accepts([['1.000000000002', '1'], ['0.999999999999', '2']],
+                     [(1.0, 1), (1.000000000001, 2)], ['DOUBLE', 'INTEGER'])
+        self.rejects([['0'], ['0']], [(0.0,), (0.01,)], ['DOUBLE'])
+
+    def test_multiple_float_columns_and_row_multiplicity(self):
+        self.accepts([['NaN', '1.0000000001'], ['0', '2']],
+                     [(0.0, 2.0), (float('nan'), 1.0)], ['DOUBLE', 'DOUBLE'])
+        self.rejects([['0', '1'], ['0', '1']], [(0.0, 1.0), (0.0, 2.0)], ['DOUBLE', 'DOUBLE'])
+
+    def test_shape_and_invalid_cells(self):
+        self.accepts([], [], ['DECIMAL(38,18)'])
+        self.rejects([[None]], [], ['DOUBLE'])
+        self.rejects([['1', '2']], [(1,)], ['INTEGER'])
+        self.rejects([['1.5']], [(1,)], ['INTEGER'])
+        self.rejects([['bad']], [(1.0,)], ['DOUBLE'])
+        self.rejects([], [], ['VARCHAR'])
+
+    def test_factory_preserves_reference_types_and_parameters(self):
+        class Reference:
+            description = [('value', 'DECIMAL(38,18)')]
+            def fetchall(self):
+                return [(Decimal('1.000000000000000001'),)]
+        class Database:
+            def __init__(self):
+                self.calls = []
+            def execute(self, body, values=None):
+                self.calls.append((body, values))
+                return Reference()
+        db = Database()
+        query_calls = []
+        checks = make_checks(query=lambda body: query_calls.append(body), db=db, file='/orders.parquet',
+                             native_files={'values': '/values.parquet'}, root=Path('/unused'),
+                             explain_native=None, literal=lambda value: "'"+str(value)+"'")
+        advanced = checks[6]
+        body = 'SELECT amount FROM business.values WHERE id=$1'
+        with self.assertRaises(AssertionError):
+            advanced(body, [7], [['1.000000000000000002']])
+        self.assertEqual(db.calls[-1], ("SELECT amount FROM read_parquet('/values.parquet') WHERE id=$1", [7]))
+        self.assertEqual(query_calls, [])
+        advanced(body, [7], [['1.000000000000000001']])

@@ -37,6 +37,7 @@ AUXILIARY = {
     'nightly_report': ('tooling', 'test_nightly_report.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
+    'native_query_oracle': ('tooling', 'test_native_query_oracle.py'),
     'http_observer': ('tooling', 'test_http_observer.py'),
     'profile_summary': ('tooling', 'test_profile_summary.py'),
     'hudi_oracle_session': ('tooling', 'test_hudi_oracle_session.py'),
