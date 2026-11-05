@@ -150,3 +150,99 @@ p::OutputRef append_rewrite_values(p::OutputRef data,const d::vector<d::ColumnBi
     });
     return build_rewrite(std::move(body),{input},draft,path);
 }
+
+// Spark 4.0.1 BNLJ defaultJoin's global matched-build ownership, expressed
+// entirely with native relations. Only the numbered build is shared: the
+// marker branch projects identities before transport, without retaining the
+// complete business Join bag. No DuckDB join state is exported or intercepted.
+p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
+        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
+    require(op.children.size()==2 && parents.size()==2 && !op.HasSideEffects() && !op.HasVolatileExpressions(),
+        "Full Join match ownership requires deterministic evaluated inputs");
+    // LEFT/reverse-ANTI decomposition can activate a fallible comparison even
+    // when the other side is empty. Preserve the original native FULL operator
+    // over a complete domain instead; no optional rewrite owns error semantics.
+    bool safe=true;
+    if(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+        for(const auto &condition:op.Cast<d::LogicalComparisonJoin>().conditions)
+            safe &= !condition.GetLHS().CanThrow() && !condition.GetRHS().CanThrow() &&
+                condition.GetLHS().IsConsistent() && condition.GetRHS().IsConsistent();
+    } else {
+        const auto &condition=*op.Cast<d::LogicalAnyJoin>().condition;
+        safe = !condition.CanThrow() && condition.IsConsistent();
+    }
+    if(!safe) {
+        auto description=describe(op,parents,join_columns(op,parents,draft,d::JoinType::OUTER),draft);
+        for(auto &input:description.inputs)input.domain=p::ConsumptionDomain::Complete;
+        const p::OutputRef result{description.id,0};
+        auto node=std::make_unique<p::SingleJoinNode>(description,
+            p::SingleJoinSpec{p::JoinType::Full,description.regions.front()});
+        cut_region(op,description,path);freeze_computation(*node);draft.add_node(std::move(node));return result;
+    }
+    auto right=range_input(0,parents[1],draft);
+    const auto right_width=op.children[1]->types.size();
+    const auto numbered=build_rewrite_query("SELECT d.*,row_number() OVER () AS __full_row FROM "+
+        rewrite_scan(right,"d"),{right},draft,path);
+    const auto branch=[&](bool metadata) {
+        auto left_input=range_input(0,parents[0],draft),right_input=range_input(1,numbered,draft);
+        auto body=bind_rewrite_query("SELECT * FROM "+rewrite_scan(left_input,"l")+" CROSS JOIN "+rewrite_scan(right_input,"r"));
+        connection->context->RunFunctionInTransaction([&] {
+            d::LogicalOperator *cross=nullptr;
+            std::function<void(d::LogicalOperator &)> find=[&](d::LogicalOperator &node) {
+                if(node.type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT)cross=&node;
+                for(auto &child:node.children)find(*child);
+            };find(*body.root);
+            require(cross && cross->children.size()==2,"Full Join rewrite lost fixed inputs");
+            auto join=op.Copy(*connection->context);
+            d::ColumnBindingReplacer replace;
+            for(size_t side=0;side<2;++side) {
+                const auto before=op.children[side]->GetColumnBindings();
+                const auto after=cross->children[side]->GetColumnBindings();
+                require(after.size()==before.size()+(side==1?1:0),"Full Join identity input width differs");
+                for(size_t i=0;i<before.size();++i)replace.replacement_bindings.emplace_back(before[i],after[i]);
+                join->children[side]=std::move(cross->children[side]);
+            }
+            replace.VisitOperatorBindings(*join);
+            auto &logical=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
+                static_cast<d::LogicalJoin &>(join->Cast<d::LogicalComparisonJoin>()):
+                static_cast<d::LogicalJoin &>(join->Cast<d::LogicalAnyJoin>());
+            logical.join_type=d::JoinType::LEFT;
+            logical.left_projection_map.clear();logical.right_projection_map.clear();
+            join->ResolveOperatorTypes();
+            const auto left_bindings=join->children[0]->GetColumnBindings(),right_bindings=join->children[1]->GetColumnBindings();
+            const auto old_left=op.children[0]->GetColumnBindings(),old_right=op.children[1]->GetColumnBindings();
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            for(size_t i=0;!metadata && i<op.GetColumnBindings().size();++i) {
+                const auto binding=op.GetColumnBindings()[i];
+                auto found=std::find(old_left.begin(),old_left.end(),binding);
+                const auto mapped=found!=old_left.end()?left_bindings[found-old_left.begin()]:
+                    right_bindings.at(std::find(old_right.begin(),old_right.end(),binding)-old_right.begin());
+                fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(op.types[i],mapped));
+            }
+            if(metadata)fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,right_bindings.at(right_width)));
+            auto projection=d::make_uniq<d::LogicalProjection>(rewrite_table_index(*join),std::move(fields));
+            projection->children.push_back(std::move(join));projection->ResolveOperatorTypes();body.root=std::move(projection);
+        });
+        return build_rewrite(std::move(body),{left_input,right_input},draft,path);
+    };
+    const auto joined=branch(false),matches=branch(true);
+    const auto width=op.types.size();auto joined_input=range_input(0,matches,draft);
+    const auto rid=rewrite_field(joined_input,0,"d");
+    const auto matched=build_rewrite_query("SELECT DISTINCT "+rid+" AS rid FROM "+rewrite_scan(joined_input,"d")+
+        " WHERE "+rid+" IS NOT NULL",{joined_input},draft,path);
+    auto business=range_input(0,joined,draft),build=range_input(1,numbered,draft),marks=range_input(2,matched,draft);
+    std::string main="SELECT ",unmatched="SELECT ";
+    const auto right_bindings=op.children[1]->GetColumnBindings();
+    const auto outputs=op.GetColumnBindings();
+    for(size_t i=0;i<width;++i) {
+        if(i){main+=',';unmatched+=',';}
+        main+=rewrite_field(business,i,"d");
+        const auto found=std::find(right_bindings.begin(),right_bindings.end(),outputs[i]);
+        // UNION resolves typed NULLs against the already bound business output.
+        unmatched+=found==right_bindings.end()?"NULL":rewrite_field(build,found-right_bindings.begin(),"r");
+    }
+    const auto result=build_rewrite_query(main+" FROM "+rewrite_scan(business,"d")+" UNION ALL "+unmatched+
+        " FROM "+rewrite_scan(build,"r")+" ANTI JOIN "+rewrite_scan(marks,"m")+" ON "+
+        rewrite_field(build,right_width,"r")+"="+rewrite_field(marks,0,"m"),{business,build,marks},draft,path);
+    return result;
+}

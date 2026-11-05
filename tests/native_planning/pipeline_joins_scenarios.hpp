@@ -130,6 +130,102 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
                 "SELECT l.k,l.v,r.v FROM "+l+" l "+label+" JOIN "+r+" r ON l.k<r.k"});
         }
     }
+    const auto fallible_empty_file=root/"full-empty-build.parquet";
+    db.query("COPY (SELECT NULL::BIGINT k,NULL::BIGINT v WHERE false) TO "+
+        sql_string(fallible_empty_file.string())+" (FORMAT PARQUET)");
+    tables.emplace("full_empty_build",TableDefinition({fallible_empty_file},schema));
+    auto fallible_full=test::join_query_fixture(tables,"l","full_empty_build",NativeJoinKind::Full);
+    fallible_full.native_blocks[0].joins.back().condition=comparison_expression("<",
+        arithmetic_expression(ExpressionKind::Add,test::query_column(fallible_full,1,"k"),
+            integer_expression(std::numeric_limits<int64_t>::max())),test::query_column(fallible_full,2,"k"));
+    test::query_outputs(fallible_full,{{"lk",test::query_column(fallible_full,1,"k")},
+        {"rk",test::query_column(fallible_full,2,"k")}});
+    const auto fallible_expected="SELECT l.k,r.k FROM "+left+" l FULL JOIN read_parquet("+
+        sql_string(fallible_empty_file.string())+") r ON l.k+9223372036854775807<r.k";
+    // Error activation must compare the same physical empty input, not a
+    // WHERE false substitute that the oracle can remove during optimization.
+    std::string fallible_error;
+    try{(void)rows(db,fallible_expected);}catch(const std::exception &error) {
+        check(std::string(error.what()).find("Overflow")!=std::string::npos,"unexpected empty-build oracle error");
+        fallible_error="Overflow";
+    }
+    scenarios.push_back({"full_fallible_empty_build",fallible_full,fallible_expected,false,{},fallible_error});
+    auto fallible_proof=build_native_physical_query(fallible_full,tables);
+    check(std::any_of(fallible_proof.plan.plan().nodes().begin(),fallible_proof.plan.plan().nodes().end(),[](const auto &entry) {
+        return entry.second->kind()==p::PhysicalNodeKind::SingleJoin;
+    }),"fallible Full Join lost its complete native evaluation domain");
+    auto fallible_nonempty=fallible_full;
+    fallible_nonempty.relational->relations[1]=test::join_query_fixture(tables,"l","r").relational->relations[1];
+    scenarios.push_back({"full_fallible_nonempty_error",fallible_nonempty,
+        "SELECT l.k,r.k FROM "+left+" l FULL JOIN "+right+" r ON l.k+9223372036854775807<r.k",false,{},"Overflow"});
+    // A right occurrence matched by one left partition must not be emitted as
+    // unmatched by another. Repeated files and duplicate rows retain bag identity.
+    const auto full_l1=root/"full-l1.parquet",full_l2=root/"full-l2.parquet",full_r=root/"full-r.parquet";
+    write(full_l1,"(2,20),(NULL,21)");write(full_l2,"(8,80),(8,80)");
+    write(full_r,"(1,10),(5,50),(5,50),(9,90),(NULL,91)");
+    tables.emplace("full_stream",TableDefinition({full_l1,full_l2},schema));
+    tables.emplace("full_build",TableDefinition({full_r,full_r},schema));
+    auto global_full=test::join_query_fixture(tables,"full_stream","full_build",NativeJoinKind::Full);
+    global_full.native_blocks[0].joins.back().condition=comparison_expression("<",
+        test::query_column(global_full,1,"k"),test::query_column(global_full,2,"k"));
+    test::query_outputs(global_full,{{"lk",test::query_column(global_full,1,"k")},
+        {"lv",test::query_column(global_full,1,"v")},{"rk",test::query_column(global_full,2,"k")},
+        {"rv",test::query_column(global_full,2,"v")}});
+    auto full_proof=build_native_physical_query(global_full,tables);
+    unsigned nested=0,identity_branches=0;
+    std::set<p::OutputRef> numbered_builds;
+    for(const auto &entry:full_proof.plan.plan().nodes()) {
+        if(entry.second->kind()!=p::PhysicalNodeKind::PartitionedNestedLoopJoin)continue;
+        ++nested;
+        const auto &node=dynamic_cast<const p::PartitionedNestedLoopJoinNode &>(*entry.second);
+        check(node.parameters().type==p::JoinType::Left,
+            "Full Join retained reverse nested-loop Anti and a second broadcast direction");
+        const auto build=std::find_if(node.inputs().begin(),node.inputs().end(),
+            [&](const auto &input){return input.port==node.parameters().replicated_port;});
+        check(build!=node.inputs().end(),"Full Join lost its declared replicated build");
+        auto numbered=build->producer;
+        for(;;) {
+            const auto &producer=full_proof.plan.plan().node(numbered.node);
+            if(producer.kind()!=p::PhysicalNodeKind::PartitionLocal || producer.inputs().size()!=1)break;
+            const auto &steps=dynamic_cast<const p::PartitionLocalNode &>(producer).parameters().steps;
+            if(!std::all_of(steps.begin(),steps.end(),[](const auto &step){return step.kind==p::LocalStepKind::Project;}))break;
+            numbered=producer.inputs().front().producer;
+        }
+        check(full_proof.plan.plan().node(numbered.node).kind()==p::PhysicalNodeKind::GlobalRank,
+            "Full Join build did not originate in the native global numbering phase");
+        numbered_builds.insert(numbered);
+        // Projection is a separate native local node, so assert its one-column
+        // marker output rather than interpreting a Join's internal columns.
+        for(const auto &consumer:full_proof.plan.plan().nodes())
+            if(consumer.second->outputs().front().columns.size()==1)
+                for(const auto &input:consumer.second->inputs())if(input.producer.node==node.id())++identity_branches;
+    }
+    check(nested==2 && numbered_builds.size()==1 && identity_branches==1,
+        "Full Join did not share numbered build input and isolate identity-only match transport");
+    const auto full_expected="SELECT l.k,l.v,r.k,r.v FROM read_parquet(["+sql_string(full_l1.string())+","+
+        sql_string(full_l2.string())+"]) l FULL JOIN read_parquet(["+sql_string(full_r.string())+","+
+        sql_string(full_r.string())+"]) r ON l.k<r.k";
+    scenarios.push_back({"full_global_match_ownership",global_full,full_expected});
+    scenarios.push_back({"full_global_match_no_auto_broadcast",global_full,full_expected,false,pair_options});
+    auto full_any=global_full;
+    full_any.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{
+        comparison_expression("<",test::query_column(full_any,1,"k"),test::query_column(full_any,2,"k")),
+        comparison_expression("=",test::query_column(full_any,1,"v"),test::query_column(full_any,2,"v"))});
+    scenarios.push_back({"full_global_any",full_any,full_expected+" OR l.v=r.v"});
+    NativePlanningOptions unpruned_full;
+    unpruned_full.optimizer.rules[NativeOptimizerRule::UnusedColumns]=false;
+    unpruned_full.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+    scenarios.push_back({"full_global_unpruned",global_full,full_expected,false,unpruned_full});
+    auto full_count=global_full;
+    full_count.native_blocks[0].aggregation=true;
+    full_count.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{}}};
+    test::query_outputs(full_count,{{"n",test::aggregate_reference({TypeKind::BigInt},1)}});
+    scenarios.push_back({"full_global_count",full_count,"SELECT count(*) FROM ("+full_expected+") t"});
+    auto full_nonnull=full_null_extended;
+    full_nonnull.native_blocks[0].joins.back().condition=comparison_expression("<",null_left,null_right);
+    scenarios.push_back({"full_global_nonnull_null_extension",full_nonnull,
+        "SELECT coalesce(l.k,r.k),CASE WHEN l.k IS NOT NULL THEN l.k ELSE r.k END FROM read_parquet("+
+        sql_string(nonnull_left.string())+") l FULL JOIN read_parquet("+sql_string(nonnull_right.string())+") r ON l.k<r.k"});
     auto any_inner=non_equi;
     any_inner.native_blocks[0].joins.back().condition=boolean_expression(ExpressionKind::Or,{
         comparison_expression("<",test::query_column(any_inner,1,"k"),test::query_column(any_inner,2,"k")),

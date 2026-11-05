@@ -928,54 +928,6 @@ bool builtin_bigint_add(const d::Expression &expression) {
         }
         return result;
     }
-    p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
-            p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-        require(op.children.size()==2 && parents.size()==2 && !op.HasSideEffects() && !op.HasVolatileExpressions(),
-            "Full Join decomposition requires deterministic evaluated inputs");
-        d::unique_ptr<d::LogicalOperator> left,anti,projection;
-        connection->context->RunFunctionInTransaction([&] {
-            left=op.Copy(*connection->context);anti=op.Copy(*connection->context);
-            auto &left_join=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
-                static_cast<d::LogicalJoin &>(left->Cast<d::LogicalComparisonJoin>()):static_cast<d::LogicalJoin &>(left->Cast<d::LogicalAnyJoin>());
-            auto &anti_join=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
-                static_cast<d::LogicalJoin &>(anti->Cast<d::LogicalComparisonJoin>()):static_cast<d::LogicalJoin &>(anti->Cast<d::LogicalAnyJoin>());
-            left_join.join_type=d::JoinType::LEFT;anti_join.join_type=d::JoinType::ANTI;
-            std::swap(anti->children[0],anti->children[1]);
-            std::swap(anti_join.left_projection_map,anti_join.right_projection_map);
-            if(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
-                for(auto &condition:anti->Cast<d::LogicalComparisonJoin>().conditions)condition.Swap();
-            left->ResolveOperatorTypes();anti->ResolveOperatorTypes();
-        });
-        const bool comparison=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
-        const auto left_ref=comparison?relational(*left,parents,draft,path):extended(*left,parents,draft,path);
-        const std::vector<p::OutputRef> reversed{parents[1],parents[0]};
-        const auto anti_ref=comparison?relational(*anti,reversed,draft,path):extended(*anti,reversed,draft,path);
-        const auto bindings=anti->GetColumnBindings(),outputs=op.GetColumnBindings();
-        connection->context->RunFunctionInTransaction([&] {
-            auto binder=d::Binder::CreateBinder(*connection->context);
-            d::vector<d::unique_ptr<d::Expression>> fields;
-            for(size_t i=0;i<outputs.size();++i) {
-                const auto found=std::find(bindings.begin(),bindings.end(),outputs[i]);
-                if(found==bindings.end())fields.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(op.types[i])));
-                else fields.push_back(d::make_uniq<d::BoundColumnRefExpression>(op.types[i],*found));
-            }
-            auto restore=d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(),std::move(fields));
-            restore->children.push_back(std::move(anti));restore->ResolveOperatorTypes();projection=std::move(restore);
-        });
-        const auto unmatched=local(*projection,anti_ref,draft,path);
-        auto columns=join_columns(op,parents,draft,d::JoinType::OUTER);
-        for(auto &column:columns)column.value=allocate_id<p::ValueId>(next_value);
-        p::NodeDescription description;description.id=allocate_id<p::NodeId>(next_node);
-        description.outputs={output(std::move(columns))};description.logical.reason="deterministic Full Join: Left bag plus reverse Anti bag";
-        for(const auto parent:{left_ref,unmatched}) {
-            p::InputPort input;input.port=description.inputs.size();input.producer=parent;
-            input.columns=draft.plan().output(parent).columns;
-            for(size_t i=0;i<input.columns.size();++i)input.bindings.push_back({static_cast<uint32_t>(i),static_cast<uint32_t>(i),input.columns[i].value});
-            description.inputs.push_back(std::move(input));
-        }
-        const p::OutputRef result{description.id,0};
-        draft.add_node(std::make_unique<p::UnionAllNode>(description,p::UnionAllSpec{}));return result;
-    }
     p::OutputRef extended(d::LogicalOperator &op, const std::vector<p::OutputRef> &parents,
                           p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
         const auto type = op.type;

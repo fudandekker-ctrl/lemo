@@ -133,7 +133,8 @@ public:
     size_t maximum_active = 0;
     bool close_draining = false, close_unreachable = false;
     std::vector<std::pair<SchedulingWorker, std::string>> close_requests;
-    bool multi_output = false;
+    bool multi_output = false, completed_shared = false, shared_input = false;
+    std::set<std::string> cancelled;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
     void initialize() override { for (auto &node : nodes) node.task_protocol = WorkerInventory{}.task_protocol; }
     bool lose_worker = false, worker_lost = false;
@@ -156,6 +157,7 @@ public:
     RemoteStatus status(size_t, const TaskIdentity &identity) override {
         std::lock_guard<std::mutex> lock(mutex);
         const auto stage = identity.stage_id;
+        if(cancelled.count(remote_task_key(identity)))return {"cancelled",1,{},{},{}};
         if (stage == 10) {
             if (!launched.count(20)) return {"running",1,{},{},{}};
             if (identity.attempt_id > 0) {
@@ -164,12 +166,12 @@ public:
             }
         }
         if (stage == 20 && (!launched.count(30) || (fetch_failure && !producer_recomputed))) return {"running", 1, {}, {}, {}};
-        if (multi_output && stage == 30 && identity.attempt_id == 0 && !published.count(35)) return {"running",1,{},{},{}};
-        if (!multi_output && fetch_failure && stage == 35 && identity.attempt_id == 0 && delay_shared_failure && !producer_recomputed)
+        if (completed_shared && stage == 30 && identity.attempt_id == 0 && !published.count(35)) return {"running",1,{},{},{}};
+        if (!completed_shared && fetch_failure && stage == 35 && identity.attempt_id == 0 && delay_shared_failure && !producer_recomputed)
             return {"running",1,{},{},{}};
-        if (fetch_failure && !delay_shared_failure && (stage == 30 || stage == 35) && identity.attempt_id == 0 &&
+        if (fetch_failure && shared_input && (stage == 30 || stage == 35) && identity.attempt_id == 0 &&
             (!launched.count(30) || !launched.count(35))) return {"running",1,{},{},{}};
-        if (fetch_failure && (stage == 30 || (stage == 35 && !multi_output)) && identity.attempt_id == 0) {
+        if (fetch_failure && (stage == 30 || (stage == 35 && !completed_shared)) && identity.attempt_id == 0) {
             failure_seen = true; active.erase(stage);
             return {"fetch_failed", 1, "test input loss", {}, 0};
         }
@@ -178,7 +180,11 @@ public:
         if (multi_output && stage == 10) result.outputs.push_back({0,fs::path("/objects")/(remote_task_key(identity)+"-port-1-part-0"),1,100,1});
         return {"succeeded", 1, {}, result, {}};
     }
-    void cancel(size_t, const TaskIdentity &) override {}
+    void cancel(size_t, const TaskIdentity &identity) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        cancelled.insert(remote_task_key(identity));
+        active.erase(identity.stage_id);
+    }
     bool close_query(size_t worker, const std::string &query) override {
         close_requests.emplace_back(nodes.at(worker).descriptor(), query);
         if (close_unreachable) throw NetworkError("test close unreachable");
@@ -223,7 +229,7 @@ void backend_close(const fs::path &root) {
             "cleanup changed Worker or Query identity");
     check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
 }
-enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand, SharedOutputLoss };
+enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand, SharedOutputLoss, SharedSingleOutputLoss };
 void optional_preparation_contract() {
     using Clock = OptionalPreparation::Clock;
     const auto start = Clock::time_point{};
@@ -248,10 +254,11 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         bool optional_delay = false) {
     fs::create_directories(root);
     const bool multi_output = scenario == RecoveryScenario::SharedOutputLoss;
+    const bool completed_shared = multi_output || scenario == RecoveryScenario::SharedSingleOutputLoss;
     const bool preselected = scenario == RecoveryScenario::Preselected;
     const bool worker_loss = scenario == RecoveryScenario::WorkerLoss || scenario == RecoveryScenario::WorkerLossNoDemand;
     const bool repair_failure = scenario != RecoveryScenario::None && !preselected && scenario != RecoveryScenario::WorkerLossNoDemand;
-    const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers || multi_output;
+    const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers || completed_shared;
     const bool cancel_during_repair = scenario == RecoveryScenario::Cancel;
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
     auto definition = [](uint32_t id, std::vector<uint32_t> parents) {
@@ -289,6 +296,8 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         gate->nodes.push_back({{"127.0.0.1", 2}, "replacement", true, 2});
     }
     gate->multi_output = multi_output;
+    gate->completed_shared = completed_shared;
+    gate->shared_input = shared_failure;
     gate->fetch_failure = repair_failure;
     gate->delay_shared_failure = scenario != RecoveryScenario::ConcurrentConsumers;
     std::atomic<unsigned> checks{0};
@@ -418,17 +427,17 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         drive();
         hooks.invalidated=std::move(observer);
     } else drive();
-    check((optional_delay ? gate->maximum_active>=1 : gate->maximum_active == (shared_failure?3u:2u)) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
+    check((optional_delay ? gate->maximum_active>=1 : gate->maximum_active == (shared_failure?3u:2u)) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), ("branched DAG did not converge: scenario="+std::to_string(static_cast<int>(scenario))+" maximum="+std::to_string(gate->maximum_active)+" published="+std::to_string(gate->published.size())+" active="+std::to_string(gate->active.size())).c_str());
     if (optional_delay) check(optional_calls > 0, "optional admission hook was not called");
     check(!fs::exists(root / "tasks"), "memory scheduler wrote recovery records");
     check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");
-    check(invalidations == (multi_output ? 2u : repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
+    check(invalidations == (completed_shared ? 2u : repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
     check(worker_loss_events == (worker_loss ? 1u : 0u), "Worker loss event duplicated or missing");
     if (scenario == RecoveryScenario::WorkerLossNoDemand) {
         check(!gate->producer_recomputed, "completed downstream caused unnecessary upstream repair");
         scheduler.detach(); return;
     }
-    if (multi_output) {
+    if (completed_shared) {
         check(outputs.find(35,0)->local.identity.attempt_id > 0,
             "completed consumer retained an obsolete shared producer evaluation");
         check(outputs.find(30,0)->local.identity.attempt_id > 0,
