@@ -384,7 +384,7 @@ CSPARK_CLUSTER 1 explain_plan 1 PARTITIONS "frontend-principal" "CSPARK_BOUND_PL
 principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 transport 消息限制。
 请求没有 query/request ID，不登记 Query、不入队、不建立结果游标或执行目录，
 不调用 write resolver，也不联系 Worker。master 解码后调用同一 `ClusterPlanResolver`，
-因此授权、固定来源校验及编译失败不能被 Explain 绕过。
+因此授权、固定来源校验及编译失败不能被 Explain 绕过。内部规划回调的 `PlanningCheck` 在此为显式空操作检查：请求不拥有Query取消身份，不把RPC结束解释为已登记查询的取消；执行查询的协作检查与剩余在途中断边界见[master设计](../../design/master.md#planning-cancellation-cooperation)。
 
 成功响应为不含 NUL、最多 512 KiB 的纯文本，前缀为：
 
@@ -476,6 +476,15 @@ Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保�
 Observe 返回 observed_at_ms 和最多最近 16 个活跃、16 个已释放查询的结构化记录：身份、state/phase、创建/开始/完成时间、诊断、实际计划、Attempt events、Coordinator timings、Stage statistics、Worker timings。计划/events 各限 32 KiB，timings/statistics 各 8 KiB，Worker timings 32 KiB；只作观测，不授权结果复用、调度或完整审计。
 
 Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、不 acquire 快照、不续租。Diagnostics 返回既有只读诊断内容。PG 的写入 operation ID 和结果 cursor ID 使用 backend PID 与随机数，查询 ID 取自 master 提交回复；控制台通过原生 PG 连接关联实际请求，不另行提交业务查询。
+
+<a id="remote-result-validation-copy"></a>
+## 远端结果的只读批次校验
+
+Worker 网络回复与 master ResultCursor 回调两个边界都调用 `protobuf::validate_result_batch`：验证协商 limits、列数、行数、Protobuf 字节加32字节围栏、非 EOF 空批次及每行宽度。只读取已有 protobuf 的尺寸和行引用，不构造 `ResultRow`、不复制单元格文本。边界校验均保留；序号、公开列数、取消、EOF、失败保持和同序号共享重放仍由原游标路径负责。
+
+`protobuf::from_wire` 先复用同一校验，再为需要 owned rows 的消费者解码；PG gateway 继续使用该解码路径。NULL、空字符串、内嵌 NUL、Unicode 与未知 protobuf 字段的字节预算规则不变。RemoteCursor 用于外层序号/EOF 改写的 protobuf 副本仍保留，不由本改动推定可删除。
+
+实际读取固定 Protobuf **v31.1**（C++ runtime **6.31.1**）安装头 `repeated_ptr_field.h` 的 `size/Get/begin const`：只读迭代引用已拥有的元素；对照上游 `repeated_ptr_field_unittest.cc` 的 `SubscriptOperators` 和 `ConstReverseIteration`。这里仅拆分项目现有校验与 owned-row 解码，不迁移计算、传输、序列化或恢复机制，未运行上游套件。项目 `result_batch` 覆盖只读校验与解码的合法/非法批次及宽长文本，`result_cursor` 覆盖非空回调、NULL、共享重放与失败保持。未测量延迟、峰值内存或端到端性能收益。
 
 ## PG 私有函数权限元数据（Portal ABI 2）
 

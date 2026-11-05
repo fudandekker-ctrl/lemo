@@ -15,9 +15,11 @@
 #include "cspark/protocol/result_batch.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/protocol/read_context.hpp"
+#include "cspark/common/cancellation.hpp"
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -34,6 +36,122 @@ void rejects(const std::function<void()> &action) {
     try { action(); } catch(const std::exception &) { return; }
     throw std::runtime_error("invalid plan request accepted");
 }
+void fixed_source_reuse_contract(const fs::path &file) {
+    const Schema schema{{1,"k",{TypeKind::BigInt},false}};
+    for (bool pinned : {false,true}) {
+        TableDefinition table({file},schema);
+        if (pinned) table.snapshot=SourceSnapshot{"table-a",7,"/metadata-a",11};
+        const TableCatalog tables{{"a",table},{"b",table}};
+        auto query=test::join_query_fixture(tables,"a","a");
+        unsigned calls=0;
+        const auto resolve=[&](const auto &name,const auto &) {++calls;return tables.at(name);};
+        const auto fixed=resolve_native_sources(query,resolve);
+        check(calls==1 && fixed.size()==1,"same fixed source resolved more than once");
+        check(query.relational->relations.size()==2 && query.relational->relations[0].id!=query.relational->relations[1].id,
+            "fixed source reuse merged relation identities");
+        (void)compile_native_query(query,fixed,2);
+        calls=0;
+        const auto different=test::join_query_fixture(tables,"a","b");
+        check(resolve_native_sources(different,resolve).size()==2 && calls==2,"different sources shared resolution");
+        auto alternate=tables;alternate.at("b").schema[0].nullable=true;
+        auto schema_conflict=test::join_query_fixture(alternate,"a","b");
+        schema_conflict.relational->relations[1].table="a";
+        calls=0;
+        const auto incompatible_schema=resolve_native_sources(schema_conflict,resolve);
+        check(calls==2,"incompatible schema reused a fixed source");
+        bool schema_rejected=false;
+        try {(void)compile_native_query(schema_conflict,incompatible_schema,2);}
+        catch (const NativeQueryPlanningError &error) {schema_rejected=error.code=="stale_source_signature";}
+        check(schema_rejected,"source reuse accepted an incompatible schema");
+        if (!pinned) continue;
+        for (unsigned field=0;field<5;++field) {
+            auto conflict=query;
+            auto &snapshot=conflict.relational->relations[1].definition.snapshot;
+            if (field==0) snapshot->table_id+="-other";
+            else if (field==1) ++snapshot->catalog_revision;
+            else if (field==2) snapshot->metadata_uri+="-other";
+            else if (field==3) ++snapshot->snapshot_id;
+            else snapshot.reset();
+            calls=0;
+            const auto incompatible=resolve_native_sources(conflict,resolve);
+            check(calls==2,"incompatible snapshot reused a fixed source");
+            bool rejected=false;
+            try {(void)compile_native_query(conflict,incompatible,2);}
+            catch (const NativeQueryPlanningError &error) {
+                rejected=error.code==(field==4?"stale_source_signature":"stale_source_snapshot");
+            }
+            check(rejected,"source reuse accepted an incompatible snapshot");
+        }
+    }
+}
+void planning_cancellation_contract(const fs::path &root, const fs::path &file) {
+    const Schema schema{{1,"k",{TypeKind::BigInt},false}};
+    const TableDefinition table({file},schema);
+    const TableCatalog tables{{"a",table},{"b",table},{"c",table}};
+    auto query=test::join_query_fixture(tables,"a","b");
+    query.relational->relations.push_back({3,"c","third",TableDefinition({},schema)});
+    auto &block=query.native_blocks[0];block.inputs.push_back({3,0,"third",schema});
+    block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+    block.joins.push_back({0,3,4,NativeJoinKind::Inner,
+        test::join_key_fixture(test::query_column(query,1,"k"),test::query_column(query,3,"k"))});
+    block.join_root=5;validate_native_query(query);
+    for(bool writing:{false,true}) for(unsigned stop_after:{0u,1u,3u}) {
+        const bool cancel=stop_after!=0;
+        std::promise<void> entered,release;
+        auto entered_future=entered.get_future();auto released=release.get_future().share();
+        std::atomic<unsigned> acquired{0},compiled{0},published{0};
+        const auto lower=[&](const NativeQuery &bound,uint32_t partitions,const std::string &,const PlanningCheck &check_cancelled)->CompiledQuery {
+            const auto fixed=resolve_native_sources(bound,[&](const auto &name,const auto &) {
+                if(++acquired==(cancel?stop_after:1u)) {
+                    entered.set_value();
+                    check(released.wait_for(std::chrono::seconds(5))==std::future_status::ready,"planning fixture gate timed out");
+                }
+                return tables.at(name);
+            },check_cancelled);
+            check_cancelled();++compiled;
+            (void)compile_native_query(bound,fixed,partitions);
+            throw std::runtime_error("control compilation completed");
+        };
+        const auto directory=root/(std::string(writing?"write-":"read-")+std::to_string(stop_after));
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory,{},5000,lower,{}, {}, {},
+            [&](const StatementPlan &statement,uint32_t partitions,const std::string &principal,
+                const std::string &,const PlanningCheck &check_cancelled)->PreparedClusterWrite {
+                auto result=lower(statement.query,partitions,principal,check_cancelled);
+                return {std::move(result),[&](const auto &,const auto &)->WriteResult {++published;return {};}};
+            });
+        struct OpenGate {
+            std::promise<void> &release;bool opened=false;
+            void open(){if(!opened){release.set_value();opened=true;}}
+            ~OpenGate(){open();}
+        } gate{release};
+        FixtureClient client(service.endpoint(),1000);
+        const auto call=[&](const std::string &text){return client.service(cluster_request(text));};
+        SourceBinding target{"target",schema,SourceSnapshot{"target-table",1,"/target-metadata",1}};
+        const auto wire=writing?encode_statement({query,target}):encode_native_query(query);
+        check(call(std::string(writing?"submit_write_plan":"submit_plan")+" 1 \"planning\" 1 \"reader\" "+quote(wire))=="accepted",
+            "planning fixture submission rejected");
+        check(entered_future.wait_for(std::chrono::seconds(5))==std::future_status::ready,"first source did not enter");
+        if(cancel) {
+            call("cancel \"planning\"");
+            const auto status=test_rpc::query_status(call("query_status \"planning\""));
+            check(status.state=="running" && status.phase=="planning","in-flight planning was declared terminated early");
+            rejects([&]{call("release \"planning\"");});
+        }
+        gate.open();
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            const auto status=test_rpc::query_status(call("query_status \"planning\""));
+            if(status.state=="cancelled" || status.state=="failed") {
+                check(status.state==(cancel?"cancelled":"failed"),"planning cancellation changed terminal classification");break;
+            }
+            check(std::chrono::steady_clock::now()<deadline,"planning fixture completion deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(acquired==(cancel?stop_after:3u) && compiled==(cancel?0u:1u) && !published,
+            "cancelled planning acquired another source, compiled or published");
+        check(call("release \"planning\"")=="released","planning caller did not drain before release");
+    }
+}
 }
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
@@ -41,6 +159,10 @@ int main() {
         fs::create_directories(root);
         test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+        const auto planning_source=root/"planning-source.parquet";
+        db.query("COPY (SELECT 1::BIGINT k) TO "+sql_string(planning_source.string())+" (FORMAT PARQUET)");
+        fixed_source_reuse_contract(planning_source);
+        planning_cancellation_contract(root/"planning-cancellation",planning_source);
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.
         std::vector<fs::path> scan_files;
@@ -61,7 +183,7 @@ int main() {
 
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolutions{0};
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
-            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal) {
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &) {
                 ++resolutions;
                 if(principal=="unsupported")throw std::invalid_argument("fixture unsupported planning expression");
                 if(principal=="reject")throw std::runtime_error("fixture planning failure \"quoted\"\nsecond line");
@@ -79,6 +201,11 @@ int main() {
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
         WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
+        const auto dispatch_diagnostics=call("diagnostics");
+        check(dispatch_diagnostics.find("CSPARK_DISPATCH 1")!=std::string::npos &&
+            dispatch_diagnostics.find("CSPARK_SCHEDULING 1")!=std::string::npos &&
+            dispatch_diagnostics.find("CSPARK_QUERIES 1")!=std::string::npos,
+            "diagnostic RPC omitted pipeline state or replaced an existing section");
         const auto context=decode_read_context(call("read_context 1 \"reader\" 1 \"orders\""));
         const auto binding=decode_source_binding(context.at(0));
         check(binding.source_name=="orders" && binding.source_schema==raw_schema(),"read context source");
@@ -299,7 +426,7 @@ int main() {
         fs::path expired_record;
         {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{},5000,
-                [](const NativeQuery &,uint32_t,const std::string &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
+                [](const NativeQuery &,uint32_t,const std::string &,const cspark::PlanningCheck &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
                 QueryConsumptionOptions{100,10});
             FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));

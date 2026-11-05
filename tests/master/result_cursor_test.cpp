@@ -112,11 +112,29 @@ int main() {
             unsigned fetches=0,closes=0;
             ResultCursor remote(descriptor,[&](uint64_t sequence) {
                 ++fetches;ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor.schema.size();batch.end=true;
+                batch.rows={{{"1"},std::string(256,'x')},{{"2"},std::nullopt}};
                 return std::make_shared<const wire::ResultBatch>(protobuf::to_wire(batch));
             },[&]{++closes;});
             const auto first=remote.fetch_batch_shared(0);
-            check(first==remote.fetch_batch_shared(0) && fetches==1 && first->end());
+            check(first==remote.fetch_batch_shared(0) && fetches==1 && first->end() && first->rows_size()==2);
+            check(first->rows(0).cells(1).value()==std::string(256,'x') && !first->rows(1).cells(1).has_value());
             remote.close();remote.close();check(closes==1);
+        }
+        for(unsigned mode=0;mode<5;++mode) {
+            unsigned fetches=0;
+            ResultCursor malformed(descriptor,[&](uint64_t sequence) {
+                ++fetches;ResultBatch batch;batch.sequence=sequence;batch.columns=2;batch.end=true;
+                batch.rows={{{"1"},{"text"}}};
+                if(mode==0) batch.rows[0].pop_back();
+                if(mode==1) batch.rows[0][1]=std::string(900,'x');
+                if(mode==2) ++batch.sequence;
+                if(mode==3) ++batch.columns;
+                if(mode==4) {batch.rows.clear();batch.end=false;}
+                return std::make_shared<const wire::ResultBatch>(protobuf::to_wire(batch));
+            },[]{});
+            rejects([&]{malformed.fetch_batch_shared(0);});
+            rejects([&]{malformed.fetch_batch_shared(0);});
+            check(fetches==1);malformed.close();
         }
         ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
         rejects([&]{broken.fetch_batch_shared(0);});rejects([&]{broken.fetch_batch_shared(0);});broken.close();

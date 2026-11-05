@@ -650,10 +650,10 @@ bool builtin_bigint_add(const d::Expression &expression) {
                 auto &expression = *aggregate.expressions[i];
                 if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE)
                     unavailable("aggregate expression class");
-                const auto name = expression.Cast<d::BoundAggregateExpression>().Function().GetName().GetIdentifierName();
+                const auto nonnull = aggregate_nonnull(expression.Cast<d::BoundAggregateExpression>());
                 const auto ordinal = columns.size();
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__aggregate_" + std::to_string(i),
-                    types.at(ordinal), name != "count" && name != "count_star", boundary_role(op.types[ordinal]), comparison(op.types[ordinal])});
+                    types.at(ordinal), !nonnull, boundary_role(op.types[ordinal]), comparison(op.types[ordinal])});
             }
             for (size_t i = columns.size(); i < types.size(); ++i)
                 columns.push_back({allocate_id<p::ValueId>(next_value), "__grouping_" + std::to_string(i),
@@ -885,6 +885,13 @@ bool builtin_bigint_add(const d::Expression &expression) {
                         if (argument->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) {nonnull=false;break;}
                         const auto &ref=argument->Cast<d::BoundColumnRefExpression>();
                         if (ref.Depth() || bound_column(child_bindings,ref.Binding(),parent_output.columns).nullable) {nonnull=false;break;}
+                    }
+                }
+                if (builtin_count_state_finalize(expression)) {
+                    const auto &child = *expression.Cast<d::BoundFunctionExpression>().GetChildren()[0];
+                    if (child.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
+                        const auto &ref = child.Cast<d::BoundColumnRefExpression>();
+                        if (!ref.Depth()) nonnull = !bound_column(child_bindings, ref.Binding(), parent_output.columns).nullable;
                     }
                 }
                 if (builtin_integer_narrowing(expression)) {

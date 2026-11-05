@@ -217,7 +217,7 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 - 已安装 Coordinator 时，仅其返回接受才记录执行取消并撤销排队资格；返回已终结时，取消接口返回 terminal，等待原执行结果交接，不把成功或失败改写为取消。
 - Coordinator 正常返回代表成功发布；取消异常代表执行取消，其他异常代表失败。QueryService 不用停服、消费过期等标记覆盖正常返回；规划阶段失败可按此前已接受的取消归类。结果服务登记本身失败仍作为结果交付失败报告。
 - 消费租约过期使消费者不可续租或继续读取，关闭游标并在执行退出后回收结果；若执行尚未终结则请求取消，若已经发布则保留成功事实。消费放弃、资源清理完成和执行取消不是同一状态。服务关闭也遵守相同取消裁决。
-- 结果发布后、Worker 清理尚未结束时，QueryService 可以暂时仍显示 running；此时取消已返回 terminal。执行退出并完成结果登记后才对外报告 succeeded，显式 release 仍须等待执行清理结束。观察历史保留执行结果，不能因消费者离开而写成 cancelled。
+- 结果发布、独立结果持有与 QueryService 登记成功后可以报告 succeeded，不等待 Worker 普通产物的物理删除。Coordinator 向每个 Worker 发出一次 CloseQuery；draining 或关闭结果未知交既有 Registry 后台追踪，不在结果路径轮询清理。只有 closed 才确认对应资源回收，未确认时保留原账本。显式 release 仍须等待执行者及结果读者退出，但不撤销独立结果持有，也不将普通产物删除完成作为 SQL 成功条件。观察历史保留执行结果，不能因消费者离开而写成 cancelled。
 
 QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 admission/planning/execution/publication/result。写入是否正在 publication 由运行状态和该阶段共同确定，不再保存独立的发布布尔副本；取消、租约回收及 publication 未知错误分类读取同一事实。读结果、写确认和执行异常共用结束记账入口，登记结束时间、撤销 FIFO 资格并移除执行器持有；消费租约、结果释放和已接受取消仍保持各自语义。
 
@@ -231,6 +231,14 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
+<a id="remote-result-prepublication-rpcs"></a>
+### 远端结果发布前的串行租约 RPC 成本
+
+- 分类：静态风险（性能/资源）；状态：逐文件串行调用成本已静态确认，实际性能影响尚未测量；基线 `39c32873`，主 owner 为 Coordinator 到 QueryService 的结果交付。
+- 生产路径：SubmitCursorPlan 选择 RemotePartitions，DAG 完成后 [Coordinator::prepare_result_files](../../src/master/query/coordinator.cpp) 按结果端口逐文件同步 RetainResult，全部成功后再逐文件同步 RenewResult，最后 finish_remote_partitioned 发布清单；QueryService 在 execute_result 返回后才设置 succeeded。正常成功准备 F 个所选结果文件时有 F 次 retain 加 F 次 renew，同查询内不重叠、不按 owner 合并；交付延迟包含这些调用依次完成的时间，未量化网络、排队或服务执行各自占比。
+- 反证与边界：发布前续租确认是既有租约合同，不是可直接删除的无用检查。发布后 QueryService 已按 owner/incarnation 去重并通过有界池调用 renew_results，但不消除上述准备路径。RPC channel 已缓存，hold 可命中已验证 artifact 回执，不能说每次新建连接或重新哈希整个文件。仅适用于远端结果交付；低 F、低延迟时可能不重要，有结果文件数、清单字节和 Worker 保留额度上限，不推断所有查询或全局锁阻塞。
+- 最小下一步：通过正式 runner 固定结果总量、owner 数和网络条件，改变 F，分别观察 DAG 完成到 retain、renew、succeeded 的阶段时间；再固定 F 改 owner 数。先核实占比，再讨论现有 owner 续租或有界并发的适配；必须保留发布裁决、取消、精确 producer 失败修复、未知回复及临时持有释放合同。已读结果保留和独立续租断言，未运行，尚无发布前文件规模的测量证据。
+
 ### 查询结束的 Backend 交接
 
 Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询级入口转交 SchedulerBackend，不能为关闭查询另建一条直接调用 Worker 客户端的执行通信路径。Backend 只发送指定 Worker 启动实例和 Query 的关闭请求，返回已确认关闭或仍在清理；通信/协议异常保留为未知，不转换成关闭成功。
@@ -239,13 +247,21 @@ Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询
 
 定向工作定位依据 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.addRunningTask/killAllTaskAttempts`、`CoarseGrainedSchedulerBackend.KillTask`，及 `TaskSchedulerImplSuite` 的 “killAllTaskAttempts shall kill all the running tasks”。采用按任务已关联 Executor 定向处理、没有派发则不发送的语义；cspark 保留预留后可能未确认派发的目标，以及 Query 关闭围栏和 Registry 确认释放，不复制 JVM Executor 生命周期，也不声称 Spark 提供逐 Query 的同名关闭机制。
 
-Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
+Coordinator 只发出一次关闭请求，保持原诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry 后台追踪。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
 
 成功、失败和取消共用 Coordinator 的清理流程。调度回调退出并排空后才退役输出；未发布结果持有的回收异常、单个 Worker 的关闭异常或 Registry 交接异常单独记录，不跳过其余 Worker 的关闭及后续本地退出。无法核定结果发布标记时保留远端结果持有，由原租约回收；资源交接异常不声明已释放预留。若调度 detach 本身失败，则停止删除仍可能被回调访问的资源，记录清理未完成且不改写原查询结果。文件服务退出并排空读取者后才删除镜像；已发布结果与不确定的 publication 暂存继续服从原保留条件。
 
 上述关闭确认作用于有效成员关系；Registry 的成员失效/替换会撤销旧域账本，不是向旧 Worker 成功关闭的证据。来源读取持有和远端文件的物理退出仍须独立核对，不能从新注册可派发推导旧任务已经终止。完整持有与等待关系见[Worker 资源设计](worker.md#资源退出与活性边界)。
 
 此入口是 cspark 查询隔离与资源核对的适配，不声称 Spark 存在同名逐 Query Worker 关闭协议。Registry 自有心跳中的后续关闭核对保持既有实现；本切片不重构集群探测、文件传输、统计采集或 TaskSet 调度策略。
+
+<a id="selected-output-task-lookup"></a>
+### Stage 输出验收的 Task 查找成本
+
+- 分类：静态风险（性能/资源）；状态：二次结构成本已静态确认，实际性能影响尚未测量；基线 `35dfbfbf`，主 owner 为输出验收与物化交接。
+- 生产链路：[DAGScheduler::handle_events](../../src/master/query/dag_scheduler.cpp) 在每查询状态锁内执行 Stage 输出 collect、commit，再置 Completed 并通知下游。[OutputTracker::register_selected](../../src/master/query/output_tracker.cpp) 每接纳一份结果从 planned.tasks 起点线性查找 Task；首次非表 Stage complete 经 [MaterializationState::build](../../src/master/query/materialization.cpp) 调用 [summarize_validated_stage](../../src/master/query/stage_statistics.cpp)，每份 manifest 又从同一 Task 列表起点查找。首次正常完整完成且每个唯一合法 Task 接纳一次时，N 个 Task 的两处查找各累计 N(N+1)/2 次 ID 比较；这里只计查找，不计绑定、布局、路径、统计及输出规模成本。
+- 反证与边界：ready 后重复 complete 不重新汇总，表输出绕过第二处；失效后重建可再次发生。task_base 快照索引共享 Stage/variant 计算，selected outputs 的 map 索引也不替代上述计划 Task 查找。持有的是每查询状态锁，不是 Registry 全局锁；调度宿主对其他查询有 try-lock，不能推断阻塞所有查询。计划集合有条目及总字节限制，不外推无限规模；尚无锁竞争、SQL 耗时或吞吐证据。
+- 最小下一步：通过正式 runner 的受控场景固定每 Task 输出数量，改变单 Stage Task 数，分别观察 collect、首次 complete 和下游就绪延迟；保留身份、布局、路径唯一性、溢出及 generation 校验。先判断成本占比，再讨论不可变快照上的 Task 查找索引，不改变输出权威或协议。已读 stage_statistics 的小规模校验、重复 complete、失效 generation 与快照寿命断言，未运行；不作为规模或性能验证。
 
 ### 生命周期与不变量
 
@@ -327,23 +343,27 @@ flowchart LR
 | <a id="busy-target-reservation"></a>Busy 后保持目标（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的 Busy 分支保留原目标、预留与发送额度，50ms 后重试；已存在 admission deadline，不能描述为无限等待。保留额度也防止饱和发送端积累更多预留 | 验证容量信息滞后、持续 Busy 且其他节点空闲时的等待；再讨论重选条件，保持未知提交的围栏，不隐式释放仍可能运行的 Attempt |
 | <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢或 Busy 时仍占原预留；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
 | 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及 Busy 重试仍持有预留和发送额度 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
-| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；待测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 共享资源域 offers 后仍逐查询创建身份索引、候选和 shared-index 数组；每次候选选择按占用比例排序可用节点（O(H log H)）。确认结构成本，尚未确认实际瓶颈或退化 | 测量大量 Worker×活跃查询下的候选构造 CPU、分配量和调度延迟；按占比决定共享/缓存范围，保留成员身份与占用更新合同 |
+| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；待测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 每资源域每轮共享 offers，但可放置查询仍各自创建身份索引、候选和 shared-index 数组；[放置选择](../../src/master/scheduling/scheduling.cpp) 每次遍历可用候选 A 并对兼容候选 K 按占用比例排序，结构成本为 O(A + K log K)，另有资格/发送就绪和权威预留尝试。[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp) 的 mutex 覆盖该遍历、排序和预留调用；排序不持 Registry mutex，最终预留仍核对完整成员身份与容量。成员视图版本缓存、无 pending/发送额度时提前返回、每查询轮次预算及失败选择退出会限制重复次数；不能无条件按任务总数乘节点数外推。确认结构成本，尚未确认实际锁竞争、瓶颈或退化 | 固定任务工作量，改变可用/兼容候选节点数及活跃查询数，分别测候选对齐、排序、Registry 预留、FIFO 等待和派发延迟。[scheduler_scale_test::run_case](../../tests/master/scheduler_scale_test.cpp) 仅注册一个 Worker endpoint，10000 是任务数，结果为 synthetic hash；其 placement_ns 只计 place_offers，不含 offers 取得和候选对齐，不代表万节点或 SQL/Shuffle 容量。需要先补正式 runner 对候选节点维度的受控验证，再按成本占比讨论共享/缓存；保留成员身份、占用更新与权威预留合同。本项补证仅为静态阅读，未执行规模测试 |
 | <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
 
 
 <a id="scheduling-wait-diagnostics"></a>
-**调度等待诊断无法区分资源层次（静态风险；待核实）**。在 `3416356d`，`TaskSchedulerQuery::announce_pending` 只上报 `manager.pending_.size()`；主路径 `enable_pipeline` 把未准备任务移入 `unprepared_`，准备中的任务也不在 pending。`FifoTaskQueue::describe` 只按该计数输出 `waiting_capacity` 或 `no_ready_tasks`，QueryService 的 `diagnostics` 组合此摘要、Registry 和 Query 状态，不提供准备/发送额度的占用及阻塞原因。因此发送额度耗尽而 ready backlog 非空时仍显示 `waiting_capacity`，慢独立准备时可能显示 `no_ready_tasks`；它们不能单独证明 Worker 槽不足或 DAG 没有待执行任务。用户按容量不足扩 Worker，可能无法解决本地管线阻塞；实际误诊和时延影响未运行验证。
+**调度等待原因的进一步定位（证据缺口；部分补齐）**。主 owner 为本节。FIFO 标签仍只表达最近上报的 pending 数；`TaskSchedulerImpl::diagnostics` 已通过现有 QueryService 诊断请求补充只读准备/就绪队列和全局/查询派发额度快照。具体字段、繁忙及截断含义由[操作指南](../guides/deployment/cluster.md#按需派发快照)维护，不另设资源权威或调整调度策略。读取只在请求时发生，复制既有计数，使用非等待锁并限制采样条目，不增加周期采集、逐Task扫描或热路径计数更新；锁内短时读取及请求整理仍有成本，不声称绝对零性能影响。
 
-本项为产品可诊断性风险，不是错误调度或资源泄漏的证明，也不重复查询公平性或 Busy 目标策略。反证是 Registry 已展示 slots/reserved/occupied，Attempt 日志能辅助关联；这些快照不是原子采集，且没有本地额度的相应观察。现有 `dispatch_pipeline_contracts` 有慢准备不预留、发送额度饱和和其他查询继续推进的断言，但不核对上述诊断分流。最小下一步是在相同场景同时采集现有诊断和实际等待位置，确认操作指引是否足够；再讨论补充有界只读状态或收窄等待标签解释，保留原调度与容量权威，不先改策略。
+该只读方式对照固定 Spark 4.0.1 的 [TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 锁归属及 `getExecutorsAliveOnHost/isExecutorBusy`、[TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 SPARK-32653、SPARK-16106 与 executor 丢失状态断言：状态仍由原调度器维护，观察不成为调度依据。cspark 的准备/发送阶段、try-lock 和有界采样是本项目适配，不迁入 JVM、Spark UI/status store 或其采集机制；上游测试未执行。
+
+已闭合的是基础只读状态观察子项。`master_dispatch_pipeline` 在原慢准备屏障和32个在途发送的场景中核对相应快照、查询锁忙返回与截断；原有不提前预留、其他查询推进和取消排空断言保留，`plan_service` 检查真实诊断RPC保留旧段并提供新段。剩余范围：未测量真实集群误诊频率、诊断请求压力或墙钟影响，未提供逐Worker占用和唯一阻塞原因。单次或非原子快照不能区分所有额度、能力、成员变化和执行拖尾。父问题继续保留；最小下一步是在实际持续等待场景关联多次诊断与Attempt事件，再判断是否需要独立的归因或容量测量，不据计数直接更改策略。
 
 <a id="planning-cancellation-cooperation"></a>
-**规划期间取消缺少协作中断（静态风险；待核实影响）**。在 `3416356d` 静态核对 `QueryService::cancel_execution/execute_query/dispatch/shutdown`：尚未安装 Coordinator 时接受取消、关闭排队资格，但正在执行的同步 `plan_resolver/write_resolver` 直到返回或异常后才检查取消。`ClusterPlanResolver` 不带取消上下文；生产 `cluster.cpp::fixed_sources` 逐关系调用 `resolve`，循环也不检查 Query 取消。因此取消在一项来源获取期间被接受后，后续来源仍可能开始读取事务，随后继续原生编译；调用者退出前仍占最多64个 caller之一，停服也要等待这些线程退出。独立元信息客户端 `metadata_rpc_client.cpp::exchange` 的单次 RPC 总期限为300000ms，Query 取消没有传给该调用；这是期限设置，不是实测取消延迟或整段规划上界。
+**在途规划操作的中断与等待（静态风险；部分修复，剩余影响待测量）**。主 owner 为本节。`ClusterPlanResolver` 与 `ClusterWriteResolver` 已接收同步 `PlanningCheck`；QueryService 在现有锁下读取本查询的取消接纳及停服状态，检查失败抛出既有 `Cancelled`，没有第二份取消标志。回调只可在调用期间使用该检查，不得在返回后保存或异步调用。取消前已在队列中的查询仍沿原围栏退出；回调退出前查询保持规划中，不能提前 release，调用者退出仍由原线程终态确认。
 
-反证与边界：排队取消可阻止进入规划；resolver 返回后有取消检查，Coordinator 安装竞态也转交取消，不能据此称取消后的 Worker Task 仍会正常派发。RPC 有有限期限，不能称无限等待；未测量64个 caller 饱和、规划 CPU 或停服延迟，亦未证明全部 resolver 都会阻塞。读取事务继续保留归[元信息自动释放目标](metadata.md#自动释放的目标与尚未闭合处)，不在此重复登记为泄漏。
+生产入口通过 `resolve_native_sources` 在每个固定来源获取前后检查取消，进入原生编译前再次检查；写入准备在目标目录读取、目标格式规划及输入编译的步骤之间也检查。观察到取消后不再开始下一项来源获取或编译，不改变授权、固定版本、已取得的读取保护、Task 派发及写入 publication 的裁决。无Query的 Explain 使用显式空操作检查，描述接口仍不登记Query；本项不增加线协议字段或RPC方法。
 
-局部执行证据：在 `3416356d` 加入仅测试夹具的受控 resolver 停顿，真实 QueryService 接受取消后仍处于 running、拒绝提前 release；放开停顿后后续回调工作执行一次，最终转 cancelled，再可 release。不取消的对照组执行相同工作后转 failed。以临时测试补丁 `runs/skill-validation/20261105-audit-exploration/planning-probe.patch` 扩展 `tests/master/plan_service_test.cpp`，场景经统一 runner 的 `plan_service` 通过；探针随后撤回，未作为永久回归要求保留；报告为 `runs/test-runner/20261105T060940Z-ccef97ee/report.json`，补丁和报告仅保留在本机，未纳入 Git。该证据确认回调没有收到协作中断，不证明实际后续元信息 RPC、TM 持有量、64个 caller 饱和、DuckDB 编译中断或300秒延迟；风险影响仍待测量。已读 `scripts/test_cluster_service.py` 的排队和有预留执行取消断言，它们不替代本规划窗口。
+固定上游依据为 Spark 4.0.1 的 [InterruptibleIterator.hasNext](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/InterruptibleIterator.scala)、[TaskContextImpl.markInterrupted/killTaskIfInterrupted](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/TaskContextImpl.scala)，以及 [JobCancellationSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的 job group 屏障取消、取消后其他job推进和重新提交断言。采用原上下文记录取消、消费边界主动检查并抛出取消异常的约束；cspark 适配为现有Query状态和C++同步回调，不移植JVM线程中断、TaskContext生命周期或Spark调度器。上游测试未运行。
 
-最小下一步：分别核对真实元信息 RPC、DuckDB 编译的可中断边界，测量取消后 caller 占用与实际来源获取；确认需要后再讨论沿现有接口传递协作取消，不能用提前释放读取保护来缩短等待。
+`plan_service` 通过真实QueryService的取消/状态/release接口，在实际来源收集函数的第一个及最后一个获取回调中设置屏障；SELECT/写入准备分别对照取消和无取消路径，核对后续来源、编译入口、发布回调及回调退出前拒绝release。来源回调为受控测试替身，这不是实际元信息RPC取消或存储压力验证。
+
+已闭合的是步骤之间缺少协作检查的子项。剩余范围：已进入的同步元信息RPC和DuckDB编译仍须等其返回或原期限到达，单次元信息客户端交换期限仍为300000ms；检查与下一次调用之间的竞争也不提供原子“取消即停止”保证。未测量实际取消延迟、64个caller饱和或停服等待，不能宣称全部规划可立即中断。读取事务的自动释放仍归[元信息生命周期](metadata.md#自动释放的目标与尚未闭合处)。本项继续按L2专项分析保留剩余取证；下一步为真实元信息RPC及原生编译边界的延迟测量，只有取得需要更深中断的证据并确认机制后才扩展，不提前解除读取保护。
 
 ## 自适应执行
 

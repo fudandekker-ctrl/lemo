@@ -55,7 +55,8 @@ public:
     Accepted admit_locked(RemoteTask request,std::string canonical,const Admission &,
         const std::function<void(AttemptReceipt &,const RemoteTask &)> &context);
     Cancellation cancel_locked(const std::string &key);
-    void close_query_locked(const std::string &query);
+    // Fence/cancel only. True acknowledges cleanup already confirmed by the reaper.
+    bool close_query_locked(const std::string &query);
     void retire_registration_locked(const std::string &registration,const std::function<void(const std::string &)> &retire_query);
     void shutdown_locked();
     Entry start_next_locked();

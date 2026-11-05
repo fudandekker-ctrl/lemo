@@ -9,6 +9,10 @@
 #include <duckdb/function/window_function.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/function/aggregate/distributive_functions.hpp>
+#include <duckdb/function/scalar/system_functions.hpp>
+#include <duckdb/function/scalar/generic_common.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <atomic>
 #include <limits>
 
@@ -64,6 +68,44 @@ bool intrinsic_nonnull(const d::Expression &expression) {
         return children.size() == 1 && intrinsic_nonnull(*children.front());
     }
     return false;
+}
+namespace {
+const d::BoundAggregateExpression &builtin_count_export() {
+    static const auto expression = d::ExportAggregateFunction::Bind(d::make_uniq<d::BoundAggregateExpression>(
+        d::BoundAggregateFunction(d::CountStarFun::GetFunction()), d::vector<d::unique_ptr<d::Expression>>{},
+        nullptr, nullptr, d::AggregateType::NON_DISTINCT));
+    return *expression;
+}
+bool count_state_type(const d::LogicalType &type) {
+    static const auto identity = native_state_type_identity(builtin_count_export().GetReturnType());
+    return type.IsAggregateState() && native_state_type_identity(type) == identity;
+}
+}
+// State metadata alone does not prove validity: only native producers establish
+// a non-NULL state. In particular, an outer Join may still null-extend it.
+bool aggregate_nonnull(const d::BoundAggregateExpression &call) {
+    const auto &function = call.Function();
+    const auto name = function.GetName().GetIdentifierName();
+    if (call.GetReturnType() == d::LogicalType::BIGINT && (name == "count" || name == "count_star")) return true;
+    if (!count_state_type(call.GetReturnType())) return false;
+    const auto &count = builtin_count_export().Function();
+    if (function.GetStateInitCallback() != count.GetStateInitCallback() ||
+        function.GetStateSizeCallback() != count.GetStateSizeCallback()) return false;
+    const auto finalize = function.GetStateFinalizeCallback();
+    return (call.StateExportMode() == d::AggregateStateExportMode::STATE_EXPORT &&
+            finalize == builtin_count_export().Function().GetStateFinalizeCallback()) ||
+        (name == "combine_aggr" && finalize == d::CombineAggrFun::GetFunction().GetStateFinalizeCallback());
+}
+bool builtin_count_state_finalize(const d::Expression &expression) {
+    if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+        expression.GetReturnType() != d::LogicalType::BIGINT) return false;
+    const auto &call = expression.Cast<d::BoundFunctionExpression>();
+    if (call.GetChildren().size() != 1 || !count_state_type(call.GetChildren()[0]->GetReturnType())) return false;
+    using Callback = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
+    const auto actual = call.Function().GetFunctionCallback();
+    const auto expected = d::FinalizeFun::GetFunction().GetFunctionCallback();
+    const auto a = actual.target<Callback>(), b = expected.target<Callback>();
+    return a && b && *a == *b;
 }
 bool builtin_integer_narrowing(const d::Expression &expression) {
     if (!d::BoundCastExpression::IsCast(expression)) return false;

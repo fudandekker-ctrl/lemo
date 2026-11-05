@@ -22,6 +22,7 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/registration.hpp"
 #include "../../src/native_planning/row_domains.hpp"
+#include "../../src/native_planning/physical_builder.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -2751,6 +2752,65 @@ void union_local_contracts(const TableCatalog &tables) {
     }
 }
 
+void self_join_count_nonnull_contracts(TableCatalog tables,DuckDBExecutor &db,const fs::path &root) {
+    const auto a=root/"count-a.parquet",b=root/"count-b.parquet";
+    for(unsigned i=0;i<2;++i) db.query("COPY (SELECT (i%13)::BIGINT k, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END v FROM range(20000) t(i) WHERE i%2="+
+        std::to_string(i)+") TO "+sql_string((i?b:a).string())+" (FORMAT PARQUET)");
+    tables["l"]=discover_shared_parquet_table({a,b});
+    auto query=test::join_query_fixture(tables,"l","l");
+    auto &block=query.native_blocks.front();
+    const auto key=test::query_column(query,1,"k");
+    block.aggregation=true;block.groups={key};
+    block.aggregates={{"count_star",{}, {},false,{}}};
+    const auto count=test::aggregate_reference({},1,false);
+    test::query_outputs(query,{{"k",key},{"n",count}});
+    block.output_schema[1].nullable=false;
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"count-worker-a");
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"count-worker-b");
+    first.start();second.start();
+    for (bool states : {true,false}) {
+        PhysicalBuildOptions options;options.join_strategy=JoinStrategy::Auto;options.state_aggregates=states;
+        const auto build=build_native_physical_query(query,tables,options);
+        check(!build.plan.plan().result().columns[1].nullable,"self-join COUNT lost non-NULL proof");
+        auto logical=build.session->copy_logical_plan();
+        struct FinalizerCheck final : duckdb::LogicalOperatorVisitor {
+            size_t found=0;
+            duckdb::unique_ptr<duckdb::Expression> VisitReplace(duckdb::BoundFunctionExpression &call,
+                    duckdb::unique_ptr<duckdb::Expression> *) override {
+                if (!native_physical::builtin_count_state_finalize(call)) return nullptr;
+                ++found;
+                auto spoof=call.Copy();
+                spoof->Cast<duckdb::BoundFunctionExpression>().FunctionMutable().SetFunctionCallback(
+                    [](duckdb::DataChunk &,duckdb::ExpressionState &,duckdb::Vector &) {});
+                check(!native_physical::builtin_count_state_finalize(*spoof),"same-name custom finalizer acquired COUNT proof");
+                return nullptr;
+            }
+        } inspect;
+        inspect.VisitOperator(*logical.root);
+        check(inspect.found>0,"COUNT fixture did not exercise the native state finalizer");
+        NativePlanningOptions compilation;compilation.state_aggregates=states;
+        auto plan=compile_native_query(query,tables,3,compilation);
+        test::RegisteredCoordinator coordinator(root/(states?"count-states":"count-complete"),{first.endpoint(),second.endpoint()});
+        const auto output=coordinator.execute(plan);
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(output.string())+") ORDER BY k");
+        Rows expected;
+        for (unsigned k=0;k<13;++k) {
+            const uint64_t count=20000/13+(k<20000%13?1:0);
+            expected.push_back({std::to_string(k),std::to_string(count*count)});
+        }
+        check(actual==expected,"self-join COUNT differs from exact per-key multiplicity");
+    }
+    // Another aggregate over the same nullable source cannot borrow COUNT's proof.
+    auto invalid=query;
+    invalid.native_blocks[0].aggregates={{"min",{}, {test::query_column(invalid,1,"v")},false,{}}};
+    bool rejected=false;
+    try {(void)build_native_physical_query(invalid,tables);}
+    catch (const physical::PhysicalCapabilityUnavailable &error) {
+        rejected=std::string(error.what()).find("NOT NULL")!=std::string::npos;
+    }
+    check(rejected,"nullable MIN acquired COUNT's non-NULL proof");
+
+}
 void empty_output_nonnull_contracts() {
     NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";
@@ -2967,7 +3027,7 @@ int main(int argc,char **argv) {
         catch (const std::exception &error) { std::cerr<<error.what()<<std::endl; return 1; }
     }
     const std::string pipeline_group = argc == 3 && std::string(argv[1]) == "--pipeline-group" ? argv[2] : "execution";
-    if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "codec" &&
+    if (pipeline_group != "execution" && pipeline_group != "boundaries" && pipeline_group != "count-nullability" && pipeline_group != "codec" &&
         pipeline_group != "mapping" && pipeline_group != "errors" && pipeline_group != "joins" &&
         pipeline_group != "global-windows" && pipeline_group != "global-window-positions" && pipeline_group != "global-window-halos" && pipeline_group != "global-window-dynamic-tails" && pipeline_group != "global-window-range-tails" && pipeline_group != "global-window-state-exclude" && pipeline_group != "global-window-ordered-states" && pipeline_group != "ordering" && pipeline_group != "aggregates" && pipeline_group != "aggregate-states" &&
         pipeline_group != "aggregate-finalize" && pipeline_group != "aggregate-demand") {
@@ -3009,6 +3069,9 @@ int main(int argc,char **argv) {
         write(b, "(1,5),(3,NULL),(4,40)");
         write(r, "(1,100),(1,101),(2,200),(NULL,300)");
         TableCatalog tables{{"l", TableDefinition({a,b}, schema)}, {"r", TableDefinition({r}, schema)}};
+        if(pipeline_group=="count-nullability") {
+            self_join_count_nonnull_contracts(tables,db,root);fs::remove_all(root);return 0;
+        }
         if((argc==2 && std::string(argv[1])=="--optimizations-only") ||
             (argc==3 && std::string(argv[1])=="--optimization-group")) {
             const std::string group=argc==3 ? argv[2] : "pipelines";

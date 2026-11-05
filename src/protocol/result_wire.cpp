@@ -26,12 +26,17 @@ wire::ResultBatch to_wire(const ResultBatch &value) {
     wire::ResultBatch result; result.set_sequence(value.sequence);result.set_columns(value.columns);result.set_end(value.end);
     for(const auto &row:value.rows)*result.add_rows()=to_wire(row);return result;
 }
-ResultBatch from_wire(const wire::ResultBatch &value,const ResultLimits &limits) {
+void validate_result_batch(const wire::ResultBatch &value,const ResultLimits &limits) {
     limits.validate();require(value.columns()>0 && value.columns()<=10000 && value.rows_size()<=static_cast<int>(limits.rows) &&
         value.ByteSizeLong()+32<=limits.bytes && (value.end() || value.rows_size()),"invalid result batch dimensions/bytes");
+    for(const auto &row:value.rows())
+        require(row.cells_size()==static_cast<int>(value.columns()),"result row width mismatch");
+}
+ResultBatch from_wire(const wire::ResultBatch &value,const ResultLimits &limits) {
+    validate_result_batch(value,limits);
     ResultBatch batch;batch.sequence=value.sequence();batch.columns=value.columns();batch.end=value.end();
     for(const auto &row:value.rows()) {
-        require(row.cells_size()==static_cast<int>(batch.columns),"result row width mismatch");ResultRow cells;
+        ResultRow cells;
         for(const auto &cell:row.cells())cells.push_back(cell.has_value()?ResultCell(cell.value()):std::nullopt);
         batch.rows.push_back(std::move(cells));
     }

@@ -35,7 +35,7 @@ std::shared_ptr<const wire::ResultBatch> ResultCursor::fetch_batch_shared(uint64
         if(fetch_) {
             auto response=fetch_(sequence);
             wire_text::require(response && response->sequence()==sequence && response->columns()==descriptor_.schema.size(),"remote result batch identity differs");
-            (void)protobuf::from_wire(*response,descriptor_.limits);
+            protobuf::validate_result_batch(*response,descriptor_.limits);
             if(stopping_)throw Cancelled();
             wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
             last_=std::move(response);++next_;ended_=last_->end();return last_;

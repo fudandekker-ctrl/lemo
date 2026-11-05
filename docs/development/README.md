@@ -31,12 +31,14 @@
 | 慢目录描述阻塞无关元信息请求 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
 | 控制台结果与历史保留预算 | [控制台指南](../guides/deployment/console.md#console-result-retention-budget) |
 | Union 共享分区判断的重复遍历 | [物理分区展开](../design/physical-plan.md#union-shared-domain-traversal) |
-| Catalog 重载失败后的缓存完整性 | [元信息目录管理](../design/metadata.md#catalog-reload-failure-cache) |
 | Bind 后函数撤权的执行边界 | [函数准入](../reference/sql-foundations.md#function-acl-bind-execute) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
-| 扫描分区能力文档冲突 | [集群协议](../reference/protocols/cluster.md#scan-partition-documentation-drift) |
-| 扫描验证入口文档漂移 | [扫描规划](../reference/scan-planning.md#scan-verification-entry-drift) |
+| Stage 输出验收 Task 查找成本 | [master 输出交接](../design/master.md#selected-output-task-lookup) |
+| 远端结果发布前串行租约 RPC | [master 结果交付](../design/master.md#remote-result-prepublication-rpcs) |
+| Task 输入预取线程创建成本 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
+| Broadcast 命中前加载请求构造 | [Broadcast 输入缓存](../design/distributed-execution.md#broadcast-hit-loading-request-cost) |
+| Shuffle 活跃桶切片包装构造 | [Shuffle Writer](../design/distributed-execution.md#shuffle-bucket-chunk-wrapper-cost) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | 输出发布与执行退出的跨层清理 | [Worker](../design/worker.md#publication-cleanup-evidence) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |

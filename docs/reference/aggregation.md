@@ -16,6 +16,12 @@
 
 无分组空输入返回一行，普通分组空输入零行。HAVING 的 FALSE/UNKNOWN 都过滤组；GroupingSets 的空集合、重复集合和 GROUPING 位另按[语义参考](sql-semantics.md#aggregation)处理。
 
+### COUNT 状态最终化的非空证明
+
+统计驱动的固定 DuckDB 部分聚合下推可能把 Join 后的 `count_star` 改写为 `EXPORT_STATE → combine_aggr → finalize`。LP→PP 对普通与闭合区域使用同一证明：完整原生状态类型必须与固定内核生成的内置 `count_star` 状态身份一致；只有真实导出/合并回调建立有效状态，内置最终化回调且输入列已证明非空时，输出才可保持 BIGINT NOT NULL。证明跨直接别名传递，不能穿过未证明的多输入节点或外连接的 NULL 扩展；NULL 状态最终化仍为 NULL。其他状态签名和可空聚合结果不借用该证明，公开 Schema 的 NOT NULL 声明不能自行成为依据。状态聚合关闭时仍保留合法完整聚合路径。
+
+依据实际读取的 DuckDB **v2.0.0** `partial_aggregate_pushdown.cpp::TryDoubleEagerPushdown/TryPushdownAggregate`、`aggregate_export.cpp::SetStateExport/CombineAggrFinalize/AggregateStateFinalize` 和 `count.cpp`：采用原生状态身份与 NULL 语义，仅补充物理输出证明，不改变内核改写、计算、状态编码或调度。对照了上游 `test_count_star.test` 和 `statistics_count_not_null_join_pruning.test`，未运行上游套件。仓库 `native_count_nullability` 覆盖生产来源统计触发的改写、双 Worker 精确重复计数、状态聚合开关及可空结果/同名回调反例；`cluster_service` 覆盖真实 Explain 入口。
+
 ## partial/merge 与验收
 
 只有实现了正确状态及合并契约的函数才能拆分。平均数不能直接相加；DISTINCT 需要完整去重域，统计最终标量不能充当局部状态。多键合并须保留全部键和正确状态偏移。

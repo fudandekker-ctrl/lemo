@@ -48,14 +48,23 @@ public:
 };
 // Worker-owned leases, independent of DuckDB spill and the master's slot ledger.
 // Lifetimes must end before the owning Worker is destroyed.
+struct ShuffleStagingReservation {
+    uint64_t bytes = 0;
+    std::shared_ptr<void> hold;
+};
 class ShuffleReadBudget {
 public:
     explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4, uint32_t reads_per_owner = 2);
     std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
+    // Prefer complete Task residency with one nonblocking admission. On miss,
+    // wait only for the original bounded window; never hold a partial upgrade.
+    ShuffleStagingReservation reserve_task_staging(uint64_t total, uint64_t largest, uint64_t disk_available,
+        const std::function<void()> &check_cancelled);
     uint64_t staging_limit() const {return staging_limit_;}
     std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled);
 private:
+    std::shared_ptr<void> reserve_staging_for(uint64_t bytes, bool wait, const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read_for(std::string owner, const std::function<void()> &check_cancelled);
     std::mutex mutex_;
     std::condition_variable changed_;

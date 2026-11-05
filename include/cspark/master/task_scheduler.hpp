@@ -85,6 +85,12 @@ public:
     WorkStats work_stats() { auto lock = lock_state(); return work_stats_; }
 private:
     friend class TaskSchedulerImpl;
+    struct PipelineSnapshot {
+        size_t unprepared = 0, preparing = 0, ready = 0, legacy_pending = 0, tasksets = 0;
+        bool truncated = false;
+    };
+    std::optional<PipelineSnapshot> pipeline_snapshot(size_t task_set_limit);
+
     TaskSchedulerQuery(std::string query, NetworkOptions options,
         SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
@@ -162,6 +168,8 @@ public:
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
     void status_updates(const SchedulingWorker &worker,const std::vector<TaskStatusUpdate> &updates);
+    // Bounded, best-effort snapshots; no callbacks, admission or blocking locks.
+    std::string diagnostics();
 private:
     struct WakeSignal {
         void notify() {

@@ -12,7 +12,7 @@
 | Cluster.DrainWorker / Members | 排空策略与只读成员/预算/占用列表 |
 | Worker.Inventory / Capacity | incarnation；返回身份、能力、预算、活动 Attempt 或容量计数 |
 | Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
-| Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭可返回 draining，取消可返回 terminal |
+| Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭登记后快速返回 draining；后台回收确认后才返回 closed，取消可返回 terminal |
 
 ### 能力准入的检查层次
 
@@ -111,18 +111,11 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 
 ## 扫描分区边界
 
-`coordinator-serve` 的生产扫描使用固定范围 provider，默认每个固定来源文件/对象出现次数对应一个完整读取分区；空来源为一个有 Schema 的空分区。扫描分区数与 Shuffle 的 `--partitions` 分开。
+`coordinator-serve` 的生产扫描使用固定范围 provider；行组切分、小文件打包的当前能力、编译选项默认值、适用元信息及容量回退统一见[扫描规划](../scan-planning.md#数据流与接口)。扫描分区数与 Shuffle 的 `--partitions` 分开，不从实时 Worker 数动态重规划。
 
-未接通的 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 已移除，传入时按未知 Coordinator 选项拒绝。旧独立扫描规划 helper 及其配置已删除，固定范围协议继续保留，其适用范围见[扫描规划](../scan-planning.md)。不从实时 Worker 数动态重规划，也不宣称按字节或行组自动分区已在生产入口接通。
+固定范围按文件 occurrence 保留身份；无适用元信息时保留相应整文件读取，关闭两项来源分区优化或符合条件的容量回退仍可使用逐 occurrence 整文件计划。空来源为一个有 Schema 的空分区。范围编码与 Worker 读取边界见 [Task25](task.md#task-v25-原生文件行范围)。
 
-<a id="scan-partition-documentation-drift"></a>
-### 扫描分区能力文档冲突
-
-- 分类：确认缺陷（文档）；状态：已确认，待修订。主 owner 为本节。
-- 触发与影响：按本节判断生产扫描能力时，会得到“默认逐文件、未接通自动分区”的结论，与[扫描规划](../scan-planning.md#数据流与接口)及当前实现冲突，可能误判 Task 数、规划策略及排查方向。
-- 依据：在 `3416356d` 静态核对 `src/cli/sql_execution.cpp::compile_physical/compile_native_query`、`src/plan/physical_rdd.cpp::parquet_source_partitions/pack_source_partitions`，生产编译已接通默认行组切分、小文件打包及容量拒绝后的整文件重编译。上述两段旧表述未随能力变化同步。
-- 反证与边界：旧 CLI 参数确已移除；没有适用元信息、禁用两项编译选项或容量回退时，逐 occurrence 整文件仍合法。未发现独立 CLI/GUC 开关，也未运行扫描或远端存储实验；不能把文档冲突写成数据错误。
-- 最小下一步：将本节的能力与默认值改为链接扫描规划的唯一正文，保留协议自身的边界；核对关闭优化、未知元信息和容量回退的表述，做本地链接及内容检查，不因此修改执行代码。
+旧 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 参数已移除，传入时按未知 Coordinator 选项拒绝；它们不是现有来源分区编译选项的 CLI 配置。旧独立扫描规划 helper 及其配置已删除。
 
 Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记，保留 120 秒、每 10 秒回收过期记录；已在执行或等待文件清理的查询另由原 closing_queries/资源持有者管理。CloseQuery 在状态锁内先标记，再取消并组织清理；重复关闭幂等并刷新短期窗口。CancelTask 对未知 Attempt 返回 accepted，表示已保存取消意图，不证明曾执行或已经终止；Status 仍按实际 Attempt 登记返回。匹配 Submit 登记 cancelled 终态且不运行；已终态取消不改写结果。未知终止的预留仍由 master 原账本保守持有。该机制不提供永久历史 ID 围栏，旧进程和旧注册请求继续由 incarnation/registration 校验拒绝。
 

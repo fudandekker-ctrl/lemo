@@ -103,7 +103,7 @@ void run(const fs::path &root) {
     std::atomic<unsigned> lowered{0}, written{0}, described{0}, contexts{0};
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master",
         {}, 5000,
-        [&](const NativeQuery &, uint32_t, const std::string &) -> ExecutionPlan {
+        [&](const NativeQuery &, uint32_t, const std::string &,const cspark::PlanningCheck &) -> ExecutionPlan {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
         [&](const std::vector<std::string> &names, const std::string &principal) {
@@ -112,7 +112,7 @@ void run(const fs::path &root) {
             require(names == std::vector<std::string>{"orders"}, "source context identity changed");
             return std::vector<SourceBinding>{source_binding("orders", table)};
         }, {},
-        [&](const StatementPlan &, uint32_t, const std::string &, const std::string &) -> PreparedClusterWrite {
+        [&](const StatementPlan &, uint32_t, const std::string &, const std::string &, const PlanningCheck &) -> PreparedClusterWrite {
             ++written; throw std::runtime_error("Describe reached write resolver");
         },
         [&](const NativeAnalysisRequest &input, const std::string &principal) {

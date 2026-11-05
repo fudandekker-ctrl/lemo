@@ -156,7 +156,7 @@ pin 机制封装在 TM 内部；来源适配只知道单表只读事务及返回
 本项分类为未实现目标，状态为待讨论；`3416356d` 的取消与退出边界静态复核补充如下，不另建相同根因的问题：
 
 - `cluster.cpp::resolve` 每次执行读取生成新的 `resident-tx-...` 身份，`begin_read_transaction` 返回后仅将 Schema、文件和版本描述交给计划；`SourceSnapshot`、`ClusterPlanResolver` 结果和 QueryService 均不保存事务身份。正常完成、编译异常及取消分支都没有调用读取事务结束接口，Query release 或消费租约到期也不能解除这份持有。
-- `query_service.cpp::execute_query` 在 resolver 返回后检查取消；取消在来源获取途中被接受时，后续获取尚可能继续。该取消活性风险单独归[master](master.md#planning-cancellation-cooperation)；它会增加潜在持有，但不是自动回收缺失之外的第二个 TM 释放缺陷。服务端 `begin-read` 先登记事务、后 `describe/PlanFiles`，后半段拒绝和丢回复仍可留下持有，不能只统计成功提交的 Query。
+- QueryService 及生产来源收集步骤已接入协作取消检查，观察到取消后不再开始后续来源获取；已进入的获取仍须等待返回或原期限。该剩余取消活性边界单独归[master](master.md#planning-cancellation-cooperation)；已取得及在途产生的读取保护不因此自动结束，不是自动回收缺失之外的第二个 TM 释放缺陷。服务端 `begin-read` 先登记事务、后 `describe/PlanFiles`，后半段拒绝和丢回复仍可留下持有，不能只统计成功提交的 Query。
 - `coordinator.cpp::cleanup` 对每个精确 Worker 身份核对关闭，未确认时向 Registry 保留收尾责任；`worker/server.cpp::reap_query` 在活动 Attempt、产物读者或删除尚未完成时不确认 closed。Query 终态、Worker 关闭与 TM 事务结束仍是独立边界，不能从前两者推导第三者，也不能把持有保留改成超时即删。
 
 最小下一步是在 TM 生命周期设计中明确获取身份的可恢复交接，以及正常、部分获取失败、取消和退出未知时的结束条件，再选择端到端取证。已读 `iceberg_store_test.cpp` 与 `metadata_runtime_test.cpp` 的固定版本、终态幂等、保护隔离和事务回滚断言；它们不覆盖 Query 取消到 TM 的自动收尾。本次未运行测试或测量持有量；当前主动快照过期和历史数据 GC 未开放，未据此确认提前删文件或查询数据错误。
@@ -177,22 +177,18 @@ pin 机制封装在 TM 内部；来源适配只知道单表只读事务及返回
 
 管理变更的显式 operation ID 在服务 root 内全局唯一，与 TM 操作身份分离；规范化参数、目录变更和成功回执在同一 SQLite 事务提交。同身份同参数重放成功，不同参数报 Conflict；失败不留下成功回执，结果未知通过原身份重放确认。Namespace 属性整体替换，内部 exists 及影响存储位置的 location 禁止设置。最后一个 Catalog 禁止卸载，防止重启隐式重建。目录改名与卸载不得遗留 Namespace、表或事务证据；Namespace 删除不级联，存在表、读写历史证据时拒绝。
 
+目录索引重载先在临时 map 中完整构建 ID 与名称索引，完成后在现有服务锁内一起发布。重载失败后保留的旧 map 不再可读；描述、列举及依赖该索引的新管理动作明确报存储错误，不能将缓存缺项解释为目录不存在或把部分列表当作完整结果。管理已提交但重载失败仍报告结果未知；存储故障解除后，以原 operation 和原参数重放成功回执可重新加载完整索引，重启也从持久目录重建。不同参数仍报 Conflict，不以旧缓存确认已提交的新目录状态；不改变 SQLite 权威、持久回执或服务串行边界。
+
+索引构建方式对照 Doris `96abadcc8fd3887847b45ee3858e5e8e62907af8` 的 [CatalogMgr.gsonPostProcess](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/datasource/CatalogMgr.java) 及同版本 `CatalogMgrTest.testCatalogMgrPersist`：先构建两张临时索引，再替换 ID/名称映射；本项目使用 SQLite 与既有 operation 回执，并为提交后的重载失败增加缓存有效性检查，不移植 FE/Gson 或其恢复体系。`metadata_runtime` 的测试数据库以受控 SQLite 查询错误覆盖首行前/部分读取失败、无效缓存拒绝、原回执重放、身份保持及重启，并通过真实 Metadata RPC 核对 Unknown/IO/Conflict 与恢复行为；上游测试未执行。
+
 表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM 只读事务的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表删除/改名、Schema DDL、PG 自动发现、SQL DDL、GC 和 HA 留待后续。
-
-<a id="catalog-reload-failure-cache"></a>
-#### Catalog 重载失败后的缓存完整性
-
-- 分类：静态风险；状态：待核实；主 owner：目录管理契约。E1局部静态核查基线 `f44d239b`，影响为元信息可用性与错误解释；若合法目录暂时不可查询，条件影响可按S2评估，实际范围与持续时间待定。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
-- 机制依据：`catalog_manager.cpp::reload` 先清空 `by_id_`/`by_name_`，再打开SQLite并逐行向两张map填充。数据库读取或分配异常可留下空/部分索引；`manage` 提交后reload失败报告ManagementUnknown，但未标记索引无效。后续 `get/list` 直接读map，服务的 `execute` 只串行加锁，不在每次请求前重载，因此后续描述或列举可能将不完整缓存当成有效目录，表现为目录缺失或列表截断。
-- 反证：目录变更及管理回执先在SQLite事务中提交，不能据内存缓存失败认定持久元数据丢失；同operation同参数重放会再次reload，成功可恢复。服务锁排除了同进程普通请求并发读写map，风险限于失败后的可用状态，不是普通并发数据竞争。重启或后续成功重载也可能恢复。
-- 证据边界：已读 `metadata_runtime_test.cpp` 的改名保持ID/版本及管理回执重放断言，未执行；尚未验证reload中途故障、恢复前的新请求及管理动作，不能宣称必现错误或目录被删除。最小下一步为受控重载失败与原operation重放对照：若失败后仍只暴露完整一致目录或明确不可用，则削弱本风险；若合法目录被报不存在或静默漏列，则确认相应可用性/诊断缺陷。设计修复另议，不直接用旧缓存追认提交后的新目录事实。
 
 <a id="metadata-description-lock-blocking"></a>
 #### 慢目录描述持有服务共享锁
 
 - 分类：静态风险；状态：待核实影响；主 owner：元信息服务交接。`f44d239b` 静态核查，性质为设计/可用性和性能；无关事务请求受阻时条件影响可按S2评估，实际等待分布未测量。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
 - 依据：`src/transaction/iceberg/service.cpp::execute` 在同一service mutex内分派目录列举/描述和读写事务请求；`CatalogRouter::table→load` 的Hudi路径同步运行桥接进程，`external_catalog.cpp::hudi` 轮询等待至30秒期限，超时kill并wait。该等待期间即使目标是另一Catalog，其描述、begin/commit/abort也需等待原锁。Iceberg元信息文件读取也在此边界内；未确认每条文件IO都有同等期限。
-- 反证：锁保证现有管理/事务组合的串行一致性，桥接有超时、进程回收且不通过shell；不能称无限等待或直接要求移锁。客户端RPC超时不回滚已执行服务请求，原operation回执仍须用于确认，不推断数据损坏。未测量饱和队列、取消等待或批量目录浏览的累计影响。
+- 反证：锁保证现有管理/事务组合的串行一致性，桥接有超时、进程回收且不通过shell；不能称无限等待或直接要求移锁。transport Health 不进入 metadata execute 锁，不能从业务请求串行化推断健康探测也被阻塞。外部 Hudi 当前为 metadata-only，本项不是其 SQL 执行性能结论。客户端RPC超时不回滚已执行服务请求，原operation回执仍须用于确认，不推断数据损坏。未测量饱和队列、取消等待或批量目录浏览的累计影响。
 - 最小下一步：用受控慢描述并行观察其他Catalog的只读和事务请求；若请求在描述等待中仍可正常推进，则推翻该阻塞预测。确认影响后再讨论保持原状态权威的锁外IO/版本复核边界，本项不授权实现。
 
 <a id="7-内部事务表与外部表访问"></a>

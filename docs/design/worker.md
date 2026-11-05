@@ -124,11 +124,15 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 `worker_detail::ArtifactLifecycle`（`cspark_worker` 内部）拥有普通 Attempt 的发布元数据、元信息读者计数、暂存额度持有和删除重试状态。`AttemptArtifacts` 是随回执交接的共享句柄，字段由生命周期组件私有管理；TaskRuntime 只通过 request_cleanup 提出清理需求。沿用 TaskRuntime 的唯一 Attempt 身份账本，不另建任务身份或执行状态权威。
 
-元信息读取在 Worker 状态锁内取得不可复制的 MetadataRead，快照物理块后交给 ResultStore 的源读者也持有同类资格。资格销毁必须在状态锁外，由生命周期组件重新取得原锁、减少读者计数，再调用原查询清理协调入口；异常沿既有维护线程重试。元信息指纹检查继续按原规则验证文件/段大小与已发布摘要，不增加全文件重算。传输读者仍由 transport 的 revoke/drain 保护。
+元信息读取在 Worker 状态锁内取得不可复制的 MetadataRead，快照物理块后交给 ResultStore 的源读者也持有同类资格。资格销毁必须在状态锁外，由生命周期组件重新取得原锁、减少读者计数，再唤醒原维护线程推进查询清理；读者退出回调不执行物理回收，异常沿既有维护线程重试。元信息指纹检查继续按原规则验证文件/段大小与已发布摘要，不增加全文件重算。传输读者仍由 transport 的 revoke/drain 保护。
 
 执行中的私有输入使用 InputCleanup 持有暂存租约；此路径沿原执行者独占约束在 Worker 状态锁外安装持有，守卫的位置仍晚于暂存预留、早于下载与原生读者。下载、计算及相关读者先退出，守卫再删除私有输入；删除失败记录原诊断并保留租约。执行退出由 TaskRuntime 请求后续清理，不能因执行槽已释放就提前归还磁盘额度。
 
+`CloseQuery` 只在原状态锁内登记关闭、围栏后续接纳并取消未退出任务，随后唤醒已有 retained reaper；RPC 不释放广播缓存、不遍历删除 Task 目录，也不等待读者排空。首次关闭及未完成清理的重复请求返回 `draining`；只有 reaper 确认回收完成后才返回 `closed`，重复确认不重新登记清理。空查询同样经过后台确认。元信息/传输读者退出仅唤醒维护线程。关闭标记的既有保留窗口、取消状态与注册身份不变。
+
 查询关闭、注册退役和维护扫描继续由 Worker 组合层协调。执行退出、元信息读者排空及传输撤销/排空的检查时点和顺序不变；清理仍在原 Worker 状态锁内非阻塞取得同一 CleanupClaim，再通过 claim.run 释放状态锁进行删除。生命周期组件接管文件 I/O、首次失败/恢复诊断和重试状态：删除失败保留句柄及额度，重复失败不重复刷该诊断；成功删除输入仅释放相应持有，保留成功输出；全任务删除成功后才清空普通产物句柄，允许 TaskRuntime 确认回执退出。广播缓存保持自己的所有者与原回收顺序。
+
+机制对照固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ContextCleaner.keepCleaning/doCleanupShuffle`、`BlockManagerMaster.removeShuffle(blocking)` 和 `BlockManagerStorageEndpoint` 的 `RemoveShuffle/doAsync`，以及 `ContextCleanerSuite` 的显式清理、强引用保护和释放引用后回收断言：采用关闭请求与耗时物理回收分开推进。保留 cspark 显式 Query/Attempt 身份、原维护线程、`closed/draining` 与删除后归还额度，不引入 GC、Spark 线程池或新协议；未运行上游测试。后台回收可能延后磁盘额度可用时间，不承诺提高并发吞吐。
 
 ResultStore 的保留文件、游标和消费租约不进入普通产物删除范围。普通输入/输出与已交付结果分别拥有自己的持有，关闭查询或退役注册不撤销已交付结果；源持有仅覆盖普通文件到独立结果保留的交接。本切片不添加状态锁、清理线程、消费协议或 Task 数据编码，不改变 DuckDB 计算/内存/spill 的归属。
 
@@ -233,6 +237,9 @@ Worker 的 Attempt 生命周期分成三个独立对象，既有 RPC 与 Master 
 对照 Spark v4.0.1 的 [Executor.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/Executor.scala)（launchTask、TaskRunner.run 的 finally 删除 runningTasks）、[CoarseGrainedExecutorBackend.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/executor/CoarseGrainedExecutorBackend.scala) 的 LaunchTask，以及 [ContextCleaner.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/ContextCleaner.scala) 的独立 Shuffle 清理，采用运行登记随任务退出、输出独立保留的生命周期。静态阅读 [ExecutorSuite.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/executor/ExecutorSuite.scala) 的 runningTasks/心跳与成功结果断言；未运行上游或本项目测试。cspark 保留现有请求应答式 Submit、查询级精确去重回执、查状态和显式查询关闭，不引入 JVM 弱引用清理，也不声明复刻 Spark 全套派发或清理协议。
 
 任务执行描述保存在接纳后的内存请求中；来源 URI 和实际输入暂存沿任务绑定核对。任务资源观测文件是尽力诊断，写入失败单独报告，不能阻止计算或候选发布。
+
+<a id="admission-computation-reuse"></a>
+Worker在网络请求完成公开解码校验后，为本次owned请求建立现有不可变`TaskComputationBase`，替换原`native_fragment`值；已有base时不重建，二者同时出现仍按原合同拒绝。工厂保留计算/区域图校验，后续Task动态绑定校验、协议能力推导、canonical编码与局部执行复用同一受检计算。canonical仍由原编码器产生，保留完整Task/输入/注册/摘要内容并按原Attempt精确比较，不能只凭身份或摘要跳过验证。对象只沿本请求及其RunningAttempt拥有；执行退出按原生命周期释放计算描述，终态回执保留原canonical用于重放，不新增跨Task/跨查询缓存、wire字段或资源权威。为不收窄原接纳域，计算规范文本超过既有base的16MiB容量时保持原值路径；不捕获并吞掉工厂的合同错误。
 
 开启`CSPARK_QUERY_TRACE=1`时，`submit_task_timing`按原Task/Attempt与submission trace记录SubmitTask回调进入后到处理池开始的`queue_ns`、请求解码及输入摘要合同检查的`decode_ns`、任务校验/规范化/接纳的`handle_ns`和请求字节数。仅在成功接纳/重放回复路径尽力记录，不改变协议或接纳结果；不包含回调进入前的传输/Protobuf解析，也不包含回复日志之后的发送与Task执行，不能将其与完整RPC跨度混为同一计时边界。
 

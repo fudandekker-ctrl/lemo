@@ -1,5 +1,7 @@
 #include "../../src/worker/task_runtime.hpp"
 #include <stdexcept>
+#include <future>
+#include <mutex>
 
 namespace cspark::test {
 namespace {
@@ -94,7 +96,8 @@ void task_runtime_contracts() {
     runtime.execution_exited_locked(*success);
     auto queued_task=task;queued_task.spec.identity.task_id=3;
     auto queued=runtime.admit_locked(queued_task,"queued",gate,context).entry;
-    runtime.close_query_locked("runtime");
+    check(!runtime.close_query_locked("runtime") && !runtime.close_query_locked("runtime"),
+        "close acknowledged cleanup before reaper confirmation");
     check(success->state()=="succeeded" && success->cancelled() && queued->state()=="cancelled" &&
         runtime.active_locked().empty() && !runtime.has_queued_locked(),"query closure changed terminal success or retained queued admission");
     rejects([&] {runtime.admit_locked(task,"canonical",gate,context);});
@@ -121,6 +124,37 @@ void task_runtime_contracts() {
         expired_mark.reap_marks_locked(worker_detail::CancellationMarks::Clock::now()+worker_detail::CancellationMarks::retention);
         check(expired_mark.admit_locked(task,"after-ttl",gate,context).entry->state()=="queued",
             "expired pre-submit cancellation became permanent history");
+    }
+    {
+        TaskRuntime closure;
+        check(!closure.close_query_locked("empty") && !closure.close_query_locked("empty"),
+            "first/replayed close bypassed background cleanup ownership");
+        closure.query_cleaned_locked("empty");
+        check(closure.close_query_locked("empty") && closure.close_query_locked("empty") &&
+            closure.closing_queries_locked().empty(),"completed closure replay requeued cleanup");
+    }
+    {
+        TaskRuntime concurrent;
+        auto admission=gate;admission.slots=2;
+        auto first=concurrent.admit_locked(task,"active-close",admission,context).entry;
+        auto pending_task=task;pending_task.spec.identity.task_id=9;
+        auto pending=concurrent.admit_locked(pending_task,"queued-close",admission,context).entry;
+        concurrent.start_next_locked();
+        std::mutex state;
+        const auto close=[&] {std::lock_guard<std::mutex> lock(state);return concurrent.close_query_locked("runtime");};
+        auto one=std::async(std::launch::async,close),two=std::async(std::launch::async,close);
+        check(!one.get() && !two.get() && first->cancelled() && first->is_active() &&
+            pending->state()=="cancelled" && !pending->execution && !concurrent.has_queued_locked(),
+            "concurrent close lost running cancellation or queued cleanup ownership");
+        concurrent.fail_locked(*first,{TaskFailureCategory::Execution,"cancelled during close",{}, {}});
+        concurrent.execution_exited_locked(*first);
+        check(first->state()=="cancelled" && concurrent.active_locked().empty() &&
+            concurrent.receipts_locked().size()==2 && !concurrent.close_query_locked("runtime"),
+            "execution exit acknowledged pending artifact cleanup");
+        first->artifacts.reset();pending->artifacts.reset();
+        concurrent.forget_cleaned_locked(key);concurrent.forget_cleaned_locked(remote_task_key(pending_task.spec.identity));
+        concurrent.query_cleaned_locked("runtime");
+        check(concurrent.close_query_locked("runtime"),"concurrent close never reached confirmed cleanup");
     }
     TaskRuntime generations;
     auto old=generations.admit_locked(task,"old",gate,context).entry;

@@ -229,6 +229,36 @@ void run(const fs::path &executable,const fs::path &root) {
     require(produced.outputs[0].rows>2048,"native producer did not cross chunk boundaries");
     auto conflicting=produce;conflicting.spec.native_fragment->sources[0].identity="another-identity";
     rejects([&]{left.submit(first.incarnation,conflicting);});
+    {
+        auto regional=produce;regional.spec.identity.stage_id=70;
+        const auto leaf=*regional.spec.native_fragment;
+        NativeExecutionRegionNode node;node.identity=1;node.fragment=leaf;
+        for(const auto &input:leaf.sources)node.inputs.push_back({input.port,0,input.port,{}});
+        regional.spec.native_fragment=make_native_region({{node}},leaf.sources);
+        regional.spec.sparse_shuffle=true;
+        left.submit(first.incarnation,regional);
+        const auto result=success(first,regional);
+        const auto original_file=root/"admission-original.parquet",wrapped_file=root/"admission-region.parquet";
+        left.download(key(produced),produced.outputs[0].bytes,original_file);
+        left.download(key(result),result.outputs[0].bytes,wrapped_file);
+        const auto original="SELECT * FROM read_parquet("+sql_string(original_file.string())+")";
+        const auto wrapped="SELECT * FROM read_parquet("+sql_string(wrapped_file.string())+")";
+        int64_t differences=-1;
+        oracle.query("SELECT count(*) FROM (("+original+" EXCEPT ALL "+wrapped+") UNION ALL ("+
+            wrapped+" EXCEPT ALL "+original+")) d",[&](duckdb_data_chunk batch) {
+            differences=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(batch,0)));return true;
+        });
+        require(differences==0,"admission base changed region result bag/NULLs/duplicates");
+        auto shared=regional;shared.spec.computation_base=make_task_computation_base(*shared.spec.native_fragment);
+        shared.spec.native_fragment.reset();
+        left.submit(first.incarnation,shared);success(first,shared);
+        auto changed=regional;changed.spec.inputs.front().uri="file://"+b.string();
+        rejects([&]{left.submit(first.incarnation,changed);});
+        auto invalid=regional;invalid.spec.identity.stage_id=71;invalid.spec.input_ports[0].inputs.push_back(10000);
+        rejects([&]{left.submit(first.incarnation,invalid);});
+        const auto replay=left.status(first.incarnation,regional.spec.identity);
+        require(replay.state=="succeeded" && replay.executions==1,"region replay or rejection restarted the Attempt");
+    }
     auto intermediate=source("selected-stage-0@attempt-0");
     const Schema output{{1,"renamed",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};
     auto consumer=compile("SELECT k AS renamed,v,unused FROM cspark_fragment_input_1() WHERE v IS NOT NULL ORDER BY renamed NULLS FIRST",
@@ -262,6 +292,39 @@ void run(const fs::path &executable,const fs::path &root) {
         ") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(downloaded.string())+")) UNION ALL (SELECT * FROM read_parquet("+
         sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
         "local and remote memory Shuffle inputs changed row values");
+    {
+        // Two distinct selected artifacts (plus a repeated logical input) pass
+        // through actual multi-file binding, footer validation and native scan.
+        auto another=produce;another.spec.identity.stage_id=72;
+        left.submit(first.incarnation,another);const auto another_result=success(first,another);
+        const auto another_hashes=left.output_hashes(first.incarnation,another_result);
+        const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
+        setenv("CSPARK_SHUFFLE_STAGING_BYTES",std::to_string(file.bytes+another_result.outputs[0].bytes).c_str(),1);
+        Worker resident_worker(executable,root/"resident-input",0);NetworkClient resident(resident_worker.endpoint,1000);
+        if(saved)setenv("CSPARK_SHUFFLE_STAGING_BYTES",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        auto selected=consume;selected.spec.identity.stage_id=73;
+        selected.spec.inputs={consume.spec.inputs[0],{another_result.outputs[0].path,another_result.outputs[0].bytes},consume.spec.inputs[0]};
+        selected.files={consume.files[0],{first.endpoint,key(another_result),another_result.outputs[0].bytes,{},{},InputOrigin::ExchangeOutput},consume.files[0]};
+        selected.spec.input_ports.front().inputs={0,1,2};
+        selected.input_sha256={{0,produced_hashes[0]},{1,another_hashes[0]},{2,produced_hashes[0]}};
+        const auto before=left.stats().files_sent;
+        resident.submit(resident_worker.incarnation,selected);const auto result=success(resident_worker,selected);
+        require(left.stats().files_sent==before+2,"complete Task residency fetched a physical block more than once");
+        const auto actual=root/"resident-result.parquet";
+        resident.download(key(result),result.outputs[0].bytes,actual);
+        const auto expected_bag="SELECT * FROM read_parquet(["+sql_string(downloaded.string())+","+
+            sql_string(downloaded.string())+","+sql_string(downloaded.string())+"])";
+        const auto actual_bag="SELECT * FROM read_parquet("+sql_string(actual.string())+")";
+        require(scalar(oracle,"SELECT count(*)::BIGINT FROM (("+expected_bag+" EXCEPT ALL "+actual_bag+
+            ") UNION ALL ("+actual_bag+" EXCEPT ALL "+expected_bag+")) d")==0,
+            "complete residency changed multi-file bag/NULLs/duplicates");
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        while(!resident.close_query(resident_worker.incarnation,"native-network")) {
+            require(std::chrono::steady_clock::now()<deadline,"complete-residency cleanup retained a Task");
+            std::this_thread::sleep_for(10ms);
+        }
+    }
     {
         const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
         const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
@@ -482,8 +545,11 @@ void run(const fs::path &executable,const fs::path &root) {
         while(std::getline(log,line))if(line.find(needle)!=std::string::npos)++count;
         require(count==1,"terminal replay or maintenance duplicated the native error diagnostic");
     }
-    require(left.close_query(first.incarnation,"native-network") && right.close_query(second.incarnation,"native-network"),
-        "native query did not close/drain");
+    const auto closing_deadline=std::chrono::steady_clock::now()+5s;
+    while(!left.close_query(first.incarnation,"native-network") || !right.close_query(second.incarnation,"native-network")) {
+        require(std::chrono::steady_clock::now()<closing_deadline,"native query did not close/drain");
+        std::this_thread::sleep_for(10ms);
+    }
     rejects([&]{left.submit(first.incarnation,produce);});
     rejects([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");});
     rejects([&]{right.submit(second.incarnation,produce);});

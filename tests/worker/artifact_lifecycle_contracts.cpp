@@ -67,6 +67,16 @@ void artifact_lifecycle_contracts(const fs::path &root) {
         reader=artifacts.read_metadata_locked(record,"artifact");
         second=artifacts.read_metadata_locked(record,"artifact");
     }
+    worker_detail::TaskRuntime reader_runtime;
+    RemoteTask reader_task;reader_task.spec.identity=identity;
+    auto reader_receipt=reader_runtime.admit_locked(reader_task,"reader-close",{false,false,false,true,{},1,1},
+        [&](auto &receipt,const auto &) {receipt.log_context=context;}).entry;
+    reader_receipt->artifacts=record;
+    const auto close_reader_query=[&] {std::lock_guard<std::mutex> lock(state);return reader_runtime.close_query_locked("artifact");};
+    auto closing_one=std::async(std::launch::async,close_reader_query);
+    auto closing_two=std::async(std::launch::async,close_reader_query);
+    check(!closing_one.get() && !closing_two.get() && record->has_readers_locked() && fs::exists(file),
+        "concurrent closure discarded held metadata readers or acknowledged their files");
     check(artifacts.output_hashes(*reader,manifest,[] {})==std::vector<std::string>{hash.sha256},
         "metadata pin changed output fingerprints");
     {
@@ -112,6 +122,8 @@ void artifact_lifecycle_contracts(const fs::path &root) {
         check(artifacts.revoke_locked(key) && artifacts.remove_locked(key,record,true,cleanup,*context) && !record,
             "drained ordinary output did not finish reclamation");
     }
+    reader_receipt->artifacts.reset();reader_runtime.forget_cleaned_locked(key);reader_runtime.query_cleaned_locked("artifact");
+    check(reader_runtime.close_query_locked("artifact"),"drained/deleted reader query did not confirm closure");
     results.renew(held,1000);
     auto retained=transport.acquire_local_artifact(held,hash.bytes);
     check(retained && fingerprint_local_file(retained->file).sha256==hash.sha256 && !fs::exists(job),
@@ -138,6 +150,7 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     runtime.fail_locked(*entry,{TaskFailureCategory::Execution,"input failure",{}, {}});
     runtime.execution_exited_locked(*entry);
     check(!quota.expired() && runtime.active_locked().empty(),"failed input cleanup released quota or retained execution slot");
+    check(!runtime.close_query_locked("retry-artifact"),"closure acknowledged a failed deletion");
     {
         std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim cleanup(lock,serial);
         check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*context),"blocked deletion unexpectedly completed");
@@ -150,7 +163,8 @@ void artifact_lifecycle_contracts(const fs::path &root) {
         std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim cleanup(lock,serial);
         check(artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*context) && !entry->artifacts,
             "repaired deletion did not confirm artifact exit");
-        runtime.forget_cleaned_locked(retry_key);
+        runtime.forget_cleaned_locked(retry_key);runtime.query_cleaned_locked("retry-artifact");
+        check(runtime.close_query_locked("retry-artifact"),"confirmed deletion did not complete closed replay");
         check(quota.expired() && recovered==1 && runtime.receipts_locked().empty(),
             "successful retry did not return quota and permit receipt reclamation");
     }

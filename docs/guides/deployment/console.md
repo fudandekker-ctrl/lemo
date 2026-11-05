@@ -61,10 +61,17 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 
 控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `CSPARK_GRPC_PYTHON` 指向该制品的 CMake `generated` 目录（包含由同一 proto 生成的 `transport_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
 
+## 查询线程句柄
+
+接纳新查询时，控制台在提交锁内按 `Thread.is_alive()` 移除已结束的查询线程句柄；仍活跃的句柄保留给关闭流程等待。该清理在后续查询接纳时发生，不删除查询历史、结果文件或下载入口，也不改变执行并发和关闭等待期限。不能把查询状态已完成当作线程已经退出。
+
+此方式对照固定 CPython 3.10.11 的 [`socketserver._Threads.append/reap`](https://github.com/python/cpython/blob/v3.10.11/Lib/socketserver.py) 和 [`test_socketserver.test_threads_reaped`](https://github.com/python/cpython/blob/v3.10.11/Lib/test/test_socketserver.py)，采用追加前回收已结束线程的机制；控制台仍显式保存并等待自己的活跃 daemon 查询线程，不照搬上游排除 daemon 线程的规则。`console_diagnostics` 使用真实查询线程、受控 PG 替身与临时结果目录，覆盖连续短查询后的句柄回收、历史/CSV 保留及活跃线程关闭等待，不代表真实 PG 集群或压力验证；上游测试未运行。
+
 <a id="console-result-retention-budget"></a>
 ## 控制台结果与历史保留的资源风险
 
 - 分类：静态风险；状态：待测量；主 owner：控制台操作边界。`f44d239b` 静态核查，影响为控制台内存/本地磁盘和持续使用可用性，等级待定；未确认OOM、磁盘耗尽或引擎错算。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
-- 依据：`tools/console/server.py::submit` 仅限制queued/planning/running总数为8，完成job继续保留在 `jobs`，每次创建的Thread也继续存入 `query_threads`；查询将全部结果逐批写入各job的 `result.csv`，仅页面preview限制为100行。未见总历史项数、累计CSV字节预算或保留期限/删除入口，重复成功执行可持续增加本地保留量；启动生成新会话目录，关闭仅取消并等待线程，不删除这些结果。
+- 依据：`tools/console/server.py::submit` 仅限制queued/planning/running总数为8，完成job继续保留在 `jobs`；查询将全部结果逐批写入各job的 `result.csv`，仅页面preview限制为100行。未见总历史项数、累计CSV字节预算或保留期限/删除入口，重复成功执行可持续增加本地保留量；启动生成新会话目录，关闭仅取消并等待线程，不删除这些结果。
 - 反证：实际执行并发为2、SQL有120秒statement_timeout，结果逐批写文件而非整结果驻留内存；预览100行也确实限制页面内存。这些限制不能替代历史总量或结果磁盘预算，但不能据此认定已有资源故障。结果是用户可下载数据，不应在未定义保留合同前自动删除。
-- 最小下一步：测量重复短查询与大结果查询后的历史对象、线程对象及磁盘增长，确认用户所需保留窗口，再讨论容量、清理和下载中读者保护。未运行控制台或压力实验，不变更产品流程。
+- 已闭合子项：已结束查询线程的句柄回收见[查询线程句柄](#查询线程句柄)。剩余问题仍为历史对象及结果磁盘保留，不能据线程句柄回收关闭本项。
+- 最小下一步：测量重复短查询与大结果查询后的历史对象及磁盘增长，确认用户所需保留窗口，再讨论容量、清理和下载中读者保护。未运行真实控制台集群或压力实验，不变更结果保留流程。

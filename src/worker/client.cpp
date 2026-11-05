@@ -122,7 +122,7 @@ std::shared_ptr<const wire::ResultBatch> NetworkClient::read_result(const std::s
         throw ResultFetchError(response.error().sqlstate(),response.error().message());
     }
     require(response.has_batch(),"missing remote result batch");
-    (void)protobuf::from_wire(response.batch(),descriptor.limits);
+    protobuf::validate_result_batch(response.batch(),descriptor.limits);
     return std::make_shared<const wire::ResultBatch>(std::move(*response.mutable_batch()));
 }
 void NetworkClient::close_result(const std::string &incarnation,const std::string &key,const std::string &cursor) {

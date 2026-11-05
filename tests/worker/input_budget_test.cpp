@@ -3,6 +3,7 @@
 #include "../../src/worker/staging_cleanup.hpp"
 #include "../../src/worker/shuffle_input_filesystem.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/transport/client.hpp"
 #include <cstring>
 #include <fstream>
 #include "../../src/worker/cancellation_marks.hpp"
@@ -37,6 +38,46 @@ int main() {
             block.reset();inputs.reset();require(!fs->FileExists(path) && store->used()==6,"routing or readers lost memory ownership");
             handle.reset();require(store->used()==0 && bool(store->allocate(8)),"last reader did not return memory quota");
             ShuffleInputStore disabled(0,"disabled");require(!disabled.allocate(1),"disabled memory tier did not select disk fallback");
+        }
+        {
+            // Admission uses byte accounting only: these cases cross the real
+            // 64 MiB window threshold without allocating payload buffers.
+            constexpr uint64_t mib=1024*1024;
+            ShuffleReadBudget quota(160*mib);
+            auto full=quota.reserve_task_staging(96*mib,32*mib,160*mib,[]{});
+            require(full.bytes==96*mib,"complete Task residency retained the old 64 MiB cap");
+            auto fallback=quota.reserve_task_staging(96*mib,32*mib,160*mib,[]{});
+            require(fallback.bytes==64*mib,"busy Worker did not immediately select its bounded window");
+            full.hold.reset();fallback.hold.reset();
+            auto disk=quota.reserve_task_staging(96*mib,32*mib,64*mib,[]{});
+            require(disk.bytes==64*mib,"complete residency ignored available disk");disk.hold.reset();
+            auto large=quota.reserve_task_staging(192*mib,32*mib,256*mib,[]{});
+            require(large.bytes==64*mib,"oversized total did not retain the legal window fallback");large.hold.reset();
+            // Competing complete requests must atomically reserve or fall back,
+            // not each retain part of an upgrade while waiting for the rest.
+            std::promise<void> start;auto gate=start.get_future().share();
+            const auto admit=[&]{gate.wait();return quota.reserve_task_staging(96*mib,32*mib,160*mib,[]{});};
+            auto a=std::async(std::launch::async,admit),b=std::async(std::launch::async,admit);start.set_value();
+            auto first=a.get(),second=b.get();
+            require(first.bytes+second.bytes==160*mib && first.bytes!=second.bytes,
+                "concurrent Task residency overcommitted or retained partial upgrades");
+            first.hold.reset();second.hold.reset();
+            auto occupied=quota.reserve_staging(160*mib,[]{});
+            std::atomic<bool> stop{false};std::promise<void> waiting;auto ready=waiting.get_future();
+            std::atomic<bool> signalled{false};
+            auto pending=std::async(std::launch::async,[&]{
+                try {quota.reserve_task_staging(96*mib,32*mib,160*mib,[&]{
+                    if(!signalled.exchange(true))waiting.set_value();if(stop)throw Cancelled();
+                });}catch(const Cancelled &){return true;}return false;
+            });
+            const bool observed=ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+            stop=true;require(pending.get() && observed,"Task window fallback wait ignored cancellation");
+            occupied.reset();
+            bool cancelled=false;
+            try {quota.reserve_task_staging(96*mib,32*mib,160*mib,[]{throw Cancelled();});}
+            catch(const Cancelled &){cancelled=true;}
+            require(cancelled,"complete residency admission ignored cancellation");
+            auto reused=quota.reserve_staging(160*mib,[]{});
         }
         {
             namespace fs=std::filesystem;
@@ -215,6 +256,59 @@ int main() {
                     }
                 }
             }
+            // A full residency lease spans metadata-style opens and repeated
+            // concurrent reads. Distinct selected blocks each cross the network once.
+            std::filesystem::remove_all(cache);std::filesystem::create_directory(cache);
+            cancel_reservation.reset();
+            ShuffleReadBudget resident_budget(15,2,2);
+            auto resident=resident_budget.reserve_task_staging(15,5,15,[]{});
+            auto resident_hold=std::move(resident.hold);
+            const auto before=RpcClient(source.endpoint()).stats().files_sent;
+            {
+                ShuffleReadWindow complete(requests,resident_budget,resident.bytes,[]{});
+                for(uint32_t id=0;id<3;++id)complete.wait(id);
+                const auto read=[&](uint32_t id,char expected){
+                    for(unsigned n=0;n<16;++n){char value[5];complete.read(id,value,5,0);
+                        require(value[0]==expected,"resident concurrent scan changed bytes");}
+                };
+                auto one=std::async(std::launch::async,[&]{read(0,'a');});
+                auto two=std::async(std::launch::async,[&]{read(1,'u');});one.get();two.get();read(2,'1');
+                complete.finish();
+                require(complete.resident_bytes()==15 && RpcClient(source.endpoint()).stats().files_sent==before+3,
+                    "complete residency redownloaded a selected block after metadata or scan reads");
+            }
+            // Reuse the production cleanup helper with the enlarged lease.
+            const auto retained_cache=directory/"resident-retained";
+            std::filesystem::rename(cache,retained_cache);
+            std::filesystem::create_symlink(cache.filename(),cache);
+            require(!remove_staged_files(cache/"inputs",resident_hold) && resident_hold,
+                "failed complete-residency cleanup released staging quota");
+            std::filesystem::remove(cache);std::filesystem::rename(retained_cache,cache);
+            require(remove_staged_files(cache,resident_hold) && !resident_hold && !std::filesystem::exists(cache),
+                "complete-residency cleanup did not delete payloads and release its full lease");
+            auto all=resident_budget.reserve_staging(15,[]{});all.reset();
+            // Cancel the complete-residency background loader while it waits
+            // for an owner permit, then drain it before deleting private files.
+            auto enlarged=resident_budget.reserve_task_staging(15,5,15,[]{});
+            std::filesystem::create_directories(cache);
+            auto owner_one=resident_budget.reserve_read(source.endpoint(),[]{});
+            auto owner_two=resident_budget.reserve_read(source.endpoint(),[]{});
+            std::atomic<bool> cancel_full{false},loader_seen{false};
+            std::promise<void> loader_entered;auto loader_ready=loader_entered.get_future();
+            std::shared_ptr<ShuffleReadWindow> downloading;
+            std::atomic<unsigned> loader_checks{0};
+            downloading=std::make_shared<ShuffleReadWindow>(requests,resident_budget,enlarged.bytes,[&]{
+                if(++loader_checks==5 && !loader_seen.exchange(true))loader_entered.set_value();
+                if(cancel_full)throw Cancelled();
+            });
+            const bool loading=loader_ready.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+            cancel_full=true;
+            bool cancelled_full=false;try {downloading->finish();}catch(const Cancelled &){cancelled_full=true;}
+            downloading.reset();owner_one.reset();owner_two.reset();
+            require(loading && cancelled_full,"complete-residency loader did not drain on cancellation");
+            require(remove_staged_files(cache,enlarged.hold) && !enlarged.hold,
+                "cancelled complete residency retained private inputs or staging quota");
+            auto recovered=resident_budget.reserve_staging(15,[]{});
             source.stop();source.join();
         }
 

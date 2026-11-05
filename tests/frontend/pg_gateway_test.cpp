@@ -52,7 +52,7 @@ int main(int argc,char **argv){
         if(argc==2 && std::string(argv[1])=="--status-retry") {verify_status_retry(plan,file);fs::remove_all(root);return 0;}
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
         ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
-            [&](const NativeQuery &p,uint32_t partitions,const std::string &role){
+            [&](const NativeQuery &p,uint32_t partitions,const std::string &role,const cspark::PlanningCheck &){
                 if(role!="reader")throw ClusterQueryError("42501","frontend role not authorized");
                 ++resolved;return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
             },
@@ -149,7 +149,7 @@ int main(int argc,char **argv){
         {
             // Worker result batches remain streamed without Master staging.
             ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{},5000,
-                [&](const NativeQuery &p,uint32_t partitions,const std::string &){
+                [&](const NativeQuery &p,uint32_t partitions,const std::string &,const cspark::PlanningCheck &){
                     return compile_native_query(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
                 },QueryConsumptionOptions{2500,20},
                 [&](const std::vector<std::string> &,const std::string &){return std::vector<SourceBinding>{source_binding("orders",TableDefinition({file},raw_schema()))};});

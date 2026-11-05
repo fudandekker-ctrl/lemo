@@ -42,30 +42,18 @@
 
 ## 环境与测试
 
-扩展 bootstrap 固定 macOS arm64 与 Linux glibc amd64/arm64 制品校验值，加载时保持签名校验开启；跨平台准备方法见 README：
+通过[统一 runner](../testing/runner.md#选择范围与模式)选择 Iceberg 扫描集成测试，先核对选择，再执行：
 
 ```sh
-python3 scripts/bootstrap_duckdb_extensions.py
-uv venv .deps/iceberg-tools
-uv pip install --python .deps/iceberg-tools/bin/python 'pyiceberg[sql-sqlite,pyarrow]==0.10.0'
-.deps/iceberg-tools/bin/python scripts/create_iceberg_fixture.py "$PWD/runs/iceberg-fixture"
-cmake -S . -B build -G Ninja -DCSPARK_ICEBERG_FIXTURE="$PWD/runs/iceberg-fixture"
-cmake --build build
-ctest --test-dir build -R '^iceberg_scan$' --output-on-failure
+python3 scripts/run_tests.py --tests iceberg_scan --list
+python3 scripts/run_tests.py --tests iceberg_scan
 ```
 
-fixture 目录必须不存在。Python 只生成真实测试表，运行引擎不依赖 Python。扩展归档 SHA-256 固定在 bootstrap 脚本；不自动升级。未配置 CSPARK_ICEBERG_FIXTURE 时不注册该集成测试，不能据默认 CTest 全绿宣称已验证 Iceberg。
+runner 按所选入口准备并核验固定扩展、Python 测试依赖、Iceberg 夹具和构建制品，再核对实际测试注册。依赖来源、阶段拆分和只读复用参数由[runner 指南](../testing/runner.md)维护，不在此另设构建配方。扩展保持固定版本、摘要和签名校验，不自动升级。Python 只用于生成真实测试表，运行引擎不依赖 Python。
+
+`CSPARK_ICEBERG_FIXTURE` 是 runner 向 CMake 传递的内部夹具配置；CMake 未配置它时不注册该测试，不能据默认 CTest 全绿宣称已验证 Iceberg。`--list` 只预览源码选择，不准备环境、不执行测试，也不证明实际注册或扫描通过；运行证据须核对本次报告中的实际结果。
 
 测试设计：创建初始无快照表、两个追加快照、一个覆盖快照及删除全部数据后的空快照，通过远程 Catalog 固定旧版本，在目录前进后执行/重用旧计划；与单机 iceberg_scan 对照 NULL、重复行与新增记录。公开 SQL CLI 读取当前快照，验证覆盖快照排除 DELETED 文件，并拒绝表 UUID 和 Parquet 字段 ID 不匹配。该读取测试的覆盖快照由 PyIceberg 生成，不验证 cspark 写入路径；写入和扫描各自查[交付记录](../work-items/README.md)。
-
-<a id="scan-verification-entry-drift"></a>
-### 扫描验证入口文档漂移
-
-- 分类：确认缺陷（文档/开发流程）；状态：已确认，待修订。主 owner 为本文“环境与测试”。
-- 触发与影响：开发者照上方步骤验证 Iceberg 扫描，会直接调用 bootstrap、独立 Python 环境、CMake 和 CTest，绕过[统一 runner](../testing/runner.md)要求的依赖来源、制品和注册核验；即使命令能够执行，也不能据此认为已遵守当前验证流程。
-- 依据：`3416356d` 静态核对本节命令、`scripts/run_tests.py`、`CMakeLists.txt` 的 `iceberg_scan` 注册及测试入口合同；本节仍作为当前操作步骤提供旧入口。
-- 反证与未核实项：CMake 内部仍按 `CSPARK_ICEBERG_FIXTURE` 注册测试，此条件本身并非错误；Python 生成夹具也不违反运行引擎边界。本次未执行旧步骤或准备环境，不声称旧命令必然失败或扫描测试漏跑。
-- 最小下一步：将调用者步骤收敛到统一 runner，夹具、扩展来源及未验证边界继续引用其 owner；修订前先用 runner 的只读列表核对精确测试选择，不在参考文档维护第二套构建配方。
 
 ## 空源语义
 
@@ -85,6 +73,17 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 重复路径保留袋重数，同一文件的页脚复用；全来源 NDV 不能累加各文件/行组 NDV。保留来源固定时必要的文件、Schema、行数和大小核验，以及合法已有统计。核对这些信息不是内容摘要或事务快照，本地文件仍须遵守不可变约定。空/全 NULL 的可证明事实可由元信息推导，不能用缺项伪造零值。
 
 支持的整数和有限 DATE 范围可来自页脚；DATE 以 epoch 天数表示，含无限日期、不支持类型或缺失/非法端点时保持未知。列统计按字段身份与类型校验；不改变公共 BoundPlan/Task 编码。执行过程中自然产生的实际输出统计仍沿既有输出验收取得，不为规划另跑业务数据扫描。估计和成本使用边界见[数据描述](../design/data-description.md#来源统计与中间关系估计)。
+
+<a id="duplicate-fixed-source-resolution"></a>
+## 同名来源的固定读取准备
+
+生产 `cluster.cpp::fixed_sources` 在权限检查后调用 `resolve_native_sources`。同一次调用中，同名来源已经取得的 Schema 与可选快照均与当前 occurrence 声明精确相等时，复用该固定定义，不再次调用 resolver。快照比较包含存在性、table_id、catalog_revision、metadata_uri 和 snapshot_id；不跨请求缓存，也不把不同注册名视为同一来源。
+
+复用只减少来源准备：各别名的 relation ID、输入与 Join 仍保留，`bind_sources` 对每个 occurrence 分别注册原生来源并核对 Schema/snapshot。签名不匹配时保持原解析路径和原绑定拒绝，不按表名覆盖首份固定定义或放宽过期签名校验。每个 occurrence 之前、实际解析之后及整体返回前继续检查取消；已在途同步调用仍按原超时完成。本机制不解决[读取事务自动结束](../design/metadata.md#自动释放的目标与尚未闭合处)。
+
+实际核对 Spark **4.0.1** [`RelationResolution.resolveRelation`](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/RelationResolution.scala) 的单次分析 relationCache、表名与时间版本键以及 `MultiInstanceRelation.newInstance`，并读取 `Analyzer.scala::AnalysisContext` 和 `DataSourceV2SQLSuite` 的 SPARK-41154 时间版本缓存反例。采用单请求准备复用、版本区分及关系引用身份独立的边界；差异是本项目继续使用按注册名保存的一份固定来源和原有冲突拒绝，不增加 Spark 跨版本关系能力或 JVM 缓存。失败与取消仍沿原规划调用链，未运行上游套件。
+
+`plan_service` 的生产 helper 调用计数与编译断言覆盖普通/快照来源自连接、不同来源、Schema及全部快照字段冲突，并保留原读写规划取消场景；真实入口覆盖由 `cluster_service` 承担。调用次数减少不等于已测得准备延迟、物理 I/O 或端到端性能收益。
 
 ## 显式共享本地文件
 

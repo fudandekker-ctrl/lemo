@@ -12,6 +12,8 @@ void remap_join_bindings_once(duckdb::LogicalOperator &,
     const duckdb::column_binding_map_t<duckdb::ColumnBinding> &);
 [[noreturn]] void unavailable(const std::string &);
 bool intrinsic_nonnull(const duckdb::Expression &);
+bool aggregate_nonnull(const duckdb::BoundAggregateExpression &);
+bool builtin_count_state_finalize(const duckdb::Expression &);
 bool builtin_integer_narrowing(const duckdb::Expression &);
 bool window_nonnull(const duckdb::BoundWindowExpression &);
 uint64_t compilation_identity();

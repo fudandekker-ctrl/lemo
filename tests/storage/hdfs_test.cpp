@@ -72,8 +72,12 @@ int main(int argc, char **argv) {
             const auto status = client.status(incarnation, task.spec.identity);
             if (status.state != "cancelled" || status.executions != 1 || status.result)
                 throw std::runtime_error("cancelled HDFS attempt restarted or published output");
-            if (!client.close_query(incarnation, task.spec.identity.query_id))
-                throw std::runtime_error("cancelled HDFS query retained resources");
+            const auto close_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(!client.close_query(incarnation, task.spec.identity.query_id)) {
+                if(std::chrono::steady_clock::now()>=close_deadline)
+                    throw std::runtime_error("cancelled HDFS query retained resources");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
             bool fenced = false;
             try { client.submit(incarnation, task); } catch (const std::exception &) { fenced = true; }
             if (!fenced) throw std::runtime_error("closed HDFS query accepted delayed submit");

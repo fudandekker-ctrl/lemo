@@ -274,7 +274,7 @@ private:
 };
 void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &query,uint32_t,const std::string &) {
+        [&](const NativeQuery &query,uint32_t,const std::string &,const cspark::PlanningCheck &) {
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
@@ -311,7 +311,7 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &query,uint32_t,const std::string &) {
+        [&](const NativeQuery &query,uint32_t,const std::string &,const cspark::PlanningCheck &) {
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
@@ -351,7 +351,7 @@ void maintenance_isolation(const fs::path &root,const fs::path &file,const std::
         ::setenv("CSPARK_QUERY_TRACE_DIR",(root/"traces").c_str(),1)==0,"cannot enable fixture diagnostics");
     QueryConsumptionOptions consumption{500,10};consumption.result_renew_ms=20;
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,
-        [&](const NativeQuery &query,uint32_t,const std::string &principal) {
+        [&](const NativeQuery &query,uint32_t,const std::string &principal,const cspark::PlanningCheck &) {
             if(principal=="fail")throw std::runtime_error("fixture planning failure");
             return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
         },consumption);
@@ -409,7 +409,7 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
         const auto directory=root/std::to_string(static_cast<int>(race));
         NetworkOptions options;options.rpc_timeout_ms=5000;
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",options,10000,
-            [&](const NativeQuery &query,uint32_t,const std::string &) {
+            [&](const NativeQuery &query,uint32_t,const std::string &,const cspark::PlanningCheck &) {
                 return compile_native_query(query,{{"orders",TableDefinition({file},raw_schema())}},1);
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
@@ -491,7 +491,7 @@ int main(){
         terminal_races(root/"terminal-races",file,wire);
         maintenance_isolation(root/"maintenance-isolation",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
-            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal){
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");
                 if(principal=="gated")std::this_thread::sleep_for(std::chrono::milliseconds(1200));
                 return compile_native_query(bound,{{"orders",TableDefinition({file},raw_schema())}},partitions);

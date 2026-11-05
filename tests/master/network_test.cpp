@@ -491,7 +491,11 @@ void run_memory_state(const fs::path &root) {
         check(status.state!="failed" && std::chrono::steady_clock::now()<deadline,"lost reply task failed/timed out");
         std::this_thread::sleep_for(5ms);
     } while(true);
-    check(client.close_query(session,"dispatch-replay"),"replayed query did not close");
+    const auto close_deadline=std::chrono::steady_clock::now()+5s;
+    while(!client.close_query(session,"dispatch-replay")) {
+        check(std::chrono::steady_clock::now()<close_deadline,"replayed query did not close");
+        std::this_thread::sleep_for(5ms);
+    }
     std::cout<<"PASS memory-only outcomes, lost submit reply deduplication and no restart state\n";
 }
 int main(int argc, char **argv) {

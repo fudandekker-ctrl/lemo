@@ -214,7 +214,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 log_error(key,phase,detail,context);
             },
             [this](const std::string &query,std::unique_lock<std::mutex> &lock) {
-                if(attempts.closing_queries_locked().count(query))reap_query(query,lock);
+                if(attempts.closing_queries_locked().count(query))retained_changed.notify_all();
             });
         results=std::make_unique<worker_detail::ResultStore>(session_root/"results",mutex,cleanup_mutex,stopping,transport,
             [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
@@ -235,7 +235,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 query = item.second->identity.query_id;
                 break;
             }
-            if (!query.empty() && attempts.closing_queries_locked().count(query)) reap_query(query,lock);
+            if (!query.empty() && attempts.closing_queries_locked().count(query)) retained_changed.notify_all();
         });
     }
 
@@ -442,13 +442,25 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto query = call.query;
             remote_task_key({query, 0, 0, 0});
             std::unique_lock<std::mutex> lock(mutex);
-            attempts.close_query_locked(query);
+            const bool closed=attempts.close_query_locked(query);
             task_ready.notify_all();
-            reply(0, reap_query(query,lock) ? "closed" : "draining"); return response;
+            retained_changed.notify_all();
+            // The existing reaper owns physical cleanup. A lifecycle RPC must
+            // not delete files or wait for readers/quotas to drain.
+            reply(0, closed ? "closed" : "draining"); return response;
         }
         if (command == Operation::Submit) {
             require(call.task.has_value(), "missing task");
             auto request = *call.task;
+            // Share only this owned request's checked computation through
+            // binding validation, canonical replay encoding and execution.
+            const auto *fragment=task_native_fragment(request.spec);
+            if(fragment && !request.spec.computation_base &&
+                native_task_fragment_wire_size(*fragment).bytes<=16ULL*1024*1024) {
+                auto base=make_task_computation_base(*fragment);
+                request.spec.native_fragment.reset();
+                request.spec.computation_base=std::move(base);
+            }
             validate_task_spec(request.spec);
             require(request.broadcast_inputs.empty() || !request.broadcasts.empty(),
                 "current Worker requires complete Broadcast object descriptors");
@@ -840,10 +852,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             staging_bytes += entry->execution->request.files[i].bytes;
             largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
         }
-        if(largest_block>read_budget.staging_limit())throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
-        staging_bytes=std::min(staging_bytes,std::max(largest_block,std::min<uint64_t>(read_budget.staging_limit(),64ULL*1024*1024)));
-        auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,
-            read_budget.reserve_staging(staging_bytes,check_cancel),entry->log_context);
+        auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel);
+        staging_bytes=staging.bytes;
+        auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
