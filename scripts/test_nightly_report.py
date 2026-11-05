@@ -56,7 +56,7 @@ class NightlyReport(unittest.TestCase):
             page = render_history([(ident, report)])
             self.assertIn(ident + '/index.html', page)
             self.assertIn('趋势正在积累', page)
-            self.assertNotIn('<svg', page)
+            self.assertIn('<svg', page)
             self.assertIn('&lt;script&gt;unsafe&lt;/script&gt;', page)
             self.assertNotIn('<script>unsafe</script>', page)
             self.assertIn('data-view="trends"', page)
@@ -74,9 +74,11 @@ class NightlyReport(unittest.TestCase):
             self.assertIn('<svg', page)
             self.assertIn('2026-11-05 12:00 +08:00', page)
             self.assertIn('65 SQL · 尝试耗时', page)
-            self.assertIn('2 次同配置归档', page)
+            self.assertIn('2 次归档观测', page)
+            self.assertIn('data-trend-segment', page)
             second['metadata']['resources'] = {'cpu': 4}
-            self.assertNotIn('<svg', render_history(records))
+            self.assertIn('<svg', render_history(records))
+            self.assertNotIn('data-trend-segment', render_history(records))
             self.assertIn('尚无归档记录', render_history([]))
 
     def test_history_uses_actual_time_and_keeps_unknown_comparisons(self):
@@ -112,7 +114,8 @@ class NightlyReport(unittest.TestCase):
             self.assertIn('2026-11-05 09:00 +08:00', text)
             self.assertIn('1 条未验证', text)
             self.assertIn('Spark 与 oracle 严格一致 未验证', text)
-            self.assertIn('后续依次追加', text)
+            self.assertIn('按测试时间倒序，最新在前', text)
+            self.assertLess(page.index('第 2 次 · Nightly'), page.index('第 1 次 · Nightly'))
             self.assertEqual(records, original)
 
     def test_retention_appends_after_first_baseline_without_changing_evidence(self):
@@ -134,7 +137,7 @@ class NightlyReport(unittest.TestCase):
             self.assertIn('../baselines/round-01/report.html', page)
             self.assertIn('单轮 cspark；复用历史 Spark / oracle', page)
             self.assertIn('round-01', (archive / 'README.md').read_text())
-            self.assertNotIn('<svg', page)
+            self.assertIn('<svg', page)
             history = json.loads((archive / 'history.json').read_text())
             self.assertEqual(len(history), 2)
             self.assertEqual(history[0]['archive_id'], 'baseline-round-01')
@@ -148,6 +151,44 @@ class NightlyReport(unittest.TestCase):
             self.assertEqual(len(appended), 3)
             self.assertEqual(appended[:2], history)
             self.assertEqual({p.name: p.read_bytes() for p in baseline.iterdir()}, original)
+
+    def test_history_mixed_sampling_unknowns_and_real_points(self):
+        from nightly_report import render_history
+        from html.parser import HTMLParser
+        class Points(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.values = []
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == 'circle':
+                    self.values.append(attrs)
+        with tempfile.TemporaryDirectory() as temp:
+            directory, config = self.fixture(Path(temp))
+            first = preview(directory, config)
+            baseline = dict(copy.deepcopy(first), record_kind='baseline', status='单轮；复用历史 Spark',
+                            report_url='../baselines/round-01/report.html')
+            baseline['metadata']['time'] = '2026-11-03T12:00:00+08:00'
+            second = copy.deepcopy(first)
+            second['metadata']['time'] = '2026-11-05T12:00:00+08:00'
+            for q in second['queries']:
+                q['checks'] = None
+            records = [('baseline', baseline), ('first', first), ('second', second)]
+            original = copy.deepcopy(records)
+            page = render_history(records)
+            points = Points(); points.feed(page)
+            self.assertEqual({p['data-record'] for p in points.values}, {'baseline', 'first', 'second'})
+            self.assertTrue(any(p['data-record'] == 'baseline' and p['data-metric'] == 'cspark' and p['data-value'] == '65' for p in points.values))
+            self.assertFalse(any(p['data-record'] == 'second' and p['data-metric'] == '双引擎一致' for p in points.values))
+            self.assertIn('未验证', page)
+            self.assertIn('../baselines/round-01/report.html', page)
+            self.assertIn('单轮；复用历史 Spark', page)
+            mixed = render_history(records[:2])
+            self.assertNotIn('data-trend-segment', mixed)
+            self.assertIn('data-trend-segment', page)
+            self.assertEqual(records, original)
+            only_baseline = render_history(records[:1])
+            self.assertNotIn('正式 R1–R3 均成功', only_baseline)
 
     def test_partial_and_duplicate_rounds_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
