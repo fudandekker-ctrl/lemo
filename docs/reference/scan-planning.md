@@ -42,30 +42,18 @@
 
 ## 环境与测试
 
-扩展 bootstrap 固定 macOS arm64 与 Linux glibc amd64/arm64 制品校验值，加载时保持签名校验开启；跨平台准备方法见 README：
+通过[统一 runner](../testing/runner.md#选择范围与模式)选择 Iceberg 扫描集成测试，先核对选择，再执行：
 
 ```sh
-python3 scripts/bootstrap_duckdb_extensions.py
-uv venv .deps/iceberg-tools
-uv pip install --python .deps/iceberg-tools/bin/python 'pyiceberg[sql-sqlite,pyarrow]==0.10.0'
-.deps/iceberg-tools/bin/python scripts/create_iceberg_fixture.py "$PWD/runs/iceberg-fixture"
-cmake -S . -B build -G Ninja -DCSPARK_ICEBERG_FIXTURE="$PWD/runs/iceberg-fixture"
-cmake --build build
-ctest --test-dir build -R '^iceberg_scan$' --output-on-failure
+python3 scripts/run_tests.py --tests iceberg_scan --list
+python3 scripts/run_tests.py --tests iceberg_scan
 ```
 
-fixture 目录必须不存在。Python 只生成真实测试表，运行引擎不依赖 Python。扩展归档 SHA-256 固定在 bootstrap 脚本；不自动升级。未配置 CSPARK_ICEBERG_FIXTURE 时不注册该集成测试，不能据默认 CTest 全绿宣称已验证 Iceberg。
+runner 按所选入口准备并核验固定扩展、Python 测试依赖、Iceberg 夹具和构建制品，再核对实际测试注册。依赖来源、阶段拆分和只读复用参数由[runner 指南](../testing/runner.md)维护，不在此另设构建配方。扩展保持固定版本、摘要和签名校验，不自动升级。Python 只用于生成真实测试表，运行引擎不依赖 Python。
+
+`CSPARK_ICEBERG_FIXTURE` 是 runner 向 CMake 传递的内部夹具配置；CMake 未配置它时不注册该测试，不能据默认 CTest 全绿宣称已验证 Iceberg。`--list` 只预览源码选择，不准备环境、不执行测试，也不证明实际注册或扫描通过；运行证据须核对本次报告中的实际结果。
 
 测试设计：创建初始无快照表、两个追加快照、一个覆盖快照及删除全部数据后的空快照，通过远程 Catalog 固定旧版本，在目录前进后执行/重用旧计划；与单机 iceberg_scan 对照 NULL、重复行与新增记录。公开 SQL CLI 读取当前快照，验证覆盖快照排除 DELETED 文件，并拒绝表 UUID 和 Parquet 字段 ID 不匹配。该读取测试的覆盖快照由 PyIceberg 生成，不验证 cspark 写入路径；写入和扫描各自查[交付记录](../work-items/README.md)。
-
-<a id="scan-verification-entry-drift"></a>
-### 扫描验证入口文档漂移
-
-- 分类：确认缺陷（文档/开发流程）；状态：已确认，待修订。主 owner 为本文“环境与测试”。
-- 触发与影响：开发者照上方步骤验证 Iceberg 扫描，会直接调用 bootstrap、独立 Python 环境、CMake 和 CTest，绕过[统一 runner](../testing/runner.md)要求的依赖来源、制品和注册核验；即使命令能够执行，也不能据此认为已遵守当前验证流程。
-- 依据：`3416356d` 静态核对本节命令、`scripts/run_tests.py`、`CMakeLists.txt` 的 `iceberg_scan` 注册及测试入口合同；本节仍作为当前操作步骤提供旧入口。
-- 反证与未核实项：CMake 内部仍按 `CSPARK_ICEBERG_FIXTURE` 注册测试，此条件本身并非错误；Python 生成夹具也不违反运行引擎边界。本次未执行旧步骤或准备环境，不声称旧命令必然失败或扫描测试漏跑。
-- 最小下一步：将调用者步骤收敛到统一 runner，夹具、扩展来源及未验证边界继续引用其 owner；修订前先用 runner 的只读列表核对精确测试选择，不在参考文档维护第二套构建配方。
 
 ## 空源语义
 
