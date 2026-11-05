@@ -32,7 +32,6 @@
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
 | 扫描分区能力文档冲突 | [集群协议](../reference/protocols/cluster.md#scan-partition-documentation-drift) |
 | 扫描验证入口文档漂移 | [扫描规划](../reference/scan-planning.md#scan-verification-entry-drift) |
-| AQE 规则名称文档冲突 | [集群操作指南](../guides/deployment/cluster.md#aqe-rule-documentation-drift) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |

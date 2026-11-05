@@ -90,12 +90,9 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--native-optimizer-rule runtime-filter=on|off` 独立控制小广播键域到原始扫描的可选过滤，默认 `off`；关闭不安装准备附件或增加等待，业务 Stage/Task 图保持不变。首期只有同类型有符号整数 Inner 等值键，有限等待100ms，小输入上限1MiB；不支持或准备不可用则走原路径。具体准入、资源成本和验证边界见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
 - `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，保留完整全局 TopN，独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/duckdb-distributed-planning.md)。
 - `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
-- `--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。
+- <a id="aqe-rule-documentation-drift"></a>`--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
 - 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
-- 旧 Join AQE 广播/skew 变换及其未接入生产的 inspector 已退役；`broadcast`、`skew`、`avoid-sparse-broadcast` 不再是可接受的 AQE 规则名。初始物理规划的广播 Join 选择独立保留。
 
-<a id="aqe-rule-documentation-drift"></a>
-**待修正文档：AQE 规则名称（确认缺陷；待修订）**。上条将 `broadcast`、`skew` 写为不可接受名称，与本节开关说明及当前源码矛盾。`3416356d` 静态核对：`include/cspark/master/adaptive_options.hpp::set_adaptive_rule` 明确接受 `coalesce`、`broadcast`、`skew`；`src/cli/cluster.cpp` 的 `--aqe-rule` 调用此入口，未知名称才拒绝。旧实现退役不能证明同名当前规则不可用。该冲突会误导配置和排查，不证明 AQE 结果错误；本次未运行参数或引擎验证。最小下一步是区分旧实现退役与当前合法规则，修订相邻说明；不需改运行代码。
 
 
 旧关系优化器及其 `--optimizer-rule`、`--projection-normalization` 参数已移入或退出测试夹具，不属于生产配置。历史 MapJoin/CBO 基准不能证明原生路径具备相同策略或性能。
