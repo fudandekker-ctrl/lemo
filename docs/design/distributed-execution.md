@@ -181,7 +181,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 后台预取持有原网络/暂存许可，文件系统打开等待单块完成摘要校验，未验证数据不可读。Task 发布前 `finish` 校验所有选中输入；任何输入失败保留原输入索引，即使其余块已计算也不得发布部分结果。异常/取消先停止并 join 下载，后删除暂存文件和归还额度。单块完整下载保留，不新增远端随机 range 协议；磁盘窗口的回收与回读规则见下段。
 
-普通远端磁盘输入使用 Task 私有 `ShuffleReadWindow`。窗口预留为 `min(私有磁盘总量, max(最大单块, min(64MiB, Worker暂存上限)))`；单块超过 Worker 上限仍在执行前失败，多个块的总量可以超过上限。整个窗口一次取得 Worker 额度，Task 内不再逐块追加申请同一额度。全部工作集能放下时后台预取，较大工作集按需求下载；网络仍受既有全局/owner 许可控制。
+普通远端磁盘输入使用 Task 私有 `ShuffleReadWindow`。去重后的私有磁盘总量不超过 Worker 暂存上限及当时可用磁盘时，先非阻塞、原子地尝试取得完整工作集额度；成功则整个 Task 持有该额度，已下载块不会因窗口容量被淘汰，绑定页脚、状态身份预检和实际扫描可复用同一完整验证副本。额度不足不保留部分扩容，也不等待完整驻留，直接回退原有窗口准入。回退窗口预留为 `min(私有磁盘总量, max(最大单块, min(64MiB, Worker暂存上限)))`；单块超过 Worker 上限仍在执行前失败，多个块的总量可以超过上限。整个窗口一次取得 Worker 额度，Task 内不再逐块追加申请同一额度。全部工作集能放下时后台预取，较大工作集按需求下载；网络仍受既有全局/owner 许可控制。完整驻留和回退共用原输入清理所有者：先排空读者，再删除文件，确认删除后才归还实际取得的全部额度；删除失败继续保留额度。该优化不保证超过可用预算的工作集只下载一次，也不代表端到端性能收益。
 
 窗口只在实际物理 Read 期间持有块，逻辑文件句柄不长期持有物理 FD；没有读取或加载中的副本可按最近使用顺序删除，确认删除后才复用窗口空间。原生句柄后续随机读或重开时，沿原选中地址、备用地址与摘要重新取得完整块。窗口不重新选择 Attempt，不按“已经读过”推断 DuckDB 不再读取，也不管理 DuckDB 页缓存、内存或 spill。淘汰可能增加下载及摘要计算，当前实现不保证吞吐改善。未被计算消费的选中块仍在发布前验证；源失败保留原 input 编号，暂存/删除故障保持 Task 资源失败。
 
@@ -189,7 +189,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 完整性边界对照 Spark v4.0.1 `ShuffleBlockFetcherIterator.next` 的损坏读取检测及 `ShuffleBlockFetcherIteratorSuite` 的 `retry corrupt blocks`、`big blocks are also checked for corruption`：读取阶段仍须拒绝损坏内容。cspark 保留完整块 SHA256 和本地暂存故障分类，以文件身份检查适配可随机读取的磁盘窗口，不迁移 Spark 流包装或改变生产者恢复策略；未运行上游测试。项目 `worker_input_budget` 覆盖首次读取前替换、同长度改写、已打开描述符及缓存关闭路径，并保留淘汰重取、取消和额度检查。
 
-采用固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与输入流关闭释放 ManagedBuffer 的有界持有原则；固定 DuckDB v2.0.0 `CachingFileHandle::ReadUncached/GetFileHandle` 可在长寿命句柄上继续随机读，不能直接照搬 Spark 的顺序迭代释放点。因此最小适配位于 Shuffle 文件系统的物理 Read：窗口副本可重取，逻辑文件与原生计算不变。取消排空初始预取后再删除 Task 私有文件；删除失败继续持有原窗口暂存额度，确认删除才归还。没有跨查询缓存或新增恢复权威。
+采用固定 Spark v4.0.1 `ShuffleBlockFetcherIterator.next/cleanup` 与输入流关闭释放 ManagedBuffer 的有界持有原则；固定 DuckDB v2.0.0 `CachingFileHandle::ReadUncached/GetFileHandle` 可在长寿命句柄上继续随机读，不能直接照搬 Spark 的顺序迭代释放点。适配保留原生随机读取：预算允许时 Task 内完整驻留，否则物理 Read 沿原窗口重取，逻辑文件与原生计算不变。实际对照固定 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的大请求落盘、`registerTempFileToClean/cleanup` 和 Suite 的提前完成释放、请求超阈值落盘断言；不把 Spark 的网络在途预算等同 cspark 的磁盘驻留预算。取消排空初始预取后再删除 Task 私有文件；删除失败继续持有原窗口暂存额度，确认删除才归还。没有跨查询缓存或新增恢复权威。
 
 完整广播对象与普通 Shuffle 共用 `borrow_local_shuffle_input`：仅在同一完整 Worker endpoint 命中本进程 artifact 时借用，核对字节/选中 SHA256，持有原文件/容器段读者。缓存条目统一拥有本地租约、内存或磁盘介质；Task 只复制路由和取消回调，不修改共享块。销毁版本仍拒绝重开，unpersist/destroy 等最后读者退出后归还租约；查询及注册退出先等待相关 Task 停止，再退役广播缓存并释放缓存持有的本地租约，最后回收生产文件；实际读者仍阻止删除。借用失败按同一选中摘要走原主/备用地址，未验证块不得交接；远端块复用已有受限 `fetch_many` 并发和 owner 许可，全部成功后才发布完整对象。固定 Spark 4.0.1 `TorrentBroadcast.readBlocks/releaseBlockManagerLock` 及 `BroadcastSuite` 的本地、多线程、unpersist/destroy 测试提供本地优先、校验和锁持有依据；cspark 不迁入 JVM 反序列化或另一份输出权威。
 

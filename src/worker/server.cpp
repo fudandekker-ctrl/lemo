@@ -848,10 +848,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             staging_bytes += entry->execution->request.files[i].bytes;
             largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
         }
-        if(largest_block>read_budget.staging_limit())throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
-        staging_bytes=std::min(staging_bytes,std::max(largest_block,std::min<uint64_t>(read_budget.staging_limit(),64ULL*1024*1024)));
-        auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,
-            read_budget.reserve_staging(staging_bytes,check_cancel),entry->log_context);
+        auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel);
+        staging_bytes=staging.bytes;
+        auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
         std::vector<ShuffleReadRequest> reads;
         for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {

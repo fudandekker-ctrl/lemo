@@ -423,6 +423,22 @@ ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent
         throw std::invalid_argument("invalid Shuffle read budget");
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled) {
+    return reserve_staging_for(bytes,true,check_cancelled);
+}
+ShuffleStagingReservation ShuffleReadBudget::reserve_task_staging(uint64_t total,uint64_t largest,uint64_t disk_available,
+    const std::function<void()> &check_cancelled) {
+    if(largest>total || (total && !largest) || largest>staging_limit_)
+        throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
+    if(total<=staging_limit_ && total<=disk_available) {
+        auto hold=reserve_staging_for(total,false,check_cancelled);
+        if(hold)return {total,std::move(hold)};
+    }
+    const auto bytes=std::min(total,std::max(largest,std::min<uint64_t>(staging_limit_,64ULL*1024*1024)));
+    if(bytes>disk_available)throw worker_detail::ShuffleStagingError("insufficient free disk for task inputs");
+    return {bytes,reserve_staging_for(bytes,true,check_cancelled)};
+}
+std::shared_ptr<void> ShuffleReadBudget::reserve_staging_for(uint64_t bytes,bool wait,
+    const std::function<void()> &check_cancelled) {
     if (bytes > staging_limit_) throw std::runtime_error("task inputs exceed Worker Shuffle staging budget");
     auto lease = std::make_shared<ReadLease>();
     lease->release = [this, bytes] {
@@ -433,6 +449,7 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const s
     while (true) {
         lock.unlock(); check_cancelled(); lock.lock();
         if (bytes <= staging_limit_ - staged_) break;
+        if(!wait)return {};
         changed_.wait_for(lock, std::chrono::milliseconds(50));
     }
     staged_ += bytes;

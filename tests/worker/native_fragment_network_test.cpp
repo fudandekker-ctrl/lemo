@@ -293,6 +293,39 @@ void run(const fs::path &executable,const fs::path &root) {
         sql_string(downloaded.string())+") EXCEPT ALL SELECT * FROM read_parquet("+sql_string(local_file.string())+"))) differences")==0,
         "local and remote memory Shuffle inputs changed row values");
     {
+        // Two distinct selected artifacts (plus a repeated logical input) pass
+        // through actual multi-file binding, footer validation and native scan.
+        auto another=produce;another.spec.identity.stage_id=72;
+        left.submit(first.incarnation,another);const auto another_result=success(first,another);
+        const auto another_hashes=left.output_hashes(first.incarnation,another_result);
+        const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
+        setenv("CSPARK_SHUFFLE_STAGING_BYTES",std::to_string(file.bytes+another_result.outputs[0].bytes).c_str(),1);
+        Worker resident_worker(executable,root/"resident-input",0);NetworkClient resident(resident_worker.endpoint,1000);
+        if(saved)setenv("CSPARK_SHUFFLE_STAGING_BYTES",saved->c_str(),1);else unsetenv("CSPARK_SHUFFLE_STAGING_BYTES");
+        auto selected=consume;selected.spec.identity.stage_id=73;
+        selected.spec.inputs={consume.spec.inputs[0],{another_result.outputs[0].path,another_result.outputs[0].bytes},consume.spec.inputs[0]};
+        selected.files={consume.files[0],{first.endpoint,key(another_result),another_result.outputs[0].bytes,{},{},InputOrigin::ExchangeOutput},consume.files[0]};
+        selected.spec.input_ports.front().inputs={0,1,2};
+        selected.input_sha256={{0,produced_hashes[0]},{1,another_hashes[0]},{2,produced_hashes[0]}};
+        const auto before=left.stats().files_sent;
+        resident.submit(resident_worker.incarnation,selected);const auto result=success(resident_worker,selected);
+        require(left.stats().files_sent==before+2,"complete Task residency fetched a physical block more than once");
+        const auto actual=root/"resident-result.parquet";
+        resident.download(key(result),result.outputs[0].bytes,actual);
+        const auto expected_bag="SELECT * FROM read_parquet(["+sql_string(downloaded.string())+","+
+            sql_string(downloaded.string())+","+sql_string(downloaded.string())+"])";
+        const auto actual_bag="SELECT * FROM read_parquet("+sql_string(actual.string())+")";
+        require(scalar(oracle,"SELECT count(*)::BIGINT FROM (("+expected_bag+" EXCEPT ALL "+actual_bag+
+            ") UNION ALL ("+actual_bag+" EXCEPT ALL "+expected_bag+")) d")==0,
+            "complete residency changed multi-file bag/NULLs/duplicates");
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        while(!resident.close_query(resident_worker.incarnation,"native-network")) {
+            require(std::chrono::steady_clock::now()<deadline,"complete-residency cleanup retained a Task");
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+    {
         const auto configured=std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
         const auto saved=configured?std::optional<std::string>{configured}:std::nullopt;
         setenv("CSPARK_SHUFFLE_STAGING_BYTES",std::to_string(file.bytes).c_str(),1);
