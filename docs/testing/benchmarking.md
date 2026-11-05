@@ -50,6 +50,22 @@ PG 客户端的一次请求可包含绑定、规划、提交、等待及取回�
 
 实现对照固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `support/interceptor.h`、`support/client_interceptor.h`、`support/server_interceptor.h`、`src/cpp/client/client_interceptor.cc`、`support/sync_stream.h`、`examples/cpp/interceptors/server.cc` 及客户端 interceptor end-to-end 测试；采用 metadata/状态生命周期观察及原请求继续执行，未采用缓存/hijack。OpenTelemetry C++ v1.23.0 的 [gRPC 客户端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/client.cc)和[服务端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/server.cc)用于核对 CLIENT/SERVER、父子上下文和 metadata 传递。保留 C++17 和现有日志设施，不引入 OpenTelemetry SDK、Collector、采样系统或内部阶段埋点；未运行上游回归。
 
+### Worker 片段与候选发布的附加诊断
+
+同一 `CSPARK_QUERY_TRACE=1` 下，成功完成的原生片段额外尽力输出 `fragment_execution_timing`：`setup_ns` 为 Writer/输入描述准备，`bind_ns` 为原生计划恢复与输入绑定，`query_ns` 包含绑定、DuckDB Submit/Fetch 以及输出回调，`append_ns` 为输出回调累计耗时（含必要原生边界编码和 Writer append），`finish_ns` 为 Writer finish，`fragment_ns` 覆盖上述片段区间。另记录 `append_calls`、`native_sinks`、输出行数与编码字节数。finish 包含尚未写完的分区批次、Parquet finalize、指纹回执与文件尺寸核验，不等同单一磁盘 flush。
+
+`task_execution_timing` 的 `task_ns` 从 execute_task 进入到候选目录 rename 完成，`publication_ns` 只覆盖片段和连接退出后的布局校验、Manifest 写出与 rename；不包括 WorkerServer 后续 artifact 登记或 master 验收。关闭 trace 不读取这些诊断时钟；失败路径不补造成功计时。
+
+这些是本地只读诊断日志，不是 Task 协议、状态权威或恢复材料。`bind_ns` 与 `append_ns` 嵌套在 `query_ns` 内；有 native sinks 时输出回调可能与其他 DuckDB 工作并行，累计耗时不能直接从墙钟中扣除。无 native sinks 的正常逐批消费路径可核对 query 扣除 bind/append 后的残余，但残余仍含 Submit/Fetch、扫描和本地算子等，不能称纯扫描或纯 CPU 时间。`setup_ns + query_ns + finish_ns` 与片段区间核对；跨 Task、跨 Stage 不相加为 SQL 墙钟。trace 包含计时与日志开销，必须保留原始逐 Attempt 记录并核对成功结果；算子级或 CPU 归因仍需适用的独立 profiler 证据。
+
+### Shuffle Writer 的细分诊断
+
+trace 开启时，每个成功完成的 Parquet Writer 输出 `shuffle_writer_timing`，以 `output_path` 关联所属 Task/输出端口。`validation_ns`、`hash_ns`、`partition_ns`、`slice_ns` 分别覆盖批次合同校验、DuckDB Hash/CombineHash、行索引分桶和借用列切片；`open_ns` 覆盖 Parquet 全局/局部状态初始化。`sink_ns`、`combine_ns`、`finalize_ns`（以及 buffered 路径的 `prepare_batch_ns` / `flush_batch_ns`）为原样调用 DuckDB Parquet 回调的累计墙钟，不是纯压缩 CPU 时间，也不改变默认的 immediate/direct 路径或任何写入选项。
+
+同一 Writer 的私有指纹文件系统累计成功调用的 `write_ns` / `write_calls` / `write_bytes`、`close_ns`、`sync_ns` / `sync_calls`，另记顺序写入锁与 offset 准入等待 `ordered_wait_ns` 和 SHA256 更新/收尾 `fingerprint_ns`。底层 Write 是文件系统调用边界，可能只写到页缓存，不能当作物理磁盘服务时间；未调用 Sync 就不报告已同步落盘。文件写入可以异步或并行，与 Parquet 回调嵌套，累计时间不能无条件从回调墙钟相减。Hash 分桶与 SHA256 完整性指纹是不同工作，必须分列。
+
+源码依据为固定 DuckDB 2.0.0 的 `extension/parquet/parquet_extension.cpp` 中 `ParquetWriteSink` / `ParquetWriteCombine` / `ParquetWriteFinalize`，以及 `parquet_writer.cpp` 中 `PrepareRowGroup` / `FlushRowGroup` / `Flush` / `Finalize`：sink 缓冲并按阈值 flush；combine/finalize 仍可能编码、压缩和写出剩余行组，因此不能把 finish 全归磁盘 I/O。本诊断只在既有适配调用和文件系统边界记录计时，没有修改 DuckDB 库或迁移新的写出机制；未运行上游测试。成功路径统计不覆盖失败调用成本，采样开销与未分离的编码/压缩/缓冲/等待须随结果报告。
+
 ## 表提交、存储与 profiler
 
 内部表和外部格式的提交成本与分布式查询成本分开。`commit-timings.json` 等诊断须结合当前调用范围判断，提交响应丢失时以对应持久事务合同核对状态，不以计时文件有无推断成功或授权重试。表提交恢复与 master 查询重启不同。

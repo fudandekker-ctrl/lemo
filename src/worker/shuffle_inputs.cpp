@@ -116,7 +116,7 @@ public:
     int64_t GetFileSize(duckdb::FileHandle &file) override {return static_cast<int64_t>(file.Cast<Handle>().block->bytes);}
     duckdb::timestamp_t GetLastModifiedTime(duckdb::FileHandle &) override {return duckdb::timestamp_t(0);}
     duckdb::FileType GetFileType(duckdb::FileHandle &) override {return duckdb::FileType::FILE_TYPE_REGULAR;}
-    bool OnDiskFile(duckdb::FileHandle &file) override {return !file.Cast<Handle>().block->memory;}
+    bool OnDiskFile(duckdb::FileHandle &file) override {const auto &block=*file.Cast<Handle>().block;return !block.memory && !block.local.buffer;}
     void Seek(duckdb::FileHandle &file,duckdb::idx_t offset) override {
         auto &handle=file.Cast<Handle>();if(offset>handle.block->bytes)throw std::runtime_error("Shuffle seek outside block");handle.position=offset;
     }

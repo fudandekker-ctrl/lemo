@@ -307,7 +307,22 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         if(!assigned)return assigned;
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {
             const auto key=cspark::remote_task_key({id.query_id,0,0,0});
-            check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/port-0-part-0.parquet"),"cannot remove concurrent producer output");
+            const auto managed=std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
+            if(managed && std::string(managed)!="0") {
+                // The managed recovery entry deliberately uses a sub-page
+                // memory budget: the selected block has only a spill copy.
+                check(std::string(managed)=="1","managed loss fixture requires deterministic disk residency");
+                const auto status=client.status(instance,{id.query_id,0,0,0});
+                check(bool(status.result),"producer result missing before managed block loss");
+                const auto hashes=client.output_hashes(instance,*status.result);
+                check(hashes.size()==1,"managed loss fixture changed output layout");
+                unsigned deleted=0;
+                for(const auto &file:fs::directory_iterator(worker.root/("session-"+instance)/"tasks"/key/"shuffle-blocks"))
+                    if(cspark::fingerprint_local_file(file.path()).sha256==hashes.front()) {
+                        check(fs::remove(file.path()),"cannot remove selected managed spill");++deleted;
+                    }
+                check(deleted==1,"selected managed block loss was not injected exactly once");
+            } else check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/port-0-part-0.parquet"),"cannot remove concurrent producer output");
             check(!fs::exists(job/"mirror"),"concurrent shuffle created Master mirror");
             removed=true;
         }
@@ -328,6 +343,14 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     for(const auto &attempt:query.attempts())++attempts[attempt.identity.stage_id];
     check(attempts[0]==2 && attempts[1]==2 && attempts[2]==1 && attempts[3]==1,"concurrent repair reran an unrelated branch");
     verify_statistics(job,query,plan);
+    const auto cleanup_deadline=std::chrono::steady_clock::now()+10s;
+    while(!client.close_query(instance,query.query_id())) {
+        check(std::chrono::steady_clock::now()<cleanup_deadline,"repaired query cleanup did not drain");
+        std::this_thread::sleep_for(5ms);
+    }
+    for(const auto &attempt:query.attempts())
+        check(!fs::exists(worker.root/("session-"+instance)/"tasks"/cspark::remote_task_key(attempt.identity)),
+            "closed repaired query retained an Attempt payload directory");
     fifo.close(ticket);
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
 }

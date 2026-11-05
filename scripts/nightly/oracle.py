@@ -23,7 +23,7 @@ def main():
     for table in config['manifest']['tables']:
         paths = [str(P / 'dataset' / f['file']) for f in table['files']]
         connection.execute('CREATE VIEW "' + table['name'] + '" AS SELECT * FROM read_parquet([' + ','.join(map(literal, paths)) + '])')
-    for q in range(1, 100):
+    for q in config.get('queries', range(1, 100)):
         sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
         start = time.perf_counter()
         timer = threading.Timer(300, connection.interrupt)

@@ -164,8 +164,8 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 |---|---|---|
 | PG 解析后的语义转换、权限、参数 | `pg_adapter`、对应 `pg_*` 专项 | 网关/Portal 改变加 `pg_gateway`、`pg_custom_scan`、相关 resident 生命周期；计划/Worker 改变覆盖下两行 |
 | NativeQuery、Dataset/RDD、物理规划 | `native_query_contract`、`native_fragment_codec`、`native_physical_pipeline`，复用、自适应和管线组合分别选 `native_physical_reuse` / `native_physical_adaptive` / `native_physical_optimizations`，按契约加 `native_physical_contract` / `typed_execution` | 对应 native 网络、PG SQL 专项；改变 Stage/Exchange 或 AQE 激活再选网络与恢复 |
-| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract` / `worker_shuffle_contract`，预算选 `worker_input_budget`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
-| 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖 `network_concurrent_recovery` 的运行中失效/补算场景；`network_cluster` 覆盖内存状态与提交回复丢失 |
+| Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract` / `worker_shuffle_contract`，输入预算选`worker_input_budget`，受管输出页/spill/FD选择`worker_output_contract` / `block_store_descriptors`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
+| 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖`network_concurrent_recovery`的运行中失效/补算场景，受管输出再选`network_managed_recovery`的选中spill丢失/重算/目录回收；`network_cluster` 覆盖内存状态与提交回复丢失 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
 | Catalog、内部表、提交与回收 | 对应 `catalog` / `catalog_service` / `catalog_gc` / `internal_transaction` / `native_insert_contract` | `pg_internal`、`metadata_runtime`、`pg_resident_catalog` 及受影响的表原生提交场景，按交接选择 |
 | 表格式、存储、外部原生提交 | 对应 `immutable_file` / `s3_write` / `hdfs_transport` | 相关 scan/write/外部目录 IT/E2E；外部原生目录与发布交接选择 `external_catalog` |

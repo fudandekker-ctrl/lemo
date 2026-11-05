@@ -154,3 +154,9 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 ### Worker 结果读批
 
 `ReadResult(incarnation,key,cursor_id,sequence,descriptor)` 返回 `FetchBatchResponse` 的 batch/error；descriptor.token 必须等于 key，同一保留条目只接纳一个游标及固定 Schema/限制。序号从0递增，最近序号可重放且不重复读取，跳号与关闭后重开拒绝。`CloseResult(incarnation,key,cursor_id)` 中断并等待读者退出；释放租约与到期清理也关闭读者后删文件。两个 RPC 不改变 Query 执行终态，不提供旧进程代恢复。能力由 `result_lease_protocol=2` 显式声明。
+
+## Worker 输出块驻留
+
+`CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认0，保持原文件输出；正整数开启受管输出块，范围0..INT64_MAX。`CSPARK_SHUFFLE_OUTPUT_DISK_BYTES` 默认8589934592（8GiB），允许0，独立限制该store的spill；内存开关关闭时不使用此磁盘预算。二者在WorkerNode启动时读取，不由运行时DuckDB资源更新修改。输入缓冲的 `CSPARK_SHUFFLE_MEMORY_BYTES`、私有下载暂存、Broadcast缓存及DuckDB执行/spill均保持原独立预算，不能把其中任一额度解释成进程RSS或整机磁盘上限；部署需为它们的并存留出空间。
+
+完整内存块可以发布，无需等待备份；压力触发后台迁移，尚未封存的输出在内存不足时可同步转入磁盘。磁盘预算0只适合工作集确实容纳于内存的配置；额度不足明确失败，不承诺永不背压或自动丢弃其他有效块。失败与后台删除重试、读者持有及结果/表边界见[块存储合同](../../design/distributed-execution.md#shuffle-block-storage)。内存输出、同机借用和输入内存三个开关可独立关闭；远端仍按原字节协议及摘要验收，不要求相同存储介质。

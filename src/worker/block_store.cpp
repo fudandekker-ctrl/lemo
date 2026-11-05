@@ -1,0 +1,315 @@
+#include "cspark/worker/block_store.hpp"
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <vector>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <chrono>
+#include <iostream>
+#include <limits>
+#include <mutex>
+#include <map>
+#include <thread>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+namespace cspark {
+namespace fs=std::filesystem;
+namespace {
+constexpr uint64_t page_bytes=65536;
+struct Budget {
+    mutable std::mutex mutex;
+    uint64_t capacity=0,used=0;
+    std::map<fs::path,uint64_t> pending_delete;
+    std::mutex reap_mutex;
+    void reap() {
+        std::unique_lock<std::mutex> cleanup(reap_mutex,std::try_to_lock);
+        if(!cleanup.owns_lock())return;
+        std::map<fs::path,uint64_t> pending;
+        {std::lock_guard<std::mutex> lock(mutex);pending=pending_delete;}
+        for(const auto &entry:pending) {
+            std::error_code error;fs::remove(entry.first,error);
+            if(!error) {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found=pending_delete.find(entry.first);
+                if(found!=pending_delete.end()){used-=found->second;pending_delete.erase(found);}
+            }
+        }
+    }
+    void retire(const fs::path &path,uint64_t bytes) noexcept {
+        std::error_code error;fs::remove(path,error);
+        if(!error){release(bytes);return;}
+        try {
+            std::lock_guard<std::mutex> lock(mutex);pending_delete.emplace(path,bytes);
+            std::cerr<<"Shuffle spill deletion pending: "<<path<<": "<<error.message()<<'\n';
+        } catch(...) { /* Retain the charged quota if cleanup metadata cannot be recorded. */ }
+    }
+    bool reserve(uint64_t bytes) {
+        reap();
+        std::lock_guard<std::mutex> lock(mutex);
+        if(bytes>capacity-used)return false;
+        used+=bytes;return true;
+    }
+    void release(uint64_t bytes) {std::lock_guard<std::mutex> lock(mutex);used-=bytes;}
+    uint64_t size() const {std::lock_guard<std::mutex> lock(mutex);return used;}
+};
+struct Page {
+    std::shared_ptr<Budget> budget;
+    std::array<char,page_bytes> data;
+    uint64_t used=0;
+    explicit Page(std::shared_ptr<Budget> value):budget(std::move(value)) {}
+    ~Page(){budget->release(page_bytes);}
+};
+struct Memory {
+    std::vector<std::shared_ptr<Page>> pages;
+};
+void write_all(int fd,const void *source,uint64_t bytes) {
+    auto data=static_cast<const char *>(source);
+    while(bytes) {
+        const auto count=::write(fd,data,static_cast<size_t>(std::min<uint64_t>(bytes,1024*1024)));
+        if(count<0 && errno==EINTR)continue;
+        if(count<=0)throw std::runtime_error("cannot write Shuffle spill");
+        data+=count;bytes-=static_cast<uint64_t>(count);
+    }
+}
+struct Disk {
+    fs::path path;
+    std::shared_ptr<Budget> budget;
+    uint64_t charged=0;
+    int fd=-1;
+    bool sealed=false;
+    struct stat stamp{};
+    Disk(fs::path value,std::shared_ptr<Budget> capacity):path(std::move(value)),budget(std::move(capacity)) {
+        fd=::open(path.c_str(),O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC,0600);
+        if(fd<0)throw std::runtime_error("cannot create private Shuffle spill");
+    }
+    ~Disk() {
+        if(fd>=0)::close(fd);
+        budget->retire(path,charged);
+    }
+    void append(const void *source,uint64_t bytes) {
+        if(sealed || !budget->reserve(bytes))throw std::runtime_error("Shuffle spill budget exhausted or sealed");
+        charged+=bytes;write_all(fd,source,bytes);
+    }
+    void seal() {
+        if(sealed)return;
+        if(::fstat(fd,&stamp)!=0 || !S_ISREG(stamp.st_mode) || stamp.st_size<0 || uint64_t(stamp.st_size)!=charged)
+            throw std::runtime_error("cannot verify complete Shuffle spill writer");
+        const auto writer=fd;fd=-1;
+        if(::close(writer)!=0)throw std::runtime_error("cannot close Shuffle spill writer");
+        sealed=true;
+    }
+    void check_stamp(int reader) const {
+        struct stat current{};
+        if(::fstat(reader,&current)!=0)throw std::runtime_error("cannot inspect Shuffle spill reader");
+#ifdef __APPLE__
+        const auto modified=current.st_mtimespec,expected_modified=stamp.st_mtimespec;
+        const auto changed=current.st_ctimespec,expected_changed=stamp.st_ctimespec;
+#else
+        const auto modified=current.st_mtim,expected_modified=stamp.st_mtim;
+        const auto changed=current.st_ctim,expected_changed=stamp.st_ctim;
+#endif
+        if(!S_ISREG(current.st_mode) || current.st_dev!=stamp.st_dev || current.st_ino!=stamp.st_ino ||
+            current.st_size!=stamp.st_size || modified.tv_sec!=expected_modified.tv_sec ||
+            modified.tv_nsec!=expected_modified.tv_nsec || changed.tv_sec!=expected_changed.tv_sec ||
+            changed.tv_nsec!=expected_changed.tv_nsec)
+            throw std::runtime_error("immutable Shuffle spill identity or content stamp changed");
+    }
+    void read(uint64_t offset,void *destination,uint64_t bytes) const {
+        if(!sealed)throw std::logic_error("unsealed Shuffle spill read");
+        const int reader=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if(reader<0)throw std::runtime_error("cannot open Shuffle spill reader");
+        struct Close {int fd;~Close(){::close(fd);}} close{reader};
+        check_stamp(reader);
+        auto data=static_cast<char *>(destination);
+        while(bytes) {
+            const auto count=::pread(reader,data,static_cast<size_t>(std::min<uint64_t>(bytes,1024*1024)),static_cast<off_t>(offset));
+            if(count<0 && errno==EINTR)continue;
+            if(count<=0)throw std::runtime_error("Shuffle spill missing or truncated");
+            offset+=count;data+=count;bytes-=static_cast<uint64_t>(count);
+        }
+        check_stamp(reader);
+    }
+};
+class StoredBuffer final : public ManagedBuffer {
+public:
+    StoredBuffer(std::shared_ptr<Memory> memory,std::shared_ptr<Disk> disk,uint64_t bytes,fs::path directory)
+        : memory_(std::move(memory)),disk_(std::move(disk)),bytes_(bytes),directory_(std::move(directory)) {}
+    uint64_t size() const override {return bytes_;}
+    const fs::path &directory() const {return directory_;}
+    void read(uint64_t offset,void *destination,uint64_t bytes) const override {
+        if(offset>bytes_ || bytes>bytes_-offset || (bytes && !destination))
+            throw std::out_of_range("Shuffle block read outside logical payload");
+        std::shared_ptr<Memory> memory;std::shared_ptr<Disk> disk;
+        {std::lock_guard<std::mutex> lock(mutex_);memory=memory_;disk=disk_;}
+        if(disk){disk->read(offset,destination,bytes);return;}
+        auto output=static_cast<char *>(destination);
+        while(bytes) {
+            const auto index=static_cast<size_t>(offset/page_bytes);
+            const auto within=offset%page_bytes;
+            const auto &page=*memory->pages.at(index);
+            const auto count=std::min<uint64_t>(bytes,page.used-within);
+            if(!count)throw std::runtime_error("incomplete Shuffle memory page");
+            std::memcpy(output,page.data.data()+within,static_cast<size_t>(count));
+            output+=count;offset+=count;bytes-=count;
+        }
+    }
+    bool spill(const fs::path &path,const std::shared_ptr<Budget> &budget,const std::function<bool()> &needed) {
+        std::shared_ptr<Memory> memory;
+        {std::lock_guard<std::mutex> lock(mutex_);if(disk_ || !memory_)return false;memory=memory_;}
+        auto disk=std::make_shared<Disk>(path,budget);
+        for(const auto &page:memory->pages) {
+            if(!needed())return false;
+            disk->append(page->data.data(),page->used);
+        }
+        disk->seal();
+        // New reads select disk only after all writes completed. Readers of the
+        // old residency keep its page reservations until their own reads finish.
+        {std::lock_guard<std::mutex> lock(mutex_);disk_=std::move(disk);memory_.reset();}
+        return true;
+    }
+private:
+    mutable std::mutex mutex_;
+    std::shared_ptr<Memory> memory_;
+    std::shared_ptr<Disk> disk_;
+    const uint64_t bytes_;
+    const fs::path directory_;
+};
+}
+struct ShuffleBlockStore::Impl {
+    fs::path root;
+    std::shared_ptr<Budget> memory=std::make_shared<Budget>(),disk=std::make_shared<Budget>();
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<std::weak_ptr<StoredBuffer>> candidates;
+    uint64_t sequence=0;
+    bool stopping=false,requested=false,working=false;
+    std::mutex stop_mutex;
+    std::thread maintenance;
+    Impl(fs::path path,uint64_t mem,uint64_t storage):root(std::move(path)) {
+        if(mem>INT64_MAX || storage>INT64_MAX)throw std::invalid_argument("Shuffle store budget exceeds supported size");
+        fs::create_directories(root);memory->capacity=mem;disk->capacity=storage;
+        maintenance=std::thread([this]{
+            try {run();}
+            catch(...) {
+                // A maintenance failure fences new writes; already published
+                // immutable handles remain readable from their last residency.
+                std::lock_guard<std::mutex> lock(mutex);
+                stopping=true;requested=false;working=false;changed.notify_all();
+            }
+        });
+    }
+    ~Impl(){stop();}
+    void stop() {
+        std::lock_guard<std::mutex> stopping_lock(stop_mutex);
+        {std::lock_guard<std::mutex> lock(mutex);stopping=true;requested=false;changed.notify_all();}
+        if(maintenance.joinable())maintenance.join();
+    }
+    fs::path next_path(const fs::path &directory) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if(sequence==UINT64_MAX)throw std::runtime_error("Shuffle storage identity exhausted");
+        return directory/("block-"+std::to_string(++sequence)+".data");
+    }
+    void ready(const std::shared_ptr<StoredBuffer> &buffer) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if(stopping)throw std::runtime_error("Shuffle store stopping");
+        candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[](const auto &p){return p.expired();}),candidates.end());
+        if(candidates.size()>=65536)throw std::runtime_error("Shuffle resident block limit");
+        candidates.push_back(buffer);
+        if(memory->size()>memory->capacity-memory->capacity/4){requested=true;changed.notify_all();}
+    }
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex);
+        while(true) {
+            changed.wait_for(lock,std::chrono::milliseconds(100),[&]{return stopping || requested;});
+            if(stopping)break;
+            if(!requested){lock.unlock();disk->reap();lock.lock();continue;}
+            requested=false;working=true;
+            auto pending=std::move(candidates);candidates.clear();lock.unlock();
+            std::deque<std::weak_ptr<StoredBuffer>> retry;
+            for(const auto &weak:pending)if(auto buffer=weak.lock()) {
+                try{buffer->spill(next_path(buffer->directory()),disk,[&] {
+                    std::lock_guard<std::mutex> guard(mutex);
+                    return !stopping && weak.use_count()>1;
+                });}
+                catch(const std::exception &e){retry.push_back(weak);std::cerr<<"Shuffle background spill retained memory: "<<e.what()<<'\n';}
+            }
+            lock.lock();
+            for(auto &entry:retry)candidates.push_back(std::move(entry));
+            working=false;changed.notify_all();
+        }
+    }
+    class Sink final : public BlockSink {
+        std::shared_ptr<Impl> owner_;
+        std::shared_ptr<Memory> memory_=std::make_shared<Memory>();
+        std::shared_ptr<Disk> disk_;
+        uint64_t bytes_=0;
+        bool sealed_=false;
+        bool failed_=false;
+        fs::path directory_;
+        bool page() {
+            if(!memory_->pages.empty() && memory_->pages.back()->used<page_bytes)return true;
+            if(!owner_->memory->reserve(page_bytes))return false;
+            std::shared_ptr<Page> allocated;
+            try{allocated=std::make_shared<Page>(owner_->memory);}
+            catch(...){owner_->memory->release(page_bytes);throw;}
+            memory_->pages.push_back(std::move(allocated));
+            return true;
+        }
+    public:
+        Sink(std::shared_ptr<Impl> owner,fs::path directory):owner_(std::move(owner)),directory_(std::move(directory)) {}
+        void append_impl(const void *source,uint64_t bytes) {
+            {std::lock_guard<std::mutex> lock(owner_->mutex);
+             if(owner_->stopping)throw std::runtime_error("Shuffle store stopping");}
+            if(sealed_ || failed_ || bytes>uint64_t(INT64_MAX)-bytes_ || (bytes && !source))
+                throw std::invalid_argument("invalid Shuffle block append");
+            auto data=static_cast<const char *>(source);
+            while(bytes) {
+                if(!disk_ && !page()) {
+                    {std::lock_guard<std::mutex> lock(owner_->mutex);owner_->requested=true;owner_->changed.notify_all();}
+                    disk_=std::make_shared<Disk>(owner_->next_path(directory_),owner_->disk);
+                    for(const auto &part:memory_->pages)disk_->append(part->data.data(),part->used);
+                    memory_.reset();
+                }
+                if(disk_){disk_->append(data,bytes);bytes_+=bytes;return;}
+                auto &part=*memory_->pages.back();const auto count=std::min<uint64_t>(bytes,page_bytes-part.used);
+                std::memcpy(part.data.data()+part.used,data,static_cast<size_t>(count));
+                part.used+=count;bytes_+=count;data+=count;bytes-=count;
+            }
+        }
+        void append(const void *source,uint64_t bytes) override {
+            try {append_impl(source,bytes);}
+            catch(...) {failed_=true;throw;}
+        }
+        std::shared_ptr<const ManagedBuffer> seal() override {
+            if(sealed_ || failed_)throw std::logic_error("Shuffle sink sealed or failed");
+            if(disk_)disk_->seal();
+            auto buffer=std::make_shared<StoredBuffer>(memory_,disk_,bytes_,directory_);
+            owner_->ready(buffer);sealed_=true;memory_.reset();disk_.reset();return buffer;
+        }
+    };
+    class ScopedFactory final : public BlockSinkFactory {
+        std::shared_ptr<Impl> owner_;
+        fs::path directory_;
+    public:
+        ScopedFactory(std::shared_ptr<Impl> owner,fs::path directory):owner_(std::move(owner)),directory_(std::move(directory)) {}
+        std::unique_ptr<BlockSink> create(const std::string &) override {return std::make_unique<Sink>(owner_,directory_);}
+    };
+};
+ShuffleBlockStore::ShuffleBlockStore(fs::path root,uint64_t memory,uint64_t disk)
+    :impl_(std::make_shared<Impl>(std::move(root),memory,disk)) {}
+ShuffleBlockStore::~ShuffleBlockStore(){impl_->stop();}
+std::unique_ptr<BlockSink> ShuffleBlockStore::create(const std::string &){return std::make_unique<Impl::Sink>(impl_,impl_->root);}
+std::shared_ptr<BlockSinkFactory> ShuffleBlockStore::scoped(const fs::path &directory) {
+    fs::create_directories(directory);return std::make_shared<Impl::ScopedFactory>(impl_,directory);
+}
+uint64_t ShuffleBlockStore::memory_used() const{return impl_->memory->size();}
+uint64_t ShuffleBlockStore::disk_used() const{return impl_->disk->size();}
+void ShuffleBlockStore::request_spill(){std::lock_guard<std::mutex> lock(impl_->mutex);impl_->requested=true;impl_->changed.notify_all();}
+void ShuffleBlockStore::wait_idle(){std::unique_lock<std::mutex> lock(impl_->mutex);impl_->changed.wait(lock,[&]{return !impl_->requested && !impl_->working;});}
+} // namespace cspark

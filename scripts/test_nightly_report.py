@@ -8,6 +8,35 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
+    def test_trace_execution_preflight_is_inside_host_lock_but_check_only_is_read_only(self):
+        from unittest.mock import Mock, patch
+        from types import SimpleNamespace
+        from nightly_remote import workflow
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);events=[]
+            lock=Mock()
+            lock.stdout.readline.side_effect=lambda: events.append('locked') or b'LOCKED\n'
+            lock.stdin.close.side_effect=lambda: events.append('unlock')
+            deployment=Mock()
+            deployment.remote=SimpleNamespace(prefix=[],options=[],target='fixture',environment={})
+            deployment.cleanup.side_effect=lambda: events.append('cleanup') or True
+            def preflight(_):
+                self.assertEqual(events,['locked'])
+                events.append('preflight')
+                raise RuntimeError('fixture environment failure')
+            site={'host':'fixture','remote_parent':'/fixture'}
+            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), \
+                    patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.subprocess.Popen',return_value=lock) as spawn, \
+                    patch('nightly_remote.preflight',side_effect=preflight):
+                with self.assertRaisesRegex(RuntimeError,'fixture environment failure'):
+                    workflow(root,trace_queries=[72])
+                self.assertIn('flock -w 600',spawn.call_args.args[0][-1])
+            self.assertEqual(events,['locked','preflight','cleanup','unlock'])
+            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), \
+                    patch('nightly_remote.preflight',return_value={'checked':True}), patch('nightly_remote.subprocess.Popen') as spawn:
+                self.assertEqual(workflow(root,trace_queries=[72],check_only=True),{'checked':True})
+                spawn.assert_not_called()
+
     def fixture(self, root):
         directory = root / 'runs/example'
         directory.mkdir(parents=True)
@@ -432,3 +461,74 @@ class NightlyReport(unittest.TestCase):
             self.assertIn('<details><summary>基本信息与测试过程</summary>',page)
             self.assertNotIn('<h3>功能</h3>',page)
             self.assertNotIn('执行失败 SQL：',page)
+
+
+class SelectedTrace(unittest.TestCase):
+    def test_selected_queries_oracle_and_same_process_task_intervals(self):
+        from nightly_compare import assemble_cspark_once
+        from tpcds_trace import render_trace
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'results').mkdir()
+            (root / 'oracle').mkdir()
+            queries = [72, 67, 64]
+            (root / 'results/master/logs').mkdir(parents=True)
+            (root / 'results/master/logs/scheduling.log').write_text(json.dumps(
+                {'event': 'dispatch', 'request_id': 'query72', 'query_id': 'execution72',
+                 'stage_id': 1, 'task_id': 0, 'attempt_id': 0}) + '\n')
+            for q in queries:
+                write(root / 'results' / ('q%d-r0-timing.json' % q),
+                      {'query': q, 'status': 'succeeded', 'seconds': 1, 'query_id': 'query%d' % q})
+                write(root / 'results' / ('q%d-r0-actual.json' % q), [])
+                (root / 'results' / ('q%d-r0-description.hex' % q)).write_text('0000')
+                write(root / 'oracle' / ('q%d.json' % q),
+                      {'status': 'succeeded', 'types': [], 'rows': [], 'ordered': False})
+            config = {'mode': 'cspark-trace', 'queries': queries, 'main_commit': 'fixture', 'source_sha256': 'digest'}
+            observation = assemble_cspark_once(root, config)
+            self.assertEqual([q['query'] for q in observation['queries']], queries)
+            self.assertEqual(observation['oracle_matched'], 3)
+            self.assertFalse((root / 'spark-reuse').exists())
+            spans = [
+                dict(event='rpc_span', span_id='submit-client', side='CLIENT', process='master',
+                     method='/SubmitTask', begin_steady_ns=1000000, duration_ns=500000, status_observed=1),
+                dict(event='rpc_span', span_id='submit-server', parent_span_id='submit-client', side='SERVER', process='worker',
+                     method='/SubmitTask', begin_steady_ns=9000000, duration_ns=200000, status_observed=1),
+                dict(event='rpc_span', span_id='notification', side='SERVER', process='master',
+                     method='/TaskStatusUpdates', begin_steady_ns=6000000, duration_ns=100000, status_observed=1),
+                dict(event='rpc_task_link', span_id='notification', linked_span_id='submit-server',
+                     query_id='execution72', state='succeeded', stage_id=1, task_id=0, attempt_id=0)]
+            spans.append(dict(event='shuffle_writer_timing', output_path='/tasks/q' +
+                              'execution72'.encode().hex() + '-stage-1-task-0-attempt-0/output.tmp/port-0.parquet',
+                              hash_ns=100, sink_ns=1000, write_ns=50))
+            log = root / 'cspark-nightly-fixture-control.log'
+            log.write_text('\n'.join(json.dumps(r) for r in spans + spans))
+            report = render_trace(root)
+            self.assertEqual(report['span_count'], 3)
+            self.assertEqual(report['queries'][0]['writer_breakdown'][0]['hash_ns'], 100)
+            self.assertFalse(report['queries'][1]['writer_breakdown'])
+            self.assertEqual(report['queries'][0]['linked_tasks'], 1)
+            self.assertTrue(report['queries'][0]['task_link_coverage_complete'])
+            self.assertFalse(report['queries'][1]['task_link_coverage_complete'])
+            self.assertEqual(report['queries'][0]['stages'][0]['max_task_ms'], 5)
+            self.assertEqual(report['queries'][1]['linked_tasks'], 0)
+            # A foreign process clock cannot be subtracted, even with matched IDs.
+            spans[2]['process'] = 'other-master'
+            log.write_text('\n'.join(json.dumps(r) for r in spans))
+            self.assertEqual(render_trace(root)['queries'][0]['linked_tasks'], 0)
+
+
+    def test_trace_cleanup_keeps_full_logs_and_checks_ownership(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment = object.__new__(Deployment)
+            deployment.directory = Path(temp)
+            deployment.run_id = 'fixture'
+            deployment.owned = ['container']
+            deployment.trace = True
+            deployment.docker = Mock(side_effect=[json.dumps([{'Config': {'Labels': {'cspark.nightly': 'fixture'}}}]), 'all logs', ''])
+            self.assertTrue(deployment.cleanup())
+            self.assertIn((('logs', 'container'), {}), deployment.docker.call_args_list)
+            deployment.docker = Mock(return_value=json.dumps([{'Config': {'Labels': {'cspark.nightly': 'other'}}}]))
+            self.assertFalse(deployment.cleanup())
+            self.assertEqual(deployment.docker.call_count, 1)

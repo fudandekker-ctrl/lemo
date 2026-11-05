@@ -408,3 +408,5 @@ Worker 的 `src/worker/artifact_lifecycle.{hpp,cpp}` 归 `cspark_worker`，拥�
 `native_planning/task.hpp::NativeFilePreparation` 是 Task 内的成功元信息复用与量测容器，由 Worker 持有并沿固定输入传入；物理共享身份由 Worker 已验证块提供，绑定计划、逻辑错误归属与扫描状态不进入该缓存。详细合同见[输入准备复用](../design/distributed-execution.md#多文件输入准备与元信息复用)。
 
 `NativeBoundaryEncoder` 与 decoder 的局部输出包装归 native_planning/state；Worker 各输出及扫描局部状态分别持有，复用描述不复用仍被引用的转换缓冲。`ShuffleReadWindow` 的空闲 LRU/有界句柄缓存仍归 Worker 私有实现；transport 的有界读缓冲不进入引擎资源治理，也不改线协议。见[执行边界开销](../design/distributed-execution.md#执行边界开销收敛)。
+
+`common/managed_buffer.hpp`、`common/block_sink.hpp`只拥有不可变逻辑字节的size/read、共享持有和append/seal接口，不依赖DuckDB、Task或文件。`src/worker/block_store.cpp`属于`cspark_worker`，拥有输出页/磁盘预算、后台迁移、封存文件句柄与删除重试；生产spill放入原Attempt清理目录，ArtifactLifecycle在状态锁外释放块；它不管理DuckDB计算内存或选中Attempt。executor的`OutputFingerprintFileSystem`将固定DuckDB Parquet回调交给注入的sink，保留SHA256；transport持有读取接口，Worker ArtifactLifecycle仍负责发布/撤销，ResultStore仍负责独立结果保留。实际合同见[Shuffle块存储](../design/distributed-execution.md#shuffle-block-storage)。

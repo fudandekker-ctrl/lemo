@@ -1,4 +1,7 @@
 #include "execution_fixture.hpp"
+#include "cspark/worker/block_store.hpp"
+#include <atomic>
+#include <thread>
 
 namespace cspark::test::worker_contracts {
 void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
@@ -34,6 +37,35 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
             total+=outputs[bucket].rows;
         }
         require(total==6000,"writer lost or duplicated rows across batches");
+    }
+    // The identical DuckDB typed batches must remain valid Parquet payloads
+    // when the producer stores bytes without creating any bucket files.
+    {
+        auto store=std::make_shared<ShuffleBlockStore>(directory/"managed-writer-store",128*1024,16*1024*1024);
+        std::vector<std::filesystem::path> paths;
+        for(size_t i=0;i<7;++i)paths.push_back(directory/("managed-writer-"+std::to_string(i)+".parquet"));
+        ParquetOutputWriter writer(executor,schema,paths,size_t(0),false,false,mode,{},std::nullopt,false,store);
+        executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+        auto outputs=writer.finish();uint64_t total=0;
+        for(size_t i=0;i<outputs.size();++i) {
+            require(outputs[i].buffer && !std::filesystem::exists(paths[i]) && outputs[i].file.empty(),
+                "managed Writer required a bucket file");
+            require(outputs[i].buffer->size()==outputs[i].bytes,"managed Writer receipt size changed");
+            const auto copy=directory/("managed-decoded-"+std::to_string(i)+".parquet");
+            std::ofstream out(copy,std::ios::binary);std::vector<char> bytes(65536);
+            for(uint64_t offset=0;offset<outputs[i].bytes;) {
+                const auto count=std::min<uint64_t>(bytes.size(),outputs[i].bytes-offset);
+                outputs[i].buffer->read(offset,bytes.data(),count);out.write(bytes.data(),count);offset+=count;
+            }
+            out.close();
+            require(fingerprint_local_file(copy).sha256==outputs[i].sha256,"managed Parquet receipt digest differs");
+            const auto actual="SELECT * FROM read_parquet("+sql_string(copy.string())+")";
+            const auto expected="SELECT * FROM ("+source+") source WHERE hash(k)%7="+std::to_string(i);
+            const auto difference="SELECT * FROM (("+actual+") EXCEPT ALL ("+expected+")) UNION ALL SELECT * FROM (("+expected+") EXCEPT ALL ("+actual+"))";
+            require(executor.query(difference).rows==0,"managed Parquet types, NULL, duplicates or routing changed");
+            total+=outputs[i].rows;
+        }
+        require(total==6000,"managed Writer lost source rows");store->wait_idle();
     }
     if (mode == PartitionWriteMode::Buffered) return; // Dedicated partitioned_output_types entry.
     // All main types retain native offset/frame execution and legacy wire coverage.
@@ -180,4 +212,107 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
 }
 
 
+}
+
+namespace cspark::test::worker_contracts {
+void block_store_contract(const std::filesystem::path &directory) {
+    using namespace cspark;
+    namespace fs=std::filesystem;
+    const std::string payload=std::string(70000,'x')+std::string("\0binary",7)+std::string(10000,'y');
+    const auto contents=[&](const std::shared_ptr<const ManagedBuffer> &buffer) {
+        std::string actual(static_cast<size_t>(buffer->size()),'\0');
+        buffer->read(0,actual.data(),actual.size());return actual;
+    };
+    {
+        ShuffleBlockStore store(directory/"memory",1024*1024,8*1024*1024);
+        auto sink=store.create("test");sink->append(payload.data(),payload.size());
+        require(store.memory_used()==2*65536 && store.disk_used()==0,"memory append did not reserve physical pages");
+        auto block=sink->seal();require(contents(block)==payload,"sealed memory bytes changed");
+        bool invalid=false;try{sink->append("x",1);}catch(const std::exception &){invalid=true;}
+        require(invalid,"sealed Shuffle block accepted mutation");
+        store.request_spill();store.wait_idle();
+        require(contents(block)==payload && store.memory_used()==0 && store.disk_used()==payload.size(),
+            "background spill changed content or released quota incorrectly");
+        block.reset();require(store.disk_used()==0,"last block reader did not release disk quota");
+        auto abandoned=store.create("abort");abandoned->append("a",1);abandoned.reset();
+        require(store.memory_used()==0,"aborted output leaked memory pages");
+    }
+    {
+        ShuffleBlockStore store(directory/"fallback",0,1024*1024);
+        auto sink=store.create("disk");sink->append(payload.data(),payload.size());auto block=sink->seal();
+        require(contents(block)==payload && store.memory_used()==0 && store.disk_used()==payload.size(),
+            "disk fallback did not preserve complete encoded bytes");
+    }
+    {
+        ShuffleBlockStore store(directory/"limited",0,10);
+        bool rejected=false;
+        try{auto sink=store.create("oversize");sink->append(payload.data(),payload.size());}
+        catch(const std::exception &){rejected=true;}
+        require(rejected && store.disk_used()==0,"failed spill exceeded or leaked disk budget");
+        auto sink=store.create("failed-output");sink->append("ok",2);
+        rejected=false;try{sink->append(payload.data(),payload.size());}catch(const std::exception &){rejected=true;}
+        require(rejected,"disk pressure did not reject the append");
+        rejected=false;try{sink->seal();}catch(const std::exception &){rejected=true;}
+        require(rejected,"failed output could publish partial encoded bytes");
+        sink.reset();require(store.disk_used()==0,"failed unsealed output retained disk quota");
+    }
+    {
+        const auto root=directory/"retry";
+        ShuffleBlockStore store(root,1024*1024,1024*1024);
+        auto sink=store.create("retry");sink->append(payload.data(),payload.size());auto block=sink->seal();
+        fs::remove(root);{std::ofstream out(root);out<<"blocked";}
+        store.request_spill();store.wait_idle();
+        require(contents(block)==payload && store.memory_used()==2*65536 && store.disk_used()==0,
+            "failed background spill invalidated its memory copy");
+        fs::remove(root);fs::create_directories(root);store.request_spill();store.wait_idle();
+        require(contents(block)==payload && store.memory_used()==0 && store.disk_used()==payload.size(),
+            "failed spill could not be retried without changing identity");
+    }
+    {
+        ShuffleBlockStore store(directory/"readers",1024*1024,8*1024*1024);
+        auto sink=store.create("concurrent");sink->append(payload.data(),payload.size());auto block=sink->seal();
+        std::atomic<bool> failed{false};
+        std::thread reader([&] {try{for(unsigned i=0;i<100;++i)if(contents(block)!=payload)failed=true;}
+            catch(...){failed=true;}});
+        store.request_spill();store.wait_idle();reader.join();
+        require(!failed && contents(block)==payload,"reader raced with memory-to-disk migration");
+    }
+    {
+        const auto root=directory/"delete-retry";
+        ShuffleBlockStore store(root,0,1024*1024);
+        auto sink=store.create("cleanup");sink->append(payload.data(),payload.size());auto block=sink->seal();
+        const auto path=fs::directory_iterator(root)->path();
+        fs::remove(path);fs::create_directory(path);{std::ofstream child(path/"busy");child<<"busy";}
+        block.reset();
+        require(store.disk_used()==payload.size(),"failed deletion returned disk quota prematurely");
+        fs::remove(path/"busy");fs::remove(path);
+        auto retry=store.create("reap");retry->append("r",1);
+        require(store.disk_used()==1,"next admission did not retry and release deleted spill quota");
+    }
+    for(bool replace:{false,true}) {
+        const auto root=directory/(replace?"replace-spill":"rewrite-spill");
+        ShuffleBlockStore store(root,0,1024*1024);
+        auto sink=store.create("immutable");sink->append(payload.data(),payload.size());auto block=sink->seal();
+        const auto path=fs::directory_iterator(root)->path();
+        if(replace) {
+            const auto replacement=root/"replacement";
+            {std::ofstream output(replacement,std::ios::binary);output<<std::string(payload.size(),'z');}
+            fs::rename(replacement,path);
+        } else {std::fstream output(path,std::ios::binary|std::ios::in|std::ios::out);output.put('z');}
+        bool rejected=false;try{contents(block);}catch(const std::exception &){rejected=true;}
+        require(rejected,"managed spill accepted replacement or equal-length mutation");
+    }
+    {
+        std::shared_ptr<const ManagedBuffer> block;
+        std::unique_ptr<BlockSink> stale;
+        {
+            ShuffleBlockStore store(directory/"shutdown",1024*1024,8*1024*1024);
+            auto sink=store.create("published");sink->append(payload.data(),payload.size());block=sink->seal();
+            stale=store.create("unpublished");stale->append("u",1);store.request_spill();
+        }
+        require(contents(block)==payload,"store shutdown invalidated a retained immutable reader");
+        bool rejected=false;try{stale->append("x",1);}catch(const std::exception &){rejected=true;}
+        require(rejected,"store shutdown accepted a new output append");
+    }
+}
 }

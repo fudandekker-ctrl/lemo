@@ -73,7 +73,7 @@ def main():
         for round_id in CONFIG.get('rounds', range(4)):
             while not (P / ('turn-cspark-%d' % round_id)).exists():
                 time.sleep(.25)
-            for q in range(1, 100):
+            for q in CONFIG.get('queries', range(1, 100)):
                 idle()
                 sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
                 before = time.time()
@@ -83,10 +83,13 @@ def main():
                 status = 'succeeded' if not errors else 'timeout' if any(e.get('C') == '57014' for e in errors) else 'failed'
                 prefix = OUT / ('q%d-r%d' % (q, round_id))
                 write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
-                      'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors})
+                      'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors,
+                      'query_id': query('SHOW cspark.last_query_id')[0][0] if CONFIG.get('trace') else None})
                 write(Path(str(prefix) + '-actual.json'), rows)
                 if description:
                     Path(str(prefix) + '-description.hex').write_text(description.hex())
+                if CONFIG.get('trace') and not errors:
+                    write(Path(str(prefix) + '-explain.json'), query('EXPLAIN ' + sql))
                 print(q, round_id, status, elapsed, flush=True)
             idle()
             (P / ('cspark-round%d.done' % round_id)).write_text('complete')

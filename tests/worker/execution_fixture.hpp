@@ -66,6 +66,7 @@ void multi_file_input_contract(const std::filesystem::path &directory);
 void result_store_contract(const std::filesystem::path &directory);
 void native_execution_contract(const std::filesystem::path &directory);
 void native_input_contract(const std::filesystem::path &directory);
+void block_store_contract(const std::filesystem::path &directory);
 void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
     cspark::PartitionWriteMode mode);
 void shuffle_contract(const std::filesystem::path &directory);

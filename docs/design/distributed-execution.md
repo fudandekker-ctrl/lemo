@@ -88,7 +88,7 @@ Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶
 - `version`：逻辑身份、查询、Parquet payload 合同、完整 Schema，以及按出现顺序排列的生产 Task/Attempt、Worker incarnation、输出端口/分区、字节数和选中摘要的指纹。重试更换生产 Attempt 得到新版本；输入索引仅作消费路由，不参与版本。位置变化不授权另选输出。
 - `port/schema/blocks/empty_blocks`：消费端口及其完整有序覆盖。重复出现保留，禁止去重或新旧版本拼接；空域保留 Schema；显式空块不读取 payload，但保留生产 Attempt 证明并参与版本。接收方核对端口覆盖、Schema、查询、选中摘要及版本，不仅检查指纹格式。
 
-Worker `BroadcastInputCache` 在通用任务私有内存分配之前按 `(query,id,version)` 查重；内存和磁盘是同一条目的驻留介质。共享内存沿 `ShuffleInputStore` 的 Worker 全局接收/驻留预算，额度绑定到共享数组的最终释放，不因缓存条目或某个路由先退出而提前归还；磁盘沿广播缓存预算；同一对象可按块分别驻留。一次为完整对象取得不等待的驻留准入，不能带部分磁盘预留等待同预算空间。内存、磁盘或身份额度不足时可驱逐无读者副本；准入丢弃暂定预留，在锁外删除返回后重新核对退役、同键加载、完整介质选择和全部额度，不沿用锁外操作前的判断。对象与其退役标记按同一个身份计数，上限 4096，保证已接纳对象在满额时仍可退役；并发共享加载上限 64。准入仍不足回退既有任务私有输入，保持原固定来源/摘要。不做内存到磁盘后台迁移或通用 LRU 策略。
+Worker `BroadcastInputCache` 在通用任务私有内存分配之前按 `(query,id,version)` 查重；内存和磁盘是同一条目的驻留介质。共享内存沿 `ShuffleInputStore` 的 Worker 全局接收/驻留预算，额度绑定到共享数组的最终释放，不因缓存条目或某个路由先退出而提前归还；磁盘沿广播缓存预算；同一对象可按块分别驻留。一次为完整对象取得不等待的驻留准入，不能带部分磁盘预留等待同预算空间。内存、磁盘或身份额度不足时可驱逐无读者副本；准入丢弃暂定预留，在锁外删除返回后重新核对退役、同键加载、完整介质选择和全部额度，不沿用锁外操作前的判断。对象与其退役标记按同一个身份计数，上限 4096，保证已接纳对象在满额时仍可退役；并发共享加载上限 64。准入仍不足回退既有任务私有输入，保持原固定来源/摘要。Broadcast接收副本不做内存到磁盘后台迁移或通用LRU；借用的生产端受管块仍服从其独立驻留合同。
 
 一个 Task 的多个广播对象以最多4个准备线程并行取得，同一对象仍由缓存的唯一 loader 加载，所有网络读取共享 Worker 全局/owner 许可；任一准备失败会取消本组等待并 join，已经完整验证的缓存对象继续服从原驻留及读者合同。已取得普通输入内存额度的预取在广播等待前启动，磁盘读取保持在窗口暂存准入之后，小工作集预取、大工作集按需获取；没有先持部分磁盘额度再等待扩大预留。引擎输出发布前检查两组预取的全部结果，取消先排空读取。固定 Spark v4.0.1 `BroadcastSuite` 多线程访问及 `TorrentBroadcast` 按对象加载锁提供独立对象可并行、同对象共享加载的依据；这里不新增无界下载线程或另一套网络额度。
 
@@ -135,9 +135,9 @@ flowchart TD
 | [ShuffleManager / Resolver](../../src/master/query/shuffle_manager.cpp) | 查询级布局登记及 Active→Retiring→Released；按 Exchange 校验生产者/桶，解析完整块。Manager 不保存第二份选中输出，不执行远端删除 |
 | [OutputTracker](../../src/master/query/output_tracker.cpp) | 保存已选完整 Attempt、Worker 归属、逻辑块位置/字节/摘要及派生统计。Worker 成功、存储路径存在均不能自行登记为有效选择 |
 | [StageOutputTracker](../../src/master/query/stage_outputs.cpp) / [Coordinator](../../src/master/query/coordinator.cpp) | 短期待交接选择收集后进入 Tracker；消费 Stage 就绪时取得不可变选中记录引用，调度准备管线逐 Task 按 ProducerPartition 展开 RemoteFile 和 input_sha256，广播/倾斜缓存资格独立标记。Resolver 的 block/range 仍提供独立按需解析入口 |
-| [Worker Writer](../../src/worker/duckdb_shuffle_writer.cpp) / [物化存储](../../src/worker/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 返回与 manifest 同序的位置索引，Direct 保留文件，Consolidated 使用容器区间。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
+| [Worker Writer](../../src/worker/duckdb_shuffle_writer.cpp) / [物化存储](../../src/worker/shuffle_io.cpp) | Writer 按既定布局写完整候选；materialize_shuffle_outputs 返回与 manifest 同序的位置索引，Direct 保留文件，Consolidated 使用容器区间；开启受管输出时使用不可变字节句柄及其驻留store。全部 artifact 登记后才报告成功，随后仍须 master 选择 |
 | [ShuffleReader / ReadBudget / Cache](../../src/worker/shuffle_io.cpp) | Reader 拉取并校验不可变 payload；ReadBudget 管私有输入字节与全局/owner 并发，缓存持有独立预算和消费租约；URI 和 empty 输入绕过文件 Reader |
-| [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
+| [通用 transport](../../src/transport/server.cpp) | 根据服务端 artifact key 提供受管字节、整文件或固定区间流，批量登记与 reader 撤销/排空；不解释 Exchange、不选择 Attempt，也不创建复制副本 |
 
 选中 Attempt 接纳时，从完整 Manifest 派生 `(port, partition) → 输出序号` 的不可变索引，Task 绑定与块解析复用它，不逐次扫描全部桶。索引不进入协议、检查点或选中身份，重放及替代 Attempt 均从已验证 Manifest 重建；旧输入快照保留自己的索引。固定 Spark v4.0.1 `IndexShuffleBlockResolver.getBlockData` 的分区索引定位提供按块坐标解析的依据；cspark 使用多输出端口索引，保留完整 Stage 就绪与原有 Attempt 校验。
 
@@ -152,7 +152,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 当前没有按 Stage 或逐块引用计数提前回收生产输出；查询清理先停止消费者和重试，再组织 Worker close、文件读者排空及 Manager/Tracker 释放。Manager 的 release 清内存布局，既不证明远端文件已删除，也不清除独立结果租约。输入副本删除、生产输出释放和 master 选中引用失效分别处理。
 
 <a id="result-retention-fingerprint"></a>
-独立结果保留的首次 `ResultStore::hold` 先持有原 Attempt 元信息读者，在 Worker 状态锁外按完整 Task/output 身份取得本地 artifact 读者；仅当物理文件、偏移、逻辑长度和完整段索引与来源一致时复用已验证 SHA256。文件身份戳及 ctime 单独变化的重新验摘要沿[传输合同](../reference/protocols/transport.md)执行。没有登记或没有闭合回执时仍完整计算逻辑 payload 摘要，预期摘要不符或登记布局变化明确拒绝。验收后重新核对 Attempt 有效性，再建立独立结果租约；配额、硬链接/段提取、失败删除及重复 hold 的原合同不变。回执复用只消除适用路径的重复哈希，不代表 SQL 总体性能收益。
+独立结果保留的首次 `ResultStore::hold` 先持有原 Attempt 元信息读者，在 Worker 状态锁外按完整 Task/output 身份取得本地 artifact 读者；仅当buffer身份（若有）、物理文件、偏移、逻辑长度和完整段索引与来源一致时复用已验证 SHA256。文件身份戳及 ctime 单独变化的重新验摘要沿[传输合同](../reference/protocols/transport.md)执行。没有登记或没有闭合文件回执时仍完整计算逻辑payload摘要；受管输出由发布时验证的完整回执交接，预期摘要不符或登记布局变化明确拒绝。验收后重新核对 Attempt 有效性，再建立独立结果租约；配额、硬链接/段提取、失败删除及重复 hold 的原合同不变。回执复用只消除适用路径的重复哈希，不代表 SQL 总体性能收益。
 
 本地读者持有与失败释放对照固定 Spark v4.0.1 的 `BlockManager.getLocalBlockData/getLocalBytes/doGetLocalBytes` 及 `BlockManagerSuite` 的 disk/memory `getLocalBytes` 和 SPARK-15736 文件丢失场景；采用持有期间保护原数据、失败释放读者的边界。cspark 保留独立结果租约、文件戳、SHA256、保守回退及现有清理所有者，不移植 JVM BlockManager 或将 Spark 行为当作摘要回执实现。未运行上游测试；本项目 `worker_output_contract` 观察回执/无回执路径、整文件/连续段/离散段、篡改拒绝、ctime 复验取消和释放边界。
 
@@ -167,7 +167,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
 | 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及绑定/解码耗时；range 解析还会构造完整块结果集合 |
-| 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
+| 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用受管字节、原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 通过物理段索引直接写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |
 | 清理扫描及删除反馈 | transport.erase_artifacts 从有序表 lower_bound 定位前缀区间，仅遍历匹配对象，保留在途 reader 的退役/排空；当前 Writer 不再建立事后合并的临时桶目录；Attempt 私有目录由 Worker artifact 清理路径负责，删除失败保留清理责任及额度 | 大前缀区间下锁持有与关闭延迟，删除失败后的诊断及重试；撤销成功不能替代远端物理删除确认 |
 | <a id="shuffle-read-fairness"></a>读许可和等待公平性（静态风险；待核实） | [ShuffleReadBudget::reserve_read_for](../../src/worker/shuffle_io.cpp) 联合核对全局/owner 配额，以条件变量和50ms取消检查等待，没有显式公平队列；已有联合许可、备用 owner 释放和取消测试断言。主 owner 为本节，不从局部预算推出全链路无饥饿 | 验证多任务、多 owner、持续热门读取、慢 owner 和取消后的等待分布；先判断是否存在实际饥饿，再讨论排队策略，保留联合许可不被等待者提前占住的条件 |
@@ -235,6 +235,19 @@ Worker 先借用同进程输出、预留远端内存，再为剩余磁盘私有�
 
 窗口暂存和网络并发分别准入：单块超出窗口上限明确失败，容量暂时不足可响应取消地等待。普通来源无摘要时只有原读取检查，不能冒充选中 Shuffle 输出的内容证明。各模式与当前限制由[集群协议](../reference/protocols/cluster.md)维护；跨 Worker 缓存、任意段读取和传输中的 exactly-once 均不能由这些本地持有规则推导。
 
+<a id="shuffle-block-storage"></a>
+### 介质与编码独立的 Shuffle 块
+
+`BlockSinkFactory/BlockSink` 接收已编码字节；`seal()` 返回不可变 `ManagedBuffer`，只要求完整可读，不要求文件路径或磁盘备份。transport 对受管字节和旧文件/段采用同一批量发布、撤销和读者排空合同。master 的 OutputTracker 仍是唯一有效输出权威，完整端口/桶验收、完整 Stage 就绪和 SHA256 不变。编码与驻留策略分开；生产编码保持 Parquet，接口没有 Parquet 依赖。
+
+Worker 可选 `ShuffleBlockStore` 用64KiB页先预留后分配，封存后可立即发布内存句柄；超过内存预算75%或前台页预留失败时，单个维护线程尝试后台落盘。完整磁盘副本关闭写句柄后才切换驻留，新读取使用磁盘，已经取得旧内存快照的读取继续持有其页及额度。迁移不变更逻辑身份、选中Attempt或内容摘要；失败保留完整内存副本，并可重试。维护候选最多65,536项，当前按登记候选扫描，不宣称实现自适应LRU。
+
+前台内存不足时，尚未封存的输出可以转入独立有界磁盘预算；复制和写出可能阻塞，磁盘额度不足则失败，不能把“后台”解释为永不背压。append失败后禁止seal，部分输出销毁；删除失败保留磁盘收费并重试。生产spill位于原Attempt私有目录，原清理确认仍覆盖其物理文件；各Attempt共享Worker级store预算和维护线程。块释放的文件清理在Worker状态锁外执行。封存的磁盘块不永久占用FD，读取短暂打开，并在读取前后核验封存的设备/inode、长度及mtime/ctime；替换或等长改写拒绝，不能沿可信回执静默接受其他内容。持有块对象保护其文件直到读取退出。停机先停止维护及新写入，已经取得的不可变句柄继续保护其内容。维护异常围栏新写，已有输出保持最后的可读驻留。
+
+开启受管输出时，普通本地及Broadcast借用完整逻辑句柄，远端仍沿原RPC取得完整字节并校验；Consolidated只用于旧文件路径。块丢失仍交现有精确输入FetchFailed/DAG修复；不为内存块建立第二份选择/恢复账本。表输出显式不用此store；最终结果保留把受管字节有界复制到独立结果文件，继续遵守其租约、预算和取消合同。DuckDB计算内存/内部spill仍归引擎。
+
+配置由[Worker操作说明](../reference/protocols/cluster.md#worker-输出块驻留)维护；默认保留文件路径，内存输出独立开启。原生批次编码仅有固定DuckDB2.0.0的隔离实验适配器，没有生产格式协商或任意类型支持承诺；同进程DuckDB对象指针不能跨Worker传输。固定源码、实验条件及实际验证见[Shuffle接口、驻留与格式对照](../work-items/shuffle-block-storage.md)。流式Exchange、独立Shuffle服务、master重启接续和新核心依赖不在本次实现中。
+
 ### Exchange 的两种执行模式
 
 Exchange 的逻辑合同拥有 Schema、字段身份、分区规则和完整输入域，不以文件路径定义一张关系。分区由多个生产任务的贡献组成；存储位置可变化，逻辑块身份仍关联查询、Exchange、生产任务/Attempt、端口和桶。沿用现有 Dataset/RDD、Exchange、OutputTracker 与输入绑定，不建立 Catalog 中间表或第二份有效输出账本。
@@ -253,7 +266,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 <a id="shuffle-materialization"></a>
 ### 物化输出：逻辑块与物理容器
 
-物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件。显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。Single、表输出及单桶输出保留普通文件，空 Shuffle 桶沿 Task57 合同。
+物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件。显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。旧文件路径的Single及单桶输出、所有表输出保留普通文件；受管块模式见[块存储](#shuffle-block-storage)，空Shuffle桶沿Task57合同。
 
 `MaterializedShuffleBlock` 保存原逻辑长度、SHA256 及共享不可变段索引 `(logical_offset, physical_offset, bytes)`；段索引留在当前 Worker 进程代内，不进入任务或下载协议，不用于重启恢复。每个容器最多一百万段，连续物理写合并索引项；索引持有内存有成本，不把它描述为零开销。
 

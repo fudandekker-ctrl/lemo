@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
         else if(selected=="output" || selected=="buffered") {
             DuckDBExecutor executor((directory/"spill").string());
             writer_contract(executor,directory,selected=="buffered" ? PartitionWriteMode::Buffered : PartitionWriteMode::Immediate);
-            if(selected=="output")result_store_contract(directory/"result-store");
+            if(selected=="output"){block_store_contract(directory/"block-store");result_store_contract(directory/"result-store");}
         } else throw std::invalid_argument("unknown Worker contract: "+selected);
         fs::remove_all(directory);
         std::cout<<"PASS Worker contract "<<selected<<'\n';return 0;

@@ -137,3 +137,5 @@
 - [PG 全仓观察后的聚焦修正（2026-10-29）](pg-regression-observations-20261029.md)
 - [删除主动扫描补齐来源统计](remove-scan-statistics-20261029.md)
 - [Union 流式读取少行修复](union-streaming-fix.md)
+
+- [Shuffle 接口、驻留与格式对照](shuffle-block-storage.md)

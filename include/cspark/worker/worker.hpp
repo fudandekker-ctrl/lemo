@@ -8,6 +8,7 @@
 namespace cspark {
 struct MaterializedShuffleBlock;
 class ResultCursor;
+class ShuffleBlockStore;
 struct ResultDescriptor;
 // Single-host execution node. Transport, cluster membership and admission are callers' responsibilities.
 class WorkerNode {
@@ -28,5 +29,6 @@ private:
     mutable std::mutex mutex_;
     WorkerResourceConfig configuration_;
     std::shared_ptr<DuckDBInstance> instance_;
+    std::shared_ptr<ShuffleBlockStore> output_store_;
 };
 } // namespace cspark

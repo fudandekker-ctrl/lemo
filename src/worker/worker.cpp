@@ -1,5 +1,6 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/worker.hpp"
+#include "cspark/worker/block_store.hpp"
 #include "cspark/result/cursor.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
@@ -49,6 +50,9 @@ WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResource
 WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c) : configuration_(c) {
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
+    const auto output_memory=budget("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",0,INT64_MAX,0);
+    if(output_memory)output_store_=std::make_shared<ShuffleBlockStore>(root/"shuffle-blocks",output_memory,
+        budget("CSPARK_SHUFFLE_OUTPUT_DISK_BYTES",8ULL*1024*1024*1024,INT64_MAX,0));
 }
 WorkerResourceConfig WorkerNode::configuration() const { std::lock_guard<std::mutex> lock(mutex_); return configuration_; }
 std::shared_ptr<DuckDBExecutor> WorkerNode::open_task() {
@@ -74,6 +78,8 @@ void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, Partiti
         std::lock_guard<std::mutex> lock(mutex_);
         if (executor.instance() != instance_.get()) throw std::invalid_argument("task connection belongs to another Worker");
     }
-    execute_task(spec, &executor, mode, hashes, std::move(runtime_inputs),log_context,consolidated,blocks);
+    const auto output_store=blocks && output_store_ && !spec.table_output ?
+        output_store_->scoped(spec.output_directory.parent_path()/"shuffle-blocks"):nullptr;
+    execute_task(spec, &executor, mode, hashes, std::move(runtime_inputs),log_context,consolidated,blocks,output_store);
 }
 } // namespace cspark

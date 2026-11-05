@@ -1,4 +1,11 @@
 #include "task_computation.hpp"
+#include "cspark/common/query_trace.h"
+#include "cspark/common/async_log.hpp"
+#include "cspark/common/log_record.hpp"
+#include "cspark/protocol/log_context.hpp"
+#include <atomic>
+#include <chrono>
+#include <iostream>
 #include "cspark/native_planning/offset.hpp"
 #include "shuffle_input_filesystem.hpp"
 #include "cspark/worker/shuffle_io.hpp"
@@ -19,7 +26,14 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const fs::path &temporary, const fs::path &committed,
     const std::shared_ptr<HdfsRangeBridge> &hdfs, const std::optional<TableOutput> &table_output,
     PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks) {
+    std::shared_ptr<ShuffleTaskInputs> runtime_inputs,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store) {
+    const bool trace = cspark_query_trace_enabled();
+    using Clock = std::chrono::steady_clock;
+    const auto now = [&] { return trace ? Clock::now() : Clock::time_point{}; };
+    const auto ns = [](auto end, auto begin) { return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count()); };
+    const auto fragment_begin = now();
+    std::atomic<uint64_t> append_ns{0}, append_calls{0}, bind_ns{0};
     executor.check_stopped();
     const auto &fragment=*task_native_fragment(spec);
     const auto computation=spec.computation_base?spec.computation_base:(is_native_region(fragment)?make_task_computation_base(fragment):nullptr);
@@ -39,7 +53,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         encoders.try_emplace(output.port);
         writers.emplace(output.port,std::make_shared<DuckDBShuffleWriter>(executor,
             table_output?table_output->schema:leaf.output_schema,output,temporary,committed,
-            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output));
+            table_output.has_value(),table_output?PartitionWriteMode::Immediate:mode,consolidated && !table_output,spec.sparse_shuffle && !table_output,table_output?nullptr:output_store));
         leaves.emplace(output.port,leaf);
     }
     executor.set_stop_handler([hdfs,writers,runtime_inputs] {
@@ -60,7 +74,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             writers.at(output)->set_file_metadata({{native_boundary_metadata_key,native_boundary_metadata(
                 std::vector<duckdb::LogicalType>(stored_types.begin(),stored_types.end()))}});
     };
-    const auto append = [&](uint32_t output, duckdb::DataChunk &native) {
+    const auto append_impl = [&](uint32_t output, duckdb::DataChunk &native) {
         executor.check_stopped();
         const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
         const auto chunk=reinterpret_cast<duckdb_data_chunk>(&native);
@@ -70,6 +84,14 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         else {
             auto &wire=encoders.at(output).encode(native);
             writer.append(reinterpret_cast<duckdb_data_chunk>(&wire));
+        }
+    };
+    const auto append = [&](uint32_t output, duckdb::DataChunk &native) {
+        const auto begin = now();
+        append_impl(output, native);
+        if(trace) {
+            append_ns.fetch_add(ns(now(), begin), std::memory_order_relaxed);
+            append_calls.fetch_add(1, std::memory_order_relaxed);
         }
     };
     struct WriterRegistration {
@@ -92,7 +114,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         inputs.push_back(std::move(input));
     }
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace](duckdb::Connection &connection) {
+        const auto bind_begin = now();
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
             const auto systems=fs.ListSubSystems();
@@ -109,9 +132,11 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
         if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);
+        if(trace)bind_ns.fetch_add(ns(now(), bind_begin), std::memory_order_relaxed);
         return root;
 
     }};
+    const auto query_begin = now();
     try {executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
         if(!sinks)append(port.port,*reinterpret_cast<duckdb::DataChunk *>(chunk));
@@ -124,6 +149,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         throw;
     }
+    const auto query_end = now();
     executor.check_stopped();
     std::vector<OutputFile> result;
     for(const auto &output : spec.output_ports) {
@@ -131,6 +157,19 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         auto files=writers.at(output.port)->finish(hashes,blocks);
         result.insert(result.end(),std::make_move_iterator(files.begin()),std::make_move_iterator(files.end()));
     }
+    const auto finish_end = now();
+    if(trace)capture_log([&] {
+        uint64_t rows=0, bytes=0;
+        for(const auto &file:result){rows+=file.rows;bytes+=file.bytes;}
+        LogRecord record("worker", "task_execution", "DEBUG", "fragment_execution_timing");
+        record.context(task_log_context(spec.identity)).field("message", "")
+            .field("setup_ns", ns(query_begin, fragment_begin))
+            .field("bind_ns", bind_ns.load()).field("query_ns", ns(query_end, query_begin))
+            .field("append_ns", append_ns.load()).field("append_calls", append_calls.load())
+            .field("finish_ns", ns(finish_end, query_end)).field("fragment_ns", ns(finish_end, fragment_begin))
+            .field("native_sinks", uint64_t(sinks)).field("output_rows", rows).field("output_bytes", bytes);
+        emit_log(std::cout, std::move(record));
+    });
     return result;
 }
 } // namespace cspark::worker_detail

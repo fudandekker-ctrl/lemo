@@ -811,6 +811,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                         auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
                         input->physical_identity=backing->physical_identity;
                         input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
+                        input->read_at=backing->read_at;
                         input->memory_lease=block.hold;input->check_cancelled=check_input;
                         input->read_failed=[weak_inputs,index](const std::string &message) {
                             if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);

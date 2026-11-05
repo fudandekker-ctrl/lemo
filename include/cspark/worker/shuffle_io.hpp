@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/common/file_segments.hpp"
+#include "cspark/common/managed_buffer.hpp"
 #include "cspark/protocol/remote_task.hpp"
 #include <condition_variable>
 #include <functional>
@@ -26,6 +27,7 @@ struct MaterializedShuffleBlock {
     bool segmented = false;
     std::string sha256;
     FileSegmentList segments;
+    std::shared_ptr<const ManagedBuffer> buffer;
 };
 // Called after local Task acceptance, before any remote artifact is published.
 // Direct preserves final bucket files without copying. Consolidated optionally

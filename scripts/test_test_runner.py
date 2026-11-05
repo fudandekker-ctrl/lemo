@@ -23,6 +23,21 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_selected_trace_rejects_invalid_modes_before_remote_work(self):
+        for args in (['--tpcds-trace', '0'], ['--tpcds-trace', '72', '72'],
+                     ['--tpcds-trace', '100'], ['--tpcds-trace', '72', '--nightly'],
+                     ['--tpcds-trace', '72', '--prepare-only'],
+                     ['--tpcds-trace', '72', '--spark-baseline', '/unused'],
+                     ['--nightly', '--trace-shuffle-memory-bytes', '1024'],
+                     ['--tpcds-trace', '72', '--trace-shuffle-memory-bytes', '-1'],
+                     ['--tpcds-trace', '72', '--trace-shuffle-disk-bytes', str(2**63)]):
+            with self.subTest(args=args), patch('nightly_remote.workflow') as remote:
+                self.assertEqual(runner.main(args), 2)
+                remote.assert_not_called()
+        with patch('nightly_remote.workflow') as remote:
+            self.assertEqual(runner.main(['--tpcds-trace', '72', '67', '64', '--list']), 0)
+            remote.assert_not_called()
+
     def test_independent_environment_build_and_execution_phases(self):
         from unittest.mock import Mock
         for mode, prepare_environment, build, execute in (

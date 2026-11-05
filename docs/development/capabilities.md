@@ -110,6 +110,12 @@ INTEGER/BIGINT generate_series、FROM ordinality 与受控单目标 ProjectSet �
 
 受控 SQL scalar UDF 只有在 PG 安全内联并保留原 ACL/缓存依赖后才能进入普通表达式门禁；不能把任意 FuncExpr 当作可执行函数。一般原生 UDF loader、Python UDF、UDAF 注册/分发与外部副作用尚未开放。前置条件见[函数扩展设计](../design/types.md#函数扩展的前置契约目标尚未实现)。
 
+## Shuffle 受管输出块
+
+生产可选有界内存优先、后台spill及介质无关读取句柄，保留完整Stage就绪和原OutputTracker权威；关闭仍走旧文件配置。Parquet是当前生产编码，固定DuckDB原生批次只有隔离格式实验。当前范围、预算/清理/恢复边界由[块存储设计](../design/distributed-execution.md#shuffle-block-storage)维护，配置见[Worker操作说明](../reference/protocols/cluster.md#worker-输出块驻留)。
+
+[本轮证据](../work-items/shuffle-block-storage.md#最终介质结论与交付)包含28项最终配置验收及两组SF10 Q72共17次oracle一致对照；不等于完整99SQL、RSS峰值或多机容量证明。Q72新后端改善不能全归于RAM，同后端512MiB缓存未体现额外稳定收益；不扩写成所有SQL的通用速度承诺。
+
 ## 通用 Broadcast 的实现与三机验证边界
 
 通用 Broadcast 已接入对象身份/版本、Worker 内存与磁盘统一共享及对象级生命周期；职责、OutputTracker 选中输出权威和既有 DAG 恢复交接由[通用 Broadcast 合同](../design/distributed-execution.md#通用-broadcast-对象共享与生命周期)维护。以下是固定制品的功能证据，不代表后续 main 的重新验收。

@@ -3,7 +3,7 @@ if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
   runtime_filter_contract
   physical_optimizer log_record
-  shuffle_io_measurement worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
+  shuffle_io_measurement shuffle_format_experiment block_store_descriptors worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
   catalog catalog_gc catalog_service cluster_membership_scale cluster_registry
   console_diagnostics consumption dataset executor iceberg_store
   immutable_file internal_transaction master_control master_dispatch_pipeline master_control_callbacks master_control_status master_control_recovery metadata_runtime module_boundaries
@@ -14,6 +14,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  network_managed_recovery
   native_runtime_filter
   native_join_choice_audit
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates

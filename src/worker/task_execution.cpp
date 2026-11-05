@@ -1,4 +1,6 @@
 #include "cspark/common/async_log.hpp"
+#include "cspark/common/query_trace.h"
+#include <chrono>
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -21,7 +23,11 @@
 namespace cspark {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
-    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks) {
+    std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store) {
+    if(output_store && !blocks)throw std::invalid_argument("managed output requires a receipt consumer");
+    const bool trace = cspark_query_trace_enabled();
+    using Clock = std::chrono::steady_clock;
+    const auto task_begin = trace ? Clock::now() : Clock::time_point{};
     auto log_context=provided_context;
     const auto identity=task_log_context(spec.identity);
     log_context.query_id=identity.query_id;log_context.stage_id=identity.stage_id;
@@ -117,7 +123,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
             bindings.push_back(std::move(binding));
         }
         manifest.outputs = worker_detail::execute_fragment(spec, bindings, spec.output_ports.front(),
-            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr);
+            executor, temporary, committed, hdfs, spec.table_output, mode, &written_hashes, runtime_inputs,consolidated,blocks ? &written_blocks : nullptr,std::move(output_store));
         if (hdfs) {
             const auto stats = hdfs->stats();
             capture_log([&] {
@@ -132,6 +138,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         executor.check_stopped();
     }
     if (provided_executor) provided_executor->check_stopped();
+    const auto publication_begin = trace ? Clock::now() : Clock::time_point{};
     validate_result_layout(spec, manifest);
     write_result_manifest(temporary / "manifest.txt", manifest);
     if (provided_executor) provided_executor->check_stopped();
@@ -139,6 +146,15 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
     // connection can still be alive; WorkerServer arbitrates success vs cancellation.
     fs::rename(temporary, committed);
     incomplete.published = true;
+    if(trace)capture_log([&] {
+        const auto end = Clock::now();
+        const auto ns=[](auto finish,auto start){return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count());};
+        LogRecord record("worker", "task_execution", "DEBUG", "task_execution_timing");
+        record.context(log_context).field("message", "").field("task_ns", ns(end,task_begin))
+            .field("publication_ns", ns(end,publication_begin));
+        emit_log(std::cout,std::move(record));
+    });
     if (hashes) *hashes = std::move(written_hashes);
     if (blocks) *blocks = std::move(written_blocks);
     capture_log([&] {

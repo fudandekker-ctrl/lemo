@@ -55,7 +55,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
     std::atomic<bool> stopping{false};
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0}, requests{0};
     std::mutex mutex;
-    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; FileSegmentList segments; };
+    struct Artifact { fs::path file; uint64_t offset = 0; std::optional<uint64_t> bytes; size_t readers = 0; bool retiring = false; std::shared_ptr<const LogContext> log_context = {}; std::string sha256; FileStamp stamp; FileSegmentList segments; std::shared_ptr<const ManagedBuffer> buffer; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
     std::atomic<size_t> active{0}, active_files{0};
@@ -134,6 +134,7 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
         uint64_t remaining, total;
         std::ifstream source;
         FileSegmentList segments;
+        std::shared_ptr<const ManagedBuffer> buffer;
         wire::ArtifactChunk chunk;
         std::string buffered;
         size_t cursor=0;
@@ -174,18 +175,22 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                         if (!valid_key(key) || found == owner.objects.end() || found->second.retiring) {
                             Finish({grpc::StatusCode::NOT_FOUND, "unknown or retired artifact"}); return;
                         }
-                        file = found->second.file; offset = found->second.offset; bytes = found->second.bytes;segments=found->second.segments;
+                        file = found->second.file; offset = found->second.offset; bytes = found->second.bytes;segments=found->second.segments;buffer=found->second.buffer;
                         ++found->second.readers; held = true;
                     }
-                    source.open(file, std::ios::binary);
-                    if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable"}); return; }
-                    const auto file_bytes = fs::file_size(file);
-                    if (segments ? (!bytes || offset || validate_file_segments(*segments,file_bytes)!=total || *bytes!=total) :
-                        (offset>file_bytes || bytes.value_or(file_bytes)>file_bytes-offset || bytes.value_or(file_bytes)!=total)) {
-                        Finish({grpc::StatusCode::DATA_LOSS, "artifact size mismatch"}); return;
+                    if(buffer) {
+                        if(buffer->size()!=total) { Finish({grpc::StatusCode::DATA_LOSS,"artifact size mismatch"});return; }
+                    } else {
+                        source.open(file, std::ios::binary);
+                        if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact unavailable"}); return; }
+                        const auto file_bytes = fs::file_size(file);
+                        if (segments ? (!bytes || offset || validate_file_segments(*segments,file_bytes)!=total || *bytes!=total) :
+                            (offset>file_bytes || bytes.value_or(file_bytes)>file_bytes-offset || bytes.value_or(file_bytes)!=total)) {
+                            Finish({grpc::StatusCode::DATA_LOSS, "artifact size mismatch"}); return;
+                        }
+                        source.seekg(static_cast<std::streamoff>(offset));
+                        if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact seek failed"}); return; }
                     }
-                    source.seekg(static_cast<std::streamoff>(offset));
-                    if (!source) { Finish({grpc::StatusCode::DATA_LOSS, "artifact seek failed"}); return; }
                 }
                 if (!remaining) {
                     ++owner.files_sent; owner.bytes_sent.fetch_add(total);
@@ -193,7 +198,8 @@ struct NetworkServer::Impl : wire::Transport::CallbackService {
                 }
                 const auto size = static_cast<size_t>(std::min<uint64_t>(remaining,owner.options.artifact_read_bytes));
                 buffered.resize(size);cursor=0;
-                if(segments) {
+                if(buffer)buffer->read(total-remaining,buffered.data(),size);
+                else if(segments) {
                     visit_file_segments(*segments,total-remaining,size,[&](uint64_t physical,uint64_t count,uint64_t copied) {
                         if(cancelled || owner.stopping)throw Cancelled();
                         source.seekg(static_cast<std::streamoff>(physical));
@@ -293,6 +299,12 @@ void NetworkServer::publish_segment(const std::string &key, const fs::path &file
     std::shared_ptr<const LogContext> log_context) {
     publish_segments({{key, file, offset, bytes, std::move(log_context)}});
 }
+void NetworkServer::publish_buffer(const std::string &key,std::shared_ptr<const ManagedBuffer> buffer,
+        std::string sha256,std::shared_ptr<const LogContext> context) {
+    require(bool(buffer),"missing managed artifact buffer");
+    const auto bytes=buffer->size();
+    publish_segments({{key,{},0,bytes,std::move(context),std::move(sha256),{},std::move(buffer)}});
+}
 void NetworkServer::publish_batch(const std::vector<std::pair<std::string, fs::path>> &files) {
     std::vector<ArtifactPublication> publications;
     publications.reserve(files.size());
@@ -303,15 +315,18 @@ void NetworkServer::publish_segments(const std::vector<ArtifactPublication> &fil
     require(!files.empty(), "empty publication batch");
     std::map<std::string, Impl::Artifact> staged;
     for (const auto &file : files) {
-        require(valid_key(file.key) && fs::is_regular_file(file.file), "invalid published file");
-        const auto size = fs::file_size(file.file);
+        require(valid_key(file.key), "invalid published artifact key");
+        if(file.buffer)require(file.file.empty() && !file.offset && !file.segments && file.bytes &&
+            *file.bytes==file.buffer->size(),"invalid managed artifact bounds");
+        else require(fs::is_regular_file(file.file),"invalid published file");
+        const auto size = file.buffer ? file.buffer->size() : fs::file_size(file.file);
         require(file.segments ? (file.bytes && !file.offset && validate_file_segments(*file.segments,size)==*file.bytes) :
             (file.offset<=size && file.offset<=uint64_t(INT64_MAX) && file.bytes.value_or(size)<=size-file.offset),
             "invalid published segment bounds");
         require(file.sha256.empty() || (file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos),
             "invalid immutable artifact receipt");
         require(staged.emplace(file.key, Impl::Artifact{file.file, file.offset, file.bytes, 0, false, file.log_context,
-            file.sha256,file.sha256.empty()?FileStamp{}:file_stamp(file.file),file.segments}).second,
+            file.sha256,(file.buffer || file.sha256.empty())?FileStamp{}:file_stamp(file.file),file.segments,file.buffer}).second,
             "duplicate artifact key in batch");
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -348,11 +363,11 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     auto &object=found->second;
     const auto size=object.bytes ? *object.bytes : fs::file_size(object.file);
     require(size==expected_bytes,"local artifact size differs");
-    const auto before=object.sha256.empty() ? FileStamp{} : file_stamp(object.file);
-    require(object.sha256.empty() || before.same_content_stamp(object.stamp),
+    const auto before=(object.buffer || object.sha256.empty()) ? FileStamp{} : file_stamp(object.file);
+    require(object.buffer || object.sha256.empty() || before.same_content_stamp(object.stamp),
         "immutable local artifact changed after publication");
-    LocalArtifact result{object.file,object.offset,size,lease,object.sha256,object.segments};
-    const bool verify=!object.sha256.empty() && !(before==object.stamp);
+    LocalArtifact result{object.file,object.offset,size,lease,object.sha256,object.segments,object.buffer};
+    const bool verify=!object.buffer && !object.sha256.empty() && !(before==object.stamp);
     ++object.readers;lease->admitted=true;
     lock.unlock();
     if(verify) {

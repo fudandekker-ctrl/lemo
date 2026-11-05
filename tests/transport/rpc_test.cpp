@@ -484,6 +484,48 @@ int main(int argc,char **argv) {
         catch (const NetworkError &error) { mismatch = std::string(error.what()).find("artifact size mismatch") != std::string::npos; }
         check(mismatch && !has_download_staging(root), "size mismatch accepted");
         check(!has_download_staging(root),"download leaked its private staging file");
+        // ManagedBuffer has the same atomic visibility, bounded read and
+        // revoke/drain contract as file-backed artifacts (Spark v4.0.1).
+        {
+            std::string payload(200000,'m');payload[33]='\0';payload.back()='z';
+            auto reservation=std::make_shared<int>(1);std::weak_ptr<int> resident=reservation;
+            auto memory=std::make_shared<MemoryManagedBuffer>(payload,reservation);reservation.reset();
+            server->publish_buffer("memory",memory);
+            RpcClient(endpoint).download("memory",payload.size(),root/"memory-copy");
+            {std::ifstream in(root/"memory-copy",std::ios::binary);
+             check(std::string((std::istreambuf_iterator<char>(in)),{})==payload,"managed download changed bytes");}
+            auto lease=server->acquire_local_artifact("memory",payload.size());
+            check(lease && lease->file.empty() && lease->buffer,"managed local reader required a file");
+            char tail=0;lease->buffer->read(payload.size()-1,&tail,1);
+            check(tail=='z',"managed bounded local read changed bytes");
+            bool outside=false;
+            try{lease->buffer->read(UINT64_MAX,&tail,1);}catch(const std::out_of_range &){outside=true;}
+            check(outside,"managed reader accepted overflow offset");
+            bool invalid=false;
+            try{server->publish_segments({{"managed-invisible",{},0,payload.size(),{}, {},{},memory},
+                                         {"managed-invalid",{},0,1,{}, {},{},memory}});}
+            catch(const std::exception &){invalid=true;}
+            check(invalid,"managed batch accepted invalid length");unavailable("managed-invisible");
+            server->publish_segments({{"mixed-memory",{},0,payload.size(),{}, {},{},memory},
+                                      {"mixed-file",source,0,5}});
+            uint64_t mixed_bytes=0;
+            RpcClient(endpoint).read_artifact("mixed-memory",payload.size(),[&](const char *,size_t n){mixed_bytes+=n;});
+            check(mixed_bytes==payload.size(),"mixed publication lost managed payload");
+            auto mixed=server->acquire_local_artifact("mixed-file",5);
+            check(mixed && !mixed->buffer && !mixed->file.empty(),"mixed publication changed file storage");
+            mixed.reset();wait_for([&]{return server->erase_artifacts("mixed-");});
+            memory.reset();check(!resident.expired(),"managed residency released before readers");
+            check(!server->erase_artifacts("memory"),"managed artifact ignored local reader");
+            unavailable("memory");
+            lease->buffer->read(payload.size()-1,&tail,1);
+            check(tail=='z',"revocation invalidated an admitted managed reader");
+            lease.reset();wait_for([&]{return server->erase_artifacts("memory");});
+            check(resident.expired(),"managed artifact leaked residency after drain");
+            server->publish_buffer("memory-empty",std::make_shared<MemoryManagedBuffer>(std::string{}));
+            RpcClient(endpoint).download("memory-empty",0,root/"memory-empty");
+            check(fs::file_size(root/"memory-empty")==0,"empty managed artifact changed size");
+            wait_for([&]{return server->erase_artifacts("memory-empty");});
+        }
         const auto container = root / "container";
         { std::ofstream out(container, std::ios::binary); out << "PREFIX" << std::string(140000, 'b') << "SUFFIX"; }
         bool invalid_batch = false;

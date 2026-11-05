@@ -287,7 +287,7 @@ class Deployment:
                     raise ValueError('ownership label differs')
                 log_error=None
                 try:
-                    log=self.docker('logs','--tail','1000',name)
+                    log=self.docker('logs', *([] if getattr(self, 'trace', False) else ['--tail', '1000']), name)
                     (self.directory/(name+'.log')).write_text(log)
                 except Exception as error:
                     log_error=str(error)
@@ -384,9 +384,14 @@ class Deployment:
         print('Nightly isolated build/package prepared; no SQL executed',flush=True)
 
     def execute(self,config):
+        self.trace = config.get('mode') == 'cspark-trace'
         s,r,b=self.site,self.site['resources'],self.base
         mounts=[(b,'/work',False),(s['dataset'],'/work/dataset',True)]
         env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000'}
+        if config.get('mode') == 'cspark-trace':
+            env['CSPARK_QUERY_TRACE'] = '1'
+            for key, value in config.get('shuffle_output_budgets', {}).items():
+                env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
         master=config['nightly']['environment']['host']+':'+str(s['ports']['master'])
         args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe','on','--task-timeout-ms','300000','--admission-timeout-ms','300000']
         for table in read(self.directory/'run.json')['manifest']['tables']:
@@ -400,7 +405,7 @@ class Deployment:
         self.docker('exec','-d',control,'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
         self.wait('cspark.ready',180,[control,*workers])
         workload=[control,*workers]
-        once=config.get('mode')=='cspark-single-round'
+        once=config.get('mode') in ('cspark-single-round', 'cspark-trace')
         if not once:
             sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
             se={'JAVA_HOME':'/java','SPARK_HOME':'/spark','SPARK_CONF_DIR':b+'/conf','HADOOP_CONF_DIR':b+'/conf','SPARK_LOCAL_IP':s['host'],'SPARK_LOCAL_DIRS':b+'/spark-local','SPARK_WORKER_DIR':b+'/spark-work','SPARK_SCALA_VERSION':'2.12','SPARK_DAEMON_JAVA_OPTS':'-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1'}
@@ -439,6 +444,8 @@ class Deployment:
         else:
             assemble(self.directory,config)
             report=preview(self.directory,config)
+        if config.get('mode') == 'cspark-trace':
+            return report
         (self.directory/'report.html').write_text((self.directory/'nightly.html').read_text())
         return report
 
@@ -502,14 +509,19 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None):
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None):
     root=Path(root).resolve()
+    budgets={key:value for key,value in (('memory',shuffle_memory_bytes),('disk',shuffle_disk_bytes)) if value is not None}
+    if budgets and (not trace_queries or any(not isinstance(v,int) or not 0<=v<=2**63-1 for v in budgets.values())):
+        raise ValueError('Shuffle output budget overrides require trace mode and unsigned INT64 budgets')
     if cspark_once and not spark_baseline:
         raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
     site=site_config(site_path)
     try:
         selected = None if prepare_only else prepared_input(root, prepared)
-        facts=preflight(site)
+        # Execution traces queue first: another valid lock owner may still be
+        # using the fixed ports. Read-only checks never acquire a host lock.
+        facts=None if trace_queries and not check_only else preflight(site)
     except Exception as error:
         failed = root/'runs/nightly'/('failed-'+uuid.uuid4().hex[:12])
         failed.mkdir(parents=True, exist_ok=False)
@@ -522,18 +534,29 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     directory.mkdir(parents=True,exist_ok=False)
     deployment=Deployment(site,directory,run_id)
     remote=deployment.remote
-    lock_cmd=[*remote.prefix,'ssh',*remote.options,remote.target,shlex.join(['flock','-n',site['remote_parent']+'/cspark-nightly-'+site['host']+'.lock','sh','-c','echo LOCKED; cat >/dev/null'])]
+    # Trace experiments may queue behind another owner's build/run; retain the
+    # same host lock rather than repeatedly racing after expensive preflight.
+    # Standard nightly remains fail-fast. No SQL starts before LOCKED.
+    lock_policy=['-w','600'] if trace_queries else ['-n']
+    lock_cmd=[*remote.prefix,'ssh',*remote.options,remote.target,shlex.join(['flock',*lock_policy,site['remote_parent']+'/cspark-nightly-'+site['host']+'.lock','sh','-c','echo LOCKED; cat >/dev/null'])]
     lock=subprocess.Popen(lock_cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=remote.environment)
     with Progress(directory) as progress:
         deployment.progress = progress
         try:
+            if trace_queries:progress.update('等待主机锁（最多600秒）；尚未启动SQL')
             if lock.stdout.readline().strip()!=b'LOCKED':raise RuntimeError('another nightly owns this host')
+            if facts is None:
+                progress.update('已取得主机锁，执行环境预检；尚未启动SQL')
+                facts=preflight(site)
             write(directory/'host-preflight.json',facts)
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
             validate_config(config)
             if cspark_once:
                 config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0], spark_baseline=str(Path(spark_baseline).resolve()))
+            if trace_queries:
+                config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=trace_queries, trace=True)
+                config['shuffle_output_budgets']=budgets
             write(directory/'nightly-config.json',config)
             if prepare_only:
                 progress.update('显式构建与打包；不执行 SQL')
@@ -565,16 +588,16 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
                 if jar_hash != read(old/'prepared-artifacts.json')['spark_jar_sha256']:raise ValueError('Spark driver checksum differs')
                 remote.run(['chmod','777',deployment.base,*[deployment.base+'/'+n for n in ('results','results/telemetry','logs','worker')]])
                 write(directory/'run.json',{'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256'],
-                    'rounds':config['rounds']})
+                    'rounds':config['rounds'], 'queries': config['queries'], 'trace': bool(trace_queries)})
                 remote.upload(directory/'run.json',deployment.base+'/run.json')
-                progress.update('执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
+                progress.update('执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
                 deployment.execute(config)
                 progress.stop.set()
                 progress.thread.join()
-                if cspark_once:
+                if cspark_once or trace_queries:
                     report=read(directory/'cspark-single-round.json')
-                    progress.update('完成：cspark 单轮成功 %d/99，oracle 相同 %d/99；非完整 nightly，未归档' %
-                        (report['succeeded'], report['oracle_matched']),terminal=True)
+                    progress.update('完成：cspark 成功 %d/%d，oracle 相同 %d/%d；非完整 nightly，未归档' %
+                        (report['succeeded'], len(config['queries']), report['oracle_matched'], len(config['queries'])),terminal=True)
                 else:
                     report=read(directory/'nightly.json')
                     count=sum(q['cspark']['success'] for q in report['queries'])
@@ -588,5 +611,8 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
             if lock.stdin:lock.stdin.close()
             try:lock.wait(timeout=15)
             except subprocess.TimeoutExpired:lock.terminate();lock.wait(timeout=15)
+    if trace_queries:
+        from tpcds_trace import render_trace
+        render_trace(directory)
     print('Report: '+str(directory/'nightly.html'),flush=True)
     return directory

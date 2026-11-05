@@ -219,6 +219,9 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
+    result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on cspark with oracle; no Spark or archive')
+    result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
+    result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
     result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
@@ -578,15 +581,18 @@ class Runner:
         self.report['prepare_targets'] = self.args.prepare_target
         features = features_for(selection, commands, self.args.prepare_target)
         self.report['features'] = sorted(features)
+        if self.args.tpcds_trace:
+            self.report['trace_queries'] = self.args.tpcds_trace
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
-        if self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+        if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
-                     cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline)
+                     cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
+                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes)
             return 0
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
@@ -678,7 +684,7 @@ class Runner:
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.render_cspark_once:
-        if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
+        if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
             print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)
             return 2
         from nightly_report import preview_cspark_once
@@ -695,7 +701,7 @@ def main(argv=None):
             print('Report rendering error: ' + str(error), file=sys.stderr)
             return 2
     if args.retain_nightly:
-        if args.nightly or args.tpcds_cspark_once or args.tests or args.list or args.check_only or args.prepare_only:
+        if args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.tests or args.list or args.check_only or args.prepare_only:
             print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)
             return 2
         from nightly_report import retain
@@ -705,10 +711,22 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print(str(error), file=sys.stderr)
             return 2
+    if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:
+        if not args.tpcds_trace or any(value is not None and not 0 <= value <= 2**63-1
+                for value in (args.trace_shuffle_memory_bytes, args.trace_shuffle_disk_bytes)):
+            print('Shuffle experiment budgets require --tpcds-trace and values 0..INT64_MAX', file=sys.stderr)
+            return 2
+    if args.tpcds_trace:
+        if (len(set(args.tpcds_trace)) != len(args.tpcds_trace) or any(q < 1 or q > 99 for q in args.tpcds_trace)
+                or args.nightly or args.tpcds_cspark_once or args.spark_baseline or args.prepare_only
+                or args.environment_only or args.build_only or args.execute_only
+                or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
+            print('trace requires unique query IDs 1..99 and prepared artifacts; cannot combine with nightly, single-round, Spark baseline, builds or external driver', file=sys.stderr)
+            return 2
     if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('CSPARK_TPCDS_REMOTE_CONFIG')):
         print('cspark single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
         return 2
-    if args.nightly or args.tpcds_cspark_once:
+    if args.nightly or args.tpcds_cspark_once or args.tpcds_trace:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
             print('nightly owns the full test selection', file=sys.stderr)
             return 2

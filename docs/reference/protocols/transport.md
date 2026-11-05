@@ -56,6 +56,8 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 一个 artifact 可由同一不可变文件中的多个物理段组成；段索引按逻辑偏移排序且共享只读，Download 仍只允许按 key 读取完整逻辑文件，客户端协议不变。同进程借用同时持有段索引和 reader 租约，逻辑随机读可跨段；布局边界见[物化输出](../../design/distributed-execution.md#物化输出逻辑块与物理容器)。
 
+`ArtifactPublication`也可持有不可变`ManagedBuffer`：文件与buffer二选一，buffer要求空路径、offset=0、无物理段索引、登记长度等于逻辑size。一个批次可以混合文件与buffer，全部校验成功才可见。本地借用返回持有相同内容的共享句柄，远端仍通过Download读取最多64KiB的字节chunk，线协议不增加介质或格式字段。buffer实现负责有界读取及驻留迁移，transport保留在途快照；文件戳与ctime复验只适用于实际文件。该接口不对内存内容承诺持久化，也不选择有效Attempt或负责重算。
+
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
 
 本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；ctime 单独变化（如结果保留硬链接的创建/删除）则先取得原有 reader，在传输锁外复用稳定文件指纹检查已发布区间摘要，成功后更新登记戳。核验中变化或摘要不匹配仍拒绝并释放 reader，不绕过撤销/排空；未变化的后续获取保留无扫描快路径。本地调用方可提供取消检查，ctime 复验沿有界摘要读取循环检查取消；失败或取消均释放本次 reader，不更新成功登记戳。指纹实现由独立 `cspark_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。

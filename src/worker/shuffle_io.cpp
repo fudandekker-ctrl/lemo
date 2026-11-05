@@ -48,6 +48,14 @@ std::vector<MaterializedShuffleBlock> materialize_shuffle_outputs(const TaskSpec
                     throw std::runtime_error("invalid empty Shuffle receipt");
                 continue;
             }
+            if(block.buffer) {
+                if(!block.file.empty() || block.offset || block.segmented || block.segments ||
+                    block.bytes!=output.bytes || block.buffer->size()!=block.bytes ||
+                    block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
+                    block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos)
+                    throw std::runtime_error("invalid managed Shuffle receipt");
+                continue;
+            }
             if(block.file.parent_path()!=spec.output_directory || block.bytes!=output.bytes ||
                 block.sha256!=written_hashes[i] || block.sha256.size()!=64 ||
                 block.sha256.find_first_not_of("0123456789abcdef")!=std::string::npos ||
@@ -190,11 +198,27 @@ std::shared_ptr<worker_detail::ShuffleInputBlock> borrow_local_shuffle_input(Net
     try {
         auto local=server.acquire_local_artifact(request.source.key,request.source.bytes);
         if(!local)return {};
-        const auto actual=local->sha256.empty() ? (local->segments ? fingerprint_local_segments(local->file,*local->segments,check) :
-            fingerprint_local_segment(local->file,local->offset,local->bytes,check)) : FileFingerprint{local->bytes,local->sha256};
+        const auto actual=[&]() -> FileFingerprint {
+            if(!local->sha256.empty())return {local->bytes,local->sha256};
+            if(!local->buffer)return local->segments ? fingerprint_local_segments(local->file,*local->segments,check) :
+                fingerprint_local_segment(local->file,local->offset,local->bytes,check);
+            FingerprintStream hash;std::vector<char> scratch(65536);
+            for(uint64_t offset=0;offset<local->bytes;) {
+                check();const auto bytes=std::min<uint64_t>(scratch.size(),local->bytes-offset);
+                local->buffer->read(offset,scratch.data(),bytes);hash.append(scratch.data(),bytes);offset+=bytes;
+            }
+            return hash.finish();
+        }();
         if(actual.bytes!=request.source.bytes || actual.sha256!=request.expected_sha256)
             throw ShuffleFetchFailure(request.input,"local Shuffle input digest differs from selected output");
         auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=local->bytes;block->local=std::move(*local);
+        if(block->local.buffer) {
+            const auto buffer=block->local.buffer;
+            block->read_at=[buffer](void *destination,int64_t bytes,uint64_t offset) {
+                if(bytes<0)throw std::invalid_argument("negative managed Shuffle read");
+                buffer->read(offset,destination,static_cast<uint64_t>(bytes));
+            };
+        }
         return block;
     } catch(const Cancelled &) {throw;}
     catch(const std::bad_alloc &) {throw;}

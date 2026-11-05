@@ -1,5 +1,7 @@
 #pragma once
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/common/query_trace.h"
+#include "cspark/common/block_sink.hpp"
 #include <duckdb/common/file_system.hpp>
 #include <atomic>
 #include <map>
@@ -9,6 +11,18 @@
 #include <chrono>
 
 namespace cspark::executor_detail {
+struct OutputWriteTrace {
+    bool enabled = cspark_query_trace_enabled();
+    std::atomic<uint64_t> write_ns{0}, write_calls{0}, write_bytes{0}, ordered_wait_ns{0},
+        fingerprint_ns{0}, close_ns{0}, sync_ns{0}, sync_calls{0};
+    uint64_t now() const {
+        return enabled ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()) : 0;
+    }
+    void add(std::atomic<uint64_t> &counter,uint64_t begin) const {
+        if(enabled)counter.fetch_add(now()-begin,std::memory_order_relaxed);
+    }
+};
 struct OutputFingerprintRegistry {
     struct Container {
         std::filesystem::path path;
@@ -17,6 +31,10 @@ struct OutputFingerprintRegistry {
         std::mutex mutex;
     };
     struct State {
+        std::shared_ptr<OutputWriteTrace> trace;
+        std::shared_ptr<BlockSinkFactory> output_store;
+        std::unique_ptr<BlockSink> sink;
+        std::shared_ptr<const ManagedBuffer> payload;
         FingerprintStream stream;
         uint64_t bytes = 0, offset = 0;
         std::vector<FileSegment> segments;
@@ -42,12 +60,17 @@ public:
                duckdb::unique_ptr<duckdb::FileHandle> file, std::shared_ptr<State> value)
             : FileHandle(fs,path,flags), inner(std::move(file)), state(std::move(value)) {}
         void Close() override {
-            if (!inner) return;
+            if (!inner && !state->sink) return;
             try {
-                inner->Close(); inner.reset();
+                const auto closed_begin=state->trace->now();
+                if(inner){inner->Close(); inner.reset();}
+                state->trace->add(state->trace->close_ns,closed_begin);
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (!state->aborted) {
+                    if(state->sink){state->payload=state->sink->seal();state->sink.reset();}
+                    const auto hash_begin=state->trace->now();
                     state->receipt = state->stream.finish();
+                    state->trace->add(state->trace->fingerprint_ns,hash_begin);
                 }
             } catch (...) {
                 { std::lock_guard<std::mutex> lock(state->mutex); state->aborted = true; }
@@ -55,10 +78,10 @@ public:
             }
         }
         ~Handle() override {
-            if (inner) {
+            if (inner || state->sink) {
                 { std::lock_guard<std::mutex> lock(state->mutex); state->aborted = true; }
                 state->changed.notify_all();
-                try { inner->AbortWrite(); } catch (...) {}
+                try { if(inner)inner->AbortWrite();state->sink.reset(); } catch (...) {}
             }
         }
     };
@@ -85,6 +108,11 @@ public:
             if (state->opened) throw std::runtime_error("output fingerprint file reopened");
             state->opened = true;
         }
+        if(state->output_store) {
+            state->sink=state->output_store->create(path);
+            if(!state->sink)throw std::runtime_error("Shuffle output store returned no sink");
+            return duckdb::make_uniq<Handle>(*this,path,flags,nullptr,state);
+        }
         if(state->container) {
             auto &container=*state->container;std::lock_guard<std::mutex> lock(container.mutex);
             if(!container.opened && local_->FileExists(container.path.string(),opener))
@@ -105,6 +133,7 @@ public:
         if (bytes<0) throw std::runtime_error("invalid output fingerprint write length");
         try {
             {
+                const auto wait_begin=state.trace->now();
                 std::unique_lock<std::mutex> lock(state.mutex);
                 // DuckDB's CONCURRENT_SEQUENTIAL queue materializes contiguous
                 // requests. Admit/hash them in logical order, then let their
@@ -116,6 +145,7 @@ public:
                 state.check_cancelled();
                 if (state.aborted || offset!=state.bytes)
                     throw std::runtime_error("invalid output fingerprint write offset");
+                state.trace->add(state.trace->ordered_wait_ns,wait_begin);
                 uint64_t physical=0;
                 if(state.container) {
                     auto &container=*state.container;std::lock_guard<std::mutex> guard(container.mutex);
@@ -131,13 +161,28 @@ public:
                     }
                     container.bytes+=static_cast<uint64_t>(bytes);
                 }
-                if(state.container)local_->Write(*handle.inner,data,bytes,physical);
+                if(state.sink)state.sink->append(data,static_cast<uint64_t>(bytes));
+                else if(state.container) {
+                    const auto io_begin=state.trace->now();
+                    local_->Write(*handle.inner,data,bytes,physical);
+                    state.trace->add(state.trace->write_ns,io_begin);
+                }
+                const auto hash_begin=state.trace->now();
                 state.stream.append(data,static_cast<size_t>(bytes));
+                state.trace->add(state.trace->fingerprint_ns,hash_begin);
                 state.bytes+=static_cast<uint64_t>(bytes);
             }
             state.changed.notify_all();
             if(state.offset>uint64_t(INT64_MAX) || offset>uint64_t(INT64_MAX)-state.offset || uint64_t(bytes)>uint64_t(INT64_MAX)-state.offset-offset)throw std::runtime_error("Shuffle segment size overflow");
-            if(!state.container)local_->Write(*handle.inner,data,bytes,state.offset+offset);
+            if(!state.output_store && !state.container) {
+                const auto io_begin=state.trace->now();
+                local_->Write(*handle.inner,data,bytes,state.offset+offset);
+                state.trace->add(state.trace->write_ns,io_begin);
+            }
+            if(state.trace->enabled) {
+                state.trace->write_calls.fetch_add(1,std::memory_order_relaxed);
+                state.trace->write_bytes.fetch_add(static_cast<uint64_t>(bytes),std::memory_order_relaxed);
+            }
         } catch (...) {
             { std::lock_guard<std::mutex> lock(state.mutex); state.aborted=true; }
             state.changed.notify_all();throw;
@@ -146,17 +191,25 @@ public:
     duckdb::FileWriteMode GetWriteMode(duckdb::FileHandle &) override { return duckdb::FileWriteMode::CONCURRENT_SEQUENTIAL; }
     int64_t GetFileSize(duckdb::FileHandle &file) override {
         auto &handle=file.Cast<Handle>();
-        if(!handle.state->container)return handle.inner->GetFileSize();
+        if(!handle.state->container && !handle.state->output_store)return handle.inner->GetFileSize();
         std::lock_guard<std::mutex> lock(handle.state->mutex);return handle.state->bytes;
     }
     duckdb::timestamp_t GetLastModifiedTime(duckdb::FileHandle &file) override {
-        return local_->GetLastModifiedTime(*file.Cast<Handle>().inner);
+        auto &handle=file.Cast<Handle>();
+        return handle.inner?local_->GetLastModifiedTime(*handle.inner):duckdb::timestamp_t(0);
     }
     duckdb::FileType GetFileType(duckdb::FileHandle &file) override {
-        return local_->GetFileType(*file.Cast<Handle>().inner);
+        auto &handle=file.Cast<Handle>();
+        return handle.inner?local_->GetFileType(*handle.inner):duckdb::FileType::FILE_TYPE_REGULAR;
     }
     duckdb::FileMetadata Stats(duckdb::FileHandle &file) override {
-        auto &handle=file.Cast<Handle>();auto result=local_->Stats(*handle.inner);
+        auto &handle=file.Cast<Handle>();
+        if(handle.state->output_store) {
+            std::lock_guard<std::mutex> lock(handle.state->mutex);
+            duckdb::FileMetadata value;value.file_size=static_cast<int64_t>(handle.state->bytes);
+            value.file_type=duckdb::FileType::FILE_TYPE_REGULAR;value.last_modification_time=duckdb::timestamp_t(0);return value;
+        }
+        auto result=local_->Stats(*handle.inner);
         if(handle.state->container) {std::lock_guard<std::mutex> lock(handle.state->mutex);result.file_size=handle.state->bytes;}
         return result;
     }
@@ -164,6 +217,12 @@ public:
         duckdb::optional_ptr<duckdb::FileOpener> opener = nullptr) override {
         {std::lock_guard<std::mutex> lock(registry_->mutex);
             const auto found=registry_->states.find(file.path);
+            if(found!=registry_->states.end() && found->second->output_store) {
+                auto &state=*found->second;std::lock_guard<std::mutex> guard(state.mutex);
+                if(!state.opened)return duckdb::nullopt;
+                duckdb::FileMetadata value;value.file_size=static_cast<int64_t>(state.bytes);
+                value.file_type=duckdb::FileType::FILE_TYPE_REGULAR;value.last_modification_time=duckdb::timestamp_t(0);return value;
+            }
             if(found!=registry_->states.end() && found->second->container) {
                 auto &state=*found->second;
                 std::lock_guard<std::mutex> guard(state.mutex);
@@ -179,7 +238,12 @@ public:
         std::lock_guard<std::mutex> lock(state.mutex);return state.bytes;
     }
     bool OnDiskFile(duckdb::FileHandle &) override { return true; }
-    void FileSync(duckdb::FileHandle &file) override { file.Cast<Handle>().inner->Sync(); }
+    void FileSync(duckdb::FileHandle &file) override {
+        auto &handle=file.Cast<Handle>();const auto begin=handle.state->trace->now();
+        if(!handle.inner)throw std::runtime_error("memory Shuffle output has no durable sync capability");
+        handle.inner->Sync();handle.state->trace->add(handle.state->trace->sync_ns,begin);
+        if(handle.state->trace->enabled)handle.state->trace->sync_calls.fetch_add(1,std::memory_order_relaxed);
+    }
     void AbortFileWrite(duckdb::FileHandle &file) override {
         auto &handle = file.Cast<Handle>();
         { std::lock_guard<std::mutex> lock(handle.state->mutex); handle.state->aborted = true; }
@@ -189,7 +253,7 @@ public:
     bool FileExists(const std::string &path, duckdb::optional_ptr<duckdb::FileOpener> opener = nullptr) override {
         {std::lock_guard<std::mutex> lock(registry_->mutex);
             const auto state=registry_->states.find(path);
-            if(state!=registry_->states.end() && state->second->container) {
+            if(state!=registry_->states.end() && (state->second->container || state->second->output_store)) {
                 std::lock_guard<std::mutex> guard(state->second->mutex);return state->second->opened;
             }}
         return local_->FileExists(path,opener);
@@ -200,17 +264,19 @@ private:
 };
 struct OutputFingerprintRegistration {
     std::shared_ptr<OutputFingerprintRegistry> registry;
+    std::shared_ptr<OutputWriteTrace> trace=std::make_shared<OutputWriteTrace>();
     std::map<std::string,std::shared_ptr<OutputFingerprintRegistry::State>> states;
     OutputFingerprintRegistration(std::shared_ptr<OutputFingerprintRegistry> value,
                                   const std::vector<std::filesystem::path> &paths, std::function<void()> check,
-                                  const std::optional<std::filesystem::path> &container = {}) : registry(std::move(value)) {
+                                  const std::optional<std::filesystem::path> &container = {},
+                                  std::shared_ptr<BlockSinkFactory> output_store = {}) : registry(std::move(value)) {
         std::shared_ptr<OutputFingerprintRegistry::Container> backing;
         if(container) {backing=std::make_shared<OutputFingerprintRegistry::Container>();backing->path=*container;}
         for (const auto &path : paths) {
             if (!states.emplace(path.string(),std::make_shared<OutputFingerprintRegistry::State>()).second)
                 throw std::invalid_argument("duplicate output fingerprint path");
         }
-        for (const auto &entry : states) {entry.second->check_cancelled=check;entry.second->container=backing;}
+        for (const auto &entry : states) {entry.second->check_cancelled=check;entry.second->container=backing;entry.second->trace=trace;entry.second->output_store=output_store;}
         std::lock_guard<std::mutex> lock(registry->mutex);
         for (const auto &entry : states) if (registry->states.count(entry.first))
             throw std::runtime_error("output fingerprint path already active");
@@ -226,6 +292,10 @@ struct OutputFingerprintRegistration {
     ~OutputFingerprintRegistration() {
         std::lock_guard<std::mutex> lock(registry->mutex);
         for (const auto &entry : states) registry->states.erase(entry.first);
+    }
+    std::shared_ptr<const ManagedBuffer> buffer(const std::filesystem::path &path) const {
+        auto &state=*states.at(path.string());std::lock_guard<std::mutex> lock(state.mutex);
+        return state.payload;
     }
     std::pair<std::filesystem::path,uint64_t> location(const std::filesystem::path &path) const {
         const auto &state=*states.at(path.string());

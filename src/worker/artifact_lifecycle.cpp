@@ -39,6 +39,11 @@ std::vector<std::string> ArtifactLifecycle::output_hashes(const MetadataRead &re
             require(block.sha256==fingerprint_bytes("").sha256,"invalid empty Shuffle receipt");
             hashes.push_back(block.sha256);continue;
         }
+        if(block.buffer) {
+            require(block.file.empty() && block.buffer->size()==file.bytes && block.bytes==file.bytes &&
+                block.sha256.size()==64,"invalid managed output receipt");
+            hashes.push_back(block.sha256);continue;
+        }
         require(fs::is_regular_file(fs::symlink_status(block.file)) &&
             (block.segments ? validate_file_segments(*block.segments,fs::file_size(block.file))==file.bytes :
             (fs::file_size(block.file)>=block.offset+block.bytes &&
@@ -56,7 +61,7 @@ void ArtifactLifecycle::publish_locked(const std::string &key,const Record &reco
         auto &file = result.outputs[i];
         const auto object = key + output_suffix(file.port, file.partition);
         if(!empty_shuffle_output(spec,file))artifacts.push_back({object, blocks[i].file, blocks[i].offset,
-            blocks[i].segmented ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256,blocks[i].segments});
+            (blocks[i].buffer || blocks[i].segmented) ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256,blocks[i].segments,blocks[i].buffer});
         file.path = fs::path("/objects") / object;
     }
     if(!artifacts.empty())transport_.publish_segments(artifacts);
@@ -69,7 +74,8 @@ bool ArtifactLifecycle::remove_locked(const std::string &key,Record &record,bool
     if (!record) return true;
     if(whole_task) {
         record->result_.reset();
-        std::vector<MaterializedShuffleBlock>{}.swap(record->output_blocks_);
+        auto blocks=std::move(record->output_blocks_);
+        cleanup.run([&] {blocks.clear();return true;});
     }
     const auto folder=tasks_/key;
     const auto path=whole_task?folder:folder/"inputs";

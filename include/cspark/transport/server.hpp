@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/common/file_segments.hpp"
+#include "cspark/common/managed_buffer.hpp"
 #include "cspark/common/log_context.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <filesystem>
@@ -19,6 +20,7 @@ struct LocalArtifact {
     std::shared_ptr<void> hold; // Server must outlive this read lease.
     std::string sha256; // Optional receipt of a closed immutable published segment.
     FileSegmentList segments;
+    std::shared_ptr<const ManagedBuffer> buffer; // Optional immutable residency; no file required.
 };
 struct ConnectionStats {
     uint64_t requests = 0;
@@ -40,6 +42,7 @@ struct ArtifactPublication {
     std::shared_ptr<const LogContext> log_context = {};
     std::string sha256; // Caller owns the completed immutable payload and its receipt.
     FileSegmentList segments;
+    std::shared_ptr<const ManagedBuffer> buffer; // Optional immutable residency; no file required.
 };
 class NetworkServer {
 public:
@@ -62,6 +65,9 @@ public:
     // Validate and register all files atomically against readers and revocation.
     // Failure preserves existing registrations and exposes none of this batch.
     void publish_segments(const std::vector<ArtifactPublication> &files);
+    // The same atomic publication/revocation contract as file artifacts.
+    void publish_buffer(const std::string &key, std::shared_ptr<const ManagedBuffer> buffer,
+                        std::string sha256 = {}, std::shared_ptr<const LogContext> log_context = {});
     void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.

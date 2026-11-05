@@ -140,7 +140,7 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
         const auto check=[&] {source_pin->check_cancelled();};
         auto local=transport_.acquire_local_artifact(task+output_suffix(file.port,file.partition),file.bytes,check);
         if(local && !local->sha256.empty()) {
-            require(local->file==block.file && local->offset==block.offset && local->bytes==block.bytes &&
+            require(local->buffer==block.buffer && local->file==block.file && local->offset==block.offset && local->bytes==block.bytes &&
                 same_segments(local->segments,block.segments),"retained result receipt layout differs");
             fingerprint={local->bytes,local->sha256};
         } else {
@@ -163,7 +163,7 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
         held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
         return key;
     }
-    const auto storage_bytes = block.segmented ? file.bytes : fs::file_size(source);
+    const auto storage_bytes = (block.buffer || block.segmented) ? file.bytes : fs::file_size(source);
     require(retained_results_.size()<4096 && storage_bytes<=retained_limit_-retained_bytes_,"retained result capacity exhausted");
     const auto path=directory_/(key+".parquet");
     require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
@@ -173,21 +173,23 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     retained_bytes_+=storage_bytes;
     bool linked=false;
     try {
-        if(block.segmented) {
+        if(block.buffer || block.segmented) {
             worker_detail::CleanupClaim cleanup(lock,cleanup_mutex_);
             require(bool(cleanup),"result publication cleanup busy; retry");
             linked=true; // Own a partially written file on every failure path.
             cleanup.run([&] {
                 std::ifstream input(source,std::ios::binary);
                 std::ofstream output(path,std::ios::binary|std::ios::trunc);
-                require(bool(input) && bool(output),"cannot extract retained result segment");
+                require((block.buffer || bool(input)) && bool(output),"cannot extract retained result segment");
                 std::array<char,65536> buffer;
                 const auto copy=[&](uint64_t physical,uint64_t remaining,uint64_t) {
-                    input.seekg(static_cast<std::streamoff>(physical));
+                    if(!block.buffer)input.seekg(static_cast<std::streamoff>(physical));
                     while(remaining) {
                         source_pin->check_cancelled();
                         const auto count=static_cast<std::streamsize>(std::min<uint64_t>(remaining,buffer.size()));
-                        input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");
+                        if(block.buffer)block.buffer->read(physical,buffer.data(),static_cast<uint64_t>(count));
+                        else {input.read(buffer.data(),count);require(input.gcount()==count,"short retained segment");}
+                        physical+=static_cast<uint64_t>(count);
                         output.write(buffer.data(),count);require(bool(output),"cannot write retained segment");remaining-=count;
                     }
                 };

@@ -288,6 +288,12 @@ python3 scripts/run_tests.py --nightly
 
 原始本轮结果保存在 `cspark-single-round.json`；`nightly.html` 与 `cspark-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 cspark、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`cspark-single-round-report.json` 保存带来源的汇总，注明本次 cspark 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-cspark-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
+### 选定 SQL 的 RPC trace 诊断
+
+`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热；只运行选定 SQL 及其同文件 DuckDB oracle，不启动 Spark、不要求 Spark 历史基线、不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
+
+保持 nightly 的固定数据、资源、锁、所有权和清理边界，在 control/PG 及双 Worker 启用现有 `CSPARK_QUERY_TRACE=1`。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
+
 ### Nightly 报告固定格式与计数口径
 
 结论摘要保持简洁：表前用一行文字列出 cspark / Spark 各自执行成功和失败数，以及 cspark 与 oracle 相同数；只保留一张 65/91/99 固定集合汇总表，列为 SQL 集合、cspark 秒、Spark SQL 秒、cspark / Spark、执行失败（cspark / Spark）、双引擎结果一致、oracle 相同（cspark / Spark）。不另设宽功能汇总表或错误汇总表。逐条功能明细默认折叠，分别保留两引擎执行状态、cspark oracle 与双引擎比较状态；cspark 和 Spark 均须使用保存的原始结果独立比较同一 oracle，不从双引擎一致推断正确。比较记录分别为 `oracle_checks` 与 `spark_oracle_checks`，报告按 cspark / Spark 显示两边 oracle 相同数。基本信息与测试过程默认折叠。历史报告复用同一展示模板；更新展示不修改已归档的原始记录或补造缺失校验，旧记录没有 Spark oracle 证据时显示“—”。
@@ -319,3 +325,9 @@ Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一�
 `--prepare-only` 成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 指定准备目录；逐文件核对构建输入、发布文件和 Spark 驱动摘要。单独的执行/只读预检命令仍在制品不合格时停止并提示准备命令，不在阶段内部隐式编译。自动串联是代理的职责，不在脚本中另建一套构建逻辑。用户显式指定准备目录，或只要求预检、只测试、不构建时，按该范围执行，不能自动换目录或补建；已有活动测试与构建不接管或停止。
 
 运行从初始化阶段就输出 `nightly.html` 状态报告，每 60 秒刷新 `state.json` 与终端状态，并输出报告路径；等待时显示正在等待的引擎轮次或 oracle 阶段，失败时留下失败状态页。成功后最终报告替换状态页并输出实际成功数，始终不自动归档。终端周期输出不会自行向聊天发消息，聊天代理必须保持执行回合，持续等待工具会话直至结束，约每分钟主动同步；不得启动后台命令后结束回合。到终态后主动展示本次报告链接、功能/性能结论及清理异常。
+
+trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle-disk-bytes N`（0..INT64_MAX），只允许`--tpcds-trace`，不能污染标准nightly。预算写入每次`nightly-config.json`并显式传给双Worker；内存0是旧文件基线，磁盘预算只用于受管store。固定制品及资源，先预热，随后交替两配置并保留所有轮次；每个trace命令仍只执行指定SQL一次，不能把单次差异当稳定收益。SF10结果及同文件oracle保持原合同。
+
+`shuffle_format_experiment`是本地隔离的格式对照：同一128MiB输出内存store、磁盘预算0、同一RPC及接收文件、固定DuckDB2.0.0，比较Parquet与原生DataChunk序列化后直接扫描。两类120,000行数据，各一对预热及四对交替样本；记录生产编码、传输、SQL消费和总时间，另用完整EXCEPT ALL双向验证行袋。它不注册生产格式协议、不执行TPC-DS，也不证明任意类型/聚合状态或生产容量。通过统一入口 `python3 scripts/run_tests.py --tests shuffle_format_experiment --list` 选择和执行；原始`FORMAT_SAMPLE`保留在CTest日志内。
+
+trace模式在既有主机锁上最多等待600秒，等待中持续显示状态，取得锁前不部署或启动SQL；trace执行的端口/环境预检在取锁后完成，防止把合法锁持有者的端口判作环境故障。只读--check-only不取锁，仍报告检查当时的环境。标准nightly仍对锁占用立即失败。预检与取锁之间若被其他任务抢占，等待同一把锁，不接管或清理其他任务的容器。取消/异常仍沿原锁进程关闭和清理路径退出。
