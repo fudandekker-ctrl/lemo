@@ -462,6 +462,14 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 参考源码：[Spark Dependency](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala)、[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[ShufflePartitionSpec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala)、[DuckDB LogicalPlanStatement](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/parser/statement/logical_plan_statement.hpp)、[逻辑计划绑定](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/binder/statement/bind_logical_plan.cpp)、[ClientContext](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/client_context.cpp)、[PendingQueryResult](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/pending_query_result.cpp)。
 
+<a id="shuffle-prefetch-thread-creation"></a>
+## Task 内存输入预取的线程创建成本
+
+- 分类：静态风险（性能/资源）；状态：线程创建结构成本已静态确认，实际性能影响尚未测量；基线 `491ef3c7`，主 owner 为 Worker Shuffle 输入准备。
+- 生产路径：[WorkerServer::execute](../../src/worker/server.cpp) 将非本地、非广播且取得内存接收额度的去重输入交给 [ShufflePrefetch](../../src/worker/shuffle_io.cpp)。非空请求组创建一条 loader，内部 fetch_many 再创建 min(4,R) 条下载线程并 join；R 为该组请求数。正常创建成功时每个该类 Task 新建 1+min(4,R) 条线程，R=1 也有两条；连续 N 个单请求 Task 累计 2N 次创建，不代表并发线程数。全局/owner 读取许可在下载线程内等待，限制活动传输，不复用线程或直接限制等待许可的线程。
+- 反证与边界：空组不创建 loader；本地借读、物理输入去重、广播缓存和内存准入不足转磁盘均限制适用范围。成功完成、取消及异常退出有 join，不能据此认定线程泄漏或无界线程；执行槽位及内存准入还有间接限制。并发预取可能抵消创建成本，不能仅因新建线程就判为瓶颈，也不包含 DuckDB、磁盘窗口或 RPC 内部线程的完整成本。
+- 最小下一步：通过正式 runner 固定输入字节和正确结果，对单远端小块连续短 Task 与多输入 Task 分别观测创建次数、准备时间、CPU 和端到端时间，区分预取收益与创建回收成本；再决定是否值得复用执行资源。已读 execution_shuffle_contracts 的多输入完成、失败身份与摘要校验断言，未运行，无短 Task 吞吐或线程成本证据；本项不授权线程池实现或变更许可/取消合同。
+
 ## 通用 RPC 连接生命周期
 
 内部通信统一使用 gRPC：控制消息为 unary RPC，来源、Shuffle 和结果文件为流式 RPC。角色身份、消息版本与提交权威保持；控制与文件读取使用独立有界工作池和 channel。连接、多路复用及流控由框架负责，业务暂存预算和 reader 排空仍由所有者管理。具体 deadline、fork 和停止规则见[transport契约](../reference/protocols/transport.md)。
