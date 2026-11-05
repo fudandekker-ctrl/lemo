@@ -36,7 +36,6 @@
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |
 | 多查询候选重建成本 | [master 调度](../design/master.md#offer-candidate-rebuild) |
 | Shuffle 读许可公平性 | [Shuffle](../design/distributed-execution.md#shuffle-read-fairness) |
-| 首次独立结果保留重扫摘要 | [结果交接](../design/distributed-execution.md#result-retention-fingerprint) |
 | 大 OFFSET 候选规模 | [物理规划](../design/physical-plan.md#topn-offset-amplification) |
 
 其他未逐项复核的问题仍见 [master 分配路径](../design/master.md#分配路径问题与验证边界)、[Worker 执行路径](../design/worker.md#执行路径问题与待验证项)和 [Shuffle 问题](../design/distributed-execution.md#shuffle-代码问题与待验证项)；此表不代表全仓库存。
