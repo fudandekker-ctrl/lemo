@@ -377,6 +377,9 @@ bool builtin_bigint_add(const d::Expression &expression) {
             [](const auto &field) { return d::Identifier(field.name) == d::Identifier("file_row_number"); });
         const auto add_occurrence = [&](const std::string &location) {
             p::SourceRange range{location, {}};
+            const auto file_stats = fixed.file_statistics.find(location);
+            if (file_stats != fixed.file_statistics.end() && file_stats->second.data_bytes_known)
+                range.file_bytes = file_stats->second.data_bytes;
             const auto groups = fixed.file_row_groups.find(location);
             if (groups != fixed.file_row_groups.end()) {
                 const auto stats = fixed.file_statistics.find(location);

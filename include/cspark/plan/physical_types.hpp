@@ -191,6 +191,7 @@ struct SourceRange {
     std::string location;
     std::optional<ReadRange> rows;
     std::vector<SourceRowGroup> row_groups = {}; // Fixed footer facts; not an execution/read directive.
+    std::optional<uint64_t> file_bytes = {}; // Known stored file size, never decoded execution memory.
 };
 struct FixedSource {
     SourceId id;

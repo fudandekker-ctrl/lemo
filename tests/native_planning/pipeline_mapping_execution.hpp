@@ -218,6 +218,83 @@ void verify_composite_window_execution(const fs::path &root,WorkerServer &first,
     }
 }
 
+void verify_small_file_packing_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
+    std::vector<fs::path> files;
+    for(unsigned n=0;n<4;++n) {
+        const auto file=root/("small-pack-"+std::to_string(n)+".parquet");files.push_back(file);
+        db.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE i%7 END::BIGINT k,CASE WHEN i%9=0 THEN NULL ELSE i END::BIGINT v,"
+            "CAST(i AS DECIMAL(38,0)) w FROM range("+std::to_string(n==3?0:150+n*31)+") t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    }
+    const auto a=files[0],b=files[1];files.push_back(a);files.push_back(b);
+    const auto right=root/"small-pack-right.parquet";
+    db.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(3) t(i)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+    const auto table=discover_parquet_table(files);
+    TableCatalog tables{{"packed",table},{"right",discover_parquet_table({right})}};
+    std::string input="(";
+    for(size_t i=0;i<files.size();++i){if(i)input+=" UNION ALL ";input+="SELECT * FROM read_parquet("+sql_string(files[i].string())+")";}
+    input+=")";
+    for(unsigned mode=0;mode<4;++mode)for(bool split:{false,true})for(bool pack:{false,true}) {
+        auto query=mode==3?test::join_query_fixture(tables,"packed","right"):test::scan_query_fixture("packed",table);
+        auto &block=query.native_blocks[0];std::string expected="SELECT * FROM "+input;
+        if(mode==1) {
+            block.filter=comparison_expression("<",test::query_column(query,1,"k"),integer_expression(3));
+            test::query_outputs(query,{{"v",test::query_column(query,1,"v")},{"k",test::query_column(query,1,"k")}});
+            expected="SELECT v,k FROM "+input+" WHERE k<3";
+        }
+        if(mode==2) {
+            block.aggregation=true;block.groups={test::query_column(query,1,"k")};block.aggregates={{"count_star",{}, {},false,{}}};
+            test::query_outputs(query,{{"k",block.groups[0]},{"n",test::aggregate_reference({},1,false)}});
+            expected="SELECT k,count(*) FROM "+input+" GROUP BY k";
+        }
+        if(mode==3)expected="SELECT a.k,a.v,a.w FROM "+input+" a JOIN read_parquet("+sql_string(right.string())+") b ON a.k=b.k";
+        NativePlanningOptions options;options.source_row_group_splitting=split;options.source_small_file_packing=pack;
+        options.source_partition_bytes=32768;options.source_file_open_cost_bytes=4096;options.join_strategy=JoinStrategy::Shuffle;
+        const auto plan=compile_native_query(query,tables,3,options);
+        size_t tasks=0,occurrences=0,max_files=0;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks) {
+            size_t count=0;
+            for(const auto &in:task.inputs)if(!in.producer && std::any_of(files.begin(),files.end(),[&](const auto &f){return in.uri=="file://"+f.string();})) {
+                ++count;check(!in.range,"packing small complete files invented row ranges");
+            }
+            if(!count)continue;++tasks;occurrences+=count;max_files=std::max(max_files,count);
+            const auto request=plan_task_spec(plan,stage,task,{"pack-proof",stage.id,task.id,0},root/"pack-task");
+            const auto roundtrip=decode_task_spec(encode_task_spec(request));
+            const auto retry=plan_task_spec(plan,stage,task,{"pack-proof",stage.id,task.id,1},root/"pack-retry");
+            check(roundtrip.inputs.size()==request.inputs.size() && retry.inputs.size()==request.inputs.size(),"packed Task input list changed size");
+            for(size_t i=0;i<request.inputs.size();++i)
+                check(roundtrip.inputs[i].uri==request.inputs[i].uri && retry.inputs[i].uri==request.inputs[i].uri,
+                    "packed occurrence identity/order changed in wire or retry");
+        }
+        check(occurrences==files.size() && (pack?(tasks<files.size() && max_files>1):tasks==files.size()),
+            "small-file packing lost multiplicity or did not change Task grouping");
+        const auto name="small-pack-"+std::to_string(mode)+(split?"-split":"-whole")+(pack?"-on":"-off");
+        const auto saved=decode_plan(encode_plan(plan,name),name);
+        test::RegisteredCoordinator coordinator(root/name,{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(saved).string())+")");
+        auto oracle=rows(db,expected);std::sort(actual.begin(),actual.end());std::sort(oracle.begin(),oracle.end());
+        check(actual==oracle,"small-file packing changed full result bag, NULLs, empty-file or duplicate semantics");
+        if(mode==0)check(actual.size()==table.statistics->rows,"packed scan changed independently fixed occurrence row count");
+    }
+    // Missing sizes stay independent; absence of a row count does not forbid known-size whole-file packing.
+    auto unknown=table;unknown.file_statistics.erase(files[2].string());
+    auto plan=compile_native_query(test::scan_query_fixture("packed",unknown),{{"packed",unknown}},3);
+    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+        if(!in.producer && in.uri=="file://"+files[2].string())check(task.inputs.size()==1,"unknown-size file joined a pack");
+    auto no_count=table;for(auto &entry:no_count.file_statistics)entry.second.rows_known=false;
+    plan=compile_native_query(test::scan_query_fixture("packed",no_count),{{"packed",no_count}},3);
+    size_t packed_tasks=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)if(!task.inputs.empty() && !task.inputs[0].producer)++packed_tasks;
+    check(packed_tasks>=2 && packed_tasks<files.size(),"known-size whole files lost packing or the leaf parallelism reference");
+    // Packing must not let the native multi-file reader widen a later file's Schema.
+    const auto bad=root/"small-pack-schema-mismatch.parquet";
+    db.query("COPY (SELECT 1::BIGINT k,'wrong'::VARCHAR v,1::DECIMAL(38,0) w) TO "+sql_string(bad.string())+" (FORMAT PARQUET)");
+    auto incompatible=table;const auto bad_facts=discover_parquet_table({bad});
+    incompatible.files.push_back(bad);incompatible.file_statistics.emplace(bad.string(),bad_facts.file_statistics.at(bad.string()));
+    const auto invalid=compile_native_query(test::scan_query_fixture("packed",incompatible),{{"packed",incompatible}},3);
+    test::RegisteredCoordinator coordinator(root/"small-pack-schema-rejection",{first.endpoint(),second.endpoint()});
+    bool rejected=false;try{(void)coordinator.execute(invalid);}catch(const std::exception &){rejected=true;}
+    check(rejected,"packed later file with mismatched Schema was accepted");
+}
+
 void verify_source_split_combination_budgets() {
     // Pure planning fixture: metadata is fixed input, so this never opens the named file.
     TableDefinition table({"/fixed/source-split-budget.parquet"},{{1,"k",{},true},{2,"v",{},true}});
@@ -326,6 +403,7 @@ void verify_row_group_source_execution(const fs::path &root,WorkerServer &first,
 void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
+    verify_small_file_packing_execution(root,first,second,db);
     verify_source_split_combination_budgets();
     verify_row_group_source_execution(root,first,second,db);
     verify_composite_window_execution(root,first,second,db);

@@ -4,19 +4,21 @@
 
 ## 数据流与接口
 
-生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区。默认启用固定 Parquet row group 分片：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，master 的 `parquet_source_partitions` 将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，沿现有 SourceSplitProvider、RDD、Stage/Task 展开。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
+生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区。默认启用固定 Parquet row group 分片和已知大小整文件打包：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，master 的 `parquet_source_partitions` 将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，然后 `pack_source_partitions` 对同一Source中大小已知的完整文件按大小稳定降序、Next Fit Decreasing装箱，再沿现有 SourceSplitProvider、RDD、Stage/Task 展开。`SourceRange.file_bytes`只来自已有固定文件存储大小；未知不置零，也不以解码内存或行数推导文件大小。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
 
-`NativePlanningOptions.source_row_group_splitting=false` 独立关闭该策略，使用 `fixed_source_partitions` 的每 occurrence 整文件方案；`source_partition_bytes` 为正字节目标，默认128MiB。单个 row group 不可分，即使超过目标也完整读取。没有足够元信息、零行文件、真实列名与辅助 `file_row_number` 冲突、或切分超出10000分区预算时保留整文件。组合图在Stage展开前还按未融合依赖保守预检100000引用预算；Union/Cartesian分区域及总RDD分区容量超限用明确的容量异常报告。只有本次确实增加来源分片且遭遇容量拒绝，编译入口才关闭该策略重建整文件计划；合同/元信息/绑定错误和运行时异常不触发此回退。缺失元信息不伪造行数；已提供但错误的元信息不能静默回退。该开关和目标目前属于编译选项，尚无独立 CLI/GUC 配置。
+`NativePlanningOptions.source_row_group_splitting=false` 独立关闭行组拆分；`source_small_file_packing=false` 独立关闭整文件打包。两项都关闭时使用 `fixed_source_partitions` 的每 occurrence 整文件方案；`source_partition_bytes` 为正字节目标，默认128MiB。单个 row group 不可分，即使超过目标也完整读取。没有足够元信息、零行文件、真实列名与辅助 `file_row_number` 冲突、或切分超出10000分区预算时保留整文件。组合图在Stage展开前还按未融合依赖保守预检100000引用预算；Union/Cartesian分区域及总RDD分区容量超限用明确的容量异常报告。只有本次确实改变来源分组（包括减少Task或改变occurrence映射）且遭遇容量拒绝，编译入口才关闭两项策略重建逐文件计划；合同/元信息/绑定错误和运行时异常不触发此回退。缺失元信息不伪造行数；已提供但错误的元信息不能静默回退。这些开关和目标目前属于编译选项，尚无独立 CLI/GUC 配置。
+
+整文件打包以 `source_file_open_cost_bytes`（默认4MiB，可为0）计入每次打开的规划成本。 用可打包的已知大小整文件之 `(file_bytes + open_cost)` 总量除以现有查询分区数，取得叶子并行度参考；有效打包目标为 `min(source_partition_bytes, max(open_cost, bytes_per_partition, 1))`。这是Spark maxSplitBytes的兼容适配，不另建Worker资源账本，不保证恰好生成该数量Task。未知大小/已有范围不参与该总量，累加溢出时保留显式最大目标而不编造总量。行组拆分继续使用自己的显式最大目标，不在本次引入统一资源择优。与固定Spark一样，装入前比较当前已计成本加下一文件大小，装入后再计该文件打开成本，所以最后一次打开成本允许使组略超目标；文件本身不可任意截断。累加用饱和与溢出标记防止绕回。重复URI按独立occurrence保留；未知大小、超目标完整文件以及已有显式/行组范围均保持独立，不与其他文件混装。大小已知但行数未知仍可按整文件打包；行范围拆分仍须可信行数。输入和输出都按原SourceSlice覆盖校验，不能漏读、重复消费或混入其他来源。
 
 固定范围编码和 Worker 读取继续沿 [Task25](protocols/task.md#task-v25-原生文件行范围)。每个范围是单物理文件内零起始半开行号；Worker 的原生 `file_row_number` 过滤投影移除辅助列，DuckDB 负责页组裁剪。master 在展开前核对完整、无重叠覆盖和 row group 边界；已冻结的文件 occurrence、范围随计划保存和 Attempt 重派发沿用，重复文件不能去重。来源仍须遵守不可变与保留合同，范围不是对象摘要。测试中的 Attempt 请求一致性不等于已经覆盖全部故障恢复交错。
 
-本次不将不同文件装入同一分区，不处理小文件打包，也不采用 Spark 通用字节截断或另加文件读取代理。空来源保留一个有 Schema 的空分区；实际零行 Parquet 文件仍有一个整文件读取分区。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI；master 不提供输入文件下载或补传。可用的固定元信息可来自相应来源适配；未取得元信息的远端来源仍为整文件，不能据本地测试宣称已验证各远端存储故障路径。
+小文件打包只合并固定输入列表，不合并物理文件、创建临时输入文件或增加Task I/O编码。Worker继续使用原生多文件Parquet reader并逐文件核对物理Schema；不借第一文件类型静默转换后续文件。Task、原生region、端口和输出合同不变。不采用 Spark 通用字节截断或另加文件读取代理。空来源保留一个有 Schema 的空分区；实际零行 Parquet 文件仍作为整文件occurrence消费，可按已知大小加入打包。业务来源统一交付 Worker 可读的 file:///、S3 或 HDFS URI；master 不提供输入文件下载或补传。可用的固定元信息可来自相应来源适配；未取得元信息的远端来源仍为整文件，不能据本地测试宣称已验证各远端存储故障路径。
 
 ### 固定上游依据与差异
 
-检查 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [`PartitionedFileUtil.splitFiles`](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/PartitionedFileUtil.scala)、`FilePartition.getFilePartitions/maxSplitBytes`、`FileScanRDD.compute` 及 `FileSourceStrategySuite` 的大文件切分、不可切分和多文件分区断言。采用固定分片交给普通Task执行、在合法边界拆分及无可切分依据时保守整文件的机制；不迁移 Hadoop 文件系统、字节分片、位置偏好、小文件打包或资源择优公式。
+检查 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [`PartitionedFileUtil.splitFiles`](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/PartitionedFileUtil.scala)、`FilePartition.getFilePartitions/maxSplitBytes`、`FileScanRDD.compute` 及 `FileSourceStrategySuite` 的大文件切分、不可切分和多文件分区断言。采用固定分片交给普通Task执行、在合法边界拆分及无可切分依据时保守整文件的机制；同时采用 `FilePartition.getFilePartitions` 的大小降序/顺序装箱与逐文件open cost、对应测试中的5字节文件/11字节预算等边界；不迁移 Hadoop 文件系统、字节分片、位置偏好或基于实时Worker资源的择优公式。
 
-检查固定 DuckDB v2.0.0（源归档SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `extension/parquet/reader/row_number_column_reader.cpp::InitializeRead/Filter`、`parquet_row_number.test` 和 `multi_file_file_row_number.test`：行号在文件内跨row group累计、逐文件归零，范围过滤可利用原生行号统计裁剪。复用既有Task25读取路径，不实现第二套行号、decoder或逐行serde。失败、取消及重试仍由原有Task/Attempt和Worker作用域负责，不移植Spark/DuckDB调度或生命周期；未运行上游测试。实际读取字节及端到端性能收益需要另行测量，Task数变化不是性能结论。
+检查固定 DuckDB v2.0.0（源归档SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `extension/parquet/reader/row_number_column_reader.cpp::InitializeRead/Filter`、`parquet_row_number.test` 和 `multi_file_file_row_number.test`：行号在文件内跨row group累计、逐文件归零，范围过滤可利用原生行号统计裁剪。复用既有Task25读取路径，不实现第二套行号、decoder或逐行serde。另检查 `multi_file_schema.test` / `multi_file_open_options.test` 与本项目 `file_plan/check_collection_files`：复用原生文件列表读取与逐文件Schema拒绝，不重新实现多文件调度。失败、取消及重试仍由原有Task/Attempt和Worker作用域负责，不移植Spark/DuckDB调度或生命周期；未运行上游测试。实际读取字节及端到端性能收益需要另行测量，Task数变化不是性能结论。
 
 旧独立扫描 helper/config 已删除，历史 M5A 的实现与验证见[历史工作项](../work-items/native-source-scans.md)，不能替代上述当前生产合同。
 

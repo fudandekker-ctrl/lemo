@@ -85,7 +85,7 @@ std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const 
         p::PhysicalOptimizerOptions options;options.auto_broadcast=false;
         candidate.plan=p::optimize_physical_plan(std::move(candidate.plan),options);
         auto prepared=p::prepare_physical_plan(std::move(candidate.plan));
-        bool rejected=false;try{(void)p::lower_physical_partitions(prepared);}catch(const p::PlanCapacityExceeded &error){rejected=std::string(error.what()).find("pair count exceeds 10000")!=std::string::npos;}
+        bool rejected=false;try{(void)p::lower_physical_partitions(prepared);}catch(const PlanCapacityExceeded &error){rejected=std::string(error.what()).find("pair count exceeds 10000")!=std::string::npos;}
         check(rejected,"Cartesian exceeded existing Task budget");
     }
 
