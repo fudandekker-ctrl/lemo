@@ -49,7 +49,7 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 | 目标责任 | 当前入口示例 | 使用与迁移边界 |
 |---|---|---|
-| 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics`、`worker_input_budget` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
+| 模块契约 | `native_physical_contract`、`native_query_contract`、`task_protocol`、`dataset`、`stage_statistics`、`catalog`、`catalog_gc`、`executor`、`native_plan`、`console_diagnostics`、`worker_input_budget`、`scheduler_offers` | 识别实际模块边界；codec 往返不证明跨进程兼容，状态机不证明真实故障恢复 |
 | 规划与局部/分布式执行交接 | `native_physical_pipeline`、`native_physical_reuse`、`native_physical_adaptive`、`native_physical_optimizations`、`typed_execution`、`worker_execution`、`worker_input_binding`、`worker_output_contract`、`worker_shuffle_contract`、`partitioned_output_types` | 直接计划夹具验对应交接；不声称覆盖 PG 解析绑定。Immediate/Buffered Writer 各有责任，不因 helper 相同删除 |
 | 网络、调度与生命周期交接 | `native_fragment_network`、`network_cluster`、`network_concurrent_recovery`、`scheduler_retry`、`cluster_service`、`master_control`、`cluster_registry` | 故障须达到实际运行边界；手工计划不算 SQL E2E，回复丢失不等于 master 重启恢复 |
 | 正式入口产品行为 | `pg_resident`、`pg_resident_windows`、`pg_resident_relations`、`pg_resident_values`、`pg_resident_aqe`、`pg_resident_protocol`、`pg_native_query` / `pg_native_query_*`、`pg_native_lifecycle`、`pg_internal`、`pg_native_insert`、`pg_resident_catalog`、`console_resident` | 依据实际场景确认贯通路径；专项执行不等于 resident 全部通过，Console 测试不替代查询语义 |

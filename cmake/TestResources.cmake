@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
+  scheduler_offers
   runtime_filter_contract
   physical_optimizer log_record
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract

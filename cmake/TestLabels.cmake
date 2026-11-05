@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(ut
+  scheduler_offers
   runtime_filter_contract
   physical_optimizer
   worker_input_budget
@@ -55,6 +56,7 @@ cspark_label_tests(engineering
   module_boundaries
 )
 cspark_label_tests(master
+  scheduler_offers
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
   pg_native_query_range pg_native_query_parameters pg_native_query_types

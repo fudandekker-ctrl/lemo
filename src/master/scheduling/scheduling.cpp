@@ -33,7 +33,8 @@ std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIden
         return uint64_t(candidates_[a].occupied)*candidates_[b].worker.slots <
                uint64_t(candidates_[b].occupied)*candidates_[a].worker.slots;
     };
-    std::stable_sort(ranked.begin(),ranked.end(),less_load);
+    if (!std::is_sorted(ranked.begin(),ranked.end(),less_load))
+        std::stable_sort(ranked.begin(),ranked.end(),less_load);
     for (const auto index:ranked) {
         if(readiness_.wait_for_balance && less_load(ranked.front(),index)) break;
         if(readiness_.ready && !readiness_.ready(candidates_[index].worker)) continue;
