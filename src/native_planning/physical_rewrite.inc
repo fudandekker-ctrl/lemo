@@ -194,15 +194,15 @@ p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::O
             };find(*body.root);
             require(cross && cross->children.size()==2,"Full Join rewrite lost fixed inputs");
             auto join=op.Copy(*connection->context);
-            d::ColumnBindingReplacer replace;
+            d::column_binding_map_t<d::ColumnBinding> replacements;
             for(size_t side=0;side<2;++side) {
                 const auto before=op.children[side]->GetColumnBindings();
                 const auto after=cross->children[side]->GetColumnBindings();
                 require(after.size()==before.size()+(side==1?1:0),"Full Join identity input width differs");
-                for(size_t i=0;i<before.size();++i)replace.replacement_bindings.emplace_back(before[i],after[i]);
+                for(size_t i=0;i<before.size();++i)replacements.emplace(before[i],after[i]);
                 join->children[side]=std::move(cross->children[side]);
             }
-            replace.VisitOperatorBindings(*join);
+            remap_join_bindings_once(*join,replacements);
             auto &logical=op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN?
                 static_cast<d::LogicalJoin &>(join->Cast<d::LogicalComparisonJoin>()):
                 static_cast<d::LogicalJoin &>(join->Cast<d::LogicalAnyJoin>());

@@ -1,8 +1,10 @@
 #pragma once
+#include "full_join_binding_contracts.hpp"
 // Scenario construction and its coupled physical proofs share one behavior owner.
 std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
     namespace p=cspark::physical;
+    cspark::test::verify_full_join_binding_overlap();
     std::vector<Scenario> scenarios;
     const Schema schema{{1, "k", {}, true}, {2, "v", {}, true}};
     const auto nonnull_file = root / "nonnull.parquet";

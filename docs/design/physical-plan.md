@@ -95,6 +95,8 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，固定右侧为 build：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；切分后仍可能抛错或不一致的条件使用既有 SingleJoin 完整域，保持原始原生 FULL 算子，不拆成 LEFT/ANTI，以免在另一侧为空时激活原本不求值的表达式。
 
+FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允许编号交叠或互换。连接条件中的每个原始列引用只查表替换一次，不沿目标编号继续追踪；只修改当前 Join 自有的表达式，已绑定子计划、列类型及输出槽不随之改写。固定 DuckDB 2.0.0 的 `ColumnBindingReplacer::VisitReplace` 及 `test/optimizer/column_binding_rewrite.cpp` 保留传递替换语义，不能直接充当两个编号域之间的同时重命名；桥接层复用其原生表达式 visitor，按一次映射保留输入来源。
+
 所有计算由 DuckDB 原生算子完成；共享计算、GlobalRank 编号、Shuffle/Gather、Task/Attempt 及校验复用现有合同，不新增片段格式或单机匹配状态接口。两个分支读取同一份已编号右输入，谓词分别计算；不为复用谓词结果而保留整个业务连接 bag。编号生产者重新求值时，旧编号对应的匹配集合及传递下游结果必须一起失效，见 [DAG 恢复](master.md#生命周期与不变量)。单输出跨 Stage 扇出的共享生产者与多输出生产者适用同一代际围栏；未丢失的生产任务仍复用其选中输出。
 
 上游依据为 Spark **v4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** `BroadcastNestedLoopJoinExec.defaultJoin/getMatchedBroadcastRowsBitSetRDD`：固定广播行身份、分区匹配标记的全局并集及一次未匹配补行；实际读取 `OuterJoinSuite` 中重复/NULL 数据及左右 build 的 BNLJ 外连接检查。DuckDB **v2.0.0** 读取 `plan_any_join.cpp`、`physical_blockwise_nl_join.cpp` 的原生条件与局部 outer marker、`test/sql/join/full_outer/test_full_outer_join.test` 的匹配、混合比较和空 RHS 预期。未运行上游测试或审计完整内核 spill。项目采用原生关系编号集合而非 Spark 位图，固定右侧而非新增小侧选择器；完整域回退的空输入反例为 `l.k + 9223372036854775807 < r.k`：不能以子查询 `WHERE false` 代替真实空文件的 oracle 对照。全局去重后的编号集合最多为 build 行数；缺少局部去重时，中间编号传输仍可能随匹配对数增长。不承诺 Spark 的位图空间成本或总体性能改善。已编号输入共享、全局匹配汇总与恢复是项目既有机制的组合适配，不迁入 JVM、逐行 serde 或第二套 Join 内核。

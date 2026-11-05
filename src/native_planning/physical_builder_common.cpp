@@ -7,6 +7,8 @@
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/function/window_function.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <atomic>
 #include <limits>
 
@@ -18,6 +20,26 @@ void require(bool condition, const std::string &message) {
 }
 [[noreturn]] void unavailable(const std::string &message) {
     throw p::PhysicalCapabilityUnavailable("native physical session: " + message);
+}
+void remap_join_bindings_once(d::LogicalOperator &op,
+        const d::column_binding_map_t<d::ColumnBinding> &bindings) {
+    require(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+        op.type==d::LogicalOperatorType::LOGICAL_ANY_JOIN,"input remapping requires an ordinary Join");
+    struct Replacer final : d::LogicalOperatorVisitor {
+        explicit Replacer(const d::column_binding_map_t<d::ColumnBinding> &bindings) : bindings_(bindings) {}
+        void apply(d::LogicalOperator &join) { VisitOperatorExpressions(join); }
+    private:
+        d::unique_ptr<d::Expression> VisitReplace(d::BoundColumnRefExpression &expression,
+                d::unique_ptr<d::Expression> *) override {
+            // Old and new IDs are separate namespaces, even when numerically
+            // equal. Resolve the original reference once, never transitively.
+            const auto found=bindings_.find(expression.Binding());
+            if(found!=bindings_.end())expression.BindingMutable()=found->second;
+            return nullptr;
+        }
+        const d::column_binding_map_t<d::ColumnBinding> &bindings_;
+    } replace(bindings);
+    replace.apply(op);
 }
 bool intrinsic_nonnull(const d::Expression &expression) {
     if (expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT)
