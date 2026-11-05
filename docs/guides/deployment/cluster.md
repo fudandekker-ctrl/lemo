@@ -94,6 +94,10 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/physical-plan.md#单输入-shuffle-coalesce-的物理读取修订)。
 - 旧 Join AQE 广播/skew 变换及其未接入生产的 inspector 已退役；`broadcast`、`skew`、`avoid-sparse-broadcast` 不再是可接受的 AQE 规则名。初始物理规划的广播 Join 选择独立保留。
 
+<a id="aqe-rule-documentation-drift"></a>
+**待修正文档：AQE 规则名称（确认缺陷；待修订）**。上条将 `broadcast`、`skew` 写为不可接受名称，与本节开关说明及当前源码矛盾。`3416356d` 静态核对：`include/cspark/master/adaptive_options.hpp::set_adaptive_rule` 明确接受 `coalesce`、`broadcast`、`skew`；`src/cli/cluster.cpp` 的 `--aqe-rule` 调用此入口，未知名称才拒绝。旧实现退役不能证明同名当前规则不可用。该冲突会误导配置和排查，不证明 AQE 结果错误；本次未运行参数或引擎验证。最小下一步是区分旧实现退役与当前合法规则，修订相邻说明；不需改运行代码。
+
+
 旧关系优化器及其 `--optimizer-rule`、`--projection-normalization` 参数已移入或退出测试夹具，不属于生产配置。历史 MapJoin/CBO 基准不能证明原生路径具备相同策略或性能。
 
 比较配置时保持数据、制品、并行度及其余参数一致，记录结果、实际 Stage/Exchange 和耗时；Stage 减少本身不能证明提速。

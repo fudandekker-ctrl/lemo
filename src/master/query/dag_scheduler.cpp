@@ -117,8 +117,15 @@ bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery 
     invalidate_stage(identity.stage_id);
     const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
         [&](const auto &value) { return value.id == identity.stage_id; });
-    if (definition != plan_->stages.end() && std::any_of(definition->tasks.begin(), definition->tasks.end(),
-            [](const auto &task) { return task.output_ports.size() > 1; })) {
+    // A single output can also fan out into independently materialized branches
+    // (e.g. numbered Full Join build rows and their matched identities). Retrying
+    // that producer must not mix a new evaluation with old descendant results.
+    const auto consumers = std::count_if(stages_.begin(), stages_.end(), [&](const auto &entry) {
+        return entry.second.parents.count(identity.stage_id) != 0;
+    });
+    if (consumers > 1 || (definition != plan_->stages.end() &&
+            std::any_of(definition->tasks.begin(), definition->tasks.end(),
+                [](const auto &task) { return task.output_ports.size() > 1; }))) {
         // A shared producer can contain volatile expressions. Retrying all its
         // ports is insufficient if a descendant retains an older evaluation.
         // Fence every dependent round before revoking its selected/pending data.

@@ -10,7 +10,9 @@
 
 普通 gRPC 消息上限为 8 MiB 加 1 KiB；角色可有更小上限。队列/配额耗尽使用 RESOURCE_EXHAUSTED，传输不可达、deadline 和取消仍按结果未知处理。应用错误使用结构化状态：Catalog 的 ABORTED 表示确定版本冲突，ALREADY_EXISTS 表示其他冲突；元信息客户端把 INVALID_ARGUMENT、ALREADY_EXISTS、NOT_FOUND、DATA_LOSS、FAILED_PRECONDITION、UNIMPLEMENTED、PERMISSION_DENIED 分别映射到原领域错误。Worker 客户端把进程代不符及 Attempt 不存在保持为 NetworkError，供原调度核对处理。Query 执行及消费错误的 SQLSTATE 在类型化响应中表达，不从消息文本猜测。
 
-`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。文件先写 `.download`，完整取得并确认 stream OK 后改名；异常取消流并清理半成品。
+`Transport.Download` 接收 artifact key 与预期字节数，流式返回最多 64 KiB 的 chunk。只允许服务已登记且未撤销的对象；服务核对文件长度或服务端登记的完整区间边界，客户端核对 chunk 与总长度。容器的 offset/bytes 留在服务端，Download 不接受任意 offset；每个 key 仍表示一个完整逻辑 payload。摘要校验、候选输出选择、镜像回退和结果租约继续属于上层。客户端在目标目录独占创建本次私有 `.cspark-download-<token>` 文件，完整取得并确认 stream OK、关闭文件后，用同目录硬链接原子发布且不覆盖现有目标，再移除私有暂存名；不承诺掉电持久化。目标预检不代替发布时的原子冲突检查，悬空符号链接同样属于已存在的目标。竞争、取消及失败只清理本次暂存文件，不截断、删除或接管其他下载及遗留 `.download` 路径；本地文件错误不改写为远端网络错误。发布成功后的暂存删除失败仍可能留下完整目标，不能因错误就删除目标。
+
+独占创建依据固定 DuckDB v2.0.0 `local_file_system.cpp::OpenFile` 的 `O_EXCL` 及 `test_file_system.cpp` 的 `exclusive create fails when the file exists`：冲突必须保留原内容。采用这一文件所有权约束，并沿用项目不可变发布的 no-replace 原则；transport 直接使用 POSIX 创建/写入和同目录硬链接，不链接 DuckDB 或 storage，不迁移引擎文件系统。`transport_rpc` 覆盖下载期间出现目标、两个下载竞争同一目标、遗留暂存文件/链接、悬空目标链接及成功/取消/失败后的私有暂存回收；未运行上游测试。
 
 RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关、异步 Task 通知关联及时间解释见[性能计量](../../testing/benchmarking.md#rpc-边界追踪)。文件发布者 LogContext 和 RemoteTask.log_context 仍为可选诊断纯值，不参与 Download 授权、读者计数、租约、撤销或规范请求身份。`TaskStatusUpdate.trace_parent` 仅为提交 RPC 上下文的可选关联，旧缺省值有效。Worker 内部 Timings/AttemptTimings RPC 已移除；QueryObservation 的旧计时字段 10/12 保留编号和名称，不再输出。
 
@@ -44,6 +46,10 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
 
+控制、生命周期和文件工作池共用内部 `transport_detail::WorkPool`。构造中部分线程创建失败时，先在锁内标记停止、唤醒等待线程，再在锁外 join 已创建的线程，最后保留原异常交给构造调用方；不能让仍可 join 的线程在异常展开时被直接析构。正常关闭仍排空已接纳作业，队列容量、文件终结清理优先级和角色状态权威不变。`transport_rpc` 通过内部 launcher 在第一个及后续线程创建点注入资源错误，检查原错误和线程退出；生产调用使用普通 `std::thread`，没有运行时故障开关。
+
+异常依据核对 LLVM libc++ `llvmorg-18.1.8` 的 `libcxx/src/thread.cpp::thread::~thread/join` 与 `thread.thread.destr/dtor.pass.cpp`：未 join/detach 的线程析构会 terminate，上游测试明确观察该行为。采用本项目 `AsyncWorkPool` 已有的停止、唤醒及 join 收尾模式，不引入新线程运行时，也不将该测试解释为 gRPC 内核或所有角色线程的启动失败覆盖；未运行上游套件。
+
 `publish_batch` 的整文件与 `publish_segments` 的整文件/区间/逻辑段映射混合批次先验证全部文件、逻辑覆盖、物理边界与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
 
 控制队列满或服务停止时返回 RESOURCE_EXHAUSTED；已取消且尚未派发的请求不执行 handler。已经执行的 handler 不因客户端 deadline 自动回滚。关闭服务取消 RPC，等待 callback/工作作业结束，再销毁服务资源。
@@ -52,7 +58,7 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 reader，文件关闭并结束流后释放；最后一个已撤销 reader 在传输锁外通知业务所有者重试清理。不能提前删除 payload 或归还上层额度。
 
-本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；ctime 单独变化（如结果保留硬链接的创建/删除）则先取得原有 reader，在传输锁外复用稳定文件指纹检查已发布区间摘要，成功后更新登记戳。核验中变化或摘要不匹配仍拒绝并释放 reader，不绕过撤销/排空；未变化的后续获取保留无扫描快路径。指纹实现由独立 `cspark_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。
+本地 artifact 携带已发布 SHA256 时，身份、大小或 mtime 变化拒绝读取；ctime 单独变化（如结果保留硬链接的创建/删除）则先取得原有 reader，在传输锁外复用稳定文件指纹检查已发布区间摘要，成功后更新登记戳。核验中变化或摘要不匹配仍拒绝并释放 reader，不绕过撤销/排空；未变化的后续获取保留无扫描快路径。本地调用方可提供取消检查，ctime 复验沿有界摘要读取循环检查取消；失败或取消均释放本次 reader，不更新成功登记戳。指纹实现由独立 `cspark_fingerprint` 基础库共用，不引入存储访问或 DuckDB 依赖。
 
 `connection_stats()` 返回请求次数、活跃控制 handler、活跃文件流；不再声称观测真实 TCP accept 数或 idle socket。`Transport.Stats` 以整数成员返回 files_sent/bytes_sent/executions。
 

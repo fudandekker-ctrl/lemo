@@ -30,6 +30,42 @@ template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { rejected = true; }
     require(rejected, "unsupported task accepted");
 }
+void failure_roundtrip() {
+    RemoteStatus status{"failed",1,TaskFailure{TaskFailureCategory::Execution,"original message",{},
+        EngineDiagnostic{"duckdb","v2.0.0",EngineErrorPhase::Fetch,2}}, {}, {},19};
+    const auto roundtrip=protobuf::from_wire(protobuf::to_wire(status));
+    require(roundtrip.failure && roundtrip.detail()=="original message" && roundtrip.observation_sequence==19 &&
+        roundtrip.failure->engine && roundtrip.failure->engine->engine=="duckdb" &&
+        roundtrip.failure->engine->version=="v2.0.0" && roundtrip.failure->engine->phase==EngineErrorPhase::Fetch &&
+        roundtrip.failure->engine->code==2,"Task failure lost engine diagnostic or original message");
+    status.failure->engine->code.reset();
+    require(!protobuf::from_wire(protobuf::to_wire(status)).failure->engine->code,"absent engine code invented a value");
+    status.failure->engine.reset();
+    require(!protobuf::from_wire(protobuf::to_wire(status)).failure->engine,"generic error invented engine diagnostic");
+    status.state="fetch_failed";status.failure=TaskFailure{TaskFailureCategory::Fetch,"input",0,{}};
+    require(protobuf::from_wire(protobuf::to_wire(status)).failed_input()==0,"fetch input zero lost presence");
+    status.failure->input.reset();rejects([&]{protobuf::to_wire(status);});
+    status.state="lost";status.failure=TaskFailure{TaskFailureCategory::Infrastructure,"network",{}, {}};
+    require(protobuf::from_wire(protobuf::to_wire(status)).failure->category==TaskFailureCategory::Infrastructure,
+        "infrastructure failure changed category");
+    status.failure->engine=EngineDiagnostic{"duckdb","v2.0.0",EngineErrorPhase::Fetch,2};
+    rejects([&]{protobuf::to_wire(status);});
+    status.state="cancelled";status.failure.reset();status.cancellation_reason="user cancellation";
+    const auto cancelled=protobuf::from_wire(protobuf::to_wire(status));
+    require(!cancelled.failure && cancelled.cancellation_reason==status.cancellation_reason,"cancellation acquired failure facts");
+    status.failure=TaskFailure{TaskFailureCategory::Execution,"late error",{}, {}};
+    rejects([&]{protobuf::to_wire(status);});
+    status={"running",0,{}, {},{},0};
+    auto malformed=protobuf::to_wire(status);malformed.mutable_failure()->set_message("unexpected");
+    rejects([&]{protobuf::from_wire(malformed);});
+    status={"failed",1,TaskFailure{TaskFailureCategory::Execution,"error",{},EngineDiagnostic{"duckdb","v2.0.0",EngineErrorPhase::Prepare,{}}},{},{}};
+    malformed=protobuf::to_wire(status);malformed.mutable_failure()->set_category(static_cast<wire::TaskFailure::Category>(99));
+    rejects([&]{protobuf::from_wire(malformed);});
+    malformed=protobuf::to_wire(status);malformed.mutable_failure()->mutable_engine()->set_phase(static_cast<wire::EngineDiagnostic::Phase>(99));
+    rejects([&]{protobuf::from_wire(malformed);});
+    status.result=ResultManifest{};rejects([&]{protobuf::to_wire(status);});
+    status={"succeeded",1,{},{},{}};rejects([&]{protobuf::to_wire(status);});
+}
 void sparse_roundtrip(TaskSpec task) {
     const auto expected=std::max(57u,required_task_protocol(task));
     task.sparse_shuffle=true;
@@ -320,6 +356,7 @@ int main() {
     const auto root = fs::temp_directory_path() / ("cspark-native-task-" + std::to_string(getpid()));
     struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove_all(path,error); } } cleanup{root};
     try {
+        failure_roundtrip();
         fs::create_directories(root);
         TaskSpec task; task.identity={"native \"task\"",3,8,2}; task.output_directory=root/"output";
         task.native_fragment=test::resource_fragment_fixture(); task.output_ports={{0,OutputLayout::Single,1,0,0}};

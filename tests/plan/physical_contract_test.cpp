@@ -89,6 +89,28 @@ void source_row_group_contract() {
         p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
         rejects([&]{draft.add_source(bad);},"invalid fixed row-group facts accepted");
     }
+    // Two repeated 170-byte occurrences remain four independent slices;
+    // complete 5-byte row groups move the old 125/45 split to 85/85.
+    p::SourceRange uneven{"file:///balanced.parquet",{}};
+    for(uint64_t i=0;i<34;++i)uneven.row_groups.push_back({{i*10,(i+1)*10},5});
+    source.ranges={uneven,uneven};
+    const auto balanced=p::parquet_source_partitions(source,128);
+    check(balanced.size()==4,"balancing changed per-occurrence slice count");
+    for(size_t i=0;i<balanced.size();++i) {
+        const auto &slice=balanced[i].slices.front();
+        check(balanced[i].slices.size()==1 && slice.range==i/2 && slice.rows &&
+            slice.rows->begin==(i%2)*170 && slice.rows->end==(i%2+1)*170,
+            "balanced ranges crossed occurrences, split a row group or lost coverage");
+    }
+    p::validate_source_partitions(source,balanced);
+    source.ranges={p::SourceRange{"file:///oversized.parquet",{},{{{0,10},20},{{10,20},3},{{20,30},3}}}};
+    const auto oversized=p::parquet_source_partitions(source,10);
+    check(oversized.size()==2 && oversized[0].slices[0].rows->end==10,
+        "balancing attached other groups to an indivisible oversized group");
+    source.ranges[0].row_groups={{{0,10},UINT64_MAX},{{10,20},6},{{20,30},3}};
+    const auto overflow=p::parquet_source_partitions(source,10);
+    check(overflow.size()==2 && overflow[0].slices[0].rows->end==10 && overflow[1].slices[0].rows->end==30,
+        "balancing overflow changed the original safe partition map");
     source.ranges={file};
     for(auto &g:source.ranges[0].row_groups)g.compressed_bytes=100ULL*1024*1024;
     check(p::parquet_source_partitions(source).size()==3,"default 128MiB source target was not applied");

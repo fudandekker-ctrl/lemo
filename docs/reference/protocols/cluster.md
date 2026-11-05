@@ -52,6 +52,24 @@ Worker 每 Attempt 最多保留一个待确认的最新状态，sequence 非零�
 
 TaskSetManager 确认成功、失败、取消或退休 Attempt 已终止后，通过 `SchedulingHooks.completed` 归还 Registry 中该完整身份的预留及旧活动占用；普通 `release` 仍只撤销预留，不证明远端终止。重复完成、未知 Attempt 和旧注册回执不能释放其他资源。输出验收、选中与成员租约不由这个资源回执决定。
 
+<a id="task-attempt-failure"></a>
+### Task/Attempt 状态与失败事实
+
+Worker.TaskStatus 的 RemoteStatus 只在失败态携带 TaskFailure，取消原因与成功 ResultManifest 独立；已移除旧 detail/failed_input 平铺字段，不保留并行失败模型。同步与 callback 客户端共用 protobuf 转换与组合校验，当前内部节点和工具须使用匹配构建。纯 C++ 消费者也须遵守以下合同：
+
+| state | 唯一允许的终态载荷 |
+|---|---|
+| queued / running | 无 result、failure 或 cancellation_reason |
+| succeeded | 必须有 result；无 failure 或 cancellation_reason |
+| failed | Execution 类别的 failure；无 result 或 cancellation_reason |
+| fetch_failed | Fetch 类别的 failure，必须有原 input 索引；无 result 或 cancellation_reason |
+| lost | Infrastructure 类别的 failure；无 result 或 cancellation_reason |
+| cancelled | 可有 cancellation_reason；无 result 或 failure |
+
+TaskFailure 保存类别及原始 message。只有 Fetch 可携带 input，索引须小于协议输入上限并由 master 对本 Task 输入域再次校验；只有 Execution 可携带 EngineDiagnostic。后者保留 engine、version、Prepare/Pending/Execute/Fetch 阶段及可选数值 code，不将缺失值补成零，不按消息推断类型。未知类别/阶段、失败态缺少对象、类别与 state 矛盾或结果/失败/取消载荷混用均拒绝。引擎码是带引擎和版本域的诊断，不是通用 Task 类别或 retryable 标志。
+
+TaskRuntime 在原 Worker 状态锁内裁决失败与先行取消，完整对象跟随回执、日志和 TaskStatus；状态通知仍只携带观察序号、身份和 state。master 保留失败事实用于 Attempt 历史/日志与失败事件，重试、预算及上游修复继续由既有调度规则决定。此接口不承诺 Query/PG SQLSTATE 或业务表恢复语义。
+
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 忽略已安装序号及更早的活动/预算快照。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
 WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 40 / Remote 9 和 DuckDB 2.0.0 hash 语义；Remote 9 在完整 Exchange 摘要上增加广播对象身份/版本交接。消息版本不是调度或存储权威。
@@ -84,7 +102,7 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 
 文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/分区配对重复块缓存首次下载共用。暂存预留覆盖整个任务仍需磁盘私有副本的完整文件输入集合（排除 URI、empty、本地借用、内存和广播缓存命中），默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
 
-预留覆盖 `.download` 与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留；后续取消清理确认整任务目录删除成功时立即归还，仍失败则继续保留到查询清理确认移除。保留 Attempt 去重记录不再延长已删除输入的额度占用。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。
+预留覆盖私有下载暂存文件与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留；后续取消清理确认整任务目录删除成功时立即归还，仍失败则继续保留到查询清理确认移除。保留 Attempt 去重记录不再延长已删除输入的额度占用。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。
 
 ## 分区结果暂存预算
 
@@ -95,6 +113,15 @@ Shuffle 的数据与失败行为见[功能契约](../../design/distributed-execu
 `coordinator-serve` 的生产扫描使用固定范围 provider，默认每个固定来源文件/对象出现次数对应一个完整读取分区；空来源为一个有 Schema 的空分区。扫描分区数与 Shuffle 的 `--partitions` 分开。
 
 未接通的 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions` 已移除，传入时按未知 Coordinator 选项拒绝。旧独立扫描规划 helper 及其配置已删除，固定范围协议继续保留，其适用范围见[扫描规划](../scan-planning.md)。不从实时 Worker 数动态重规划，也不宣称按字节或行组自动分区已在生产入口接通。
+
+<a id="scan-partition-documentation-drift"></a>
+### 扫描分区能力文档冲突
+
+- 分类：确认缺陷（文档）；状态：已确认，待修订。主 owner 为本节。
+- 触发与影响：按本节判断生产扫描能力时，会得到“默认逐文件、未接通自动分区”的结论，与[扫描规划](../scan-planning.md#数据流与接口)及当前实现冲突，可能误判 Task 数、规划策略及排查方向。
+- 依据：在 `3416356d` 静态核对 `src/cli/sql_execution.cpp::compile_physical/compile_native_query`、`src/plan/physical_rdd.cpp::parquet_source_partitions/pack_source_partitions`，生产编译已接通默认行组切分、小文件打包及容量拒绝后的整文件重编译。上述两段旧表述未随能力变化同步。
+- 反证与边界：旧 CLI 参数确已移除；没有适用元信息、禁用两项编译选项或容量回退时，逐 occurrence 整文件仍合法。未发现独立 CLI/GUC 开关，也未运行扫描或远端存储实验；不能把文档冲突写成数据错误。
+- 最小下一步：将本节的能力与默认值改为链接扫描规划的唯一正文，保留协议自身的边界；核对关闭优化、未知元信息和容量回退的表述，做本地链接及内容检查，不因此修改执行代码。
 
 Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记，保留 120 秒、每 10 秒回收过期记录；已在执行或等待文件清理的查询另由原 closing_queries/资源持有者管理。CloseQuery 在状态锁内先标记，再取消并组织清理；重复关闭幂等并刷新短期窗口。CancelTask 对未知 Attempt 返回 accepted，表示已保存取消意图，不证明曾执行或已经终止；Status 仍按实际 Attempt 登记返回。匹配 Submit 登记 cancelled 终态且不运行；已终态取消不改写结果。未知终止的预留仍由 master 原账本保守持有。该机制不提供永久历史 ID 围栏，旧进程和旧注册请求继续由 incarnation/registration 校验拒绝。
 

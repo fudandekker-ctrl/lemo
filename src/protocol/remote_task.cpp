@@ -311,4 +311,52 @@ RemoteTask make_remote_task_snapshot(RemoteTask task) {
     return task;
 }
 
+const char *task_failure_category_name(TaskFailureCategory category) {
+    switch(category) {
+    case TaskFailureCategory::Execution: return "execution";
+    case TaskFailureCategory::Fetch: return "fetch";
+    case TaskFailureCategory::Infrastructure: return "infrastructure";
+    }
+    throw std::invalid_argument("invalid task failure category");
+}
+const char *engine_error_phase_name(EngineErrorPhase phase) {
+    switch(phase) {
+    case EngineErrorPhase::Prepare: return "prepare";
+    case EngineErrorPhase::Pending: return "pending";
+    case EngineErrorPhase::Execute: return "execute";
+    case EngineErrorPhase::Fetch: return "fetch";
+    }
+    throw std::invalid_argument("invalid engine error phase");
+}
+void validate_task_failure(const TaskFailure &failure) {
+    switch(failure.category) {
+    case TaskFailureCategory::Execution:
+    case TaskFailureCategory::Infrastructure:
+        require(!failure.input,"non-fetch failure carries input identity");break;
+    case TaskFailureCategory::Fetch:
+        require(failure.input && *failure.input<10000,"fetch failure requires input identity");break;
+    default: throw std::invalid_argument("invalid task failure category");
+    }
+    if(failure.engine) {
+        require(failure.category==TaskFailureCategory::Execution,"non-execution failure carries engine diagnostic");
+        require(!failure.engine->engine.empty() && !failure.engine->version.empty(),"engine diagnostic lacks identity");
+        engine_error_phase_name(failure.engine->phase);
+    }
+}
+void validate_remote_status(const RemoteStatus &status) {
+    const bool failed=status.state=="failed" || status.state=="fetch_failed" || status.state=="lost";
+    require(failed || status.state=="queued" || status.state=="running" || status.state=="succeeded" ||
+        status.state=="cancelled","invalid task state");
+    require(bool(status.failure)==failed,"task failure/state mismatch");
+    require(status.state=="cancelled" || status.cancellation_reason.empty(),"non-cancelled status carries cancellation reason");
+    if(failed) {
+        validate_task_failure(*status.failure);
+        const auto expected=status.state=="failed" ? TaskFailureCategory::Execution :
+            status.state=="fetch_failed" ? TaskFailureCategory::Fetch : TaskFailureCategory::Infrastructure;
+        require(status.failure->category==expected,"task failure category/state mismatch");
+    }
+    require(!status.result || status.state=="succeeded","non-successful status carries result");
+    require(status.state!="succeeded" || bool(status.result),"successful status lacks result");
+}
+
 } // namespace cspark

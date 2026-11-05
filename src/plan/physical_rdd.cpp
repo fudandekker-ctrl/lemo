@@ -34,6 +34,51 @@ bool same_range_order(const SortKeys &left, const SortKeys &right) {
     }
     return true;
 }
+// Redistribute only the existing per-file slices. Byte targets are planning
+// costs; row groups and occurrence identity remain the indivisible read units.
+void balance_source_ranges(const std::vector<SourceRowGroup> &groups, std::vector<ReadRange> &ranges) {
+    const auto count = ranges.size();
+    if (count < 2 || count >= groups.size() || count > 10000) return;
+    std::vector<uint64_t> prefix{0};
+    prefix.reserve(groups.size() + 1);
+    for (const auto &group : groups) {
+        if (group.compressed_bytes > UINT64_MAX - prefix.back()) return;
+        prefix.push_back(prefix.back() + group.compressed_bytes);
+    }
+    const auto total = prefix.back();
+    if (!total) return;
+    uint64_t old_max = 0, old_min = UINT64_MAX, begin_bytes = 0;
+    size_t end = 0;
+    for (const auto &range : ranges) {
+        while (end < groups.size() && groups[end].rows.end <= range.end) ++end;
+        const auto bytes = prefix[end] - begin_bytes;
+        old_max = std::max(old_max, bytes); old_min = std::min(old_min, bytes);
+        begin_bytes = prefix[end];
+    }
+    std::vector<ReadRange> balanced;
+    balanced.reserve(count);
+    uint64_t new_max = 0, new_min = UINT64_MAX;
+    size_t first = 0;
+    const auto distance = [](uint64_t a, uint64_t b) { return a > b ? a - b : b - a; };
+    for (size_t part = 1; part <= count; ++part) {
+        size_t cut = groups.size();
+        if (part < count) {
+            // Quotient/remainder avoids total * part overflowing uint64_t.
+            const auto goal = (total / count) * part + std::min<uint64_t>(total % count, part);
+            const auto last = groups.size() - (count - part);
+            auto found = std::lower_bound(prefix.begin() + first + 1, prefix.begin() + last + 1, goal);
+            cut = std::min<size_t>(static_cast<size_t>(found - prefix.begin()), last);
+            if (cut > first + 1 && distance(prefix[cut - 1], goal) < distance(prefix[cut], goal)) --cut;
+        }
+        const auto bytes = prefix[cut] - prefix[first];
+        new_max = std::max(new_max, bytes); new_min = std::min(new_min, bytes);
+        balanced.push_back({groups[first].rows.begin, groups[cut - 1].rows.end});
+        first = cut;
+    }
+    // Preserve the old byte bound, including indivisible oversized groups. If
+    // nearest boundaries cannot improve the maximum/tail, retain the old map.
+    if (new_max < old_max || (new_max == old_max && new_min > old_min)) ranges = std::move(balanced);
+}
 } // namespace
 
 std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &source) {
@@ -63,6 +108,7 @@ std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource
                     target_bytes : bytes + group.compressed_bytes;
             }
         }
+        balance_source_ranges(fixed.row_groups, ranges);
         // No small-file packing. A single row group is indivisible even above target.
         if (ranges.size() <= 1) result.push_back({static_cast<uint32_t>(result.size()), {{static_cast<uint32_t>(i), {}}}});
         else for (const auto &range : ranges)

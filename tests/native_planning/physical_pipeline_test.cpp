@@ -573,6 +573,28 @@ struct Scenario {
     NativePlanningOptions options;
     std::string expected_error = {};
 };
+// Test Worker storage fault: remove only declared data blocks, never manifests.
+// The production Worker, transport and native execution paths remain unchanged.
+struct FullJoinLossWorker {
+    std::vector<std::pair<fs::path,std::string>> workers;
+    bool removed=false;
+    bool lose(const TaskIdentity &consumer,const PlanStage &producer) {
+        const auto key=remote_task_key({consumer.query_id,producer.id,producer.tasks.front().id,0});
+        for(const auto &worker:workers) {
+            const auto output=worker.first/("session-"+worker.second)/"tasks"/key/"output";
+            if(!fs::is_directory(output))continue;
+            for(const auto &port:producer.tasks.front().output_ports) {
+                const auto count=partitioned_output(port.layout)?port.buckets:1;
+                for(uint32_t bucket=0;bucket<count;++bucket) {
+                    const auto file=output/output_file_name(port.port,partitioned_output(port.layout)?bucket:port.partition);
+                    if(fs::is_regular_file(file)){fs::remove(file);removed=true;}
+                }
+            }
+            if(removed)break;
+        }
+        return removed;
+    }
+};
 // One uncorrelated scalar filter under an ordinary grouping. The right input
 // is selected by the fixture, never by SQL text/table-name recognition.
 NativeQuery scalar_boundary_query(const TableCatalog &tables, const std::string &rhs, bool finite = false) {
@@ -3116,7 +3138,31 @@ int main(int argc,char **argv) {
                 for (const auto &stage : plan.stages)
                     check(stage.native_fragment.has_value(),
                         scenario.name + ": computation bypassed native physical lowering");
-                test::RegisteredCoordinator coordinator(root/scenario.name, {first.endpoint(),second.endpoint()});
+                std::optional<uint32_t> full_build_stage;
+                FullJoinLossWorker full_loss{{{root/"worker-a",first.incarnation()},{root/"worker-b",second.incarnation()}}};
+                auto &full_build_removed=full_loss.removed;
+                SchedulingHooks join_hooks;
+                std::map<uint32_t,std::set<uint32_t>> full_consumers;
+                if(scenario.name=="full_global_match_ownership") {
+                    auto &consumers=full_consumers;
+                    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)
+                        for(const auto &input:task.inputs)if(input.producer)
+                            consumers[input.producer->stage_id].insert(stage.id);
+                    for(const auto &stage:plan.stages)
+                        if(stage.native_fragment->output_schema.size()==3 && consumers[stage.id].size()>1) {
+                            check(!full_build_stage,"Full Join has ambiguous numbered build producers");full_build_stage=stage.id;
+                        }
+                    check(full_build_stage.has_value(),"Full Join numbered build is not shared across branches");
+                    const auto proof=expand_native_execution_regions_for_validation(plan);
+                    test::verify_exchange_reuse_recovery(proof,root/"full-match-recovery");
+                    join_hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+                        if(full_build_removed || !full_consumers[*full_build_stage].count(identity.stage_id))return true;
+                        const auto producer=std::find_if(plan.stages.begin(),plan.stages.end(),
+                            [&](const auto &stage){return stage.id==*full_build_stage;});
+                        check(full_loss.lose(identity,*producer),"Full Join loss did not remove a selected numbered build output");return true;
+                    };
+                }
+                test::RegisteredCoordinator coordinator(root/scenario.name, {first.endpoint(),second.endpoint()},{},join_hooks);
                 if(!scenario.expected_error.empty()) {
                     bool oracle_failed=false,product_failed=false;
                     try{(void)rows(db,scenario.expected);}catch(const std::exception &error){
@@ -3129,6 +3175,13 @@ int main(int argc,char **argv) {
                     std::cout << "PASS " << scenario.name << std::endl;continue;
                 }
                 const auto result = coordinator.execute(plan);
+                if(full_build_stage) {
+                    check(full_build_removed,"Full Join repair scenario did not inject output loss");
+                    const auto attempts=coordinator.attempts();
+                    check(std::any_of(attempts.begin(),attempts.end(),[&](const auto &attempt) {
+                        return attempt.identity.stage_id==*full_build_stage && attempt.identity.attempt_id>0;
+                    }),"Full Join did not retry its lost numbered build");
+                }
                 auto actual = rows(db, "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")");
                 auto expected = rows(db, scenario.expected);
                 if (scenario.name == "unordered_limit") {

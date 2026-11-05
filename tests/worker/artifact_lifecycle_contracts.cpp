@@ -135,7 +135,7 @@ void artifact_lifecycle_contracts(const fs::path &root) {
         fs::rename(root/"tasks",root/"saved-tasks");
         fs::create_directory_symlink("tasks",root/"tasks");
     }
-    runtime.fail_locked(*entry,worker_detail::TaskRuntime::Failure::Failed,"input failure");
+    runtime.fail_locked(*entry,{TaskFailureCategory::Execution,"input failure",{}, {}});
     runtime.execution_exited_locked(*entry);
     check(!quota.expired() && runtime.active_locked().empty(),"failed input cleanup released quota or retained execution slot");
     {

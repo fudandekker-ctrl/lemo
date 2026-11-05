@@ -28,7 +28,8 @@ struct ExecutorResources {
 
 enum class DuckDBQueryPhase { Prepare, Pending, Execute, Fetch };
 
-// Preserve the original diagnostic. Prepare/pending APIs expose no structured error type.
+// Preserve the original diagnostic and any engine-provided type. The SQL C API's
+// prepare/pending interfaces and non-engine adapter errors may leave type unset.
 class DuckDBQueryError : public std::runtime_error {
 public:
     DuckDBQueryError(const std::string &message, DuckDBQueryPhase phase,

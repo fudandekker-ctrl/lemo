@@ -81,8 +81,6 @@ void NetworkClient::submit(const std::string &incarnation, const RemoteTask &tas
 }
 RemoteStatus NetworkClient::status(const std::string &incarnation, const TaskIdentity &id) {
     auto result=protobuf::from_wire(call_worker<wire::RemoteStatus>(endpoint_,timeout_ms_,task_request(incarnation,id),&wire::Worker::Stub::TaskStatus));
-    require(result.state=="queued" || result.state=="running" || terminal_task_status(result.state),"invalid task state");
-    require(result.state!="fetch_failed" || (result.failed_input && *result.failed_input<10000 && !result.result),"invalid fetch failure");
     return result;
 }
 bool NetworkClient::cancel(const std::string &incarnation, const TaskIdentity &id) {
@@ -262,8 +260,6 @@ void start_status(const Endpoint &endpoint, int timeout, wire::TaskRequest reque
                 RemoteStatus result;
                 if (!error) try {
                     result = protobuf::from_wire(response);
-                    require(result.state == "queued" || result.state == "running" || terminal_task_status(result.state), "invalid task state");
-                    require(result.state != "fetch_failed" || (result.failed_input && *result.failed_input < 10000 && !result.result), "invalid fetch failure");
                 } catch (...) { error = std::current_exception(); }
                 reply->finish(std::move(result), error);
             });

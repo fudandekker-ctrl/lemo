@@ -2,9 +2,14 @@
 #include "cspark/native_planning/physical.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/column_binding_map.hpp>
 
 namespace cspark::native_physical {
 void require(bool, const std::string &);
+// Translate one Join input namespace simultaneously; targets are not further
+// replacement sources, and already-bound child plans are not visited.
+void remap_join_bindings_once(duckdb::LogicalOperator &,
+    const duckdb::column_binding_map_t<duckdb::ColumnBinding> &);
 [[noreturn]] void unavailable(const std::string &);
 bool intrinsic_nonnull(const duckdb::Expression &);
 bool builtin_integer_narrowing(const duckdb::Expression &);

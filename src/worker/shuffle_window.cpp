@@ -13,6 +13,18 @@
 #include <sys/stat.h>
 
 namespace cspark::worker_detail {
+namespace {
+bool same_cache_identity(const struct stat &left,const struct stat &right) {
+#ifdef __APPLE__
+    const auto lm=left.st_mtimespec,rm=right.st_mtimespec,lc=left.st_ctimespec,rc=right.st_ctimespec;
+#else
+    const auto lm=left.st_mtim,rm=right.st_mtim,lc=left.st_ctim,rc=right.st_ctim;
+#endif
+    return S_ISREG(left.st_mode) && S_ISREG(right.st_mode) &&
+        left.st_dev==right.st_dev && left.st_ino==right.st_ino && left.st_size==right.st_size &&
+        lm.tv_sec==rm.tv_sec && lm.tv_nsec==rm.tv_nsec && lc.tv_sec==rc.tv_sec && lc.tv_nsec==rc.tv_nsec;
+}
+}
 struct ShuffleReadWindow::Impl {
     struct Descriptor {
         int fd=-1;struct stat identity{};
@@ -31,6 +43,7 @@ struct ShuffleReadWindow::Impl {
         bool idle=false;
         std::list<Entry *>::iterator idle_position{},descriptor_position{};
         std::shared_ptr<Descriptor> descriptor;
+        struct stat verified_identity{};
         size_t readers=0;
     };
     struct Pin {
@@ -99,7 +112,12 @@ struct ShuffleReadWindow::Impl {
             try {
                 auto permit=ShuffleReader{}.fetch(input,entry.request.source,entry.request.destination,[this]{check();},&budget,
                     entry.request.expected_sha256);
+                struct stat verified{};
+                if(::lstat(entry.request.destination.c_str(),&verified)!=0 || !S_ISREG(verified.st_mode) ||
+                    verified.st_size<0 || static_cast<uint64_t>(verified.st_size)!=entry.request.source.bytes)
+                    throw ShuffleStagingError("invalid verified Shuffle cache file");
                 check();lock.lock();entry.loading=false;entry.resident=true;entry.verified=true;
+                entry.verified_identity=verified;
                 changed.notify_all();return Pin(*this,entry);
             } catch(...) {
                 const auto error=std::current_exception();if(!lock.owns_lock())lock.lock();
@@ -141,11 +159,14 @@ void ShuffleReadWindow::read(uint32_t input,void *buffer,int64_t bytes,uint64_t 
     if(bytes<0 || offset>request.source.bytes || static_cast<uint64_t>(bytes)>request.source.bytes-offset)
         throw ShuffleStagingError("Shuffle window read outside selected block");
     auto file=impl_->file_for(pin.entry);
-    struct stat current{};
-    if(::lstat(request.destination.c_str(),&current)!=0 || !S_ISREG(current.st_mode) ||
-        current.st_dev!=file->identity.st_dev || current.st_ino!=file->identity.st_ino ||
-        current.st_size!=file->identity.st_size)
-        throw ShuffleStagingError("verified Shuffle cache identity changed");
+    const auto check_identity=[&] {
+        struct stat current{},opened{};
+        if(::lstat(request.destination.c_str(),&current)!=0 || ::fstat(file->fd,&opened)!=0 ||
+            !same_cache_identity(pin.entry.verified_identity,current) ||
+            !same_cache_identity(pin.entry.verified_identity,opened))
+            throw ShuffleStagingError("verified Shuffle cache identity changed");
+    };
+    check_identity();
     uint64_t done=0;
     while(done<static_cast<uint64_t>(bytes)) {
         impl_->check();ssize_t count;
@@ -155,6 +176,7 @@ void ShuffleReadWindow::read(uint32_t input,void *buffer,int64_t bytes,uint64_t 
         if(count<=0)throw ShuffleStagingError("short verified Shuffle cache read");
         done+=static_cast<uint64_t>(count);
     }
+    check_identity();
 }
 void ShuffleReadWindow::finish() {
     if(impl_->loader.joinable())impl_->loader.join();impl_->check();

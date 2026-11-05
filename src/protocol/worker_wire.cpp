@@ -310,23 +310,42 @@ RemoteTask from_wire(const wire::RemoteTask &value) {
     return decoded;
 }
 wire::RemoteStatus to_wire(const RemoteStatus &value) {
+    validate_remote_status(value);
     wire::RemoteStatus result;
-    result.set_state(value.state);
-    result.set_executions(value.executions);
-    result.set_detail(value.detail);
-    if (value.result) *result.mutable_result() = to_wire(*value.result);
-    if (value.failed_input) result.set_failed_input(*value.failed_input);
+    result.set_state(value.state);result.set_executions(value.executions);
+    if(value.result)*result.mutable_result()=to_wire(*value.result);
     result.set_observation_sequence(value.observation_sequence);
+    result.set_cancellation_reason(value.cancellation_reason);
+    if(value.failure) {
+        const auto &failure=*value.failure;auto &out=*result.mutable_failure();
+        out.set_category(static_cast<wire::TaskFailure::Category>(failure.category));out.set_message(failure.message);
+        if(failure.input)out.set_input(*failure.input);
+        if(failure.engine) {
+            const auto &engine=*failure.engine;auto &diagnostic=*out.mutable_engine();
+            diagnostic.set_engine(engine.engine);diagnostic.set_version(engine.version);
+            diagnostic.set_phase(static_cast<wire::EngineDiagnostic::Phase>(engine.phase));
+            if(engine.code)diagnostic.set_code(*engine.code);
+        }
+    }
     return result;
 }
 RemoteStatus from_wire(const wire::RemoteStatus &value) {
     RemoteStatus decoded{};
-    decoded.state = value.state();
-    decoded.executions = value.executions();
-    decoded.detail = value.detail();
-    if (value.has_result()) decoded.result = from_wire(value.result());
-    if (value.has_failed_input()) decoded.failed_input = value.failed_input();
-    decoded.observation_sequence = value.observation_sequence();
+    decoded.state=value.state();decoded.executions=value.executions();
+    if(value.has_result())decoded.result=from_wire(value.result());
+    decoded.observation_sequence=value.observation_sequence();decoded.cancellation_reason=value.cancellation_reason();
+    if(value.has_failure()) {
+        const auto &failure=value.failure();
+        TaskFailure item{static_cast<TaskFailureCategory>(failure.category()),failure.message(),{}, {}};
+        if(failure.has_input())item.input=failure.input();
+        if(failure.has_engine()) {
+            const auto &engine=failure.engine();
+            item.engine=EngineDiagnostic{engine.engine(),engine.version(),static_cast<EngineErrorPhase>(engine.phase()),{}};
+            if(engine.has_code())item.engine->code=engine.code();
+        }
+        decoded.failure=std::move(item);
+    }
+    validate_remote_status(decoded);
     return decoded;
 }
 wire::WorkerResourceConfig to_wire(const WorkerResourceConfig &value) {

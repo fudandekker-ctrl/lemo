@@ -2,6 +2,14 @@
 #include "../../src/worker/shuffle_inputs.hpp"
 
 namespace cspark::test::worker_contracts {
+namespace {
+bool has_download_staging(const std::filesystem::path &directory) {
+    for(const auto &entry:std::filesystem::directory_iterator(directory))
+        if(entry.path().filename().string().rfind(".cspark-download-",0)==0)return true;
+    return false;
+}
+}
+
 void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
     const auto selected=directory/"shuffle-selected.parquet",corrupt=directory/"shuffle-same-size.parquet";
@@ -29,8 +37,8 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
     for(;;) {
         const auto status=client.status(worker.incarnation(),task.spec.identity);
         if(terminal_task_status(status.state)) {
-            require(status.state=="fetch_failed" && status.failed_input==0 && !status.result &&
-                status.detail.find("digest differs from selected output")!=std::string::npos,
+            require(status.state=="fetch_failed" && status.failed_input()==0 && !status.result &&
+                status.detail().find("digest differs from selected output")!=std::string::npos,
                 "ordinary Shuffle accepted same-length corrupt data or lost FetchFailed identity");break;
         }
         require(std::chrono::steady_clock::now()<deadline,"Shuffle digest failure did not finish");std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -54,8 +62,8 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
         for(;;) {
             const auto status=client.status(worker.incarnation(),task.spec.identity);
             if(terminal_task_status(status.state)) {
-                if(status.state!=expected)throw std::runtime_error("Worker broadcast attempt "+std::to_string(attempt)+" expected "+expected+" got "+status.state+": "+status.detail);
-                if(status.state=="fetch_failed")require(status.failed_input==0,"broadcast failure lost original input");
+                if(status.state!=expected)throw std::runtime_error("Worker broadcast attempt "+std::to_string(attempt)+" expected "+expected+" got "+status.state+": "+status.detail());
+                if(status.state=="fetch_failed")require(status.failed_input()==0,"broadcast failure lost original input");
                 break;
             }
             require(std::chrono::steady_clock::now()<until,"broadcast Worker task did not finish");
@@ -99,7 +107,7 @@ void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::
             const auto status=client.status(worker.incarnation(),request.spec.identity);
             if(terminal_task_status(status.state)) {
                 require(status.state=="succeeded" && status.result.has_value(),
-                    ("same-Worker broadcast failed: "+status.detail).c_str());
+                    ("same-Worker broadcast failed: "+status.detail()).c_str());
                 return *status.result;
             }
             require(std::chrono::steady_clock::now()<limit,"same-Worker broadcast did not finish");
@@ -522,7 +530,7 @@ void reader_contract(const std::filesystem::path &directory) {
         const auto destination=directory/"both-wrong-length";
         try {reader.fetch(42,broken,destination,check,&lengths);}
         catch(const ShuffleFetchFailure &failure){length_rejected=failure.input==42;}
-        require(length_rejected && !std::filesystem::exists(destination) && !std::filesystem::exists(destination.string()+".download"),
+        require(length_rejected && !std::filesystem::exists(destination) && !has_download_staging(destination.parent_path()),
             "wrong-length replicas lost failed input identity or retained partial files");
         auto permit=lengths.reserve_read(depot.endpoint(),check);
         require(bool(permit),"wrong-length replicas retained the owner's read permit");
@@ -659,22 +667,24 @@ void reader_contract(const std::filesystem::path &directory) {
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);
     {
-        const auto destination = directory/"hash-cancelled-transfer";
+        const auto staging=directory/"hash-cancelled-transfer";
+        std::filesystem::create_directory(staging);
+        const auto destination=staging/"payload";
         RemoteFile hashed = file; hashed.key = "large-block"; hashed.bytes = 200000;
         unsigned validation_checks = 0;
-        const auto partial=std::filesystem::path(destination.string()+".download");
         bool hash_cancelled = false, success_reported = false;
         try {
             reader.fetch_many({{23, hashed, destination, fingerprint_local_file(large).sha256}}, budget, [&] {
                 // Digest now advances with incoming bytes. Cancel while the
-                // private download has data, before rename or success reporting.
-                if (std::filesystem::exists(partial) && std::filesystem::file_size(partial)>0) {
-                    ++validation_checks;throw Cancelled();
-                }
+                // private download has data, before publication or success reporting.
+                for(const auto &entry:std::filesystem::directory_iterator(staging))
+                    if(entry.path().filename().string().rfind(".cspark-download-",0)==0 && entry.file_size()>0) {
+                        ++validation_checks;throw Cancelled();
+                    }
             }, [&](uint32_t, bool success) { success_reported |= success; });
         } catch (const Cancelled &) { hash_cancelled = true; }
         require(hash_cancelled && !success_reported && validation_checks &&
-            !std::filesystem::exists(destination) && !std::filesystem::exists(partial),
+            !std::filesystem::exists(destination) && std::filesystem::is_empty(staging),
             "Shuffle checksum ignored mid-stream cancellation or reported success");
         // fetch_many has joined and unwound the interrupted download's lease.
         const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
@@ -692,7 +702,7 @@ void reader_contract(const std::filesystem::path &directory) {
         });
     } catch (const Cancelled &) { cancelled = true; }
     require(cancelled && !std::filesystem::exists(interrupted) &&
-        !std::filesystem::exists(interrupted.string()+".download"), "cancelled partial transfer leaked a file");
+        !has_download_staging(interrupted.parent_path()), "cancelled partial transfer leaked a file");
 }
 
 void shuffle_contract(const std::filesystem::path &directory) {

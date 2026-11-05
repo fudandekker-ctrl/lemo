@@ -15,6 +15,7 @@ Review changes against these owners and the authorized scope; report implementat
 ## Before making changes
 
 - Establish the user-assigned scope from the request and existing authorization; ask only when it is unclear or must expand. Inspect relevant source, dependencies and Git state; preserve existing uncommitted work.
+- Select the primary workflow by the requested outcome using the [project skill index](skills/README.md#按主任务选择); load supporting skills only when their specific work is needed.
 - Read the [standard design](docs/design/README.md) and the detailed contracts relevant to the task. Check [module ownership](docs/reference/modules.md) before changing module boundaries or dependencies.
 - Use the [document index](docs/README.md) to find authoritative information. Historical work items and past authorizations do not authorize new work.
 - Batch independent read-only checks; perform dependent or risky operations in sequence.
@@ -35,6 +36,8 @@ Review changes against these owners and the authorized scope; report implementat
 - Delivery reports for these changes must include open-source evidence and differences: source actually inspected, mechanisms adopted, retained differences and verification scope. Explicitly mark uninspected areas; do not claim the corresponding mechanism has been migrated without source evidence.
 
 ## Making changes
+
+- For fixing a recorded issue or choosing one todo to repair, start with [cspark-fix](skills/cspark-fix/SKILL.md); it owns the repair workflow and routes diagnosis, verification, review and issue closure as needed.
 
 - For performance analysis, comparison planning or optimization claims, read the project [cspark-performance skill](skills/cspark-performance/SKILL.md); separate comparable measurements, causal hypotheses and proven gains.
 

@@ -180,8 +180,11 @@ public:
     }
     grpc::ServerUnaryReactor *TaskStatus(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::RemoteStatus *r) override {
         return dispatch(c,[=]{std::istringstream in(call(worker_rpc::status_command,q->incarnation(),remote_task_key(protobuf::from_wire(q->identity()))));
-            RemoteStatus status;wire_text::require(bool(in>>status.state>>status.executions),"fixture status");status.detail=wire_text::quoted(in);auto manifest=wire_text::quoted(in);
-            if(!manifest.empty())status.result=decode_result_manifest(manifest);if(status.state=="fetch_failed"){uint32_t index;wire_text::require(bool(in>>index),"fixture failed input");status.failed_input=index;}
+            RemoteStatus status;wire_text::require(bool(in>>status.state>>status.executions),"fixture status");auto message=wire_text::quoted(in);
+            if(status.state=="cancelled")status.cancellation_reason=message;
+            else if(status.state=="failed" || status.state=="fetch_failed" || status.state=="lost")
+                status.failure=TaskFailure{status.state=="failed"?TaskFailureCategory::Execution:status.state=="lost"?TaskFailureCategory::Infrastructure:TaskFailureCategory::Fetch,message,{},{}};auto manifest=wire_text::quoted(in);
+            if(!manifest.empty())status.result=decode_result_manifest(manifest);if(status.state=="fetch_failed"){uint32_t index;wire_text::require(bool(in>>index),"fixture failed input");status.failure->input=index;}
             wire_text::finish(in);*r=protobuf::to_wire(status);});
     }
     grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *c,const wire::TaskRequest *q,wire::Ack *r) override {

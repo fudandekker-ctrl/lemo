@@ -315,7 +315,7 @@ void worker_policy_contract(const fs::path &root, bool buffered) {
     RemoteStatus status;
     do {
         status=client.status(server.incarnation(),task.spec.identity);
-        require(status.state=="queued" || status.state=="running" || status.state=="succeeded",status.detail.c_str());
+        require(status.state=="queued" || status.state=="running" || status.state=="succeeded",status.detail().c_str());
         require(Clock::now()<deadline,"default storage Worker deadline");
         if(status.state!="succeeded")std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while(status.state!="succeeded");

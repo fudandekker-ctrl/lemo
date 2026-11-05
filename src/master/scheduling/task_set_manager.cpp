@@ -339,12 +339,12 @@ std::vector<ResultManifest> TaskSetManager::results() const {
     for (const auto &task : tasks_) if (task.selected) result.push_back(*task.selected);
     return result;
 }
-void TaskSetManager::fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input, bool terminal) {
+void TaskSetManager::fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input, bool terminal, std::optional<TaskFailure> failure) {
     if (zombie_) return;
     send_admission_->close();
     zombie_ = true;
     failure_ = TaskSetEvent{0, execution_, kind == TaskFailureKind::FetchFailed && !terminal ? TaskSetEventKind::FetchFailed : TaskSetEventKind::Failed,
-        {}, {kind}, detail, requests_.at(task), input};
+        {}, {kind}, detail, requests_.at(task), input, std::move(failure)};
 }
 void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget) {
     scheduler.withdraw(*this);
@@ -418,7 +418,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 if (std::chrono::steady_clock::now() > task.deadline ||
                     (scheduler.scheduling_.valid && !scheduler.scheduling_.valid(nodes[task.node].descriptor())))
                     throw NetworkError("retired Attempt termination unknown");
-                RemoteStatus status;
+                std::string observed_state;uint64_t observation_sequence=0;
                 if(scheduler.uses_task_status_updates(task.node)) {
                     if(task.retiring.valid()) {task.retiring.get();task.cancel_sent=true;}
                     if(!task.cancel_sent) {
@@ -427,20 +427,20 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                     }
                     const auto *notice=scheduler.task_status_notice(task.node,request.spec.identity);
                     if(!notice || !terminal_task_status(notice->state))continue;
-                    status.state=notice->state;
-                    status.observation_sequence=notice->sequence;
+                    observed_state=notice->state;observation_sequence=notice->sequence;
                 } else {
                 if (!task.retiring.valid()) {
                     task.retiring = scheduler.backend_->retire_async(task.node, request.spec.identity, true, completion(i, scheduler));
                     continue;
                 }
                 if (!reply_ready(task.retiring)) continue;
-                status = task.retiring.get();
+                const auto status=task.retiring.get();validate_remote_status(status);
+                observed_state=status.state;observation_sequence=status.observation_sequence;
                 }
-                if (status.state == "queued" || status.state == "running") continue;
-                check(status.state == "succeeded" || status.state == "failed" || status.state == "fetch_failed" ||
-                    status.state == "cancelled" || status.state == "lost", "invalid retired Attempt status");
-                release_completed(scheduler.scheduling_, nodes[task.node].descriptor(), request.spec.identity, status.observation_sequence);
+                if (observed_state == "queued" || observed_state == "running") continue;
+                check(observed_state == "succeeded" || observed_state == "failed" || observed_state == "fetch_failed" ||
+                    observed_state == "cancelled" || observed_state == "lost", "invalid retired Attempt status");
+                release_completed(scheduler.scheduling_, nodes[task.node].descriptor(), request.spec.identity, observation_sequence);
                 remove_running_attempt(i, scheduler, occupied, offers);
                 scheduler.record(task.history_index, "cancelled", "Stage Attempt retired; late result ignored");
                 continue;
@@ -471,12 +471,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
     auto &next_attempt_ = scheduler.next_attempt_;
     auto &history_ = scheduler.history_;
 
-    auto record = [&](size_t index, const std::string &state, const std::string &detail = std::string{}) {
-        scheduler.record(index, state, detail);
+    auto record = [&](size_t index, const std::string &state, const std::string &detail = std::string{},
+        std::optional<TaskFailure> failure = {}) {
+        scheduler.record(index, state, detail, std::move(failure));
     };
     auto &requests = manager.requests_;
     auto &running = manager.tasks_;
-    auto lose = [&](size_t i, const std::string &detail) {
+    auto lose = [&](size_t i, const std::string &detail, std::optional<TaskFailure> failure = {}) {
         auto &state = running[i];
         release_preparation(state, scheduler);
         // All pending replies are ready before lose() is reachable. Discard
@@ -505,12 +506,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         }
         state.waiting_since=std::chrono::steady_clock::now();
         remove_running_attempt(i, scheduler, occupied, offers);
-        record(state.history_index, "lost", detail);
+        record(state.history_index, "lost", detail, failure);
         const TaskFailureReason reason{TaskFailureKind::ExecutorLost};
         if (reason.counts_towards_task_failures()) ++state.failures;
         if (!reason.retry_task() || state.tries >= options_.max_attempts ||
             next_attempt_.at({execution_.stage_id, requests[i].spec.identity.task_id}) >= options_.max_attempts)
-            fail(TaskFailureKind::ExecutorLost, "attempt limit reached for task " + std::to_string(i), i);
+            fail(TaskFailureKind::ExecutorLost, "attempt limit reached for task " + std::to_string(i), i, {}, false, std::move(failure));
     };
     const auto work = take_work(scheduler, offers, budget);
     for (auto i : work) {
@@ -744,8 +745,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(notice && status.state==notice->state,"terminal status notice/result mismatch");
                 }
             }
+            if(status.state!="succeeded")validate_remote_status(status);
             if (status.state == "succeeded") {
                 try {
+                    validate_remote_status(status);
                     check(status.result.has_value(), "successful status missing manifest");
                     state.candidate = CandidateOutput{*status.result, status.observation_sequence};
                     if (!state.output_hashes) {
@@ -828,25 +831,25 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 // output loss. Retain the full request for re-preparation until
                 // the TaskSet completes or query detach drains and releases it.
             } else if (status.state == "fetch_failed") {
-                check(status.failed_input && *status.failed_input < request.files.size(), "invalid failed input index");
-                record(state.history_index, "fetch_failed", status.detail);
+                check(status.failed_input() && *status.failed_input() < request.files.size(), "invalid failed input index");
+                record(state.history_index, "fetch_failed", status.detail(), status.failure);
                 release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, status.observation_sequence);
                 remove_running_attempt(i, scheduler, occupied, offers);
                 if (next_attempt_.at({request.spec.identity.stage_id, request.spec.identity.task_id}) >= options_.max_attempts)
-                    fail(TaskFailureKind::FetchFailed, "attempt limit reached after fetch failure", i, status.failed_input, true);
-                else fail(TaskFailureKind::FetchFailed, status.detail, i, status.failed_input);
+                    fail(TaskFailureKind::FetchFailed, "attempt limit reached after fetch failure", i, status.failed_input(), true, status.failure);
+                else fail(TaskFailureKind::FetchFailed, status.detail(), i, status.failed_input(), false, status.failure);
             } else if (status.state == "failed") {
-                record(state.history_index, "failed", status.detail);
+                record(state.history_index, "failed", status.detail(), status.failure);
                 release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, status.observation_sequence);
                 remove_running_attempt(i, scheduler, occupied, offers);
                 const TaskFailureReason reason{TaskFailureKind::TaskError};
                 if (reason.counts_towards_task_failures()) ++state.failures;
                 if (!reason.retry_task() || state.failures >= options_.max_attempts ||
                     next_attempt_.at({request.spec.identity.stage_id, request.spec.identity.task_id}) >= options_.max_attempts)
-                    fail(reason.kind, "remote task error: " + status.detail, i);
+                    fail(reason.kind, "remote task error: " + status.detail(), i, {}, false, status.failure);
                 else state.waiting_since = std::chrono::steady_clock::now();
             } else if (status.state == "cancelled") {
-                record(state.history_index, "cancelled", status.detail);
+                record(state.history_index, "cancelled", status.detail());
                 release_completed(scheduling_, nodes_[state.node].descriptor(), request.spec.identity, status.observation_sequence);
                 remove_running_attempt(i, scheduler, occupied, offers);
                 fail(TaskFailureKind::Cancelled, "remote task cancelled", i);
@@ -855,7 +858,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 // launch bound prevents notification-driven busy polling.
                 if (!pushed) request_status();
             } else if (status.state == "lost") {
-                lose(i, status.detail);
+                lose(i, status.detail(), status.failure);
             } else check(status.state == "queued" || status.state == "running", "unknown remote task state");
         } catch (const WorkerBusy &) {
             state.next_status = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);

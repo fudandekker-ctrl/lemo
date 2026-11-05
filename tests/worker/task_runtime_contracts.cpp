@@ -32,9 +32,9 @@ void task_runtime_contracts() {
     const auto cancel=runtime.cancel_locked(key);
     check(cancel.state=="accepted" && !cancel.queued && running->state()=="running" && runtime.active_locked().size()==1,
         "running cancellation released execution before unwind");
-    runtime.fail_locked(*running,TaskRuntime::Failure::FetchFailed,"bad input",3);
-    check(running->state()=="cancelled" && running->failed_input==3 && running->detail=="bad input",
-        "cancellation lost fetch identity or terminal outcome");
+    runtime.fail_locked(*running,{TaskFailureCategory::Fetch,"bad input",3,{}});
+    check(running->state()=="cancelled" && !running->failure && running->cancellation_reason=="bad input",
+        "cancellation retained failure facts or lost its original cause");
     runtime.execution_exited_locked(*running);
     check(runtime.active_locked().empty() && running->artifacts->cleanup_pending_locked() && runtime.receipts_locked().count(key),
         "execution exit discarded cleanup ownership or replay receipt");
@@ -53,6 +53,40 @@ void task_runtime_contracts() {
     check(before_submit->state()=="cancelled" && !before_submit->execution && runtime.active_locked().empty() && !runtime.has_queued_locked(),
         "cancel-before-submit consumed a slot or queued execution");
     gate.resource_ready=true;
+    // Publication, execution exit and artifact reclamation are separate events.
+    // Exercise the gap directly rather than racing a live execution thread.
+    for (const bool close_after_publication : {false, true}) {
+        TaskRuntime publication;
+        auto published=publication.admit_locked(task,"published",gate,context).entry;
+        publication.start_next_locked();
+        publication.succeed_locked(*published);
+        const auto artifacts=published->artifacts;
+        check(published->state()=="succeeded" && published->is_active() &&
+            publication.running_locked()==1 && publication.active_locked().size()==1,
+            "publication released the execution slot before unwind");
+        check(!publication.admit_locked(task,"published",gate,context).inserted &&
+            publication.total_executions_locked()==1 && !publication.has_queued_locked(),
+            "published replay consumed another slot or queued another execution");
+        if (close_after_publication) publication.close_query_locked(task.spec.identity.query_id);
+        auto next=task;next.spec.identity.query_id="next-query";
+        bool busy=false;
+        try {publication.admit_locked(next,"next",gate,context);}
+        catch (const WorkerBusy &) {busy=true;}
+        check(busy && !publication.has_queued_locked() && publication.receipts_locked().size()==1,
+            "new work entered a single-slot Worker before published execution exited");
+        check(published->state()=="succeeded" && published->artifacts==artifacts &&
+            published->is_active(),"query closure discarded published execution or artifacts");
+        publication.execution_exited_locked(*published);
+        check(!published->execution && publication.running_locked()==0 &&
+            publication.active_locked().empty() && published->artifacts==artifacts &&
+            artifacts->cleanup_pending_locked() && publication.receipts_locked().count(key),
+            "execution exit confused slot release with artifact reclamation");
+        rejects([&] {publication.forget_cleaned_locked(key);});
+        const auto admitted=publication.admit_locked(next,"next",gate,context);
+        check(admitted.inserted && publication.queued_locked()==1 &&
+            published->artifacts==artifacts && publication.receipts_locked().count(key),
+            "pending artifact cleanup blocked slot reuse or lost the original receipt");
+    }
     auto success=runtime.admit_locked(task,"canonical",gate,context).entry;
     runtime.start_next_locked();runtime.succeed_locked(*success);
     check(runtime.cancel_locked(key).state=="terminal" && !success->cancelled() && success->state()=="succeeded",
@@ -95,7 +129,7 @@ void task_runtime_contracts() {
     generations.retire_registration_locked("replacement",[&](const auto &query) {check(query=="runtime","wrong retiring query");++retired;});
     check(retired==1 && old->cancelled() && old->registration_retired() && old->is_active(),
         "registration retirement forgot running execution");
-    generations.fail_locked(*old,TaskRuntime::Failure::Lost,"retired");generations.execution_exited_locked(*old);
+    generations.fail_locked(*old,{TaskFailureCategory::Infrastructure,"retired",{}, {}});generations.execution_exited_locked(*old);
     check(old->state()=="cancelled" && generations.active_locked().empty() && generations.receipts_locked().size()==1,
         "registration retirement discarded pending artifact cleanup");
     TaskRuntime stopping;

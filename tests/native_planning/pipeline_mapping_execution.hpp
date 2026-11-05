@@ -372,6 +372,30 @@ void verify_row_group_source_execution(const fs::path &root,WorkerServer &first,
         auto oracle=rows(db,expected);std::sort(actual.begin(),actual.end());std::sort(oracle.begin(),oracle.end());
         check(actual==oracle,"row-group split changed result bag/NULLs/repeated file semantics");
     }
+    {
+        // Exercise multi-row-group balanced slices through real Worker reads,
+        // persisted plans, NULLs/DECIMALs and repeated physical occurrences.
+        check(groups.size()==4,"balanced read fixture requires four complete row groups");
+        NativePlanningOptions balanced_options;
+        balanced_options.source_partition_bytes=0;
+        for(size_t i=0;i+1<groups.size();++i)balanced_options.source_partition_bytes+=groups[i].compressed_bytes;
+        const auto query=test::scan_query_fixture("split",table);
+        const auto plan=compile_native_query(query,tables,3,balanced_options);
+        size_t slices=0;
+        for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+            if(!in.producer && in.uri=="file://"+file.string()) {
+                ++slices;
+                check(in.range && (in.range->begin==0 || in.range->begin==groups[2].row_start) &&
+                    (in.range->end==groups[2].row_start || in.range->end==8192),
+                    "balanced real-file split did not keep the central row-group boundary");
+            }
+        check(slices==4,"balanced real-file split changed occurrence/Task count");
+        const auto saved=decode_plan(encode_plan(plan,"balanced-row-groups"),"balanced-row-groups");
+        test::RegisteredCoordinator coordinator(root/"balanced-row-groups",{first.endpoint(),second.endpoint()});
+        auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(saved).string())+")");
+        auto oracle=rows(db,"SELECT * FROM "+input);std::sort(actual.begin(),actual.end());std::sort(oracle.begin(),oracle.end());
+        check(actual==oracle,"balanced multi-group read changed result bag, NULLs or repeated rows");
+    }
     // Missing footer hints and an actual file_row_number column preserve whole-file plans.
     NativePlanningOptions options;options.source_partition_bytes=1;
     const auto whole_file = [&](const TableDefinition &value) {

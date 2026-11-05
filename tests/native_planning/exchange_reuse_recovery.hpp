@@ -50,7 +50,7 @@ public:
             const auto lost = remote_task_key({identity.query_id, producer, producer_task, 0});
             if (task.files[i].key.rfind(lost + "-", 0) == 0) {
                 ++failures; active.erase(key);
-                return {"fetch_failed", 1, "test Worker lost shared output", {}, i};
+                return {"fetch_failed",1,TaskFailure{TaskFailureCategory::Fetch,"test Worker lost shared output",i,{}},{},{}};
             }
         }
         ResultManifest result{identity, {}};

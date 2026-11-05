@@ -6,6 +6,7 @@
 #include "cspark/common/fingerprint.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "grpc_detail.hpp"
+#include "work_pool.hpp"
 #include <iostream>
 #include <sys/stat.h>
 
@@ -44,56 +45,7 @@ ServerOptions checked_options(ServerOptions options) {
         "invalid RPC server limits");
     return options;
 }
-class WorkPool {
-public:
-    explicit WorkPool(size_t count, size_t limit = 32) : pending_limit_(limit) {
-        for (size_t i = 0; i < count; ++i) threads_.emplace_back([this] {
-            while (true) {
-                std::function<void()> work;
-                {
-                    std::unique_lock<std::mutex> lock(mutex_);
-                    ready_.wait(lock, [&] { return stopped_ || !queue_.empty(); });
-                    if (queue_.empty()) return;
-                    work = std::move(queue_.front()); queue_.pop_front(); ++running_;
-                }
-                work();
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    --running_;
-                    if (queue_.empty() && !running_) idle_.notify_all();
-                }
-            }
-        });
-    }
-    bool submit(std::function<void()> work) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (stopped_ || queue_.size() >= pending_limit_) return false;
-        queue_.push_back(std::move(work)); ready_.notify_one(); return true;
-    }
-    // At most one finalizer per admitted file stream; finalizers release its
-    // admission slot and must not be rejected by the ordinary work queue.
-    void finalize(std::function<void()> work) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push_front(std::move(work)); ready_.notify_one();
-    }
-    void wait_idle() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        idle_.wait(lock, [&] { return queue_.empty() && !running_; });
-    }
-    ~WorkPool() {
-        { std::lock_guard<std::mutex> lock(mutex_); stopped_ = true; }
-        ready_.notify_all();
-        for (auto &thread : threads_) thread.join();
-    }
-private:
-    size_t pending_limit_;
-    std::mutex mutex_;
-    std::condition_variable ready_, idle_;
-    std::deque<std::function<void()>> queue_;
-    std::vector<std::thread> threads_;
-    bool stopped_ = false;
-    size_t running_ = 0;
-};
+
 }
 struct NetworkServer::Impl : wire::Transport::CallbackService {
     Endpoint address;
@@ -379,7 +331,9 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
     }
     return drained;
 }
-std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes) {
+std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes,
+        const std::function<void()> &check_cancelled) {
+    if(check_cancelled)check_cancelled();
     require(valid_key(key),"invalid local artifact key");
     // The lease must outlive the lock on exceptional paths: its release may lock
     // transport again and notify the Worker outside that lock.
@@ -404,8 +358,8 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     if(verify) {
         // link/unlink changes ctime without changing bytes. Validate the published
         // segment rather than trusting ctime or scanning under the transport lock.
-        const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments) :
-            fingerprint_local_segment(result.file,result.offset,result.bytes);
+        const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled) :
+            fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled);
         require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,
             "immutable local artifact changed after publication");
         lock.lock();

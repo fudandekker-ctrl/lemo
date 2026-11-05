@@ -252,13 +252,29 @@ message RemoteTask {
   // Bounded canonical scan preparation references; absent preserves Remote10.
   bytes scan_keys = 10;
 }
+message EngineDiagnostic {
+  string engine = 1;
+  string version = 2;
+  enum Phase { UNSPECIFIED = 0; PREPARE = 1; PENDING = 2; EXECUTE = 3; FETCH = 4; }
+  Phase phase = 3;
+  optional uint32 code = 4;
+}
+message TaskFailure {
+  enum Category { UNSPECIFIED = 0; EXECUTION = 1; FETCH = 2; INFRASTRUCTURE = 3; }
+  Category category = 1;
+  string message = 2;
+  optional uint32 input = 3;
+  EngineDiagnostic engine = 4;
+}
 message RemoteStatus {
   string state = 1;
   uint64 executions = 2;
-  string detail = 3;
+  reserved 3, 5;
+  reserved "detail", "failed_input";
   ResultManifest result = 4;
-  optional uint32 failed_input = 5;
   uint64 observation_sequence = 6;
+  TaskFailure failure = 7;
+  string cancellation_reason = 8;
 }
 message WorkerResourceConfig {
   string mode = 1;

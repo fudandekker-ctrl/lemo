@@ -108,11 +108,14 @@ void TaskRuntime::attach_executor_locked(AttemptReceipt &entry,std::shared_ptr<D
     if(entry.cancelled_)throw Cancelled();entry.execution->executor=std::move(executor);
 }
 void TaskRuntime::succeed_locked(AttemptReceipt &entry) {entry.state_="succeeded";}
-void TaskRuntime::fail_locked(AttemptReceipt &entry,Failure failure,const std::string &detail,std::optional<uint32_t> input) {
-    const auto state=failure==Failure::FetchFailed ? "fetch_failed" : failure==Failure::Lost ? "lost" : "failed";
-    entry.state_=entry.cancelled_?"cancelled":state;
-    if(input)entry.failed_input=input;
-    entry.detail=detail;
+void TaskRuntime::fail_locked(AttemptReceipt &entry,TaskFailure failure) {
+    if(entry.cancelled_) {
+        entry.state_="cancelled";entry.failure.reset();entry.cancellation_reason=std::move(failure.message);return;
+    }
+    validate_task_failure(failure);
+    entry.state_=failure.category==TaskFailureCategory::Fetch ? "fetch_failed" :
+        failure.category==TaskFailureCategory::Infrastructure ? "lost" : "failed";
+    entry.failure=std::move(failure);entry.cancellation_reason.clear();
 }
 void TaskRuntime::execution_exited_locked(AttemptReceipt &entry) {
     entry.execution->executor.reset();entry.artifacts->request_cleanup_locked();release_execution_locked(entry);

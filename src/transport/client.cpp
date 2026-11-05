@@ -3,6 +3,7 @@
 #include <atomic>
 #include <algorithm>
 #include <iomanip>
+#include <system_error>
 
 namespace cspark {
 namespace fs = std::filesystem;
@@ -103,19 +104,33 @@ void RpcClient::download(const std::string &key,uint64_t bytes,const fs::path &d
     const std::function<void()> &check_cancelled,
     const std::function<void(const char *,size_t)> &observe) {
     if(check_cancelled)check_cancelled();
-    const fs::path temporary=destination.string()+".download";
-    require(!fs::exists(destination),"download destination exists");
-    std::ofstream out(temporary,std::ios::binary|std::ios::trunc);
-    require(bool(out),"cannot create download destination");
-    try {
-        read_artifact(key,bytes,[&](const char *data,size_t size) {
-            out.write(data,static_cast<std::streamsize>(size));require(bool(out),"cannot write download");
-            if(observe)observe(data,size);
-        },check_cancelled);
-        out.close();require(bool(out),"cannot finish download");fs::rename(temporary,destination);
-    } catch(...) {
-        out.close();std::error_code ignored;fs::remove(temporary,ignored);throw;
-    }
+    require(!fs::exists(fs::symlink_status(destination)),"download destination exists");
+    const fs::path temporary=destination.parent_path()/(".cspark-download-"+token());
+    Socket out(::open(temporary.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600));
+    const auto file_error=[&](const char *operation) {
+        return fs::filesystem_error(operation,temporary,std::error_code(errno,std::generic_category()));
+    };
+    if(out.fd<0)throw file_error("cannot create download destination");
+    struct Cleanup {
+        const fs::path &path;
+        ~Cleanup() {try {std::error_code ignored;fs::remove(path,ignored);}catch(...) {}}
+    } cleanup{temporary};
+    read_artifact(key,bytes,[&](const char *data,size_t size) {
+        size_t offset=0;
+        while(offset<size) {
+            const auto written=::write(out.fd,data+offset,size-offset);
+            if(written<0 && errno==EINTR)continue;
+            if(written<0)throw file_error("cannot write download");
+            require(written>0,"zero-length download write");offset+=static_cast<size_t>(written);
+        }
+        if(observe)observe(data,size);
+    },check_cancelled);
+    const auto fd=out.fd;out.fd=-1;
+    if(::close(fd)<0)throw file_error("cannot finish download");
+    // Both names are in the destination directory. link atomically refuses any
+    // existing entry, including one created after the initial fast rejection.
+    fs::create_hard_link(temporary,destination);
+    fs::remove(temporary);
 }
 
 } // namespace cspark

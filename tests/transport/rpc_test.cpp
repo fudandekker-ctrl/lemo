@@ -2,6 +2,7 @@
 #include "cspark/common/async_log.hpp"
 #include "../rpc_fixture.hpp"
 #include "../../src/transport/grpc_detail.hpp"
+#include "../../src/transport/work_pool.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/transport/server.hpp"
 #include <transport.grpc.pb.h>
@@ -16,6 +17,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sstream>
+#include <system_error>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -35,6 +37,31 @@ void wait_for(const std::function<bool()> &predicate) {
     while (!predicate()) {
         check(std::chrono::steady_clock::now() < deadline, "test state wait expired");
         std::this_thread::sleep_for(1ms);
+    }
+}
+bool has_download_staging(const fs::path &directory) {
+    for(const auto &entry:fs::directory_iterator(directory))
+        if(entry.path().filename().string().rfind(".cspark-download-",0)==0)return true;
+    return false;
+}
+void work_pool_startup_contracts() {
+    for (const size_t fail_at : {size_t(0),size_t(1),size_t(3)}) {
+        std::atomic<size_t> entered{0},exited{0};size_t launched=0;bool failed=false;
+        try {
+            transport_detail::WorkPool pool(4,32,[&](auto action) -> std::thread {
+                if(launched==fail_at) {
+                    wait_for([&] {return entered==fail_at;});
+                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
+                        "injected thread creation failure");
+                }
+                ++launched;
+                return std::thread([&,action=std::move(action)]() mutable {++entered;action();++exited;});
+            });
+        } catch(const std::system_error &error) {
+            failed=error.code()==std::errc::resource_unavailable_try_again;
+        }
+        check(failed && launched==fail_at && exited==launched,
+            "pool startup failure lost its original error or left live threads");
     }
 }
 class NotificationService : public wire::Cluster::CallbackService {
@@ -247,6 +274,7 @@ int main(int argc,char **argv) {
             replacement.stop();replacement.join();fs::remove_all(root);return 0;
         }
         check(argc==1,"unknown transport test arguments");
+        work_pool_startup_contracts();
         std::ostringstream trace;
         struct TraceCapture {
             std::streambuf *previous;
@@ -354,6 +382,49 @@ int main(int argc,char **argv) {
         server->publish("payload", source,payload_context);
         FixtureClient(endpoint, 3000).download("payload", 200000, root / "download");
         check(fs::file_size(root / "download") == 200000, "artifact changed");
+        const auto competing=root/"competing-download";
+        bool created=false,publication_rejected=false;
+        try {
+            RpcClient(endpoint,3000).download("payload",200000,competing,{},[&](const char *,size_t) {
+                if(!created) {std::ofstream out(competing);out<<"owner";created=true;}
+            });
+        } catch(const NetworkError &) {throw std::runtime_error("publication conflict became a remote failure");}
+        catch(const std::exception &) {publication_rejected=true;}
+        std::ifstream competing_input(competing);
+        const std::string competing_bytes((std::istreambuf_iterator<char>(competing_input)),{});
+        check(created && publication_rejected && competing_bytes=="owner",
+            "download overwrote a destination created during transfer");
+        const auto read_text=[](const fs::path &path) {
+            std::ifstream in(path);return std::string((std::istreambuf_iterator<char>(in)),{});
+        };
+        const auto winner=root/"winner-source",shared=root/"shared-download";
+        {std::ofstream out(winner);out<<"winner";}server->publish("winner",winner);
+        bool nested=false,shared_rejected=false;
+        try {
+            RpcClient(endpoint,3000).download("payload",200000,shared,{},[&](const char *,size_t) {
+                if(!nested) {nested=true;RpcClient(endpoint,3000).download("winner",6,shared);}
+            });
+        } catch(const NetworkError &) {throw std::runtime_error("shared destination conflict became a remote failure");}
+        catch(const std::exception &) {shared_rejected=true;}
+        check(nested && shared_rejected && read_text(shared)=="winner",
+            "competing downloads shared staging or overwrote the winner");
+        for(const bool symlink : {false,true}) {
+            const auto target=root/(symlink?"stale-link-target":"stale-file-target");
+            const auto stale=fs::path(target.string()+".download");
+            if(symlink)fs::create_symlink(winner,stale);
+            else {std::ofstream out(stale);out<<"owner";}
+            RpcClient(endpoint,3000).download("payload",200000,target);
+            check(fs::file_size(target)==200000 && read_text(winner)=="winner" &&
+                (symlink?fs::is_symlink(stale):read_text(stale)=="owner"),
+                "download changed a staging path it did not own");
+        }
+        const auto dangling=root/"dangling-download";
+        fs::create_symlink(root/"absent-download-target",dangling);
+        bool dangling_rejected=false;
+        try {RpcClient(endpoint,3000).download("payload",200000,dangling);}
+        catch(const NetworkError &) {throw std::runtime_error("dangling destination became a remote failure");}
+        catch(const std::exception &) {dangling_rejected=true;}
+        check(dangling_rejected && fs::is_symlink(dangling),"download replaced a dangling destination symlink");
         const auto unavailable = [&](const std::string &key) {
             bool rejected=false;
             try {FixtureClient(endpoint).download(key,200000,root/(key+"-download"));}
@@ -366,7 +437,7 @@ int main(int argc,char **argv) {
                     detail.find("peer=")!=std::string::npos &&
                     detail.find("debug=")!=std::string::npos,"artifact failure lost route/status/progress context");
             }
-            check(!fs::exists(root/(key+"-download")) && !fs::exists(root/(key+"-download.download")),
+            check(!fs::exists(root/(key+"-download")) && !has_download_staging(root),
                 "failed contextual download leaked a temporary file");
             check(rejected,"failed publication exposed an artifact");
         };
@@ -402,7 +473,7 @@ int main(int argc,char **argv) {
         try { FixtureClient(endpoint, 3000).download("payload", 200000, root / "cancelled",
             [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
-        check(cancelled && !fs::exists(root / "cancelled") && !fs::exists(root / "cancelled.download"), "partial artifact leaked");
+        check(cancelled && !fs::exists(root / "cancelled") && !has_download_staging(root), "partial artifact leaked");
         bool local_failure = false;
         try { FixtureClient(endpoint).download("payload", 200000, source); }
         catch (const NetworkError &) { throw std::runtime_error("local destination error became remote failure"); }
@@ -411,7 +482,8 @@ int main(int argc,char **argv) {
         bool mismatch = false;
         try { FixtureClient(endpoint, 3000).download("payload", 1, root / "wrong-size"); }
         catch (const NetworkError &error) { mismatch = std::string(error.what()).find("artifact size mismatch") != std::string::npos; }
-        check(mismatch && !fs::exists(root / "wrong-size.download"), "size mismatch accepted");
+        check(mismatch && !has_download_staging(root), "size mismatch accepted");
+        check(!has_download_staging(root),"download leaked its private staging file");
         const auto container = root / "container";
         { std::ofstream out(container, std::ios::binary); out << "PREFIX" << std::string(140000, 'b') << "SUFFIX"; }
         bool invalid_batch = false;
@@ -441,7 +513,7 @@ int main(int argc,char **argv) {
         try { RpcClient(server->endpoint()).download("middle", 140000, root / "cancelled-segment",
             [&] { if (++checks == 3) throw std::runtime_error("cancel"); }); }
         catch (const std::runtime_error &) { cancelled = true; }
-        check(cancelled && !fs::exists(root / "cancelled-segment.download"), "cancelled segment leaked staging");
+        check(cancelled && !has_download_staging(root), "cancelled segment leaked staging");
         fs::resize_file(container, 10);
         bool segment_unavailable = false;
         try { RpcClient(server->endpoint()).download("middle", 140000, root / "truncated-segment"); }

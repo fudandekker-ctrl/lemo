@@ -1,6 +1,7 @@
 #include "../../src/worker/result_store.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <fstream>
+#include <iostream>
 
 namespace cspark::test::worker_contracts {
 namespace {
@@ -15,9 +16,14 @@ struct Source final : worker_detail::ResultSource {
     bool &valid;
     bool still_current = true;
     bool pinned = false;
+    unsigned *checks = nullptr;
+    unsigned cancel_after = 0;
     Source(std::mutex &mutex,unsigned &count,bool &available) : state(mutex),pins(count),valid(available) {}
     ~Source() override {if(pinned) {std::lock_guard<std::mutex> lock(state);--pins;}}
-    void check_cancelled() const override {std::lock_guard<std::mutex> lock(state);if(!valid)throw Cancelled();}
+    void check_cancelled() const override {
+        std::lock_guard<std::mutex> lock(state);if(checks)++*checks;
+        if(!valid || (checks && cancel_after && *checks>=cancel_after))throw Cancelled();
+    }
     bool valid_locked() const override {return valid && still_current;}
 };
 }
@@ -92,6 +98,8 @@ void result_store_contract(const std::filesystem::path &root) {
     const auto segmented=[&](const ResultManifest &value,uint32_t index) {
         auto source=acquire(value,index);source->block.offset=6;source->block.segmented=true;return source;
     };
+    const auto segment_object=remote_task_key(manifest.identity)+output_suffix(0,0);
+    transport.publish_segments({{segment_object,file,6,fingerprint.bytes,{},fingerprint.sha256}});
     const auto segment=store.hold(manifest,0,fingerprint.sha256,1000,segmented);
     check(pins==0 && fingerprint_local_file(root/"results"/(segment+".parquet")).sha256==fingerprint.sha256,
         "segment retention copied beyond the logical block");
@@ -113,9 +121,60 @@ void result_store_contract(const std::filesystem::path &root) {
         source->block.segments=std::make_shared<const std::vector<FileSegment>>(std::vector<FileSegment>{{0,6,3},{3,12,4}});
         return source;
     };
+    const auto scatter_object=remote_task_key(manifest.identity)+output_suffix(0,0);
+    transport.publish_segments({{scatter_object,file,0,fingerprint.bytes,{},fingerprint.sha256,
+        std::make_shared<const std::vector<FileSegment>>(std::vector<FileSegment>{{0,6,3},{3,12,4}})}});
     const auto scatter=store.hold(manifest,0,fingerprint.sha256,1000,scattered);
     check(fingerprint_local_file(root/"results"/(scatter+".parquet")).sha256==fingerprint.sha256,
         "scattered retention included container gaps");
     check(store.release(scatter),"scattered retained result did not release");
+
+    // Count the existing hash cancellation checkpoints on a multi-read payload.
+    // A closed transport receipt must avoid that payload scan on first hold;
+    // an unregistered source must retain the conservative full-hash path.
+    const auto large=root/"receipt-source";
+    {std::ofstream output(large);output<<std::string(1024*1024,'x');}
+    const auto large_hash=fingerprint_local_file(large);
+    ResultManifest receipt_manifest{{"receiptstore",0,0,0},{{0,large,1,large_hash.bytes,0}}};
+    const auto object=remote_task_key(receipt_manifest.identity)+output_suffix(0,0);
+    transport.publish_segments({{object,large,0,std::nullopt,{},large_hash.sha256}});
+    unsigned checks=0,cancel_after=0;
+    bool wrong_layout=false;
+    const auto receipt_source=[&](const ResultManifest &,uint32_t) -> std::unique_ptr<worker_detail::ResultSource> {
+        auto source=std::make_unique<Source>(state,pins,valid);
+        source->block={large,0,large_hash.bytes,false,large_hash.sha256};
+        if(wrong_layout)source->block.offset=1;
+        source->log_context=std::make_shared<LogContext>();source->checks=&checks;
+        source->cancel_after=cancel_after;
+        ++pins;source->pinned=true;return source;
+    };
+    rejects([&] {store.hold(receipt_manifest,0,std::string(64,'0'),1000,receipt_source);});
+    wrong_layout=true;
+    rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
+    wrong_layout=false;
+    checks=0;
+    const auto receipt_key=store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);
+    const auto receipt_checks=checks;
+    check(pins==0 && fingerprint_local_file(root/"results"/(receipt_key+".parquet")).sha256==large_hash.sha256,
+        "receipt retention changed payload or leaked source pin");
+    check(store.release(receipt_key),"receipt retention did not release");
+    // Link/unlink changed ctime: revalidation must remain cancellable inside
+    // the transport hash loop and release its reader even when interrupted.
+    cancel_after=4;checks=0;
+    rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
+    check(checks==cancel_after && pins==0 && fs::is_empty(root/"results"),
+        "ctime receipt revalidation ignored cancellation or leaked publication");
+    cancel_after=0;
+    receipt_manifest.identity.query_id="legacyreceiptstore";checks=0;
+    const auto legacy_key=store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);
+    std::cout<<"result retention hash checkpoints: receipt="<<receipt_checks<<", legacy="<<checks<<'\n';
+    check(receipt_checks<=2 && checks>2,"first result hold rescanned a closed published receipt or skipped legacy validation");
+    check(store.release(legacy_key),"legacy result retention did not release");
+    receipt_manifest.identity.query_id="receiptstore";
+    // Preserve size while changing bytes: metadata/receipt reuse must reject it.
+    {std::fstream output(large,std::ios::in|std::ios::out|std::ios::binary);output.put('y');}
+    rejects([&] {store.hold(receipt_manifest,0,large_hash.sha256,1000,receipt_source);});
+    check(pins==0 && fs::is_empty(root/"results"),"changed receipt published a result or leaked source pin");
+    check(transport.erase_artifacts(object),"receipt retention leaked transport read lease");
 }
 } // namespace cspark::test::worker_contracts

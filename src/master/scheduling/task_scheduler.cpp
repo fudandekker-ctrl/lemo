@@ -35,10 +35,12 @@ void TaskSchedulerQuery::initialize() {
     initialized_ = true;
     backend_->initialize();
 }
-void TaskSchedulerQuery::record(size_t index, const std::string &state, const std::string &detail) {
+void TaskSchedulerQuery::record(size_t index, const std::string &state, const std::string &detail,
+    std::optional<TaskFailure> failure) {
     auto &attempt = history_.at(index);
     attempt.state = state;
-    attempt.detail = detail;
+    attempt.detail = failure ? failure->message : detail;
+    attempt.failure = std::move(failure);
     callbacks_.event(attempt);
 }
 bool TaskSchedulerQuery::supports_task_locked(const TaskSpec &spec) const {
