@@ -36,6 +36,54 @@ void rejects(const std::function<void()> &action) {
     try { action(); } catch(const std::exception &) { return; }
     throw std::runtime_error("invalid plan request accepted");
 }
+void fixed_source_reuse_contract(const fs::path &file) {
+    const Schema schema{{1,"k",{TypeKind::BigInt},false}};
+    for (bool pinned : {false,true}) {
+        TableDefinition table({file},schema);
+        if (pinned) table.snapshot=SourceSnapshot{"table-a",7,"/metadata-a",11};
+        const TableCatalog tables{{"a",table},{"b",table}};
+        auto query=test::join_query_fixture(tables,"a","a");
+        unsigned calls=0;
+        const auto resolve=[&](const auto &name,const auto &) {++calls;return tables.at(name);};
+        const auto fixed=resolve_native_sources(query,resolve);
+        check(calls==1 && fixed.size()==1,"same fixed source resolved more than once");
+        check(query.relational->relations.size()==2 && query.relational->relations[0].id!=query.relational->relations[1].id,
+            "fixed source reuse merged relation identities");
+        (void)compile_native_query(query,fixed,2);
+        calls=0;
+        const auto different=test::join_query_fixture(tables,"a","b");
+        check(resolve_native_sources(different,resolve).size()==2 && calls==2,"different sources shared resolution");
+        auto alternate=tables;alternate.at("b").schema[0].nullable=true;
+        auto schema_conflict=test::join_query_fixture(alternate,"a","b");
+        schema_conflict.relational->relations[1].table="a";
+        calls=0;
+        const auto incompatible_schema=resolve_native_sources(schema_conflict,resolve);
+        check(calls==2,"incompatible schema reused a fixed source");
+        bool schema_rejected=false;
+        try {(void)compile_native_query(schema_conflict,incompatible_schema,2);}
+        catch (const NativeQueryPlanningError &error) {schema_rejected=error.code=="stale_source_signature";}
+        check(schema_rejected,"source reuse accepted an incompatible schema");
+        if (!pinned) continue;
+        for (unsigned field=0;field<5;++field) {
+            auto conflict=query;
+            auto &snapshot=conflict.relational->relations[1].definition.snapshot;
+            if (field==0) snapshot->table_id+="-other";
+            else if (field==1) ++snapshot->catalog_revision;
+            else if (field==2) snapshot->metadata_uri+="-other";
+            else if (field==3) ++snapshot->snapshot_id;
+            else snapshot.reset();
+            calls=0;
+            const auto incompatible=resolve_native_sources(conflict,resolve);
+            check(calls==2,"incompatible snapshot reused a fixed source");
+            bool rejected=false;
+            try {(void)compile_native_query(conflict,incompatible,2);}
+            catch (const NativeQueryPlanningError &error) {
+                rejected=error.code==(field==4?"stale_source_signature":"stale_source_snapshot");
+            }
+            check(rejected,"source reuse accepted an incompatible snapshot");
+        }
+    }
+}
 void planning_cancellation_contract(const fs::path &root, const fs::path &file) {
     const Schema schema{{1,"k",{TypeKind::BigInt},false}};
     const TableDefinition table({file},schema);
@@ -113,6 +161,7 @@ int main() {
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         const auto planning_source=root/"planning-source.parquet";
         db.query("COPY (SELECT 1::BIGINT k) TO "+sql_string(planning_source.string())+" (FORMAT PARQUET)");
+        fixed_source_reuse_contract(planning_source);
         planning_cancellation_contract(root/"planning-cancellation",planning_source);
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.

@@ -34,7 +34,6 @@
 | Bind 后函数撤权的执行边界 | [函数准入](../reference/sql-foundations.md#function-acl-bind-execute) |
 | 规划取消与来源获取退出 | [master](../design/master.md#planning-cancellation-cooperation) |
 | 来源读取事务自动结束 | [元信息生命周期](../design/metadata.md#自动释放的目标与尚未闭合处) |
-| 同名来源重复固定读取准备 | [来源准备](../reference/scan-planning.md#duplicate-fixed-source-resolution) |
 | 远端结果校验临时行构造 | [结果批次消费](../reference/protocols/frontend-master.md#remote-result-validation-copy) |
 | Stage 输出验收 Task 查找成本 | [master 输出交接](../design/master.md#selected-output-task-lookup) |
 | 远端结果发布前串行租约 RPC | [master 结果交付](../design/master.md#remote-result-prepublication-rpcs) |

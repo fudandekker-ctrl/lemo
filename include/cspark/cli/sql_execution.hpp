@@ -4,7 +4,8 @@
 #include "cspark/native_planning/query.hpp"
 
 namespace cspark {
-// Fixed source acquisition with cooperative checks around each synchronous call.
+// Per-request fixed source acquisition; reuse only matching name/schema/snapshot.
+// Each occurrence retains its binding identity and cooperative cancellation checks.
 TableCatalog resolve_native_sources(const NativeQuery &,
     const std::function<TableDefinition(const std::string &, const std::optional<SourceSnapshot> &)> &,
     const PlanningCheck & = {});
