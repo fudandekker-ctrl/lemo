@@ -1,6 +1,6 @@
 ---
 name: cspark-fix
-description: Use when asked to fix an existing cspark issue or select a bounded repair from recorded todos, including necessary verification, review and issue closure. Not for discovering a new backlog or discussion-only requests.
+description: Use when asked to fix or triage an existing cspark issue, or select bounded work from recorded todos. Not for discovering a new backlog or discussion-only requests.
 ---
 
 # cspark 已有问题修复
@@ -9,7 +9,7 @@ description: Use when asked to fix an existing cspark issue or select a bounded 
 
 ## 接单与一次授权
 
-用户指定问题时沿其稳定锚点找到正文；未指定而要求“从待办选一个修复”时，从已有正文中选择影响明确、证据充分、无需新增核心决策且能独立交付的一项。说明选中项、最小完整行为范围、涉及模块及必要验证，然后直接推进；导航顺序不代表优先级。无需为了让用户选择而先巡检整仓，也不为凑修复数量创建第二份待办。
+用户指定问题时沿其稳定锚点找到正文；未指定而要求“从待办选一个修复”时，按[处理层级与转交](../../docs/README.md#issue-handling-levels)先跳过等待交接且条件未变的 L2/L3 项，再选择影响明确、证据充分、无需新增核心决策且能独立交付的一项。说明问题类别（运行时缺陷、文档缺陷或验证补强）、最小完整行为范围、涉及模块及必要验证，然后直接推进；导航顺序不代表优先级。无需先巡检整仓，也不为凑修复数量创建第二份待办。
 
 接单说明展示范围检查点，用紧凑表格或等价的明确字段供后续 review 核对：
 
@@ -35,7 +35,9 @@ description: Use when asked to fix an existing cspark issue or select a bounded 
 | 未实现目标、待讨论设计 | 已有清晰合同且用户授权该范围时可实施；关键机制尚未决定时，按 [design](../cspark-design/SKILL.md)形成具体决策，不把记录待办当成方案批准 |
 | 证据缺口、环境阻塞或无法确认 | 说明缺的证据和最小下一步，保留原身份与状态；不虚构修复完成，同范围的常规验证准备按既有授权完成；环境修复若涉及新依赖版本、破坏性清理或独立工程，先说明新增范围，不无限重跑 |
 
-没有合格候选时说明原因，不制造代码修复。新发现的相邻问题按原 owner 去重记录并说明未纳入，本次不转成新一轮全仓 audit；明确只读时仅回复拟归属。问题分类、处理状态和验证状态分别表达。
+一轮不保证修复产出。接单时说明本轮要推进的可核实问题及停止条件；证据未收敛、同一阻塞无新增信息、必需审查无法完成或出现待人工决定事项时，按生命周期 owner 更新层级、交接事实和重入条件，再以“待专项分析/待人工决策”收尾，不能只说失败，也不能伪装成修复完成。是否能在本轮继续取证取决于新增证据和既有范围，不按失败次数机械升级，也不原样重试已转交问题。
+
+没有合格候选时说明原因，不制造代码修复或为凑产出另找无关改动。新发现的相邻问题按原 owner 去重记录并说明未纳入，本次不转成新一轮全仓 audit；明确只读时仅回复拟归属，不写交接状态。问题分类、处理层级、处理状态和验证状态分别表达。
 
 ## 修复、验证与复核
 
@@ -53,7 +55,7 @@ description: Use when asked to fix an existing cspark issue or select a bounded 
 
 用 [testing](../cspark-testing/SKILL.md)选择必要验证和可复用证据，准备缺项再按需用 [environment](../cspark-environment/SKILL.md)。遵守统一入口，先预览选择，迭代中聚焦检查，最终一次与范围匹配的回归；不自动附加 nightly、单轮 TPC-DS 或性能实验。用户禁止运行时保留验证缺口，不用别的运行绕过限制。环境失败与产品断言失败分别处理。
 
-代码、测试及相关文档就绪后，对最终完整改动及必要消费者使用 [review](../cspark-review/SKILL.md)复核，审查范围包含本次文档与待办收尾，不能先 review 代码、再把未审文档附入交付。修复本范围内发现并补其失效证据。review 的方法不要求额外创建 agent；自审如实标注，不能冒称独立 review 或内置 `/review` 已运行。超出本范围的 finding 归原 owner，不顺手实施；无 finding 不证明全面正确。
+代码、测试及相关文档就绪后，对最终完整改动及必要消费者使用 [review](../cspark-review/SKILL.md)复核，按其独立 agent 和隔离规则固定审查对象；作者自检不替代必需的独立 review。审查范围包含文档与待办收尾，不能先 review 代码、再附入未审文档。修复本范围内 finding 并补其失效证据；需要新增决策或无法收敛时转交。超出本范围的 finding 归原 owner，不顺手实施；无 finding 不证明全面正确，也不证明内置 `/review` 已运行。
 
 ## 原问题闭环与交付
 

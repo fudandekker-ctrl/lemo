@@ -5,7 +5,7 @@ description: Use when reviewing cspark changes, commits, branch diffs, pull requ
 
 # cspark 代码审查
 
-这是项目审查标准与方法，不另建 reviewer 或替代内置 `/review`。先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[总体设计](../../docs/design/README.md)及审阅范围相关 owner；用[模块归属](../../docs/reference/modules.md)追踪实现。范围与证据优先于检查项数量。
+这是项目审查标准与独立审查方法，不替代内置 `/review`，也不证明内置入口已经加载本 skill。先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[总体设计](../../docs/design/README.md)及审阅范围相关 owner；用[模块归属](../../docs/reference/modules.md)追踪实现。范围与证据优先于检查项数量。
 
 ## 锁定审查对象
 
@@ -16,6 +16,12 @@ description: Use when reviewing cspark changes, commits, branch diffs, pull requ
 检查当前 Git 状态，保留已有修改；读取完整相关函数、调用方、数据结构和断言，不只读新增行。改动审查区分 base 已有问题与改动引入/触发的问题；现状审计标明问题在受审快照中的状态。审查期间内容若变化，重新核对受影响定位和结论，不能把旧 revision 的 finding 当作当前事实。
 
 审查默认只读。修复、构建、测试、部署、提交、推送或发布外部 review 意见须有对应授权；普通 review 请求不自动授权这些操作。缺运行证据可以提出缺口与建议场景，不自行启动回归。
+
+## 独立审查与隔离
+
+修复交付涉及代码或测试行为变化时，默认由未参与该实现或预期设计的独立 agent 审查；作者先做自检，再按[独立审查流程](references/independent-review.md)委派。并发、资源生命周期、公共协议、状态权威或恢复边界变化必须固定到单独 worktree/等效只读源码快照，不能把共享目录中启动另一个 agent 称为环境隔离。纯文档或无行为变化的机械修改可自审，明确方法和范围；用户明确指定审查方式时遵从。
+
+工具不可用或无法完整固定对象时，说明具体缺口；必需独立 review 未完成就保留待审状态，并按[处理层级](../../docs/README.md#issue-handling-levels)转交，不能用自审替代后宣称通过/发布。只有用户明确豁免该要求时才按其授权继续，并报告实际方法。独立上下文、源码隔离和机器/运行环境隔离分别陈述，不承诺换一个 agent 就有完全独立的环境。
 
 ## 按影响选择检查
 
