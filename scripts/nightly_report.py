@@ -120,20 +120,23 @@ def render(report):
 HISTORY_STYLE = '*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#203044;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}aside{position:fixed;width:220px;height:100vh;background:#142738;color:#c6d3df;padding:32px 22px}aside strong{color:white;font-size:25px}aside small{display:block;color:#8ba2b5;margin-bottom:42px}aside button{display:block;width:100%;text-align:left;border:0;background:transparent;color:inherit;padding:12px;border-radius:6px;margin:6px 0;cursor:pointer}aside button.active{background:#294356;color:white}main{margin-left:220px;padding:32px 42px;max-width:1600px}.top{display:flex;justify-content:space-between;align-items:center}.eyebrow{font-size:12px;letter-spacing:2px;color:#678093}h1{font-size:29px;margin:6px 0}h2{font-size:19px;margin:0 0 15px}h3{font-size:15px}.muted{color:#718094}.badge{display:inline-block;border-radius:4px;padding:3px 9px;font-size:12px;background:#e6edf3;color:#486177}.green{background:#e2f2eb;color:#207754}.amber{background:#fff0d5;color:#92601a}.panel{background:white;border:1px solid #e0e6eb;border-radius:10px;padding:24px;margin:22px 0}.notice{padding:12px 16px;border-left:3px solid #d9a34a;background:#fff7e8;margin-top:20px}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:20px 0}.card{background:white;border:1px solid #e0e6eb;border-radius:8px;padding:19px}.card b{display:block;font-size:28px;margin:4px 0}.card small{color:#718094}table{width:100%;border-collapse:collapse;text-align:left}th{font-size:12px;color:#718094;background:#f6f8fa}td,th{padding:13px 12px;border-bottom:1px solid #e9edf1;vertical-align:top}td small{display:block;color:#718094}.link,a{color:#267e88;cursor:pointer;text-decoration:none}.timeline{display:flex;gap:0;margin-top:18px}.step{flex:1;border-top:3px solid #3c8b80;padding:14px 14px 0 0}.step.pending{border-color:#d8e0e7;color:#8b98a4}.step b,.step small{display:block}.toolbar{display:flex;gap:10px;margin-bottom:18px}input,select,button.action{font:inherit;border:1px solid #d6dfe6;border-radius:5px;background:white;padding:8px 12px}input{min-width:220px}.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.meta small{display:block;color:#718094}details{margin-top:14px}summary{cursor:pointer;color:#267e88}.hidden{display:none}.scroll{overflow:auto}.selected{background:#f0f8f7}.footer{color:#718094;font-size:12px;margin:28px 0}.sample{border:1px dashed #c6d2dd;padding:16px;margin-top:18px}.metric{font-variant-numeric:tabular-nums}@media(max-width:900px){aside{position:static;width:auto;height:auto;padding:15px}aside small,aside button{display:none}main{margin:0;padding:20px}.cards,.meta{grid-template-columns:repeat(2,1fr)}}\n.button{display:inline-block;border-radius:5px;padding:9px 15px;background:#267e88;color:white;font-weight:600}.top{gap:16px;flex-wrap:wrap}.card b{font-variant-numeric:tabular-nums}.empty{text-align:center;padding:60px 24px}.empty h2{font-size:23px}.legend{display:flex;gap:24px}.chart svg{display:block;width:100%;max-height:260px}.top h2{margin-bottom:0}.meta-time{font-variant-numeric:tabular-nums}button:focus-visible,a:focus-visible{outline:3px solid #69b6ac;outline-offset:3px}.card small{display:block}aside .nav-note{margin-top:60px;font-size:12px;color:#8ba2b5}@media(max-width:900px){aside .nav-note{display:none}aside button{display:inline-block;width:auto;margin:4px}aside strong{font-size:22px}.timeline{flex-direction:column;gap:14px}.meta{grid-template-columns:1fr}}@media(max-width:520px){main{padding:16px}.cards{grid-template-columns:1fr 1fr}.card{padding:14px}.card b{font-size:24px}.panel{padding:18px}h1{font-size:25px}}'
 
 
+def history_time_key(item):
+    from datetime import datetime
+    ident, report = item
+    raw = str(report.get('record_time', report['metadata'].get('time', '')))
+    try:
+        value = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if value.tzinfo is not None:
+            return (True, value.timestamp(), ident)
+    except ValueError:
+        pass
+    return (False, 0, ident)
+
+
 def render_history(records):
     """Present immutable observations; group trends only by comparable configuration."""
     from datetime import datetime, timezone, timedelta
     esc = lambda value: html.escape(str(value), quote=True)
-    def time_key(item):
-        ident, report = item
-        raw = str(report.get('record_time', report['metadata'].get('time', '')))
-        try:
-            value = datetime.fromisoformat(raw.replace('Z', '+00:00'))
-            if value.tzinfo is not None:
-                return (True, value.timestamp(), ident)
-        except ValueError:
-            pass
-        return (False, 0, ident)
     def timestamp(report):
         raw = str(report.get('record_time', report['metadata'].get('time', '未提供')))
         try:
@@ -158,62 +161,75 @@ def render_history(records):
         return esc(report.get('report_url', ident + '/index.html'))
     def sampling(report):
         return esc(report['status']) if report.get('record_kind') == 'baseline' else '完整 99 SQL · R0 + R1–R3'
-    ordered = sorted(records, key=time_key, reverse=True)
+    ordered = sorted(records, key=history_time_key, reverse=True)
     cards, latest, history = '', '', []
     if ordered:
         ident, report = ordered[0]
         cards = '<div class="cards">' + ''.join(
             '<div class="card">'+label+'<b>'+esc(value)+'</b><small>'+note+'</small></div>'
             for label, value, note in [
-                ('cspark 执行成功', counts(report, 'cspark'), '正式 R1–R3 均成功'),
+                ('cspark 执行成功', counts(report, 'cspark'), '按该次报告实际采样统计'),
                 ('cspark / oracle', counts(report, 'cspark', 'oracle'), '严格结果比较'),
-                ('Spark 执行成功', counts(report, 'spark'), '正式 R1–R3 均成功'),
+                ('Spark 执行成功', counts(report, 'spark'), '按该次报告实际采样统计'),
                 ('已归档测试', str(len(ordered)), '包含首条基线与后续明确保留记录')]) + '</div>'
         latest = '<div class="panel"><div class="top"><div><h2>最新结果</h2><p class="muted">'+esc(timestamp(report))+' · '+esc(report['main_commit'][:8])+'</p></div><a class="button" href="'+report_url(ident, report)+'">查看完整报告 →</a></div><div class="toolbar"><span class="badge">TPC-DS · SF10</span><span class="badge">'+sampling(report)+'</span><span class="badge">'+esc(report['metadata']['series'])+'</span></div><p>cspark 与 oracle 严格一致 '+counts(report, 'cspark', 'oracle')+'；Spark 与 oracle 严格一致 '+counts(report, 'spark', 'oracle')+'。</p></div>'
-    for number, (ident, report) in enumerate(records, 1):
+    numbers = {ident: number for number, (ident, _) in enumerate(records, 1)}
+    for ident, report in ordered:
+        number = numbers[ident]
         name = report.get('record_name', 'Nightly')
         history.append('<tr><td class="meta-time">第 '+str(number)+' 次 · '+esc(name)+'<small>'+esc(timestamp(report))+'</small></td><td><code>'+esc(report['main_commit'][:8])+'</code></td><td>'+sampling(report)+'</td><td>'+counts(report, 'cspark')+'<small>oracle 一致 '+counts(report, 'cspark', 'oracle')+'</small></td><td>'+counts(report, 'spark')+'<small>oracle 一致 '+counts(report, 'spark', 'oracle')+'</small></td><td><a href="'+report_url(ident, report)+'">查看报告 →</a></td></tr>')
-    table = '<div class="panel"><div class="top"><h2>历史测试</h2><span class="muted">'+str(len(records))+' 次已归档 · 基线为第一条，后续依次追加</span></div><div class="scroll"><table><thead><tr><th>归档序号 / 测试时间</th><th>版本</th><th>范围与采样</th><th>cspark 执行</th><th>Spark 执行</th><th>详情</th></tr></thead><tbody>'+''.join(history)+'</tbody></table></div></div>'
+    table = '<div class="panel"><div class="top"><h2>历史测试</h2><span class="muted">'+str(len(records))+' 次已归档 · 按测试时间倒序，最新在前</span></div><div class="scroll"><table><thead><tr><th>归档序号 / 测试时间</th><th>版本</th><th>范围与采样</th><th>cspark 执行</th><th>Spark 执行</th><th>详情</th></tr></thead><tbody>'+''.join(history)+'</tbody></table></div></div>'
     groups = {}
     for ident, report in reversed(ordered):
-        if report.get('record_kind') != 'baseline':
-            groups.setdefault(series_key(report), []).append((ident, report))
+        groups.setdefault(report['metadata']['series'], []).append((ident, report))
     trends = []
-    for selected in groups.values():
-        meta = selected[-1][1]['metadata']
-        if len(selected) < 2:
-            trends.append('<div class="panel empty"><span class="badge">'+esc(meta['series'])+'</span><h2>趋势正在积累</h2><p class="muted">当前系列已有 1 次归档。至少两次同配置记录后展示真实趋势。</p><a href="'+esc(selected[0][0])+'/index.html">查看已有测试报告 →</a></div>')
-            continue
+    for series, selected in groups.items():
+        def comparable(record):
+            return (record.get('record_kind', 'nightly'), series_key(record))
         def chart(title, lines, ceiling=None):
-            maximum = ceiling or max((max(values) for _, _, values in lines), default=0) * 1.12 or 1
-            x = lambda i: 60 + i * 680 / (len(selected) - 1)
+            observed = [v for _, _, values in lines for v in values if v is not None]
+            maximum = ceiling or (max(observed, default=0) * 1.12) or 1
+            x = lambda i: 400 if len(selected) == 1 else 60 + i * 680 / (len(selected) - 1)
             y = lambda value: 180 - value / maximum * 150
-            svg = '<svg viewBox="0 0 800 220" role="img" aria-label="'+esc(title)+'">'
+            svg = '<svg viewBox="0 0 800 250" role="img" aria-label="'+esc(title)+'">'
             for i in range(4):
                 value = maximum * i / 3
                 svg += '<line x1="60" y1="%g" x2="740" y2="%g" stroke="#e7edf1"/><text x="50" y="%g" text-anchor="end" fill="#718094" font-size="12">%.0f</text>' % (y(value), y(value), y(value)+4, value)
-            for label, color, values in lines:
-                points = ' '.join('%g,%g' % (x(i), y(v)) for i, v in enumerate(values))
-                svg += '<polyline fill="none" stroke="'+color+'" stroke-width="3" points="'+points+'"/>'
+            for line_index, (label, color, values) in enumerate(lines):
                 for i, value in enumerate(values):
                     ident, record = selected[i]
-                    svg += '<a href="'+report_url(ident, record)+'"><circle cx="%g" cy="%g" r="5" fill="%s"><title>%s · %s: %.3f</title></circle></a>' % (x(i), y(value), color, esc(timestamp(record)), esc(label), value)
+                    description = timestamp(record)+' · '+record['main_commit'][:8]+' · '+str(record['status'] if record.get('record_kind') == 'baseline' else '完整 nightly · R0 + R1–R3')+' · '+label
+                    if value is None:
+                        svg += '<a href="'+report_url(ident, record)+'"><text x="%g" y="%g" text-anchor="middle" fill="%s"><title>%s</title>未验证</text></a>' % (x(i), 230 + line_index * 15, color, esc(description))
+                        continue
+                    if i and values[i-1] is not None and comparable(selected[i-1][1]) == comparable(record):
+                        svg += '<line data-trend-segment="true" x1="%g" y1="%g" x2="%g" y2="%g" stroke="%s" stroke-width="3"/>' % (x(i-1), y(values[i-1]), x(i), y(value), color)
+                    svg += '<a href="'+report_url(ident, record)+'"><circle data-record="'+esc(ident)+'" data-metric="'+esc(label)+'" data-value="%g" cx="%g" cy="%g" r="5" fill="%s"><title>%s: %.3f</title></circle></a>' % (value, x(i), y(value), color, esc(description), value)
             for i in sorted({0, len(selected)-1}):
                 svg += '<text x="%g" y="210" text-anchor="middle" fill="#718094" font-size="12">%s</text>' % (x(i), esc(timestamp(selected[i][1])[:16]))
             legend = '<div class="legend">'+''.join('<span style="color:'+color+'">● '+esc(label)+'</span>' for label, color, _ in lines)+'</div>'
             return '<div class="panel chart"><h3>'+esc(title)+'</h3>'+svg+'</svg>'+legend+'</div>'
-        content = '<div class="panel"><h2>'+esc(meta['series'])+'</h2><p class="muted">'+str(len(selected))+' 次同配置归档 · 正式轮均值 · 按测试时间排序</p></div>'
+        content = '<div class="panel"><h2>'+esc(series)+'</h2><p class="muted">'+str(len(selected))+' 次归档观测 · 横轴按测试时间从旧到新 · 仅同配置、同采样的相邻观测连线</p>'
+        if len(selected) == 1:
+            content += '<p>趋势正在积累，当前展示真实单次观测。</p>'
+        content += '<div class="scroll"><table><thead><tr><th>观测</th><th>时间 / 版本</th><th>采样说明</th></tr></thead><tbody>'
+        for ident, record in selected:
+            content += '<tr><td><a href="'+report_url(ident, record)+'">第 '+str(numbers[ident])+' 次 · '+esc(record.get('record_name', 'Nightly'))+'</a></td><td>'+esc(timestamp(record))+'<small>'+esc(record['main_commit'][:8])+'</small></td><td>'+sampling(record)+'</td></tr>'
+        content += '</tbody></table></div></div>'
         for size in (65, 91, 99):
             lines = [(engine, color, [next(t[engine] for t in r['totals'] if t['count'] == size) for _, r in selected]) for engine, color in [('cspark', '#298878'), ('spark', '#527bc5')]]
             content += chart(str(size)+' SQL · 尝试耗时（秒）', lines)
-        content += chart('功能趋势（查询数）', [
-            ('cspark 执行成功', '#298878', [sum(q['cspark']['success'] for q in r['queries']) for _, r in selected]),
-            ('双引擎结果一致', '#527bc5', [sum(q['checks'] is True for q in r['queries']) for _, r in selected])], 99)
+        def verified_count(record, key, engine=None):
+            values = [q[engine].get('success') if engine else q.get(key) for q in record['queries']]
+            return sum(v is True for v in values) if all(v is not None for v in values) else None
+        content += chart('执行成功（查询数）', [(engine, color, [verified_count(r, 'success', engine) for _, r in selected]) for engine, color in [('cspark', '#298878'), ('spark', '#527bc5')]], 99)
+        content += chart('oracle 一致（查询数）', [(engine, color, [verified_count(r, key) for _, r in selected]) for engine, key, color in [('cspark', 'oracle_checks', '#298878'), ('spark', 'spark_oracle_checks', '#527bc5')]], 99)
+        content += chart('双引擎结果一致（查询数）', [('双引擎一致', '#527bc5', [verified_count(r, 'checks') for _, r in selected])], 99)
         trends.append(content)
     empty = '<div class="panel empty"><h2>尚无归档记录</h2><p class="muted">完整测试明确保存后，会在这里展示。</p></div>'
     timeline = '<div class="panel"><h2>Nightly 测试 · 手动触发</h2><div class="timeline"><div class="step"><b>01 / 触发测试</b><small>固定 SF10 · 完整 99 SQL</small>R0 预热 + R1–R3 正式轮</div><div class="step"><b>02 / 查看结果</b><small>执行与结果比较分别报告</small>结论 / 环境 / 功能 / 耗时</div><div class="step"><b>03 / 明确保留</b><small>保存后才计入历史与趋势</small>原始结果和失败记录保持不变</div></div></div>'
     script = "document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-panel]').forEach(p=>p.hidden=p.dataset.panel!==b.dataset.view);document.querySelectorAll('[data-view]').forEach(n=>n.classList.toggle('active',n===b));document.getElementById('title').textContent=b.textContent;window.scrollTo(0,0)}));"
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cspark · Nightly 测试报告</title><style>'+HISTORY_STYLE+'</style><aside><strong>cspark<span style="color:#69b6ac">.</span></strong><small>集成测试 · 统一报告</small><button type="button" class="active" data-view="list">测试与结果</button><button type="button" data-view="trends">趋势汇总</button><div class="nav-note">TPC-DS SF10 · 99 SQL<br>仅展示明确保留的测试</div></aside><main><header class="top"><div><div class="eyebrow">ENGINEERING / TEST REPORTS</div><h1 id="title">测试与结果</h1><span class="muted">固定流程运行 → 结果预览 → 明确保留后归档。</span></div><span class="badge green">真实归档 · '+str(len(ordered))+' 次</span></header><div data-panel="list">'+timeline+cards+latest+(table if ordered else empty)+'</div><div data-panel="trends" hidden><div class="notice">仅比较数据、资源、配置及 SQL 清单相同的系列。65 / 91 / 99 为相互包含的固定集合；失败尝试和结果差异保留，不视为等价性能成绩。</div>'+(''.join(trends) or empty)+'</div><footer class="footer">时间统一显示为 UTC+08:00。执行成功、oracle 一致与双引擎一致分别统计；缺少比较证据显示未验证。完整环境和原始结论见单次报告。</footer></main><script>'+script+'</script></html>'
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cspark · Nightly 测试报告</title><style>'+HISTORY_STYLE+'</style><aside><strong>cspark<span style="color:#69b6ac">.</span></strong><small>集成测试 · 统一报告</small><button type="button" class="active" data-view="list">测试与结果</button><button type="button" data-view="trends">趋势汇总</button><div class="nav-note">TPC-DS SF10 · 99 SQL<br>仅展示明确保留的测试</div></aside><main><header class="top"><div><div class="eyebrow">ENGINEERING / TEST REPORTS</div><h1 id="title">测试与结果</h1><span class="muted">固定流程运行 → 结果预览 → 明确保留后归档。</span></div><span class="badge green">真实归档 · '+str(len(ordered))+' 次</span></header><div data-panel="list">'+timeline+cards+latest+(table if ordered else empty)+'</div><div data-panel="trends" hidden><div class="notice">所有归档均展示观测点；只有数据、资源、配置、SQL 清单及采样方式相同的相邻观测连线。未验证显示缺失标记，不计作 0。不跨采样计算性能提升。65 / 91 / 99 为相互包含的固定集合；失败尝试和结果差异保留，不视为等价性能成绩。</div>'+(''.join(trends) or empty)+'</div><footer class="footer">时间统一显示为 UTC+08:00。执行成功、oracle 一致与双引擎一致分别统计；缺少比较证据显示未验证。完整环境和原始结论见单次报告。</footer></main><script>'+script+'</script></html>'
 
 
 def retain(root, directory):
@@ -270,10 +286,12 @@ def retain(root, directory):
             if ident not in known:
                 registry.append(dict(r, archive_id=ident))
         records = [(r['archive_id'], r) for r in registry]
-        lines = ['# 已明确保留的 Nightly 测试', '', '基线为第一条；后续明确保留的结果依次追加，重复归档不新增记录。采样差异只影响趋势比较，不影响历史保留。', '',
+        lines = ['# 已明确保留的 Nightly 测试', '', '基线为第一条；后续明确保留的结果依次追加，重复归档不新增记录。列表按测试时间倒序展示，归档序号保持不变。采样差异只影响趋势比较，不影响历史保留。', '',
                  '| 序号 | 测试时间 | 版本 | 采样 | 报告 |', '|---|---|---|---|---|']
         safe = lambda v: str(v).replace('|', '／').replace('\n', ' ')
-        for number, (ident, r) in enumerate(records, 1):
+        numbers = {ident: number for number, (ident, _) in enumerate(records, 1)}
+        for ident, r in sorted(records, key=history_time_key, reverse=True):
+            number = numbers[ident]
             lines.append('| %s | %s | %s | %s | [报告](%s) |' % (number,
                 safe(r.get('record_time', r['metadata'].get('time', '未提供'))), safe(r['main_commit']),
                 safe(r['status'] if r.get('record_kind') == 'baseline' else '完整 nightly · R0 + R1–R3'),
