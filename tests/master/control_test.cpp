@@ -86,6 +86,36 @@ void offer_batch_contract() {
     throwing.place_offers = [](auto &, size_t, const auto &) -> std::optional<size_t> { throw std::runtime_error("expected placement failure"); };
     rejects([&] { reserve_worker(mixed, 0, task, throwing, needs_26); });
     check(reserve_worker(mixed, 0, task, {}) == 0, "exception leaked Task eligibility");
+    // Capacity is advisory; prefer normalized execution load, not reply order.
+    auto left=worker,right=worker;left.endpoint={"left",1};right.endpoint={"right",1};
+    left.slots=8;right.slots=2;
+    SchedulingOfferBatch weighted({{left,true,2},{right,true,1}});
+    check(reserve_worker(weighted,1,task,{})==0,"placement ignored occupied/slot ratio");
+    right.slots=8;
+    SchedulingOfferBatch balanced({{left,true,0},{right,true,0}});
+    uint32_t load[2]={0,0},sending[2]={0,0};size_t reservations=0;
+    SchedulingHooks ledger;ledger.reserve=[&](const auto &,const auto &) {++reservations;return true;};
+    SchedulingReadiness readiness{[&](const auto &w) {return sending[w.endpoint.host=="left"?0:1]<4;},true};
+    const auto place=[&](size_t index) {
+        auto chosen=reserve_worker(balanced,index,task,ledger,{},readiness);
+        if(chosen) {++load[*chosen];++sending[*chosen];balanced.update(*chosen,true,load[*chosen]);}
+        return chosen;
+    };
+    for(size_t i=0;i<8;++i)check(place(i).has_value(),"initial concurrent sends were serialized");
+    check(load[0]==4 && load[1]==4,"initial eight sends were not balanced");
+    sending[1]=0; // Right's replies arrive first; left still has four sends.
+    check(place(8)==1,"equally loaded ready Worker was unnecessarily blocked");
+    const auto before=reservations;
+    check(!place(9) && reservations==before && load[0]==4 && load[1]==5,
+        "faster replies caused unbounded placement skew or premature reservation");
+    sending[0]=0;
+    for(size_t i=9;i<12;++i)check(place(i).has_value(),"reply completion did not revive balanced admission");
+    check(load[0]==6 && load[1]==6,"asymmetric replies did not converge to six tasks per Worker");
+    balanced.update(0,true,4);balanced.update(1,true,5);sending[0]=4;sending[1]=0;
+    readiness.wait_for_balance=false; // The caller's bounded grace has expired.
+    check(reserve_worker(balanced,0,task,ledger,{},readiness)==1,
+        "persistent sender pressure blocked fallback to usable capacity");
+    check(reserve_worker(balanced,0,task,{})==0,"sender readiness leaked into later placement");
     SchedulingOfferBatch empty(std::vector<SchedulingCandidate>{});
     check(!reserve_worker(empty, 0, task, {}), "empty batch admitted task");
 }

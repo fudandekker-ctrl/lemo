@@ -1,5 +1,6 @@
 #include "cspark/master/scheduling.hpp"
 #include <set>
+#include <algorithm>
 #include <stdexcept>
 
 namespace cspark {
@@ -22,24 +23,39 @@ std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIden
     auto current = available_.lower_bound(start % candidates_.size());
     if (current == available_.end()) current = available_.begin();
     const auto first = current;
+    std::vector<size_t> ranked;
     do {
         const auto index = *current;
-        if ((!eligibility_ || eligibility_(candidates_[index].worker)) &&
-            (!reserve || reserve(candidates_[index].worker, attempt))) return index;
+        if (!eligibility_ || eligibility_(candidates_[index].worker)) ranked.push_back(index);
         if (++current == available_.end()) current = available_.begin();
     } while (current != first);
+    const auto less_load = [&](size_t a,size_t b) {
+        return uint64_t(candidates_[a].occupied)*candidates_[b].worker.slots <
+               uint64_t(candidates_[b].occupied)*candidates_[a].worker.slots;
+    };
+    std::stable_sort(ranked.begin(),ranked.end(),less_load);
+    for (const auto index:ranked) {
+        if(readiness_.wait_for_balance && less_load(ranked.front(),index)) break;
+        if(readiness_.ready && !readiness_.ready(candidates_[index].worker)) continue;
+        if(!reserve || reserve(candidates_[index].worker,attempt)) return index;
+    }
     return std::nullopt;
 }
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
-    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks, WorkerEligibility eligibility) {
+    size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks, WorkerEligibility eligibility, SchedulingReadiness readiness) {
     struct RestoreEligibility {
         SchedulingOfferBatch &offers;
         WorkerEligibility previous;
-        ~RestoreEligibility() { offers.exchange_eligibility(std::move(previous)); }
-    } restore{offers, offers.exchange_eligibility(eligibility)};
+        SchedulingReadiness previous_readiness;
+        ~RestoreEligibility() {
+            offers.exchange_eligibility(std::move(previous));
+            offers.exchange_readiness(std::move(previous_readiness));
+        }
+    } restore{offers, offers.exchange_eligibility(eligibility),offers.exchange_readiness(readiness)};
     const auto validate = [&](std::optional<size_t> selected) {
         if (selected && (*selected >= offers.candidates().size() ||
-            (eligibility && !eligibility(offers.candidates()[*selected].worker))))
+            (eligibility && !eligibility(offers.candidates()[*selected].worker)) ||
+            (readiness.ready && !readiness.ready(offers.candidates()[*selected].worker))))
             throw std::invalid_argument("placement selected an incompatible Worker");
         return selected;
     };

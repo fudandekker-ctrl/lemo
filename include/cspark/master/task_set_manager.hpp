@@ -28,6 +28,7 @@ public:
         bool submission_started = false; // true until a definite no-admission reply
         std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
+        std::optional<std::chrono::steady_clock::time_point> balance_wait_until;
         std::optional<ResultManifest> selected;
         std::future<RemoteTask> preparing;
         std::future<PreparedTask> producing;

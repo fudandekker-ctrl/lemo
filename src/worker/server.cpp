@@ -560,13 +560,26 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
     grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
         const wire::SubmitTaskRequest *request, wire::Ack *response) override {
-        return transport.dispatch(context, [this,request,response] {
+        const auto received=std::chrono::steady_clock::now();
+        return transport.dispatch(context, [this,request,response,received] {
+            const auto started=std::chrono::steady_clock::now();
             Request call;
             call.incarnation=request->incarnation();
             call.task=protobuf::from_wire(request->task());
             for(size_t i=0;i<call.task->files.size();++i)
                 require(call.task->files[i].origin!=InputOrigin::ExchangeOutput || call.task->input_sha256.count(static_cast<uint32_t>(i)),"selected Exchange input lacks digest");
+            const auto decoded=std::chrono::steady_clock::now();
             const auto value=handle(Operation::Submit,call);
+            const auto handled=std::chrono::steady_clock::now();
+            if(cspark_query_trace_enabled())capture_log([&] {
+                const auto ns=[](auto end,auto begin) {return static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(end-begin).count());};
+                LogRecord record("worker","admission","DEBUG","submit_task_timing");
+                record.context(attempt_context(*call.task)).field("submission_trace",current_rpc_trace_parent())
+                    .field("queue_ns",ns(started,received)).field("decode_ns",ns(decoded,started))
+                    .field("handle_ns",ns(handled,decoded)).field("request_bytes",request->ByteSizeLong());
+                emit_log(std::cout,std::move(record));
+            });
             response->set_state(value.state);
         }, false);
     }

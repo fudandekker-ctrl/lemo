@@ -256,7 +256,9 @@ void TaskSetManager::reschedule(size_t index, TaskSchedulerQuery &scheduler) {
     if (task.producing.valid()) { if(reply_ready(task.producing))queue_task(index);return; }
     if (!task.active) {
         const auto deadline = task.waiting_since + std::chrono::milliseconds(scheduler.options_.admission_timeout_ms);
-        arm(index, deadline > now ? deadline : retry); return;
+        auto when=deadline > now ? deadline : retry;
+        if(task.balance_wait_until && *task.balance_wait_until>now)when=std::min(when,*task.balance_wait_until);
+        arm(index, when); return;
     }
     // Future readiness is delivered after its immutable reply is installed.
     // A callback may already be in the mailbox before the future is assigned.
@@ -573,11 +575,17 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             const bool serial_preparation = !pipeline_ && (!callbacks_.concurrent_preparation || !callbacks_.concurrent_preparation(request));
             if (serial_preparation && scheduler.preparations_) continue;
 
+            SchedulingReadiness readiness;
+            if(pipeline_) {
+                readiness.ready=[&](const SchedulingWorker &worker) {
+                    return scheduler.dispatch_budget_->can_send(scheduler.query_,state.dispatch_bytes,worker);
+                };
+                readiness.wait_for_balance=!state.balance_wait_until || Clock::now()<*state.balance_wait_until;
+            }
             const auto placement = reserve_worker(offers, i + state.tries,
                 request.spec.identity, scheduling_, [&](const SchedulingWorker &worker) {
-                    return task_protocol_compatible(request.spec, worker.task_protocol) &&
-                        (!pipeline_ || scheduler.dispatch_budget_->can_send(scheduler.query_,state.dispatch_bytes,worker));
-                });
+                    return task_protocol_compatible(request.spec, worker.task_protocol);
+                },std::move(readiness));
 
             const auto selected = placement.value_or(nodes_.size());
             if (!scheduling_.discover) {
@@ -587,6 +595,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 }), "no compatible live workers support Task protocol");
             }
             if (selected == nodes_.size()) {
+                // Do not turn faster Submit replies into permanently heavier
+                // execution placement. No reservation is held during this grace.
+                if(pipeline_ && !state.balance_wait_until)
+                    state.balance_wait_until=Clock::now()+std::chrono::milliseconds(50);
                 if (scheduling_.discover) check(std::chrono::steady_clock::now()-state.waiting_since <
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 break; // A rejected offer does not probe every pending partition.
@@ -595,6 +607,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 state.send_credit=scheduler.dispatch_budget_->send(scheduler.query_,state.dispatch_bytes,nodes_[selected].descriptor());
                 check(bool(state.send_credit),"dispatch credits changed during single-owner placement");
             }
+            state.balance_wait_until.reset();
             state.node = selected; state.cancel_sent=false;state.submission_started=false;state.request_snapshot.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
             request.log_context = {scheduling_.request_id, execution_.round, scheduling_.master_session, scheduling_.trace_parent};

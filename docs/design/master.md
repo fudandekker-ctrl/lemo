@@ -181,7 +181,7 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attempt 退出记账集中到同一入口：撤销运行标记、提交标记、定位索引和状态通知，并更新本轮占用；成功选中不再保留运行标记。Registry 的确认完成交接仍由对应分支单独执行，失联或终止未知只退出本地运行集合并隔离目标，不释放全局预留。活动集合、就绪队列和计数保留为事件推进的派生索引，不能替代 Attempt、轮次或注册围栏。正常完成和退役排空共用 TaskSet 移除流程，完成事件仅从正常完成分支发出。
 
-主查询使用“独立准备 → 有界就绪集合 → 串行分配/预留 → 并发异步发送”。`prepare_task` 只操作 Task 独立值和不可变 Stage base，不绑定 Worker、registration 或 Attempt；准备与就绪任务不占 Worker 槽位。控制线程按原顺序选择目标，并在发送预算允许时原子预留、分配 Attempt、绑定 registration。发送池在锁外完成目标能力检查、请求复制/规范化和 RPC 消息组装，启动异步请求后即归还线程，回执只交给原状态所有者推进。公共 base 随已验收快照按 Stage/计算变体建立，由描述、派发和结果验收共享；输入/分区变化不重建相同计算，计算或表输出合同变化创建新base，计划修订后在途请求保留旧版本；校验边界见[Task 协议](../reference/protocols/task.md)。
+主查询使用“独立准备 → 有界就绪集合 → 串行分配/预留 → 并发异步发送”。`prepare_task` 只操作 Task 独立值和不可变 Stage base，不绑定 Worker、registration 或 Attempt；准备与就绪任务不占 Worker 槽位。控制线程按槽位占用比例及同负载轮转选择目标，并在发送预算允许时原子预留、分配 Attempt、绑定 registration。发送池在锁外完成目标能力检查、请求复制/规范化和 RPC 消息组装，启动异步请求后即归还线程，回执只交给原状态所有者推进。公共 base 随已验收快照按 Stage/计算变体建立，由描述、派发和结果验收共享；输入/分区变化不重建相同计算，计算或表输出合同变化创建新base，计划修订后在途请求保留旧版本；校验边界见[Task 协议](../reference/protocols/task.md)。
 
 `DispatchPipelineLimits` 由 TaskSchedulerImpl 构造参数配置：准备/发送池各8线程；准备及就绪共用全局1024项/256MiB、每Query256项/64MiB；发送全局1024项/256MiB、每Query256项/64MiB、每完整Worker注册关系4项/64MiB。字节额度是包含公共计算编码与绑定的保守计费，不是进程总内存上限；已提交TaskSet及结果另有生命周期。超出单项可用上限直接失败，额度不足保留待办，池满不阻塞控制线程。WorkerBusy 保留同一 Attempt、预留和发送额度重试，防止额外预留积压。本地额度不能释放派发/终止未知的 Registry 占用。Query/TaskSet 关闭发送入口，已接纳的异步请求继续排空；尚未取得取消许可的发送不得越过退休边界。纯准备完成后也不能恢复已退出任务集。
 
@@ -304,16 +304,16 @@ flowchart LR
 
 全局宿主按优先级处理查询；同一资源域每轮只取得一次 offers。每个查询将其 Backend Worker 视图与共享 offers 按 endpoint/incarnation/registration 对齐，占用取本地与共享视图的较大值，防止重新打开其他查询已占槽位。查询内 TaskSet 按 Stage ID 消费剩余额度；实际容量仍在 Registry 锁内最终核对。
 
-默认放置策略是按下标偏移环绕寻找可预留节点：
+默认放置策略按已预留执行槽位的占用比例选择目标，同负载保持下标偏移轮转：
 
 1. 令 i 为 Task 在当前 TaskSet 请求数组中的下标、tries 为本 TaskSet 中该任务此前已选择目标的次数、H 为当前查询候选数组长度。搜索起点为 `(i + tries) % H`；H 为零或可用集合为空时无目标。
-2. SchedulingOfferBatch 保存满足 available 且 occupied 小于 slots 的有序下标集合；从不小于起点的首项开始，末尾环绕至首项。逐项调用权威 reserve，第一个成功项成为目标；所有可用项均拒绝则等待。
-3. 预留使用当前 Attempt 身份；成功后绑定 registration 并增加下一 Attempt 计数，更新本轮占用；独立准备已在预留前完成。只在发送额度允许时预留；慢独立准备不持有槽位，目标检查或 Busy 重试仍持有预留。
+2. SchedulingOfferBatch 保存满足 available 且 occupied 小于 slots 的有序下标集合；先按 occupied/slots 升序排列，比例相同时从不小于起点的首项开始环绕。只比较协议兼容候选；最终预留仍由 Registry 核对，不能因本地评分绕过权威容量。
+3. 执行负载资格与瞬时发送额度分开：准备管线优先在最轻负载层中寻找可发送目标；若该层暂时无发送额度，最多给予50ms均衡等待，再允许按负载顺序使用其他兼容可用节点。等待不预留、不增加Attempt计数，由额度释放通知或原事件定时器唤醒；不改变并发/字节预算、准入期限及失败/取消围栏。只有发送额度允许时才用当前Attempt身份预留，成功后绑定registration、递增Attempt并更新本轮占用。目标检查和Busy重试仍持有原预留。
 4. 成功的预留经过发送池中的 Worker 能力检查、目标/Attempt 绑定与不可变请求快照，再派发；托管异步提交复用当前注册的 Task 能力，省略逐 Task Inventory 往返，完整身份和接纳检查见[集群协议](../reference/protocols/cluster.md#能力准入的检查层次)；WorkerBusy 当前间隔50ms重试同一目标。确认接收后改用任务执行期限，结果通知和验收继续沿既有链路。
 
-例如候选下标0、1、2均可用，初次选择的请求下标0从0开始，请求下标1从1开始；下标1对应 Worker 满载时从2继续找。这里的 i 不是 task_id，也不是分区桶号。Backend 保留既有下标并追加新成员代次，候选顺序不等于每轮重新按负载排序；重试偏移也不等于历史失败节点排除。
+例如同规格的两个Worker各运行4个任务时，可先利用任一可发送节点；该节点增加至5个后，优先等待另一个4任务节点恢复发送额度，而不是立即持续填满较重节点。50ms等待到期仍有发送压力时允许回退，不保证所有时刻任务数严格相等。这里的 i 不是 task_id，也不是分区桶号。Backend 保留既有下标并追加新成员代次，候选顺序不等于每轮重新按负载排序；重试偏移也不等于历史失败节点排除。
 
-当前选择只利用可调度性与空槽，没有基于数据本地性、CPU/内存实时负载、网络距离或预计时长的评分，也没有 Spark 的本地性等待、资源画像匹配或推测执行。非默认嵌入式调用者仅可注入 place_offers，消费同一 SchedulingOfferBatch，不保留单 Task 候选向量入口；成功返回即持有权威预留，不能由扩展钩子的存在推断生产入口已有其他策略。
+当前选择利用可调度性、已预留槽位占用比例和有界发送就绪等待，没有基于数据本地性、CPU/内存实时负载、网络距离或预计时长的评分，也没有 Spark 的本地性等待、资源画像匹配或推测执行。非默认嵌入式调用者仅可注入 place_offers，消费同一 SchedulingOfferBatch，不保留单 Task 候选向量入口；成功返回即持有权威预留，不能由扩展钩子的存在推断生产入口已有其他策略。
 
 实现入口为 [全局宿主与候选映射](../../src/master/scheduling/task_scheduler.cpp)、[TaskSetManager](../../src/master/scheduling/task_set_manager.cpp)、[放置算法](../../src/master/scheduling/scheduling.cpp)、[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp)、[Registry](../../src/master/cluster/registry.cpp) 和 [Worker 接收](../../src/worker/server.cpp)。FifoTaskQueue 保存 ticket、摘要和诊断，顺序裁决在全局宿主；队列不持有工作定义或另一份资源权威。
 
@@ -323,10 +323,11 @@ flowchart LR
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
-| <a id="placement-bias"></a>偏移策略不保证均衡（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的放置起点为 `i + state.tries`，[SchedulingOfferBatch::reserve](../../src/master/scheduling/scheduling.cpp) 在候选域内从该起点轮转；多个小 TaskSet 可能反复偏向较小下标。现有轮转/拒绝断言不证明跨 Stage 均衡 | 先比较多 Stage、短任务集及异构槽位的分配分布、利用率和尾延迟；不要先改放置策略 |
+| <a id="placement-bias"></a>槽位均衡不等于计算成本均衡 | 放置按occupied/slots排序，同负载轮转，发送压力仅有50ms均衡等待；未知Task成本、持续发送阻塞和不同Task耗时仍可能产生拖尾 | 用实际输入、CPU与Task完成时间判断；槽位比例不能当作实时CPU/内存测量或跨Stage均衡证明 |
 | <a id="busy-target-reservation"></a>Busy 后保持目标（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的 Busy 分支保留原目标、预留与发送额度，50ms 后重试；已存在 admission deadline，不能描述为无限等待。保留额度也防止饱和发送端积累更多预留 | 验证容量信息滞后、持续 Busy 且其他节点空闲时的等待；再讨论重选条件，保持未知提交的围栏，不隐式释放仍可能运行的 Attempt |
 | <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢或 Busy 时仍占原预留；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
-| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；待测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 共享资源域 offers 后仍逐查询创建身份索引、候选和 shared-index 数组；每次候选选择还可能遍历可用节点。确认结构成本，尚未确认实际瓶颈或退化 | 测量大量 Worker×活跃查询下的候选构造 CPU、分配量和调度延迟；按占比决定共享/缓存范围，保留成员身份与占用更新合同 |
+| 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及 Busy 重试仍持有预留和发送额度 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
+| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；待测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 共享资源域 offers 后仍逐查询创建身份索引、候选和 shared-index 数组；每次候选选择按占用比例排序可用节点（O(H log H)）。确认结构成本，尚未确认实际瓶颈或退化 | 测量大量 Worker×活跃查询下的候选构造 CPU、分配量和调度延迟；按占比决定共享/缓存范围，保留成员身份与占用更新合同 |
 | <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
 
 
@@ -410,7 +411,7 @@ QueryService 在失败查询正常释放时尽力保留有界诊断，再继续�
 
 调度 Backend 仅提供异步派发、状态读取和退休 future；测试阻塞门闩由测试适配器转成相同异步合同，不在生产 TaskSetManager 保留同步分支。派发持有 `acquire_dispatch` 返回的围栏租约直到响应退出，未知派发继续占用原预留。核对 Spark 4.0.1 的 [SchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/SchedulerBackend.scala)、[CoarseGrainedSchedulerBackend](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala) 的 StatusUpdate/KillTask 与 [Backend 测试](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/CoarseGrainedSchedulerBackendSuite.scala) 的忙闲容量场景；采用消息交接与状态回传，cspark 保留 C++ future、gRPC 回调及原有身份/预留核对，不移植 JVM RPC，也未运行上游测试。
 
-放置接口收敛核对固定 Spark 4.0.1 的 [TaskSchedulerImpl.resourceOffers](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 中共享 offers/availableCpus 和有序 TaskSet，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 zombie TaskSet、失效原因未定时不重派场景。沿用批量资源视图与状态围栏；cspark 保留既有下标环绕、能力过滤和 Registry 原子预留，不引入 Spark 的 locality/exclusion 策略，也未运行上游测试。
+放置接口收敛核对固定 Spark 4.0.1 的 [TaskSchedulerImpl.resourceOffers](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 中共享 offers/availableCpus 和有序 TaskSet，以及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 zombie TaskSet、失效原因未定时不重派场景。沿用批量资源视图与状态围栏；cspark 保留能力过滤和 Registry 原子预留，按occupied/slots排序并在同负载时下标环绕；为分离gRPC发送额度与执行负载增加50ms有界均衡等待，此适配不是Spark原生发送协议的移植，不引入 Spark 的 locality/exclusion 策略，也未运行上游测试。
 
 ### 查询控制状态与诊断导出
 

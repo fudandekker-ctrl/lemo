@@ -56,6 +56,10 @@ struct RemoteAttempt {
 // One Query control turn owns a shared offer array and an index of locally
 // available slots. This is an advisory view, never a second capacity ledger.
 using WorkerEligibility = std::function<bool(const SchedulingWorker &)>;
+struct SchedulingReadiness {
+    WorkerEligibility ready; // Transient sender availability, separate from execution capacity.
+    bool wait_for_balance = false;
+};
 class SchedulingOfferBatch {
 public:
     explicit SchedulingOfferBatch(std::vector<SchedulingCandidate> candidates);
@@ -65,19 +69,23 @@ public:
     WorkerEligibility exchange_eligibility(WorkerEligibility eligibility) {
         eligibility_.swap(eligibility); return eligibility;
     }
+    SchedulingReadiness exchange_readiness(SchedulingReadiness readiness) {
+        std::swap(readiness_,readiness); return readiness;
+    }
     std::optional<size_t> reserve(size_t start, const TaskIdentity &attempt,
         const std::function<bool(const SchedulingWorker &, const TaskIdentity &)> &reserve);
 private:
     std::vector<SchedulingCandidate> candidates_;
     std::set<size_t> available_;
     WorkerEligibility eligibility_;
+    SchedulingReadiness readiness_;
 };
-// Preserve the existing rotating placement policy. A returned index owns a
+// Prefer the lowest occupied/slot ratio; rotate equal-load candidates. A returned index owns a
 // successful resource reservation when hooks.reserve is present. No candidate
 // means wait for capacity; this function neither retries nor changes a Task.
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
     size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks,
-    WorkerEligibility eligibility = {});
+    WorkerEligibility eligibility = {}, SchedulingReadiness readiness = {});
 
 // Check the scheduling boundary independently of SQL/input validation. Recovery
 // may submit only a subset of a Stage, but cannot mix queries/stages or repeat a
