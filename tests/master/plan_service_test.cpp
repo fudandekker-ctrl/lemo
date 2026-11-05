@@ -17,6 +17,7 @@
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/common/cancellation.hpp"
 #include <atomic>
+#include <grpcpp/grpcpp.h>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -35,6 +36,57 @@ std::string quote(const std::string &value) { std::ostringstream out;out<<std::q
 void rejects(const std::function<void()> &action) {
     try { action(); } catch(const std::exception &) { return; }
     throw std::runtime_error("invalid plan request accepted");
+}
+template<class Fetch>
+QueryStatus query_status_until(Fetch fetch,std::chrono::steady_clock::time_point deadline) {
+    for (;;) {
+        check(std::chrono::steady_clock::now()<deadline,"planning fixture status deadline");
+        try {
+            auto status=fetch();
+            check(std::chrono::steady_clock::now()<deadline,"planning fixture status deadline");
+            return status;
+        } catch(const WorkerBusy &) {
+            std::this_thread::sleep_until(std::min(deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(1)));
+        }
+    }
+}
+class BusyStatusFixture final : public wire::Cluster::Service {
+public:
+    std::atomic<unsigned> calls{0};std::atomic<bool> wrong_identity{false};
+    grpc::Status QueryStatus(grpc::ServerContext *,const wire::QueryId *in,wire::QueryStatus *out) override {
+        if(in->request_id()!="q-busy-fixture")wrong_identity=true;
+        if(++calls<=3)return {grpc::StatusCode::RESOURCE_EXHAUSTED,"fixture contention"};
+        out->set_id(in->request_id());out->set_state("failed");out->set_phase("planning");
+        out->set_sqlstate("22012");return grpc::Status::OK;
+    }
+};
+void status_polling_contract() {
+    BusyStatusFixture service;grpc::ServerBuilder builder;int port=0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+    builder.RegisterService(&service);auto server=builder.BuildAndStart();
+    check(bool(server) && port>0,"busy status fixture did not listen");
+    // Destroy the server before its service, including on an assertion failure.
+    struct Stop {grpc::Server &server;~Stop(){server.Shutdown();server.Wait();}} stop{*server};
+    ClusterClient client({"127.0.0.1",static_cast<uint16_t>(port)},1000);
+    const auto recovered=query_status_until([&]{return client.query_status("q-busy-fixture");},
+        std::chrono::steady_clock::now()+std::chrono::seconds(5));
+    check(service.calls==4 && !service.wrong_identity && recovered.state=="failed" && recovered.sqlstate=="22012",
+        "busy retry changed query identity or authoritative failure");
+    unsigned calls=0;
+    try {
+        (void)query_status_until([&]()->QueryStatus {++calls;throw NetworkError("ordinary status failure");},
+            std::chrono::steady_clock::now()+std::chrono::seconds(5));
+        throw std::runtime_error("ordinary status error was swallowed");
+    } catch(const NetworkError &) {check(calls==1,"ordinary status failure retried");}
+    calls=0;bool expired=false;
+    try {(void)query_status_until([&]()->QueryStatus {++calls;return {};},std::chrono::steady_clock::now());}
+    catch(const std::runtime_error &error){expired=std::string(error.what())=="planning fixture status deadline";}
+    check(expired && calls==0,"expired status deadline started an RPC");
+    expired=false;
+    try {(void)query_status_until([]()->QueryStatus {throw WorkerBusy("persistent fixture contention");},
+        std::chrono::steady_clock::now()+std::chrono::milliseconds(5));}
+    catch(const std::runtime_error &error){expired=std::string(error.what())=="planning fixture status deadline";}
+    check(expired,"persistent busy did not preserve the status deadline");
 }
 void fixed_source_reuse_contract(const fs::path &file) {
     const Schema schema{{1,"k",{TypeKind::BigInt},false}};
@@ -132,15 +184,16 @@ void planning_cancellation_contract(const fs::path &root, const fs::path &file) 
             "planning fixture submission rejected");
         check(entered_future.wait_for(std::chrono::seconds(5))==std::future_status::ready,"first source did not enter");
         if(cancel) {
+            const auto status_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             call("cancel \"planning\"");
-            const auto status=test_rpc::query_status(call("query_status \"planning\""));
+            const auto status=query_status_until([&]{return test_rpc::query_status(call("query_status \"planning\""));},status_deadline);
             check(status.state=="running" && status.phase=="planning","in-flight planning was declared terminated early");
             rejects([&]{call("release \"planning\"");});
         }
         gate.open();
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         for(;;) {
-            const auto status=test_rpc::query_status(call("query_status \"planning\""));
+            const auto status=query_status_until([&]{return test_rpc::query_status(call("query_status \"planning\""));},deadline);
             if(status.state=="cancelled" || status.state=="failed") {
                 check(status.state==(cancel?"cancelled":"failed"),"planning cancellation changed terminal classification");break;
             }
@@ -161,6 +214,7 @@ int main() {
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         const auto planning_source=root/"planning-source.parquet";
         db.query("COPY (SELECT 1::BIGINT k) TO "+sql_string(planning_source.string())+" (FORMAT PARQUET)");
+        status_polling_contract();
         fixed_source_reuse_contract(planning_source);
         planning_cancellation_contract(root/"planning-cancellation",planning_source);
         // Two physical files retain the former 33-occurrence bag without

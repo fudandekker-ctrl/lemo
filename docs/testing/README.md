@@ -81,8 +81,6 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 排查 COUNT 证明时，`native_physical_boundaries` 在尚未修改生产证明的首轮运行中，于 `Distinct routing tuple width` 校验失败；该次包含临时 COUNT 复现调用，不能据此直接判定纯基线或最终制品的同入口状态。本次 COUNT 专项最终选择不覆盖整个 boundaries，该入口不能宣称已恢复。作为 L2 验证缺口保留，接收人待分配；最小下一步是对纯基线与当前原始 boundaries 入口做同条件对照，区分夹具和产品归属后再决定修复范围，不放宽路由宽度校验或跳过测试。
 
-`plan_service` 的规划取消控制夹具在并行回归中出现 QueryStatus 临时 `RESOURCE_EXHAUSTED`，同制品单独复核通过；不得据此宣称并行竞争已修复。`planning_cancellation_contract` 的状态轮询直接调用 RPC，尚未处理 `query_service.cpp` 中状态登记锁 `try_lock` 返回的合法 busy；该失败点在结果批次消费之前，与只读批次校验拆分分别判断。作为 L2 验证夹具缺口保留，接收人待分配；最小下一步是在原截止时间内按现有 busy 重试合同补足夹具，再核对并行状态轮询与取消终态，不改变生产锁策略、放宽超时或跳过断言。
-
 ## 1. 选择规则
 
 ### 基本原则
@@ -189,7 +187,7 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 | 旧文件中的 owned Range、类型/标量、窗口、GroupingSets、集合及子查询组合场景 | 由现行 `native_physical_pipeline`、分组/CTE/求值合同头及对应 `pg_*` 专项维护；不再保留第二套已退役编译组合 |
 | Worker 本地输入/类型/NULL/表达式、读写、Shuffle 摘要、缓存和读取预算、取消/资源及原子发布 | 按下方 Worker 场景所有权分配；计时回复使用当前 typed Worker RPC，不保留文本协议夹具 |
 | 原 native 网络文件的 Worker/RPC 合同 | `native_fragment_network` 由 `tests/worker/native_fragment_network_test.cpp` 拥有，保留两个独立进程、跨 chunk/重复/NULL、摘要与传输计量、同 Attempt 幂等/冲突、能力/忙碌拒绝、坏载荷/Schema 拒绝、重试、连接隔离、取消后复用与关闭，以及即时/缓冲 Writer 摘要 |
-| 服务消费/固定来源分区 | `plan_service` 使用现行 compile_native_query，保持 132 行、两分区及消费预算/丢失结果不重算合同；固定来源分区与覆盖校验由现行物理计划合同测试维护，旧独立扫描策略测试已删除 |
+| 服务消费/固定来源分区 | `plan_service` 使用现行 compile_native_query，保持 132 行、两分区及消费预算/丢失结果不重算合同；固定来源分区与覆盖校验由现行物理计划合同测试维护，旧独立扫描策略测试已删除；规划取消夹具的状态观察只对类型化 `WorkerBusy` 在原截止时间内重试同一查询，普通错误和权威失败不吞掉；测试端点稳定注入 busy，检查恢复、截止和错误传播 |
 | Buffered Writer 类型专项 | `partitioned_output_types` 名称和命令参数不变，改由 `worker_execution_test` 提供 |
 
 2026-10-31 进一步撤销旧文件的 extended/subquery/table-output/adaptive/skew/join/range/scan/generator 九个网络别名，它们调用已删除的直接 Stage 构造或已退出的策略注入，不能作为当前链路验收入口。算子结构和行袋按 `native_physical_pipeline` / `native_physical_contract`、`native_fragment_codec`、`task_protocol` 和对应 PG 专项选择；故障后端及注册 Worker 夹具统一经共享 TaskSchedulerImpl 创建查询；无状态推送传输的 membership-only 夹具显式使用已支持的状态轮询，resident service 夹具覆盖带确认的状态通知。现行 AQE coalesce 值合同归 `dataset`；未接入正常入口的旧 Join AQE inspector、变换器及 `native_adaptive` 专属测试已删除。移除旧激活测试不代表新 PP 已恢复完整 AQE 网络激活或全部旧故障矩阵；运行中重试与 FetchFailed 继续由 `scheduler_retry` / `network_concurrent_recovery` 的实际覆盖场景验证。
