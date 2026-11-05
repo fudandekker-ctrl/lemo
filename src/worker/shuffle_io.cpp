@@ -234,18 +234,17 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
     check_cancelled();
     if(task.spec.identity.query_id.empty() || object.id.empty() || object.version!=broadcast_version(task,object))
         throw std::invalid_argument("broadcast object requires selected content identity");
-    std::vector<ShuffleReadRequest> requests;
     for(const auto &block:object.blocks) {
         const auto &source=task.files.at(block.input);
         const auto &digest=task.input_sha256.at(block.input);
         if(source.origin!=InputOrigin::ExchangeOutput || digest.size()!=64 || digest.find_first_not_of("0123456789abcdef")!=std::string::npos)
             throw std::invalid_argument("broadcast object requires selected Exchange block proof");
-        requests.push_back({block.input,source,{},digest});
     }
     const Impl::Key key{task.spec.identity.query_id,object.id,object.version};
     std::shared_ptr<Impl::Entry> entry;
-    bool created=false,local_checked=!local;
-    std::vector<std::shared_ptr<worker_detail::ShuffleInputBlock>> local_blocks(requests.size());
+    bool created=false,local_checked=!local,prepared=false;
+    std::vector<ShuffleReadRequest> requests;
+    std::vector<std::shared_ptr<worker_detail::ShuffleInputBlock>> local_blocks;
     {
         std::unique_lock<std::mutex> lock(impl_->mutex);
         if(impl_->stopping)throw Cancelled();
@@ -258,6 +257,17 @@ std::optional<BroadcastObjectLease> BroadcastInputCache::acquire(const RemoteTas
                 if(found->second->evicting || found->second->removing)return {};
                 entry=found->second;
                 break;
+            }
+            if(!prepared) {
+                // Hits and loading waiters do not need private loading requests.
+                // Construct outside the cache lock, then repeat identity/lifecycle
+                // and same-key admission checks before borrowing or reserving.
+                lock.unlock();
+                requests.reserve(object.blocks.size());
+                for(const auto &block:object.blocks)
+                    requests.push_back({block.input,task.files.at(block.input),{},task.input_sha256.at(block.input)});
+                local_blocks.resize(requests.size());prepared=true;
+                lock.lock();continue;
             }
             if(!local_checked) {
                 // Borrow/check outside the cache lock: cancellation and artifact

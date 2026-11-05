@@ -87,3 +87,9 @@ trace实验编排补充：[runner验证](../../runs/test-runner/20261105T150024Z
 固定最终Linux制品取自 `20261105t144707z-2b44b8b0`，cspark SHA256 `ef4cc9b1b7117ab3caf78e36167a8ca0a33f4b361f452a9b0022d9501afc9e1f`，PG模块SHA256 `359b7e241aabfb26f0694f0a2a613f6aeff1c9c1750d8c1cf51c42fa0d981d93`。CPU/线程/执行内存/数据保持固定，主机缓存不清；锁等待、构建、EXPLAIN和oracle不在SQL时间内。报告/文档脚本快照摘要可以变化，所有运行仍核验并使用相同编译制品。两组总计17次运行的自有容器均完成清理，不再有本轮测试进程在后台。
 
 选择：继续以Parquet为生产编码，原生批次仅保留实验；保守文件配置仍是默认，受管内存/磁盘按独立预算显式启用。所测Q72提示新写出后端值得采用，512MiB缓存没有额外稳定收益；不据此选择所有SQL的通用内存预算，也不宣称完整99SQL或集群容量已验证。更大内存、实际spill/RSS峰值及任意类型原生格式均不在本次已验证范围。上述性能样本未归档nightly；Git提交与发布状态以版本历史为准。
+
+## main 集成交互核对
+
+与 main 的异步 Query 清理集成时，开启受管输出的 PG 取消/恢复测试出现后续查询等待容量超时；[原始失败](../../runs/test-runner/20261105T154351Z-b5d2844b/report.json)及[带关闭账本的复现](../../runs/test-runner/20261105T155809Z-c295ee2e/report.json)保留。Worker 已无活动任务，Registry 仍逐项等待已关闭查询，每次成功确认后额外退避一秒，积压使取消任务预留无法及时回收。Registry 改为成功确认后立即推进，未知关闭仍保留预留并退避一秒，注册代次围栏不变；合同见[集群关闭核对](../reference/protocols/cluster.md)。
+
+源码对照 Spark **v4.0.1** [BlockManagerMasterEndpoint](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/BlockManagerMasterEndpoint.scala) 的 `removeRdd` / `handleBlockRemovalFailure`，以及 [BlockManagerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的 `removing rdd` / `SPARK-32091`：异步成功完成与失败处理分离；本项目保留更严格的未知终止预留及单 Worker 单在途机制，没有迁移 Spark 的元数据先删或丢失 executor 容错策略。[聚焦验证](../../runs/test-runner/20261105T160335Z-9f9c66aa/report.json)覆盖已关闭队列突发、未知期间预留、旧代围栏及原 PG 取消/超时/Worker 替换路径，均通过；未运行上游测试。这是集成清理修复的证据，不更新上述固定 Linux 制品的性能结论。
