@@ -32,7 +32,9 @@ void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
 using Session=std::unique_ptr<void,decltype(&cspark_pg_session_free)>;
 int wait(void *session,CsparkPgError &error){
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-    for(;;){auto n=cspark_pg_session_poll(session,&error);if(n)return n;check(std::chrono::steady_clock::now()<deadline,"gateway deadline");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    for(;;){auto n=cspark_pg_session_poll(session,&error);if(n)return n;check(std::chrono::steady_clock::now()<deadline,"gateway deadline");pollfd completion{cspark_pg_session_wait_fd(session),POLLIN,0};
+        check(completion.fd>=0,"missing Session completion descriptor");
+        check(::poll(&completion,1,10000)==1 && (completion.revents&POLLIN),"Session completion did not wake");}
 }
 #include "status_retry_contracts.hpp"
 int main(int argc,char **argv){
@@ -134,9 +136,13 @@ int main(int argc,char **argv){
         std::unique_ptr<void,decltype(&cspark_pg_context_free)> context(cspark_pg_context(response,&error),cspark_pg_context_free);
         check(context && cspark_pg_context_count(context.get())==1 && decode_source_binding(cspark_pg_context_binding(context.get(),0)).source_name=="orders","async context");
         Session session(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(session),error.message);
+        const auto session_fd=cspark_pg_session_wait_fd(session.get());
+        check(session_fd>=0 && cspark_pg_session_wait_fd(nullptr)==-1,"invalid Session completion descriptor");
+        check((fcntl(session_fd,F_GETFL)&O_NONBLOCK) && (fcntl(session_fd,F_GETFD)&FD_CLOEXEC),"Session descriptor flags");
         check(wait(session.get(),error)==1,error.message);
         // An idle Portal still has a live backend heartbeat; no speculative fetch.
         std::this_thread::sleep_for(std::chrono::milliseconds(3000));check(cspark_pg_session_poll(session.get(),&error)==1,error.message);
+        pollfd already_ready{session_fd,POLLIN,0};check(::poll(&already_ready,1,0)==1,"early Session completion lost");
         uint64_t rows=0;for(;;){check(wait(session.get(),error)==1,error.message);const auto count=cspark_pg_session_rows(session.get());
             for(uint32_t row=0;row<count;++row){const char *value;uint32_t bytes;check(cspark_pg_session_cell(session.get(),row,0,&value,&bytes)==1,"missing result key");
                 check(bytes>0 && cspark_pg_session_cell(session.get(),row,1,&value,&bytes)>=0,"missing result payload");++rows;}

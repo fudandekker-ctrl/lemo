@@ -88,6 +88,7 @@ class TerminalWorker {
                     response->mutable_error()->set_sqlstate("54000");
                     response->mutable_error()->set_message("Worker result reader capacity exhausted");return;
                 }
+                owner_.read_gate();
                 try {*response->mutable_batch()=*cursor->fetch_batch_shared(request->sequence());}
                 catch(const ResultFetchError &error) {
                     response->mutable_error()->set_sqlstate(error.sqlstate);response->mutable_error()->set_message(error.what());
@@ -137,7 +138,7 @@ public:
         fixture_=std::make_unique<Fixture>(*this);
         server_.start();
     }
-    ~TerminalWorker() { release();release_renewal();fixture_.reset();stopping_.store(true); }
+    ~TerminalWorker() { release_read();release();release_renewal();fixture_.reset();stopping_.store(true); }
     Endpoint endpoint() const { return server_.endpoint(); }
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
@@ -154,6 +155,16 @@ public:
     }
     void release() {
         std::lock_guard<std::mutex> lock(mutex_);released_=true;wake_.notify_all();
+    }
+    void block_read() {std::lock_guard<std::mutex> lock(mutex_);read_blocked_=true;read_entered_=false;}
+    void wait_for_read() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return read_entered_;}),"read did not reach gate");
+    }
+    void release_read() {std::lock_guard<std::mutex> lock(mutex_);read_blocked_=false;wake_.notify_all();}
+    void read_gate() {
+        std::unique_lock<std::mutex> lock(mutex_);read_entered_=true;wake_.notify_all();
+        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return !read_blocked_;}),"read gate deadline");
     }
     void block_renewal() {
         std::lock_guard<std::mutex> lock(mutex_);renewal_blocked_=true;
@@ -263,7 +274,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     bool entered_=false,released_=false;
-    bool renewal_blocked_=false,renewal_entered_=false;
+    bool renewal_blocked_=false,renewal_entered_=false,read_blocked_=false,read_entered_=false;
     std::optional<ResultManifest> result_;
     std::mutex cleanup_mutex_;
     std::atomic<bool> stopping_{false};
@@ -302,12 +313,70 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     const auto files=read_remote_result(test::remote_result_directory(client.query_id("recover")),query);
     check(files.size()==1 && files[0].identity.attempt_id==1,"retention recovery published the old attempt");
     call("open_result 1 \"recover\" \"rows\" 20 4096");
-    const auto first=call("fetch_batch 1 \"recover\" \"rows\" 0");
+    // One public fetch must remain pending at the server, without blocking
+    // control RPCs. A timed-out fetch may be replayed at the same sequence.
+    const auto assigned=client.query_id("recover");
+    worker.block_read();
+    struct ReleaseRead {TerminalWorker &worker;~ReleaseRead(){worker.release_read();}} release_read{worker};
+    auto timed=std::async(std::launch::async,[&] {
+        try {ClusterClient(service.endpoint(),100).fetch_batch(assigned,"rows",0);return false;}
+        catch(const NetworkError &) {return true;}
+    });
+    worker.wait_for_read();
+    check(test_rpc::query_status(call("query_status \"recover\" ")).state=="succeeded","pending fetch blocked query status");
+    check(timed.get(),"fetch returned pending instead of respecting its deadline");
+    // The expired RPC still owns its deferred slot until the read drains.
+    // Fill the remaining slots with identical, replay-safe requests.
+    std::atomic<unsigned> started{0};
+    std::vector<std::future<wire::FetchBatchResponse>> concurrent;
+    for(unsigned i=0;i<63;++i)concurrent.push_back(std::async(std::launch::async,[&] {
+        ++started;
+        try {return ClusterClient(service.endpoint(),3000).fetch_batch(assigned,"rows",0);}
+        catch(const WorkerBusy &) {return wire::FetchBatchResponse{};}
+    }));
+    while(started!=63)std::this_thread::yield();
+    bool saturated=false;
+    const auto saturation_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+    while(!saturated && std::chrono::steady_clock::now()<saturation_deadline) {
+        try {ClusterClient(service.endpoint(),50).fetch_batch(assigned,"rows",0);}
+        catch(const WorkerBusy &) {saturated=true;}
+        catch(const NetworkError &) {}
+    }
+    check(saturated,"pending fetch admission limit was not enforced");
+    check(test_rpc::query_status(call("query_status \"recover\" ")).state=="succeeded","fetch saturation blocked control RPCs");
+    worker.release_read();
+    wire::FetchBatchResponse direct;
+    for(auto &request:concurrent) {
+        const auto reply=request.get();
+        if(reply.result_case()==wire::FetchBatchResponse::RESULT_NOT_SET)continue;
+        check(reply.has_batch() && !reply.has_pending(),"public fetch did not return a batch");
+        if(direct.has_batch())check(reply.SerializeAsString()==direct.SerializeAsString(),"concurrent same-sequence fetch changed the batch");
+        else direct=reply;
+    }
+    check(direct.has_batch(),"no admitted fetch returned its batch");
+    const auto first=direct.SerializeAsString();
     check(call("fetch_batch 1 \"recover\" \"rows\" 0")==first,"retention recovery changed a replayed batch");
     const auto batch=test_rpc::result_batch(first,{20,4096});
     check(batch.rows.size()==20,"retention recovery changed row count");
     for(size_t i=0;i<batch.rows.size();++i)check(batch.rows[i][0]==std::to_string(i),"retention recovery duplicated rows");
-    call("close_result 1 \"recover\" \"rows\"");call("release \"recover\"");
+    worker.block_read();
+    auto late=std::async(std::launch::async,[&] {
+        try {ClusterClient(service.endpoint(),3000).fetch_batch(assigned,"rows",1);return false;}
+        catch(const ResultFetchError &error) {return error.sqlstate=="57014";}
+    });
+    worker.wait_for_read();
+    auto closing=std::async(std::launch::async,[&] {ClusterClient(service.endpoint(),3000).close_result(assigned,"rows");});
+    const auto close_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    for(;;) {
+        bool fenced=false;
+        try {ClusterClient(service.endpoint(),1000).open_result(assigned,"rows",{20,4096});}
+        catch(const std::exception &) {fenced=true;}
+        if(fenced)break;
+        check(std::chrono::steady_clock::now()<close_deadline,"CloseResult did not fence replies before waiting for readers");
+        std::this_thread::yield();
+    }
+    worker.release_read();closing.get();check(late.get(),"closed cursor delivered a late successful batch");
+    call("release \"recover\"");
 }
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},10000,

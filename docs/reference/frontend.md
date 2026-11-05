@@ -30,3 +30,9 @@ psql / libpq → 常驻 PG 17.4
 ## 已确认的查询身份
 
 `cspark.last_query_id` 是 PG 内部只读会话值，保存最近一次已确认的 master Query ID；不按 backend PID 或提交时间推算。Portal 等待/接收结果时通过 `cspark_pg_session_query_id` 在 Session 互斥锁下读取一次已分配身份，赋值后字符串保持不变，PG 在释放 Session 前复制到 GUC。身份尚未确认时不补造 ID，不授权提交重放或恢复。控制台在业务语句结束后读取该值，按精确 ID 关联 master 观测；多 Statement/Portal 不把它当作完整请求追踪。RPC trace 的上下文、时间与异步 Task 关联归[性能计量](../testing/benchmarking.md#rpc-边界追踪)。
+
+## 结果批次的完成通知
+
+Session 辅助线程按需调用 Master FetchBatch；正常请求等待当前批次就绪后返回，不通过每批固定休眠等待准备完成。批次或错误发布到 Session 状态后，通过非阻塞、close-on-exec pipe 唤醒 PG 主线程；PG 使用 WaitLatchOrSocket 同时处理完成描述符、取消、中断及 postmaster 死亡，保留 20ms fallback。通知只提供就绪提示，poll/原状态仍是唯一结果或错误权威；进入下一批前在同一 Session 锁内排空提示，避免旧信号造成忙等，先发布后通知避免丢失早到完成。释放 Session 先终止并 join 辅助线程，再关闭描述符。查询状态轮询、批次/字节限制、按需背压及结果租约保持原合同。
+
+机制依据为 Spark 4.0.1 的 [SparkExecuteStatementOperation](https://github.com/apache/spark/blob/v4.0.1/sql/hive-thriftserver/src/main/scala/org/apache/spark/sql/hive/thriftserver/SparkExecuteStatementOperation.scala)（collect/toLocalIterator、getNextRowSetInternal）和 Hive 4.0.1 的 [SQLOperation](https://github.com/apache/hive/blob/rel/release-4.0.1/service/src/java/org/apache/hive/service/cli/operation/SQLOperation.java)（getNextRowSet→driver.getResults）。采用其按需取批、就绪后返回和取消/超时约束；适配为既有有界 C++ 读取池与异步 RPC 回调，不迁入 JVM、全量收集或滚动游标。已阅读 Spark FetchIteratorSuite 的分批/EOF 断言和 HiveThriftServer2Suites 的超时测试；其中旧 JDBC cancel 测试为 ignored，不作为取消已验证的证据。本项目验证见实际 runner 报告，不将上游源码阅读记作执行上游测试。

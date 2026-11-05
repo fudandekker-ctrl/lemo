@@ -86,7 +86,7 @@ static bool next(ResidentState *state) {
     ExecClearTuple(slot);MemoryContextReset(state->row_context);CHECK_FOR_INTERRUPTS();
     if(state->done)return false;
     for(;;){
-        if(!state->ready){int n;while(!(n=cspark_pg_session_poll(state->session,&error))){observe_query(state);cspark_pg_wait_interrupt();}observe_query(state);if(n<0)cspark_pg_abi_error(&error);state->ready=true;state->row=0;}
+        if(!state->ready){int n;while(!(n=cspark_pg_session_poll(state->session,&error))){observe_query(state);cspark_pg_wait_fd(cspark_pg_session_wait_fd(state->session));}observe_query(state);if(n<0)cspark_pg_abi_error(&error);state->ready=true;state->row=0;}
         if(state->row<cspark_pg_session_rows(state->session))break;
         if(cspark_pg_session_end(state->session)){state->done=true;++finished;return false;}
         state->ready=false;cspark_pg_session_next(state->session);
@@ -121,7 +121,7 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
                 MemoryContext previous=CurrentMemoryContext;
                 const char *operation=pstrdup(cspark_pg_session_operation(state->session));
                 PG_TRY();{
-                    int ready;while(!(ready=cspark_pg_session_poll(state->session,&error))){observe_query(state);cspark_pg_wait_interrupt();}observe_query(state);
+                    int ready;while(!(ready=cspark_pg_session_poll(state->session,&error))){observe_query(state);cspark_pg_wait_fd(cspark_pg_session_wait_fd(state->session));}observe_query(state);
                     if(ready<0)cspark_pg_abi_error(&error);
                 }PG_CATCH();{
                     ErrorData *failure;MemoryContextSwitchTo(previous);failure=CopyErrorData();FlushErrorState();

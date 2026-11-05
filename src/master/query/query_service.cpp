@@ -1,4 +1,5 @@
 #include "cspark/common/rpc_trace.hpp"
+#include "cspark/transport/rpc_trace.hpp"
 #include "cspark/common/log_record.hpp"
 #include "cspark/transport/server.hpp"
 #include "../../protocol/worker_wire.hpp"
@@ -61,11 +62,19 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     struct FetchResult {
         std::shared_ptr<const wire::ResultBatch> batch;
         std::optional<ResultFetchError> error;
+        std::exception_ptr failure;
     };
+    using FetchReply = std::function<void(const FetchResult &)>;
+    struct FetchOperation {
+        std::shared_future<std::shared_ptr<const FetchResult>> reply;
+        std::vector<FetchReply> waiters; // Protected by the query-service mutex.
+    };
+    std::atomic<size_t> fetch_rpc_count{0};
     static Response pending(uint64_t sequence) {
         Response response;response.fetch.set_sequence(sequence);response.fetch.set_pending(true);return response;
     }
     static Response fetched(const FetchResult &value,uint64_t sequence) {
+        if(value.failure)std::rethrow_exception(value.failure);
         Response response;response.fetch.set_sequence(sequence);
         if(value.error) {
             response.fetch.mutable_error()->set_sqlstate(value.error->sqlstate);
@@ -106,13 +115,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::string cursor_id;
         std::shared_ptr<ResultCursor> cursor;
         uint64_t fetching_sequence=0;
-        std::shared_future<std::shared_ptr<const FetchResult>> fetching;
+        std::shared_ptr<FetchOperation> fetching;
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
         std::shared_ptr<const PlanDescription> execution_plan;
         std::string execution_id, logged_state, last_fetch_error, last_cleanup_error;
-        bool cursor_close_reported=false;
+        bool cursor_close_reported=false, cursor_closing=false;
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
         bool release_requested=false, releasing=false;
@@ -220,7 +229,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         renewal_pool.reset();
         cleanup_pool.reset();
         std::vector<std::shared_ptr<ResultCursor>> cursors;
-        {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries)if(item.second->cursor)cursors.push_back(item.second->cursor);}
+        {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries)if(item.second->cursor){item.second->cursor_closing=true;cursors.push_back(item.second->cursor);}}
         for(auto &cursor:cursors)cursor->close();
         {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries) {
             auto &q=*item.second;
@@ -430,7 +439,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(found!=queries.end() && found->second==q && !q->releasing) {
                 cancel_execution(*q,guard);
                 // Closing waits for any current file reader, outside the registry lock.
-                auto cursor=q->cursor;
+                auto cursor=q->cursor;q->cursor_closing=true;
                 guard.unlock();
                 if(cursor)cursor->close();
                 guard.lock();
@@ -511,7 +520,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         catch(const ResultFetchError &e) {return std::make_shared<const FetchResult>(FetchResult{{},e});}
         catch(const Cancelled &e) {return std::make_shared<const FetchResult>(FetchResult{{},ResultFetchError("57014",e.what())});}
     }
-    Response handle(const std::string &command,const Request &call) {
+    Response handle(const std::string &command,const Request &call, FetchReply fetch_reply = {}) {
         Response response;
         if(command=="read_context") {
             require(bool(read_context),"read context unavailable");
@@ -654,25 +663,52 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         }
                         q.cursor_id=cursor_id;query_event(q,"result_cursor_opened");
                     }
-                    require(q.cursor_id==cursor_id && !q.cursor->closed() &&
+                    require(q.cursor_id==cursor_id && !q.cursor_closing && !q.cursor->closed() &&
                         q.cursor->descriptor().limits.rows==limits.rows && q.cursor->descriptor().limits.bytes==limits.bytes,"result cursor conflict/closed");
                 }
                 require(q.cursor && q.cursor_id==cursor_id,"unknown result cursor");cursor=q.cursor;
+                if(command=="close_result")q.cursor_closing=true;
                 if(command=="fetch_batch") {
-                    if(cursor->closed())return fetched(FetchResult{{},ResultFetchError("57014","cursor closed")},sequence);
-                    if(q.fetching.valid()) {
+                    const auto deliver=[&](const FetchResult &result) {
+                        if(fetch_reply) {fetch_reply(result);return pending(sequence);}
+                        return fetched(result,sequence);
+                    };
+                    if(q.cursor_closing || cursor->closed())return deliver(FetchResult{{},ResultFetchError("57014","cursor closed")});
+                    auto operation=q.fetching;
+                    if(operation) {
                         require(q.fetching_sequence==sequence,"another result sequence is pending");
-                        if(q.fetching.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
-                            return pending(sequence);
-                        auto ready=q.fetching;q.fetching={};const auto result=ready.get();fetch_event(q,*result,sequence);return fetched(*result,sequence);
-                    }
-                    auto work=fetch_pool->submit([cursor,sequence] {return fetch_response(cursor,sequence);});
-                    if(work) {
-                        q.fetching_sequence=sequence;q.fetching=work->share();
-                        if(q.fetching.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
-                            auto ready=q.fetching;q.fetching={};const auto result=ready.get();fetch_event(q,*result,sequence);return fetched(*result,sequence);
+                        if(operation->reply.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+                            q.fetching.reset();const auto result=operation->reply.get();fetch_event(q,*result,sequence);return deliver(*result);
                         }
+                    } else {
+                        operation=std::make_shared<FetchOperation>();
+                        auto retained=found->second;
+                        auto work=fetch_pool->submit([cursor,sequence,trace=current_rpc_trace_parent()] {
+                            RpcTraceContext trace_context(trace);
+                            try {return fetch_response(cursor,sequence);}
+                            catch(...) {return std::make_shared<const FetchResult>(FetchResult{{},{},std::current_exception()});}
+                        },[this,retained,operation,sequence] {
+                            std::vector<FetchReply> waiters;
+                            std::shared_ptr<const FetchResult> result;
+                            {
+                                std::lock_guard<std::mutex> guard(mutex);
+                                result=operation->reply.get();waiters.swap(operation->waiters);
+                                if(!waiters.empty() && retained->fetching==operation)retained->fetching.reset();
+                                if(retained->cursor_closing || retained->cursor->closed())
+                                    result=std::make_shared<const FetchResult>(FetchResult{{},ResultFetchError("57014","cursor closed")});
+                                fetch_event(*retained,*result,sequence);
+                                // Publication and the close fence share this mutex;
+                                // no Worker I/O or wait occurs while it is held.
+                                for(auto &reply:waiters)reply(*result);
+                            }
+                        });
+                        if(!work) {
+                            if(fetch_reply)throw WorkerBusy("result fetch queue full or stopping");
+                            return pending(sequence);
+                        }
+                        operation->reply=work->share();q.fetching_sequence=sequence;q.fetching=operation;
                     }
+                    if(fetch_reply)operation->waiters.push_back(std::move(fetch_reply));
                     return pending(sequence);
                 }
             }
@@ -856,12 +892,35 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *FetchBatch(grpc::CallbackServerContext *context,
         const wire::FetchBatchRequest *request, wire::FetchBatchResponse *response) override {
-        return server->dispatch(context,[this,request,response] {
+        auto *reactor=context->DefaultReactor();
+        // Admission covers the entire deferred reply, independently of control
+        // RPC threads. Reads stay on the existing bounded fetch pool.
+        if(fetch_rpc_count.fetch_add(1)>=64) {
+            --fetch_rpc_count;reactor->Finish({grpc::StatusCode::RESOURCE_EXHAUSTED,"too many pending result fetches"});return reactor;
+        }
+        auto finish=[this,context,reactor,response](const FetchResult &result,uint64_t sequence) {
+            grpc::Status status;
+            try {
+                if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"result fetch cancelled"};
+                else *response=fetched(result,sequence).fetch;
+            } catch(const NetworkError &e) {status={grpc::StatusCode::UNAVAILABLE,e.what()};}
+            catch(const std::exception &e) {status={grpc::StatusCode::INVALID_ARGUMENT,e.what()};}
+            catch(...) {status={grpc::StatusCode::INTERNAL,"unknown fetch failure"};}
+            --fetch_rpc_count;reactor->Finish(status);
+        };
+        try {
+            RpcTraceContext trace_context(transport_detail::server_rpc_trace_parent(context));
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();call.cursor=request->cursor_id();call.sequence=request->sequence();
-            const auto value=handle("fetch_batch",call);*response=value.fetch;
-        },false);
+            const auto value=handle("fetch_batch",call,[finish,sequence=call.sequence](const FetchResult &result) {finish(result,sequence);});
+            if(!value.fetch.has_pending()) {
+                *response=value.fetch;--fetch_rpc_count;reactor->Finish(grpc::Status::OK);
+            }
+        } catch(const WorkerBusy &e) {--fetch_rpc_count;reactor->Finish({grpc::StatusCode::RESOURCE_EXHAUSTED,e.what()});}
+        catch(const std::exception &e) {--fetch_rpc_count;reactor->Finish({grpc::StatusCode::INVALID_ARGUMENT,e.what()});}
+        return reactor;
     }
+
     grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
         const wire::CloseResultRequest *request, wire::Ack *response) override {
         return server->dispatch(context,[this,request,response] {

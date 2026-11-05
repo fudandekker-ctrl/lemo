@@ -75,6 +75,10 @@ struct RpcCompletion {
         }
     }
     ~RpcCompletion(){for(const auto fd:descriptors)if(fd>=0)::close(fd);}
+    void reset() noexcept {
+        char bytes[64];ssize_t count;
+        do {count=::read(descriptors[0],bytes,sizeof(bytes));}while(count>0 || (count<0 && errno==EINTR));
+    }
     void notify() noexcept {
         const char byte=1;ssize_t written;
         do {written=::write(descriptors[1],&byte,1);}while(written<0 && errno==EINTR);
@@ -127,6 +131,7 @@ struct Session {
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
+    RpcCompletion completion;
     std::thread thread;uint64_t sequence=0,affected=0;
 
     Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds)
@@ -214,7 +219,7 @@ struct Session {
             auto result=call([&]{return client.write_result(id);});
             require(result.operation==operation && result.table_id==statement.insert_target->snapshot->table_id &&
                     result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
-            std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
+            std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;completion.notify();return;
         }
         auto d=[&]{return call([&]{return client.open_result(id,cursor,limits);});}();
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
@@ -234,7 +239,7 @@ struct Session {
                 }
                 auto next=protobuf::from_wire(response.batch(),limits);
                 require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
-                {std::lock_guard<std::mutex> lock(mutex);batch=std::move(next);ready=true;}
+                {std::lock_guard<std::mutex> lock(mutex);batch=std::move(next);ready=true;completion.notify();}
             }
             if(std::chrono::steady_clock::now()-heartbeat>=std::chrono::seconds(1)){status();heartbeat=std::chrono::steady_clock::now();}
         }
@@ -252,7 +257,7 @@ struct Session {
         if(guard(&result,[&]()->void *{
             try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+operation+"; "+e.what());throw;}
             return this;
-        })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
+        })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;completion.notify();}
         cleanup();
 
     }
@@ -307,6 +312,7 @@ uint32_t cspark_pg_context_count(const void *p){return p?static_cast<const cspar
 const char *cspark_pg_context_binding(const void *p,uint32_t i){if(!p)return nullptr;const auto &v=static_cast<const cspark::Context *>(p)->bindings;return i<v.size()?v[i].c_str():nullptr;}
 void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
 void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
+int cspark_pg_session_wait_fd(const void *p){return p?static_cast<const cspark::Session *>(p)->completion.descriptors[0]:-1;}
 int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}return s.ready?1:0;}
 uint64_t cspark_pg_session_affected(const void *p){return p?static_cast<const cspark::Session *>(p)->affected:0;}
 const char *cspark_pg_session_query_id(void *p){if(!p)return nullptr;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);return s.id.empty()?nullptr:s.id.c_str();}
@@ -318,6 +324,6 @@ int cspark_pg_session_cell(const void *p,uint32_t row,uint32_t col,const char **
     if(row>=batch.rows.size() || col>=batch.columns)return -1;const auto &cell=batch.rows[row][col];if(!cell){*value=nullptr;*bytes=0;return 0;}
     *value=cell->data();*bytes=cell->size();return 1;
 }
-void cspark_pg_session_next(void *p){if(!p)return;auto &s=*static_cast<cspark::Session *>(p);{std::lock_guard<std::mutex> lock(s.mutex);s.ready=false;s.batch=cspark::ResultBatch{};s.want=true;}s.wake.notify_all();}
+void cspark_pg_session_next(void *p){if(!p)return;auto &s=*static_cast<cspark::Session *>(p);{std::lock_guard<std::mutex> lock(s.mutex);s.completion.reset();s.ready=false;s.batch=cspark::ResultBatch{};s.want=true;}s.wake.notify_all();}
 void cspark_pg_session_free(void *p){delete static_cast<cspark::Session *>(p);}
 }

@@ -23,13 +23,13 @@ void cspark_pg_abi_error(const CsparkPgError *e) {
 void cspark_pg_wait_interrupt(void) {
     CHECK_FOR_INTERRUPTS();(void)WaitLatch(MyLatch,WL_LATCH_SET|WL_TIMEOUT|WL_EXIT_ON_PM_DEATH,20,PG_WAIT_EXTENSION);ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
 }
-static void wait_source_rpc(void *rpc) {
-    const int fd=cspark_pg_rpc_wait_fd(rpc);
+void cspark_pg_wait_fd(int fd) {
     if(fd<0){cspark_pg_wait_interrupt();return;}
     CHECK_FOR_INTERRUPTS();
     (void)WaitLatchOrSocket(MyLatch,WL_LATCH_SET|WL_SOCKET_READABLE|WL_TIMEOUT|WL_EXIT_ON_PM_DEATH,fd,20,PG_WAIT_EXTENSION);
     ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
 }
+static void wait_source_rpc(void *rpc) {cspark_pg_wait_fd(cspark_pg_rpc_wait_fd(rpc));}
 bool cspark_pg_mapped(Oid relid) {
     ForeignTable *table;ForeignServer *server;ForeignDataWrapper *wrapper;
     if(get_rel_relkind(relid)!=RELKIND_FOREIGN_TABLE)return false;
