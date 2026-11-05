@@ -515,7 +515,11 @@ void registration_cleanup(const fs::path &root) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     check(client.release_result(incarnation,retained),"retained result did not release");
-    check(client.close_query(incarnation,"reentry-query"),"new query cleanup failed");
+    const auto close_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!client.close_query(incarnation,"reentry-query")) {
+        check(std::chrono::steady_clock::now()<close_deadline,"new query cleanup failed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     // A valid but wrong installed token never opens Registry admission.
     auto wrong=old_report;wrong.installed_registration="other-registration";wrong.registration_ready=true;
     wrong.retiring_attempts=0;wrong.snapshot_sequence+=100;

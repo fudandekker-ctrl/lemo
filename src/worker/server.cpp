@@ -214,7 +214,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 log_error(key,phase,detail,context);
             },
             [this](const std::string &query,std::unique_lock<std::mutex> &lock) {
-                if(attempts.closing_queries_locked().count(query))reap_query(query,lock);
+                if(attempts.closing_queries_locked().count(query))retained_changed.notify_all();
             });
         results=std::make_unique<worker_detail::ResultStore>(session_root/"results",mutex,cleanup_mutex,stopping,transport,
             [this](const fs::path &path,const ResultDescriptor &descriptor,uint64_t bytes,const std::string &digest) {
@@ -235,7 +235,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 query = item.second->identity.query_id;
                 break;
             }
-            if (!query.empty() && attempts.closing_queries_locked().count(query)) reap_query(query,lock);
+            if (!query.empty() && attempts.closing_queries_locked().count(query)) retained_changed.notify_all();
         });
     }
 
@@ -442,9 +442,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             const auto query = call.query;
             remote_task_key({query, 0, 0, 0});
             std::unique_lock<std::mutex> lock(mutex);
-            attempts.close_query_locked(query);
+            const bool closed=attempts.close_query_locked(query);
             task_ready.notify_all();
-            reply(0, reap_query(query,lock) ? "closed" : "draining"); return response;
+            retained_changed.notify_all();
+            // The existing reaper owns physical cleanup. A lifecycle RPC must
+            // not delete files or wait for readers/quotas to drain.
+            reply(0, closed ? "closed" : "draining"); return response;
         }
         if (command == Operation::Submit) {
             require(call.task.has_value(), "missing task");

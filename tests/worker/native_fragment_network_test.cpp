@@ -545,8 +545,11 @@ void run(const fs::path &executable,const fs::path &root) {
         while(std::getline(log,line))if(line.find(needle)!=std::string::npos)++count;
         require(count==1,"terminal replay or maintenance duplicated the native error diagnostic");
     }
-    require(left.close_query(first.incarnation,"native-network") && right.close_query(second.incarnation,"native-network"),
-        "native query did not close/drain");
+    const auto closing_deadline=std::chrono::steady_clock::now()+5s;
+    while(!left.close_query(first.incarnation,"native-network") || !right.close_query(second.incarnation,"native-network")) {
+        require(std::chrono::steady_clock::now()<closing_deadline,"native query did not close/drain");
+        std::this_thread::sleep_for(10ms);
+    }
     rejects([&]{left.submit(first.incarnation,produce);});
     rejects([&]{right.download(key(consumed),consumed.outputs[0].bytes,root/"closed-result");});
     rejects([&]{right.submit(second.incarnation,produce);});

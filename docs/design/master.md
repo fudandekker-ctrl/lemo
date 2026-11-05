@@ -217,7 +217,7 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 - 已安装 Coordinator 时，仅其返回接受才记录执行取消并撤销排队资格；返回已终结时，取消接口返回 terminal，等待原执行结果交接，不把成功或失败改写为取消。
 - Coordinator 正常返回代表成功发布；取消异常代表执行取消，其他异常代表失败。QueryService 不用停服、消费过期等标记覆盖正常返回；规划阶段失败可按此前已接受的取消归类。结果服务登记本身失败仍作为结果交付失败报告。
 - 消费租约过期使消费者不可续租或继续读取，关闭游标并在执行退出后回收结果；若执行尚未终结则请求取消，若已经发布则保留成功事实。消费放弃、资源清理完成和执行取消不是同一状态。服务关闭也遵守相同取消裁决。
-- 结果发布后、Worker 清理尚未结束时，QueryService 可以暂时仍显示 running；此时取消已返回 terminal。执行退出并完成结果登记后才对外报告 succeeded，显式 release 仍须等待执行清理结束。观察历史保留执行结果，不能因消费者离开而写成 cancelled。
+- 结果发布、独立结果持有与 QueryService 登记成功后可以报告 succeeded，不等待 Worker 普通产物的物理删除。Coordinator 向每个 Worker 发出一次 CloseQuery；draining 或关闭结果未知交既有 Registry 后台追踪，不在结果路径轮询清理。只有 closed 才确认对应资源回收，未确认时保留原账本。显式 release 仍须等待执行者及结果读者退出，但不撤销独立结果持有，也不将普通产物删除完成作为 SQL 成功条件。观察历史保留执行结果，不能因消费者离开而写成 cancelled。
 
 QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 admission/planning/execution/publication/result。写入是否正在 publication 由运行状态和该阶段共同确定，不再保存独立的发布布尔副本；取消、租约回收及 publication 未知错误分类读取同一事实。读结果、写确认和执行异常共用结束记账入口，登记结束时间、撤销 FIFO 资格并移除执行器持有；消费租约、结果释放和已接受取消仍保持各自语义。
 
@@ -239,7 +239,7 @@ Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询
 
 定向工作定位依据 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.addRunningTask/killAllTaskAttempts`、`CoarseGrainedSchedulerBackend.KillTask`，及 `TaskSchedulerImplSuite` 的 “killAllTaskAttempts shall kill all the running tasks”。采用按任务已关联 Executor 定向处理、没有派发则不发送的语义；cspark 保留预留后可能未确认派发的目标，以及 Query 关闭围栏和 Registry 确认释放，不复制 JVM Executor 生命周期，也不声称 Spark 提供逐 Query 的同名关闭机制。
 
-Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
+Coordinator 只发出一次关闭请求，保持原诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry 后台追踪。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
 
 成功、失败和取消共用 Coordinator 的清理流程。调度回调退出并排空后才退役输出；未发布结果持有的回收异常、单个 Worker 的关闭异常或 Registry 交接异常单独记录，不跳过其余 Worker 的关闭及后续本地退出。无法核定结果发布标记时保留远端结果持有，由原租约回收；资源交接异常不声明已释放预留。若调度 detach 本身失败，则停止删除仍可能被回调访问的资源，记录清理未完成且不改写原查询结果。文件服务退出并排空读取者后才删除镜像；已发布结果与不确定的 publication 暂存继续服从原保留条件。
 

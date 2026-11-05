@@ -642,11 +642,10 @@ struct NetworkCoordinator::Impl {
                 if (node.incarnation.empty()) continue;
                 bool closed = false;
                 try {
-                    for (int retry = 0; retry < 3; ++retry) {
-                        closed = task_scheduler->close_query(node);
-                        if (closed) break;
-                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                    }
+                    // Draining is an accepted background-cleanup handoff.
+                    // Registry retains unconfirmed reservations and retries;
+                    // do not poll physical reclamation on the result path.
+                    closed = task_scheduler->close_query(node);
                     capture_log([&] {log.append(LogRecord("master", "coordinator", "INFO", "worker_query_close")
                         .field("message", "").context(worker_context(node)).field("state", closed ? "closed" : "draining"));});
                 } catch (const std::exception &error) {

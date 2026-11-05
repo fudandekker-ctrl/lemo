@@ -10,6 +10,105 @@ bool has_download_staging(const std::filesystem::path &directory) {
 }
 }
 
+void asynchronous_query_close_contract(DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    namespace fs=std::filesystem;
+    const auto root=directory/"async-close";fs::create_directories(root);
+    const auto input=root/"source.parquet";
+    executor.query("COPY (SELECT 42::BIGINT k) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
+    NetworkClient client(worker.endpoint(),1000);
+    const auto wait_closed=[&](const std::string &query) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!client.close_query(worker.incarnation(),query)) {
+            require(std::chrono::steady_clock::now()<deadline,"background query cleanup did not finish");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    require(!client.close_query(worker.incarnation(),"empty-close"),"CloseQuery ran physical cleanup inline");
+    wait_closed("empty-close");
+    require(client.close_query(worker.incarnation(),"empty-close"),"closed replay requeued cleanup");
+    const TableDefinition source({input},{{1,"k",{},false}});
+    const auto query=test::scan_query_fixture("close_input",source);
+    RemoteTask task;task.spec.identity={"delete-failure",1,0,0};
+    task.spec.native_fragment=test::fixed_task_fragment(query,{{"close_input",source}});
+    task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
+    task.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+    task.spec.inputs={{{},0,"file://"+input.string()}};task.files={RemoteFile{}};
+    task.spec.output_directory="/network/output";
+    client.submit(worker.incarnation(),task);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(client.status(worker.incarnation(),task.spec.identity).state!="succeeded" || client.capacity(worker.incarnation()).running) {
+        require(std::chrono::steady_clock::now()<deadline,"async-close fixture did not exit execution");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto tasks=root/"worker"/("session-"+worker.incarnation())/"tasks",saved=root/"saved-tasks";
+    fs::rename(tasks,saved);fs::create_directory_symlink("tasks",tasks);
+    require(!client.close_query(worker.incarnation(),"delete-failure"),"failed deletion was acknowledged as closed");
+    const auto close_many=[&] {
+        for(unsigned i=0;i<8;++i)require(!NetworkClient(worker.endpoint(),1000).close_query(worker.incarnation(),"delete-failure"),
+            "concurrent close forgot pending deletion");
+    };
+    auto one=std::async(std::launch::async,close_many),two=std::async(std::launch::async,close_many);
+    one.get();two.get();
+    require(!fs::is_empty(saved),"close lost files before cleanup confirmed deletion");
+    bool fenced=false;try {client.submit(worker.incarnation(),task);}catch(const std::exception &){fenced=true;}
+    require(fenced,"draining query admitted new or replayed work");
+    fs::remove(tasks);fs::rename(saved,tasks);
+    wait_closed("delete-failure");
+    require(!fs::exists(tasks/remote_task_key(task.spec.identity)),"closed query still owns Task files");
+    require(client.close_query(worker.incarnation(),"delete-failure"),"confirmed close is not idempotent");
+    task.spec.identity.query_id="after-close";client.submit(worker.incarnation(),task);
+    const auto next_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(client.status(worker.incarnation(),task.spec.identity).state!="succeeded") {
+        require(std::chrono::steady_clock::now()<next_deadline,"completed cleanup blocked later query");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    wait_closed("after-close");
+    // Keep an actual transport reader alive across closure. The payload exceeds
+    // the stream's flow-control buffers so the producer cannot finish while
+    // the first consumer callback is gated; no production cleanup hook is used.
+    const auto reader_input=root/"reader.parquet";
+    executor.query("COPY (SELECT (hash(i)%9223372036854775807)::BIGINT k FROM range(3000000) t(i)) TO "+
+        sql_string(reader_input.string())+" (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)");
+    const TableDefinition reader_source({reader_input},{{1,"k",{},false}});
+    const auto reader_query=test::scan_query_fixture("reader_input",reader_source);
+    task.spec.identity.query_id="held-reader";
+    task.spec.native_fragment=test::fixed_task_fragment(reader_query,{{"reader_input",reader_source}});
+    task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
+    task.spec.inputs={{{},0,"file://"+reader_input.string()}};
+    client.submit(worker.incarnation(),task);
+    const auto reader_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    RemoteStatus produced;
+    do {
+        produced=client.status(worker.incarnation(),task.spec.identity);
+        require(!terminal_task_status(produced.state) || produced.state=="succeeded","reader fixture failed");
+        require(std::chrono::steady_clock::now()<reader_deadline,"reader fixture did not finish");
+        if(produced.state!="succeeded")std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }while(produced.state!="succeeded");
+    const auto output=produced.result->outputs.at(0);
+    require(output.bytes>8*1024*1024,"held-reader payload did not exceed transport buffering");
+    std::promise<void> entered,resume;auto gate=resume.get_future().share();auto ready=entered.get_future();
+    std::atomic<bool> first_chunk{true};uint64_t transferred=0;
+    auto download=std::async(std::launch::async,[&] {
+        RpcClient(worker.endpoint(),30000).read_artifact(remote_task_key(task.spec.identity)+output_suffix(output.port,output.partition),
+            output.bytes,[&](const char *,size_t count) {
+                transferred+=count;
+                if(first_chunk.exchange(false)){entered.set_value();gate.wait();}
+            });
+    });
+    struct ReleaseReader {std::promise<void> &resume;~ReleaseReader(){try{resume.set_value();}catch(...){}}} release_reader{resume};
+    require(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready,"transport reader did not start");
+    for(unsigned i=0;i<8;++i) {
+        require(!client.close_query(worker.incarnation(),"held-reader"),"closure reclaimed an active transport reader");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(fs::exists(tasks/remote_task_key(task.spec.identity)),"held reader lost its Task files");
+    resume.set_value();download.get();
+    require(transferred==output.bytes,"closing query truncated its admitted reader");
+    wait_closed("held-reader");
+    require(!fs::exists(tasks/remote_task_key(task.spec.identity)),"last reader exit did not wake background cleanup");
+}
+
 void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
     const auto selected=directory/"shuffle-selected.parquet",corrupt=directory/"shuffle-same-size.parquet";
@@ -712,6 +811,7 @@ void shuffle_contract(const std::filesystem::path &directory) {
     DuckDBExecutor executor(instance);
     broadcast_object_contract(directory);
     reader_contract(directory);
+    asynchronous_query_close_contract(executor,directory);
     normal_shuffle_digest_contract(executor,directory);
 
 }

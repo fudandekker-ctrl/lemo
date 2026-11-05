@@ -12,7 +12,7 @@
 | Cluster.DrainWorker / Members | 排空策略与只读成员/预算/占用列表 |
 | Worker.Inventory / Capacity | incarnation；返回身份、能力、预算、活动 Attempt 或容量计数 |
 | Worker.Resources / ConfigureResources | incarnation；配置更新另带 expected_revision、request_id、结构化配置 |
-| Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭可返回 draining，取消可返回 terminal |
+| Worker.CloseQuery / CancelTask | incarnation 与 Query/完整 TaskIdentity；关闭登记后快速返回 draining；后台回收确认后才返回 closed，取消可返回 terminal |
 
 ### 能力准入的检查层次
 

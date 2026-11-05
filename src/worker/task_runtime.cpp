@@ -78,12 +78,16 @@ TaskRuntime::Cancellation TaskRuntime::cancel_locked(const std::string &key) {
     }
     return {"accepted",queued};
 }
-void TaskRuntime::close_query_locked(const std::string &query) {
-    closed_queries_.remember(query);closing_queries_.insert(query);
+bool TaskRuntime::close_query_locked(const std::string &query) {
+    const bool cleaned=closed_queries_.contains(query) && !closing_queries_.count(query);
+    closed_queries_.remember(query);
+    if(cleaned)return true;
+    closing_queries_.insert(query);
     for(auto &item:receipts_)if(item.second->identity.query_id==query)cancel_entry_locked(*item.second);
     queue_.erase(std::remove_if(queue_.begin(),queue_.end(),[&](const auto &entry) {
         return entry->identity.query_id==query;
     }),queue_.end());
+    return false;
 }
 void TaskRuntime::retire_registration_locked(const std::string &registration,
     const std::function<void(const std::string &)> &retire_query) {
