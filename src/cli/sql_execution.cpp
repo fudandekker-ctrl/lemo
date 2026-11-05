@@ -20,7 +20,7 @@ PhysicalBuildOptions build_options(uint32_t buckets, const NativePlanningOptions
     result.buckets = buckets; result.optimizer = options.optimizer;
     result.source_layout = options.source_layout; result.join_strategy = options.join_strategy; result.range_sort = options.range_sort; result.state_aggregates = options.state_aggregates; result.global_windows = options.global_windows; return result;
 }
-CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options, bool &source_expanded) {
+CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOptions &options, bool &source_repartitioned, uint32_t source_parallelism) {
     physical::PhysicalOptimizerOptions optimizer;
     optimizer.auto_broadcast = options.auto_broadcast;
     optimizer.auto_broadcast_threshold_bytes = options.auto_broadcast_threshold_bytes;
@@ -35,14 +35,20 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     preparation.hash_reuse = physical::select_hash_partitioning_reuse(draft.plan(), options.reuse_hash_partitioning);
     auto prepared = physical::prepare_physical_plan(std::move(draft), preparation);
     if (!options.source_partition_bytes) throw physical::InvalidPhysicalPlan("zero source partition byte target");
-    source_expanded = false;
+    source_repartitioned = false;
     auto partitioned = physical::lower_physical_partitions(prepared, [&](const physical::FixedSource &source) {
         auto parts = options.source_row_group_splitting ? physical::parquet_source_partitions(source, options.source_partition_bytes) :
             physical::fixed_source_partitions(source);
-        source_expanded |= !source.empty && parts.size() > source.ranges.size();
+        if (options.source_small_file_packing)
+            parts = physical::pack_source_partitions(source, std::move(parts), options.source_partition_bytes,
+                options.source_file_open_cost_bytes, source_parallelism);
+        bool changed = !source.empty && parts.size() != source.ranges.size();
+        if (!source.empty && !changed) for (size_t i = 0; i < parts.size(); ++i)
+            changed |= parts[i].slices.size() != 1 || parts[i].slices[0].range != i || bool(parts[i].slices[0].rows);
+        source_repartitioned |= changed;
         return parts;
     });
-    if (source_expanded) {
+    if (source_repartitioned) {
         // Bound prospective dependency references before Stage expansion can materialize a
         // maps x buckets (or paired-source) product. Counting unfused reads is conservative.
         uint64_t references = 0;
@@ -50,7 +56,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
             for (const auto &input : entry.second.inputs) {
                 const auto reads = partitioned.reads(entry.second.output, input.port, part);
                 if (reads.size() > 100000 - references)
-                    throw PlanCapacityExceeded("source split dependency reference budget");
+                    throw PlanCapacityExceeded("source partition dependency reference budget");
                 references += reads.size();
             }
     }
@@ -101,21 +107,21 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy,
 CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog &tables,
                                    uint32_t buckets, const NativePlanningOptions &options) {
     auto selected = build_options(buckets, options);
-    bool source_expanded = false;
+    bool source_repartitioned = false;
     const auto compile = [&](const NativePlanningOptions &current) {
         try {
-            return compile_physical(build_native_physical_query(query, tables, selected), current, source_expanded);
+            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets);
         } catch (const physical::EvaluationBoundaryUnavailable &) {
             selected.scalar_boundary_separation = false;
-            return compile_physical(build_native_physical_query(query, tables, selected), current, source_expanded);
+            return compile_physical(build_native_physical_query(query, tables, selected), current, source_repartitioned, buckets);
         }
     };
     try { return compile(options); }
     catch (const PlanCapacityExceeded &) {
-        // Retry only optional split expansion and explicit capacity rejection. Broken
+        // Retry only optional source repartitioning and explicit capacity rejection. Broken
         // contracts, metadata, binding/encoding errors and runtime failures are not fallback.
-        if (!options.source_row_group_splitting || !source_expanded) throw;
-        auto whole = options; whole.source_row_group_splitting = false;
+        if ((!options.source_row_group_splitting && !options.source_small_file_packing) || !source_repartitioned) throw;
+        auto whole = options; whole.source_row_group_splitting = false; whole.source_small_file_packing = false;
         return compile(whole);
     }
 }

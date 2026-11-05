@@ -30,6 +30,8 @@ struct NativePlanningOptions {
     bool adaptive_coalesce = true; // Emit optional physical read contracts only when enabled.
     int64_t auto_broadcast_threshold_bytes = 10 * 1024 * 1024;
     bool source_row_group_splitting = true; // Fixed footer hints only; false retains whole files.
+    bool source_small_file_packing = true; // Independently group known-size whole occurrences.
+    uint64_t source_file_open_cost_bytes = 4ULL * 1024 * 1024;
     uint64_t source_partition_bytes = 128ULL * 1024 * 1024;
     bool range_sort = true; // Distributed terminal ORDER BY when the native proof is available.
     bool global_windows = true; // Proven aggregate/ranking decomposition; otherwise retain the native complete domain.

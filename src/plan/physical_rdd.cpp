@@ -73,6 +73,59 @@ std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource
     validate_source_partitions(source, result);
     return result;
 }
+std::vector<PhysicalSourcePartition> pack_source_partitions(const FixedSource &source,
+        std::vector<PhysicalSourcePartition> partitions, uint64_t target_bytes, uint64_t open_cost_bytes, uint32_t minimum_partitions) {
+    require(target_bytes > 0 && minimum_partitions > 0, "zero file packing target/parallelism");
+    validate_source_partitions(source, partitions);
+    if (source.empty) return partitions;
+    std::vector<SourceSlice> candidates;
+    std::vector<PhysicalSourcePartition> result;
+    for (auto &partition : partitions) {
+        bool eligible = partition.slices.size() == 1;
+        if (eligible) {
+            const auto &slice = partition.slices.front();
+            const auto &fixed = source.ranges.at(slice.range);
+            eligible = !slice.rows && !fixed.rows && fixed.file_bytes && *fixed.file_bytes <= target_bytes;
+        }
+        if (eligible) candidates.push_back(partition.slices.front());
+        else result.push_back(std::move(partition));
+    }
+    // Spark maxSplitBytes: use the existing query partition count as the
+    // leaf parallelism reference, without introducing a resource-state owner.
+    uint64_t total_bytes = 0;
+    bool total_overflow = false;
+    for (const auto &slice : candidates) for (auto value : {*source.ranges[slice.range].file_bytes, open_cost_bytes}) {
+        if (value > UINT64_MAX - total_bytes) total_overflow = true;
+        else total_bytes += value;
+    }
+    if (!total_overflow)
+        target_bytes = std::min(target_bytes, std::max<uint64_t>(1, std::max(open_cost_bytes, total_bytes / minimum_partitions)));
+    std::stable_sort(candidates.begin(), candidates.end(), [&](const auto &a, const auto &b) {
+        return *source.ranges[a.range].file_bytes > *source.ranges[b.range].file_bytes;
+    });
+    PhysicalSourcePartition current;
+    uint64_t bytes = 0;
+    bool overflow = false;
+    const auto close = [&] {
+        if (!current.slices.empty()) result.push_back(std::move(current));
+        current = {}; bytes = 0; overflow = false;
+    };
+    const auto charge = [&](uint64_t value) {
+        if (value > UINT64_MAX - bytes) { bytes = UINT64_MAX; overflow = true; }
+        else bytes += value;
+    };
+    for (const auto &slice : candidates) {
+        const auto size = *source.ranges[slice.range].file_bytes;
+        // Match Spark: admission checks the next file's length, then charges
+        // its open cost. The last open charge may take a partition over target.
+        if (!current.slices.empty() && (overflow || bytes > target_bytes || size > target_bytes - bytes)) close();
+        current.slices.push_back(slice); charge(size); charge(open_cost_bytes);
+    }
+    close();
+    for (size_t i = 0; i < result.size(); ++i) result[i].id = static_cast<uint32_t>(i);
+    validate_source_partitions(source, result);
+    return result;
+}
 void validate_source_partitions(const FixedSource &source, const std::vector<PhysicalSourcePartition> &partitions) {
     require(!partitions.empty() && partitions.size() <= 10000, "source partition count");
     require(source.ranges.size() <= std::numeric_limits<uint32_t>::max(), "source occurrence index overflow");

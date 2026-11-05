@@ -16,6 +16,50 @@ void rejects(const std::function<void()> &action, const char *message) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error(message);
 }
+void small_file_packing_contract() {
+    p::FixedSource source;source.id=p::SourceId(1);source.identity="small-files";
+    for(unsigned i=0;i<3;++i){p::SourceRange file{"file:///same.parquet",{}};file.file_bytes=5;source.ranges.push_back(file);}
+    auto packed=p::pack_source_partitions(source,p::fixed_source_partitions(source),11,1);
+    check(packed.size()==2 && packed[0].slices.size()==2 && packed[0].slices[0].range==0 &&
+        packed[0].slices[1].range==1 && packed[1].slices[0].range==2,"packing lost repeated occurrences or open-cost sizing");
+    check(p::pack_source_partitions(source,p::fixed_source_partitions(source),11,8).size()==3,
+        "open cost did not limit files per Task");
+    check(p::pack_source_partitions(source,p::fixed_source_partitions(source),11,1,3).size()==3,
+        "packing collapsed the requested leaf parallelism reference");
+    rejects([&]{p::pack_source_partitions(source,p::fixed_source_partitions(source),11,1,0);},"zero leaf parallelism accepted");
+    for(unsigned mutation=0;mutation<3;++mutation) {
+        auto bad=packed;
+        if(mutation==0)bad[0].slices.pop_back();
+        if(mutation==1)bad[0].slices.push_back(bad[1].slices[0]);
+        if(mutation==2)bad[0].slices[0].range=999;
+        rejects([&]{p::validate_source_partitions(source,bad);},"packing accepted missing/duplicate/foreign occurrence");
+    }
+    rejects([&]{p::pack_source_partitions(source,p::fixed_source_partitions(source),0,0);},"zero file packing target accepted");
+    source.ranges[0].file_bytes=1;source.ranges[1].file_bytes=8;source.ranges[2].file_bytes=1;
+    packed=p::pack_source_partitions(source,p::fixed_source_partitions(source),10,0);
+    check(packed.size()==1 && packed[0].slices.front().range==1,"packing ignored stable decreasing size order");
+    source.ranges[1].file_bytes.reset();
+    packed=p::pack_source_partitions(source,p::fixed_source_partitions(source),10,0);
+    check(packed.size()==2 && packed[0].slices.size()==1 && packed[0].slices[0].range==1 && packed[1].slices.size()==2,
+        "unknown file size became zero or joined a known-size pack");
+    source.ranges[1].file_bytes=100;
+    check(p::pack_source_partitions(source,p::fixed_source_partitions(source),10,0).size()==2,"oversized whole file was merged");
+    source.ranges[1].file_bytes=1;source.ranges[1].rows=p::ReadRange{0,10};
+    packed=p::pack_source_partitions(source,p::fixed_source_partitions(source),10,0);
+    check(packed.size()==2 && packed[0].slices.size()==1 && packed[0].slices[0].range==1,"bounded occurrence was packed as a whole file");
+    source.ranges[1].rows.reset();source.ranges[1].row_groups={{{0,5},6},{{5,10},6}};
+    packed=p::pack_source_partitions(source,p::parquet_source_partitions(source,10),10,0);
+    check(packed.size()==3 && packed[0].slices[0].rows && packed[1].slices[0].rows && packed[2].slices.size()==2,
+        "packing merged row-group slices or lost mixed whole occurrences");
+    for(auto &range:source.ranges){range.rows.reset();range.row_groups.clear();range.file_bytes=0;}
+    check(p::pack_source_partitions(source,p::fixed_source_partitions(source),10,0).size()==1,"known zero bytes treated as missing size");
+    for(auto &range:source.ranges)range.file_bytes=1;
+    check(p::pack_source_partitions(source,p::fixed_source_partitions(source),UINT64_MAX,UINT64_MAX).size()==3,
+        "file/open byte overflow wrapped into an oversized pack");
+    source.ranges.clear();source.empty=true;
+    packed=p::pack_source_partitions(source,p::fixed_source_partitions(source));
+    check(packed.size()==1 && packed[0].slices.empty(),"packing removed typed empty input");
+}
 void source_row_group_contract() {
     p::FixedSource source; source.id=p::SourceId(1); source.identity="row-group-source";
     const p::SourceRange file{"file:///fixed.parquet",{},{{{0,10},6},{{10,20},6},{{20,25},3}}};

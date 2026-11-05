@@ -29,6 +29,11 @@ std::vector<PhysicalSourcePartition> fixed_source_partitions(const FixedSource &
 // Missing hints/budget exhaustion retain the complete occurrence; no file I/O.
 std::vector<PhysicalSourcePartition> parquet_source_partitions(const FixedSource &,
     uint64_t target_bytes = 128ULL * 1024 * 1024);
+// Spark next-fit decreasing for known-size complete occurrences only. Ranged/unknown
+// inputs remain independent. Input/output multiplicities and coverage are validated.
+std::vector<PhysicalSourcePartition> pack_source_partitions(const FixedSource &,
+    std::vector<PhysicalSourcePartition>, uint64_t target_bytes = 128ULL * 1024 * 1024,
+    uint64_t open_cost_bytes = 4ULL * 1024 * 1024, uint32_t minimum_partitions = 1);
 void validate_source_partitions(const FixedSource &, const std::vector<PhysicalSourcePartition> &);
 
 struct PhysicalRDDDependency {
