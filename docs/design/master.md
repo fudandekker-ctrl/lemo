@@ -231,6 +231,14 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
+<a id="remote-result-prepublication-rpcs"></a>
+### 远端结果发布前的串行租约 RPC 成本
+
+- 分类：静态风险（性能/资源）；状态：逐文件串行调用成本已静态确认，实际性能影响尚未测量；基线 `39c32873`，主 owner 为 Coordinator 到 QueryService 的结果交付。
+- 生产路径：SubmitCursorPlan 选择 RemotePartitions，DAG 完成后 [Coordinator::prepare_result_files](../../src/master/query/coordinator.cpp) 按结果端口逐文件同步 RetainResult，全部成功后再逐文件同步 RenewResult，最后 finish_remote_partitioned 发布清单；QueryService 在 execute_result 返回后才设置 succeeded。正常成功准备 F 个所选结果文件时有 F 次 retain 加 F 次 renew，同查询内不重叠、不按 owner 合并；交付延迟包含这些调用依次完成的时间，未量化网络、排队或服务执行各自占比。
+- 反证与边界：发布前续租确认是既有租约合同，不是可直接删除的无用检查。发布后 QueryService 已按 owner/incarnation 去重并通过有界池调用 renew_results，但不消除上述准备路径。RPC channel 已缓存，hold 可命中已验证 artifact 回执，不能说每次新建连接或重新哈希整个文件。仅适用于远端结果交付；低 F、低延迟时可能不重要，有结果文件数、清单字节和 Worker 保留额度上限，不推断所有查询或全局锁阻塞。
+- 最小下一步：通过正式 runner 固定结果总量、owner 数和网络条件，改变 F，分别观察 DAG 完成到 retain、renew、succeeded 的阶段时间；再固定 F 改 owner 数。先核实占比，再讨论现有 owner 续租或有界并发的适配；必须保留发布裁决、取消、精确 producer 失败修复、未知回复及临时持有释放合同。已读结果保留和独立续租断言，未运行，尚无发布前文件规模的测量证据。
+
 ### 查询结束的 Backend 交接
 
 Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询级入口转交 SchedulerBackend，不能为关闭查询另建一条直接调用 Worker 客户端的执行通信路径。Backend 只发送指定 Worker 启动实例和 Query 的关闭请求，返回已确认关闭或仍在清理；通信/协议异常保留为未知，不转换成关闭成功。
