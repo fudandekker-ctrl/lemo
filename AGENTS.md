@@ -50,6 +50,8 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Code Review Rules
 
+- For periodic snapshot audits, existing-issue reassessment or design-drift checks, read [cspark-audit](skills/cspark-audit/SKILL.md); preserve scoped coverage and use the owning issue document rather than creating a second backlog. Audit requests do not automatically authorize fixes, tests or scheduling.
+
 - For code reviews, read the project [cspark-review skill](skills/cspark-review/SKILL.md); distinguish change reviews from explicitly scoped module/repository audits and read only the relevant owners. Review is read-only unless additional actions are authorized.
 - Prioritize concrete behavior and contract regressions: unique state authority, legal plans with optional optimizations disabled, and affected failure/cleanup boundaries. Follow existing owners rather than introducing a second rule list.
 - Report actionable findings with triggering conditions, impact and precise current locations. Check safe counterexamples; do not infer a data-path violation from serializer names or report unrelated pre-existing issues as newly introduced defects.

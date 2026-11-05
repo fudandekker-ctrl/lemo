@@ -20,6 +20,15 @@
 
 配置与独立开关见[优化器参考](../reference/optimizer-framework.md)和[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。HA、自动读取持有释放、单实例固定份额、流式 Exchange、一般能力路由等仍按各自设计问题讨论，不由状态页预定机制。
 
+## 已知问题入口
+
+本节仅链接问题正文，不复制分类、处理状态或源码结论；不是全仓问题清单或覆盖完成声明。归属与退出规则见[文档维护约定](../README.md#问题归属与生命周期)。
+
+- [Task 分配路径问题](../design/master.md#分配路径问题与验证边界)。
+- [Worker 执行路径问题](../design/worker.md#执行路径问题与待验证项)。
+- [Shuffle 问题与待验证项](../design/distributed-execution.md#shuffle-代码问题与待验证项)。
+- [内部事务写入交接](../design/internal-transactions.md#写入交接问题与后续边界)。
+
 ## 验证边界
 
 本次静态核对重点是生产入口、原生查询构造、物理准备与展开、当前 AQE 选择器、类型/函数门禁和 Worker 实例组织。未全面重审 DuckDB 内核优化/执行、所有表达式组合、表格式、全部调度故障与多平台行为；未运行当前制品的功能、性能、容量或引擎回归。
