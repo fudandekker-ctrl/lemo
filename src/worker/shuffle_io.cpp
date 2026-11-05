@@ -595,14 +595,20 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
             stopped.store(true);
         }
     };
-    std::vector<std::thread> readers;
-    try {
-        for (size_t i = 0; i < std::min<size_t>(4, requests.size()); ++i) readers.emplace_back(run);
-    } catch (...) {
-        { std::lock_guard<std::mutex> lock(failure_mutex); if (!failure) failure = std::current_exception(); }
-        stopped.store(true);
+    if (requests.size() == 1) {
+        // The caller already waits for completion; in production it is the
+        // prefetch/cache loader. Keep the same guarded fetch on that thread.
+        run();
+    } else {
+        std::vector<std::thread> readers;
+        try {
+            for (size_t i = 0; i < std::min<size_t>(4, requests.size()); ++i) readers.emplace_back(run);
+        } catch (...) {
+            { std::lock_guard<std::mutex> lock(failure_mutex); if (!failure) failure = std::current_exception(); }
+            stopped.store(true);
+        }
+        for (auto &reader : readers) reader.join();
     }
-    for (auto &reader : readers) reader.join();
     if (failure) std::rethrow_exception(failure);
     check_cancelled();
 }

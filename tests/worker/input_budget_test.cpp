@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -144,6 +145,43 @@ int main() {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             const auto check=[&]{if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("prefetch retained whole-Task barrier");};
             const auto digest=fingerprint_local_file(file).sha256;
+            // A single request needs no nested worker: fetch_many already
+            // blocks its caller, which is the background loader in production.
+            for(bool in_memory:{false,true}) {
+                auto store=std::make_shared<worker_detail::ShuffleInputStore>(5,"single-fetch");
+                ShuffleReadRequest request{11,{fast.endpoint(),"block",5},directory/"single-copy",digest};
+                if(in_memory)request.memory=store->allocate(5);
+                const auto caller=std::this_thread::get_id();
+                unsigned callbacks=0;bool same_thread=false;
+                ShuffleReader{}.fetch_many({request},reads,check,[&](uint32_t input,bool success) {
+                    require(input==11 && success,"single fetch changed completion identity");
+                    ++callbacks;same_thread=std::this_thread::get_id()==caller;
+                });
+                require(callbacks==1 && same_thread,"single fetch created a nested download thread");
+                if(in_memory)require(std::string(request.memory->memory.get(),5)=="ready","single memory fetch changed payload");
+                else require(fingerprint_local_file(request.destination).sha256==digest,"single file fetch changed payload");
+                callbacks=0;bool cancelled=false;
+                try {ShuffleReader{}.fetch_many({request},reads,[]{throw Cancelled();},
+                    [&](uint32_t,bool){++callbacks;});}
+                catch(const Cancelled &){cancelled=true;}
+                require(cancelled && callbacks==0,"cancelled single fetch reported completion");
+                bool failed=false;
+                try {ShuffleReader{}.fetch_many({request},reads,check,[](uint32_t,bool){throw std::runtime_error("completion failure");});}
+                catch(const std::runtime_error &error){failed=std::string(error.what())=="completion failure";}
+                require(failed,"single fetch lost completion callback failure");
+                // Reacquiring the only per-owner permit checks both success
+                // and callback failure released their read leases.
+                auto permit=reads.reserve_read(fast.endpoint(),check);
+            }
+            {
+                auto store=std::make_shared<worker_detail::ShuffleInputStore>(5,"single-prefetch");
+                ShuffleReadRequest request{12,{fast.endpoint(),"block",5},{},digest,store->allocate(5)};
+                auto permit=reads.reserve_read(fast.endpoint(),check);
+                ShufflePrefetch single({request},reads,check);
+                // Construction must return while the loader waits for quota.
+                permit.reset();single.wait(12);single.finish();
+                require(std::string(request.memory->memory.get(),5)=="ready","single prefetch lost verified memory input");
+            }
             ShufflePrefetch prefetch({{0,{fast.endpoint(),"block",5},directory/"fast-copy",digest},
                 {1,{slow.endpoint(),"block",5},directory/"slow-copy",digest}},reads,check);
             prefetch.wait(0);

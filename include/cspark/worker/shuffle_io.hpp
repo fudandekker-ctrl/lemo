@@ -151,7 +151,8 @@ public:
         const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr,
         const std::string &expected_sha256 = {}) const;
     // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
-    // All readers join before returning/throwing; first failure retains input ID.
+    // A single request runs on the calling thread; larger batches use up to
+    // four readers. All readers join before returning/throwing; first failure retains input ID.
     // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
