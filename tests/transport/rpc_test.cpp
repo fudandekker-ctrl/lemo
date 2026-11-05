@@ -2,6 +2,7 @@
 #include "cspark/common/async_log.hpp"
 #include "../rpc_fixture.hpp"
 #include "../../src/transport/grpc_detail.hpp"
+#include "../../src/transport/work_pool.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/transport/server.hpp"
 #include <transport.grpc.pb.h>
@@ -16,6 +17,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sstream>
+#include <system_error>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -35,6 +37,26 @@ void wait_for(const std::function<bool()> &predicate) {
     while (!predicate()) {
         check(std::chrono::steady_clock::now() < deadline, "test state wait expired");
         std::this_thread::sleep_for(1ms);
+    }
+}
+void work_pool_startup_contracts() {
+    for (const size_t fail_at : {size_t(0),size_t(1),size_t(3)}) {
+        std::atomic<size_t> entered{0},exited{0};size_t launched=0;bool failed=false;
+        try {
+            transport_detail::WorkPool pool(4,32,[&](auto action) -> std::thread {
+                if(launched==fail_at) {
+                    wait_for([&] {return entered==fail_at;});
+                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
+                        "injected thread creation failure");
+                }
+                ++launched;
+                return std::thread([&,action=std::move(action)]() mutable {++entered;action();++exited;});
+            });
+        } catch(const std::system_error &error) {
+            failed=error.code()==std::errc::resource_unavailable_try_again;
+        }
+        check(failed && launched==fail_at && exited==launched,
+            "pool startup failure lost its original error or left live threads");
     }
 }
 class NotificationService : public wire::Cluster::CallbackService {
@@ -247,6 +269,7 @@ int main(int argc,char **argv) {
             replacement.stop();replacement.join();fs::remove_all(root);return 0;
         }
         check(argc==1,"unknown transport test arguments");
+        work_pool_startup_contracts();
         std::ostringstream trace;
         struct TraceCapture {
             std::streambuf *previous;

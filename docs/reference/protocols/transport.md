@@ -44,6 +44,10 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
 
+控制、生命周期和文件工作池共用内部 `transport_detail::WorkPool`。构造中部分线程创建失败时，先在锁内标记停止、唤醒等待线程，再在锁外 join 已创建的线程，最后保留原异常交给构造调用方；不能让仍可 join 的线程在异常展开时被直接析构。正常关闭仍排空已接纳作业，队列容量、文件终结清理优先级和角色状态权威不变。`transport_rpc` 通过内部 launcher 在第一个及后续线程创建点注入资源错误，检查原错误和线程退出；生产调用使用普通 `std::thread`，没有运行时故障开关。
+
+异常依据核对 LLVM libc++ `llvmorg-18.1.8` 的 `libcxx/src/thread.cpp::thread::~thread/join` 与 `thread.thread.destr/dtor.pass.cpp`：未 join/detach 的线程析构会 terminate，上游测试明确观察该行为。采用本项目 `AsyncWorkPool` 已有的停止、唤醒及 join 收尾模式，不引入新线程运行时，也不将该测试解释为 gRPC 内核或所有角色线程的启动失败覆盖；未运行上游套件。
+
 `publish_batch` 的整文件与 `publish_segments` 的整文件/区间/逻辑段映射混合批次先验证全部文件、逻辑覆盖、物理边界与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。
 
 控制队列满或服务停止时返回 RESOURCE_EXHAUSTED；已取消且尚未派发的请求不执行 handler。已经执行的 handler 不因客户端 deadline 自动回滚。关闭服务取消 RPC，等待 callback/工作作业结束，再销毁服务资源。
