@@ -31,6 +31,11 @@ uint64_t dispatch_charge(const RemoteTask &request) {
     for(const auto &file:request.files)add(256+file.owner.host.size()+file.fallback.host.size()+file.key.size()+file.fallback_key.size());
     for(const auto &entry:request.input_sha256)add(128+entry.second.size());
     for(const auto &entry:request.broadcast_inputs)add(256+entry.second.size());
+    for(const auto &domain:request.scan_keys) {
+        add(128);schema(domain.schema);
+        for(const auto &block:domain.blocks)add(512+block.producer.query_id.size()+block.incarnation.size()+
+            block.file.owner.host.size()+block.file.fallback.host.size()+block.file.key.size()+block.file.fallback_key.size()+block.sha256.size());
+    }
     check(size<=std::numeric_limits<uint64_t>::max()/2,"dispatch charge overflow");
     return size*2; // source/result ownership while a producer publishes its reply
 }
@@ -96,8 +101,13 @@ void TaskSetManager::produce(TaskSchedulerQuery &scheduler,size_t &budget) {
             materialized_ = i;
         }
         if(!task.dispatch_bytes) {
-            const auto charge=dispatch_charge(requests_[i]);
+            auto charge=dispatch_charge(requests_[i]);
             check(charge<=std::numeric_limits<uint64_t>::max()/2,"dispatch charge overflow");
+            if(!requests_[i].scan_keys.empty() && !scheduler.dispatch_budget_->fits_preparation(charge*2)) {
+                requests_[i].scan_keys.clear();
+                charge=dispatch_charge(requests_[i]);
+                check(charge<=std::numeric_limits<uint64_t>::max()/2,"dispatch charge overflow");
+            }
             task.dispatch_bytes=charge*2;
         }
         auto credit=scheduler.dispatch_budget_->prepare(scheduler.query_,task.dispatch_bytes);

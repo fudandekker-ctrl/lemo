@@ -15,6 +15,8 @@ void dispatch_budget_contract() {
     limits.sends=2;limits.query_sends=1;limits.worker_sends=1;
     limits.prepared_bytes=limits.query_prepared_bytes=limits.send_bytes=limits.query_send_bytes=limits.worker_send_bytes=1024;
     DispatchBudget budget(limits);
+    check(budget.fits_preparation(1024) && !budget.fits_preparation(1025) && !budget.fits_preparation(0),
+        "optional preparation cannot inspect the immutable entry budget");
     auto a=budget.prepare("a",600);
     check(a && !budget.prepare("a",1) && !budget.prepare("b",600),"ready queue ignored Query/byte limits");
     auto b=budget.prepare("b",400);

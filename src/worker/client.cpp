@@ -62,6 +62,7 @@ WorkerResourceStatus NetworkClient::configure_resources(const std::string &incar
 void NetworkClient::submit(const std::string &incarnation, const RemoteTask &task) {
     RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
+    validate_scan_key_domains(task.scan_keys,task.spec);
     const auto capabilities=inventory(incarnation);
     if(!task.broadcasts.empty() && capabilities.remote_protocol<9)
         throw WorkerCapabilityError("Worker does not support Broadcast objects");
@@ -69,7 +70,13 @@ void NetworkClient::submit(const std::string &incarnation, const RemoteTask &tas
         throw WorkerCapabilityError("Worker does not support empty broadcast proofs");
     if(!task_protocol_compatible(task.spec,capabilities.task_protocol))
         throw WorkerCapabilityError("Worker does not support native fragments");
-    auto request=session_request<wire::SubmitTaskRequest>(incarnation); *request.mutable_task()=protobuf::to_wire(task);
+    auto request=session_request<wire::SubmitTaskRequest>(incarnation);
+    if(task.scan_keys.empty() || capabilities.scan_preparation_protocol==1)
+        *request.mutable_task()=protobuf::to_wire(task);
+    else {
+        auto effective=task;effective.scan_keys.clear();
+        *request.mutable_task()=protobuf::to_wire(effective);
+    }
     require(call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::SubmitTask).state()=="accepted","invalid submit acknowledgement");
 }
 RemoteStatus NetworkClient::status(const std::string &incarnation, const TaskIdentity &id) {
@@ -210,6 +217,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                         require(inventory.slots && inventory.slots <= 10000 && inventory.threads &&
                             inventory.memory_bytes && inventory.active_attempts.size() <= 4096, "invalid inventory");
                         validate_worker_resources(inventory.resource_config);
+                        if(inventory.scan_preparation_protocol!=1)self->request.mutable_task()->clear_scan_keys();
                         if(self->request.task().broadcasts_size() && inventory.remote_protocol<9)
                             throw WorkerCapabilityError("Worker does not support Broadcast objects");
                         if(inventory.remote_protocol<10 && std::any_of(self->request.task().broadcasts().begin(),self->request.task().broadcasts().end(),
@@ -268,16 +276,16 @@ std::future<int> NetworkClient::submit_async(const std::string &incarnation, con
 }
 std::future<int> NetworkClient::submit_registered_async(const std::string &incarnation,
     const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol) {
     require(!incarnation.empty() && valid_key(registration) && task.registration == registration,
         "registered Task session mismatch");
     if (!task_protocol || task_protocol > WorkerInventory{}.task_protocol ||
         !task_protocol_compatible(task.spec, task_protocol))
         throw WorkerCapabilityError("registered Worker does not support Task protocol");
-    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false);
+    return start_submit_async(incarnation, task, std::move(acquire), std::move(completed), false, scan_preparation_protocol==1);
 }
 std::future<int> NetworkClient::start_submit_async(const std::string &incarnation, const RemoteTask &task,
-    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe) {
+    std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation) {
     RpcTraceContext trace_context(task.log_context.trace_parent.empty()?current_rpc_trace_parent():task.log_context.trace_parent);
     validate_task_spec(task.spec);
     auto call = std::make_shared<SubmitCall>();
@@ -285,6 +293,7 @@ std::future<int> NetworkClient::start_submit_async(const std::string &incarnatio
     call->endpoint = endpoint_; call->timeout = timeout_ms_; call->acquire = std::move(acquire);
     call->request = session_request<wire::SubmitTaskRequest>(incarnation);
     *call->request.mutable_task() = protobuf::to_wire(task);
+    if(!scan_preparation)call->request.mutable_task()->clear_scan_keys();
     call->reply.completed = std::move(completed);
     auto result = call->reply.promise.get_future();
     if (probe && task_native_fragment(task.spec)) call->native_spec = task.spec;

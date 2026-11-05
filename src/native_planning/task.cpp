@@ -10,6 +10,7 @@
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/planner.hpp>
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/scan_preparation.hpp"
 #include "cspark/native_planning/state.hpp"
 #include <duckdb/common/multi_file/multi_file_states.hpp>
 #include <duckdb/common/multi_file/multi_file_reader.hpp>
@@ -645,6 +646,7 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
             else result->root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),definition.types.size(),
                 std::move(parts),d::LogicalOperatorType::LOGICAL_UNION,true);
         }
+        if (!input.key_domains.empty()) bind_native_scan_keys(connection,*binder,result->root,definition,input.key_domains);
         result->root->ResolveOperatorTypes();result->types=result->root->types;
         for(const auto &name:definition.names)result->names.emplace_back(name);
     });

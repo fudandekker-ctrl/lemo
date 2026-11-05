@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/stage_outputs.hpp"
+#include "cspark/master/optional_preparation.hpp"
 #include <set>
 
 namespace cspark {
@@ -19,6 +20,10 @@ public:
         std::function<void(uint32_t)> completed;
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
         std::function<void(uint32_t)> prepare;
+        // Nonblocking, optional admission hint on the serialized control turn.
+        // No Worker resources are reserved while delayed. The DAG bounds the
+        // first deadline and resumes the original path when it expires.
+        std::function<std::optional<OptionalPreparation::Time>(uint32_t)> optional_preparation;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs);
     DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs);
@@ -52,6 +57,7 @@ private:
         uint64_t round = 0;
         State state = State::Waiting;
         std::optional<uint64_t> task_set;
+        OptionalPreparation optional_preparation;
     };
     StageExecutionIdentity begin(uint32_t stage, const std::vector<uint32_t> &tasks);
     std::map<uint32_t, std::set<uint32_t>> replacement_tasks(const ExecutionPlan &plan,

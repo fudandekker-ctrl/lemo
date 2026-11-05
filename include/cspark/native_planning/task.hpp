@@ -32,6 +32,13 @@ struct NativeFileInput {
     uint32_t native_port = 0; // Task-local external input identity; never serialized.
     std::shared_ptr<NativeFilePreparation> preparation = {};
     std::vector<std::shared_ptr<const void>> physical_files = {}; // Verified immutable blocks only.
+    struct KeyDomain {
+        uint32_t target_column = 0, key_column = 0;
+        Schema schema;
+        std::vector<std::string> locations;
+        bool empty = false;
+    };
+    std::vector<KeyDomain> key_domains;
 };
 struct NativeTaskOutputSink {
     std::function<void(duckdb::DataChunk &)> append;

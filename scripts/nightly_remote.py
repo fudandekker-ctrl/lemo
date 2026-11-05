@@ -241,6 +241,10 @@ class Deployment:
         self.owned=[]
 
     def docker(self,*args,timeout=90):
+        if args and args[0]=='logs':
+            # Docker preserves container stdout/stderr separately. Runtime
+            # diagnostics use stderr; Remote.run normally returns stdout only.
+            return self.remote.run(['sh','-c',shlex.join(['docker',*args])+' 2>&1'],timeout=timeout)
         return self.remote.run(['docker',*args],timeout=timeout)
 
     def launch(self,role,image,args,cpus,memory,mounts,env=None,user=None,network='host'):

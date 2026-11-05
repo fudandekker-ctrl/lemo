@@ -38,7 +38,8 @@ public:
     // Share an already validated query-owned definition; never re-admit a
     // different query or borrow mutable caller storage.
     DeliveredQueryResult execute_result(std::shared_ptr<const ExecutionPlanSnapshot> plan,
-        std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery);
+        std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery,
+        ExecutionPreparationFactory preparation = {});
     std::filesystem::path execute(const CompiledQuery &plan);
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Requires a table-output result stage. Preserves one

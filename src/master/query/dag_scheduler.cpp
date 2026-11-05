@@ -168,10 +168,18 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
     const auto required = required_stages();
+    bool optionally_delayed = false;
     for (auto id : order_) {
         if (!required.count(id)) continue;
         auto &stage = stages_.at(id);
         if (stage.state != State::Waiting || !parents_ready(stage)) continue;
+        if (callbacks.optional_preparation && !stage.optional_preparation.finished()) {
+            const auto requested = callbacks.optional_preparation(id);
+            if (!stage.optional_preparation.ready(OptionalPreparation::Clock::now(), requested)) {
+                optionally_delayed = true;
+                continue;
+            }
+        }
         if (callbacks.prepare) callbacks.prepare(id);
         const auto missing = outputs_.missing(id);
         const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
@@ -204,7 +212,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             throw;
         }
     }
-    if (std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
+    if (!optionally_delayed && std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
         throw std::logic_error("DAG has waiting stages but no runnable work");
 }
 void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,

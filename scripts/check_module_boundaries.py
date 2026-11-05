@@ -15,6 +15,7 @@ ALLOWED = {
     "result": {"result", "common", "protocol", "executor", "transport"},
     "executor": {"executor", "common", "duckdb"},
     "optimizer": {"optimizer", "plan", "common"},
+    "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
     "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},

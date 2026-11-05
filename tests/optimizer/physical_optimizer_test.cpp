@@ -1,4 +1,5 @@
 #include "cspark/optimizer/physical.hpp"
+#include "cspark/optimizer/runtime_filter.hpp"
 #include <functional>
 #include <iostream>
 
@@ -60,12 +61,14 @@ void broadcast_selection_contract() {
     rejects([&]{choose(p::JoinType::Inner, 0, 0);}, "duplicate input ports accepted");
 }
 // Owned descriptors only: no files, native planning session or master builder.
-p::DraftPhysicalPlan join_plan() {
+p::DraftPhysicalPlan join_plan(uint32_t right_key = 0) {
     p::DraftPhysicalPlan draft({p::PlanId(1),0},p::SessionId(1));
     std::vector<p::InputPort> inputs;
     for (uint64_t id : {1,2}) {
         p::Columns fields{{p::ValueId(id), "k", duckdb::LogicalType::BIGINT, false,
             p::ValueRole::Business, {"contract:BIGINT", "", false, false}}};
+        if(id==2 && right_key)fields.push_back({p::ValueId(20),"other_key",duckdb::LogicalType::BIGINT,false,
+            p::ValueRole::Business,{"contract:BIGINT","",false,false}});
         p::FixedSource fixed;
         fixed.id = p::SourceId(id); fixed.identity = "optimizer-source-" + std::to_string(id);
         fixed.columns = fields; fixed.ranges.push_back({"/not-read/source.parquet", {}});
@@ -75,6 +78,7 @@ p::DraftPhysicalPlan join_plan() {
         p::InputPort input;
         input.port = static_cast<uint32_t>(id-1); input.producer = {p::NodeId(id),0};
         input.columns = fields; input.bindings = {{0,0,fields[0].value}};
+        if(fields.size()==2)input.bindings.push_back({1,1,fields[1].value});
         input.domain = p::ConsumptionDomain::CoPartitioned; inputs.push_back(input);
         p::PhysicalEstimate estimate; estimate.bytes = id == 1 ? 200 : 100;
         draft.set_estimate(input.producer,estimate);
@@ -84,7 +88,7 @@ p::DraftPhysicalPlan join_plan() {
     p::JoinSpec spec; spec.predicate = region; spec.buckets = 3;
     p::JoinKey key;
     key.left = {{p::NodeId(1),0},0,p::ValueId(1)};
-    key.right = {{p::NodeId(2),0},0,p::ValueId(2)}; spec.keys = {key};
+    key.right = {{p::NodeId(2),0},right_key,right_key?p::ValueId(20):p::ValueId(2)}; spec.keys = {key};
     spec.hash = {"v2.0.0","duckdb_hash","unsigned_hash_modulo",
         {duckdb::LogicalType::BIGINT},{inputs[0].columns[0].comparison}};
     draft.add_node(std::make_unique<p::HashPartitionedJoinNode>(node,spec));
@@ -170,12 +174,33 @@ void window_group_limit_selection_contract() {
     for (uint64_t limit : {0,1001})
         rejects([&]{p::select_window_group_limits({{1,0,limit}});}, "invalid proven rank bound accepted");
 }
+void runtime_filter_selection_contract() {
+    auto plan=p::optimize_physical_plan(join_plan());
+    const p::RuntimeFilterPathProof proof=[](const auto &,auto){return true;};
+    check(p::select_runtime_filters(plan.plan(),proof).empty(),"runtime filter was not opt-in");
+    p::RuntimeFilterOptions options;options.enabled=true;
+    check(p::select_runtime_filters(plan.plan(),{},options).empty(),"runtime filter bypassed native proof provider");
+    check(p::select_runtime_filters(plan.plan(),[](const auto &,auto){return false;},options).empty(),
+        "runtime filter bypassed a failed native proof");
+    check(p::select_runtime_filters(join_plan().plan(),proof,options).empty(),"Shuffle Join entered the broadcast-only first scope");
+    const auto selected=p::select_runtime_filters(plan.plan(),proof,options);
+    check(selected.size()==1 && selected[0].build.node==p::NodeId(2) && selected[0].source==p::SourceId(1) &&
+        selected[0].source_column==0 && selected[0].build_column==0,"runtime filter reversed build/probe lineage");
+    auto reordered=p::optimize_physical_plan(join_plan(1));
+    const auto other_key=p::select_runtime_filters(reordered.plan(),proof,options);
+    check(other_key.size()==1 && other_key[0].build_column==1,"runtime filter lost a non-leading build key");
+    options.maximum_build_bytes=99;
+    check(p::select_runtime_filters(plan.plan(),proof,options).empty(),"runtime filter ignored small-input budget");
+    options.maximum_build_bytes=1024;options.maximum_filters=0;
+    check(p::select_runtime_filters(plan.plan(),proof,options).empty(),"zero filter budget selected a candidate");
+}
 int main() {
     try {
         broadcast_selection_contract();
         owned_plan_selection_contract();
         hash_partitioning_selection_contract();
         window_group_limit_selection_contract();
+        runtime_filter_selection_contract();
         std::cout << "PASS independent physical optimizer contracts\n";
         return 0;
     } catch (const std::exception &error) {

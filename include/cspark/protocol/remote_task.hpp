@@ -28,6 +28,7 @@ struct WorkerInventory {
     std::string installed_registration;
     bool registration_ready = false;
     uint32_t retiring_attempts = 0;
+    uint32_t scan_preparation_protocol = 0; // Optional capability; zero is the original path.
 };
 
 enum class InputOrigin { Unknown = 0, ExchangeOutput = 2 };
@@ -56,6 +57,25 @@ struct BroadcastObject {
     std::vector<BroadcastBlock> empty_blocks; // Selected zero-payload producers, identity/version only.
 };
 
+// Optional scan preparation consumes an immutable complete key domain. These
+// are auxiliary references, never ordinary Task inputs or recovery authority.
+struct ScanKeyBlock {
+    TaskIdentity producer;
+    std::string incarnation;
+    uint32_t port = 0, partition = 0;
+    RemoteFile file;
+    std::string sha256;
+    bool empty = false;
+};
+struct ScanKeyDomain {
+    uint32_t target_port = 0, target_column = 0, key_column = 0;
+    Schema schema;
+    std::vector<ScanKeyBlock> blocks;
+};
+std::string encode_scan_key_domains(const std::vector<ScanKeyDomain> &);
+std::vector<ScanKeyDomain> decode_scan_key_domains(const std::string &);
+void validate_scan_key_domains(const std::vector<ScanKeyDomain> &, const TaskSpec &);
+
 struct RemoteTask {
     TaskSpec spec;
     std::vector<RemoteFile> files;
@@ -66,6 +86,7 @@ struct RemoteTask {
     std::map<uint32_t, std::string> input_sha256 = {};
     AttemptLogContext log_context = {}; // Excluded from canonical Remote text and replay checks.
     std::vector<BroadcastObject> broadcasts = {};
+    std::vector<ScanKeyDomain> scan_keys = {};
 };
 
 // Location-independent selected-content fingerprint. Keeps order/occurrences,

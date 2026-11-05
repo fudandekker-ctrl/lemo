@@ -248,6 +248,8 @@ message RemoteTask {
   // Advisory only; absent on older senders. Not part of canonical replay.
   AttemptLogContext log_context = 8;
   repeated BroadcastObject broadcasts = 9;
+  // Bounded canonical scan preparation references; absent preserves Remote10.
+  bytes scan_keys = 10;
 }
 message RemoteStatus {
   string state = 1;
@@ -300,6 +302,7 @@ message WorkerInventory {
   string installed_registration = 17;
   bool registration_ready = 18;
   uint32 retiring_attempts = 19;
+  uint32 scan_preparation_protocol = 20;
 }
 message TaskStatusUpdate {
   string trace_parent = 4; // Diagnostic link to the submitting server span.

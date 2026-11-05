@@ -14,6 +14,7 @@ struct SchedulingWorker {
     // Immutable within an incarnation; zero means capability is unknown.
     uint32_t task_protocol = 0;
     std::string worker_id = {}; // Diagnostic identity from Registry, not a reservation key.
+    uint32_t scan_preparation_protocol = 0;
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {

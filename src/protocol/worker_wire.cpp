@@ -250,7 +250,9 @@ RemoteFile from_wire(const wire::RemoteFile &value) {
     return decoded;
 }
 wire::RemoteTask to_wire(const RemoteTask &value) {
+    validate_scan_key_domains(value.scan_keys,value.spec);
     wire::RemoteTask result;
+    if(!value.scan_keys.empty())result.set_scan_keys(encode_scan_key_domains(value.scan_keys));
     *result.mutable_spec() = to_wire(value.spec);
     for (const auto &item : value.files) *result.add_files() = to_wire(item);
     if (!value.log_context.request_id.empty() || value.log_context.stage_round || !value.log_context.master_session.empty()) {
@@ -278,6 +280,8 @@ wire::RemoteTask to_wire(const RemoteTask &value) {
 RemoteTask from_wire(const wire::RemoteTask &value) {
     RemoteTask decoded{};
     decoded.spec = from_wire(value.spec());
+    decoded.scan_keys=decode_scan_key_domains(value.scan_keys());
+    validate_scan_key_domains(decoded.scan_keys,decoded.spec);
     for (const auto &item : value.files()) decoded.files.push_back(from_wire(item));
     // Malformed advisory text is ignored, never a reason to reject computation.
     if (value.has_log_context()) {
@@ -391,6 +395,7 @@ wire::WorkerInventory to_wire(const WorkerInventory &value) {
     result.set_duckdb_version(value.duckdb_version);
     result.set_task_protocol(value.task_protocol);
     result.set_remote_protocol(value.remote_protocol);
+    result.set_scan_preparation_protocol(value.scan_preparation_protocol);
     result.set_hash_semantics(value.hash_semantics);
     result.set_slots(value.slots);
     result.set_threads(value.threads);
@@ -414,6 +419,7 @@ WorkerInventory from_wire(const wire::WorkerInventory &value) {
     decoded.duckdb_version = value.duckdb_version();
     decoded.task_protocol = value.task_protocol();
     decoded.remote_protocol = value.remote_protocol();
+    decoded.scan_preparation_protocol=value.scan_preparation_protocol();
     decoded.hash_semantics = value.hash_semantics();
     decoded.slots = value.slots();
     decoded.threads = value.threads();

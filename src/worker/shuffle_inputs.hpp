@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/worker/scan_preparation.hpp"
 #include "cspark/transport/server.hpp"
 #include <cstdint>
 #include <optional>
@@ -63,6 +64,7 @@ private:
 };
 class ShuffleTaskInputs {
 public:
+    std::vector<PreparedScanKeyDomain> scan_keys;
     explicit ShuffleTaskInputs(std::shared_ptr<ShuffleInputStore> store):store(std::move(store)) {}
     ~ShuffleTaskInputs();
     void add(uint32_t input,const std::shared_ptr<ShuffleInputBlock> &block);

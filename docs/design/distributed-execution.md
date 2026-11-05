@@ -14,6 +14,41 @@
 | 查上游依据和测试范围 | [实现与证据索引](#shuffle-evidence)；字段和网络预算见[集群协议](../reference/protocols/cluster.md)、[transport](../reference/protocols/transport.md) |
 
 <a id="8-shuffle"></a>
+## 可选扫描准备与 Runtime Filter
+
+本节描述独立可选优化的基础接口与首期实现边界，不代表远端 SF10 性能验收。Runtime Filter 默认关闭，通过 `--native-optimizer-rule runtime-filter=on` 显式安装；关闭时不安装准备工厂、不增加等待或辅助输入，固定 ExecutionPlan 的 Stage、Task、输入域和业务 Join 保持相同。优化不依赖 AQE；AQE 更换活动计划后停止给未提交 Task 绑定原计划的辅助过滤输入。
+
+### 基础设施职责
+
+- `ExecutionPreparationFactory` 是查询编译附件，不进入固定执行图或持久恢复状态。每次执行创建独立实例，缺省无扩展。`ExecutionPreparation` 只接收有界的已选完整域视图，返回可选准备期限和扫描辅助输入；没有派发 Task、选择 Attempt 或修改输出的接口。
+- DAG 的 `OptionalPreparation` 只管理就绪 Stage 的可选提交延迟。首个期限一旦确定不得延长，底层上限为 1000ms；到期执行原路径。没有回调时不改变原提交顺序。等待不持有 Worker 槽位、下载许可或输入内存；沿现有查询事件驱动与取消检查推进，不新增线程、调度器或业务 Stage。
+- 完整域视图仅从当前计划和 OutputTracker 已选完整物化派生。辅助引用不进入普通 Task 数据依赖、不另选生产者、不成为 FetchFailed 恢复权威。视图最多 64 个块、1MiB 存储字节；缺失、失效或超预算均不给优化使用。空域必须由选中空块明确证明，不能以未就绪代替空集合。
+- Worker 复用现有 BroadcastInputCache、ShuffleReadBudget 和 ShuffleInputStore 的准入、摘要核验及租约，不通过 master 中转数据，不新增下载/存储账本。网络准备或缓存准入不可用时省略该可选约束；取消继续传播。协议或 Schema 损坏必须拒绝。
+
+### 独立模块的首期范围
+
+纯选择规则在 `optimizer/runtime_filter.cpp`；原生表达式证明在 `native_planning/filter_proof.cpp`；Stage 映射、环检查与有限等待策略在独立 `runtime_filter` 模块；入口层仅组合。master 不包含 Runtime Filter 规则或键集合，生命周期仍由原有输出与查询所有者维护。扩展通过每次读取当前完整域响应失效，不缓存已失效的选中事实。
+
+首期只接纳 Inner 普通等值 Join、同类型有符号整数直接键和已选小型广播 build。向上游 Source 的路径仅允许经过已证明安全的逐行 Filter/Project、Inner Join 和 Exchange；对重复值槽、共享输出、多消费域、未知/超预算规模、类型转换、函数计算、聚合、外连接、Anti、LIMIT、窗口与不明确映射保守跳过。build 仅接受可证明重复读取语义稳定的固定来源及简单 Filter/Project。生产 Stage 依赖目标扫描 Stage 时不接纳，禁止增加循环等待。
+
+编译附件保留业务 Join，只额外声明 build 输出到原始 Scan 的完整键域限制。首期策略有限等待 100ms，之后照常提交；就绪的过滤输入由当前选中输出绑定到请求。Worker 能力不足时客户端去掉可选扫描准备，仍提交原业务 Task。
+
+候选映射还要求已证明的业务 Join 与目标 Source 不在同一个 Stage。Join 身份来自物理候选、执行区域来自 lowering trace；同一 Stage 已能由 DuckDB 沿原有业务 Join 提供本地过滤，不重复添加扫描 SEMI。缺失或多义的 Join 映射保守跳过；此规则只决定可选附件，不修改 Stage/Task 图或业务 Join。`runtime_filter_selection` 记录候选、安装、同区域及多义跳过数量，Worker 的 `optional_scan_input_ready` 记录实际辅助输入准备；采集容器日志必须保留 stdout 和 stderr。
+
+### 原生消费及成本
+
+首期传输复用完整的小型广播输出，而不是自定义 Bloom 二进制或 master 构造的 IN 数组。扫描 Worker 以这些已核验文件绑定 DuckDB 原生 SEMI 键域限制，保留探测行的重复数、普通等值的 NULL 语义和完整空域语义，再在最终 Worker 逻辑计划上调用固定 DuckDB `JoinFilterPushdownOptimizer` 连接原生 Join/Scan。所有匹配、哈希构造、扫描过滤及 spill 由 DuckDB 执行；不添加逐行回调或 Task I/O 编解码层，不重新解析业务 SQL。该额外 SEMI 是原生键域消费适配，不替代后面的业务 Join。
+
+完整小输入可能在多个 Worker 上重复准备，并增加下载、绑定、原生哈希构造和扫描等待；缓存命中不等于这些成本消失。`optional_scan_input_ready` 记录准备耗时与目标位置，跳过记录说明原因。收益须比较扫描/Exchange 输出与端到端成本，不能由过滤器生成或绑定成功推断 Parquet 裁剪成功。首期不承诺 Bloom、分区 build 合并、运行中推送或迟到更新，也不移植 Doris 的全部执行恢复机制。
+
+已取得的辅助输入绑定具体生产 Attempt、incarnation、端口/分区、Schema 和摘要，租约覆盖扫描执行。后续生产位置丢失不改变已验证不可变内容；未取得的可选输入可以省略。正在计算时发生的本地读取错误不伪装成已过滤成功；业务输入恢复仍只由原有数据依赖驱动。
+
+### 上游依据与验证边界
+
+实际核对 Doris `3.0.8-rc01` 提交 `09b0cc49a60ffdd444df3e40e5f3dc180299b561` 的 `RuntimeFilterGenerator`、`RuntimeFilterPushDownVisitor`、`IRuntimeFilter::publish`、`RuntimeFilterMgr` 与 `RuntimeFilterConsumer`：采用规划证明过滤关系、只使用完整生产域、过滤可选和有界等待的语义。不同之处是本项目不从引擎内部抽取哈希状态、不设置独立过滤合并服务，首期复用现成的小广播文件且只在启动前绑定。
+
+实际阅读固定 DuckDB v2.0.0（源码归档 SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `join_filter_pushdown_optimizer.cpp`、`physical_hash_join.cpp` 和对应头文件，以及 `test/optimizer/pushdown/join_filter_pushdown.test`、`test/sql/join/external/external_join_runtime_filter.test`。复用原生动态过滤的类型/Join 限制，保留 build spill 与错误估算不能丢失匹配行的约束；未运行上游测试，也未证明完整 Doris 机制迁移。仓库聚焦测试入口为 `runtime_filter_contract`、`physical_optimizer`、`task_protocol`、`master_control`、`master_control_recovery` 和 `native_runtime_filter`；实际报告才是运行证据。
+
 ## Shuffle
 
 Shuffle 职责为中间数据写入、完整发布、存储与索引、块集合读取、统计交接和释放。当前控制能力在 master 侧，数据能力内置于 Worker；计算数据路径为生产 Worker 的 artifact 服务 → 消费 Worker，master 不常规中转或全量镜像中间 payload。尚无独立 Shuffle 服务或已冻结第三方插件 ABI；同 Worker 的不可变 artifact 可直接借用，远端按已绑定的 RPC 地址下载。

@@ -26,12 +26,13 @@ void NetworkSchedulerBackend::refresh() {
             node.schedulable=found->second->available;node.slots=found->second->worker.slots;
             node.task_status_updates=found->second->worker.task_status_updates;
             node.task_protocol=found->second->worker.task_protocol;node.worker_id=found->second->worker.worker_id;
+            node.scan_preparation_protocol=found->second->worker.scan_preparation_protocol;
             current.erase(found);
         }
         // Preserve deterministic member order and stable existing node indices.
         for (const auto &candidate:*snapshot) if (current.count(key(candidate.worker))) {
             const auto &worker=candidate.worker;
-            nodes_.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,candidate.available,false,worker.task_status_updates,worker.task_protocol,worker.worker_id});
+            nodes_.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,candidate.available,false,worker.task_status_updates,worker.task_protocol,worker.worker_id,worker.scan_preparation_protocol});
         }
         return;
     }
@@ -52,8 +53,9 @@ void NetworkSchedulerBackend::refresh() {
             nodes_.push_back({worker.endpoint, worker.incarnation, true, worker.slots, worker.registration, true});
             nodes_.back().task_status_updates=worker.task_status_updates;
             nodes_.back().task_protocol=worker.task_protocol;nodes_.back().worker_id=worker.worker_id;
+            nodes_.back().scan_preparation_protocol=worker.scan_preparation_protocol;
             indexed.emplace(key(worker),nodes_.size()-1);
-        } else { auto &node=nodes_[found->second];node.schedulable=true;node.slots=worker.slots;node.task_status_updates=worker.task_status_updates;node.task_protocol=worker.task_protocol;node.worker_id=worker.worker_id; }
+        } else { auto &node=nodes_[found->second];node.schedulable=true;node.slots=worker.slots;node.task_status_updates=worker.task_status_updates;node.task_protocol=worker.task_protocol;node.worker_id=worker.worker_id;node.scan_preparation_protocol=worker.scan_preparation_protocol; }
     }
 }
 std::vector<size_t> NetworkSchedulerBackend::reclaim_retired(const std::set<size_t> &pinned,
@@ -87,7 +89,7 @@ SchedulerBackend::AsyncSubmitter NetworkSchedulerBackend::submission(size_t inde
     return [node,timeout](const RemoteTask &task, auto acquire, auto completed) {
         if (!node.registration.empty())
             return NetworkClient(node.endpoint,timeout).submit_registered_async(node.incarnation,
-                node.registration,node.task_protocol,task,std::move(acquire),std::move(completed));
+                node.registration,node.task_protocol,task,std::move(acquire),std::move(completed),node.scan_preparation_protocol);
         return NetworkClient(node.endpoint,timeout).submit_async(node.incarnation,task,std::move(acquire),std::move(completed));
     };
 }

@@ -46,6 +46,7 @@ using Selected = SelectedTaskOutput;
 }
 
 struct NetworkCoordinator::Impl {
+    ExecutionPreparationFactory preparation_factory;
     SchedulingHooks scheduling;
     std::shared_ptr<TaskSchedulerQuery> task_scheduler;
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
@@ -282,6 +283,30 @@ struct NetworkCoordinator::Impl {
             const auto found = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan().stages.end(), "lineage stage missing"); return *found;
         };
+        auto preparation=preparation_factory && !table_mode?preparation_factory():nullptr;
+        const auto preparation_plan=active_plan;
+        const SelectedDomainReader selected_domain=[&](uint32_t id,uint32_t port)->std::optional<ScanKeyDomain> {
+            if(active_plan!=preparation_plan || !outputs->ready(id) || !outputs->materialization(id))return {};
+            const auto &stage=find_stage(id);
+            if(stage.tasks.size()>64)return {};
+            ScanKeyDomain domain;domain.schema=stage_output_schema(stage,port);
+            uint64_t bytes=0;
+            for(const auto &task:stage.tasks) {
+                const auto *selected=outputs->find(id,task.id);
+                if(!selected)return {};
+                for(size_t i=0;i<selected->local.outputs.size();++i) {
+                    const auto &output=selected->local.outputs[i];
+                    if(output.port!=port)continue;
+                    if(domain.blocks.size()>=64 || output.bytes>1024*1024-bytes)return {};
+                    bytes+=output.bytes;
+                    const bool empty=!output.rows && !output.bytes;
+                    domain.blocks.push_back({selected->local.identity,selected->worker.incarnation,port,output.partition,
+                        empty?RemoteFile{}:selected->sources.at(i),selected->sha256.at(i),empty});
+                }
+            }
+            if(domain.blocks.empty())return {};
+            return domain;
+        };
         std::map<std::pair<uint32_t,uint32_t>, std::shared_ptr<const StageTaskBase>> task_bases;
         auto make_request_factory = [&](const PlanStage &planned) -> std::function<RemoteTask(const TaskIdentity &)> {
             std::map<uint32_t, std::shared_ptr<const StageTaskBase>> bases;
@@ -292,13 +317,15 @@ struct NetworkCoordinator::Impl {
                 bases.emplace(task.native_variant, base);
                 tasks.emplace(task.id, &task);
             }
-            return [snapshot = active_plan, inputs = outputs->inputs(planned.id), bases = std::move(bases),
+            auto scan_keys=preparation && active_plan==preparation_plan?preparation->scan_inputs(planned.id,selected_domain):std::vector<ScanKeyDomain>{};
+            return [snapshot = active_plan, inputs = outputs->inputs(planned.id), bases = std::move(bases), scan_keys=std::move(scan_keys),
                     tasks = std::move(tasks), master_session = scheduling.master_session](const TaskIdentity &identity) {
                 check(snapshot && identity.query_id == snapshot->query(), "task factory query mismatch");
 
                 const auto &task = *tasks.at(identity.task_id);
                 RemoteTask request;
                 request.spec = bases.at(task.native_variant)->bind(task, identity, "/network/output");
+                request.scan_keys=scan_keys;
                 request.spec.sparse_shuffle=identity.stage_id!=snapshot->plan().result_stage &&
                     std::any_of(request.spec.output_ports.begin(),request.spec.output_ports.end(),[](const auto &port) {
                         return partitioned_output(port.layout) && port.buckets>1;
@@ -367,6 +394,9 @@ struct NetworkCoordinator::Impl {
         };
         DAGScheduler dag(active_plan, *outputs);
         DAGScheduler::Callbacks dag_callbacks;
+        if(preparation)dag_callbacks.optional_preparation=[&](uint32_t stage) {
+            return active_plan==preparation_plan?preparation->before_stage(stage,selected_domain):std::optional<OptionalPreparation::Time>{};
+        };
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
@@ -854,14 +884,18 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256)};
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
+    impl_->preparation_factory=plan.preparation;
+    struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};
     impl_->physical_plan=plan.adaptive;
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     return execute_result(static_cast<const ExecutionPlan &>(plan),delivery);
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(std::shared_ptr<const ExecutionPlanSnapshot> plan,
-    std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery) {
+    std::shared_ptr<const AdaptivePhysicalPlan> adaptive, QueryResultDelivery delivery, ExecutionPreparationFactory preparation) {
     check(bool(plan),"missing execution definition");
     impl_->physical_plan=std::move(adaptive);
+    impl_->preparation_factory=std::move(preparation);
+    struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     // Keep the argument owner alive while run borrows its plan reference.
     return execute_result_impl(plan->plan(),delivery,plan);

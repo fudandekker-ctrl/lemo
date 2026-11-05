@@ -10,6 +10,7 @@
 #include "staging_cleanup.hpp"
 #include "shuffle_inputs.hpp"
 #include "task_runtime.hpp"
+#include "scan_preparation.hpp"
 #include "artifact_lifecycle.hpp"
 #include "resource_configuration.hpp"
 #include "result_store.hpp"
@@ -90,7 +91,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         require(next_observation_sequence != UINT64_MAX, "Worker inventory sequence exhausted");
         value.snapshot_sequence=++next_observation_sequence;
         value.worker_id=stable_worker_id; value.duckdb_version=DuckDBExecutor::version();
-        value.task_protocol=60; value.remote_protocol=10; value.hash_semantics="duckdb_hash_2_0_0";
+        value.task_protocol=60; value.remote_protocol=10; value.scan_preparation_protocol=1; value.hash_semantics="duckdb_hash_2_0_0";
         value.slots=resources->slots_locked(); value.threads=resources->status_locked().effective.threads;
         value.memory_bytes=resources->status_locked().effective.memory_bytes;
         for (const auto &item:attempts.active_locked()) value.active_attempts.push_back(item.first);
@@ -887,6 +888,12 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable",*entry->log_context);}
         std::vector<std::string> written_hashes;
         std::vector<MaterializedShuffleBlock> written_blocks;
+        if(!entry->execution->request.scan_keys.empty())
+            worker_detail::prepare_optional_scan_inputs(entry->execution->request,*broadcast_cache,read_budget,
+                runtime_inputs,check_cancel,*entry->log_context,
+                [this](const auto &request,const auto &check) {
+                    return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                });
         {
             try {
                 node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,

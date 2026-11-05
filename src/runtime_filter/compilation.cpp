@@ -1,0 +1,84 @@
+#include "cspark/runtime_filter/program.hpp"
+#include "cspark/common/log_record.hpp"
+#include <algorithm>
+#include <set>
+
+namespace cspark::runtime_filter {
+ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &plan,
+    const physical::LoweringResult &lowered,const std::vector<physical::RuntimeFilterCandidate> &selected,
+    const std::vector<SourceBinding> &sources) {
+    std::map<uint32_t,std::set<uint32_t>> parents;
+    for(const auto &stage:lowered.execution.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+        if(input.producer)parents[stage.id].insert(input.producer->stage_id);
+    const auto depends=[&](uint32_t stage,uint32_t ancestor) {
+        std::set<uint32_t> seen;
+        const auto visit=[&](const auto &self,uint32_t id)->bool {
+            if(id==ancestor)return true;
+            if(!seen.insert(id).second)return false;
+            for(auto parent:parents[id])if(self(self,parent))return true;
+            return false;
+        };
+        return visit(visit,stage);
+    };
+    std::vector<Binding> bindings;
+    uint64_t local_joins=0, ambiguous_joins=0;
+    for(const auto &candidate:selected) {
+        const auto build=lowered.outputs.find(candidate.build);
+        if(build==lowered.outputs.end() || build->second.read_kind!=PartitionReadKind::Broadcast)continue;
+        const auto source=std::find_if(sources.begin(),sources.end(),
+            [&](const auto &value){return value.source==candidate.source;});
+        if(source==sources.end() || candidate.source_column>=source->output_to_source_column.size())continue;
+        if(source->proxy.schema.size()>256 || std::any_of(source->proxy.schema.begin(),source->proxy.schema.end(),
+            [](const auto &field){return internal_storage_type(field.type);}))continue;
+        const auto build_stage=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
+            [&](const auto &value){return value.id==build->second.stage;});
+        if(build_stage==lowered.execution.stages.end())continue;
+        const auto build_schema=stage_output_schema(*build_stage,build->second.port);
+        if(candidate.build_column>=build_schema.size() || build_schema.size()>256 ||
+            std::any_of(build_schema.begin(),build_schema.end(),[](const auto &field){return internal_storage_type(field.type);}))continue;
+        std::optional<uint32_t> target_stage;
+        bool ambiguous=false;
+        for(const auto &trace:lowered.traces) {
+            const auto &node=plan.node(trace.node);
+            if(node.kind()!=physical::PhysicalNodeKind::Source ||
+                dynamic_cast<const physical::SourceNode &>(node).parameters().source!=candidate.source)continue;
+            if(target_stage && *target_stage!=trace.stage)ambiguous=true;
+            target_stage=trace.stage;
+        }
+        if(!target_stage || ambiguous || depends(build->second.stage,*target_stage))continue;
+        // The candidate identifies the exact business Join/key proven by the
+        // selector. If that Join already executes with this Source, leave the
+        // local filtering opportunity to DuckDB rather than add a second SEMI
+        // over the same input. Only crossing a Stage can avoid materialization.
+        std::set<uint32_t> join_stages;
+        for(const auto &trace:lowered.traces)
+            if(trace.node==candidate.join)join_stages.insert(trace.stage);
+        if(join_stages.size()!=1) {++ambiguous_joins;continue;}
+        if(*join_stages.begin()==*target_stage) {++local_joins;continue;}
+        const auto stage=std::find_if(lowered.execution.stages.begin(),lowered.execution.stages.end(),
+            [&](const auto &value){return value.id==*target_stage;});
+        if(stage==lowered.execution.stages.end() || !stage->native_fragment)continue;
+        std::optional<uint32_t> target_port;
+        for(const auto &input:stage->native_fragment->sources)if(input.identity==source->proxy.identity && input.schema==source->proxy.schema) {
+            if(target_port){ambiguous=true;break;}
+            target_port=input.port;
+        }
+        if(!target_port || ambiguous)continue;
+        bool consistent=true;
+        for(const auto &variant:stage->native_variants) {
+            const auto input=std::find_if(variant.sources.begin(),variant.sources.end(),[&](const auto &value){return value.port==*target_port;});
+            consistent=consistent && input!=variant.sources.end() && input->identity==source->proxy.identity && input->schema==source->proxy.schema;
+        }
+        if(!consistent)continue;
+        bindings.push_back({build->second.stage,build->second.port,candidate.build_column,*target_stage,*target_port,
+            source->output_to_source_column[candidate.source_column]});
+    }
+    capture_log([&] {
+        LogRecord record("master","runtime_filter","INFO","runtime_filter_selection");
+        record.field("candidates",selected.size()).field("installed",bindings.size())
+            .field("skipped_local_join",local_joins).field("skipped_ambiguous_join",ambiguous_joins);
+        emit_log(std::clog,std::move(record));
+    });
+    return make_preparation(std::move(bindings));
+}
+} // namespace cspark::runtime_filter

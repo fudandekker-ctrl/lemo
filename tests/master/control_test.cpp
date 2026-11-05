@@ -224,7 +224,28 @@ void backend_close(const fs::path &root) {
     check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
 }
 enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand, SharedOutputLoss };
-void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None) {
+void optional_preparation_contract() {
+    using Clock = OptionalPreparation::Clock;
+    const auto start = Clock::time_point{};
+    OptionalPreparation absent;
+    check(absent.ready(start, {}), "absent preparation blocked admission");
+    OptionalPreparation delayed(std::chrono::milliseconds(10));
+    check(!delayed.ready(start, start+std::chrono::seconds(1)), "preparation did not defer");
+    check(!delayed.ready(start+std::chrono::milliseconds(9), start+std::chrono::seconds(2)),
+        "preparation released before its bounded deadline");
+    check(delayed.ready(start+std::chrono::milliseconds(10), start+std::chrono::seconds(3)),
+        "moving preparation deadline prevented fallback");
+    check(delayed.ready(start, start+std::chrono::seconds(4)), "finished preparation was rearmed");
+    OptionalPreparation early;
+    check(!early.ready(start, start+std::chrono::seconds(1)) && early.ready(start, {}),
+        "ready preparation did not release admission");
+    OptionalPreparation disabled(std::chrono::milliseconds(0));
+    check(disabled.ready(start, start+std::chrono::seconds(1)), "zero preparation budget delayed admission");
+    rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(-1)); });
+    rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(1001)); });
+}
+void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None,
+        bool optional_delay = false) {
     fs::create_directories(root);
     const bool multi_output = scenario == RecoveryScenario::SharedOutputLoss;
     const bool preselected = scenario == RecoveryScenario::Preselected;
@@ -351,6 +372,16 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         std::lock_guard<std::mutex> lock(gate->mutex);
         check(gate->published.insert(id).second, "Stage completed twice");
     };
+    unsigned optional_calls = 0;
+    if (optional_delay) hooks.optional_preparation = [&](uint32_t id) -> std::optional<OptionalPreparation::Time> {
+        ++optional_calls;
+        if (id != 10) return {};
+        std::lock_guard<std::mutex> lock(gate->mutex);
+        // A runnable sibling must run while this Stage is deferred. Releasing
+        // on its completion also tests a readiness event before the deadline.
+        if (gate->published.count(20)) return {};
+        return OptionalPreparation::Clock::now()+std::chrono::milliseconds(100);
+    };
     hooks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
         ++invalidations;
         { std::lock_guard<std::mutex> lock(gate->mutex); gate->published.erase(identity.stage_id); }
@@ -387,7 +418,8 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         drive();
         hooks.invalidated=std::move(observer);
     } else drive();
-    check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
+    check((optional_delay ? gate->maximum_active>=1 : gate->maximum_active == (shared_failure?3u:2u)) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
+    if (optional_delay) check(optional_calls > 0, "optional admission hook was not called");
     check(!fs::exists(root / "tasks"), "memory scheduler wrote recovery records");
     check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");
     check(invalidations == (multi_output ? 2u : repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");

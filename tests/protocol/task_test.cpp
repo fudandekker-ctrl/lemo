@@ -2,6 +2,11 @@
 #include "../native_resource_fixture.hpp"
 #include "../../src/protocol/worker_wire.hpp"
 #include "cspark/worker/task_execution.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/transport/server.hpp"
+#include "cspark/master/scheduler_backend.hpp"
+#include "transport.grpc.pb.h"
+#include <atomic>
 #include <filesystem>
 #include <iostream>
 #include <chrono>
@@ -235,6 +240,80 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     }
 }
 }
+void scan_key_capability_fallback(const RemoteTask &request) {
+    for(uint32_t capability:{0U,1U,2U}) {
+        NetworkServer server({"127.0.0.1",0},"127.0.0.1",request.spec.output_directory.parent_path()/("scan-peer-"+std::to_string(capability)));
+        class Peer final : public wire::Worker::CallbackService {
+        public:
+            Peer(NetworkServer &server,uint32_t capability):server_(server),capability_(capability){server_.add_service(this);}
+            ~Peer(){server_.stop();server_.join();}
+            std::atomic<size_t> received{0};
+            grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,const wire::WorkerSession *,wire::WorkerInventory *reply) override {
+                return server_.dispatch(context,[=] {
+                    WorkerInventory value;value.worker_id="scan-peer";value.duckdb_version="v2.0.0";
+                    value.slots=2;value.threads=4;value.memory_bytes=512000000;value.scan_preparation_protocol=capability_;
+                    *reply=protobuf::to_wire(value);
+                });
+            }
+            grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,const wire::SubmitTaskRequest *request,wire::Ack *reply) override {
+                return server_.dispatch(context,[=] {
+                    const auto value=protobuf::from_wire(request->task());
+                    require(value.scan_keys.size()==(capability_==1?1U:0U),"optional scan input was not negotiated");
+                    ++received;reply->set_state("accepted");
+                });
+            }
+        private:
+            NetworkServer &server_;
+            uint32_t capability_;
+        } peer(server,capability);
+        server.start();
+        NetworkClient client(server.endpoint(),1000);
+        client.submit(server.incarnation(),request);
+        require(client.submit_async(server.incarnation(),request,[]{return std::make_shared<char>();},[]{}).get()==0,
+            "optional scan fallback changed submission admission");
+        SchedulingHooks hooks;
+        hooks.discover=[&] {SchedulingWorker worker{server.endpoint(),server.incarnation(),"registered-peer",2};
+            worker.task_protocol=60;worker.scan_preparation_protocol=capability;return std::vector<SchedulingWorker>{worker};};
+        hooks.valid=[](const auto &){return true;};
+        NetworkSchedulerBackend backend(1000,hooks);backend.initialize();
+        auto registered=request;registered.registration="registered-peer";
+        require(backend.submit_async(0,registered,[]{return std::make_shared<char>();},[]{}).get()==0,
+            "registered optional scan fallback changed submission admission");
+        require(peer.received==3,"scan capability fixture lost a submission");
+    }
+}
+void scan_key_roundtrip(TaskSpec task) {
+    const auto &source=task_native_fragment(task)->sources.front();
+    RemoteTask request;request.spec=std::move(task);request.files.resize(request.spec.inputs.size());
+    ScanKeyDomain domain;domain.target_port=source.port;domain.schema=source.schema;
+    ScanKeyBlock block;block.producer={request.spec.identity.query_id,99,0,2};block.incarnation="producer-incarnation";
+    block.file={{"127.0.0.1",9},"selected-key-domain",32,{}, {},InputOrigin::ExchangeOutput};block.sha256=std::string(64,'a');
+    domain.blocks.push_back(block);request.scan_keys.push_back(domain);
+    scan_key_capability_fallback(request);
+    const auto canonical=encode_remote_task(request);
+    require(canonical.rfind("CSPARK_REMOTE 11\n",0)==0,"scan preparation lost protocol gate");
+    require(encode_remote_task(decode_remote_task(canonical))==canonical &&
+        encode_remote_task(protobuf::from_wire(protobuf::to_wire(request)))==canonical &&
+        encode_remote_task(make_remote_task_snapshot(request))==canonical,"scan preparation changed on replay/wire");
+    for(unsigned fault=0;fault<6;++fault) {
+        auto invalid=request;
+        auto &value=invalid.scan_keys.front();
+        if(fault==0)value.target_port=99999;
+        if(fault==1)value.target_column=UINT32_MAX;
+        if(fault==2)value.blocks.front().producer.query_id="other-query";
+        if(fault==3)value.blocks.front().sha256="bad";
+        if(fault==4)value.blocks.push_back(value.blocks.front());
+        if(fault==5)value.blocks.front().file.bytes=1024*1024+1;
+        rejects([&]{encode_remote_task(invalid);});
+        rejects([&]{make_remote_task_snapshot(invalid);});
+    }
+    request.scan_keys.front().blocks.front().empty=true;
+    request.scan_keys.front().blocks.front().file={};
+    const auto empty=encode_remote_task(request);
+    require(encode_remote_task(decode_remote_task(empty))==empty,"empty key domain became unavailable");
+    rejects([]{decode_scan_key_domains("SCAN_KEYS 1 99999");});
+    rejects([&]{decode_scan_key_domains(encode_scan_key_domains(request.scan_keys)+"junk");});
+}
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-native-task-" + std::to_string(getpid()));
     struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove_all(path,error); } } cleanup{root};
@@ -248,6 +327,9 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            auto scan=task;scan.native_fragment=identity;
+            scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};
+            scan_key_roundtrip(std::move(scan));
             {
                 // Wire capability fixture; actual payload/type proofs are exercised
                 // by native_fragment_codec and the production Worker restore.

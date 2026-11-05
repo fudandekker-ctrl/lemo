@@ -194,6 +194,18 @@ class NightlyReport(unittest.TestCase):
             self.assertFalse(changed[1]['spark_oracle_checks'])
             self.assertTrue(changed[2]['spark_oracle_checks'])
 
+    def test_container_logs_include_stderr_without_merging_other_commands(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        deployment=object.__new__(Deployment)
+        deployment.remote=Mock()
+        deployment.docker('logs','--tail','1000','owned-worker')
+        deployment.remote.run.assert_called_once_with(
+            ['sh','-c','docker logs --tail 1000 owned-worker 2>&1'],timeout=90)
+        deployment.remote.reset_mock()
+        deployment.docker('inspect','owned-worker')
+        deployment.remote.run.assert_called_once_with(['docker','inspect','owned-worker'],timeout=90)
+
     def test_log_failure_does_not_prevent_owned_container_cleanup(self):
         from unittest.mock import Mock
         from nightly_remote import Deployment

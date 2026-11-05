@@ -1041,7 +1041,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
 
             auto delivered = execution->execute_result(definition, compiled.adaptive, q->partitioned_result ?
-                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
+                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile, compiled.preparation);
 
             auto remote_files = std::move(delivered.remote_files);
             auto result = std::move(delivered.artifact);

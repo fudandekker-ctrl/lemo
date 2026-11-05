@@ -27,6 +27,7 @@ public:
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
     std::vector<SelectedStageOutput> completed(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const { return tracker_.materialization(stage); }
+    bool ready(uint32_t stage) const { return tracker_.ready(stage); }
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;

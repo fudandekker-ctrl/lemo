@@ -74,7 +74,7 @@ if(NOT APPLE)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   target_link_libraries(cspark_storage_base PRIVATE OpenSSL::Crypto)
 endif()
-cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
+cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp src/protocol/scan_key_domain.cpp src/protocol/worker_resources.cpp src/protocol/worker_wire.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_query_protocol cspark_transport PRIVATE cspark_storage_base)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp
   src/plan/physical_nodes.cpp src/plan/physical_plan.cpp src/plan/physical_properties.cpp src/plan/physical_rdd.cpp
@@ -96,7 +96,7 @@ target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRA
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
 cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
-    src/native_planning/rank.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
+    src/native_planning/rank.cpp src/native_planning/scan_preparation.cpp src/native_planning/filter_proof.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_duckdb_planning PUBLIC cspark_plan "${DUCKDB_LIBRARY}" Threads::Threads)
@@ -105,17 +105,19 @@ target_link_libraries(cspark_storage PUBLIC cspark_executor PRIVATE cspark_stora
 
 # Optional distributed choices depend only on owned plan contracts.
 cspark_module(cspark_physical_optimizer src/optimizer/broadcast.cpp src/optimizer/exchange_reuse.cpp
-  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp)
+  src/optimizer/hash_partitioning.cpp src/optimizer/window_group_limit.cpp src/optimizer/runtime_filter.cpp)
 target_link_libraries(cspark_physical_optimizer PUBLIC cspark_plan)
 
 cspark_module(cspark_result src/result/cursor.cpp)
+cspark_module(cspark_runtime_filter src/runtime_filter/program.cpp src/runtime_filter/compilation.cpp)
+target_link_libraries(cspark_runtime_filter PUBLIC cspark_plan)
 target_link_libraries(cspark_result PUBLIC cspark_executor cspark_protocol PRIVATE cspark_transport)
 
 # Existing roles: compilation, worker execution and master control.
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp src/worker/resource_configuration.cpp src/worker/task_runtime.cpp src/worker/artifact_lifecycle.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
-  src/worker/server.cpp src/worker/shuffle_inputs.cpp
+  src/worker/server.cpp src/worker/scan_preparation.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/shuffle_io.cpp src/worker/shuffle_window.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
   PRIVATE cspark_result cspark_storage cspark_duckdb_planning cspark_cluster_client)
@@ -144,6 +146,7 @@ target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
 cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp src/cli/worker_host.cpp)
+target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
 target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning
@@ -653,6 +656,12 @@ if(BUILD_TESTING)
   add_test(NAME native_physical_optimizations COMMAND native_physical_pipeline_test --optimizations-only)
   set_tests_properties(native_physical_optimizations PROPERTIES TIMEOUT 60)
   add_test(NAME native_window_group_limit COMMAND native_physical_pipeline_test --window-group-limit)
+  add_test(NAME native_runtime_filter COMMAND native_physical_pipeline_test --optimization-group runtime-filter)
+  set_tests_properties(native_runtime_filter PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+  add_executable(runtime_filter_contract_test tests/runtime_filter/program_test.cpp)
+  target_link_libraries(runtime_filter_contract_test PRIVATE cspark_runtime_filter)
+  add_test(NAME runtime_filter_contract COMMAND runtime_filter_contract_test)
+  set_tests_properties(runtime_filter_contract PROPERTIES TIMEOUT 30)
   set_tests_properties(native_window_group_limit PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
   add_executable(native_fragment_network_test tests/worker/native_fragment_network_test.cpp)
   target_link_libraries(native_fragment_network_test PRIVATE cspark_worker)

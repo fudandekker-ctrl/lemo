@@ -92,6 +92,12 @@ public:
             throw std::invalid_argument("empty dispatch pipeline budget");
     }
     void set_wake(std::function<void()> wake) { state_->wake=std::move(wake); }
+    // Immutable per-entry limit, independent of transient queue occupancy.
+    // Callers can discard optional preparation data before ordinary admission.
+    bool fits_preparation(uint64_t bytes) const noexcept {
+        const auto &l=state_->limits;
+        return bytes && bytes<=std::min({l.prepared_bytes,l.query_prepared_bytes,l.send_bytes,l.query_send_bytes,l.worker_send_bytes});
+    }
     std::shared_ptr<void> prepare(const std::string &query,uint64_t bytes) { return acquire(query,bytes,{}); }
     std::shared_ptr<void> send(const std::string &query,uint64_t bytes,const SchedulingWorker &worker) {
         return acquire(query,bytes,key(worker));

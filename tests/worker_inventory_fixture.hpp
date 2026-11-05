@@ -59,6 +59,12 @@ inline WorkerInventory decode_fixture_worker_inventory(const std::string &wire) 
         result.registration_ready=integer(ready,1);
         result.retiring_attempts=static_cast<uint32_t>(integer(retiring,4096));
     }
+    in >> std::ws;
+    if(in.peek()!=std::char_traits<char>::eof()) {
+        std::string tag, capability;
+        require(bool(in>>tag>>capability) && tag=="scan_preparation_v1","invalid fixture scan capability extension");
+        result.scan_preparation_protocol=static_cast<uint32_t>(integer(capability,UINT32_MAX));
+    }
     finish(in); return result;
 }
 

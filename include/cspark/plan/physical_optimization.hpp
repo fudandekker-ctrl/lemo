@@ -6,6 +6,16 @@
 
 namespace cspark::physical {
 class PhysicalPlan;
+// Compiler evidence is deliberately separate from optional policy. A selected
+// candidate never authorizes a different source, expression or comparison.
+struct RuntimeFilterCandidate {
+    NodeId join;
+    OutputRef build;
+    uint32_t build_column = 0;
+    SourceId source;
+    uint32_t source_column = 0;
+    duckdb::LogicalType type;
+};
 // A scoped choice to consume derived facts, never a supplied distribution proof.
 struct HashPartitioningReusePlan {
     PlanIdentity identity;

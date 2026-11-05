@@ -4,6 +4,7 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include "cspark/native_planning/task.hpp"
+#include "cspark/native_planning/scan_preparation.hpp"
 #include "cspark/native_planning/state.hpp"
 #include "cspark/worker/duckdb_shuffle_writer.hpp"
 #include <algorithm>
@@ -83,6 +84,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     for (const auto &binding : bindings) {
         NativeFileInput input{binding.port,binding.locations,binding.empty,binding.ranges};
         input.preparation=preparation;
+        if(runtime_inputs)for(const auto &domain:runtime_inputs->scan_keys)if(domain.target_port==binding.port)
+            input.key_domains.push_back({domain.target_column,domain.key_column,domain.schema,domain.locations,domain.empty});
         for(const auto &path:binding.locations) {
             const auto block=runtime_inputs?runtime_inputs->store->find(path):nullptr;
             input.physical_files.push_back(block?block->physical_identity:nullptr);
@@ -102,6 +105,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation);
+        if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection,*root);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
         if (!sinks) set_native_metadata(spec.output_ports.front().port,root->types);

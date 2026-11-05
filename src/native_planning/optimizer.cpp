@@ -22,6 +22,7 @@ const Rule &rule_for(NativeOptimizerRule value) {
 }
 }
 void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string &name,bool enabled) {
+    if(name=="runtime-filter"){options.rules[NativeOptimizerRule::RuntimeFilter]=enabled;return;}
     if(name=="distributed-grouping-sets"){options.rules[NativeOptimizerRule::DistributedGroupingSets]=enabled;return;}
     if(name=="closed-input-pushdown"){options.rules[NativeOptimizerRule::ClosedInputPushdown]=enabled;return;}
     if(name=="distributed-topn"){options.rules[NativeOptimizerRule::DistributedTopN]=enabled;return;}
@@ -32,7 +33,7 @@ void set_native_optimizer_rule(NativeOptimizerOptions &options,const std::string
 std::set<NativeOptimizerRule> disabled_native_optimizer_rules(const NativeOptimizerOptions &options) {
     std::set<NativeOptimizerRule> disabled;
     for (const auto &[rule, enabled] : options.rules) {
-        if (rule == NativeOptimizerRule::WindowGroupLimit || rule == NativeOptimizerRule::DistributedGroupingSets ||
+        if (rule == NativeOptimizerRule::RuntimeFilter || rule == NativeOptimizerRule::WindowGroupLimit || rule == NativeOptimizerRule::DistributedGroupingSets ||
             rule == NativeOptimizerRule::ClosedInputPushdown || rule == NativeOptimizerRule::DistributedTopN) continue;
         (void)rule_for(rule);
         if (!enabled) disabled.insert(rule);

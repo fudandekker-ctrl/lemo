@@ -18,6 +18,12 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 
 内部节点和调用工具必须使用匹配的服务定义；开发阶段不保留旧 TCP 或通用 Call 的网络回退。
 
+## Remote11 可选扫描准备
+
+`RemoteTask.scan_keys` / protobuf 字段10携带有界规范文本 `SCAN_KEYS 1`，只编码完整辅助输入的 Schema、生产 Task/Attempt/incarnation、端口/分区、不可变文件引用和 SHA-256，以及目标扫描端口/列和键列。不是业务列数据、通用 Task codec 或新的恢复输入。最多16个键域，每域64块与1MiB存储字节，规范文本总计最多1MiB；只支持同类型有符号整数键。完整域选择在 master 的当前已选物化边界核对，Worker 核对查询/目标/类型/摘要，不能以缺失块代替空域。重复坐标、混合 Stage/端口、跨查询与越界均拒绝。
+
+仅携带此扩展的请求编码 Remote11；缺省仍沿既有 Remote1/2/4/5/7/8/9/10 选择与字节布局。Remote11 保留 Remote10 广播对象布局，再增加 `scan_keys` 槽。Worker inventory 保持 remote_protocol=10，另以 scan_preparation_protocol=1 宣告可选能力；客户端发现能力缺失或未知版本时省略可选扫描准备，不改变 TaskSpec 或原业务输入。不同过滤绑定参与同 Attempt 的规范重放比较。生成与消费职责见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
+
 ## 客户端生命周期与超时
 
 进程内按 endpoint 和 control/lifecycle/data 分域缓存 channel，默认最多保留 128 项，最近最少使用条目被驱逐；在途调用持有自己的引用。启动前通过环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 设置容量，范围 1..131072；非法值明确拒绝。嵌入式调用方可在首次使用前调用 `configure_rpc_channel_cache`，默认仍为 128。普通控制、生命周期和数据各占一个缓存项，LRU 淘汰只释放缓存引用，不中断仍持有 channel 的调用；后续访问可能重新建立连接。channel 的连接建立、多路复用、流控和重连由 gRPC 管理，缓存数量不是底层 socket 总数或全局在途请求上限。

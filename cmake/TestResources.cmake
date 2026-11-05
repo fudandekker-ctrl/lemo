@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
+  runtime_filter_contract
   physical_optimizer log_record
   shuffle_io_measurement worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract
   catalog catalog_gc catalog_service cluster_membership_scale cluster_registry
@@ -13,6 +14,7 @@ cspark_label_tests(resource_1
   transport_endpoint_reuse transport_rpc worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  native_runtime_filter
   native_join_choice_audit
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution

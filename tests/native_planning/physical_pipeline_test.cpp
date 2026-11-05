@@ -2806,6 +2806,7 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 #include "pipeline_errors_execution.hpp"
 #include "window_limit_contracts.hpp"
 #include "join_choice_audit.hpp"
+#include "runtime_filter_contracts.hpp"
 
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
@@ -2863,7 +2864,7 @@ int main(int argc,char **argv) {
         if((argc==2 && std::string(argv[1])=="--optimizations-only") ||
             (argc==3 && std::string(argv[1])=="--optimization-group")) {
             const std::string group=argc==3 ? argv[2] : "pipelines";
-            if(group!="reuse" && group!="adaptive" && group!="adaptive-skew" && group!="pipelines")
+            if(group!="runtime-filter" && group!="reuse" && group!="adaptive" && group!="adaptive-skew" && group!="pipelines")
                 throw std::invalid_argument("unknown optimization group");
             auto empty=TableDefinition({},schema);empty.empty_source=true;
             tables.emplace("empty",empty);
@@ -2873,7 +2874,9 @@ int main(int argc,char **argv) {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
                 WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");
                 first.start();second.start();
-                if(group=="reuse") {
+                if(group=="runtime-filter") {
+                    verify_runtime_filter(tables,root,first,second,db,left,right);
+                } else if(group=="reuse") {
                     verify_exchange_reuse_execution(tables,root,first,second,db,left);
                     verify_hash_partition_reuse(tables,root,first,second,db,left);
                     verify_broadcast_hash_retention(tables,root,first,second,db,left);

@@ -3,6 +3,9 @@
 #include "cspark/native_planning/physical.hpp"
 #include <stdexcept>
 #include "cspark/master/adaptive_compilation.hpp"
+#include "cspark/runtime_filter/program.hpp"
+#include "cspark/native_planning/filter_proof.hpp"
+#include "cspark/optimizer/runtime_filter.hpp"
 
 namespace cspark {
 namespace {
@@ -66,10 +69,22 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
         encoded.checked=make_task_computation_base(encoded.fragment);
         return encoded;
     };
+    const auto filter=options.optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
+    ExecutionPreparationFactory preparation_factory;
+    if(filter!=options.optimizer.rules.end() && filter->second) {
+        physical::RuntimeFilterOptions policy;policy.enabled=true;
+        const auto candidates=physical::select_runtime_filters(prepared.plan(),[&](const auto &node,auto value) {
+            return native_scan_filter_path_proven(*session,node,value);
+        },policy);
+        std::vector<runtime_filter::SourceBinding> sources;
+        for(const auto &source:session->source_bindings())sources.push_back({source.source,source.proxy,source.output_to_source_column});
+        preparation_factory=runtime_filter::compile_preparation(prepared.plan(),lowered,candidates,sources);
+    }
     auto context = prepare_adaptive_physical_plan(
         std::make_shared<physical::PreparedPhysicalPlan>(std::move(prepared)),
         lowered, requests, std::move(callbacks));
-    CompiledQuery result(std::move(lowered.execution));result.validation=std::move(lowered.validation);result.adaptive=std::move(context);return result;
+    CompiledQuery result(std::move(lowered.execution));result.validation=std::move(lowered.validation);result.adaptive=std::move(context);
+    result.preparation=std::move(preparation_factory);return result;
 }
 } // namespace
 NativePlanningOptions native_entry_options(JoinStrategy strategy,

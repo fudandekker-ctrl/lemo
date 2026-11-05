@@ -18,9 +18,9 @@ class NetworkClient : public RpcClient {
     friend class NetworkSchedulerBackend;
     std::future<int> submit_registered_async(const std::string &incarnation,
         const std::string &registration, uint32_t task_protocol, const RemoteTask &task,
-        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed);
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, uint32_t scan_preparation_protocol = 0);
     std::future<int> start_submit_async(const std::string &incarnation, const RemoteTask &task,
-        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe);
+        std::function<std::shared_ptr<void>()> acquire, std::function<void()> completed, bool probe, bool scan_preparation = true);
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
     WorkerCapacity capacity(const std::string &incarnation);

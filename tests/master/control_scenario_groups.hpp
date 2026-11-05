@@ -7,6 +7,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         cancelled_pipeline_preparation();
     }
     else if (group == "scheduling") {
+        optional_preparation_contract();
         scheduling_cycle(root / "cycle");
         offer_batch_contract();
         capability_snapshot_query(root / "capability-snapshot");
@@ -47,6 +48,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         indexed_status_queries(root / "indexed-status");
     }
     else if (group == "recovery") {
+        dag_scheduling(root / "optional-preparation",RecoveryScenario::None,true);
         for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
             RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
             RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand,RecoveryScenario::SharedOutputLoss})

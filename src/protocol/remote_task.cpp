@@ -58,6 +58,7 @@ namespace {
 // TaskSpec is checked by its encoder/decoder. Validate only RemoteTask's own
 // envelope here; decoding must not serialize the checked computation again.
 void validate_remote_envelope(const RemoteTask &task) {
+    validate_scan_key_domains(task.scan_keys, task.spec);
     require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
     const auto key = remote_task_key(task.spec.identity);
     for (const auto &port : task.spec.output_ports) {
@@ -136,13 +137,14 @@ std::string encode_remote_task(const RemoteTask &task) {
     const auto spec = encode_task_spec(task.spec);
     validate_remote_envelope(task);
     std::ostringstream out;
-    const bool objects_v9 = !task.broadcasts.empty();
-    const bool objects_v10=std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();});
+    const bool scan_v11 = !task.scan_keys.empty();
+    const bool objects_v9 = scan_v11 || !task.broadcasts.empty();
+    const bool objects_v10=scan_v11 || std::any_of(task.broadcasts.begin(),task.broadcasts.end(),[](const auto &object){return !object.empty_blocks.empty();});
     const bool verified = objects_v9 || !task.input_sha256.empty();
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
+    out << "CSPARK_REMOTE " << (scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n' << std::quoted(spec) << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
@@ -186,13 +188,14 @@ std::string encode_remote_task(const RemoteTask &task) {
             }
         }
     }
+    if(scan_v11) out << "scan_keys " << std::quoted(encode_scan_key_domains(task.scan_keys)) << '\n';
     return out.str();
 }
 
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");
@@ -208,7 +211,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(kind == "file" && task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "invalid file marker");
         } else require(task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "object input requires remote v2");
         RemoteFile file;
-        if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")) {
+        if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) {
             std::string origin; in >> origin;
             require(origin == "exchange" || origin == "unknown", "retired or invalid input origin");
             file.origin = origin == "exchange" ? InputOrigin::ExchangeOutput : InputOrigin::Unknown;
@@ -223,13 +226,13 @@ RemoteTask decode_remote_task(const std::string &text) {
         if (!fallback.empty()) file.fallback = Endpoint::parse(fallback);
         task.files.push_back(std::move(file));
     }
-    if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")) {
+    if (version == "4" || version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) {
         std::string marker, flag; in >> marker >> flag;
         require(marker == "has_publication" && flag == "0", "retired or invalid publication flag");
     }
-    if (version == "5" || version == "7" || (version == "8" || version == "9" || version == "10")) {
+    if (version == "5" || version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) {
         std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
-        task.registration = quoted(in); require(((version == "7" || (version == "8" || version == "9" || version == "10")) && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
+        task.registration = quoted(in); require(((version == "7" || (version == "8" || version == "9" || (version == "10" || version == "11"))) && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
     }
     if (version == "7") {
         std::string marker, size; in >> marker >> size;
@@ -241,7 +244,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(task.broadcast_inputs.emplace(value, quoted(in)).second, "duplicate broadcast index");
         }
     }
-    if ((version == "8" || version == "9" || version == "10")) {
+    if ((version == "8" || version == "9" || (version == "10" || version == "11"))) {
         for (const auto &marker : {"input_sha256", "cache_inputs"}) {
             std::string name, count; require(bool(in >> name >> count) && name == marker, "missing input digest map");
             auto &values = name == "input_sha256" ? task.input_sha256 : task.broadcast_inputs;
@@ -257,10 +260,10 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(task.files[i].origin!=InputOrigin::ExchangeOutput || task.input_sha256.count(static_cast<uint32_t>(i)),
                 "selected Exchange input lacks digest");
     } else task.input_sha256 = task.broadcast_inputs;
-    if(version=="9" || version=="10") {
+    if(version=="9" || version=="10" || version=="11") {
         const auto number=[&](uint64_t maximum) {std::string n;require(bool(in>>n),"missing broadcast field");return integer(n,maximum);};
         std::string marker;require(bool(in>>marker) && marker=="broadcast_objects","missing broadcast objects");
-        const auto count=number(128);require(count>0,"empty broadcast objects");
+        const auto count=number(128);require(count>0 || version=="11","empty broadcast objects");
         for(uint64_t i=0;i<count;++i) {
             BroadcastObject object;object.id=quoted(in);object.version=quoted(in);object.port=number(UINT32_MAX);
             for(uint64_t n=number(10000);n;--n) {
@@ -272,7 +275,7 @@ RemoteTask decode_remote_task(const std::string &text) {
                 b.producer.task_id=number(UINT32_MAX);b.producer.attempt_id=number(UINT32_MAX);b.incarnation=quoted(in);
                 b.port=number(UINT32_MAX);b.partition=number(UINT32_MAX);object.blocks.push_back(std::move(b));
             }
-            if(version=="10")for(uint64_t n=number(10000);n;--n) {
+            if(version=="10" || version=="11")for(uint64_t n=number(10000);n;--n) {
                 BroadcastBlock b;b.input=number(UINT32_MAX);b.producer.query_id=quoted(in);b.producer.stage_id=number(UINT32_MAX);
                 b.producer.task_id=number(UINT32_MAX);b.producer.attempt_id=number(UINT32_MAX);b.incarnation=quoted(in);
                 b.port=number(UINT32_MAX);b.partition=number(UINT32_MAX);object.empty_blocks.push_back(std::move(b));
@@ -280,6 +283,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             task.broadcasts.push_back(std::move(object));
         }
     }
+    if(version=="11") { require(bool(in >> name) && name=="scan_keys", "missing scan keys"); task.scan_keys=decode_scan_key_domains(quoted(in)); }
     finish(in);
     validate_remote_envelope(task);
     return task;

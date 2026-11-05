@@ -541,16 +541,20 @@ int main(int argc,char **argv) {
             worker.set_cluster_registration(lease);registry.heartbeat(stable,old_incarnation,lease);
             check(lease==registry.register_worker(stable,old_incarnation,worker.endpoint()),"registration retry changed generation");
             const auto inventory=NetworkClient(worker.endpoint()).inventory(old_incarnation);
+            check(inventory.scan_preparation_protocol==1,"Worker lost optional scan preparation capability");
             check(inventory.snapshot_sequence>0 && inventory.slots==2 && inventory.task_protocol==60 && inventory.remote_protocol==10 && inventory.threads>0 && inventory.memory_bytes>0,"invalid resources");
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
+            check(node.scan_preparation_protocol==inventory.scan_preparation_protocol,"registry discovery lost optional scan capability");
             uint64_t capability_revision = 0;
             const auto capability_snapshot = hooks.membership_snapshot(capability_revision);
             check(capability_snapshot && capability_snapshot->at(0).worker.task_protocol == inventory.task_protocol,
                 "registry membership snapshot lost Task capability");
             NetworkSchedulerBackend managed_backend(500,hooks);
             managed_backend.initialize();
+            check(managed_backend.workers().at(0).descriptor().scan_preparation_protocol==inventory.scan_preparation_protocol,
+                "managed backend lost optional scan capability");
             check(managed_backend.workers().at(0).descriptor().task_protocol == inventory.task_protocol,
                 "managed backend lost membership Task capability");
             rejects([&] { NetworkSchedulerBackend unregistered(500, {}); unregistered.initialize(); });
