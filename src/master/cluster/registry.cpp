@@ -25,13 +25,15 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
     require(inventory.worker_id==id && inventory.duckdb_version=="v2.0.0" && inventory.task_protocol>=5 && inventory.task_protocol<=74 && inventory.remote_protocol==10 &&
         inventory.hash_semantics=="duckdb_hash_2_0_0", "incompatible Worker identity/protocol/DuckDB/hash");
 }
-void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
+void require_same_capabilities(const WorkerInventory &old, const WorkerInventory &next) {
     require(old.registration_protocol==next.registration_protocol,"Worker registration capability changed within incarnation");
     require(old.task_protocol==next.task_protocol && old.remote_protocol==next.remote_protocol &&
         old.scan_preparation_protocol==next.scan_preparation_protocol,
         "Worker computation capability changed within incarnation");
     require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
     require(old.task_status_protocol==next.task_status_protocol,"Worker task status capability changed within incarnation");
+}
+void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
     const bool same = old.slots==next.slots && old.threads==next.threads && old.memory_bytes==next.memory_bytes &&
         old.resource_config==next.resource_config;
     require(next.resource_revision>=old.resource_revision &&
@@ -228,6 +230,7 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     if (!record.member.worker.registration.empty() && record.member.state!="lost" &&
         record.member.worker.incarnation==incarnation) {
         require(record.member.worker.endpoint.str()==endpoint.str(),"same incarnation changed endpoint");
+        require_same_capabilities(record.member.inventory,inventory);
         resource_update(record.member.inventory,inventory);
     } else {
         registration_changed=true;
@@ -277,8 +280,9 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     std::lock_guard<std::mutex> lock(mutex_); expire_locked();
     auto *record=find_locked(worker);
     require(record && record->member.state!="lost","membership changed during heartbeat");
-    resource_update(record->member.inventory,inventory);
+    require_same_capabilities(record->member.inventory,inventory);
     if (stale_inventory(record->member.inventory, inventory)) { renew_locked(*record); return; }
+    resource_update(record->member.inventory,inventory);
     const std::string state=member_state(record->draining,inventory,record->member.worker.registration);
     const bool changed=record->member.worker.slots!=inventory.slots || record->member.state!=state;
     if (changed) ++membership_revision_;
@@ -296,8 +300,9 @@ bool ClusterRegistry::heartbeat_report(const std::string &id,const std::string &
     if (found==records_.end() || found->second.member.state=="lost" ||
         found->second.member.worker.incarnation!=incarnation || found->second.member.worker.registration!=registration) return false;
     auto &record=found->second;
-    resource_update(record.member.inventory,inventory);
+    require_same_capabilities(record.member.inventory,inventory);
     if (stale_inventory(record.member.inventory, inventory)) { renew_locked(record); return true; }
+    resource_update(record.member.inventory,inventory);
     const std::string state=member_state(record.draining,inventory,record.member.worker.registration);
     const bool changed=record.member.worker.slots!=inventory.slots || record.member.state!=state;
     if (changed) ++membership_revision_;

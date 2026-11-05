@@ -109,7 +109,8 @@ flowchart LR
 
 #### 重入准备与旧代次回收
 
-匹配构建的托管 Worker 声明 registration_protocol=1。注册反向核验建立成员关系后，Registry 将尚未安装当前 token 或尚未排空旧工作的成员标为 reconciling；它保持租约及成员身份，不提供 offers。drain 策略、资源配置 ready 和注册 ready 独立，只有三者共同允许且容量足够时才派发。有效但不可派发不是输出丢失。准备完成报告必须绑定当前 incarnation/registration，并遵守 inventory 观察序号；旧 token 的 ready 或旧快照不能打开新成员的准入。
+<a id="resource-report-reordering"></a>
+匹配构建的托管 Worker 声明 registration_protocol=1。注册反向核验建立成员关系后，Registry 将尚未安装当前 token 或尚未排空旧工作的成员标为 reconciling；它保持租约及成员身份，不提供 offers。drain 策略、资源配置 ready 和注册 ready 独立，只有三者共同允许且容量足够时才派发。有效但不可派发不是输出丢失。准备完成报告必须绑定当前 incarnation/registration，并遵守 [inventory 观察序号与资源版本校验顺序](../reference/protocols/cluster.md#inventory-observation-order)；旧 token 的 ready 或旧快照不能打开新成员的准入。
 
 Worker 安装新注册时先围栏旧 Submit，按 registration 撤销旧 queued/running/terminal 普通任务，再由 Worker 后台排空和清理；不将旧任务接管到新注册，不使用 Query 关闭围栏清理 registration。同 Query 可在新注册使用新的 Attempt，独立结果租约、表提交及恢复证据不受这项清理授权影响。完整退出与失败重试见[Worker 重入合同](worker.md#registration-reentry)。
 
@@ -131,7 +132,6 @@ Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由
 | 万级端点下的 channel 复用 | channel 缓存默认 128 项；超过容量后淘汰可能导致重复建连。扩大容量后，当前淘汰用 min_element 在线性扫描期间持有全局缓存锁 | 实际访问端点数、命中/重建频率，以及不同容量下的内存、FD 和锁开销；容量值不能直接当成 socket 数 |
 | 生命周期突发处理余量 | master 放大普通控制池，但心跳/状态通知等生命周期池仍使用默认独立预算；注册核验另有限额。普通控制池容量不代表续租吞吐 | 同时恢复和状态通知突发下的限流次数、重试分布与成员误失联情况；核对 CPU、线程和队列是否足够 |
 | 退休成员的真实持有 | 控制线程安全点只回收失效交接完成且无 Task/future 持有的节点；尚未完成的操作仍保留旧项 | 当前 gRPC 下长查询、多在途操作和反复重入的持有数量、排空时间及内存；聚焦测试不等于万机长期容量证明 |
-| <a id="resource-report-reordering"></a>资源升级与旧报告重叠（静态风险；待核实） | `3416356d` 静态核对：`ClusterRegistry::heartbeat/heartbeat_report` 在 `stale_inventory` 前先执行 `resource_update`，小于当前 resource_revision 的报告会被拒绝，不能进入旧快照忽略/续租分支；QueryService 仍同时公开拉取式 Heartbeat 与上报式 HeartbeatReport。若受支持调用者重叠发送，升级前报告迟到可能被当作心跳失败；并发合法性及实际失联影响尚未闭合。正常 `WorkerRegistration` 只允许一个在途注册/报告且只使用 HeartbeatReport，是重要反证 | 先确定兼容 Heartbeat 的受支持消费者及是否允许重叠，再核对资源升级后的旧报告应拒绝还是忽略。`registry_test` 覆盖旧 snapshot 不恢复 readiness 和在线升级，但未见跨 resource_revision 的迟到断言；本次未运行。不要因缺断言直接判缺陷或修改校验顺序 |
 | 当前传输的规模证明缺口 | 历史两机 12000 模拟成员结果使用旧传输；逻辑成员测试不建立同等数量的连接，membership_wire 仅为小规模 gRPC 协议交互 | 匹配当前制品的 gRPC 分级加入、稳态、过期重入与重连风暴证据；再按实际目标补业务负载和长期观察 |
 
 验证分别报告逻辑成员、真实协议模拟 Worker、真实 Worker 进程和物理多机业务查询；既有依据与验证边界见[证据索引](#master-evidence)，不能拼接为当前 gRPC 万机生产容量结论。

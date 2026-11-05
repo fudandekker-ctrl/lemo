@@ -38,7 +38,6 @@
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
 | Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
 | 小 TaskSet 放置偏向 | [master 调度](../design/master.md#placement-bias) |
-| 资源升级与旧报告重叠 | [集群报告](../design/master.md#resource-report-reordering) |
 | 调度等待诊断与本地额度 | [master 调度](../design/master.md#scheduling-wait-diagnostics) |
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |
 | 多查询候选重建成本 | [master 调度](../design/master.md#offer-candidate-rebuild) |

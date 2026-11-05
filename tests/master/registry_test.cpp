@@ -28,6 +28,51 @@ namespace fs=std::filesystem;
 using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
+void stale_resource_inventory(const fs::path &root) {
+    WorkerInventory old;
+    old.worker_id="ordered-resource-worker";old.duckdb_version="v2.0.0";
+    old.hash_semantics="duckdb_hash_2_0_0";old.resource_revision=1;old.snapshot_sequence=10;
+    old.slots=old.resource_config.slots;old.threads=old.resource_config.threads;
+    old.memory_bytes=old.resource_config.memory_bytes;
+    NetworkServer source({"127.0.0.1",0},"127.0.0.1",root);
+    class InventoryFixture final : public wire::Worker::CallbackService {
+        NetworkServer &server_;const WorkerInventory &inventory_;
+    public:
+        InventoryFixture(NetworkServer &server,const WorkerInventory &inventory):server_(server),inventory_(inventory) {server.add_service(this);}
+        ~InventoryFixture() {server_.stop();server_.join();}
+        grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
+            const wire::WorkerSession *request,wire::WorkerInventory *response) override {
+            return server_.dispatch(context,[this,request,response] {
+                check(request->incarnation()==server_.incarnation(),"wrong inventory incarnation");
+                *response=protobuf::to_wire(inventory_);
+            });
+        }
+    } fixture(source,old);
+    source.start();
+    for(const bool reverse : {false,true}) {
+        ClusterRegistry registry(60000,1000);
+        const auto registration=registry.register_worker(old.worker_id,source.incarnation(),source.endpoint());
+        auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
+        const TaskIdentity task{"ordered-resources",0,0,0};
+        check(hooks.reserve(node,task),"ordered resource fixture could not reserve");
+        auto newer=old;newer.snapshot_sequence=20;newer.resource_revision=2;
+        ++newer.slots;newer.resource_config.slots=newer.slots;newer.resource_ready=false;
+        newer.active_attempts={remote_task_key(task)};
+        check(registry.heartbeat_report(old.worker_id,source.incarnation(),registration,newer),"new resource report rejected");
+        uint64_t revision=0;check(bool(hooks.membership_snapshot(revision)),"resource snapshot unavailable");
+        if(reverse)registry.heartbeat(old.worker_id,source.incarnation(),registration);
+        else check(registry.heartbeat_report(old.worker_id,source.incarnation(),registration,old),"old resource report rejected");
+        const auto member=registry.members().at(0);
+        check(member.inventory.snapshot_sequence==20 && member.inventory.resource_revision==2 &&
+            member.worker.slots==newer.slots && member.state=="updating" && member.reserved==1 && member.occupied==1 &&
+            !hooks.membership_snapshot(revision),"stale resources changed current capacity, readiness or reservations");
+        auto invalid=old;invalid.snapshot_sequence=21;
+        rejects([&] {registry.heartbeat_report(old.worker_id,source.incarnation(),registration,invalid);});
+        auto incompatible=old;--incompatible.task_protocol;
+        rejects([&] {registry.heartbeat_report(old.worker_id,source.incarnation(),registration,incompatible);});
+    }
+    source.stop();source.join();
+}
 void reported_membership(const fs::path &root) {
     const auto previous_failure_limit=std::getenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES");
     const std::optional<std::string> previous_limit=previous_failure_limit ? std::optional<std::string>{previous_failure_limit} : std::nullopt;
@@ -79,6 +124,9 @@ void reported_membership(const fs::path &root) {
         check(node.registration==registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint()),"duplicate registration changed lease");
         auto inventory=worker.inventory_value();
         auto broken=inventory;broken.resource_revision=0;
+        // A malformed newer observation must fail; older resource versions are
+        // deliberately ignored under the observation-order contract.
+        broken.snapshot_sequence=UINT64_MAX;
         rejects([&]{registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,broken);});
         registry.drain(worker.worker_id(),true);
         check(registry.heartbeat_report(worker.worker_id(),worker.incarnation(),node.registration,inventory) && registry.members()[0].state=="draining",
@@ -485,6 +533,7 @@ int main(int argc,char **argv) {
         cleanup_isolation(root/"cleanup");
         worker_status_outbox(root/"status-outbox");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
+        stale_resource_inventory(root/"stale-resource-inventory");
         registration_cleanup(root/"reentry-cleanup");
         completed_capacity();
         concurrent_registration(root/"registration-race");
