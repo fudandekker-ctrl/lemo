@@ -219,13 +219,15 @@ struct ParquetOutputWriter::Impl {
             const auto values = d::FlatVector::GetData<d::hash_t>(hashes);
             splitter->split_hashes(values, count);
         }
+        // Slice rebinds each column from the original batch. Both native sinks
+        // consume/copy it during write, so only the empty wrapper is reused.
+        d::DataChunk selected;
+        selected.InitializeEmpty(chunk.GetTypes());
         for (auto index : splitter->active_partitions()) {
             check_stopped();
             const auto rows = splitter->selection(index);
             if (!rows.count) continue;
             d::SelectionVector selection(rows.rows, rows.count);
-            d::DataChunk selected;
-            selected.InitializeEmpty(chunk.GetTypes());
             selected.Slice(chunk, selection, rows.count);
             write(index, selected);
         }

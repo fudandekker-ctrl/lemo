@@ -37,7 +37,6 @@
 | Stage 输出验收 Task 查找成本 | [master 输出交接](../design/master.md#selected-output-task-lookup) |
 | 远端结果发布前串行租约 RPC | [master 结果交付](../design/master.md#remote-result-prepublication-rpcs) |
 | Task 输入预取线程创建成本 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
-| Shuffle 活跃桶切片包装构造 | [Shuffle Writer](../design/distributed-execution.md#shuffle-bucket-chunk-wrapper-cost) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | 输出发布与执行退出的跨层清理 | [Worker](../design/worker.md#publication-cleanup-evidence) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |

@@ -480,12 +480,13 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 - 最小下一步：通过正式 runner 固定输入字节和正确结果，对单远端小块连续短 Task 与多输入 Task 分别观测创建次数、准备时间、CPU 和端到端时间，区分预取收益与创建回收成本；再决定是否值得复用执行资源。已读 execution_shuffle_contracts 的多输入完成、失败身份与摘要校验断言，未运行，无短 Task 吞吐或线程成本证据；本项不授权线程池实现或变更许可/取消合同。
 
 <a id="shuffle-bucket-chunk-wrapper-cost"></a>
-## Shuffle 活跃桶切片的包装构造成本
+## Shuffle 活跃桶切片的批次内包装复用
 
-- 分类：静态风险（性能/资源）；状态：重复类型列表和切片包装构造已静态确认，性能影响尚未测量；基线 `15436957`，主 owner 为 Shuffle Writer 批次切桶。
-- 生产链路：Worker fragment 将原生批次交给 DuckDBShuffleWriter，再进入 [ParquetOutputWriter::append](../../src/executor/output_writer.cpp) 的活跃桶循环；每个非空桶重新调用 chunk.GetTypes、DataChunk::InitializeEmpty 和 Slice 后写入并销毁包装。第 i 批活跃非空桶数为 A_i 时调用次数为其总和；Hash/Range、Immediate/Buffered 共同经过此循环，空输入与无分桶 Single 分支不适用。
-- 固定依赖依据：实际读取 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 的 DuckDB v2.0.0 源包中 `src/common/types/data_chunk.cpp::GetTypes/InitializeEmpty`：前者逐列生成类型 vector，后者逐列构造空 Vector 包装。不是每桶分配列 payload；Slice 使用原生 selection，不据此推断逐值复制。仅遍历活跃桶、splitter 索引工作区已复用，不能报告为全桶扫描或索引未复用。
-- 最小下一步：先核对 Slice 和各 sink 的引用保留生命周期，再用正式 runner 固定输入行数/字节、Schema、模式和结果，改变活跃桶分布，观察包装调用、分配/CPU 及端到端时间；不以桶数或对象次数独自证明收益，不直接实施覆盖式包装复用。已读 partitioned_output 的类型/NULL/袋语义、倾斜、spill/取消与 Range 断言，未运行；现有 legacy/direct 对比并非隔离本项，不能作为本项收益证明。
+`ParquetOutputWriter::append` 对非空、需要分桶的输入，在活跃桶循环之前取得一次类型列表并初始化一个空 `DataChunk` 包装；每个桶仍通过 `Slice(original_chunk, selection, count)` 从原批次重新绑定全部列和行数，不在前一桶切片上继续切片。复用仅限当前 append，跨批次仍重新创建包装；空输入及 Single 原路径保持。Hash/直接 Range、Immediate/Buffered 共用此循环，不改路由或 Task 协议。
+
+实际读取固定 DuckDB **v2.0.0** 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `data_chunk.cpp::InitializeEmpty/GetTypes/Slice`、`vector.cpp::Reference/Slice`、`parquet_extension.cpp::ParquetWriteSink` 和 `column_data_collection.cpp::Append`：Slice 从原列重新引用并建立 selection；Immediate sink 与 Buffered 集合均通过原生 collection 追加函数保存数据，不持有调用方 DataChunk 指针。对照 `test_cpp_api_column_data_collection.cpp` 的临时 chunk 多次 Append 与 round-trip 断言。采用既有原生切片与集合所有权，不增加数据编码、计算或 spill 机制；未运行上游套件。
+
+`partitioned_output_slices` 用多批次的反向 dictionary 输入，验证两种路由及两种写出模式下每桶完整袋结果（长文本、NULL、DECIMAL、UBIGINT、BLOB），涵盖原输入包装在 append 后释放。完整 `partitioned_output` 同时保留 spill、拒绝 spill、取消、Range 空桶、容器和指纹合同。循环外只减少项目侧重复类型列表与空包装构造，原生 Slice、sink 和 Buffered collection 的必要工作保持；未测量分配、CPU、写出或端到端收益。
 
 ## 通用 RPC 连接生命周期
 

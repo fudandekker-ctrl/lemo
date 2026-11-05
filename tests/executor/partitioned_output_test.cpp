@@ -1,6 +1,7 @@
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <algorithm>
+#include <duckdb/common/types/data_chunk.hpp>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -225,21 +226,61 @@ void composite_hash(const fs::path &root) {
         require(rows==4096 && nonempty==17,"constant first key collapsed tuple distribution or lost rows");
     }
 }
-int main() {
+void slice_wrapper_contract(const fs::path &root) {
+    DuckDBExecutor executor((root/"slice-temp").string());
+    executor.query("CREATE TABLE slice_input AS SELECT "+fields("i")+" FROM range(4103) t(i)");
+    const std::string source="SELECT id,(id%3)::BIGINT k,s,d,u,b FROM slice_input";
+    for(bool direct:{false,true}) for(auto mode:{PartitionWriteMode::Immediate,PartitionWriteMode::Buffered}) {
+        const auto directory=root/(std::string(direct?"slice-range-":"slice-hash-")+
+            (mode==PartitionWriteMode::Immediate?"immediate":"buffered"));
+        fs::create_directory(directory);std::vector<fs::path> files;
+        for(unsigned i=0;i<5;++i)files.push_back(directory/(std::to_string(i)+".parquet"));
+        ParquetOutputWriter writer(executor,schema,files,1,false,direct,mode);
+        unsigned batches=0;
+        executor.query(source,[&](duckdb_data_chunk handle) {
+            auto &input=*reinterpret_cast<duckdb::DataChunk *>(handle);
+            duckdb::SelectionVector reverse(input.size());
+            for(duckdb::idx_t i=0;i<input.size();++i)reverse.set_index(i,input.size()-1-i);
+            duckdb::DataChunk dictionary;dictionary.InitializeEmpty(input.GetTypes());
+            dictionary.Slice(input,reverse,input.size());
+            require(dictionary.data[0].GetVectorType()==duckdb::VectorType::DICTIONARY_VECTOR,
+                "slice fixture did not exercise dictionary input");
+            writer.append(reinterpret_cast<duckdb_data_chunk>(&dictionary));++batches;return true;
+        });
+        const auto output=writer.finish();uint64_t rows=0;unsigned nonempty=0;
+        for(unsigned i=0;i<5;++i) {
+            rows+=output[i].rows;nonempty+=output[i].rows!=0;
+            const auto route=direct?"k":"hash(k)%5";
+            const auto expected="SELECT * FROM ("+source+") t WHERE "+route+"="+std::to_string(i);
+            const auto actual="SELECT * FROM read_parquet("+sql_string(files[i].string())+")";
+            require(executor.query("WITH a AS MATERIALIZED ("+actual+"),e AS MATERIALIZED ("+expected+") "
+                "(SELECT * FROM a EXCEPT ALL SELECT * FROM e) UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)").rows==0,
+                "reused bucket wrapper changed rows, NULLs, payloads or routing");
+        }
+        require(batches>=2 && rows==4103 && nonempty>=2,"slice fixture did not cover multiple batches and buckets");
+    }
+}
+int main(int argc,char **argv) {
+    if(argc>2 || (argc==2 && std::string(argv[1])!="--slices-only"))return 2;
+    const bool slices_only=argc==2;
+
     const auto root=fs::temp_directory_path()/("cspark-partitioned-output-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"buffer test root exists");
-        run_case(root,"in-memory",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,false);
-        run_case(root,"spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false);
-        run_case(root,"skew-stream",131072,32ULL*1024*1024,256ULL*1024*1024,false,false,false,true);
-        run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
-        run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
-        run_case(root,"container-stream",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
-        run_case(root,"container-cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true,false,true);
-        range_and_failure(root);
-        composite_hash(root);
-        native_row_group_contract(root);
-        concurrent_fingerprints(root);
+        slice_wrapper_contract(root);
+        if(!slices_only) {
+            run_case(root,"in-memory",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,false);
+            run_case(root,"spill",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false);
+            run_case(root,"skew-stream",131072,32ULL*1024*1024,256ULL*1024*1024,false,false,false,true);
+            run_case(root,"spill-denied",131072,32ULL*1024*1024,0,false,true,false);
+            run_case(root,"cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true);
+            run_case(root,"container-stream",131072,32ULL*1024*1024,256ULL*1024*1024,true,false,false,false,true);
+            run_case(root,"container-cancel",8192,128ULL*1024*1024,256ULL*1024*1024,false,false,true,false,true);
+            range_and_failure(root);
+            composite_hash(root);
+            native_row_group_contract(root);
+            concurrent_fingerprints(root);
+        }
         fs::remove_all(root);
     }catch(const std::exception &error){std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
 }
