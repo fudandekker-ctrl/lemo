@@ -155,6 +155,7 @@ class Console:
             if self.closed.is_set():raise ValueError('Web 已停止')
             if sum(j['status'] in ('queued','planning','running') for j in self.jobs.values())>=8:
                 raise ValueError('等待中的 SQL 已达 8 条')
+            self.query_threads[:]=[thread for thread in self.query_threads if thread.is_alive()]
             identity=uuid.uuid4().hex;folder=self.root/identity;folder.mkdir()
             job={'id':identity,'sql':sql,'frontend':'pg','mode':mode,'partitions':partitions,'strategy':'shuffle',
                  'status':'queued','created_at':time.time(),'started_at':None,'finished_at':None,'error':'',

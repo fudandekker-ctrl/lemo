@@ -16,6 +16,71 @@ from server import Console
 
 
 class DiagnosticContracts(unittest.TestCase):
+    def query_console(self, directory):
+        console=Console.__new__(Console)
+        console.root=Path(directory);console.closed=threading.Event();console.lock=threading.RLock()
+        console.jobs={};console.query_threads=[];console.cancels={};console.config={}
+        console.gate=threading.Semaphore(2);console.pg=Mock()
+        console.pg.connect.return_value.query.return_value=[['plan']]
+        console.pg.connect.return_value.execute.return_value=[([{'name':'n'}],[['1']])]
+        console._associate=lambda job:None
+        return console
+
+    def test_completed_query_threads_do_not_accumulate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.query_console(directory)
+            for _ in range(24):
+                result=console.submit({'sql':'SELECT 1','mode':'execute'})
+                thread=console.query_threads[-1];thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
+                self.assertEqual(len(console.query_threads),1)
+                self.assertTrue(console.result_path(result['id']).is_file())
+            self.assertEqual(len(console.jobs),24)
+            self.assertEqual(len(list(console.root.glob('*/query.json'))),24)
+            self.assertEqual(len(list(console.root.glob('*/result.csv'))),24)
+
+    def test_thread_reaping_preserves_active_query_and_shutdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console=self.query_console(directory)
+            entered=threading.Event();release=threading.Event();finished=threading.Event()
+            run=console._run
+            def blocked(job):
+                if job['sql']=='SELECT 1 /* blocked */':
+                    entered.set();release.wait(5)
+                run(job)
+            console._run=blocked
+            console.sampler=threading.Thread(target=lambda:None);console.sampler.start()
+            closer=None;threads=[]
+            try:
+                result=console.submit({'sql':'SELECT 1 /* blocked */','mode':'explain'})
+                active=console.query_threads[-1];threads.append(active)
+                self.assertTrue(entered.wait(5))
+                console.submit({'sql':'SELECT 2','mode':'explain'})
+                completed=console.query_threads[-1];threads.append(completed);completed.join(timeout=5)
+                self.assertFalse(completed.is_alive())
+                console.submit({'sql':'SELECT 3','mode':'explain'})
+                newest=console.query_threads[-1];threads.append(newest);newest.join(timeout=5)
+                self.assertFalse(newest.is_alive())
+                self.assertIn(active,console.query_threads)
+                self.assertNotIn(completed,console.query_threads)
+                def close():
+                    console.close();finished.set()
+                closer=threading.Thread(target=close);closer.start()
+                self.assertTrue(console.closed.wait(5))
+                self.assertFalse(finished.wait(.05))
+                release.set();closer.join(timeout=5)
+                self.assertTrue(finished.is_set())
+                self.assertFalse(active.is_alive())
+                self.assertEqual(console.jobs[result['id']]['status'],'interrupted')
+                with self.assertRaisesRegex(ValueError,'Web 已停止'):
+                    console.submit({'sql':'SELECT 4','mode':'explain'})
+            finally:
+                release.set()
+                for thread in threads:thread.join(timeout=5)
+                if closer:closer.join(timeout=5)
+                console.sampler.join(timeout=5)
+
     def test_completion_waits_for_execution_association(self):
         for failed in (False,True):
             with self.subTest(failed=failed),tempfile.TemporaryDirectory() as directory:
