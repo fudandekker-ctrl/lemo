@@ -478,12 +478,13 @@ Observe 返回 observed_at_ms 和最多最近 16 个活跃、16 个已释放查�
 Sources 返回部署注入的 source/endpoint/table 映射，不读取文件、不 acquire 快照、不续租。Diagnostics 返回既有只读诊断内容。PG 的写入 operation ID 和结果 cursor ID 使用 backend PID 与随机数，查询 ID 取自 master 提交回复；控制台通过原生 PG 连接关联实际请求，不另行提交业务查询。
 
 <a id="remote-result-validation-copy"></a>
-## 远端结果校验的临时行构造成本
+## 远端结果的只读批次校验
 
-- 分类：静态风险（性能/资源）；状态：额外调用和文本复制成本已静态确认，性能影响尚未测量；基线 `3308e876`，主 owner 为结果批次消费交接。
-- 生产链路：[NetworkClient::read_result](../../../src/worker/client.cpp) 对 Worker 批次执行并丢弃 `protobuf::from_wire` 的结果；[RemoteCursor::fetch](../../../src/master/query/query_service.cpp) 转发后，[ResultCursor::fetch_batch_shared](../../../src/result/cursor.cpp) 的回调分支再次执行并丢弃相同构造型校验结果。[from_wire](../../../src/protocol/result_wire.cpp) 除检查批次尺寸、字节和行宽，还逐非 NULL 单元格复制文本并构造完整 owned rows。因此正常远端新批次在 master 两处产生临时行表示；工作量随批次数、单元格及非 NULL 文本字节增长。
-- 反证与限制：同序号重放直接返回缓存批次，不重新走这两处转换；本地文件游标不走该远端回调分支。两份临时行表示生命周期不重叠，不能声称峰值内存翻倍；短文本可能使用 SSO，不能声称每格都有堆分配。协议边界校验仍必需；RemoteCursor 为外层序号和 EOF 重写而复制 protobuf 是另一项有用途的操作，不由本项推定可删除。未确认结果错误、容量故障或端到端瓶颈。
-- 最小下一步：先明确各信任边界的拒绝规则及只读验证与 owned-row 解码职责，再用非空宽/长文本批次、非法尺寸/行宽/字节和序号重放核对语义；性能需独立测量。已读 result_batch 的协议拒绝断言与 result_cursor 的回调/重放断言，未运行；现有零行 EOF 回调断言不能证明非空批次的复制成本。
+Worker 网络回复与 master ResultCursor 回调两个边界都调用 `protobuf::validate_result_batch`：验证协商 limits、列数、行数、Protobuf 字节加32字节围栏、非 EOF 空批次及每行宽度。只读取已有 protobuf 的尺寸和行引用，不构造 `ResultRow`、不复制单元格文本。边界校验均保留；序号、公开列数、取消、EOF、失败保持和同序号共享重放仍由原游标路径负责。
+
+`protobuf::from_wire` 先复用同一校验，再为需要 owned rows 的消费者解码；PG gateway 继续使用该解码路径。NULL、空字符串、内嵌 NUL、Unicode 与未知 protobuf 字段的字节预算规则不变。RemoteCursor 用于外层序号/EOF 改写的 protobuf 副本仍保留，不由本改动推定可删除。
+
+实际读取固定 Protobuf **v31.1**（C++ runtime **6.31.1**）安装头 `repeated_ptr_field.h` 的 `size/Get/begin const`：只读迭代引用已拥有的元素；对照上游 `repeated_ptr_field_unittest.cc` 的 `SubscriptOperators` 和 `ConstReverseIteration`。这里仅拆分项目现有校验与 owned-row 解码，不迁移计算、传输、序列化或恢复机制，未运行上游套件。项目 `result_batch` 覆盖只读校验与解码的合法/非法批次及宽长文本，`result_cursor` 覆盖非空回调、NULL、共享重放与失败保持。未测量延迟、峰值内存或端到端性能收益。
 
 ## PG 私有函数权限元数据（Portal ABI 2）
 

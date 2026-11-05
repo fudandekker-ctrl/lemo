@@ -81,6 +81,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 排查 COUNT 证明时，`native_physical_boundaries` 在尚未修改生产证明的首轮运行中，于 `Distinct routing tuple width` 校验失败；该次包含临时 COUNT 复现调用，不能据此直接判定纯基线或最终制品的同入口状态。本次 COUNT 专项最终选择不覆盖整个 boundaries，该入口不能宣称已恢复。作为 L2 验证缺口保留，接收人待分配；最小下一步是对纯基线与当前原始 boundaries 入口做同条件对照，区分夹具和产品归属后再决定修复范围，不放宽路由宽度校验或跳过测试。
 
+`plan_service` 的规划取消控制夹具在并行回归中出现 QueryStatus 临时 `RESOURCE_EXHAUSTED`，同制品单独复核通过；不得据此宣称并行竞争已修复。`planning_cancellation_contract` 的状态轮询直接调用 RPC，尚未处理 `query_service.cpp` 中状态登记锁 `try_lock` 返回的合法 busy；该失败点在结果批次消费之前，与只读批次校验拆分分别判断。作为 L2 验证夹具缺口保留，接收人待分配；最小下一步是在原截止时间内按现有 busy 重试合同补足夹具，再核对并行状态轮询与取消终态，不改变生产锁策略、放宽超时或跳过断言。
+
 ## 1. 选择规则
 
 ### 基本原则
