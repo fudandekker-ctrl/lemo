@@ -1,4 +1,5 @@
 #include "service.hpp"
+#include "../../src/catalog/catalog_manager.hpp"
 #include "cspark/transport/server.hpp"
 #include <filesystem>
 #include <iostream>
@@ -22,10 +23,92 @@ namespace {
 void check(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
+// Only the test database schema is changed: the INSERT commits normally, then
+// the reload SELECT raises SQLite's integer-overflow error at a chosen row.
+void catalog_fault_sql(const fs::path &database, const std::string &statement) {
+    sqlite3 *db = nullptr;
+    check(sqlite3_open(database.c_str(), &db) == SQLITE_OK, "open catalog fault database");
+    const auto code = sqlite3_exec(db, statement.c_str(), nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    check(code == SQLITE_OK, "configure catalog reload fault");
+}
+void install_catalog_reload_fault(const fs::path &database, int fail_row) {
+    catalog_fault_sql(database,
+        "ALTER TABLE ice_catalogs RENAME TO catalog_rows;"
+        "CREATE TABLE reload_fault(enabled INTEGER); INSERT INTO reload_fault VALUES(0);"
+        "CREATE VIEW ice_catalogs AS SELECT id, CASE WHEN (SELECT enabled FROM reload_fault)=1 "
+        "AND rowid >= " + std::to_string(fail_row) +
+        " THEN abs(-9223372036854775808) ELSE name END AS name,configuration_version,managed "
+        "FROM catalog_rows ORDER BY rowid;"
+        "CREATE TRIGGER insert_catalog INSTEAD OF INSERT ON ice_catalogs BEGIN "
+        "INSERT INTO catalog_rows VALUES(NEW.id,NEW.name,NEW.configuration_version,NEW.managed);"
+        "UPDATE reload_fault SET enabled=1; END;");
+}
+void remove_catalog_reload_fault(const fs::path &database) {
+    catalog_fault_sql(database,
+        "DROP VIEW ice_catalogs; ALTER TABLE catalog_rows RENAME TO ice_catalogs; DROP TABLE reload_fault;");
+}
+template <class F> void rejects_catalog_cache(F fn) {
+    try { fn(); }
+    catch (const metadata::CatalogStorageError &) { return; }
+    throw std::runtime_error("invalid catalog cache remained usable");
+}
+void catalog_reload_contract(const fs::path &root) {
+    for (const int fail_row : {1, 2}) {
+        const auto database = root / (fail_row == 1 ? "first-row.db" : "second-row.db");
+        metadata::CatalogManager catalogs(database);
+        const auto original = catalogs.get("local");
+        catalogs.create("existing");
+        install_catalog_reload_fault(database, fail_row);
+        bool unknown = false;
+        try { catalogs.manage("create-new", "create-payload", "catalog-create", "new", "", {}); }
+        catch (const metadata::ManagementUnknown &) { unknown = true; }
+        check(unknown, "committed management reload fault was not reported");
+        rejects_catalog_cache([&] { catalogs.list(); });
+        rejects_catalog_cache([&] { catalogs.get("local"); });
+        rejects_catalog_cache([&] { catalogs.create("direct"); });
+        rejects_catalog_cache([&] { catalogs.manage("blocked", "blocked-payload", "catalog-create", "blocked", "", {}); });
+        check(!catalogs.manage("create-new", "different-payload", "catalog-create", "other", "", {}),
+              "conflicting receipt changed after reload failure");
+        remove_catalog_reload_fault(database);
+        // Removing the storage fault must not silently authorize a stale cache.
+        rejects_catalog_cache([&] { catalogs.list(); });
+        check(catalogs.manage("create-new", "create-payload", "catalog-create", "new", "", {}),
+              "original management replay did not recover");
+        check(catalogs.list().size() == 3 && catalogs.get("local").id == original.id &&
+              !catalogs.get("new").id.empty(), "replay lost committed catalogs or accepted blocked mutation");
+        const auto created = catalogs.get("new");
+        check(catalogs.manage("create-new", "create-payload", "catalog-create", "new", "", {}) &&
+              catalogs.get("new").id == created.id, "replay changed catalog identity");
+        metadata::CatalogManager restarted(database);
+        check(restarted.list().size() == 3 && restarted.get("new").id == created.id,
+              "restart did not preserve committed catalog");
+    }
+}
 template <class F> void rejects(MetadataErrorCode code, F fn) {
     try { fn(); }
     catch (const MetadataError &e) { check(e.code == code, e.what()); return; }
     throw std::runtime_error("request unexpectedly accepted");
+}
+void catalog_reload_rpc_contract(const fs::path &root) {
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+    service.install_rpc(server);
+    server.start();
+    MetadataClient client(server.endpoint());
+    const auto original = client.describe_catalog("local");
+    const auto database = root / "catalog.db";
+    install_catalog_reload_fault(database, 2);
+    rejects(MetadataErrorCode::Unknown, [&] { client.create_catalog("recovered", "create-recovered"); });
+    rejects(MetadataErrorCode::IO, [&] { client.list_catalogs(); });
+    rejects(MetadataErrorCode::IO, [&] { client.describe_catalog("local"); });
+    rejects(MetadataErrorCode::IO, [&] { client.create_catalog("blocked", "blocked-create"); });
+    rejects(MetadataErrorCode::Conflict, [&] { client.create_catalog("other", "create-recovered"); });
+    remove_catalog_reload_fault(database);
+    client.create_catalog("recovered", "create-recovered");
+    check(client.list_catalogs().size() == 2 && client.describe_catalog("local").id == original.id,
+          "RPC replay failed to restore catalog cache");
 }
 void sql(const fs::path &root, const std::string &statement) {
     sqlite3 *db = nullptr;
@@ -87,6 +170,8 @@ int main(int argc, char **argv) {
     try {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);
+        catalog_reload_contract(root);
+        catalog_reload_rpc_contract(root / "cache-rpc");
         const auto error_log=root/"cli-error.json";
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions,STDERR_FILENO,error_log.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);

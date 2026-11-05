@@ -65,30 +65,43 @@ CatalogManager::CatalogManager(std::filesystem::path p) : database_(std::move(p)
         create("local");
 }
 void CatalogManager::reload() {
-    by_id_.clear();
-    by_name_.clear();
+    // A durable mutation may already have committed. Retained old maps must not
+    // become readable again unless both indexes are completely reconstructed.
+    cache_valid_ = false;
+    decltype(by_id_) by_id;
+    decltype(by_name_) by_name;
     DB db(database_);
     Row rows(db, "SELECT id,name,configuration_version,managed FROM ice_catalogs");
     while (rows.next()) {
         CatalogObject c{rows.text(0), rows.text(1), sqlite3_column_int64(rows.s, 2),
                         sqlite3_column_int(rows.s, 3) != 0};
-        by_id_.emplace(c.id, c);
-        by_name_.emplace(c.name, c.id);
+        by_id.emplace(c.id, c);
+        by_name.emplace(c.name, c.id);
     }
+    by_id_.swap(by_id);
+    by_name_.swap(by_name);
+    cache_valid_ = true;
+}
+void CatalogManager::require_cache() const {
+    if (!cache_valid_)
+        throw CatalogStorageError("catalog registry cache unavailable; replay original management operation or restart");
 }
 CatalogObject CatalogManager::get(const std::string &name) const {
+    require_cache();
     auto i = by_name_.find(name);
     if (i == by_name_.end())
         throw std::out_of_range("catalog not registered");
     return by_id_.at(i->second);
 }
 std::vector<CatalogObject> CatalogManager::list() const {
+    require_cache();
     std::vector<CatalogObject> out;
     for (const auto &i : by_id_)
         out.push_back(i.second);
     return out;
 }
 CatalogObject CatalogManager::create(const std::string &name, bool managed) {
+    require_cache();
     valid(name);
     if (by_name_.count(name))
         throw std::runtime_error("catalog name exists");
@@ -183,6 +196,7 @@ bool CatalogManager::manage(const std::string &operation, const std::string &pay
                 return match;
             }
         }
+        require_cache();
         auto exists = [&](const char *sql, const std::string &id, bool with_ns = false) {
             Row row(db, sql); row.bind(1, id);
             if (with_ns) row.bind(2, ns);

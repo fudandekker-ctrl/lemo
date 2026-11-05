@@ -177,15 +177,11 @@ pin 机制封装在 TM 内部；来源适配只知道单表只读事务及返回
 
 管理变更的显式 operation ID 在服务 root 内全局唯一，与 TM 操作身份分离；规范化参数、目录变更和成功回执在同一 SQLite 事务提交。同身份同参数重放成功，不同参数报 Conflict；失败不留下成功回执，结果未知通过原身份重放确认。Namespace 属性整体替换，内部 exists 及影响存储位置的 location 禁止设置。最后一个 Catalog 禁止卸载，防止重启隐式重建。目录改名与卸载不得遗留 Namespace、表或事务证据；Namespace 删除不级联，存在表、读写历史证据时拒绝。
 
+目录索引重载先在临时 map 中完整构建 ID 与名称索引，完成后在现有服务锁内一起发布。重载失败后保留的旧 map 不再可读；描述、列举及依赖该索引的新管理动作明确报存储错误，不能将缓存缺项解释为目录不存在或把部分列表当作完整结果。管理已提交但重载失败仍报告结果未知；存储故障解除后，以原 operation 和原参数重放成功回执可重新加载完整索引，重启也从持久目录重建。不同参数仍报 Conflict，不以旧缓存确认已提交的新目录状态；不改变 SQLite 权威、持久回执或服务串行边界。
+
+索引构建方式对照 Doris `96abadcc8fd3887847b45ee3858e5e8e62907af8` 的 [CatalogMgr.gsonPostProcess](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/datasource/CatalogMgr.java) 及同版本 `CatalogMgrTest.testCatalogMgrPersist`：先构建两张临时索引，再替换 ID/名称映射；本项目使用 SQLite 与既有 operation 回执，并为提交后的重载失败增加缓存有效性检查，不移植 FE/Gson 或其恢复体系。`metadata_runtime` 的测试数据库以受控 SQLite 查询错误覆盖首行前/部分读取失败、无效缓存拒绝、原回执重放、身份保持及重启，并通过真实 Metadata RPC 核对 Unknown/IO/Conflict 与恢复行为；上游测试未执行。
+
 表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM 只读事务的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表删除/改名、Schema DDL、PG 自动发现、SQL DDL、GC 和 HA 留待后续。
-
-<a id="catalog-reload-failure-cache"></a>
-#### Catalog 重载失败后的缓存完整性
-
-- 分类：静态风险；状态：待核实；主 owner：目录管理契约。E1局部静态核查基线 `f44d239b`，影响为元信息可用性与错误解释；若合法目录暂时不可查询，条件影响可按S2评估，实际范围与持续时间待定。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
-- 机制依据：`catalog_manager.cpp::reload` 先清空 `by_id_`/`by_name_`，再打开SQLite并逐行向两张map填充。数据库读取或分配异常可留下空/部分索引；`manage` 提交后reload失败报告ManagementUnknown，但未标记索引无效。后续 `get/list` 直接读map，服务的 `execute` 只串行加锁，不在每次请求前重载，因此后续描述或列举可能将不完整缓存当成有效目录，表现为目录缺失或列表截断。
-- 反证：目录变更及管理回执先在SQLite事务中提交，不能据内存缓存失败认定持久元数据丢失；同operation同参数重放会再次reload，成功可恢复。服务锁排除了同进程普通请求并发读写map，风险限于失败后的可用状态，不是普通并发数据竞争。重启或后续成功重载也可能恢复。
-- 证据边界：已读 `metadata_runtime_test.cpp` 的改名保持ID/版本及管理回执重放断言，未执行；尚未验证reload中途故障、恢复前的新请求及管理动作，不能宣称必现错误或目录被删除。最小下一步为受控重载失败与原operation重放对照：若失败后仍只暴露完整一致目录或明确不可用，则削弱本风险；若合法目录被报不存在或静默漏列，则确认相应可用性/诊断缺陷。设计修复另议，不直接用旧缓存追认提交后的新目录事实。
 
 <a id="metadata-description-lock-blocking"></a>
 #### 慢目录描述持有服务共享锁

@@ -45,6 +45,8 @@ class CatalogManager {
     std::filesystem::path database_;
     std::map<std::string, CatalogObject> by_id_;
     std::map<std::string, std::string> by_name_;
+    bool cache_valid_ = false;
+    void require_cache() const;
     void reload();
 };
 } // namespace cspark::metadata
