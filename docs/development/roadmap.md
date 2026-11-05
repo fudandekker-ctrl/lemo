@@ -23,10 +23,10 @@
 
 | 问题与源码边界 | 尚需明确的设计 | 责任入口 |
 |---|---|---|
-| 来源版本与读取持有 | 已核对：版本值与持有分离；独立 Iceberg pin 持久且无过期，CLI 尽力释放，resident 按既有边界保守保留。已形成待讨论候选：绑定观察与执行持有分开、master 组合层拥有稳定获取身份、来源端关闭围栏、未知退出保守保留。接口兼容、服务级清理责任及跨重启核对入口仍待决定，自动租约不纳入该候选，详见[生命周期目标](../design/metadata.md#自动释放的目标与尚未闭合处) | [元信息固定读取](../design/metadata.md#固定读取与执行交接)、[frontend](../design/frontend.md) |
+| 来源版本与读取持有 | 已核对：版本值与持有分离；独立 Iceberg 读取事务的 pin 持久且无过期；管理 CLI 提供显式 commit/abort，resident 执行入口尚无自动收尾，按既有边界保守保留。已形成待讨论候选：绑定观察与执行持有分开、master 组合层拥有稳定获取身份、来源端关闭围栏、未知退出保守保留。接口兼容、服务级清理责任及跨重启核对入口仍待决定，自动租约不纳入该候选，详见[生命周期目标](../design/metadata.md#自动释放的目标与尚未闭合处) | [元信息固定读取](../design/metadata.md#固定读取与执行交接)、[frontend](../design/frontend.md) |
 | 分层计划与能力交接 | 已明确[规划准入关口](../design/data-description.md#规划阶段的准入与失败边界)：必须降低、关系改写、实际分区域及最终执行图分别校验。已补[能力交接](../design/data-description.md#计划执行与交付能力的交接)：严格成员匹配、内层版本、结果交付能力及状态通知分别核对；当前没有全查询能力预检或自动节点重选。跨层需求汇总、能力声明粒度及路由/降级仍待设计，不能宣称已有混部路由 | [数据分层](../design/data-description.md)、[集群协议](../reference/protocols/cluster.md) |
 | AQE 多对象安装 | 已明确候选快照、生命周期预检、输出/Stage/有效计划分步安装的可见性；安装异常终结查询，不继续派发半安装图。逐步失败注入及退出状态覆盖尚未验证，更强原子安装另作决策，不把串行调用等同事务 | [master 激活契约](../design/master.md#aqe-激活异常与独立快照契约) |
-| 跨层资源与等待 | 已补[资源获取与等待表](../design/worker.md#跨层资源获取与等待关系)，区分缓存回退、完整暂存等待、网络联合许可、计算/输出重叠和结果容量拒绝；明确成员域撤销不等于物理退出。候选输出/URI 旁路的预算覆盖、整条等待图与压力/取消验收仍有缺口，不能由局部限额推出整体活性 | [Worker](../design/worker.md)、[Shuffle](../design/distributed-execution.md)、[结果协议](../reference/protocols/frontend-master.md) |
+| 跨层资源与等待 | 已补[资源获取与等待表](../design/worker.md#跨层资源获取与等待关系)，区分缓存回退、有界磁盘窗口暂存等待、网络联合许可、计算/输出重叠和结果容量拒绝；明确成员域撤销不等于物理退出。候选输出/URI 旁路的预算覆盖、整条等待图与压力/取消验收仍有缺口，不能由局部限额推出整体活性 | [Worker](../design/worker.md)、[Shuffle](../design/distributed-execution.md)、[结果协议](../reference/protocols/frontend-master.md) |
 | 可信身份与配置演进 | 当前 PG ACL、入口 principal 白名单、成员代次与能力门禁分别检查。须明确受信任内部部署前提、各身份的核验者和撤权/配置变更生效边界；若扩展到不受信任部署或滚动混部，再单独设计认证、版本协商及对应验证 | [frontend](../design/frontend.md)、[传输契约](../reference/protocols/transport.md)、[成员协议](../reference/protocols/cluster.md) |
 
 <a id="type-semantics-stages"></a>
@@ -71,7 +71,7 @@
 <a id="worker-fixed-shares"></a>
 ## Worker 单实例固定份额待办
 
-需求、当前源码依据及差距由 [Worker 设计第 5.2 节](../design/worker.md#52-单实例-task-固定份额目标尚未实现)维护。需求已明确，运行实现未完成；DuckDB 内部改造方式尚未设计，以下清单按依赖列出后续工作，不预定接口、补丁或交付日期。
+需求、当前源码依据及差距由 [Worker 设计第 5.2 节](../design/worker.md#52-单实例-task-固定份额目标尚未实现)维护。共享单实例与独立 Task 连接已实现；本节待办仅指单实例内不可借用的 Task 固定份额，尚未实现。DuckDB 内部改造方式尚未设计，以下清单按依赖列出后续工作，不预定接口、补丁或交付日期。
 
 - [ ] 明确公共状态、共享缓存与外围开销的预算归属，确定执行资源池与每份额度的可报告口径。
 - [ ] 在固定 DuckDB 源码上补齐实际执行并发、内存分配/释放和 spill 归属的调用链与上游测试审计，列明无法计费或约束的路径；再形成内部方案并讨论核心机制和依赖构建变化。

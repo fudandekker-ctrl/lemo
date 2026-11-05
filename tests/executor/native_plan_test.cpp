@@ -8,6 +8,8 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_extension_operator.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -26,6 +28,52 @@
 
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+// Fail during physical planning, after the adapter's bind/ResolveTypes phase.
+class FailingPhysicalPlan : public duckdb::LogicalExtensionOperator {
+public:
+    duckdb::PhysicalOperator &CreatePlan(duckdb::ClientContext &, duckdb::PhysicalPlanGenerator &) override {
+        throw duckdb::IOException("native pending diagnostic");
+    }
+    duckdb::vector<duckdb::ColumnBinding> GetColumnBindings() override {
+        return {{duckdb::TableIndex(100), duckdb::ProjectionIndex(0)}};
+    }
+    duckdb::vector<duckdb::TableIndex> GetTableIndex() const override { return {duckdb::TableIndex(100)}; }
+    void ResolveTypes() override { types = {duckdb::LogicalType::BIGINT}; }
+};
+
+void native_error_contract(cspark::DuckDBExecutor &executor) {
+    const std::string message = "native prepare diagnostic";
+    const duckdb::ConversionException original(message);
+    bool failed = false;
+    try {
+        executor.query(cspark::DuckDBPlan{[&](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+            throw original;
+        }});
+    } catch (const cspark::DuckDBQueryError &error) {
+        failed = error.phase() == cspark::DuckDBQueryPhase::Prepare &&
+            error.type() == DUCKDB_ERROR_CONVERSION && error.what() == std::string(original.what());
+    }
+    require(failed && executor.query("SELECT 42").rows == 1, "native Prepare lost error type/message or connection");
+    failed = false;
+    try {
+        executor.query(cspark::DuckDBPlan{[](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+            return duckdb::make_uniq<FailingPhysicalPlan>();
+        }});
+    } catch (const cspark::DuckDBQueryError &error) {
+        failed = error.phase() == cspark::DuckDBQueryPhase::Pending && error.type() == DUCKDB_ERROR_IO &&
+            std::string(error.what()).find("native pending diagnostic") != std::string::npos;
+    }
+    require(failed && executor.query("SELECT 42").rows == 1, "native Pending lost error type/message or connection");
+    bool cancelled = false;
+    try {
+        executor.query(cspark::DuckDBPlan{[&](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+            executor.request_cancel();
+            throw original;
+        }});
+    } catch (const cspark::Cancelled &) { cancelled = true; }
+    require(cancelled && executor.query("SELECT 42").rows == 1, "native typed error overrode cancellation");
+}
+
 cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggregate = false) {
     return {[=](duckdb::Connection &connection) {
         using namespace duckdb;
@@ -189,7 +237,9 @@ void streaming_union_contract(const std::filesystem::path &directory) {
     require(ordered == std::vector<std::optional<int64_t>>({2,2,1,1,1,1,{},{},{},{}}),"native Union changed explicit ORDER BY");
     bool failed = false;
     try {executor.query(union_plan({a,b,a,b},0,false,false,true));}
-    catch (const cspark::DuckDBQueryError &) {failed = true;}
+    catch (const cspark::DuckDBQueryError &error) {
+        failed = error.phase() == cspark::DuckDBQueryPhase::Fetch && error.type() == DUCKDB_ERROR_CONVERSION;
+    }
     require(failed && preserves_order(executor),"late Union error was lost or did not restore the connection setting");
     executor.query("SET SESSION preserve_insertion_order=false");
     require(executor.query(union_plan({a,b,a,b},0)).rows == 10 && !preserves_order(executor),"Union overwrote an existing false setting");
@@ -221,6 +271,7 @@ int main() {
     try {
         fs::create_directories(directory);
         cspark::DuckDBExecutor executor((directory / "spill").string());
+        native_error_contract(executor);
         const auto input = (directory / "input.parquet").string();
         // Auxiliary SQL creates input only; tested compute uses native operators.
         executor.query("COPY (SELECT CASE WHEN i % 100 = 0 THEN NULL ELSE i END::BIGINT AS k FROM range(10000) t(i)) TO " +
@@ -292,7 +343,10 @@ int main() {
         bool failed = false;
         try { executor.query(cspark::DuckDBPlan{[](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
             throw std::invalid_argument("invalid typed input");
-        }}); } catch (const cspark::DuckDBQueryError &e) { failed = e.phase() == cspark::DuckDBQueryPhase::Prepare; }
+        }}); } catch (const cspark::DuckDBQueryError &e) {
+            failed = e.phase() == cspark::DuckDBQueryPhase::Prepare && !e.type() &&
+                std::string(e.what()) == "invalid typed input";
+        }
         require(failed && executor.query("SELECT 42").rows == 1, "native bind failure cleanup");
         // Aggregate produces no batch before completion; this exercises compute
         // interruption on the same task connection, followed by a healthy query.

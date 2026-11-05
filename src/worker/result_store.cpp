@@ -2,6 +2,7 @@
 #include "staging_cleanup.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include <algorithm>
 #include <array>
 #include <fstream>
 
@@ -13,6 +14,13 @@ namespace {
 void validate_lease(uint32_t lease_ms) {
     require(lease_ms<=3600000,"result lease too long");
     require(lease_ms>=100,"result lease too short");
+}
+bool same_segments(const FileSegmentList &left,const FileSegmentList &right) {
+    if(!left || !right)return !left && !right;
+    return left->size()==right->size() && std::equal(left->begin(),left->end(),right->begin(),
+        [](const FileSegment &a,const FileSegment &b) {
+            return a.logical_offset==b.logical_offset && a.offset==b.offset && a.bytes==b.bytes;
+        });
 }
 }
 ResultStore::ResultStore(fs::path directory, std::mutex &state, std::mutex &cleanup,
@@ -107,8 +115,8 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     const auto task=remote_task_key(manifest.identity);
     const auto key=task+"-result-"+std::to_string(index)+"-held";
     const auto &file=manifest.outputs[index];
-    // The ordinary output is immutable after success. Hash outside the
-    // Worker lock, then recheck the same entry before creating its link.
+    // Validate the ordinary output outside Worker state locking, then recheck
+    // the same Attempt before transferring an independent result hold.
     std::unique_ptr<ResultSource> source_pin;
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -130,8 +138,16 @@ std::string ResultStore::hold(const ResultManifest &manifest, uint32_t index, co
     FileFingerprint fingerprint{};
     try {
         const auto check=[&] {source_pin->check_cancelled();};
-        fingerprint=block.segments ? fingerprint_local_segments(block.file,*block.segments,check) :
-            block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check) : fingerprint_local_file(block.file,check);
+        auto local=transport_.acquire_local_artifact(task+output_suffix(file.port,file.partition),file.bytes,check);
+        if(local && !local->sha256.empty()) {
+            require(local->file==block.file && local->offset==block.offset && local->bytes==block.bytes &&
+                same_segments(local->segments,block.segments),"retained result receipt layout differs");
+            fingerprint={local->bytes,local->sha256};
+        } else {
+            fingerprint=block.segments ? fingerprint_local_segments(block.file,*block.segments,check) :
+                block.segmented ? fingerprint_local_segment(block.file,block.offset,block.bytes,check) : fingerprint_local_file(block.file,check);
+        }
+        check();
     } catch(const std::bad_alloc &) {throw;}
     catch(const std::exception &error) {throw NetworkError(error.what());}
     if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {throw NetworkError("retained result fingerprint differs");}

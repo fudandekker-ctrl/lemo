@@ -379,7 +379,9 @@ bool NetworkServer::erase_artifacts(const std::string &prefix) {
     }
     return drained;
 }
-std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes) {
+std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::string &key,uint64_t expected_bytes,
+        const std::function<void()> &check_cancelled) {
+    if(check_cancelled)check_cancelled();
     require(valid_key(key),"invalid local artifact key");
     // The lease must outlive the lock on exceptional paths: its release may lock
     // transport again and notify the Worker outside that lock.
@@ -404,8 +406,8 @@ std::optional<LocalArtifact> NetworkServer::acquire_local_artifact(const std::st
     if(verify) {
         // link/unlink changes ctime without changing bytes. Validate the published
         // segment rather than trusting ctime or scanning under the transport lock.
-        const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments) :
-            fingerprint_local_segment(result.file,result.offset,result.bytes);
+        const auto fingerprint=result.segments ? fingerprint_local_segments(result.file,*result.segments,check_cancelled) :
+            fingerprint_local_segment(result.file,result.offset,result.bytes,check_cancelled);
         require(fingerprint.sha256==result.sha256 && file_stamp(result.file)==before,
             "immutable local artifact changed after publication");
         lock.lock();

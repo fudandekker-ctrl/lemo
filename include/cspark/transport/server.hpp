@@ -65,7 +65,8 @@ public:
     void publish_batch(const std::vector<std::pair<std::string, std::filesystem::path>> &files);
     // Revoke new reads immediately. False retains registrations until existing
     // senders release them; callers must retain payloads/quota and retry.
-    std::optional<LocalArtifact> acquire_local_artifact(const std::string &key,uint64_t expected_bytes);
+    std::optional<LocalArtifact> acquire_local_artifact(const std::string &key,uint64_t expected_bytes,
+        const std::function<void()> &check_cancelled = {});
     bool erase_artifacts(const std::string &prefix);
     // Installed before start(). Called outside the transport lock when the last
     // sender of a revoked key exits (success or failure). Cleanup may retry here.

@@ -5,6 +5,7 @@
 #include <duckdb/main/client_config.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/main/query_result_stream.hpp>
+#include <duckdb/common/error_data.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <algorithm>
@@ -14,6 +15,16 @@
 
 namespace cspark {
 namespace {
+std::optional<duckdb_error_type> native_error_type(duckdb::ExceptionType type) {
+    // v2.0.0's ExceptionType and duckdb_error_type have identical numeric
+    // values, as mapped by capi/v1/helper-c.cpp::ErrorTypeToC. Avoid linking
+    // that private, non-DUCKDB_API helper. query() enforces the pinned version.
+    const auto value = static_cast<unsigned>(type);
+    if (value == 0 || value > static_cast<unsigned>(duckdb::ExceptionType::RESOURCE_IN_USE))
+        return std::nullopt;
+    return static_cast<duckdb_error_type>(value);
+}
+
 bool contains_union(const duckdb::LogicalOperator &node) {
     if (node.type == duckdb::LogicalOperatorType::LOGICAL_UNION) return true;
     for (const auto &child : node.children) if (contains_union(*child)) return true;
@@ -108,8 +119,9 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
     } guard{active_};
     cancelled_.store(false);
     auto check = [&] { if (cancelled_.load() || stopped_.load()) throw Cancelled(); };
-    auto fail = [&](const std::string &message, DuckDBQueryPhase phase) {
-        check(); throw DuckDBQueryError(message, phase);
+    auto fail = [&](const std::string &message, DuckDBQueryPhase phase,
+                    std::optional<duckdb_error_type> type = std::nullopt) {
+        check(); throw DuckDBQueryError(message, phase, type);
     };
     check();
     // Pinned v2.0.0 C API creates the handle as a Connection*, in capi/v1/duckdb-c.cpp.
@@ -121,18 +133,24 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
         root->ResolveOperatorTypes();
         root = preserve_output_bindings(std::move(root));
     } catch (const Cancelled &) { throw; }
+    catch (const duckdb::Exception &error) {
+        fail(error.what(), DuckDBQueryPhase::Prepare, native_error_type(duckdb::ErrorData(error).Type()));
+    }
     catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
     check();
     UnionResultOrder result_order(connection, contains_union(*root));
     auto handle = connection.Submit(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)));
-    if (handle->HasError()) fail(handle->GetError(), DuckDBQueryPhase::Pending);
+    if (handle->HasError())
+        fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));
     duckdb::QueryResultStream<> result(std::move(handle));
     QueryStats stats;
     while (true) {
         check();
         duckdb::unique_ptr<duckdb::DataChunk> chunk;
         try { chunk = result.Fetch(); }
-        catch (const duckdb::Exception &error) { fail(error.what(), DuckDBQueryPhase::Fetch); }
+        catch (const duckdb::Exception &error) {
+            fail(error.what(), DuckDBQueryPhase::Fetch, native_error_type(duckdb::ErrorData(error).Type()));
+        }
         if (!chunk || !chunk->size()) break;
         stats.rows += chunk->size(); ++stats.batches;
         // C API chunk handles are borrowed DataChunk*, matching duckdb_fetch_chunk.
@@ -140,7 +158,8 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
             request_cancel(); throw Cancelled();
         }
     }
-    if (result.HasError()) fail(result.GetError(), DuckDBQueryPhase::Fetch);
+    if (result.HasError())
+        fail(result.GetError(), DuckDBQueryPhase::Fetch, native_error_type(result.GetErrorType()));
     check(); return stats;
 }
 } // namespace cspark
