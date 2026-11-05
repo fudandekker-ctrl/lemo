@@ -1109,7 +1109,7 @@ owned 计划、节点、属性及复用合同校验归 plan；分布式可选决
 
 初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。旧 v14 `physical_read` 只保留编码与独立合同兼容，普通 SQL 使用 v16 分支读取组。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
 
-兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
+兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、已证明的 PartialWindow 局部排名候选、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；PartialWindow 仅保留候选并由最终 Window/Filter 重算，边界见[窗口候选合同](../work-items/native-window.md#windowgrouplimit-的候选裁剪合同)；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
 
 Coordinator 在全部依赖就绪且消费者未启动时，按独立组的完整物化逐次修订；多输入兼容组汇总双方实际字节，共用桶区间。每轮候选经既有 AdaptivePlanState 重算，核对选中 Attempt、generation、原计划摘要和当前图，再安装未启动域。输出 Exchange 的桶布局不变，下游对合并生产者的引用去重；无 Exchange 的 Narrow 链仍须证明不会复制整个合并结果。计划快照比较覆盖 Task 变体、父分区身份、全部变体计算和读取组，不能以遗漏字段的比较授权安装。
 

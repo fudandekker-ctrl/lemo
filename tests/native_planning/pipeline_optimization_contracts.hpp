@@ -1268,6 +1268,80 @@ void benchmark_aqe_snapshot() {
 void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     WorkerServer &first, WorkerServer &second, DuckDBExecutor &db, const std::string &left) {
     auto query = aggregate_query(tables.at("l"), true);
+    // Independent GROUPING SETS branches retain separate bucket domains.
+    // Coalescing one grouped occurrence must not merge the global occurrence.
+    {
+        auto grouping = aggregate_query(tables.at("l"), true);
+        grouping.native_blocks[0].grouping_sets = {{0}, {}, {0}};
+        grouping.native_blocks[0].parent = 2;
+        NativeQueryBlock outer;
+        outer.inputs = {{0,1,"g",grouping.native_blocks[0].output_schema}};
+        outer.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; outer.join_root = 1;
+        outer.projections = {{"k",bind_column(1,"g",outer.inputs[0].schema,"k")},
+            {"total",bind_column(1,"g",outer.inputs[0].schema,"total")}};
+        outer.output_schema = outer.inputs[0].schema;
+        outer.parent = 3;
+        NativeQueryWindow rank; rank.function = "rank"; rank.type = {TypeKind::BigInt};
+        rank.partitions = {outer.projections[0].expression};
+        rank.order = {{outer.projections[1].expression,true,false}};
+        outer.windows = {rank};
+        BoundExpression reference{ExpressionKind::Scalar,rank.type,true};
+        reference.name = "__cspark_native_window"; reference.integer = 1;
+        outer.projections.push_back({"rk",std::make_shared<const BoundExpression>(reference)});
+        outer.output_schema.push_back({3,"rk",rank.type,true});
+        NativeQueryBlock filtered;
+        filtered.inputs = {{0,2,"w",outer.output_schema}};
+        filtered.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; filtered.join_root = 1;
+        filtered.output_schema = outer.output_schema;
+        for (const auto &field : filtered.output_schema)
+            filtered.projections.push_back({field.name,bind_column(1,"w",filtered.output_schema,field.name)});
+        filtered.filter = comparison_expression("<=",filtered.projections.back().expression,integer_expression(2));
+        grouping.native_blocks.push_back(outer); grouping.native_blocks.push_back(filtered);
+        grouping.native_root = 3; grouping.native_query_version = 20;
+        NativePlanningOptions grouping_options;
+        grouping_options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit] = true;
+        const auto grouped_plan = compile_native_query(grouping, tables, 8, grouping_options);
+        const auto branches = std::find_if(grouped_plan.stages.begin(),grouped_plan.stages.end(),
+            [](const auto &stage) { return stage.tasks.size() == 17; });
+        check(branches != grouped_plan.stages.end(),"grouping fixture lost its two grouped and one global domains");
+        check(branches->shuffle_reads.size() == 2,
+            "independent grouping branches with local ranking lost adaptive read domains");
+        std::set<uint32_t> grouped_tasks;
+        for (const auto &read : branches->shuffle_reads) {
+            check(read.tasks.size() == 8,"grouped occurrence lost its original buckets");
+            grouped_tasks.insert(read.tasks.begin(),read.tasks.end());
+        }
+        check(grouped_tasks.size() == 16,"grouped occurrences share an adaptive task domain");
+        const auto global = std::find_if(branches->tasks.begin(),branches->tasks.end(),
+            [&](const auto &task) { return !grouped_tasks.count(task.id); });
+        check(global != branches->tasks.end() &&
+            analyze_physical_shuffle_reads(grouped_plan,*branches).skipped.count(global->id),
+            "global grouping occurrence entered a hash-bucket read group");
+        auto expected = rows(db,"SELECT * FROM (SELECT k,total,rank() OVER (PARTITION BY k ORDER BY total DESC) rk "
+            "FROM (SELECT k,sum(v::DOUBLE) total FROM " + left + " GROUP BY GROUPING SETS ((k),(),(k)))) WHERE rk<=2");
+        std::sort(expected.begin(),expected.end());
+        auto no_reads = grouping_options; no_reads.adaptive_coalesce = false;
+        const auto unannotated = compile_native_query(grouping,tables,8,no_reads);
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            const auto &execution = mode == 2 ? unannotated : grouped_plan;
+            NetworkOptions runtime; runtime.aqe_enabled = mode != 0;
+            runtime.aqe_rules.coalesce = mode != 3;
+            runtime.aqe_rules.broadcast = false; runtime.aqe_rules.skew = false;
+            std::set<uint32_t> dispatched;
+            SchedulingHooks hooks;
+            hooks.reserve = [&](const SchedulingWorker &,const TaskIdentity &identity) {
+                if (identity.stage_id == branches->id) dispatched.insert(identity.task_id);
+                return true;
+            };
+            test::RegisteredCoordinator coordinator(root/("grouping-rank-coalesce-"+std::to_string(mode)),
+                {first.endpoint(),second.endpoint()},runtime,hooks);
+            auto actual = rows(db,"SELECT * FROM read_parquet("+sql_string(coordinator.execute(execution).string())+")");
+            std::sort(actual.begin(),actual.end());
+            check(actual == expected,"grouping/rank coalesce changed NULL, duplicate or tie results");
+            check(dispatched.size() == (mode == 1 ? 3 : 17) && dispatched.count(global->id),
+                "grouping/rank coalesce failed to preserve the independent global occurrence");
+        }
+    }
     const auto plan = compile_native_query(query, tables, 8);
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });

@@ -22,6 +22,7 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
     struct Group { uint32_t buckets = 0; std::vector<PhysicalShuffleReadInput> inputs; std::vector<Member> members; };
     std::map<std::string,Group> groups;
     std::map<uint32_t,bool> region_compatibility;
+    std::map<uint32_t,std::string> region_rejections;
     for (const auto &task : stage.tasks) {
         const auto &fragment = plan_native_fragment(stage,task);
         const auto scope = fragment.partitioning.scope;
@@ -31,13 +32,19 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
             if (cached == region_compatibility.end()) {
                 const auto computation = checked_stage_computation(stage,task.native_variant);
                 const auto &region = *computation->region();
-                region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [](const auto &node) {
+                region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [&](const auto &node) {
                     const auto &part = node.fragment; const auto scope = part.partitioning.scope;
-                    return !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
+                    // PartialWindow retains candidates only; the final Window/Filter
+                    // recomputes ranks after the unchanged output Exchange.
+                    const bool compatible = !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
                         (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::HashAggregate ||
-                         scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::HashDistinct ||
+                         scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::PartialWindow ||
+                         scope == NativePartitionScope::HashDistinct ||
                          scope == NativePartitionScope::HashWindow || scope == NativePartitionScope::HashJoin ||
                          scope == NativePartitionScope::BroadcastJoin || scope == NativePartitionScope::MapPipeline);
+                    if (!compatible) region_rejections[task.native_variant] =
+                        " node=" + std::to_string(node.identity) + " scope=" + std::to_string(unsigned(scope));
+                    return compatible;
                 });
                 cached = region_compatibility.emplace(task.native_variant,region_compatible).first;
             }
@@ -47,10 +54,11 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
         if (fragment.partition_pairs) reason = "partition-pair-read";
         else if (fragment.rank || fragment.topn || fragment.range || !fragment.output_lineage.empty()) reason = "ordering-or-lineage-boundary";
         else if (!region_compatible && scope != NativePartitionScope::RowLocal && scope != NativePartitionScope::HashAggregate &&
-            scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::HashDistinct &&
+            scope != NativePartitionScope::PartialAggregate && scope != NativePartitionScope::PartialWindow &&
+            scope != NativePartitionScope::HashDistinct &&
             scope != NativePartitionScope::HashWindow && scope != NativePartitionScope::HashJoin &&
             scope != NativePartitionScope::BroadcastJoin && scope != NativePartitionScope::MapPipeline)
-            reason = "unsupported-computation-domain";
+            reason = "unsupported-computation-domain" + region_rejections[task.native_variant];
         std::ostringstream signature; signature << task.native_variant << ' ';
         std::set<uint32_t> owned;
         bool first = true;
