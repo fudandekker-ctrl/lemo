@@ -307,6 +307,25 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     require(a && b && a->blocks[0].memory && a->blocks[0].memory==b->blocks[0].memory && memory->used()==proof.bytes,
         "broadcast memory copies did not share one reservation");
     require(std::string(a->blocks[0].memory->memory.get(),proof.bytes)=="shared-payload","broadcast memory bytes differ");
+    for(unsigned id=1;id<=4;++id) {
+        auto consumer=task;consumer.spec.identity.task_id=id;
+        auto hit=cache.acquire(consumer,object,budget,memory,[]{},{},
+            [](const auto &,const auto &)->std::shared_ptr<worker_detail::ShuffleInputBlock> {
+                throw std::runtime_error("ready hit invoked loading resolver");
+            });
+        require(hit && !hit->blocks[0].downloaded && hit->blocks[0].memory==a->blocks[0].memory && memory->used()==proof.bytes,
+            "ready broadcast hit created a separate payload or reservation");
+    }
+    auto unproven=task;unproven.files[0].origin=InputOrigin::Unknown;
+    require(broadcast_version(unproven,object)==object.version,"origin rejection fixture changed content version");
+    bool rejected=false;
+    try {cache.acquire(unproven,object,budget,memory,[]{});}
+    catch(const std::invalid_argument &){rejected=true;}
+    require(rejected,"resident broadcast bypassed selected Exchange proof validation");
+    bool cancelled_hit=false;
+    try {cache.acquire(task,object,budget,memory,[]{throw Cancelled();});}
+    catch(const Cancelled &){cancelled_hit=true;}
+    require(cancelled_hit && memory->used()==proof.bytes,"cancelled hit changed resident accounting");
     require(!cache.unpersist("object-query",object.id,object.version),"unpersist ignored readers");
     a.reset();b.reset();require(cache.reap_failed() && memory->used()==0,"unpersist retained shared memory");
     auto reloaded=cache.acquire(task,object,budget,memory,[]{});

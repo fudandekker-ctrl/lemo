@@ -112,12 +112,13 @@ Worker `BroadcastInputCache` 在通用任务私有内存分配之前按 `(query,
 任务结束不等于 Shuffle 可释放，查询协调根据依赖及恢复需要组织释放。Worker 失联不直接证明独立 Shuffle 数据丢失；输出不可用时向 master 报告，由执行层组织重算。Shuffle 不决定表事务、Join 策略或任务拆并算法。
 
 <a id="broadcast-hit-loading-request-cost"></a>
-### Broadcast 命中前的加载请求构造成本
+### Broadcast 缓存命中与加载准备
 
-- 分类：静态风险（性能/资源）；状态：临时构造成本已静态确认，性能影响尚未测量；基线 `19a4b640`，主 owner 为 Broadcast 输入缓存。
-- 生产路径：[WorkerServer::execute](../../src/worker/server.cpp) 调用 acquire_many；[BroadcastInputCache::acquire](../../src/worker/shuffle_io.cpp) 在版本核验后、查缓存前，按 B 个块构造 ShuffleReadRequest（复制 RemoteFile、摘要等值成员）及 B 个本地块 shared_ptr 槽。已有条目命中后直接消费原 entry，这两组加载准备对象不再使用；仅 miss 才进入本地 resolver、准入和加载路径。
-- 触发与边界：同查询、同 Worker 的已驻留版本被后续 Task 重用时，每次命中仍产生 O(B) 临时元素构造/销毁；N 次命中累计 O(NB)，临时空间按每并发调用 O(B)。不是 payload 复制、重复网络下载、重新借读或创建 loader。空块组没有逐块成本，miss 则实际使用这些对象；必要的完整版本身份核验、每块消费租约及 Task 路由仍保留，不承诺消除全部 O(B) 工作。已有内存 reservation 和磁盘块复用断言反证“缓存未复用”，但没有量测本项成本。
-- 最小下一步：核对只用于首次加载的对象能否在 miss 后构造，保留身份校验、并发重检、退役拒绝与索引映射；后续获授权时覆盖 ready hit、loading wait、miss、驱逐、destroy 与取消，并按块数/消费 Task 数观察分配及准备耗时，再判断优先级。本轮仅静态阅读 execution_shuffle_contracts 的复用与读者断言，未运行、未实现。
+`BroadcastInputCache::acquire` 先校验完整内容版本和每块选中 Exchange 证明，再查同版本缓存。首次查找即命中已有 ready/loading entry 的调用直接复用 entry，不构造私有 `ShuffleReadRequest` 数组或本地借读槽。仅首次发现 miss 后，才在缓存锁外构造加载准备；重新加锁后重复 stopping、退役及同 key 查找，另一个调用已安装的 entry 优先于本地准备，随后仍按原路径重检并发准入与额度。先 miss 后在重检中命中的竞争者可能已构造私有准备，不承诺消除此类竞争成本。未移除完整版本核验、每块消费租约或 Task 路由，不能宣称命中路径的全部工作变成 O(1)。
+
+采用固定 Spark **v4.0.1** `TorrentBroadcast.readBroadcastBlock` 先查 cachedValues、miss 后获取块的惰性边界，保留上述既有单加载者与驻留/有效性分离；实际对照 `BroadcastSuite` 的多线程访问、单 executor 单实例、内存受限复用和 unpersist/destroy 断言。cspark 继续使用 Worker 生产 payload、既有全局缓存锁重检、预算/RAII 及查询围栏，不引入 JVM 值反序列化、弱引用或 Spark 分块重传机制，未运行上游套件。
+
+`worker_shuffle_contract` 覆盖 ready 内存/磁盘命中、同 Worker 本地借读、loading 共享与取消、驱逐准入竞争、destroy/退役、失败输入映射及清理；命中仍拒绝无来源证明请求，并保留取消检查。这里只确认移除了已命中调用中丢弃的加载准备对象，未量测分配、准备延迟、CPU 或端到端收益。
 
 <a id="shuffle-architecture"></a>
 ### Shuffle 架构与端到端交接
