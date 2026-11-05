@@ -2066,7 +2066,13 @@ print(json.dumps(result))
             _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
             # Subtransaction abort must close remote state before ROLLBACK TO is sent.
             empty_registry();query('ROLLBACK TO SAVEPOINT cancellation; COMMIT; SET statement_timeout=0')
-            assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            try:
+                assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            except BaseException:
+                try: snapshot=diagnostics()
+                except Exception as error: snapshot='diagnostic capture failed: '+repr(error)
+                (root/'native-lifecycle-post-cancel-diagnostics.txt').write_text(snapshot)
+                raise
             cancel_path=engine_stats();assert cancel_path['executor_entries']==0 and cancel_path['custom_scan_plans']==0,cancel_path
             (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
             # An actual killed Worker is replaced while the same native PG query waits.

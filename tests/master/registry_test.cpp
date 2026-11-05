@@ -135,7 +135,7 @@ void reported_membership(const fs::path &root) {
 }
 void cleanup_isolation(const fs::path &root) {
     std::atomic<bool> entered{false},release{false};
-    std::atomic<unsigned> inventories{0};
+    std::atomic<unsigned> inventories{0},closed{0};
     NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root);
     const std::string wire="CSPARK_WORKER_INVENTORY 1 \"cleanup-worker\" \"v2.0.0\" 5 10 \"duckdb_hash_2_0_0\" 2 4 64000000 0";
     WorkerFixture rpc_fixture(fixture,[&](uint8_t command,const std::string &) {
@@ -143,7 +143,7 @@ void cleanup_isolation(const fs::path &root) {
         check(command==worker_rpc::close_query_command,"unexpected cleanup fixture command");entered=true;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         while (!release && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        return RpcResponse{0,"closed"};
+        ++closed;return RpcResponse{0,"closed"};
     });fixture.start();
     ClusterRegistry registry(500,1000);const auto registration=registry.register_worker("cleanup-worker","incarnation",fixture.endpoint());
     auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
@@ -160,10 +160,17 @@ void cleanup_isolation(const fs::path &root) {
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
         }
         check(inventories==1,"report performed reverse inventory RPC");
+        // Queue a burst while the first close is in flight. All replies are
+        // confirmed, so clearing the backlog must not take one second per query.
+        for (unsigned i=0;i<16;++i) hooks.finish_query(node,"cleanup-backlog-"+std::to_string(i),false);
     } catch (...) {release=true;throw;}
     release=true;
     const auto finish=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-    while (registry.members()[0].reserved) {check(std::chrono::steady_clock::now()<finish,"confirmed cleanup did not release reservation");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    while (closed<17 || registry.members()[0].reserved) {
+        check(registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory),"cleanup backlog expired healthy member");
+        check(std::chrono::steady_clock::now()<finish,"confirmed cleanup backlog delayed capacity reclamation");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     // Expiry releases the endpoint index, but keeps the old generation fenced.
     std::this_thread::sleep_for(std::chrono::milliseconds(530));
     check(!registry.heartbeat_report("cleanup-worker","incarnation",registration,inventory) && !hooks.valid(node),"expired generation was revived by a report");

@@ -140,7 +140,9 @@ void ClusterRegistry::maintain() {
                 current->closing_queries.erase(query);
             }
             if (!current->closing_queries.empty()) {
-                current->cleanup_due=Clock::now()+std::chrono::milliseconds(1000);
+                // Back off unknown termination, not successful confirmations:
+                // an already closed backlog must not delay reclaiming capacity.
+                current->cleanup_due=Clock::now()+std::chrono::milliseconds(closed ? 0 : 1000);
                 cleanup_.emplace(current->cleanup_due,current->member.worker_id);
             }
             continue;
