@@ -4,6 +4,8 @@
 
 先读[设计](../design/README.md)、[能力矩阵](../development/capabilities.md)和[测试规则](../testing/README.md)，再按问题查下列专题。专题内的源码、版本、测试和计时属于其具名历史基线，不代表当前 HEAD 通过；其中退役的命令、接口和限制不得作为当前操作指南。忽略的 `runs/` 目录不保证仍可访问，不能仅据文档中的路径声称原始报告已经重新核验。
 
+- [算子与分布式执行源码审查（基线 6ec2f6bf，含后续核查规划）](operator-review.html)
+
 ## 原生查询、语义与类型
 
 - [Saved BoundPlan 故障夹具对齐](adapter-recovery-fixture.md)
