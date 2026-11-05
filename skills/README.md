@@ -11,8 +11,8 @@
 | 准备依赖、构建开发制品或判断准备缺项 | [cspark-environment](cspark-environment/SKILL.md) | 原因尚不明确时用 diagnose；测试选择用 testing |
 | 为需求或机制问题形成方案、分析取舍 | [cspark-design](cspark-design/SKILL.md) | 验证计划用 testing；设计结论归位用 documentation |
 | 选择测试、执行验证或判断证据是否充分 | [cspark-testing](cspark-testing/SKILL.md) | 准备缺项用 environment；失败原因不明确时用 diagnose |
-| nightly 预检、准备、运行、解读或保留结果 | [cspark-testing 的 nightly 专项](cspark-testing/references/nightly.md) | 经 testing 分流，遵守专项授权与完整观测合同，不自动叠加普通回归 |
-| 审查文档是否符合设计、事实和归属规范 | [cspark-documentation](cspark-documentation/SKILL.md) | 改变设计决策用 design；验证范围用 testing |
+| 完整 nightly，或 cspark 99 SQL 单轮并复用历史 Spark | [cspark-testing 的 nightly 专项](cspark-testing/references/nightly.md) | 经 testing 分流，区分完整观测和单轮快照，遵守专项授权与基线证据合同，不自动叠加普通回归 |
+| 审查文档设计符合性，或复核完成状态、失效结论与过期待办 | [cspark-documentation](cspark-documentation/SKILL.md) | 状态复核与过期清理使用该 skill 的专门模式；改变设计决策用 design，验证范围用 testing |
 | 审查 diff、commit、PR，或明确范围的现有模块/项目快照 | [cspark-review](cspark-review/SKILL.md) | 先区分改动审查与现状审计，再按涉及的设计、测试证据或文档问题读取对应 skill |
 | 周期巡检当前代码与设计、复核已有问题或记录设计偏差 | [cspark-audit](cspark-audit/SKILL.md) | 缺陷判定用 review；问题归属用 documentation；不自动修复或创建定时任务 |
 | 定位错误、错误结果、超时或挂起的原因 | [cspark-diagnose](cspark-diagnose/SKILL.md) | 准备问题用 environment；测量归因用 performance；修复方案用 design |

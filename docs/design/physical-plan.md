@@ -221,6 +221,13 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 内部宽值或聚合状态载荷继续使用现有 codec，不按信封字节排序；排序键须携带完整的 decoded_type 证明；仅 HUGEINT/UHUGEINT 私有键可在还原整数后排序，AggregateState 和其他私有类型仍拒绝。字段映射、复用、冻结计算和片段输入同时核对该证明，编码端再与冻结计算类型核对，不按自由文本类型名授权。局部 codec TopN 使用独立格式32/Task42：只允许单来源 RowLocal 输入、固定身份的等宽直接列/pack 输出投影、零 offset 和真实有限 TopN，拒绝重排/丢列/任意输出计算；普通局部及全局 TopN 保持格式5原有边界。WITH TIES 保留现有排名和 peers 路径，不能用固定 N 个候选截断并列；有限消费与可失败投影仍沿既有需求闭合证明，不将未证明的闭合域强拆成局部任务。
 
+<a id="topn-offset-amplification"></a>
+#### 大 OFFSET 候选规模
+
+分类：静态风险；状态：待测量；主 owner：本节。`4bada02f` 静态复核 [build_distributed_topn](../../src/native_planning/physical.cpp) 及 ordering 测试的分布候选/offset 断言；未运行性能实验。
+
+每分区最多保留 `N + offset` 行再 Gather。P 个足够大的分区可产生 `P × (N + offset)` 候选，少量最终结果不代表少量候选传输或最终端处理。局部/全局分工和溢出校验符合现行合同，最终集中本身不是错误，没有证据将本项列为错算或实测回退。最小下一步是确认大 OFFSET 业务需求，测量候选行数、字节、最终端资源与墙钟；有规模瓶颈依据后再讨论策略，保持排序/peer、最终 offset 只应用一次和可选优化关闭的合法路径。
+
 实际读取 Spark **v4.0.1** `limit.scala::TakeOrderedAndProjectExec.doExecute/executeCollect`：分区内 `takeOrdered(limit)`、SinglePartition Shuffle、最终 `takeOrdered` 后丢弃 offset；Spark 的 limit 在该节点包含 offset，本项目用 N 与 offset 显式相加。读取 `TakeOrderedAndProjectSuite` 的空输入、多分区、投影、局部排序和非确定投影比较。固定 DuckDB **v2.0.0**（归档摘要同上）的 `topn_optimizer.cpp::TopN::CanOptimize`、`physical_top_n.cpp::TopNHeap` 构造及 `Combine`，`test_top_n.test` 与 `test_top_n_nulls_first.test` 的 OFFSET、越界/大 LIMIT、NULL 多向排序。采用两阶段候选和原生本地堆，不移植 Spark JVM/序列化或修改 DuckDB 算子；Task 失败、取消、重试、发布沿已有生命周期。上游套件未执行，动态过滤/扫描剪枝没有新增分布式实现。
 
 项目入口为 `pg_distributed_topn`（三文件、双 Worker、具名查询及开关两路）、`native_physical_ordering`（冻结计算/候选边界及必要 Gather）、codec/Task 版本与伪造合同拒绝测试；没有性能或物理多机结论。
@@ -233,7 +240,7 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 Stage 请求明确携带选定路由键，编码同时核验不可变 Window 规格及请求键，重新从实际原生树得到既有 `HashWindow` scope 和来源槽；字段/类型/帧/桶数修改不能通过只改元数据放行。普通边界沿用既有 HashWindow 能力；含内部值 codec 的窗口使用[格式29/Task39](../reference/protocols/task.md#格式29分区窗口与内部值-codectask39)和独立兼容门禁，Worker 恢复流程不变。全图继续验证每个 Shuffle 桶唯一消费、该桶全部生产者块覆盖及 Hash 字段一致；错误、取消和 Attempt 发布仍沿现有 Task 生命周期。本次未迁移新的调度/恢复算法。
 
-源码对照：Spark **v4.0.1** `WindowExecBase.requiredChildDistribution/requiredChildOrdering` 区分无分区 AllTuples 和有分区 ClusteredDistribution，`DataFrameWindowFunctionsSuite` 覆盖排名与窗口聚合；Doris **branch-3.0 commit 4090f6c40d2238b7aff73185bcada48f96fbd6be** 的 `LogicalWindowToPhysicalWindow.createPhysicalWindow`、`PhysicalWindow` 和 `LogicalWindowToPhysicalWindowTest.testPartitionKeyCompatible` 同样区分 Gather/Hash，保留复合/重复分区表达式及 frame。固定 DuckDB **v2.0.0**（归档摘要同上）的 `plan_window.cpp::CreatePlan`、`physical_window.cpp::WindowGlobalSinkState`、`test_duplicate_partition.test`、`test_window_rows.test` 负责本地分组、排序、拆链与帧语义。采用 Spark/Doris 的完整组分布要求，适配为项目已有单键路由；与其外部 Sort 不同，桶内排序直接由 DuckDB 原生窗口拥有。未执行这些上游套件，未审计 Doris BE 或上游故障恢复实现。
+源码对照：Spark **v4.0.1** `WindowExecBase.requiredChildDistribution/requiredChildOrdering` 区分无分区 AllTuples 和有分区 ClusteredDistribution，`DataFrameWindowFunctionsSuite` 覆盖排名与窗口聚合；Doris **branch-3.0 commit 4090f6c40d2238b7aff73185bcada48f96fbd6be** 的 `LogicalWindowToPhysicalWindow.createPhysicalWindow`、`PhysicalWindow` 和 `LogicalWindowToPhysicalWindowTest.testPartitionKeyCompatible` 同样区分 Gather/Hash，保留复合/重复分区表达式及 frame。固定 DuckDB **v2.0.0**（归档摘要同上）的 `plan_window.cpp::CreatePlan`、`physical_window.cpp::WindowGlobalSinkState`、`test_duplicate_partition.test`、`test_window_rows.test` 负责本地分组、排序、拆链与帧语义。采用 Spark/Doris 的完整组分布要求，适配为项目已证明的完整有序键元组路由，资格不足时保留合法单键/完整域路径；与其外部 Sort 不同，桶内排序直接由 DuckDB 原生窗口拥有。未执行这些上游套件，未审计 Doris BE 或上游故障恢复实现。
 
 项目验证入口：`pg_partitioned_window` 使用正式 PG、双注册 Worker、三分区，比较完整结果及无 Gather 的分区窗口路径；`native_physical_boundaries` 覆盖冻结合同和缺失桶/键的拒绝。无性能/物理多机结论。
 
@@ -969,15 +976,15 @@ Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键�
 
 ### PP 职责与 Spark 对照审视
 
-本节记录 main `d15a4c1f` 同步后的静态审视及本次修正范围；不是全仓或全部算子的执行验收。节点接口已有 `required_inputs()` / `derive_output_properties()`，委派统一 Visitor 是 C++ 组织方式，不是缺失算子职责。plan 拥有输入要求、输出事实及兼容判断；独立优化器选择实现和 Exchange 省略范围；prepare 统一满足要求；RDD/Stage 只展开已选计算、读取及原生证明，不再次选择 Join 策略。
+本节维护当前职责边界；2026-11-05 在 `4bada02f` 上补核 Hash 属性及复用选择。此前 `d15a4c1f` 的审视不作为当前全部算子的执行验收。节点接口已有 `required_inputs()` / `derive_output_properties()`，委派统一 Visitor 是 C++ 组织方式，不是缺失算子职责。plan 拥有输入要求、输出事实及兼容判断；独立优化器选择实现和 Exchange 省略范围；prepare 统一满足要求；RDD/Stage 只展开已选计算、读取及原生证明，不再次选择 Join 策略。
 
 | 检查项 | 对照结论及当前边界 |
 |---|---|
 | 输入分布/排序与输出属性 | Spark 算子分别声明要求及输出事实；本项目已具备对应接口，保留 Visitor，不做类层次重写 |
-| Hash 复用开关 | 原 prepare 按选择清空部分输出 Hash，并在 shared 边界隐藏事实；本次改为属性始终推导，独立策略资格控制是否保留额外 Exchange |
-| 广播连接 | Spark 保留 streamed 属性，并可扩展 Inner 等值键；本次只接普通单键 Inner probe 属性及端到端证明，不实现等值扩展 |
+| Hash 复用开关 | 属性始终推导，独立策略资格控制是否保留额外 Exchange；关闭复用不清空真实输出事实 |
+| 广播连接 | Spark 保留 streamed 属性，并可扩展 Inner 等值键；输出属性保留 probe 侧事实；省 Exchange 的输出选择仍限非 FULL 的既有单键证明，不实现 build 等值扩展或复合 Broadcast 输出沿用 |
 | Filter/Project 与 Shared | 已有直接 ValueId/类型/比较语义校验及共享槽位重绑；共享证明边界和备选键完整重映射仍单独处理 |
-| Hash Join | 当前只连接单键布局，Inner 可保留两侧已有键；Outer 等传播较 Spark 保守，不凭连接名增加证明 |
+| Hash Join | 支持受证明的有序元组布局；Inner 保留两侧独立候选，Left/Right 及对应 Semi/Anti 仅保留合法侧，FULL 不推导多分区 Hash；不凭连接名增加证明 |
 | Sort / Limit / TopN | 当前全局实现沿 Single 或显式 Range 路径；局部 Sort 尚未普遍传递 Hash。这是后续属性/原生证明核对项，不在本次顺带扩展 |
 | Aggregate / Window | 聚合阶段由 bridge 选择并冻结，prepare 满足分布；普通 Window 按分区键聚集，无分区仍需完整 Single 域；已证明的全局聚合/排名使用独立分解，不能将普通 Window 门禁放开 |
 | 本地执行与 Stage | Spark 算子含本地执行实现；本项目 DuckDB 执行原生片段，PP 描述分布式合同，另有原生树/读取证明。保留这项架构差异，不迁入 JVM/codegen 或自建 Hash 表 |

@@ -71,13 +71,15 @@ ALL和DISTINCT的Set节点按左完整元组、右完整对应元组建立同一
 
 固定DuckDB v2.0.0 `plan_set_operation.cpp::CreatePlan/CreatePartitionedRowNumExpression/CreateNotDistinctComparison/GetComparisonTypes`、`test_setops.test` 和 `except_intersect_collation.test` 已读：全部列NOT DISTINCT比较、ALL全元组编号、ANTI/SEMI及去重/比较collation；不支持的collation不作为新Hash资格。固定Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的Optimizer集合改写和DataFrameSetOperationsSuite的ALL重复/NULL、空侧测试已读。采用完整等价组共置与次数守恒，保留DuckDB执行和现有Hash，未迁移Spark集合改写或Doris执行器；上游测试未执行。格式59/Task70见[Task协议](protocols/task.md#task70intersectexcept-完整对应元组)。
 
-## 已有单键 Hash 分区利用
+<a id="已有单键-hash-分区利用"></a>
+
+## 已有 Hash 分区利用
 
 普通分组聚合也可以作为既有Hash分布的消费者：Complete、Merge/Final 仍逐项要求当前键身份、固定引擎 Hash 合同和桶数完全满足，Partial 的 Any 输入不变。选择器只授权省略冗余 Exchange，prepare 独立满足必要分布；关闭复用保留保守 Exchange。Stage 从实际消费者沿 Narrow 祖先登记既有输出 lineage，Worker 和执行图校验继续重证，不借助节点名或相似表达式猜测。复合组键通过格式62/Task73重证完整元组；桶组修订及计算替换键不借用原输入证明。依据固定 Spark4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BaseAggregateExec.requiredChildDistribution`、`EnsureRequirements.ensureDistributionAndOrdering` 及 PlannerSuite 的已有分布满足/不匹配和 SPARK-40086 测试；保留本项目精确键/桶域证明及 DuckDB Hash，不迁入 Spark 一般子集聚簇或 Murmur3。上游测试未执行。
 
 `NativePlanningOptions::reuse_hash_partitioning` 默认开启，master `--reuse-hash-partitioning on|off` 独立控制。组合层调用 `select_hash_partitioning_reuse`，将带 PlanIdentity/SessionId 的输出与消费者选择记录放入 `PhysicalPreparationOptions::hash_reuse`；准备层先验证身份/准入，再从实际输入推导保证。直接调用底层 prepare 而不提供记录时采用保守准备，不隐式调用优化器。开关不改变任何算子的属性推导；关闭时对计算输出保留保守 Exchange，真实 HashExchange 的事实与必要检查保持生效。选择输出只表示可省略 Exchange 的范围，并不授予属性。本功能与自动广播开关独立，未知属性补 HashExchange，不用统计信息证明布局。
 
-从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project、HashJoin 的合法保留侧、BroadcastJoin的probe、普通分组聚合、普通DISTINCT及INTERSECT/EXCEPT输出传播。LEFT、LEFT SEMI/ANTI 保留左侧，RIGHT、RIGHT SEMI/ANTI 保留右侧；FULL 不推导多分区 Hash 保证。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的单键候选，`proven_alternatives` 不是联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
+从真实 HashExchange 建立固定 DuckDB 2.0.0 Hash 合同，沿 Filter、保留直接列身份的 Project、HashJoin 的合法保留侧、BroadcastJoin的probe、普通分组聚合、普通 Window、普通DISTINCT及INTERSECT/EXCEPT输出传播。LEFT、LEFT SEMI/ANTI 保留左侧，RIGHT、RIGHT SEMI/ANTI 保留右侧；FULL 不推导多分区 Hash 保证。直接列改名保留 ValueId；删除或计算替换的键不传播。Inner Join 可保留两侧分别成立的完整有序元组候选，`proven_alternatives` 表示各自独立的分布证明，不将两侧键拼成联合键。满足检查同时核对键身份、原生类型/比较语义、Hash 版本/算法/映射、桶数及普通完整桶域；两侧按同一固定合同分别满足，不满足的一侧继续补 Shuffle。Narrow 具体化仍检查完整分区身份与覆盖。
 
 实际省略 Exchange 的依赖链上，本地/Inner Join 片段携带格式21直接输出列来源证明，Task最低能力30；经过非 INNER 合法保留侧的证明使用格式50/Task61，Worker 从实际 Join 类型重新核验保留侧；旧格式21/28不接纳扩展证明；保存格式和 Protobuf 均保留它。Task校验沿来源和实际 Shuffle 读取追踪桶归属，Worker从原生树重新推导列来源，拒绝伪造字段、计算列或不支持算子的传播。关闭此优化不生成该附加证明；普通末端 Join 和旧任务最低能力不变。已有 AQE inspector 在恢复核验后保守拒绝带此证明的上游片段，不新增对省略 Shuffle 链的运行期改选。不新增 Stage 融合、中间结果等价复用、排序保证、FULL/非等值Join输出复用、build等价键扩展、Union、外部分桶或AQE桶域适配。属性事实、证明与策略边界详见[PP 职责对照](../design/physical-plan.md#pp-职责与-spark-对照审视)。
 

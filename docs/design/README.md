@@ -64,7 +64,7 @@ flowchart LR
     W <--> S[固定来源 / 表存储]
 ```
 
-图中实线区分控制交接与数据传输，虚线表示入口层注入的能力，并不要求 master 链接 Catalog/transaction 实现。业务表输入只由 Worker 按固定 URI/范围直接读取存储；master 不提供源文件下载服务。正常中间输出在 Worker 之间传输；普通 PG 结果按需经 master 的结果服务返回。master 为结果文件读取和批次编码使用 DuckDB 适配，不因此取得重新规划或重算业务 SQL 的职责；frontend 不链接 DuckDB。进程与构建依赖以[模块参考](../reference/modules.md#构建依赖与组装)为准。
+图中实线区分控制交接与数据传输，虚线表示入口层注入的能力，并不要求 master 链接 Catalog/transaction 实现。业务表输入只由 Worker 按固定 URI/范围直接读取存储；master 不提供源文件下载服务。正常中间输出在 Worker 之间传输；普通 PG 结果按需经 master 的结果服务返回。正常远端结果由 Worker 使用 DuckDB 适配解码为有界批次，master 只转发批次并维护游标；显式本地文件交付仍可使用本地读取适配，不因此取得重新规划或重算业务 SQL 的职责；frontend 不链接 DuckDB。进程与构建依赖以[模块参考](../reference/modules.md#构建依赖与组装)为准。
 
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路

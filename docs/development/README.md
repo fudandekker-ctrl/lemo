@@ -1,6 +1,6 @@
 # 开发进展
 
-本页汇总实现概况与主要缺口，详细支持范围由[能力矩阵](capabilities.md)维护，目标与待讨论问题见[设计](../design/README.md)和[路线图](roadmap.md)。主体调用链静态核对基线为 2026-11-02 的 `84bfeb06`；共享规划实例条目来自 2026-11-03 的独立交付。2026-11-04 在 `2a58026a` 上补核内部列式 I/O 与准备/构建入口，未重新运行整仓引擎验收。各项证据只适用于其具名范围，不用页头日期替代逐项验证。
+本页汇总实现概况与主要缺口，详细支持范围由[能力矩阵](capabilities.md)维护，目标与待讨论问题见[设计](../design/README.md)和[路线图](roadmap.md)。主体调用链静态核对基线为 2026-11-02 的 `84bfeb06`；共享规划实例条目来自 2026-11-03 的独立交付。2026-11-04 在 `2a58026a` 上补核内部列式 I/O 与准备/构建入口，未重新运行整仓引擎验收。2026-11-05 在 `4bada02f` 上补核 Hash 元组沿用和采样 Range 路径，仅为静态状态复核。各项证据只适用于其具名范围，不用页头日期替代逐项验证。
 
 ## 当前实现与主要缺口
 
@@ -10,7 +10,7 @@
 | adapter/master 职责 | adapter 保存词法作用域、字段身份、参数、显式兼容和消费阶段；master builder 构造 DuckDB QueryNode，绑定、去关联与普通关系优化由固定内核完成 | [owned adapter](../../src/frontend/pg_adapter.cpp)、[原生 builder](../../src/native_planning/query.cpp)。不是原来的手写关系降低器；不代表一般 LATERAL、递归或跨 Task Apply |
 | SQL 与类型 | 公共 Schema 保留 19 个 TypeKind；普通 Join、聚合、窗口、集合、共享 CTE、VALUES 与整数生成器有明确构造路径 | [类型定义](../../include/cspark/common/schema.hpp)、[物理构造](../../src/native_planning/physical.cpp)。函数/类型/布局/求值域仍分别准入，具体限制只由[矩阵](capabilities.md)维护；版本由当前协议维护 |
 | 关系优化与统计 | 使用固定 DuckDB 内核，来源已知行数传入 cardinality；物理规模保存独立的可选估计，不能用估计证明分布 | [内核规则映射](../../src/native_planning/optimizer.cpp)、[来源绑定](../../src/native_planning/query.cpp)、[物理规模](../../src/native_planning/physical.cpp)。旧手写 RBO/CBO、关系估计、DP Join 搜索和反馈模型不属于当前能力；未审计全部内核规则 |
-| 初始物理优化 | 自动广播、已有单键 Hash 沿用、已有 Hash/Broadcast Exchange 复用均已接入且可独立关闭；连续执行区域属于执行编译；必要准备与验证始终执行 | [独立选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[Stage 组合](../../src/master/planning/physical_stages.cpp)。不代表通用表达式/子图等价、复合分布沿用或跨查询缓存 |
+| 初始物理优化 | 自动广播、已有受证明的单键及有序复合元组 Hash 沿用、已有 Hash/Broadcast Exchange 复用均已接入且可独立关闭；连续执行区域属于执行编译；必要准备与验证始终执行 | [独立选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[Stage 组合](../../src/master/planning/physical_stages.cpp)。精确资格见[Hash 沿用合同](../reference/optimizer-framework.md#已有单键-hash-分区利用)；不代表通用表达式/子图等价或跨查询缓存 |
 | 调度与 AQE | 共享调度与选中输出驱动依赖修复；Coordinator 使用当前有效物化对未启动的受控前沿执行 coalesce、动态广播与普通 Inner 热点拆分 | [Coordinator](../../src/master/query/coordinator.cpp)、[当前选择器](../../src/master/planning/dataset.cpp)。范围见[有界物理修订](../design/physical-plan.md#物化输入上的物理-join-修订)，保留输出 Exchange、逐规则开关及旧协议编号；不支持 master 重启接续或跨对象原子安装保证 |
 | 内部值与结果边界 | 内部状态、HUGEINT/UHUGEINT 与受限 STRUCT 沿可无损的原生列布局交接，公开结果与内部计算角色分开校验 | [内部 I/O](../../src/native_planning/state.cpp)、[聚合参考](../reference/aggregation.md)。不支持布局没有逐值信封回退；不据内部类型接入开放公共宽整数或嵌套列，AggregateState 不能作键 |
 | 集群成员 | Registry、Worker 注册与成员/资源交接实现有界核验、租约、注册代次围栏与跨查询资源预留 | [Registry](../../src/master/cluster/registry.cpp)、[成员协议](../reference/protocols/cluster.md)。已有旧传输的模拟成员实测不能证明当前 gRPC 的同等容量、物理万机或长期稳定性 |
@@ -24,10 +24,22 @@
 
 本节仅链接问题正文，不复制分类、处理状态或源码结论；不是全仓问题清单或覆盖完成声明。归属与退出规则见[文档维护约定](../README.md#问题归属与生命周期)。
 
-- [Task 分配路径问题](../design/master.md#分配路径问题与验证边界)。
-- [Worker 执行路径问题](../design/worker.md#执行路径问题与待验证项)。
-- [Shuffle 问题与待验证项](../design/distributed-execution.md#shuffle-代码问题与待验证项)。
-- [内部事务写入交接](../design/internal-transactions.md#写入交接问题与后续边界)。
+以下是活动待办导航，每项分类、状态、基线和下一步只在链接正文维护。顺序用于阅读，不构成修复排期；既有项更新证据，不作为新增缺陷重复计数。
+
+| 问题 | 唯一正文 |
+|---|---|
+| 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
+| Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
+| 原生错误类型贯通 | [Worker](../design/worker.md#native-error-type) |
+| Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
+| 小 TaskSet 放置偏向 | [master 调度](../design/master.md#placement-bias) |
+| 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |
+| 多查询候选重建成本 | [master 调度](../design/master.md#offer-candidate-rebuild) |
+| Shuffle 读许可公平性 | [Shuffle](../design/distributed-execution.md#shuffle-read-fairness) |
+| 首次独立结果保留重扫摘要 | [结果交接](../design/distributed-execution.md#result-retention-fingerprint) |
+| 大 OFFSET 候选规模 | [物理规划](../design/physical-plan.md#topn-offset-amplification) |
+
+其他未逐项复核的问题仍见 [master 分配路径](../design/master.md#分配路径问题与验证边界)、[Worker 执行路径](../design/worker.md#执行路径问题与待验证项)和 [Shuffle 问题](../design/distributed-execution.md#shuffle-代码问题与待验证项)；此表不代表全仓库存。
 
 ## 验证边界
 

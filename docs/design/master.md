@@ -318,15 +318,15 @@ flowchart LR
 
 #### 分配路径问题与验证边界
 
-以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。
+以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、Busy、候选构造与查询公平四项已在 `4bada02f` 静态复核；主 owner 为本节，均待核实或讨论，没有运行容量/公平性实验。目标绑定项未在此次完整复核。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
-| 偏移策略不保证均衡 | 每个 TaskSet 从自己的下标起算，小 TaskSet 可能反复偏向较小下标；重试没有独立失败节点排除集合 | 多 Stage、小任务集、异构槽位和反复重试时的节点分配分布、利用率与尾延迟 |
-| Busy 后保持目标 | 明确忙时仍持有原预留并重试，不立即使用其他空闲节点 | 资源更新、真实占用滞后等场景下，等待与重新选址各自的收益及正确性条件；当前只记录问题，不提出隐式释放方案 |
+| <a id="placement-bias"></a>偏移策略不保证均衡（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的放置起点为 `i + state.tries`，[SchedulingOfferBatch::reserve](../../src/master/scheduling/scheduling.cpp) 在候选域内从该起点轮转；多个小 TaskSet 可能反复偏向较小下标。现有轮转/拒绝断言不证明跨 Stage 均衡 | 先比较多 Stage、短任务集及异构槽位的分配分布、利用率和尾延迟；不要先改放置策略 |
+| <a id="busy-target-reservation"></a>Busy 后保持目标（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的 Busy 分支保留原目标、预留与发送额度，50ms 后重试；已存在 admission deadline，不能描述为无限等待。保留额度也防止饱和发送端积累更多预留 | 验证容量信息滞后、持续 Busy 且其他节点空闲时的等待；再讨论重选条件，保持未知提交的围栏，不隐式释放仍可能运行的 Attempt |
 | 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及 Busy 重试仍持有预留和发送额度 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
-| 多查询候选处理成本 | offers 每资源域共享，但每个有 pending 的查询仍重建映射、候选及有序可用集合；预留拒绝时可能遍历全部可用项 | 万级 Worker、多活跃查询下候选构建和预留拒绝的CPU、分配耗时与内存；没有每Task完整候选副本不等于全路径常数成本 |
-| FIFO 的适用边界 | 查询锁忙会跳过，准备/发送管线限制单查询接纳，只有每Query在途上限，不提供严格公平调度 | 不同来源准备速度及长短查询混合时的等待分布；不把顺序正确性断言写成无饥饿证明 |
+| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；待测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 共享资源域 offers 后仍逐查询创建身份索引、候选和 shared-index 数组；每次候选选择还可能遍历可用节点。确认结构成本，尚未确认实际瓶颈或退化 | 测量大量 Worker×活跃查询下的候选构造 CPU、分配量和调度延迟；按占比决定共享/缓存范围，保留成员身份与占用更新合同 |
+| <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
 
 ## 自适应执行
 

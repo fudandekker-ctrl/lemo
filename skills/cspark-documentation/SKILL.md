@@ -1,6 +1,6 @@
 ---
 name: cspark-documentation
-description: Use when reviewing, organizing or updating cspark repository documentation for design conformity, ownership, source agreement and evidence boundaries. A review request stays read-only; static document checks do not prove architectural or implementation correctness.
+description: Use when reviewing or maintaining cspark documentation, checking completion and evidence status, or identifying stale claims, partial work and obsolete plans across owning documents.
 ---
 
 # cspark 文档审查与维护
@@ -12,6 +12,25 @@ description: Use when reviewing, organizing or updating cspark repository docume
 - 用户要求查看、评估或 review：只读分析，不自行整理文件、实现功能、构建或跑检查。用户明确要求检查执行或修订时，按授权处理；创建本 skill 的授权不等于对全仓文档做整改。
 - 已授权更新文档：先检查 Git 状态，保护已有工作；找到该结论的唯一正文 owner，修改完整相关边界并修复指向它的入口，不按一次任务新增一套文档。
 - 审阅前确认文档在回答什么长期问题、描述目标还是当前事实、面向何种读者，以及关联源码和证据范围。设计、接口参考、能力状态、操作指南和实验记录按文档索引各自职责判断，不把同一写法机械套到所有文档。
+
+## 状态复核与过期清理模式
+
+用户要求核对“哪些已做、哪些失效、哪些还需保留”，或已授权清理过期文档时，使用本模式。先从当前请求和会话内同范围授权分清只读复核与实际维护；“清理／更新文档”要完成已授权的修改和导航收尾，不能仅交付建议。只读请求仅列拟处置。增强本 skill 或做离线情景验证不授权顺带清理案例中的业务文档。
+
+以文档中的具体命题为单位，区分有效设计目标、当前实现声明、活动问题/待办、操作指南与具名历史证据。沿唯一 owner 核对当前调用链、相关消费者、测试断言和可读报告，分别给出**实现状态、验证状态、文档有效性**；纯静态命题可由完整源码证明闭合，不机械要求运行测试；提交存在、测试存在和文档更新日期不能替代其中任何一项。
+
+| 复核结果 | 处置规则 |
+|---|---|
+| 已完成 | 确认原范围实际接入，核对该结论所需的验证；实现完成但验证待补时分别标明。已闭合的活动待办退出，当前能力/合同保留在 owner，独立后续目标继续保留；不只凭 commit 或勾选框关闭 |
+| 已失效 | 用已确认的新合同、当前实现或适用条件变化证明旧命题不再成立；更新或删除被覆盖正文并修复引用，不自动复制到 history/work-items。具名历史事实按原基线仍可成立，不能改写成当前证据 |
+| 部分完成 | 按行为、接口、类型、配置或失败边界拆出已完成与剩余部分；前者退出活动待办或更新现状，后者保留明确范围、依赖和证据缺口；不整项全关或一直保留含混旧状态 |
+| 无法确认 | 保留原问题身份、有效证据基线及待核实状态，说明缺的调用链/报告/运行条件与最小下一步；不可访问的报告不等于失败、修复无效或证据从未存在，不自动重跑补证 |
+
+未实现但仍有效的设计目标不是过期内容。发现实现与有效设计冲突时，分述双方及证据，不通过删目标或改设计追认代码。已证明的局部能力替代旧限制时，保留其他未证明组合和合法回退，不把“支持复合键”等局部扩展写成任意类型/算子均支持。
+
+按[问题生命周期](../../docs/README.md#问题归属与生命周期)处理活动问题，按 owner 收敛 roadmap、能力状态、参考与 work-items 的重复结论；仅在方向/依赖/验收变化时改 roadmap。删除前检查仍有效的恢复/兼容前提、入站引用和必要反例；不把结束一轮任务等同于能力完成，也不按文档年龄批量淘汰。无变化应说明保留理由，不为显示工作量制造修改。
+
+本模式交付一份紧凑处置对照：原文位置/命题、当前源码与证据、三项状态、更新/删除/拆分/保留及理由、仍缺的核验。已维护时链接实际修改位置，只读时标为拟处置；必要原始证据按原制品保留，正文不堆排查过程。验证执行和修代码仍按原有授权处理。
 
 ## 分三层核查
 

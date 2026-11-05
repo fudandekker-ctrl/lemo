@@ -193,13 +193,13 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 #### 执行路径问题与待验证项
 
-以下是当前源码限制和待验证风险，未据此认定已发生故障；代码保持不变。
+以下是当前源码限制和待验证风险，未据此认定已发生故障；代码保持不变。 Writer 额度和原生错误类型两项已在 `4bada02f` 静态复核，主 owner 为本节；其余项不据此更新核对基线，未运行产品测试。
 
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
-| Writer 与外围资源缺少统一额度 | 多桶 Writer 持有桶状态及编码缓冲；候选输出、合并复制和 URI I/O 不全计入私有输入或 DuckDB spill 预算 | 高桶数、宽行/大字符串及合并模式下的 RSS、FD、磁盘峰值和取消回收；不能把实例内存设置当作进程硬隔离 |
-| 成功与本地退出存在时间差 | succeeded 在 execute 内登记，InputCleanup、executor reset 与 active=false 随后执行；普通接纳按 active 和 queue 计数 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
-| 原生错误类型未贯通 | native_plan.cpp 构造 DuckDBQueryError 只传诊断及阶段，没有填可选 type；Worker 一般异常再保存为 failed/detail。SQL C API 分支的结构化类型不能推广到全部原生片段/RPC | 如需按类型诊断或恢复，应验证原生错误取值与端到端传递；当前不能按消息文本猜类型或重试 |
+| <a id="writer-output-budget"></a>Writer 与外围资源缺少统一额度（未实现目标；待讨论） | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。候选输出、合并复制和 URI I/O 尚无统一外围额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 先界定输入暂存、DuckDB 管理内存、输出磁盘及外围缓冲的计量和负责者，再选择高桶数、宽行、并发及取消回收验证；不直接承诺进程硬隔离 |
+| 成功与本地退出存在时间差 | `server.cpp::execute` 在发布 artifact 后调用 `succeed_locked`；执行局部对象退出后，工作线程才调用 `execution_exited_locked` 并通知接纳。物理执行退出与 artifact 删除完成分别判断；普通接纳仍受活动/排队计数约束 | 成功后立即派新任务、关闭查询及输入删除失败时的占用、状态通知与清理交互 |
+| <a id="native-error-type"></a>原生错误类型未贯通（未实现目标：结构化诊断；待讨论） | [native_plan.cpp](../../src/executor/native_plan.cpp) 的 fail 只构造 message/phase，未填 `DuckDBQueryError` 的可选 type；[WorkerServer](../../src/worker/server.cpp) 再按通用异常保存 Failed/detail。确认的是结构化诊断信息缺失，不是 SQL 错算；C API 路径保留类型不能证明原生/RPC 路径同样具备 | 核对内核可提供的错误类型、公共错误模型及 RPC 消费者，定义最小贯通范围后再实施；验证 Prepare/Pending/Fetch 与取消区分，禁止按消息文本推导自动重试 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
 各预算的获取/等待及退出边界见下节；已核对源码与证据范围见[模块参考](../reference/modules.md#模块生命周期补充核对)。
