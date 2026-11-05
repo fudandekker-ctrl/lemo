@@ -247,6 +247,14 @@ Coordinator 只发出一次关闭请求，保持原诊断及跨模块清理顺�
 
 此入口是 cspark 查询隔离与资源核对的适配，不声称 Spark 存在同名逐 Query Worker 关闭协议。Registry 自有心跳中的后续关闭核对保持既有实现；本切片不重构集群探测、文件传输、统计采集或 TaskSet 调度策略。
 
+<a id="selected-output-task-lookup"></a>
+### Stage 输出验收的 Task 查找成本
+
+- 分类：静态风险（性能/资源）；状态：二次结构成本已静态确认，实际性能影响尚未测量；基线 `35dfbfbf`，主 owner 为输出验收与物化交接。
+- 生产链路：[DAGScheduler::handle_events](../../src/master/query/dag_scheduler.cpp) 在每查询状态锁内执行 Stage 输出 collect、commit，再置 Completed 并通知下游。[OutputTracker::register_selected](../../src/master/query/output_tracker.cpp) 每接纳一份结果从 planned.tasks 起点线性查找 Task；首次非表 Stage complete 经 [MaterializationState::build](../../src/master/query/materialization.cpp) 调用 [summarize_validated_stage](../../src/master/query/stage_statistics.cpp)，每份 manifest 又从同一 Task 列表起点查找。首次正常完整完成且每个唯一合法 Task 接纳一次时，N 个 Task 的两处查找各累计 N(N+1)/2 次 ID 比较；这里只计查找，不计绑定、布局、路径、统计及输出规模成本。
+- 反证与边界：ready 后重复 complete 不重新汇总，表输出绕过第二处；失效后重建可再次发生。task_base 快照索引共享 Stage/variant 计算，selected outputs 的 map 索引也不替代上述计划 Task 查找。持有的是每查询状态锁，不是 Registry 全局锁；调度宿主对其他查询有 try-lock，不能推断阻塞所有查询。计划集合有条目及总字节限制，不外推无限规模；尚无锁竞争、SQL 耗时或吞吐证据。
+- 最小下一步：通过正式 runner 的受控场景固定每 Task 输出数量，改变单 Stage Task 数，分别观察 collect、首次 complete 和下游就绪延迟；保留身份、布局、路径唯一性、溢出及 generation 校验。先判断成本占比，再讨论不可变快照上的 Task 查找索引，不改变输出权威或协议。已读 stage_statistics 的小规模校验、重复 complete、失效 generation 与快照寿命断言，未运行；不作为规模或性能验证。
+
 ### 生命周期与不变量
 
 以下是概念状态，不规定现有协议枚举名称或持久化格式：
