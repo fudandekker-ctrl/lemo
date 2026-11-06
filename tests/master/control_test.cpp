@@ -30,6 +30,7 @@ namespace fs = std::filesystem;
 using cspark::test::control::AsyncGate;
 using cspark::test::control::AsyncBackend;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+#include "offer_batch_contracts.hpp"
 void async_completion_notification() {
     AsyncWorkPool pool(1);
     for (bool fail : {false, true}) {
@@ -1905,6 +1906,14 @@ void taskset_offers(const fs::path &root) {
         }),"TaskSet FIFO lost query/Stage priority or oversubscribed capacity");
     }
     gate.open();
+    // Preserve the completed mailbox while observing priority. poll() briefly
+    // owns the Query lock; the production host deliberately skips busy locks,
+    // so polling here would itself invalidate the no-busy-query premise.
+    for (;;) {
+        { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size()==5) break; }
+        check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets were not dispatched with completion pending");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     size_t completions=0;
     while (completions<3) {
         for (const auto &event : older->poll()) { check(event.kind==TaskSetEventKind::Completed,"older TaskSet failed"); ++completions; }
@@ -2465,8 +2474,8 @@ int main(int argc,char **argv) {
     std::string group = "scheduling";
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
-    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment\n"; return 1; }
-    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment") {
+    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment|dispatch-timing|batch-finalization|result-progress\n"; return 1; }
+    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));

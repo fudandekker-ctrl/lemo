@@ -1,0 +1,303 @@
+#include "control_fixture.hpp"
+#include <algorithm>
+#include <condition_variable>
+#include <fstream>
+#include <iostream>
+#include <thread>
+
+namespace cspark::test {
+// Test-only synchronous owner. Production TaskSet transitions, event inboxes,
+// deadlines and four result-pool threads are used without network/SQL/dispatch.
+struct ResultProgressProbe {
+    using Clock = std::chrono::steady_clock;
+    using Time = Clock::time_point;
+    struct Signal {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool pending = false;
+        void notify() { {std::lock_guard<std::mutex> lock(mutex);pending=true;}changed.notify_one(); }
+        void wait() { std::unique_lock<std::mutex> lock(mutex);changed.wait_for(lock,std::chrono::milliseconds(5),[&]{return pending;});pending=false; }
+    };
+    struct Backend final : SchedulerBackend {
+        std::vector<SchedulingNode> nodes;
+        explicit Backend(size_t workers) {
+            for(size_t i=0;i<workers;++i)
+                nodes.push_back({{"result-mock-"+std::to_string(i),1},"instance",true,16,"generation"});
+        }
+        void initialize() override {for(auto &node:nodes)node.task_protocol=WorkerInventory{}.task_protocol;}
+        void refresh() override {}
+        std::vector<SchedulingNode> &workers() override {return nodes;}
+        bool close_query(size_t,const std::string &) override {return true;}
+        std::future<int> submit_async(size_t,const RemoteTask &,std::function<std::shared_ptr<void>()>,std::function<void()>) override {
+            throw std::runtime_error("result probe unexpectedly submitted Task");
+        }
+        std::future<RemoteStatus> status_async(size_t,const TaskIdentity &,std::function<void()>) override {
+            throw std::runtime_error("result probe unexpectedly requested status");
+        }
+        std::future<RemoteStatus> retire_async(size_t,const TaskIdentity &,bool,std::function<void()>) override {
+            throw std::runtime_error("result probe unexpectedly retired Task");
+        }
+    };
+    struct Stamp { Time read_begin, read_end, confirm_begin, confirm_end, selected; };
+    struct Fixture {
+        std::shared_ptr<Signal> signal=std::make_shared<Signal>();
+        std::vector<Stamp> stamps;
+        std::atomic<size_t> reads{0}, confirms{0};
+        control::AsyncGate read_gate, confirm_gate;
+        bool hold_read=false, hold_confirm=false, fail_read=false, fail_confirm=false;
+        AsyncWorkPool pool{4};
+        DispatchBudget credits{DispatchPipelineLimits{}};
+        std::unique_ptr<TaskSchedulerQuery> query;
+        std::shared_ptr<TaskSetManager> manager;
+        Fixture(size_t workers,size_t count,const std::string &phase,uint32_t stage=1):stamps(count) {
+            NetworkSchedulingCallbacks callbacks;
+            callbacks.check_cancelled=[]{};
+            callbacks.submit_fenced=[](const auto &action){action();};
+            callbacks.acquire_dispatch=[]{return std::make_shared<int>(1);};
+            callbacks.prepare_task=[](RemoteTask task){return task;};
+            callbacks.read_result=[this](const RemoteTask &task,const auto &,const auto &) {
+                auto &stamp=stamps[task.spec.identity.task_id];stamp.read_begin=Clock::now();++reads;
+                if(hold_read)read_gate.wait();
+                if(fail_read)throw std::runtime_error("mock result read failure");
+                stamp.read_end=Clock::now();return std::vector<std::string>{std::string(64,'a')};
+            };
+            callbacks.confirm_result=[this](const RemoteTask &task,const auto &,const auto &,const auto &) {
+                auto &stamp=stamps[task.spec.identity.task_id];stamp.confirm_begin=Clock::now();++confirms;
+                if(hold_confirm)confirm_gate.wait();
+                if(fail_confirm)throw std::runtime_error("mock result confirm failure");
+                stamp.confirm_end=Clock::now();return PreparedTaskResult{[]{}};
+            };
+            callbacks.event=[this](const RemoteAttempt &attempt) {
+                if(attempt.state=="selected")stamps[attempt.identity.task_id].selected=Clock::now();
+            };
+            auto backend=std::make_unique<Backend>(workers);
+            query.reset(new TaskSchedulerQuery("result-probe",{}, {},callbacks,std::move(backend)));
+            query->transport_pool_=&pool;query->result_pool_=&pool;query->dispatch_budget_=&credits;
+            query->wake_scheduler_=[wake=signal]{wake->notify();};query->initialize();query->latest_round_[stage]=1;
+            const auto prototype=simulated_task("result-probe",stage,0);
+            const auto base=make_task_computation_base(*prototype.spec.native_fragment);
+            std::vector<RemoteTask> requests;
+            for(size_t i=0;i<count;++i) {
+                auto task=prototype;task.spec.identity.task_id=i;task.registration="generation";
+                task.spec.computation_base=base;task.spec.native_fragment.reset();requests.push_back(std::move(task));
+            }
+            manager=std::make_shared<TaskSetManager>(StageExecutionIdentity{stage,1},std::move(requests));
+            manager->enable_pipeline();manager->enable_events(query->options_);
+            for(size_t i=0;i<count;++i) {
+                auto &task=manager->tasks_[i];task.active=true;task.submitted=true;task.tries=1;task.node=i%workers;
+                task.deadline=Clock::now()+std::chrono::seconds(30);task.history_index=i;
+                const auto &request=manager->requests_[i];
+                task.request_snapshot=std::make_shared<const RemoteTask>(make_remote_task_snapshot(request));
+                query->history_.push_back({request.spec.identity,query->backend_->workers()[task.node].endpoint,"running",{},1});
+                const RemoteStatus status{"succeeded",1,{},ResultManifest{request.spec.identity,
+                    {{0,std::filesystem::path("/objects")/(remote_task_key(request.spec.identity)+"-port-0-part-0"),1,100}}},{}};
+                if(phase=="status-ready") {
+                    std::promise<RemoteStatus> reply;task.reading=reply.get_future();reply.set_value(status);
+                } else {
+                    task.candidate=TaskSetManager::CandidateOutput{*status.result,0};
+                    task.output_hashes=std::vector<std::string>{std::string(64,'a')};
+                    if(phase=="confirmed")task.prepared_result=std::make_shared<PreparedTaskResult>(PreparedTaskResult{[]{}});
+                }
+                manager->refresh_task(i);manager->queue_task(i);
+            }
+            query->task_sets_[stage]=manager;
+            for(const auto &active:manager->active_by_node_)
+                check(active.second<=16,"result burst exceeds seeded Worker slots");
+        }
+        ~Fixture() { read_gate.open();confirm_gate.open();query->detach(); }
+        void step() { query->advance(); }
+    };
+    template<class F> static void await(F ready) {
+        const auto deadline=Clock::now()+std::chrono::seconds(3);
+        while(!ready()){check(Clock::now()<deadline,"result gate deadline");std::this_thread::yield();}
+    }
+    static void limits() {
+        Fixture f(100,4,"status-ready");f.hold_read=true;
+        const auto begin=Clock::now();f.step();const auto end=Clock::now();
+        await([&]{return f.reads==2;});
+        check(f.query->result_reads_==2 && f.manager->tasks_[0].reading_result.valid() &&
+            f.manager->tasks_[1].reading_result.valid() && !f.manager->tasks_[2].reading_result.valid(),
+            "per-Query read admission did not stop at two");
+        for(size_t i=2;i<4;++i) {
+            const auto wake=f.manager->tasks_[i].wake_at;
+            check(wake && *wake>=begin+std::chrono::milliseconds(5) && *wake<=end+std::chrono::milliseconds(5),
+                "read-credit waiter did not retain the production 5ms deadline");
+        }
+        auto extra=f.pool.submit([]{return 42;});
+        check(extra && extra->get()==42,"two read permits were confused with four pool threads");
+        f.read_gate.open();
+        await([&]{return reply_ready(f.manager->tasks_[0].reading_result)&&reply_ready(f.manager->tasks_[1].reading_result);});
+        check(f.query->result_reads_==2,"read callback returned its permit before control consumption");
+        f.manager->release_result_read(f.manager->tasks_[0],*f.query);
+        check(f.manager->tasks_[2].work_queued && !f.manager->tasks_[2].wake_at && !f.manager->tasks_[3].work_queued,
+            "one released read permit did not notify exactly one dependent");
+        for(unsigned i=0;i<8;++i)f.query->wake_result_waiters();
+        check(!f.manager->tasks_[3].work_queued && f.query->result_read_waiters_.size()==2,
+            "repeated hints grew the queue or exceeded free read capacity");
+        f.manager->release_result_read(f.manager->tasks_[1],*f.query);
+        check(f.manager->tasks_[3].work_queued && !f.manager->tasks_[3].wake_at,
+            "second released read permit did not notify the next dependent");
+        std::cout<<"RESULT_READ_LIMIT admitted=2 pool_threads=4 completed_future_still_charged=2 notified_per_release=1 deduplicated=1\n";
+    }
+    static void serial_and_timer() {
+        Fixture f(100,4,"hash-ready");f.hold_confirm=true;
+        const auto begin=Clock::now();f.step();const auto end=Clock::now();
+        await([&]{return f.confirms==1;});
+        check(f.query->validation_busy_ && f.manager->tasks_[0].validating.valid() &&
+            !f.manager->tasks_[1].validating.valid(),"confirmation was not Query-serial");
+        const auto deadline=f.manager->tasks_[1].wake_at;
+        check(deadline && *deadline>=begin+std::chrono::milliseconds(5) && *deadline<=end+std::chrono::milliseconds(5),
+            "confirmation waiter lost its 5ms deadline");
+        f.query->wake_scheduler_();
+        check(!f.manager->tasks_[1].work_queued && f.manager->tasks_[1].wake_at==deadline,
+            "generic wake hint unexpectedly queued a dependent waiter");
+        f.confirm_gate.open();await([&]{return reply_ready(f.manager->tasks_[0].validating);});
+        check(f.query->validation_busy_,"confirmation callback cleared the Query fence before consumption");
+        await([&]{return f.manager->inbox_->pending();});
+        const auto events=f.manager->inbox_->take(64);
+        check(events.size()==1 && events.front().first==0 && !f.manager->tasks_[1].work_queued &&
+            f.manager->tasks_[1].wake_at==deadline,"completion notification queued unrelated confirmation waiters");
+        // Keep deadlines deliberately far away after checking their production
+        // 5ms value, so the assertion cannot accidentally pass on timer expiry.
+        for(size_t i=1;i<4;++i)f.manager->arm(i,Clock::now()+std::chrono::hours(1));
+        f.manager->completion(0,*f.query)(); // Restore the inspected own event.
+        f.step();
+        check(!f.query->validation_busy_ && f.manager->tasks_[1].work_queued && !f.manager->tasks_[1].wake_at &&
+            !f.manager->tasks_[2].work_queued,"confirmation release did not notify one dependent before its deadline");
+        for(unsigned i=0;i<8;++i)f.query->wake_result_waiters();
+        check(!f.manager->tasks_[2].work_queued && f.query->result_confirm_waiters_.size()==3,
+            "one free confirmation slot woke a herd of dependents");
+        std::cout<<"RESULT_CONFIRM_LIMIT admitted=1 completed_future_still_busy=1 own_completion_events=1 notify_on_consume=1 retry_fallback_ms=5\n";
+    }
+    static void cleanup_boundaries() {
+        for(unsigned mode=0;mode<3;++mode) {
+            Fixture f(100,4,"hash-ready");f.hold_confirm=true;f.step();
+            await([&]{return f.confirms==1;});
+            check(f.query->result_confirm_waiters_.size()==3,"cleanup fixture has no confirmation dependents");
+            if(mode==0)f.query->retire_stages({1});
+            else if(mode==1)f.query->abandon(true);
+            else {f.confirm_gate.open();f.query->detach();}
+            check(f.query->result_confirm_waiters_.empty() && f.query->result_read_waiters_.empty(),
+                "retirement/cancellation/detach retained dependency entries");
+            for(auto &task:f.manager->tasks_)check(!task.read_waiter && !task.confirm_waiter,"cleanup left a dangling dependency iterator");
+            f.confirm_gate.open();f.query->wake_result_waiters();
+            check(f.confirms==1,"cleanup notified a cancelled dependency into confirmation");
+        }
+        for(bool confirm:{false,true}) {
+            Fixture f(100,4,confirm?"hash-ready":"status-ready");f.fail_confirm=confirm;f.fail_read=!confirm;
+            const auto deadline=Clock::now()+std::chrono::seconds(3);
+            while(!f.manager->failure_) {
+                check(Clock::now()<deadline,"result failure cleanup deadline");f.step();
+                if(!f.manager->failure_)f.signal->wait();
+            }
+            check(f.query->result_read_waiters_.empty() && f.query->result_confirm_waiters_.empty(),
+                "result failure left notification dependents");
+            for(const auto &stamp:f.stamps)check(stamp.selected==Time{},"failed result was selected");
+            if(confirm)check(f.confirms==1 && !f.query->validation_busy_,"failed confirmation reactivated a dependent");
+        }
+        for(bool stale_round:{false,true}) {
+            Fixture f(100,4,"hash-ready");f.hold_confirm=true;f.step();await([&]{return f.confirms==1;});
+            f.confirm_gate.open();await([&]{return reply_ready(f.manager->tasks_[0].validating);});
+            f.manager->tasks_[0].validating.get();f.query->validation_busy_=false;
+            if(stale_round)f.query->latest_round_[1]=2;
+            else ++f.manager->requests_[1].spec.identity.attempt_id;
+            f.query->wake_result_waiters();
+            check(!f.manager->tasks_[1].work_queued && !f.manager->tasks_[1].confirm_waiter,
+                "stale Attempt/round was notified");
+            if(stale_round)check(f.query->result_confirm_waiters_.empty(),"stale round retained dependents");
+            else check(f.manager->tasks_[2].work_queued,"stale Attempt blocked the next valid FIFO dependent");
+        }
+        std::cout<<"PASS RESULT_DEPENDENCY_CLEANUP: retirement cancellation detach read/confirm failure stale Attempt/round\n";
+    }
+    static void shared_pool_full() {
+        control::AsyncGate gate;std::atomic<unsigned> entered{0};
+        Fixture f(100,4,"hash-ready");
+        struct Open {control::AsyncGate &gate;~Open(){gate.open();}} open{gate};
+        for(unsigned i=0;i<4;++i)check(bool(f.pool.submit([&]{++entered;gate.wait();})),"cannot occupy result pool");
+        await([&]{return entered==4;});
+        for(unsigned i=0;i<256;++i)check(bool(f.pool.submit([]{})),"cannot fill result pool queue");
+        f.manager->runnable_.clear();
+        for(size_t i=0;i<4;++i) {
+            f.manager->tasks_[i].work_queued=false;
+            f.manager->arm(i,Clock::now()+std::chrono::hours(1));
+            f.query->wait_for_result(*f.manager,i,true);
+        }
+        f.query->wake_result_waiters();f.step();
+        check(f.confirms==0 && !f.query->validation_busy_ && f.query->result_pool_retry_!=Time{},
+            "saturated pool fixture unexpectedly admitted confirmation");
+        // Repeated hints during backoff must not cycle through the remaining
+        // FIFO while no actual shared-pool capacity has returned.
+        f.query->result_pool_retry_=Clock::now()+std::chrono::hours(1);
+        for(unsigned i=0;i<8;++i)f.query->wake_result_waiters();
+        for(size_t i=1;i<4;++i)check(!f.manager->tasks_[i].work_queued,"pool-full notification spun through dependents");
+        gate.open();
+        std::cout<<"PASS RESULT_POOL_FULL: bounded queue rejection keeps timed fallback, suppresses dependent notification storm\n";
+    }
+    static void cross_taskset_retirement() {
+        Fixture first(100,1,"hash-ready"), second(100,1,"hash-ready",2);
+        first.hold_confirm=true;first.step();await([&]{return first.confirms==1;});
+        second.query->task_sets_.clear(); // Transfer state ownership to first Query.
+        second.manager->tasks_[0].history_index=first.query->history_.size();
+        first.query->history_.push_back(second.query->history_[0]);
+        first.query->latest_round_[2]=1;first.query->task_sets_[2]=second.manager;
+        first.step();
+        check(first.query->result_confirm_waiters_.size()==1 && second.manager->tasks_[0].confirm_waiter,
+            "second TaskSet did not wait on Query-wide confirmation capacity");
+        first.query->retire_stages({1});
+        first.confirm_gate.open();await([&]{return reply_ready(first.manager->tasks_[0].validating);});
+        std::promise<RemoteStatus> terminal;first.manager->tasks_[0].retiring=terminal.get_future();
+        terminal.set_value({"cancelled",1,{},{},"mock confirmed retirement"});
+        first.step();await([&]{return first.confirms==2;});
+        check(!first.manager->tasks_[0].selected && second.manager->tasks_[0].validating.valid(),
+            "retired TaskSet selected output or failed to hand confirmation capacity to the live TaskSet");
+        check(!second.manager->tasks_[0].confirm_waiter,"live TaskSet retained an admitted dependency");
+        std::cout<<"PASS RESULT_CROSS_TASKSET: retired confirmation drains, live sibling receives capacity without selecting retired output\n";
+    }
+    static double duration(Time end,Time begin) { return std::chrono::duration<double,std::milli>(end-begin).count(); }
+    static double median(std::vector<double> values) {std::sort(values.begin(),values.end());return values[(values.size()-1)/2];}
+    static void burst(size_t workers,size_t count,const std::string &phase,unsigned round,std::ostream *csv) {
+        Fixture f(workers,count,phase);
+        const auto begin=Clock::now();size_t turns=0;
+        while(!f.manager->finished()) {
+            check(Clock::now()-begin<std::chrono::seconds(15),"result burst deadline");
+            f.step();++turns;
+            if(!f.manager->finished())f.signal->wait();
+        }
+        const auto end=Clock::now();const auto steps=f.query->work_stats_.task_steps;f.query->detach();
+        check(f.reads==(phase=="status-ready"?count:0) && f.confirms==(phase=="confirmed"?0:count),
+            "result burst duplicated or omitted callbacks");
+        std::vector<double> read_wait,read_callback,confirm_wait,confirm_callback;
+        for(size_t i=0;i<count;++i) {
+            const auto &stamp=f.stamps[i];check(stamp.selected!=Time{},"result burst lost selection");
+            if(phase=="status-ready") {
+                check(begin<=stamp.read_begin && stamp.read_begin<=stamp.read_end && stamp.read_end<=stamp.confirm_begin,
+                    "result read ordering changed");
+                read_wait.push_back(duration(stamp.read_begin,begin));read_callback.push_back(duration(stamp.read_end,stamp.read_begin));
+            }
+            if(phase!="confirmed") {
+                check(stamp.confirm_begin<=stamp.confirm_end && stamp.confirm_end<=stamp.selected,"result confirmation ordering changed");
+                confirm_wait.push_back(duration(stamp.confirm_begin,phase=="status-ready"?stamp.read_end:begin));
+                confirm_callback.push_back(duration(stamp.confirm_end,stamp.confirm_begin));
+            }
+        }
+        const auto value=[](const auto &v){return v.empty()?0.0:median(v);};
+        std::cout<<"RESULT_BURST workers="<<workers<<" tasks="<<count<<" slots=16 phase="<<phase<<" round="<<round
+            <<" wall_ms="<<duration(end,begin)<<" steps="<<steps<<" turns="<<turns
+            <<" read_wait_p50="<<value(read_wait)<<" read_callback_p50="<<value(read_callback)
+            <<" confirm_wait_p50="<<value(confirm_wait)<<" confirm_callback_p50="<<value(confirm_callback)<<std::endl;
+        if(csv)*csv<<workers<<','<<count<<','<<phase<<','<<round<<','<<duration(end,begin)<<','<<steps<<','<<turns<<','
+            <<value(read_wait)<<','<<value(read_callback)<<','<<value(confirm_wait)<<','<<value(confirm_callback)<<'\n';
+    }
+    static void run() {
+        limits();serial_and_timer();cleanup_boundaries();shared_pool_full();cross_taskset_retirement();
+        std::ofstream csv;
+        if(const auto *path=std::getenv("CSPARK_RESULT_PROGRESS_OUTPUT")) {
+            csv.open(path);check(bool(csv),"cannot open result progress evidence");
+            csv<<"workers,tasks,phase,round,wall_ms,steps,turns,read_wait_p50,read_callback_p50,confirm_wait_p50,confirm_callback_p50\n";
+        }
+        for(unsigned round=0;round<3;++round)for(size_t workers:{size_t(100),size_t(1000)})
+            for(const auto &phase:{"status-ready","hash-ready","confirmed"})burst(workers,1024,phase,round,csv.is_open()?&csv:nullptr);
+    }
+};
+}
+void result_progress_probe() { cspark::test::ResultProgressProbe::run(); }

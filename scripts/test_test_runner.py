@@ -498,7 +498,7 @@ class Contracts(unittest.TestCase):
         selected = runner.select_tests(commands, tiers, 'all', [])
         self.assertEqual(set(selected['main']), set(commands))
         self.assertEqual(selected['metadata'], ['iceberg_store', 'metadata_runtime'])
-        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'})
+        self.assertEqual(set(selected['auxiliary']), set(runner.AUXILIARY)-{'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization'})
         initialization = runner.select_tests(commands, tiers, 'all', ['duckdb_initialization'])
         self.assertEqual(initialization['auxiliary'], ['duckdb_initialization'])
         self.assertEqual(runner.features_for(initialization, commands), set())

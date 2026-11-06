@@ -32,6 +32,16 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 
 ## 选择范围与模式
 
+`master_dispatch_timing` 是本地派发分段 mock：100/1000 个逻辑 Worker、真实调度与元数据编码、单个异步回复线程，不执行 SQL 或网络 RPC。默认输出阶段分位数；设置 `CSPARK_DISPATCH_TIMING_OUTPUT` 为可写 CSV 路径可保留逐 Task 数据。还记录提交到最后预留/编码发送/模拟回执/控制线程running的时间、整批结果完成时间及同区间进程CPU时间和任务步数；另按running→成功状态→读取回调→确认回调→selected拆分结果推进等待（mock回调本身返回常量，不执行SQL/结果I/O）；CPU包含mock、计时回复线程和结果路径，不是Master独占CPU。channel缓存另以相同128项临时容量、三轮交替顺序比较无持有/有效对端持有的循环重建；不建立端点连接，也不将独立缓存微测量计入派发延迟或当作真实集群吞吐、网络延迟证据。
+
+`master_batch_finalization` 是无网络、无调度/Worker线程的白盒验证：合法准备额度内，直接调用生产接纳函数，对照100/1000候选、1/16/64/256步预算和不同成功数；核对实际访问计费、拒绝项的均衡等待、未访问项的原有期限和pending资格。未访问项预置较早的重试期限，防止整批收尾被相同状态掩盖。真实资源接纳入口验证64/256项ready在1/256预算下零进展不自唤醒，释放真实发送额度后可以重新接纳，成功且耗尽预算时仍自唤醒，普通推进已耗尽预算时仍保留唤醒。另覆盖Attempt耗尽失败、前一TaskSet拒绝后剩余预算可供后一TaskSet使用、普通状态推进提前退出仍完整恢复已dequeue事件的期限；原收尾函数整批/单项五轮交替微测量只说明孤立helper成本。准备项持有现行额度；发送阻塞使用每Worker四项真实发送额度及旧协议不兼容候选，不执行真实RPC。`CSPARK_BATCH_PROBE_OUTPUT` 可指定已存在目录，保存 admission.csv / finalization.csv；finalized列由生产访问前缀推导，未在热路径加计数器，未访问项期限断言独立防止多余收尾。该验证不代表端到端或远端收益。
+
+`master_result_progress` 是独立结果推进白盒mock：同步测试所有者调用真实Query/TaskSet状态转换，使用四线程有界结果池、真实完成邮箱和与宿主相同的5ms通知等待；不派发、无网络或SQL。gate断言两个读取额度及确认串行标志占到future被控制线程消费；消费后立即按空闲容量通知依赖项，重复提示去重且不会唤醒整批任务，普通无资源变化的唤醒不改变既有期限。为排除偶然定时到期，确认通知断言在检查生产5ms期限后将测试等待项期限拉远，再经真实future消费验证直接入队。覆盖退休、取消、detach、读取/确认失败、旧Attempt/轮次不被重新激活及迭代器清理；实际填满四线程结果池和256项队列时，入池拒绝回到定时兜底而不立即通知整批依赖；跨TaskSet验证退休确认排空后将Query确认槽交给仍有效的同查询任务集。100/1000逻辑Worker均16槽，同样1024个已提交Task分别从成功状态、摘要或PreparedTaskResult就绪开始推进，各三轮；测试不再替生产补通知。`confirmed` 只说明预先准备好确认后的发布路径成本；不同预置阶段不能作为等价端到端加速或分摊重叠瓶颈百分比。`CSPARK_RESULT_PROGRESS_OUTPUT` 保存逐轮CSV，区分回调执行与前置等待；同步结果驱动不等同生产宿主完整路径或真实I/O。
+
+`transport_channel_cache` 在无网络条件下核对千对端、分域、并发创建、共享引用、回收和在途引用；`cluster_registry` 核对有效成员、重入、过期、失败注册与销毁的传输引用交接。
+
+`transport_channel_reuse` 使用单个本地 mock gRPC 服务、100/1000 个不同回环端口，在同为 128 项临时缓存预算下，比较无对端持有与 `retain_rpc_peer` 持有时的真实 TCP/RPC 复用；各工作集先预热，再执行 1024 次串行请求，交替持有/不持有顺序运行三轮。服务回复包含请求标签与实际 TCP peer；记录 channel 新建、同目标 peer 变化及逐请求耗时，不执行 Worker/SQL。测试在独立进程中将文件描述符软限额至少提高到 4096 以容纳千个监听端口与千对本地 socket，退出恢复原值；硬限额不足时报环境缺项。`CSPARK_CHANNEL_RPC_OUTPUT` 可指定逐请求 CSV 路径。串行回环测试不证明多机并发派发吞吐，也不将 peer 不变视为绝对未重连证明。
+
 ```sh
 # 只读列出源码声明的选择；不准备环境，不执行测试，不代表实际注册通过
 python3 scripts/run_tests.py --suite ut --tests pg_adapter transport_rpc --list
@@ -351,3 +361,33 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 宿主机没有 Python 3 时，站点可显式设置 `resource_helper_image` 为已有固定镜像的 SHA256。资源 helper 只借用其解释器，保留 host PID/network、原 remote_parent registry/flock 及宿主 Docker 接口，端口观察读取同一网络命名空间的 `/proc/net/tcp`/`tcp6`。这不改变分配策略、所有权或失败保留规则；运行仍通过统一入口，不手工接管其他运行。
 
 内置远端准备的站点可选 `grpc_prefix` 指向已有独立 gRPC 安装；准备容器只读挂载并交给 `prepare_dev.py --grpc-prefix` 做配方、工具链和实际文件校验，不匹配则拒绝，不能复用另一 checkout 的 build 目录。
+
+### 显式远端真实 Worker 组群观测
+
+`membership_process_remote` 使用 `scripts/nightly/site.json` 的远端、认证、固定构建镜像和只读依赖入口，在新的 `/mnt/disk1/cspark-membership-process-*` 目录准备当前源码。它不运行 nightly、不读取测试数据，不随默认集合访问远端：
+
+```sh
+python3 scripts/run_tests.py --tests membership_process_remote --list
+CSPARK_MEMBERSHIP_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests membership_process_remote --jobs 1 --build-jobs 2 --prepare-timeout 7200
+```
+
+同一容器内运行生产 ClusterQueryService 测试宿主和 1/10/100/1000 个独立生产 C++ Worker 进程，使用真实回环 TCP。整个容器限 4 CPU、16 GiB、60000 个进程/线程；Worker 为单槽、单计算线程、16 MB DuckDB 预算，保留默认 10 秒心跳和 60 秒租约。小阶段观察 30 秒，1000 成员观察 180 秒；记录增量启动到全部 alive 的耗时、成员状态、每进程 CPU 累计时间、RSS、线程和 FD。`members_cli_ms` 包含 CLI 启动、建连、RPC、完整成员文本输出和接收，不能当成纯心跳延迟。该观测不执行 SQL，不证明物理千机网络或长期稳定性。
+
+准备通过远端同一 runner 完成，默认 Debug，构建阶段限 8 CPU、8 个构建任务，观测前恢复 4 CPU；不借用其他 checkout 的 build。仅续建或复用本轮自有独立源码目录时，可通过 `CSPARK_MEMBERSHIP_PROCESS_RESUME` 显式指定该目录；保留原准备记录，更新源码快照并由 runner 重验，不能用它接管其他任务目录。复用时通过 `CSPARK_MEMBERSHIP_STATE_SUFFIX` 选择新的状态子目录，已有观测结果不得覆盖；`CSPARK_MEMBERSHIP_PIDS_LIMIT` 可显式选择容器进程/线程配额，须随报告说明。达到资源限制、进程退出或成员未收敛时保留失败结果，不降低目标节点数取得通过。结束后停止并移除本轮容器，保留目录与证据。操作端 `runs/cspark-membership-process-*` 保存源码清单、准备日志、进程采样及容器配置；远端准备报告属于该次独立源码目录。外层 runner 的结果需结合内部 `controller.json`、`result.json` 区分环境准备失败和组群失败。
+
+### 显式远端 100/1000 Worker 派发对比
+
+`scheduler_process_remote` 仅显式选择时访问远端，沿用站点配置、认证和独立源码准备；不运行 nightly：
+
+```sh
+python3 scripts/run_tests.py --tests scheduler_process_remote --list
+CSPARK_SCHEDULER_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests scheduler_process_remote --jobs 1 --build-jobs 8 --prepare-timeout 7200
+```
+
+测试宿主复用生产 ClusterQueryService/Registry/TaskScheduler，独立 Master 容器限 2 CPU、4 GiB；Worker 组默认限 16 CPU、32 GiB、120000 个进程/线程；可用 `CSPARK_SCHEDULER_MEMORY=64g` 选择更大内存上限，对比两种规模时保持一致，另列资源受压系列。100 与 1000 均为真实独立 C++ Worker，每 Worker 单槽、单计算线程、64 MB DuckDB 预算。Worker 使用默认心跳；测试服务通过 `CSPARK_SCALE_MEMBERSHIP` 选择 60 秒成员租约和生产默认 NetworkOptions，原有 service fixture 场景不受影响。
+
+两种规模每轮均为 1024 个独立 Task，默认短/长各三轮并交替顺序，另各有 16 Task 预热。显式设置 `CSPARK_SCHEDULER_ROUNDS=1` 可只做每规模每负载一轮功能/性能抽查，报告记录轮数，单轮不作为稳定性能收益证明；上限3，不改变任务数、失败断言或单轮期限。测试构建/Worker容器移除DAC_OVERRIDE与DAC_READ_SEARCH能力，使root用户下的权限拒绝夹具仍能形成真实删除失败，不改变宿主权限或源目录归属。Worker单槽/单线程/64MB环境仅注入规模驱动及其子Worker，原生检查使用默认资源配置。准备后通过远端runner执行选定的调度、结果依赖、Busy、共享offer、传输与成员聚焦检查，远端验证目录随本次tag唯一化，原始报告复制为 `native-validation.json`，再启动规模抽查；续建不覆盖旧检查结果。短任务扫描固定单行，长任务扫描固定 1000 万行 Parquet，以取模过滤返回同样一行；通过原生绑定、片段和生产 Worker 执行，不含跨 Task 全局算子。结果检查每轮行数及值，失败轮次保留原状态，不计等价成功吞吐。全部 Worker 位于同一远端宿主，CPU 总配额相同，因此总耗时包含计算竞争，不能直接解释成纯调度成本或物理千机成绩。
+
+现有 `dispatch` 日志表示资源预留/派发选择，不表示网络发送完成。报告的派发速度为首末 dispatch 跨度中的记录速度；就绪等待来自 `wait_ns`；`reserve_to_master_ack_ms` 从 dispatch 到 Master 的 `running` 状态，表示 Master 观察到提交接纳，不能当作 Worker 实际开始计算的精确延迟。Master CPU 为请求提交前至观察终态的进程 CPU 时间差，RSS 每 0.5 秒采样，包含同期间心跳及日志工作；进程 HWM 单列为累计值。准备、组群、预热、结果下载/校验和清理不混入单轮测量。
+
+仅复用本轮自有源码目录时可指定 `CSPARK_SCHEDULER_PROCESS_RESUME`，使用新的 `CSPARK_SCHEDULER_STATE_SUFFIX`，不得覆盖既有结果或借用其他 checkout 的 build；来源和制品继续通过 runner 校验。`CSPARK_SCHEDULER_PIDS_LIMIT` 可显式选择 Worker 组的进程/线程配额，须随报告说明。新源码、制品、逐轮结果、Master 采样及清理状态保存在 `runs/cspark-scheduler-process-*` 和远端独立状态目录；finally 仅停止并移除本轮自有容器，不改宿主资源参数或其他服务。

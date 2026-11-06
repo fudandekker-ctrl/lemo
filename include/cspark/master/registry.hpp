@@ -39,6 +39,7 @@ private:
     struct Reservation { std::string query; };
     struct Record {
         ClusterMember member;
+        std::shared_ptr<void> channel_peer;
         bool draining = false;
         std::chrono::steady_clock::time_point seen;
         std::map<std::string, Reservation> reservations;

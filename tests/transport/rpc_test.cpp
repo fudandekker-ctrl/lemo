@@ -336,7 +336,7 @@ void channel_cache_contracts(const Endpoint &endpoint,const std::string &incarna
     check(transport_detail::channel_for(cache_peer,false,true)==lifecycle &&
         transport_detail::channel_for(cache_peer)==control,"hit did not protect recent channels");
     check(transport_detail::channel_for(cache_peer,true)!=data,"hit failed to promote channel before eviction");
-    // Shrinking remains lazy: hits retain entries, the next miss trims.
+    // Shrinking immediately trims unowned entries; the newest entry survives.
     configure_rpc_channel_cache(1);
     auto current=transport_detail::channel_for(cache_peer,true);
     check(current==transport_detail::channel_for(cache_peer,true),"shrinking invalidated a hit");

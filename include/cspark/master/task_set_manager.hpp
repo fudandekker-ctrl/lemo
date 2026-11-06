@@ -5,9 +5,11 @@
 #include <memory>
 #include <deque>
 #include <map>
+#include <list>
 #include <mutex>
 
 namespace cspark {
+namespace test { struct BatchFinalizationProbe; struct ResultProgressProbe; }
 class TaskSchedulerQuery;
 struct PreparedTaskResult;
 // Spark TaskSetManager subset: one Stage Attempt owns partition attempts.
@@ -15,6 +17,8 @@ struct PreparedTaskResult;
 // work and can never publish a late result into a replacement Stage Attempt.
 class TaskSetManager {
 public:
+    struct ResultWaiter { TaskSetManager *manager; size_t index; uint32_t attempt; bool notified = false; };
+    using ResultWaitQueue = std::list<ResultWaiter>;
     struct PreparedTask { RemoteTask request; std::shared_ptr<const RemoteTask> snapshot; };
     struct StartedSubmit { std::shared_ptr<const RemoteTask> snapshot; std::future<int> reply; };
     struct CandidateOutput {
@@ -55,6 +59,7 @@ public:
         bool work_queued = false, counted_active = false, counted_selected = false;
         size_t counted_node = 0;
         std::optional<std::chrono::steady_clock::time_point> wake_at;
+        std::optional<ResultWaitQueue::iterator> read_waiter, confirm_waiter;
     };
     TaskSetManager(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     bool finished() const;
@@ -62,6 +67,8 @@ public:
     std::vector<ResultManifest> results() const;
 private:
     friend class TaskSchedulerQuery;
+    friend struct test::BatchFinalizationProbe;
+    friend struct test::ResultProgressProbe;
     using Clock = std::chrono::steady_clock;
     // Background work only posts immutable identities. This mailbox may outlive
     // its manager while callbacks drain; it never owns Task/Attempt state.

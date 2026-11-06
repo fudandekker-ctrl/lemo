@@ -2,6 +2,7 @@
 #include "../plan_task_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include <fstream>
+#include <cstdlib>
 #include "cspark/master/query_service.hpp"
 #include "cspark/executor/executor.hpp"
 #include <iostream>
@@ -10,6 +11,13 @@
 int main(int argc,char **argv) {
     if (argc!=3 && argc!=4) return 2;
     try {
+        if (argc==3 && std::string(argv[1])=="--prepare-scale-source") {
+            const auto file=std::filesystem::path(argv[2]);
+            if(std::filesystem::exists(file))throw std::runtime_error("scale source already exists");
+            cspark::DuckDBExecutor db((file.parent_path()/"scale-spill").string(),{1,64000000,{}});
+            db.query("COPY (SELECT (range+1)::BIGINT user_id,2::BIGINT amount FROM range(10000000)) TO "+cspark::sql_string(file.string())+" (FORMAT PARQUET)");
+            return 0;
+        }
         if (argc==3 && std::string(argv[1])=="--prepare-source") {
             const auto file=std::filesystem::path(argv[2]);
             if(std::filesystem::exists(file))throw std::runtime_error("remote fixture source already exists");
@@ -43,11 +51,13 @@ int main(int argc,char **argv) {
             cspark::DuckDBExecutor db((file.parent_path()/"fixture-spill").string(), {1,64000000,{}});
             db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO " + cspark::sql_string(file.string()) + " (FORMAT PARQUET)");
         }
-        cspark::NetworkOptions options; options.rpc_timeout_ms=1000; options.admission_timeout_ms=15000;
-        cspark::ClusterQueryService service({host,0},host,argv[1],options,1500,
+        const bool scale=std::getenv("CSPARK_SCALE_MEMBERSHIP")!=nullptr;
+        cspark::NetworkOptions options;
+        if(!scale) {options.rpc_timeout_ms=1000; options.admission_timeout_ms=15000;}
+        cspark::ClusterQueryService service({host,0},host,argv[1],options,(scale ? 60000 : 1500),
             [file=std::filesystem::path(argv[2]),query](const cspark::NativeQuery &submitted,uint32_t partitions,const std::string &scenario,const cspark::PlanningCheck &) {
                 if(cspark::encode_native_query(submitted)!=cspark::encode_native_query(query))throw std::invalid_argument("unknown fixture query");
-                if (scenario!="slow" && scenario!="fast" && scenario!="gated" && scenario!="slow-many" && scenario!="many") throw std::invalid_argument("unknown fixture");
+                if (scenario!="slow" && scenario!="fast" && scenario!="gated" && scenario!="slow-many" && scenario!="many" && scenario!="scale-short" && scenario!="scale-long") throw std::invalid_argument("unknown fixture");
                 if (scenario=="gated") {
                     const auto gate = file.parent_path()/"release-gate";
                     const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(10);
@@ -57,18 +67,24 @@ int main(int argc,char **argv) {
                     }
                 }
                 cspark::ExecutionPlan plan; cspark::PlanStage stage;
-                const cspark::TableDefinition input({file},cspark::raw_schema());
+                const auto source=scenario=="scale-long" ? file.parent_path()/"scale-long.parquet" : file;
+                const cspark::TableDefinition input({source},cspark::raw_schema());
                 auto workload=cspark::test::scan_query_fixture("fixture",input);
+                if(scenario=="scale-long") {
+                    auto &block=workload.native_blocks.front();
+                    const auto value=cspark::bind_column(1,"s",cspark::raw_schema(),"user_id");
+                    block.filter=cspark::comparison_expression("=",cspark::scalar_expression("mod",{value,cspark::integer_expression(10000000)}),cspark::integer_expression(1));
+                }
                 if(scenario=="slow" || scenario=="slow-many")
                     workload=cspark::test::delayed_query_fixture(std::move(workload),500000000);
                 stage.native_fragment=cspark::test::fixed_task_fragment(workload,{{"fixture",input}});
                 uint32_t count=scenario=="slow-many"?8:2;
-                if(scenario=="many") {
+                if(scenario=="many" || scenario=="scale-short" || scenario=="scale-long") {
                     if (!partitions || partitions>2048) throw std::invalid_argument("remote fixture partitions outside 1..2048");
                     count=partitions;
                 }
                 for(uint32_t i=0;i<count;++i) {
-                    auto task=cspark::test::source_task(i,{{"file://"+file.string(),{}}});
+                    auto task=cspark::test::source_task(i,{{"file://"+source.string(),{}}});
                     task.input_ports[0].port=stage.native_fragment->sources.at(0).port;
                     stage.tasks.push_back(std::move(task));
                 }

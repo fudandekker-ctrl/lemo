@@ -181,6 +181,7 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 | 问题或限制 | 已核对事实与影响 | 后续证据需求 |
 |---|---|---|
+| <a id="local-artifact-stamp-resolution"></a>本地artifact文件戳校验的时间精度边界（已有路径运行断言失败，L2待专项定位） | 合并基线 `fce1fb15` 的 `worker_input_budget` 在“restored mtime bypassed checksum validation or leaked a failed reader”失败；该断言、`NetworkServer::acquire_local_artifact` 和指纹实现与远端main `4d3d3051`一致，本次派发优化未修改。当前借用先比dev/inode/长度/mtime，只有ctime也变化才重算摘要；同尺寸改写并恢复mtime时，同一ctime粒度内可能未触发复验。相同镜像的文件系统探针20次中15次改写前后mtime/ctime均相同；它支持时间戳前提风险，不单独证明原失败是摘要放过还是读者释放分支 | [聚焦失败报告](../../runs/dispatch-scale-brief-20261106/merge-checks.json)、[时间戳探针](../../runs/dispatch-scale-brief-20261106/filesystem-stamp-probe.json)。主owner为Shuffle本地块完整性，交接transport；接收人待分配、未派单。下一步拆开失败断言并记录实际文件戳、复验分支及reader计数，区分粗粒度时间戳与失败清理，再按不可变输出/选中摘要合同确定最小方案；不通过放宽断言、睡眠或提高时间精度假设关闭。取得可区分证据和兼容方案后转L1，本次不修复此相邻问题 |
 | 块数量与请求放大 | 非空桶是独立完整 Parquet 块；Task57 中间输出的空桶保留逻辑清单但不创建 payload 或发起下载；Consolidated 只减少物理文件数，非空块仍逐逻辑块请求和消费暂存 | 大生产者数×桶数下的清单、请求、空桶开销及正常Task准备、Worker绑定/解码耗时 |
 | 同机复制及大输入准入 | 普通同 Worker 输出按 artifact key 借用受管字节、原文件或精确容器段；完整广播统一经过对象接收/共享路径，同 Worker 广播命中本地不可变 artifact 时直接借用，未命中或需备用地址时才接收副本；远端优先内存、容量不足落盘。磁盘私有输入按有界窗口预留，单块完整验证后按原生读取需求交接；逻辑句柄允许回读被淘汰的块 | 同机网络/磁盘复制、单块超限、窗口回读流量和多个消费者持有预算的进展；不以磁盘实际减少推断账本已释放 |
 | 输出持有与磁盘峰值 | 没有逐块提前释放；Consolidated 通过物理段索引直接写容器；缓冲 Writer、必要 spill 和独立结果保留仍有各自持有成本 | 高桶数、长查询、倾斜与消费暂停时的磁盘/RSS/FD 峰值；输出外围统一额度缺口同时见[Worker 问题](worker.md#task-execution-architecture) |

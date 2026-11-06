@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "root": "/work",
+  "suite": "all",
+  "jobs": 1,
+  "build_jobs": 4,
+  "status": "test-failure",
+  "commands": [
+    {
+      "argv": [
+        "/usr/bin/python3",
+        "-c",
+        "import ctypes,sys; d=ctypes.CDLL(sys.argv[1]); d.duckdb_library_version.restype=ctypes.c_char_p; assert d.duckdb_library_version().decode().removeprefix(\"v\")==\"2.0.0\"",
+        "/deps/duckdb/libduckdb.so"
+      ],
+      "log": "/work/runs/dispatch-final-lookup-20261106-v2/command-001.log",
+      "seconds": 0.067,
+      "returncode": 0
+    },
+    {
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/work/build/test-runner",
+        "-j",
+        "1",
+        "--no-tests=error",
+        "--output-on-failure",
+        "--output-junit",
+        "/work/runs/dispatch-final-lookup-20261106-v2/main-results.xml",
+        "-R",
+        "^(cluster_registry|transport_channel_lookup|transport_lifecycle_burst|worker_input_budget)$"
+      ],
+      "log": "/work/runs/dispatch-final-lookup-20261106-v2/command-002.log",
+      "seconds": 8.469,
+      "returncode": 8
+    }
+  ],
+  "results": [
+    {
+      "name": "cluster_registry",
+      "namespace": "main",
+      "status": "passed",
+      "seconds": 4.99294
+    },
+    {
+      "name": "transport_channel_lookup",
+      "namespace": "main",
+      "status": "passed",
+      "seconds": 3.09836
+    },
+    {
+      "name": "transport_lifecycle_burst",
+      "namespace": "main",
+      "status": "passed",
+      "seconds": 0.114969
+    },
+    {
+      "name": "worker_input_budget",
+      "namespace": "main",
+      "status": "failed",
+      "seconds": 0.241712
+    }
+  ],
+  "layers": {
+    "cluster_registry": "it",
+    "transport_channel_lookup": "it",
+    "transport_lifecycle_burst": "it",
+    "worker_input_budget": "ut"
+  },
+  "selection": {
+    "main": [
+      "cluster_registry",
+      "transport_channel_lookup",
+      "transport_lifecycle_burst",
+      "worker_input_budget"
+    ],
+    "auxiliary": [],
+    "metadata": []
+  },
+  "case": null,
+  "prepare_targets": [],
+  "features": [
+    "native"
+  ],
+  "tools": {
+    "cmake": {
+      "path": "/usr/bin/cmake",
+      "version": "cmake version 3.28.3"
+    },
+    "ctest": {
+      "path": "/usr/bin/ctest",
+      "version": "ctest version 3.28.3"
+    },
+    "ninja": {
+      "path": "/usr/bin/ninja",
+      "version": "1.11.1"
+    }
+  },
+  "elapsed_seconds": 45.668,
+  "timings": {
+    "environment_seconds": 27.251,
+    "build_or_validation_seconds": 9.586,
+    "test_seconds": 8.47
+  },
+  "dependencies": {
+    "duckdb": "/deps/duckdb",
+    "pg": "/deps/pg",
+    "grpc": "/work/.deps/test-runner/grpc-1.76.0",
+    "grpc_commit": "f5ffb68d8a2fd603dff16287e90a4ac571e1fec6",
+    "grpc_prefix": "/work/.deps/test-runner/grpc-builds/b591029e842800701adc/install"
+  },
+  "build_cache": {
+    "compiler_launcher": "",
+    "grpc_prefix": "/work/.deps/test-runner/grpc-builds/b591029e842800701adc/install",
+    "compiler_cache_status": "unavailable: ccache not found in PATH; compiling directly"
+  },
+  "main_registration": [
+    {
+      "backtrace": 85,
+      "command": [
+        "/work/build/test-runner/cluster_registry_test"
+      ],
+      "name": "cluster_registry",
+      "properties": [
+        {
+          "name": "LABELS",
+          "value": [
+            "it",
+            "master",
+            "resource_1"
+          ]
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 30.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/work/build/test-runner"
+        }
+      ]
+    },
+    {
+      "backtrace": 17,
+      "command": [
+        "/work/build/test-runner/transport_rpc_test",
+        "--channel-cache-only"
+      ],
+      "name": "transport_channel_lookup",
+      "properties": [
+        {
+          "name": "LABELS",
+          "value": [
+            "it",
+            "protocol",
+            "resource_2"
+          ]
+        },
+        {
+          "name": "RUN_SERIAL",
+          "value": true
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 60.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/work/build/test-runner"
+        }
+      ]
+    },
+    {
+      "backtrace": 11,
+      "command": [
+        "/work/build/test-runner/transport_rpc_test",
+        "--lifecycle-burst-only"
+      ],
+      "name": "transport_lifecycle_burst",
+      "properties": [
+        {
+          "name": "LABELS",
+          "value": [
+            "it",
+            "protocol",
+            "resource_1"
+          ]
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 20.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/work/build/test-runner"
+        }
+      ]
+    },
+    {
+      "backtrace": 45,
+      "command": [
+        "/work/build/test-runner/worker_input_budget_test"
+      ],
+      "name": "worker_input_budget",
+      "properties": [
+        {
+          "name": "LABELS",
+          "value": [
+            "resource_1",
+            "ut",
+            "worker"
+          ]
+        },
+        {
+          "name": "TIMEOUT",
+          "value": 30.0
+        },
+        {
+          "name": "WORKING_DIRECTORY",
+          "value": "/work/build/test-runner"
+        }
+      ]
+    }
+  ],
+  "artifacts_sha256": {
+    "/work/build/test-runner/cluster_registry_test": "7251544cb021b69aef8677c3f240d54347786b200b6d2ef4ef18c764f09ba8ce",
+    "/work/build/test-runner/transport_rpc_test": "e984c0922333eb47c2e7814173fdaee7c73f19d1ff87bcb22078fac41bdede43",
+    "/work/build/test-runner/worker_input_budget_test": "ca0ea8a15b9c4cf8916f6d59491c7874c53b3740bc07b19d37f10d84715ee510"
+  },
+  "source_sha256": "97dab3c2413c8bbd817eafda92bebbf768976295d959b10930830033166f68a8"
+}

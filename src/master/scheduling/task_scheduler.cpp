@@ -202,6 +202,7 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
         if (!stages.count(manager.execution_.stage_id)) continue;
         manager.send_admission_->close();
         manager.zombie_ = true;
+        clear_result_waiters(manager);
         withdraw(manager);
     }
     if (wake_scheduler_) wake_scheduler_();
@@ -209,7 +210,7 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
 void TaskSchedulerQuery::abandon(bool cancelled) {
     auto lock = lock_state();
     stopped_ = true;
-    for (auto &entry : task_sets_) { entry.second->send_admission_->close(); entry.second->zombie_ = true; withdraw(*entry.second); }
+    for (auto &entry : task_sets_) { entry.second->send_admission_->close(); entry.second->zombie_ = true; clear_result_waiters(*entry.second); withdraw(*entry.second); }
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")
             record(i, cancelled ? "cancelled" : "abandoned", "query aborted; late results will not be selected");
@@ -232,6 +233,64 @@ std::vector<SchedulingWorker> TaskSchedulerQuery::cleanup_workers() const {
 void TaskSchedulerQuery::withdraw(TaskSetManager &manager) {
     if (scheduling_.task_set_pending)
         scheduling_.task_set_pending(manager.execution_.stage_id, manager.execution_.round, 0);
+}
+void TaskSchedulerQuery::wait_for_result(TaskSetManager &manager, size_t index, bool confirm) {
+    auto &task = manager.tasks_.at(index);
+    auto &entry = confirm ? task.confirm_waiter : task.read_waiter;
+    auto &queue = confirm ? result_confirm_waiters_ : result_read_waiters_;
+    if (!entry) {
+        queue.push_back({&manager, index, manager.requests_[index].spec.identity.attempt_id});
+        entry = std::prev(queue.end());
+    }
+    // A notified Task can lose the slot to other already-runnable work. Keep
+    // its FIFO position, and let normal admission recheck the actual budget.
+    (**entry).notified = false;
+}
+void TaskSchedulerQuery::cancel_result_wait(TaskSetManager &manager, size_t index, bool confirm) {
+    auto &task = manager.tasks_.at(index);
+    auto &entry = confirm ? task.confirm_waiter : task.read_waiter;
+    if (!entry) return;
+    (confirm ? result_confirm_waiters_ : result_read_waiters_).erase(*entry);
+    entry.reset();
+}
+void TaskSchedulerQuery::clear_result_waiters(TaskSetManager &manager) {
+    for (size_t i = 0; i < manager.tasks_.size(); ++i) {
+        cancel_result_wait(manager, i, false);
+        cancel_result_wait(manager, i, true);
+    }
+}
+void TaskSchedulerQuery::wake_result_waiters() {
+    if (stopped_ || detached_ || failure_ || std::chrono::steady_clock::now() < result_pool_retry_) return;
+    bool queued = false;
+    const auto wake = [&](auto &queue, size_t permits, bool confirm) {
+        for (auto it = queue.begin(); it != queue.end() && permits;) {
+            auto &manager = *it->manager;
+            auto &task = manager.tasks_.at(it->index);
+            const auto round = latest_round_.find(manager.execution_.stage_id);
+            const bool eligible = !manager.zombie_ && task.active && task.submitted && !task.selected && task.candidate &&
+                round != latest_round_.end() && round->second == manager.execution_.round &&
+                manager.requests_[it->index].spec.identity.attempt_id == it->attempt &&
+                (confirm ? bool(task.output_hashes) && !task.prepared_result && !task.validating.valid() :
+                    !task.output_hashes && !task.reading_result.valid());
+            if (!eligible) {
+                (confirm ? task.confirm_waiter : task.read_waiter).reset();
+                it = queue.erase(it);
+                continue;
+            }
+            // A pending notification consumes a hint, not an execution permit.
+            // Repeated releases/turns cannot wake more than the free capacity.
+            --permits;
+            if (!it->notified) {
+                manager.queue_task(it->index);
+                it->notified = true;
+                queued = true;
+            }
+            ++it;
+        }
+    };
+    wake(result_read_waiters_, result_read_limit_ - result_reads_, false);
+    wake(result_confirm_waiters_, validation_busy_ ? 0 : 1, true);
+    if (queued && wake_scheduler_) wake_scheduler_();
 }
 void TaskSchedulerQuery::announce_pending() {
     if (scheduling_.task_set_pending) for (const auto &entry : task_sets_) {
@@ -323,6 +382,8 @@ void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
     std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
         return a->execution_.stage_id < b->execution_.stage_id;
     });
+    const auto admission_budget = turn_budget_;
+    const auto attempts_before = history_.size();
     admitting_ = true;
     try {
         for (auto &manager : ordered) {
@@ -337,7 +398,11 @@ void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
     work_stats_.maximum_turn_steps = std::max<uint64_t>(work_stats_.maximum_turn_steps,
         size_t(256) - turn_budget_);
     announce_pending();
-    if (wake_scheduler_ && !turn_budget_) wake_scheduler_();
+    // Continue exhausted admission rounds only after a successful reservation.
+    // A rejected last offer must wait for existing credit/deadline/periodic
+    // wakeups. Preserve the wakeup when normal progression already used the turn.
+    if (wake_scheduler_ && !turn_budget_ &&
+        (!admission_budget || history_.size() > attempts_before)) wake_scheduler_();
 }
 void TaskSchedulerQuery::reclaim_retired_workers() {
     // Loss descriptors are owned values. Keep the old slots until the loss
@@ -456,9 +521,11 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
                 const auto key = remote_task_key(request.spec.identity);
                 pushed_status_.erase(key); attempt_locations_.erase(key);
             }
+            clear_result_waiters(manager);
             withdraw(manager); it = task_sets_.erase(it);
         } else ++it;
     }
+    wake_result_waiters();
     announce_pending();
     return events;
 }
@@ -507,7 +574,7 @@ void TaskSchedulerQuery::detach() {
         detached_ = true;
         {std::lock_guard<std::mutex> inbox(status_mutex_);accepting_status_=false;status_inbox_.clear();}
         // Withdraw readiness, retaining dispatched/unknown reservations.
-        for (auto &entry : task_sets_) {entry.second->send_admission_->close();withdraw(*entry.second);}
+        for (auto &entry : task_sets_) {entry.second->send_admission_->close();clear_result_waiters(*entry.second);withdraw(*entry.second);}
         changed_.notify_all();
     }
     // No pool work can enter Task/Attempt state. The control thread skips a
