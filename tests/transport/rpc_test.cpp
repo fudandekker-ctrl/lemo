@@ -237,6 +237,74 @@ void lifecycle_burst_contract(const fs::path &root) {
     std::cout<<"LIFECYCLE_BURST running=2 queued=32 accepted="<<accepted<<" rejected="<<rejected
         <<" heartbeat_rejected=1 control_progress=1 heartbeat_recovered="<<heartbeats<<'\n';
 }
+void channel_cache_contracts(const Endpoint &endpoint,const std::string &incarnation) {
+    check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
+    configure_rpc_channel_cache(2);
+    auto retained=transport_detail::channel_for(endpoint);
+    (void)transport_detail::channel_for(endpoint,true);
+    (void)transport_detail::channel_for({"127.0.0.1",1});
+    check(transport_detail::channel_for(endpoint)!=retained,"channel cache did not evict least recently used entry");
+    grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);
+    wire::HealthResponse identity;
+    check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==incarnation,
+        "eviction invalidated a retained channel");
+    // A hit must promote the entry, independently of clock resolution.
+    configure_rpc_channel_cache(3);
+    const Endpoint cache_peer{"127.0.0.1",2};
+    auto control=transport_detail::channel_for(cache_peer);
+    auto data=transport_detail::channel_for(cache_peer,true);
+    auto lifecycle=transport_detail::channel_for(cache_peer,false,true);
+    check(control!=data && control!=lifecycle && data!=lifecycle,"channel domains shared a cache entry");
+    check(transport_detail::channel_for(cache_peer)==control,"cache hit replaced channel");
+    (void)transport_detail::channel_for({"127.0.0.1",3});
+    check(transport_detail::channel_for(cache_peer,false,true)==lifecycle &&
+        transport_detail::channel_for(cache_peer)==control,"hit did not protect recent channels");
+    check(transport_detail::channel_for(cache_peer,true)!=data,"hit failed to promote channel before eviction");
+    // Shrinking immediately trims unowned entries; the newest entry survives.
+    configure_rpc_channel_cache(1);
+    auto current=transport_detail::channel_for(cache_peer,true);
+    check(current==transport_detail::channel_for(cache_peer,true),"shrinking invalidated a hit");
+    auto replacement_channel=transport_detail::channel_for({"127.0.0.1",4});
+    check(replacement_channel==transport_detail::channel_for({"127.0.0.1",4}),"capacity-one cache lost newest entry");
+    // Raise capacity before probing so probes cannot hide incomplete trimming.
+    configure_rpc_channel_cache(3);
+    check(transport_detail::channel_for(cache_peer)!=control &&
+        transport_detail::channel_for(cache_peer,false,true)!=lifecycle,
+        "shrinking left excess old entries cached");
+    configure_rpc_channel_cache(1);
+    check(current!=transport_detail::channel_for(cache_peer,true),"shrinking failed to evict old entries on miss");
+    configure_rpc_channel_cache(128);
+    bool invalid_capacity=false;
+    try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
+    check(invalid_capacity && rpc_channel_cache_capacity()==128,"invalid cache capacity changed configuration");
+}
+void channel_cache_lookup_cost() {
+    for(const unsigned count:{128u,1024u,4096u}) {
+        configure_rpc_channel_cache(1);
+        (void)transport_detail::channel_for({"127.0.0.1",9});
+        configure_rpc_channel_cache(count);
+        std::vector<Endpoint> peers;std::vector<std::shared_ptr<grpc::Channel>> expected;
+        for(unsigned i=0;i<count;++i) {
+            peers.push_back({"127.0.0.1",static_cast<uint16_t>(10000+i)});
+            expected.push_back(transport_detail::channel_for(peers.back()));
+        }
+        // Channels are constructed before timing. All timed operations are
+        // cache hits with the same key sequence; no RPC/connect is requested.
+        for(unsigned sample=0;sample<6;++sample) {
+            const auto began=std::chrono::steady_clock::now();
+            for(unsigned visit=0;visit<65536;++visit) {
+                const auto index=(visit*97u)%count;
+                check(transport_detail::channel_for(peers[index])==expected[index],"cache hit replaced a retained channel");
+            }
+            const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
+            std::cout<<"CHANNEL_CACHE_HITS entries="<<count<<" visits=65536 warmup="<<(sample==0)
+                <<" sample="<<sample<<" elapsed_us="<<elapsed<<'\n';
+        }
+        expected.clear();configure_rpc_channel_cache(1);
+        (void)transport_detail::channel_for({"127.0.0.1",9});
+    }
+    configure_rpc_channel_cache(128);
+}
 class NotificationService : public wire::Cluster::CallbackService {
     NetworkServer &server_;
 public:
@@ -449,6 +517,12 @@ int main(int argc,char **argv) {
         if(argc==2 && std::string(argv[1])=="--lifecycle-burst-only") {
             lifecycle_burst_contract(root/"lifecycle-burst");fs::remove_all(root);return 0;
         }
+        if(argc==2 && std::string(argv[1])=="--channel-cache-only") {
+            NetworkServer server({"127.0.0.1",0},"127.0.0.1",root/"cache");server.start();
+            struct Shutdown {NetworkServer &server;~Shutdown(){server.stop();server.join();}} shutdown{server};
+            channel_cache_contracts(server.endpoint(),server.incarnation());
+            channel_cache_lookup_cost();server.stop();server.join();fs::remove_all(root);return 0;
+        }
         check(argc==1,"unknown transport test arguments");
         work_pool_startup_contracts();
         download_timeout_contracts(root);
@@ -497,45 +571,7 @@ int main(int argc,char **argv) {
             check(invoke_rpc<wire::Ack,wire::Cluster::Stub>(endpoint,3000,request,&wire::Cluster::Stub::TaskStatusUpdates).state()=="accepted",
                 "diagnostic context changed notification acceptance");
         }
-        check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
-        configure_rpc_channel_cache(2);
-        auto retained=transport_detail::channel_for(endpoint);
-        (void)transport_detail::channel_for(endpoint,true);
-        (void)transport_detail::channel_for({"127.0.0.1",1});
-        check(transport_detail::channel_for(endpoint)!=retained,"channel cache did not evict least recently used entry");
-        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);
-        wire::HealthResponse identity;
-        check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==server->incarnation(),
-            "eviction invalidated a retained channel");
-        // A hit must promote the entry, independently of clock resolution.
-        configure_rpc_channel_cache(3);
-        const Endpoint cache_peer{"127.0.0.1",2};
-        auto control=transport_detail::channel_for(cache_peer);
-        auto data=transport_detail::channel_for(cache_peer,true);
-        auto lifecycle=transport_detail::channel_for(cache_peer,false,true);
-        check(control!=data && control!=lifecycle && data!=lifecycle,"channel domains shared a cache entry");
-        check(transport_detail::channel_for(cache_peer)==control,"cache hit replaced channel");
-        (void)transport_detail::channel_for({"127.0.0.1",3});
-        check(transport_detail::channel_for(cache_peer,false,true)==lifecycle &&
-            transport_detail::channel_for(cache_peer)==control,"hit did not protect recent channels");
-        check(transport_detail::channel_for(cache_peer,true)!=data,"hit failed to promote channel before eviction");
-        // Shrinking remains lazy: hits retain entries, the next miss trims.
-        configure_rpc_channel_cache(1);
-        auto current=transport_detail::channel_for(cache_peer,true);
-        check(current==transport_detail::channel_for(cache_peer,true),"shrinking invalidated a hit");
-        auto replacement_channel=transport_detail::channel_for({"127.0.0.1",4});
-        check(replacement_channel==transport_detail::channel_for({"127.0.0.1",4}),"capacity-one cache lost newest entry");
-        // Raise capacity before probing so probes cannot hide incomplete trimming.
-        configure_rpc_channel_cache(3);
-        check(transport_detail::channel_for(cache_peer)!=control &&
-            transport_detail::channel_for(cache_peer,false,true)!=lifecycle,
-            "shrinking left excess old entries cached");
-        configure_rpc_channel_cache(1);
-        check(current!=transport_detail::channel_for(cache_peer,true),"shrinking failed to evict old entries on miss");
-        configure_rpc_channel_cache(128);
-        bool invalid_capacity=false;
-        try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
-        check(invalid_capacity && rpc_channel_cache_capacity()==128,"invalid cache capacity changed configuration");
+        channel_cache_contracts(endpoint,server->incarnation());
         const auto before_serial = server->connection_stats().requests;
         const auto serial_started = std::chrono::steady_clock::now();
         std::cerr << "START 60000 serial RPCs\n";
