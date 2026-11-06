@@ -83,6 +83,8 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `--check-only` 要求已有匹配的 runner 构建快照；首次使用或改变源码、依赖路径、构建类型、测试槽位后，执行正常运行或 `--prepare-only` 更新。`--list` 的源码名单与预检后的实际注册名单分别记录，不能用前者冒充运行证据。独立服务与未注册辅助项仅在所选范围需要时执行。
 
+`typed_execution` 的文件丢失注入显式使用 direct Shuffle 与磁盘输出（仅该测试的环境配置），保证删除真实非空分区后验证生产任务重算；不依赖Worker默认的内存输出布局，也不取消删除成功或重算断言。
+
 ## resident 专项的夹具与公共检查
 
 `pg_partitioned_window` 对应 `--case partitioned-window`：正式 PG/生产 master/双注册 Worker/三分区验证完整窗口分组、原生排序与帧、无分区回退及独立开关；分区覆盖和元数据篡改拒绝由 `native_physical_boundaries` 承接。
@@ -91,7 +93,7 @@ UT/IT/E2E 的目标责任及现有入口映射见[测试架构](README.md#测试
 
 `pg_distributed_aggregates` 对应 `--case distributed-aggregates`：固定关系拆成三个真实输入文件，双 Worker 验证全局/多键/计算键聚合、FILTER、统计函数、DISTINCT 分支、空输入/全 NULL、ROLLUP/CUBE/重复及空分组集合、嵌套/HAVING/窗口消费者；部分聚合 on/off 均比较行袋与浮点容差。内部阶段、原始输入先缩减再交换及关闭路径由 `native_physical_aggregate_states` 验证；有限错误需求、codec/协议篡改归各自现有合同入口。
 
-`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES；distributed-topn on/off 比较完整顺序结果。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉内核TopN关闭及分布TopN开/关；排序键与选中行的必要转换错误须保留。冻结规格、配对 Gather 和候选界限由 `native_physical_ordering` 承接；codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
+`pg_distributed_order`（完整分布式排序）、`pg_distributed_topn` 对应 `--case distributed-topn`：三文件、双 Worker 验证 OFFSET、多键/计算键/隐藏键、NULL 顺序、重复行袋、空/零/越界/大 LIMIT、Join/集合/聚合/窗口输入、嵌套及窗口消费者、WITH TIES的重复别名、多键、NULL/倒序、OFFSET与空域；distributed-topn on/off 比较完整顺序结果。有限消费载荷覆盖直接/嵌套/隐藏计算键、倒序与多载荷，并交叉内核TopN关闭及分布TopN开/关；排序键与选中行的必要转换错误须保留。冻结规格、配对 Gather 和候选界限由 `native_physical_ordering` 承接；codec 载荷及旧 Worker/降级拒绝归片段/Task 协议测试。
 
 
 resident 默认大包按产品行为拆为以下 E2E 入口；每项可通过 `--tests` 独立选择，完整默认集合包含全部入口：

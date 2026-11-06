@@ -232,7 +232,9 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 本次实际核对固定 DuckDB **v2.0.0** `CompressedMaterialization::CompressOrder/CreateProjections` 的键压缩投影、`LimitPushdown::CanOptimize/Optimize` 及 `test/optimizer/limit_pushdown.test` 的投影转置、递归LIMIT/OFFSET与易变序列边界，另核对 Spark **v4.0.1** `TakeOrderedAndProjectExec` 在最终选择/offset后执行载荷投影的顺序。采用同一行域内后置投影和键先求值约束；项目把PG有限消费语义的必要准备放在可选优化之前，不依赖上游小LIMIT优化阈值或关闭键压缩。未运行上游测试。`pg_distributed_topn` 在分布TopN开/关及内核TopN关闭的两路组合上覆盖直接/嵌套/计算隐藏键、多载荷、倒序、空输入、零LIMIT、OFFSET与应报错行；不把本修复等同于深OFFSET候选规模优化。
 
 <a id="with-ties-range-field-identity"></a>
-独立的WITH TIES路径存在已复现缺陷：状态为待专项核查（L2，接收人待分配，未派单）。排名/Filter后的最终Range排序报 `retained output field identity differs: key=0 expected=1 actual=0`。关闭本次新准备调用、恢复原物理构建代码的对照仍复现同错，且该树没有本次后置准备处理的Limit/TopN节点；本轮转换错误的载荷结果与必要错误传播验证已通过，但不改WITH TIES机制、不删除其断言，也不宣称整个PG TopN专项通过。下一步由规划/片段适配核对最终Range排序的隐藏键保留、重复字段绑定与输出列裁剪，取得字段身份不一致的具体交接证据及最小方案后再进入L1修复。
+Range排序的保留键以首个输出ValueId出现位置建立证明；同值的业务列和隐藏键可能有不同的原生ColumnBinding。构建时先沿该输出位置的原始绑定选取输入列，再让采样/路由、分桶内排序及保留输出证明使用同一列。GlobalRank固定阶段也从已映射的选中排序规格生成原生键合同，不能把映射前的列位置带入模板。只归一化已有ValueId证明相同的别名，不按字段名、类型或运行值相等合并列；方向、NULL顺序、完整行袋及WITH TIES peers不变。接收端继续逐一核对真实输入字段，不能以“相同类型/相同值”放宽伪造输出键的拒绝。`pg_distributed_topn` 覆盖重复别名、多键、NULL/倒序、OFFSET与空域的WITH TIES，参考查询独立使用row_number/rank；`native_physical_ordering` 对重复别名OFFSET执行真实交接，并保留将输出键改指另一列的拒绝断言。
+
+实际核对固定DuckDB **v2.0.0** `LogicalOrder::GetColumnBindings/ResolveTypes`、`LogicalOperatorDeepCopy::DeepCopy` 和 `ColumnBindingReplacer` 的绑定与投影映射，以及 `test/sql/order/test_order_by.test` 的隐藏键、多键、输出序号与OFFSET。采用原生绑定作为字段来源依据，项目只在自己的ValueId/列槽到原生片段交接处统一同值别名位置，不改内核排序、排名或Range算法。未运行上游测试。
 
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模

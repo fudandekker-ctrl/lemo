@@ -624,7 +624,9 @@ if(BUILD_TESTING)
   target_link_libraries(typed_execution_test PRIVATE cspark_master cspark_worker)
   target_compile_options(typed_execution_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME typed_execution COMMAND typed_execution_test)
-  set_tests_properties(typed_execution PROPERTIES TIMEOUT 90)
+  # This fixture deletes a selected on-disk partition to prove recomputation.
+  set_tests_properties(typed_execution PROPERTIES TIMEOUT 90
+    ENVIRONMENT "CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0;CSPARK_SHUFFLE_STORAGE=direct")
 
   add_test(NAME pg_custom_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_custom_scan.py" "${CSPARK_PG_FRONTEND_DEPS}")
   set_tests_properties(pg_custom_scan PROPERTIES TIMEOUT 45)
