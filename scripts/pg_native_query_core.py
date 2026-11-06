@@ -2,6 +2,76 @@
 from collections import Counter
 import struct
 from pg_native_query_checks import assert_native_explain
+from test_pg_custom_scan import Client, packet
+
+def check_bind_function_revocation(admin, root):
+    """Compare PG-local and business Portals across a committed ACL change."""
+    import json
+    evidence = []
+    for mode in ('force_generic_plan', 'force_custom_plan'):
+        for business in (False, True):
+            reader = Client(admin.path)
+            def execute(sql):
+                rows, errors, _, _ = reader.query(sql)
+                assert not errors, (sql, errors)
+                return rows
+            def administer(sql):
+                rows, errors, _, _ = admin.query(sql)
+                assert not errors, (sql, errors)
+                return rows
+            def last_query():
+                return execute("SELECT current_setting('cspark.last_query_id')")[0][0]
+            try:
+                execute('SET ROLE cspark_reader; SET plan_cache_mode='+mode+'; BEGIN READ ONLY')
+                body = ('SELECT user_id FROM business.orders WHERE user_id=$1::BIGINT'
+                        if business else
+                        'SELECT (oid::BIGINT+$1::BIGINT)=(oid::BIGINT+$1::BIGINT) FROM pg_catalog.pg_class LIMIT 1')
+                before = last_query()
+                statement, portal = b'acl_statement', b'acl_bound'
+                bind_values=struct.pack('!HHI',0,1,1)+b'1'+struct.pack('!H',0)
+                reader.socket.sendall(packet(b'P',statement+b'\0'+body.encode()+b'\0'+struct.pack('!HI',1,20))+
+                    packet(b'B',portal+b'\0'+statement+b'\0'+bind_values)+
+                    packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                rows, errors, description, _ = reader.read_until(b'Z')
+                assert not errors and not rows and description, (mode,business,errors,rows,description)
+                assert last_query() == before, 'Bind submitted business execution'
+                cache=execute("SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='acl_statement'")[0]
+                assert cache==(['1','0'] if mode=='force_generic_plan' else ['0','1']), (mode,cache)
+                # A separate connection commits REVOKE after Bind/Describe has
+                # returned, before the first Execute of this named Portal.
+                administer('REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC')
+                reader.socket.sendall(packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                rows, errors, _, _ = reader.read_until(b'Z')
+                assert not errors and rows == ([['1']] if business else [['t']]), (mode,business,rows,errors)
+                after = last_query()
+                if business:
+                    assert after and after != before, (mode,business,before,after)
+                else:
+                    assert after == before, (mode,business,before,after)
+                # End the already-started Portal transaction before checking
+                # a fresh Bind against the committed ACL in a new transaction.
+                execute('COMMIT; BEGIN READ ONLY')
+                reader.socket.sendall(packet(b'B',b'acl_new\0'+statement+b'\0'+bind_values)+packet(b'S'))
+                denied_rows, denied, _, _ = reader.read_until(b'Z')
+                assert not denied_rows and len(denied)==1 and denied[0]['C']=='42501', (mode,business,denied_rows,denied)
+                execute('ROLLBACK')
+                assert last_query() == after, 'denied Bind submitted a new business query'
+                evidence.append({'cache_mode':mode,'business':business,'bound_rows':rows,
+                                 'new_bind_error':denied[0]['C'],'submitted':after!=before,
+                                 'cache_counters':cache})
+            finally:
+                # Failed protocol assertions can leave the reader transaction
+                # open/aborted; release its Portal before restoring global ACL.
+                try:
+                    reader.query('ROLLBACK')
+                finally:
+                    try:
+                        reader.close()
+                    finally:
+                        administer('GRANT EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) TO PUBLIC')
+    (root/'bind-function-revocation.json').write_text(json.dumps(evidence,indent=2)+'\n')
+    print('PASS Bind function revocation: PG-local/native and generic/custom Portal boundaries',flush=True)
+
 
 def run_core(*, assert_composition, client, db, distributed_explain, expected, explain_native, failed, file, literal, native_expected, native_files, numeric_bag, query, root, sql):
     rows,errors,desc,_=client.query(sql)
@@ -89,4 +159,5 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
     query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')
     failed('EXECUTE native_acl','42501')
     query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.int8eq(bigint,bigint) TO PUBLIC')
+    check_bind_function_revocation(client,root)
     print('PASS native PG core scenarios',flush=True)

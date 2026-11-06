@@ -32,9 +32,10 @@ PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用�
 递归 CTE 缺少有作用域的工作表引用与迭代求值合同，不能因为 DuckDB 有递归节点就删除 PG 准入限制。若未来接入，必须明确锚点/递归体、精确 Schema、UNION 全局去重或 UNION ALL、停止/取消/资源边界；任务局部递归不自动引入跨 Stage 循环调度。多 SRF 的 zip 与短输入 NULL 补齐也不是普通 Cross Join，需独立关系语义。这些是未实现能力的前提，不是另一份实施计划。
 
 <a id="function-acl-bind-execute"></a>
-### Bind 与首次 Execute 之间的函数撤权
+### 函数 ACL 与已启动 Portal 的执行时机
 
-- 分类：证据缺口；状态：待核实。主 owner 为本节；检查范围 A2，基线 `f44d239b`。影响类型为权限/执行时序，等级待定；尚不能据此确认越权或评为 S0。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
-- 当前静态依据：`plan_adapter.c::cspark_pg_adapt_owned_plan` 在 Portal 准备时检查原始函数 ACL 和关系权限；`runtime.c::start` 调用适配器，`run` 在实际读取/写入前调用 `ExecCheckPermissions`，但没有同处调用函数 ACL 检查。已完成 Bind 的 Portal 是否因其他会话撤权而在 Execute 前得到足够的核心复核，尚未沿固定 PG core 完整证明。
-- 反证与边界：规划及 Portal 准备有函数检查，不能称函数权限完全未检查；`scripts/pg_native_query_core.py` 等存在 PREPARE 后撤权再 EXECUTE 的断言，该流程会重新经过 Portal 准备，不能代替扩展协议 Bind 后撤权的窗口证明。本次只读，未运行断言。PG 原生对已启动 Portal 的权限时序也尚未对照，不能假定每次取数都必须重新鉴权。
-- 最小下一步：对照固定 PostgreSQL 17.4 的 PortalStart/函数权限与缓存失效路径，再用双连接扩展协议在 Bind 与首次 Execute 之间设置撤权屏障，对比原生 PG 与 cspark，并观察是否发生业务 Submit。若合法语义允许继续则排除疑点；若已约定应拒绝且实际仍提交，再按具体调用链重分类，不先增加检查或改变缓存机制。
+PG在Portal准备时检查原始函数身份。固定 PostgreSQL **17.4** 的 [`postgres.c::exec_bind_message`](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/tcop/postgres.c) 在Bind结束前调用 `PortalStart`，[`pquery.c::PortalStart`](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/tcop/pquery.c) 调用 `ExecutorStart`，表达式初始化中的 [`execExpr.c::ExecInitFunc`](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/executor/execExpr.c) 检查函数EXECUTE权限。[`privileges.sql`](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/privileges.sql) 的函数授权/撤权与非owner拒绝用例提供权限基础；上游回归未运行。不能将已启动Portal的后续Execute等同于重新Bind，也不能据缺少每次取数时的同名函数检查就判定越权。
+
+cspark的Portal engine沿同一准备边界进入 `runtime.c::start` 和 `plan_adapter.c::cspark_pg_adapt_owned_plan`，核对所保留的原始函数ACL；实际业务提交仍在Execute。已成功Bind的只读Portal，在另一连接提交函数撤权后，首次Execute可以继续，符合所对照的PG执行边界；新的事务中重新Bind须按当前ACL拒绝。关系权限在执行前的现有 `ExecCheckPermissions` 保持，不从函数时机推导关系权限、角色切换或所有函数族的通用兼容性。
+
+`pg_native_query_core.py::check_bind_function_revocation` 用独立读者/管理连接，在Bind及Describe确认之后、首次Execute之前提交REVOKE；对照PG本地系统表查询和真实business查询。两路均使用参数，并检查 `pg_prepared_statements` 的generic/custom计数，分别核验两个强制缓存模式。测试断言Bind不提交业务、原Portal返回完整预期结果、新事务中Bind以42501拒绝，以及拒绝不产生新的master查询ID；finally释放Portal并恢复fixture的函数ACL。此证据闭合原Bind/首次Execute窗口的疑点，不增加执行期函数鉴权机制，也不声称已覆盖全部PG权限、函数/聚合/转换组合或角色切换。
