@@ -374,14 +374,14 @@ flowchart LR
 
 #### 分配路径问题与验证边界
 
-以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 放置起点、查询公平及等待诊断沿 `3416356d` 静态边界解释；目标绑定与候选处理的局部取证见对应行。主 owner 为本节，尚无物理容量、公平性或操作演练结论。
+以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 放置起点及等待诊断沿 `3416356d` 静态边界解释；目标绑定、查询锁争用与候选处理的局部取证见对应行。主 owner 为本节，尚无物理容量、公平性或操作演练结论。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
 | <a id="placement-bias"></a>槽位均衡不等于计算成本均衡 | 放置按occupied/slots排序，同负载轮转，发送压力仅有50ms均衡等待；未知Task成本、持续发送阻塞和不同Task耗时仍可能产生拖尾 | 用实际输入、CPU与Task完成时间判断；槽位比例不能当作实时CPU/内存测量或跨Stage均衡证明 |
 | <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；受控取证，L2专项分析） | `TaskSetManager::produce` 在预留前准备；`advance` 取得Registry预留和发送额度后，才在发送池执行 `validate_worker` 与目标快照绑定。`Coordinator` 的远端结果能力缓存未命中时，该回调同步读取目标inventory；慢检查可在尚无Submit时持有槽位和发送额度。同Worker其他查询的独立准备仍可完成，但唯一槽位被占时无法派发。提交未知或不能回队的Busy仍须持有原预留；明确未接纳且完成额度交接后才重选 | `master_dispatch_pipeline` 使用真实TaskScheduler/Registry、一个逻辑Worker和单槽位，在目标检查屏障上核对预留/占用各1、发送额度1、空活动inventory、尚无Submit和peer就绪，并覆盖正常返回、能力拒绝、取消排空、明确CloseQuery确认后的释放及peer随后完成/最终额度归零。Inventory及后端为受控夹具，不建立真实Worker或RPC；不能从这些断言推导实际等待时长、吞吐下降或成员容量。剩余取证与最小方案见下文；接收人待分配，未派单 |
 | <a id="offer-candidate-rebuild"></a>多查询候选处理成本（部分减少，保留剩余测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 的共享 offers 和完整 endpoint/incarnation/registration 身份索引按资源域每宿主轮次构造一次；查询顺序变化只做查找，不再重复建立同一索引。每查询仍构造本地候选及 shared-index 数组，并按原语义取本地/共享占用最大值、回写本轮占用增量。查询内对齐数组用普通size_t索引与最大值未匹配标记，索引0仍有效；标记不可能是合法容器下标。索引随轮次销毁，不跨轮缓存成员或成为资源权威；没有 resource_domain 的私有 offers 仍各自构造。放置选择保留有序检测/必要稳定排序、兼容/就绪过滤、同负载轮转和 Registry 原子预留；FIFO 锁边界不变 | `master_offer_alignment` 在真实调度宿主、合成1024/8192个成员描述和1/8/32个查询上观察共享快照构造至所有查询候选对齐后的跨度；每组合一次预热、五个原始样本。反向节点顺序、旧 registration、跨轮注册变化、可用性及占用核对均通过；place_offers 返回未选择，不执行预留/RPC/SQL。此补证不证明物理节点容量或实际 FIFO 锁竞争；本地候选构造和真实工作负载影响仍保留在父问题，既有 scheduler_scale_test 的10000是Task数而非节点数 |
-| <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
+| <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；受控取证，L2专项分析） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按priority排序，推进和放置两轮都以try-lock跳过状态锁繁忙的查询；因此先后顺序只作用于当轮能取得锁且可推进的上下文，不是所有已接纳查询的严格全局FIFO。`master_control` 使用真实调度宿主/Registry、FIFO ticket与一个逻辑Worker单槽位，持有较早查询状态锁时较晚查询完成且前者尚无Submit；解锁后较早查询完成，两者预留/占用归零。后端和结果为夹具，不执行真实RPC/SQL | 未测量真实锁持有时间、繁忙跳过频次、长短查询持续竞争和等待分布；有限场景不证明等待上界或持续饥饿。下一步先定位生产调用方持锁跨度，评估缩短持锁范围的最小候选；只有可取得锁的就绪查询仍长期等待时，才讨论老化或轮转策略，不把阻塞调度线程作为修复。接收人待分配，未派单 |
 
 
 目标绑定取证的预期依据是现有[派发与预留合同](#task-placement)：目标检查与发送属于已接纳Attempt的异步交接，取消先围栏并排空；调度器能够证明未发送时可沿既有出口释放；不能证明时仍保持占用，明确CloseQuery确认后归还Registry预留。新屏障只暂停 `validate_worker`，不把预留前的慢准备或Worker执行当作目标检查；peer就绪和发送计数用于区分准备停顿与容量阻塞；取消/拒绝退出后、CloseQuery确认前的预留数作为观察值打印，不把保守保留冻结为必须行为。该验证补强不修改生产状态机或以“应当无预留”重写合同。
