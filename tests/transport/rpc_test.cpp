@@ -330,6 +330,31 @@ int main(int argc,char **argv) {
         wire::HealthResponse identity;
         check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==server->incarnation(),
             "eviction invalidated a retained channel");
+        // A hit must promote the entry, independently of clock resolution.
+        configure_rpc_channel_cache(3);
+        const Endpoint cache_peer{"127.0.0.1",2};
+        auto control=transport_detail::channel_for(cache_peer);
+        auto data=transport_detail::channel_for(cache_peer,true);
+        auto lifecycle=transport_detail::channel_for(cache_peer,false,true);
+        check(control!=data && control!=lifecycle && data!=lifecycle,"channel domains shared a cache entry");
+        check(transport_detail::channel_for(cache_peer)==control,"cache hit replaced channel");
+        (void)transport_detail::channel_for({"127.0.0.1",3});
+        check(transport_detail::channel_for(cache_peer,false,true)==lifecycle &&
+            transport_detail::channel_for(cache_peer)==control,"hit did not protect recent channels");
+        check(transport_detail::channel_for(cache_peer,true)!=data,"hit failed to promote channel before eviction");
+        // Shrinking remains lazy: hits retain entries, the next miss trims.
+        configure_rpc_channel_cache(1);
+        auto current=transport_detail::channel_for(cache_peer,true);
+        check(current==transport_detail::channel_for(cache_peer,true),"shrinking invalidated a hit");
+        auto replacement_channel=transport_detail::channel_for({"127.0.0.1",4});
+        check(replacement_channel==transport_detail::channel_for({"127.0.0.1",4}),"capacity-one cache lost newest entry");
+        // Raise capacity before probing so probes cannot hide incomplete trimming.
+        configure_rpc_channel_cache(3);
+        check(transport_detail::channel_for(cache_peer)!=control &&
+            transport_detail::channel_for(cache_peer,false,true)!=lifecycle,
+            "shrinking left excess old entries cached");
+        configure_rpc_channel_cache(1);
+        check(current!=transport_detail::channel_for(cache_peer,true),"shrinking failed to evict old entries on miss");
         configure_rpc_channel_cache(128);
         bool invalid_capacity=false;
         try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
