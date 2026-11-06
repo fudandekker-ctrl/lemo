@@ -327,6 +327,42 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         std::cout<<"MEASURE native_prepare type="<<type.ToString()<<" logical_files=2 binds="<<preparation->binds
             <<" schema_reads="<<preparation->schema_reads<<" metadata_reads="<<preparation->metadata_reads
             <<" elapsed_us="<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()<<'\n';
+        const auto second=std::filesystem::path(good.string()+".second.parquet");
+        std::filesystem::copy_file(good,second,std::filesystem::copy_options::overwrite_existing);
+        auto batch_preparation=std::make_shared<NativeFilePreparation>();
+        NativeFileInput batch{1,{good.string(),second.string()},false,{}};
+        batch.preparation=batch_preparation;
+        auto three=twice;three.insert(three.end(),expected.begin(),expected.end());
+        require(fixed_files(fragment,batch)==twice,"batched metadata changed multi-file values");
+        require(batch_preparation->metadata_queries==1 && batch_preparation->metadata_reads==2,
+            "metadata files did not share one native query");
+        auto aliases=batch;aliases.preparation=std::make_shared<NativeFilePreparation>();
+        aliases.physical_files={identity,identity};
+        require(fixed_files(fragment,aliases)==twice,"physical aliases changed distinct-path multiplicity");
+        require(aliases.preparation->metadata_queries==1 && aliases.preparation->metadata_reads==1 &&
+            aliases.preparation->schema_reads==1,"verified distinct-path aliases repeated metadata validation");
+        auto duplicates=batch;duplicates.locations.push_back(good.string());
+        duplicates.preparation=std::make_shared<NativeFilePreparation>();
+        require(fixed_files(fragment,duplicates)==three,"metadata fallback changed duplicate file multiplicity");
+        require(duplicates.preparation->metadata_queries==3 && duplicates.preparation->metadata_reads==3,
+            "duplicate paths did not retain scalar validation");
+        const auto missing=std::filesystem::path(good.string()+".missing-metadata.parquet");
+        execute(producer,"COPY (SELECT * FROM read_parquet("+d::Value(good.string()).ToSQLString()+")) TO "+
+            d::Value(missing.string()).ToSQLString()+" (FORMAT PARQUET)");
+        auto invalid=batch;invalid.locations={good.string(),missing.string()};
+        fails([&]{fixed_files(fragment,invalid);},"missing native boundary metadata");
+        const auto wrong=std::filesystem::path(good.string()+".wrong-metadata.parquet");
+        const auto wrong_metadata=d::Value::BLOB_RAW(cspark::native_boundary_metadata({d::LogicalType::BOOLEAN})).ToSQLString();
+        execute(producer,"COPY (SELECT * FROM read_parquet("+d::Value(good.string()).ToSQLString()+")) TO "+
+            d::Value(wrong.string()).ToSQLString()+" (FORMAT PARQUET, KV_METADATA { '"+
+            cspark::native_boundary_metadata_key+"': "+wrong_metadata+" })");
+        invalid.locations={good.string(),wrong.string()};
+        fails([&]{fixed_files(fragment,invalid);},"native boundary function/type mismatch");
+        auto corrupt=batch;corrupt.locations={good.string(),bad.string()};
+        bool corrupt_failed=false;
+        try { fixed_files(fragment,corrupt); } catch(const std::exception &) { corrupt_failed=true; }
+        require(corrupt_failed,"corrupt batch input was accepted as EOF");
+        require(fixed_files(fragment,batch)==twice,"metadata failure poisoned later input binding");
         auto independent=std::make_shared<NativeFilePreparation>();
         repeated.preparation=independent;repeated.physical_files={std::make_shared<const char>(0),std::make_shared<const char>(0)};
         require(fixed_files(fragment,repeated)==twice && independent->schema_reads==2 && independent->metadata_reads==2,

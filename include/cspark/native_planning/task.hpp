@@ -21,7 +21,7 @@ struct NativeFilePreparation {
         std::vector<duckdb::LogicalType> decoder_types;
         std::shared_ptr<const NativeBoundaryDecoder> decoder;
     };
-    uint64_t binds=0, schema_reads=0, metadata_reads=0;
+    uint64_t binds=0, schema_reads=0, metadata_reads=0, metadata_queries=0;
     std::map<std::shared_ptr<const void>,File,std::owner_less<std::shared_ptr<const void>>> files;
 };
 struct NativeFileInput {

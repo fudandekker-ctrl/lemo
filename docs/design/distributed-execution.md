@@ -548,6 +548,10 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 
 `NativeFilePreparation` 仅存在于一次 Task 恢复期间，缓存成功核验的物理 Schema、footer 类型元信息与不可变 decoder，不缓存绑定计划、扫描状态或错误。缓存键来自 Worker 已验证物理块的共享身份，普通逻辑别名复制该身份；无此证明的路径保持逐文件校验。每个逻辑输入重新核对自身完整声明并拥有独立路由/取消/失败回调；每个扫描仍复制原生 FunctionData。重试创建新的缓存，不跨 Attempt 或查询复用，不改变输入多重性。缓存仅由串行绑定阶段访问，不接管 DuckDB 内存或数据批次。
 
+边界类型元信息仍由固定DuckDB的`parquet_kv_metadata`读取。单个逻辑输入的路径互异时，把尚未由已验证物理身份缓存覆盖的文件列表交给一次原生查询，按返回的`file_name`逐项匹配；缺失文件元信息、重复目标key、NULL值及未知文件均拒绝，不依赖返回顺序。路径重复时保持逐项查询，以免把独立物理身份的验证按字符串路径合并；同一已验证物理身份的别名仍按原缓存复用。完整输入列表及扫描次数不变，元信息查询不构成业务数据物化，也不新增跨Task缓存。
+
+对照固定DuckDB **2.0.0**源码`parquet_extension.cpp`中元信息函数注册、`MultiFileReader::CreateFunctionSet`的文件列表重载，以及`parquet_metadata.cpp`的KEY_VALUE_META_DATA输出与多文件迭代；核对`test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`的缺失/NULL及BLOB元信息边界，未运行上游测试。只采用原生批量查询，保留本项目逐文件类型、取消、失败及不可变身份合同。
+
 量测入口 `native_state_codec`：两份逻辑引用同一文件，覆盖聚合状态、HUGEINT、UHUGEINT 和 STRUCT。改动前每组 3 次绑定、2 次元信息查询，准备加读取约 706–1081 微秒；基线报告 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`，原始输出同目录 `measurement.log`。测试还核对独立物理身份仍分别验证、坏数据不当作 EOF，以及后续正常读取。调用计数是适配层计数，不等同于底层物理磁盘 I/O 次数；本机短样本不证明吞吐收益。
 
 ### 执行边界开销收敛

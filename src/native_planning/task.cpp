@@ -674,26 +674,37 @@ std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const Nat
     });
     return result;
 }
-std::string read_boundary_metadata(d::Connection &connection, const std::string &path, d::ClientContext &owner) {
-    auto result=connection.TableFunction("parquet_kv_metadata",{d::Value(path)})->Execute();
+std::map<std::string,std::string> read_boundary_metadata(d::Connection &connection,
+    const std::vector<std::string> &paths, d::ClientContext &owner) {
+    std::map<std::string,std::optional<std::string>> expected;
+    d::vector<d::Value> files;
+    for(const auto &path:paths)if(expected.emplace(path,std::nullopt).second)files.emplace_back(path);
+    if(files.empty())return {};
+    auto result=connection.TableFunction("parquet_kv_metadata",
+        {d::Value::LIST(d::LogicalType::VARCHAR,std::move(files))})->Execute();
     if (result->HasError()) throw std::invalid_argument(result->GetError());
-    std::string metadata;
-    bool found = false;
     while (auto chunk = result->Fetch()) {
         owner.InterruptCheck();
         if (!chunk->size()) break;
         if (chunk->ColumnCount() != 3) throw std::invalid_argument("invalid Parquet metadata layout");
         for (d::idx_t row = 0; row < chunk->size(); ++row) {
+            const auto file=chunk->GetValue(0,row);
+            if(file.IsNull())throw std::invalid_argument("invalid Parquet metadata file");
+            const auto found=expected.find(d::StringValue::Get(file));
+            if(found==expected.end())throw std::invalid_argument("unexpected Parquet metadata file");
             const auto key = chunk->GetValue(1, row);
             if (key.IsNull() || d::StringValue::Get(key) != native_boundary_metadata_key) continue;
             const auto value = chunk->GetValue(2, row);
-            if (found || value.IsNull()) throw std::invalid_argument("duplicate/NULL native boundary metadata");
-            found = true;
-            metadata = d::StringValue::Get(value);
+            if (found->second || value.IsNull()) throw std::invalid_argument("duplicate/NULL native boundary metadata");
+            found->second=d::StringValue::Get(value);
         }
     }
     if (result->HasError()) throw std::invalid_argument(result->GetError());
-    if (!found) throw std::invalid_argument("missing native boundary metadata");
+    std::map<std::string,std::string> metadata;
+    for(auto &entry:expected) {
+        if(!entry.second)throw std::invalid_argument("missing native boundary metadata");
+        metadata.emplace(entry.first,std::move(*entry.second));
+    }
     return metadata;
 }
 struct ParquetScanBinding {
@@ -780,29 +791,36 @@ d::unique_ptr<d::QueryNode> private_file_query(d::Connection &connection,const N
     std::vector<uint64_t> columns;for(size_t i=0;i<definition.types.size();++i)columns.push_back(i);
     std::shared_ptr<const NativeBoundaryDecoder> verified;
     const bool shareable=input.preparation && std::any_of(input.physical_files.begin(),input.physical_files.end(),[](const auto &id){return bool(id);});
+    const bool distinct_paths=std::set<std::string>(input.locations.begin(),input.locations.end()).size()==input.locations.size();
+    const auto read_metadata=[&](const std::vector<std::string> &paths) {
+        if(input.preparation){input.preparation->metadata_reads+=paths.size();++input.preparation->metadata_queries;}
+        return read_boundary_metadata(connection,paths,*connection.context);
+    };
+    std::map<std::string,std::string> fetched;
+    if(distinct_paths) {
+        std::vector<std::string> missing;
+        std::set<const NativeFilePreparation::File *> pending_physical;
+        for(size_t file=0;file<input.locations.size();++file) {
+            const auto *cached=shareable?prepared_file(input,file):nullptr;
+            if(cached && (cached->metadata || !pending_physical.insert(cached).second))continue;
+            missing.push_back(input.locations[file]);
+        }
+        if(!missing.empty())fetched=read_metadata(missing);
+    }
     if(!shareable) {
         std::vector<std::string> metadata;
-        for(const auto &path:input.locations) {
-            if(input.preparation)++input.preparation->metadata_reads;
-            metadata.push_back(read_boundary_metadata(connection,path,*connection.context));
-        }
+        for(const auto &path:input.locations)metadata.push_back(distinct_paths?fetched.at(path):read_metadata({path}).at(path));
         verified=std::make_shared<const NativeBoundaryDecoder>(definition.types,columns,metadata);
-    }
-    else
-    for(size_t file=0;file<input.locations.size();++file) {
+    } else for(size_t file=0;file<input.locations.size();++file) {
         connection.context->InterruptCheck();
         auto *cached=prepared_file(input,file);
-        std::string metadata;
-        if(cached && cached->metadata)metadata=*cached->metadata;
-        else {
-            if(input.preparation)++input.preparation->metadata_reads;
-            metadata=read_boundary_metadata(connection,input.locations[file],*connection.context);
-        }
+        const auto metadata=cached && cached->metadata?*cached->metadata:
+            distinct_paths?fetched.at(input.locations[file]):read_metadata({input.locations[file]}).at(input.locations[file]);
         bool matching=cached && cached->decoder && cached->decoder_types.size()==definition.types.size();
         if(matching)for(size_t i=0;i<definition.types.size();++i)
             matching=matching && cached->decoder_types[i].EqualsIncludingCollation(definition.types[i]);
         auto decoder=matching?cached->decoder:std::make_shared<const NativeBoundaryDecoder>(definition.types,columns,std::vector<std::string>{metadata});
-        if(cached){cached->metadata=std::move(metadata);cached->decoder=decoder;cached->decoder_types=definition.types;}
+        if(cached){cached->metadata=metadata;cached->decoder=decoder;cached->decoder_types=definition.types;}
         if(!verified)verified=std::move(decoder);
     }
     std::vector<std::shared_ptr<ParquetScanBinding>> scans;
