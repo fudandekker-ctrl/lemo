@@ -81,5 +81,8 @@ void measure_alignment(unsigned workers, unsigned queries) {
 }
 }
 void offer_alignment_contracts() {
+    // Representation widths only, not allocator/RSS or an SQL performance claim.
+    std::cout<<"OFFER_INDEX_WIDTH optional_bytes="<<sizeof(std::optional<size_t>)
+        <<" index_bytes="<<sizeof(size_t)<<'\n';
     for(unsigned workers:{1024u,8192u})for(unsigned queries:{1u,8u,32u})measure_alignment(workers,queries);
 }

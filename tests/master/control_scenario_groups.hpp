@@ -8,6 +8,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         dispatch_budget_contract();
         dispatch_pipeline_contract(root/"pipeline");
         cancelled_pipeline_preparation();
+        target_binding_reservation_contract();
     }
     else if (group == "scheduling") {
         optional_preparation_contract();

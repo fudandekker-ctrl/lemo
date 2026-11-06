@@ -2,6 +2,7 @@
 #include "grpc_detail.hpp"
 #include "cspark/transport/client.hpp"
 #include <list>
+#include <unordered_map>
 
 namespace cspark::transport_detail {
 namespace {
@@ -59,7 +60,7 @@ void check_rpc_status(const grpc::Status &status) { check_status(status, true); 
 std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
     static std::mutex mutex;
     static std::list<std::string> recency; // Oldest first, newest last.
-    static std::map<std::string, Entry> channels;
+    static std::unordered_map<std::string, Entry> channels;
     std::lock_guard<std::mutex> lock(mutex);
     const auto key = endpoint.str() + (data ? "/data" : lifecycle ? "/lifecycle" : "/control");
     auto found = channels.find(key);

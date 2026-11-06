@@ -11,13 +11,14 @@ cspark_label_tests(ut
   scheduler_offers
   runtime_filter_contract
   physical_optimizer
-  worker_input_budget
+  worker_input_budget worker_multi_fetch_cost
   catalog catalog_gc console_diagnostics dataset executor
   immutable_file native_physical_contract native_physical_layout_contract native_physical_distribution_contract native_plan native_query_contract
   partition_rows pg_adapter result_batch result_stream stage_statistics
   task_protocol log_record
 )
 cspark_label_tests(it
+  topn_offset_cost
   native_runtime_filter
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors
   native_join_choice_audit
@@ -31,7 +32,7 @@ cspark_label_tests(it
   native_source_layout native_window_group_limit network_cluster network_concurrent_recovery network_managed_recovery network_lifecycle
   partitioned_output partitioned_output_slices partitioned_output_types pg_custom_scan pg_gateway pg_gateway_status_retry plan_service
   result_cursor s3_scan s3_write scheduler_retry scheduler_scale
-  shuffle_materialization transport_artifact_churn transport_artifact_cross_process transport_endpoint_reuse transport_rpc
+  shuffle_materialization transport_artifact_churn transport_artifact_cross_process transport_endpoint_reuse transport_rpc transport_lifecycle_burst transport_channel_cache
   typed_execution worker_execution worker_node worker_resources
 )
 cspark_label_tests(e2e
@@ -84,7 +85,7 @@ cspark_label_tests(worker
   pg_native_query_ordering pg_native_query_protocol pg_native_query_window_values pg_global_windows pg_partitioned_window pg_distributed_subqueries pg_distributed_set_ops pg_distributed_aggregates pg_distributed_topn pg_distributed_order pg_distributed_limit pg_distributed_generators
   pg_resident_windows pg_resident_relations pg_resident_values pg_resident_aqe
   pg_resident_protocol
-  worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract worker_publication_cleanup
+  worker_input_budget worker_multi_fetch_cost worker_input_binding worker_output_contract worker_shuffle_contract worker_publication_cleanup
   executor native_fragment_network native_plan network_cluster network_concurrent_recovery network_managed_recovery
   network_lifecycle partition_rows partitioned_output partitioned_output_slices partitioned_output_types pg_aggregate_demand
   pg_boolean_exists pg_calendar_expression pg_comparison_exists pg_compound_exists pg_conditional_decimal_avg
@@ -123,6 +124,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  topn_offset_cost
   runtime_filter_contract native_runtime_filter
   native_join_choice_audit
   physical_optimizer
@@ -162,7 +164,7 @@ cspark_label_tests(protocol
   pg_native_subqueries pg_native_values pg_native_with_ties pg_network_frontend pg_quantified_subquery
   pg_sql_udf pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
   result_batch result_stream task_protocol transport_artifact_churn transport_artifact_cross_process
-  transport_endpoint_reuse transport_rpc
+  transport_endpoint_reuse transport_rpc transport_lifecycle_burst transport_channel_cache
 )
 cspark_label_tests(console
   console_diagnostics console_resident

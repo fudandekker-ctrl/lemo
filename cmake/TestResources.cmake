@@ -4,7 +4,7 @@ cspark_label_tests(resource_1
   scheduler_offers
   runtime_filter_contract
   physical_optimizer log_record
-  shuffle_io_measurement shuffle_format_experiment block_store_descriptors worker_input_budget worker_input_binding worker_output_contract worker_shuffle_contract worker_publication_cleanup
+  shuffle_io_measurement shuffle_format_experiment block_store_descriptors worker_input_budget worker_multi_fetch_cost worker_input_binding worker_output_contract worker_shuffle_contract worker_publication_cleanup
   catalog catalog_gc catalog_service cluster_membership_scale cluster_registry
   console_diagnostics consumption dataset executor iceberg_store
   immutable_file internal_transaction master_control master_busy_admission master_result_prepublication master_dispatch_pipeline master_control_callbacks master_control_status master_control_recovery metadata_runtime module_boundaries
@@ -12,9 +12,10 @@ cspark_label_tests(resource_1
   native_plan native_query_contract native_source_layout partition_rows partitioned_output_types
   pg_adapter pg_gateway pg_gateway_status_retry plan_service result_batch result_cursor
   result_stream stage_statistics task_protocol transport_artifact_churn transport_artifact_cross_process
-  transport_endpoint_reuse transport_rpc worker_execution worker_node
+  transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
 cspark_label_tests(resource_2
+  transport_channel_cache
   master_offer_alignment
   network_managed_recovery
   native_runtime_filter
@@ -42,6 +43,7 @@ cspark_label_tests(resource_2
   shuffle_materialization typed_execution worker_resources
 )
 cspark_label_tests(resource_4
+  topn_offset_cost
   external_catalog hdfs_bridge iceberg_scan network_cluster s3_scan
 )
 endif()

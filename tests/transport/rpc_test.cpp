@@ -16,6 +16,8 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sstream>
 #include <system_error>
 #include <fstream>
@@ -63,6 +65,245 @@ void work_pool_startup_contracts() {
         check(failed && launched==fail_at && exited==launched,
             "pool startup failure lost its original error or left live threads");
     }
+}
+// Real streams on one channel: activity on one download must not extend
+// another download's idle deadline (transport's per-stream contract).
+class TimeoutDownloadService : public wire::Transport::Service {
+public:
+    std::atomic<unsigned> cancelled{0};
+    grpc::Status Download(grpc::ServerContext *context, const wire::ArtifactRequest *request,
+        grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
+        wire::ArtifactChunk chunk;chunk.set_data("x");
+        if(request->key()=="progress") {
+            for(unsigned i=0;i<12;++i) {
+                if(!writer->Write(chunk))return grpc::Status::CANCELLED;
+                std::this_thread::sleep_for(75ms);
+            }
+            return grpc::Status::OK;
+        }
+        if(request->key()=="partial")writer->Write(chunk);
+        const auto limit=std::chrono::steady_clock::now()+5s;
+        while(!context->IsCancelled() && std::chrono::steady_clock::now()<limit)
+            std::this_thread::sleep_for(1ms);
+        if(context->IsCancelled())++cancelled;
+        return grpc::Status::CANCELLED;
+    }
+};
+void download_connection_timeout(const fs::path &root) {
+    // Reserve an unused loopback port without listening. No unrelated server
+    // can acquire this address while wait_for_ready keeps the RPC pending.
+    transport_detail::Socket reserved(::socket(AF_INET,SOCK_STREAM,0));
+    check(reserved.fd>=0,"cannot reserve timeout fixture socket");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    check(::bind(reserved.fd,reinterpret_cast<const sockaddr *>(&address),sizeof(address))==0,
+        "cannot bind timeout fixture socket");
+    socklen_t size=sizeof(address);
+    check(::getsockname(reserved.fd,reinterpret_cast<sockaddr *>(&address),&size)==0,
+        "cannot read timeout fixture port");
+    const Endpoint endpoint{"127.0.0.1",ntohs(address.sin_port)};
+    bool expired=false;
+    const auto started=std::chrono::steady_clock::now();
+    try {RpcClient(endpoint,400).download("not-connected",1,root/"timeout-connect");}
+    catch(const NetworkError &error) {
+        const std::string detail=error.what();
+        expired=detail.find("watchdog_expired=1")!=std::string::npos &&
+            detail.find("received=0 ")!=std::string::npos;
+    }
+    check(expired && std::chrono::steady_clock::now()-started<3s,
+        "connection readiness wait escaped the download idle timeout");
+    check(!fs::exists(root/"timeout-connect") && !has_download_staging(root),
+        "connection timeout left a destination or staging file");
+}
+void download_timeout_contracts(const fs::path &root) {
+    TimeoutDownloadService service;
+    grpc::ServerBuilder builder;int port=0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+    builder.RegisterService(&service);
+    auto server=builder.BuildAndStart();check(bool(server),"timeout fixture failed to start");
+    struct Stop { grpc::Server &server;~Stop(){server.Shutdown();server.Wait();} } stop{*server};
+    const Endpoint endpoint{"127.0.0.1",static_cast<uint16_t>(port)};
+    auto flowing=std::async(std::launch::async,[&] {
+        RpcClient(endpoint,400).download("progress",12,root/"timeout-progress");
+    });
+    std::vector<std::future<void>> stalled;
+    for(unsigned i=0;i<16;++i)stalled.push_back(std::async(std::launch::async,[&,i] {
+        const auto path=root/("timeout-idle-"+std::to_string(i));
+        bool expired=false;
+        try {RpcClient(endpoint,400).download(i%2?"partial":"idle",12,path);}
+        catch(const NetworkError &error) {
+            const std::string detail=error.what();
+            expired=detail.find("watchdog_expired=1")!=std::string::npos &&
+                detail.find(i%2?"received=1 ":"received=0 ")!=std::string::npos;
+        }
+        check(expired && !fs::exists(path),"idle stream did not expire independently or published partial bytes");
+    }));
+    for(auto &call:stalled)call.get();
+    flowing.get();
+    check(fs::file_size(root/"timeout-progress")==12,"progress was treated as a whole-stream deadline");
+    wait_for([&]{return service.cancelled==16;});
+    check(!has_download_staging(root),"timeout left a private staging file");
+    // Cancellation from a consumer must preserve its original exception and
+    // drain the timer before its stack-owned ClientContext is destroyed.
+    bool cancelled=false;
+    try {RpcClient(endpoint,400).download("progress",12,root/"timeout-cancel",{},
+        [](const char *,size_t){throw std::logic_error("consumer-cancel");});}
+    catch(const NetworkError &){throw std::runtime_error("consumer error became a network timeout");}
+    catch(const std::logic_error &error){cancelled=std::string(error.what())=="consumer-cancel";}
+    check(cancelled && !fs::exists(root/"timeout-cancel") && !has_download_staging(root),
+        "consumer cancellation lost its exception or staging cleanup");
+    // The last chunk is not stream completion. Hold its consumer until the
+    // server observes cancellation, then let read_artifact reach Finish().
+    std::promise<void> consuming,release;
+    auto consuming_future=consuming.get_future(),released=release.get_future();
+    auto last_chunk=std::async(std::launch::async,[&] {
+        bool expired=false;
+        try {RpcClient(endpoint,400).download("partial",1,root/"timeout-last-chunk",{},
+            [&](const char *,size_t){consuming.set_value();released.wait();});}
+        catch(const NetworkError &error) {
+            const std::string detail=error.what();
+            expired=detail.find("watchdog_expired=1")!=std::string::npos &&
+                detail.find("expected=1 received=1 ")!=std::string::npos;
+        }
+        check(expired,"receiving the last chunk bypassed the unfinished stream timeout");
+    });
+    try {
+        check(consuming_future.wait_for(3s)==std::future_status::ready,"last-chunk consumer did not start");
+        wait_for([&]{return service.cancelled==17;});
+    } catch(...) {release.set_value();last_chunk.wait();throw;}
+    release.set_value();last_chunk.get();
+    check(!fs::exists(root/"timeout-last-chunk") && !has_download_staging(root),
+        "unfinished stream published its last chunk or leaked staging");
+    download_connection_timeout(root);
+    std::cerr<<"PASS shared download timers: 16 idle/partial streams, independent progress, cancellation cleanup, last-chunk and connection timeout\n";
+}
+// Exercise the server lifecycle pool independently of per-process client
+// admission: raw stubs model concurrent calls from separate Worker processes.
+void lifecycle_burst_contract(const fs::path &root) {
+    std::mutex mutex;std::condition_variable changed;bool release=false;
+    std::atomic<unsigned> entered{0},accepted{0},rejected{0},heartbeats{0};
+    ServerOptions options{32768,1024,12}; // Production master; lifecycle defaults stay 2/32.
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
+    class BurstService final : public wire::Cluster::CallbackService {
+        NetworkServer &server_;
+        std::function<void()> status_,heartbeat_;
+    public:
+        BurstService(NetworkServer &server,std::function<void()> status,std::function<void()> heartbeat)
+            :server_(server),status_(std::move(status)),heartbeat_(std::move(heartbeat)){server.add_service(this);}
+        grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
+            const wire::TaskStatusUpdatesRequest *,wire::Ack *response) override {
+            return server_.dispatch(context,[this,response]{status_();response->set_state("accepted");},true);
+        }
+        grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *context,
+            const wire::HeartbeatReportRequest *,wire::Ack *response) override {
+            return server_.dispatch(context,[this,response]{heartbeat_();response->set_state("accepted");},true);
+        }
+    } service(server,[&] {
+        ++entered;std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock,5s,[&]{return release;}),"lifecycle burst gate expired");
+    },[&]{++heartbeats;});
+    server.start();
+    struct Shutdown {NetworkServer &server;~Shutdown(){server.stop();server.join();}} shutdown{server};
+    auto stub=wire::Cluster::NewStub(transport_detail::channel_for(server.endpoint(),false,true));
+    std::vector<std::future<void>> callers;
+    const auto unblock=[&]{{std::lock_guard<std::mutex> lock(mutex);release=true;}changed.notify_all();};
+    struct Release {std::function<void()> action;~Release(){action();}} cleanup{unblock};
+    const auto status_call=[&] {
+        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+10s);
+        wire::TaskStatusUpdatesRequest request;wire::Ack response;
+        const auto status=stub->TaskStatusUpdates(&context,request,&response);
+        if(status.error_code()==grpc::StatusCode::RESOURCE_EXHAUSTED) {
+            check(status.error_message()=="RPC dispatch queue full or stopping","burst rejection did not come from server dispatch");++rejected;
+        } else {check(status.ok() && response.state()=="accepted","admitted status call failed");++accepted;}
+    };
+    // Start both running handlers first, then fill the 32 stable queue slots.
+    for(unsigned i=0;i<2;++i)callers.push_back(std::async(std::launch::async,status_call));
+    wait_for([&]{return entered==2;});
+    for(unsigned i=0;i<38;++i)callers.push_back(std::async(std::launch::async,status_call));
+    wait_for([&]{return rejected==6;});
+    const auto heartbeat=[&] {
+        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+1s);
+        wire::HeartbeatReportRequest request;wire::Ack response;
+        return stub->HeartbeatReport(&context,request,&response);
+    };
+    const auto full=heartbeat();
+    check(full.error_code()==grpc::StatusCode::RESOURCE_EXHAUSTED && !heartbeats && entered==2,
+        "full lifecycle pool did not reject heartbeat before its handler");
+    // Stats enters the ordinary control pool; Health alone would not test it.
+    (void)RpcClient(server.endpoint(),1000).stats();
+    check(RpcClient(server.endpoint(),1000).health()==server.incarnation(),"lifecycle burst blocked health");
+    unblock();for(auto &caller:callers)caller.get();
+    check(accepted==34 && rejected==6 && entered==34,"lifecycle queue lost work or exceeded its 2+32 bound");
+    check(heartbeat().ok() && heartbeats==1,"heartbeat did not recover after lifecycle backlog drained");
+    std::cout<<"LIFECYCLE_BURST running=2 queued=32 accepted="<<accepted<<" rejected="<<rejected
+        <<" heartbeat_rejected=1 control_progress=1 heartbeat_recovered="<<heartbeats<<'\n';
+}
+void channel_cache_contracts(const Endpoint &endpoint,const std::string &incarnation) {
+    check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
+    configure_rpc_channel_cache(2);
+    auto retained=transport_detail::channel_for(endpoint);
+    (void)transport_detail::channel_for(endpoint,true);
+    (void)transport_detail::channel_for({"127.0.0.1",1});
+    check(transport_detail::channel_for(endpoint)!=retained,"channel cache did not evict least recently used entry");
+    grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);
+    wire::HealthResponse identity;
+    check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==incarnation,
+        "eviction invalidated a retained channel");
+    // A hit must promote the entry, independently of clock resolution.
+    configure_rpc_channel_cache(3);
+    const Endpoint cache_peer{"127.0.0.1",2};
+    auto control=transport_detail::channel_for(cache_peer);
+    auto data=transport_detail::channel_for(cache_peer,true);
+    auto lifecycle=transport_detail::channel_for(cache_peer,false,true);
+    check(control!=data && control!=lifecycle && data!=lifecycle,"channel domains shared a cache entry");
+    check(transport_detail::channel_for(cache_peer)==control,"cache hit replaced channel");
+    (void)transport_detail::channel_for({"127.0.0.1",3});
+    check(transport_detail::channel_for(cache_peer,false,true)==lifecycle &&
+        transport_detail::channel_for(cache_peer)==control,"hit did not protect recent channels");
+    check(transport_detail::channel_for(cache_peer,true)!=data,"hit failed to promote channel before eviction");
+    // Shrinking remains lazy: hits retain entries, the next miss trims.
+    configure_rpc_channel_cache(1);
+    auto current=transport_detail::channel_for(cache_peer,true);
+    check(current==transport_detail::channel_for(cache_peer,true),"shrinking invalidated a hit");
+    auto replacement_channel=transport_detail::channel_for({"127.0.0.1",4});
+    check(replacement_channel==transport_detail::channel_for({"127.0.0.1",4}),"capacity-one cache lost newest entry");
+    // Raise capacity before probing so probes cannot hide incomplete trimming.
+    configure_rpc_channel_cache(3);
+    check(transport_detail::channel_for(cache_peer)!=control &&
+        transport_detail::channel_for(cache_peer,false,true)!=lifecycle,
+        "shrinking left excess old entries cached");
+    configure_rpc_channel_cache(1);
+    check(current!=transport_detail::channel_for(cache_peer,true),"shrinking failed to evict old entries on miss");
+    configure_rpc_channel_cache(128);
+    bool invalid_capacity=false;
+    try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
+    check(invalid_capacity && rpc_channel_cache_capacity()==128,"invalid cache capacity changed configuration");
+}
+void channel_cache_lookup_cost() {
+    for(const unsigned count:{128u,1024u,4096u}) {
+        configure_rpc_channel_cache(1);
+        (void)transport_detail::channel_for({"127.0.0.1",9});
+        configure_rpc_channel_cache(count);
+        std::vector<Endpoint> peers;std::vector<std::shared_ptr<grpc::Channel>> expected;
+        for(unsigned i=0;i<count;++i) {
+            peers.push_back({"127.0.0.1",static_cast<uint16_t>(10000+i)});
+            expected.push_back(transport_detail::channel_for(peers.back()));
+        }
+        // Channels are constructed before timing. All timed operations are
+        // cache hits with the same key sequence; no RPC/connect is requested.
+        for(unsigned sample=0;sample<6;++sample) {
+            const auto began=std::chrono::steady_clock::now();
+            for(unsigned visit=0;visit<65536;++visit) {
+                const auto index=(visit*97u)%count;
+                check(transport_detail::channel_for(peers[index])==expected[index],"cache hit replaced a retained channel");
+            }
+            const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count();
+            std::cout<<"CHANNEL_CACHE_HITS entries="<<count<<" visits=65536 warmup="<<(sample==0)
+                <<" sample="<<sample<<" elapsed_us="<<elapsed<<'\n';
+        }
+        expected.clear();configure_rpc_channel_cache(1);
+        (void)transport_detail::channel_for({"127.0.0.1",9});
+    }
+    configure_rpc_channel_cache(128);
 }
 class NotificationService : public wire::Cluster::CallbackService {
     NetworkServer &server_;
@@ -273,8 +514,18 @@ int main(int argc,char **argv) {
             check(contents(root/"new.bin")=="second","cached data channel routed to retired incarnation");
             replacement.stop();replacement.join();fs::remove_all(root);return 0;
         }
+        if(argc==2 && std::string(argv[1])=="--lifecycle-burst-only") {
+            lifecycle_burst_contract(root/"lifecycle-burst");fs::remove_all(root);return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--channel-cache-only") {
+            NetworkServer server({"127.0.0.1",0},"127.0.0.1",root/"cache");server.start();
+            struct Shutdown {NetworkServer &server;~Shutdown(){server.stop();server.join();}} shutdown{server};
+            channel_cache_contracts(server.endpoint(),server.incarnation());
+            channel_cache_lookup_cost();server.stop();server.join();fs::remove_all(root);return 0;
+        }
         check(argc==1,"unknown transport test arguments");
         work_pool_startup_contracts();
+        download_timeout_contracts(root);
         std::ostringstream trace;
         struct TraceCapture {
             std::streambuf *previous;
@@ -320,45 +571,7 @@ int main(int argc,char **argv) {
             check(invoke_rpc<wire::Ack,wire::Cluster::Stub>(endpoint,3000,request,&wire::Cluster::Stub::TaskStatusUpdates).state()=="accepted",
                 "diagnostic context changed notification acceptance");
         }
-        check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
-        configure_rpc_channel_cache(2);
-        auto retained=transport_detail::channel_for(endpoint);
-        (void)transport_detail::channel_for(endpoint,true);
-        (void)transport_detail::channel_for({"127.0.0.1",1});
-        check(transport_detail::channel_for(endpoint)!=retained,"channel cache did not evict least recently used entry");
-        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+3s);
-        wire::HealthResponse identity;
-        check(wire::Transport::NewStub(retained)->Health(&context,wire::Empty{},&identity).ok() && identity.incarnation()==server->incarnation(),
-            "eviction invalidated a retained channel");
-        // A hit must promote the entry, independently of clock resolution.
-        configure_rpc_channel_cache(3);
-        const Endpoint cache_peer{"127.0.0.1",2};
-        auto control=transport_detail::channel_for(cache_peer);
-        auto data=transport_detail::channel_for(cache_peer,true);
-        auto lifecycle=transport_detail::channel_for(cache_peer,false,true);
-        check(control!=data && control!=lifecycle && data!=lifecycle,"channel domains shared a cache entry");
-        check(transport_detail::channel_for(cache_peer)==control,"cache hit replaced channel");
-        (void)transport_detail::channel_for({"127.0.0.1",3});
-        check(transport_detail::channel_for(cache_peer,false,true)==lifecycle &&
-            transport_detail::channel_for(cache_peer)==control,"hit did not protect recent channels");
-        check(transport_detail::channel_for(cache_peer,true)!=data,"hit failed to promote channel before eviction");
-        // Shrinking remains lazy: hits retain entries, the next miss trims.
-        configure_rpc_channel_cache(1);
-        auto current=transport_detail::channel_for(cache_peer,true);
-        check(current==transport_detail::channel_for(cache_peer,true),"shrinking invalidated a hit");
-        auto replacement_channel=transport_detail::channel_for({"127.0.0.1",4});
-        check(replacement_channel==transport_detail::channel_for({"127.0.0.1",4}),"capacity-one cache lost newest entry");
-        // Raise capacity before probing so probes cannot hide incomplete trimming.
-        configure_rpc_channel_cache(3);
-        check(transport_detail::channel_for(cache_peer)!=control &&
-            transport_detail::channel_for(cache_peer,false,true)!=lifecycle,
-            "shrinking left excess old entries cached");
-        configure_rpc_channel_cache(1);
-        check(current!=transport_detail::channel_for(cache_peer,true),"shrinking failed to evict old entries on miss");
-        configure_rpc_channel_cache(128);
-        bool invalid_capacity=false;
-        try {configure_rpc_channel_cache(0);}catch(const std::invalid_argument &){invalid_capacity=true;}
-        check(invalid_capacity && rpc_channel_cache_capacity()==128,"invalid cache capacity changed configuration");
+        channel_cache_contracts(endpoint,server->incarnation());
         const auto before_serial = server->connection_stats().requests;
         const auto serial_started = std::chrono::steady_clock::now();
         std::cerr << "START 60000 serial RPCs\n";

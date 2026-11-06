@@ -177,6 +177,26 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
     std::unique_ptr<AsyncWorkPool> fetch_pool;
     std::unique_ptr<AsyncWorkPool> renewal_pool, cleanup_pool;
+    // A shared event/timer driver completes deferred observations; no wait
+    // occupies a control worker or creates a per-RPC thread.
+    struct WaitSignal {
+        std::mutex mutex;std::condition_variable wake;bool notified=false;
+        void notify(){std::lock_guard<std::mutex> guard(mutex);notified=true;wake.notify_one();}
+    };
+    std::shared_ptr<WaitSignal> wait_signal=std::make_shared<WaitSignal>();
+    struct QueryWait : grpc::ServerUnaryReactor {
+        grpc::CallbackServerContext *context;
+        wire::QueryStatus *response;
+        std::string id;
+        std::chrono::steady_clock::time_point until;
+        std::shared_ptr<WaitSignal> signal;
+        QueryWait(grpc::CallbackServerContext *ctx,wire::QueryStatus *out,std::string query,
+            std::shared_ptr<WaitSignal> wake):context(ctx),response(out),id(std::move(query)),signal(std::move(wake)) {}
+        void OnCancel() override {signal->notify();}
+        void OnDone() override {delete this;}
+    };
+    std::vector<QueryWait *> query_waits; // guarded by the query registry mutex
+    std::thread wait_driver;
     struct QueryCaller { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
     std::vector<QueryCaller> callers;
     std::thread dispatcher;
@@ -211,6 +231,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });
             sweeper=std::thread([this]{sweep();});
+            wait_driver=std::thread([this]{complete_query_waits();});
             server->start();
         } catch (...) { shutdown(); ::close(lock_fd); lock_fd=-1; throw; }
     }
@@ -222,6 +243,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             for (auto &q:active) cancel_execution(*q, guard);
         }
         wake.notify_all();
+        wait_signal->notify();
+        if(wait_driver.joinable())wait_driver.join();
         if (dispatcher.joinable()) dispatcher.join();
         for (auto &caller:callers) if (caller.thread.joinable()) caller.thread.join();
         callers.clear();
@@ -264,7 +287,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         scheduling_queue.close(q.ticket);
         if (q.state=="queued") {
             queue.erase(std::remove(queue.begin(),queue.end(),queries.at(q.id)),queue.end());
-            q.state="cancelled";query_state(q);
+            q.state="cancelled";query_state(q);wait_signal->notify();
         }
         return true;
     }
@@ -384,7 +407,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         require(!q.releasing,"query cleanup already in progress");
         // A failed/retried release cannot reopen files that may already have
         // been partially removed, or accept new raw downloads after retirement.
-        q.release_requested=true;
+        q.release_requested=true;wait_signal->notify();
         if(!q.key.empty())require(server->erase_artifacts(q.key),"query result downloads still draining; retry release");
         queue.erase(std::remove(queue.begin(),queue.end(),found->second),queue.end());scheduling_queue.close(q.ticket);
         if(!q.finished_ms)q.finished_ms=now_ms();
@@ -740,8 +763,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             {response.state="released";return response;}
         }
         if (command=="cancel") {response.state=cancel_execution(q,guard)?"accepted":"terminal";return response;}
-        if(command=="query_status"){response.status=protobuf::to_wire(cspark::QueryStatus{q.id,q.state,q.phase_name(),
-            q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});return response;}
+        if(command=="query_status"){response.status=status_value(q);return response;}
         response.artifact.set_state(q.state);response.artifact.set_detail(q.detail);response.artifact.set_key(q.key);
         response.artifact.set_bytes(q.bytes);response.artifact.set_sha256(q.sha256);return response;
     }
@@ -827,6 +849,73 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             Request call;call.principal=request->principal();call.names={request->sources().begin(),request->sources().end()};
             const auto value=handle("read_context",call);*response=value.context;
         },false);
+    }
+    static bool terminal(const Query &q) {
+        return q.state=="succeeded" || q.state=="failed" || q.state=="cancelled";
+    }
+    static wire::QueryStatus status_value(const Query &q) {
+        return protobuf::to_wire(cspark::QueryStatus{q.id,q.state,q.phase_name(),
+            q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});
+    }
+    void complete_query_waits() {
+        for(;;) {
+            auto next=std::chrono::steady_clock::time_point::max();
+            bool stop=false;
+            std::vector<std::pair<QueryWait *,grpc::Status>> completed;
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                stop=stopping;
+                const auto now=std::chrono::steady_clock::now();
+                for(auto it=query_waits.begin();it!=query_waits.end();) {
+                    auto *wait=*it;grpc::Status status;bool ready=true;
+                    const auto found=queries.find(wait->id);
+                    if(wait->context->IsCancelled())status={grpc::StatusCode::CANCELLED,"query wait cancelled"};
+                    else if(stop)status={grpc::StatusCode::UNAVAILABLE,"query service stopping"};
+                    else if(found==queries.end() || found->second->expired || found->second->release_requested)
+                        status={grpc::StatusCode::INVALID_ARGUMENT,"query released or consumption lease expired"};
+                    else if(terminal(*found->second) || now>=wait->until)*wait->response=status_value(*found->second);
+                    else {ready=false;next=std::min(next,wait->until);}
+                    if(ready){completed.emplace_back(wait,status);it=query_waits.erase(it);}else ++it;
+                }
+            }
+            // Reactor callbacks and message delivery never run under the query lock.
+            for(auto &reply:completed)reply.first->Finish(std::move(reply.second));
+            if(stop)return;
+            std::unique_lock<std::mutex> guard(wait_signal->mutex);
+            wait_signal->wake.wait_until(guard,next,[this]{return wait_signal->notified;});
+            wait_signal->notified=false;
+        }
+    }
+    grpc::ServerUnaryReactor *WaitQuery(grpc::CallbackServerContext *context,
+        const wire::WaitQueryRequest *request,wire::QueryStatus *response) override {
+        auto *reactor=new QueryWait(context,response,request->request_id(),wait_signal);
+        grpc::Status status;
+        try {
+            require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
+            identity(request->request_id());
+            require(request->wait_ms()>0 && request->wait_ms()<=1000,"query wait must be 1..1000ms");
+            std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
+            if(!guard.owns_lock())throw WorkerBusy("query wait registry busy; retry the same query");
+            if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"query wait cancelled"};
+            else if(stopping)status={grpc::StatusCode::UNAVAILABLE,"query service stopping"};
+            else {
+                const auto found=queries.find(request->request_id());
+                require(found!=queries.end(),"unknown query (released or expired)");
+                auto &q=*found->second;
+                const auto peers=std::count_if(query_waits.begin(),query_waits.end(),[&](const auto *wait){return wait->id==q.id;});
+                if(query_waits.size()>=128 || peers>=4)throw WorkerBusy("query wait admission full; retry the same query");
+                renew(q); // Only successful admission renews; an outstanding wait is not a keepalive.
+                if(terminal(q))*response=status_value(q);
+                else {
+                    reactor->until=std::chrono::steady_clock::now()+std::chrono::milliseconds(
+                        std::min<uint32_t>(request->wait_ms(),consumption.lease_ms/3));
+                    query_waits.push_back(reactor);wait_signal->notify();return reactor;
+                }
+            }
+        } catch(const WorkerBusy &error) {status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};}
+        catch(const std::exception &error) {status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};}
+        catch(...) {status={grpc::StatusCode::INTERNAL,"unknown query wait failure"};}
+        reactor->Finish(status);return reactor;
     }
     grpc::ServerUnaryReactor *QueryStatus(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::QueryStatus *response) override {
@@ -1007,6 +1096,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         q.finished_ms=now_ms();
         scheduling_queue.close(q.ticket);
         q.execution.reset();
+        wait_signal->notify();
     }
     void dispatch() {
         // These are query callers (planning, waiting for scheduler events, final
@@ -1014,7 +1104,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         // their number separately from Worker slots and reap completed callers.
         while (true) {
             std::unique_lock<std::mutex> guard(mutex);
-            wake.wait_for(guard,std::chrono::milliseconds(10));
+            wake.wait(guard,[this] {
+                return stopping || (!queue.empty() && callers.size()<64) ||
+                    std::any_of(callers.begin(),callers.end(),[](const auto &caller) {return caller.done->load();});
+            });
             for (auto it=callers.begin();it!=callers.end();) {
                 if (it->done->load()) {
                     auto finished=std::move(*it);it=callers.erase(it);
@@ -1030,7 +1123,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             try {
                 callers.push_back({std::thread([this,q,done] {
                     execute_query(q);
-                    done->store(true); wake.notify_all();
+                    // Publish under the predicate mutex so completion cannot
+                    // fall between the dispatcher's check and its wait.
+                    {std::lock_guard<std::mutex> guard(mutex);done->store(true);}
+                    wake.notify_all();
                 }),done});
             } catch(const std::exception &e) {
                 q->state="failed";q->detail=e.what();finish_execution(*q);

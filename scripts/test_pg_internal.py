@@ -307,7 +307,7 @@ def main():
             assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
             expected += source_bag
             assert head() == before + 1 and oracle() == expected
-            for command in ['write_result']:
+            for command in ['wait_query', 'write_result']:
                 master_proxy.drops[command] = 1
                 before = head()
                 query(insert)
