@@ -16,6 +16,8 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sstream>
 #include <system_error>
 #include <fstream>
@@ -87,6 +89,31 @@ public:
         return grpc::Status::CANCELLED;
     }
 };
+void download_connection_timeout(const fs::path &root) {
+    // Reserve an unused loopback port without listening. No unrelated server
+    // can acquire this address while wait_for_ready keeps the RPC pending.
+    transport_detail::Socket reserved(::socket(AF_INET,SOCK_STREAM,0));
+    check(reserved.fd>=0,"cannot reserve timeout fixture socket");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    check(::bind(reserved.fd,reinterpret_cast<const sockaddr *>(&address),sizeof(address))==0,
+        "cannot bind timeout fixture socket");
+    socklen_t size=sizeof(address);
+    check(::getsockname(reserved.fd,reinterpret_cast<sockaddr *>(&address),&size)==0,
+        "cannot read timeout fixture port");
+    const Endpoint endpoint{"127.0.0.1",ntohs(address.sin_port)};
+    bool expired=false;
+    const auto started=std::chrono::steady_clock::now();
+    try {RpcClient(endpoint,400).download("not-connected",1,root/"timeout-connect");}
+    catch(const NetworkError &error) {
+        const std::string detail=error.what();
+        expired=detail.find("watchdog_expired=1")!=std::string::npos &&
+            detail.find("received=0 ")!=std::string::npos;
+    }
+    check(expired && std::chrono::steady_clock::now()-started<3s,
+        "connection readiness wait escaped the download idle timeout");
+    check(!fs::exists(root/"timeout-connect") && !has_download_staging(root),
+        "connection timeout left a destination or staging file");
+}
 void download_timeout_contracts(const fs::path &root) {
     TimeoutDownloadService service;
     grpc::ServerBuilder builder;int port=0;
@@ -124,7 +151,30 @@ void download_timeout_contracts(const fs::path &root) {
     catch(const std::logic_error &error){cancelled=std::string(error.what())=="consumer-cancel";}
     check(cancelled && !fs::exists(root/"timeout-cancel") && !has_download_staging(root),
         "consumer cancellation lost its exception or staging cleanup");
-    std::cerr<<"PASS shared download timers: 16 idle/partial streams, independent progress, cancellation cleanup\n";
+    // The last chunk is not stream completion. Hold its consumer until the
+    // server observes cancellation, then let read_artifact reach Finish().
+    std::promise<void> consuming,release;
+    auto consuming_future=consuming.get_future(),released=release.get_future();
+    auto last_chunk=std::async(std::launch::async,[&] {
+        bool expired=false;
+        try {RpcClient(endpoint,400).download("partial",1,root/"timeout-last-chunk",{},
+            [&](const char *,size_t){consuming.set_value();released.wait();});}
+        catch(const NetworkError &error) {
+            const std::string detail=error.what();
+            expired=detail.find("watchdog_expired=1")!=std::string::npos &&
+                detail.find("expected=1 received=1 ")!=std::string::npos;
+        }
+        check(expired,"receiving the last chunk bypassed the unfinished stream timeout");
+    });
+    try {
+        check(consuming_future.wait_for(3s)==std::future_status::ready,"last-chunk consumer did not start");
+        wait_for([&]{return service.cancelled==17;});
+    } catch(...) {release.set_value();last_chunk.wait();throw;}
+    release.set_value();last_chunk.get();
+    check(!fs::exists(root/"timeout-last-chunk") && !has_download_staging(root),
+        "unfinished stream published its last chunk or leaked staging");
+    download_connection_timeout(root);
+    std::cerr<<"PASS shared download timers: 16 idle/partial streams, independent progress, cancellation cleanup, last-chunk and connection timeout\n";
 }
 class NotificationService : public wire::Cluster::CallbackService {
     NetworkServer &server_;
