@@ -12,7 +12,7 @@ cspark_label_tests(resource_1
   native_plan native_query_contract native_source_layout partition_rows partitioned_output_types
   pg_adapter pg_gateway pg_gateway_status_retry plan_service result_batch result_cursor
   result_stream stage_statistics task_protocol transport_artifact_churn transport_artifact_cross_process
-  transport_endpoint_reuse transport_rpc worker_execution worker_node
+  transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
 cspark_label_tests(resource_2
   master_offer_alignment

@@ -64,6 +64,67 @@ void work_pool_startup_contracts() {
             "pool startup failure lost its original error or left live threads");
     }
 }
+// Exercise the server lifecycle pool independently of per-process client
+// admission: raw stubs model concurrent calls from separate Worker processes.
+void lifecycle_burst_contract(const fs::path &root) {
+    std::mutex mutex;std::condition_variable changed;bool release=false;
+    std::atomic<unsigned> entered{0},accepted{0},rejected{0},heartbeats{0};
+    ServerOptions options{32768,1024,12}; // Production master; lifecycle defaults stay 2/32.
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
+    class BurstService final : public wire::Cluster::CallbackService {
+        NetworkServer &server_;
+        std::function<void()> status_,heartbeat_;
+    public:
+        BurstService(NetworkServer &server,std::function<void()> status,std::function<void()> heartbeat)
+            :server_(server),status_(std::move(status)),heartbeat_(std::move(heartbeat)){server.add_service(this);}
+        grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
+            const wire::TaskStatusUpdatesRequest *,wire::Ack *response) override {
+            return server_.dispatch(context,[this,response]{status_();response->set_state("accepted");},true);
+        }
+        grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *context,
+            const wire::HeartbeatReportRequest *,wire::Ack *response) override {
+            return server_.dispatch(context,[this,response]{heartbeat_();response->set_state("accepted");},true);
+        }
+    } service(server,[&] {
+        ++entered;std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock,5s,[&]{return release;}),"lifecycle burst gate expired");
+    },[&]{++heartbeats;});
+    server.start();
+    struct Shutdown {NetworkServer &server;~Shutdown(){server.stop();server.join();}} shutdown{server};
+    auto stub=wire::Cluster::NewStub(transport_detail::channel_for(server.endpoint(),false,true));
+    std::vector<std::future<void>> callers;
+    const auto unblock=[&]{{std::lock_guard<std::mutex> lock(mutex);release=true;}changed.notify_all();};
+    struct Release {std::function<void()> action;~Release(){action();}} cleanup{unblock};
+    const auto status_call=[&] {
+        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+10s);
+        wire::TaskStatusUpdatesRequest request;wire::Ack response;
+        const auto status=stub->TaskStatusUpdates(&context,request,&response);
+        if(status.error_code()==grpc::StatusCode::RESOURCE_EXHAUSTED) {
+            check(status.error_message()=="RPC dispatch queue full or stopping","burst rejection did not come from server dispatch");++rejected;
+        } else {check(status.ok() && response.state()=="accepted","admitted status call failed");++accepted;}
+    };
+    // Start both running handlers first, then fill the 32 stable queue slots.
+    for(unsigned i=0;i<2;++i)callers.push_back(std::async(std::launch::async,status_call));
+    wait_for([&]{return entered==2;});
+    for(unsigned i=0;i<38;++i)callers.push_back(std::async(std::launch::async,status_call));
+    wait_for([&]{return rejected==6;});
+    const auto heartbeat=[&] {
+        grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+1s);
+        wire::HeartbeatReportRequest request;wire::Ack response;
+        return stub->HeartbeatReport(&context,request,&response);
+    };
+    const auto full=heartbeat();
+    check(full.error_code()==grpc::StatusCode::RESOURCE_EXHAUSTED && !heartbeats && entered==2,
+        "full lifecycle pool did not reject heartbeat before its handler");
+    // Stats enters the ordinary control pool; Health alone would not test it.
+    (void)RpcClient(server.endpoint(),1000).stats();
+    check(RpcClient(server.endpoint(),1000).health()==server.incarnation(),"lifecycle burst blocked health");
+    unblock();for(auto &caller:callers)caller.get();
+    check(accepted==34 && rejected==6 && entered==34,"lifecycle queue lost work or exceeded its 2+32 bound");
+    check(heartbeat().ok() && heartbeats==1,"heartbeat did not recover after lifecycle backlog drained");
+    std::cout<<"LIFECYCLE_BURST running=2 queued=32 accepted="<<accepted<<" rejected="<<rejected
+        <<" heartbeat_rejected=1 control_progress=1 heartbeat_recovered="<<heartbeats<<'\n';
+}
 class NotificationService : public wire::Cluster::CallbackService {
     NetworkServer &server_;
 public:
@@ -272,6 +333,9 @@ int main(int argc,char **argv) {
             client.download("identity",6,root/"new.bin");
             check(contents(root/"new.bin")=="second","cached data channel routed to retired incarnation");
             replacement.stop();replacement.join();fs::remove_all(root);return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--lifecycle-burst-only") {
+            lifecycle_burst_contract(root/"lifecycle-burst");fs::remove_all(root);return 0;
         }
         check(argc==1,"unknown transport test arguments");
         work_pool_startup_contracts();
