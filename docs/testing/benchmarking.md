@@ -119,3 +119,19 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 另以同一真实压缩来源只切换 `data_bytes_known`，做完整页脚统计与仅行数统计的规划对照，不执行这组反事实统计查询。估计口径归[统计参考](../reference/optimizer-statistics.md#广播判断的字节口径)。
 
 成功后在当前 checkout 的 `runs/join-choice-audit/` 保留小型 `report.json`、来源行数/大小/摘要、逐节点估计/选择、两组编码计划、oracle SQL、owned Query、原始请求墙钟样本和逐轮事件日志；生成数据及 Worker 临时目录按夹具退出清理。证据目录以进程及单调时钟区分，不覆盖已有记录；失败时保留现场，不将半份报告当作通过。runner 的通过只证明条件/结果断言成立，性能结论需读取原始样本并考虑回环、缓存和背景负载。
+
+### 选配 Parquet 内部计时制品
+
+`--duckdb-parquet-diagnostics` 可用于 `prepare_dev.py`、runner 的本地准备/检查及内置 nightly 独立准备、选定 SQL trace。远端准备使用 `--nightly --prepare-only --duckdb-parquet-diagnostics`，随后以同一选项进行 `--tpcds-trace 72 --check-only` 和执行。该制品从固定 DuckDB 2.0.0 源归档应用 `patches/duckdb/0001-parquet-diagnostics.patch` 构建，独立保存原始归档、补丁/配方及实际库摘要；不改共享依赖，不与普通制品混用。普通准备仍用官方库。内部日志仅在 `CSPARK_QUERY_TRACE=1` 开启，不改变压缩参数、行组阈值、回调或执行顺序。
+
+每个完整 Parquet 文件的 `parquet_internal_timing` 以 `output_path` 关联 Task/Attempt/端口/桶：`buffer_ns` 为原生 ColumnDataCollection 追加（包含其分配/复制及可能的内部等待，不是纯 memcpy）；`prepare_ns` 为 PrepareRowGroup 的扫描、类型转换、统计、编码及压缩，`prepare_cpu_ns` 为同线程 CPU；`compress_ns` 为其内部 CompressPage（含压缩输出分配），已嵌套，不能重复相加。`flush_ns` 为 FlushRowGroup 的写出交接，`flush_lock_ns` 只计其显式锁获取，不代表所有队列/调度等待。CPU 与墙钟差额不直接等同锁等待。固定源码读取了 ParquetWriteSink/Combine/Finalize、PrepareRowGroup/FlushRowGroup/Flush、CompressPage；未运行 DuckDB 上游测试，不声称迁移新机制。
+
+Writer 的 `store_append_ns` / `store_seal_ns` 补足受管 sink 调用范围；原 `write_ns` 仍只计原文件系统 Write，不表示受管磁盘零成本。`shuffle_store_timing` 逐块记录前台内存复制 `copy_ns`、页预算/分配 `page_ns`、owner 锁获取 `owner_wait_ns`、磁盘预算/清理 `disk_budget_ns`、打开 `disk_open_ns` 与同步写调用 `disk_write_ns`，以及复制/写出字节数。磁盘写入包含从内存转盘时的旧页；后台迁移不计入该前台记录。页预算和磁盘预算含锁及记账，不能统称纯等待；Write 可能只进入页缓存。外层 store/Parquet 与内层明细存在嵌套和异步重叠，不能把所有数字求和后当 Stage 墙钟。逐批计时有开销，诊断样本不用于宣称无观测性能收益。
+
+#### Shuffle Parquet 单项对照
+
+仅选定 SQL trace 可配合诊断库使用 `--trace-shuffle-parquet baseline|no-bloom|no-dictionary|no-statistics`。实验只改变 Hash/Range Shuffle 输出，普通运行、最终结果和表写入保持默认；对照使用同一制品、资源和数据，并申请 `--nightly-exclusive`。第二份固定源码补丁 `0002-shuffle-parquet-options.patch` 提供独立统计选项，默认开启；不扩展序列化 COPY 合同。
+
+`no-bloom` 使用原生 `write_bloom_filter=false`；`no-dictionary` 使用原生 `dictionary_size_limit=0`，改变编码并可能增加传输量，不能把字典当作可直接丢弃的读提示。`no-statistics` 停止 StandardColumnWriter 的可选统计收集并省略列统计页脚；特殊列 Writer 的内部统计仍保留。所有组保留行数、Schema、NULL 层级、编码描述和完整性校验，保留原生编码选择所需的 Analyze。
+
+写出事件记录实际 `metadata_stats` / `metadata_bloom` / `metadata_dictionary` 数量。`parquet_reader_timing` 记录统计检查、存在、裁剪次数，Bloom 探测、存在、裁剪次数以及实际字典页解码；`scan_ns` 是原生 Process 回调累计墙钟，包含读取、过滤及解码，并非纯解码。`shuffle_input_link` 将合成输入路径关联到查询/Task；`shuffle_input_io` 记录文件句柄实际读调用累计耗时和字节、输入就绪等待。读取、下载、解码存在嵌套，不与 SQL 墙钟直接相加；统计检查为零不等于整个系统永远不使用统计。固定上游统计/Bloom 实现及 Bloom/NaN 测试作为源码依据，未运行上游测试。

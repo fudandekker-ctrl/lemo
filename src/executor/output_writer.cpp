@@ -6,6 +6,7 @@
 #include <iostream>
 #include <type_traits>
 #include <deque>
+#include <cstdlib>
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog.hpp>
@@ -32,6 +33,7 @@ struct ParquetOutputWriter::Impl {
     d::unique_ptr<d::FunctionData> bind;
     d::CopyInfo copy_info;
     bool metadata_set = false;
+    std::string experiment = "baseline";
     executor_detail::OutputWriteTrace clock;
     uint64_t validation_ns=0, hash_ns=0, partition_ns=0, slice_ns=0, open_ns=0,
         sink_ns=0, combine_ns=0, finalize_ns=0, prepare_batch_ns=0, flush_batch_ns=0;
@@ -55,7 +57,7 @@ struct ParquetOutputWriter::Impl {
     std::unique_ptr<PartitionRowSplitter> splitter;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing, bool sparse,std::shared_ptr<BlockSinkFactory> output_store)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct, PartitionWriteMode mode, std::vector<size_t> keys, std::optional<std::filesystem::path> backing, bool sparse,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output)
         : owner(executor), schema(decode_duckdb_schema(fields)), files(std::move(paths)), hash_columns(std::move(keys)),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct),omit_empty(sparse) {
@@ -91,6 +93,15 @@ struct ParquetOutputWriter::Impl {
         auto &info = copy_info;
         info.is_from = false;
         info.format = "parquet";
+        if(shuffle_output) {
+            const auto value=std::getenv("CSPARK_SHUFFLE_PARQUET_EXPERIMENT");
+            if(value)experiment=value;
+            if(experiment!="baseline" && !clock.enabled)throw std::invalid_argument("Shuffle Parquet experiment requires query trace");
+            if(experiment=="no-bloom")info.options["write_bloom_filter"]={d::Value::BOOLEAN(false)};
+            else if(experiment=="no-dictionary")info.options["dictionary_size_limit"]={d::Value::INTEGER(0)};
+            else if(experiment=="no-statistics")info.options["cspark_write_statistics"]={d::Value::BOOLEAN(false)};
+            else if(experiment!="baseline")throw std::invalid_argument("unknown Shuffle Parquet experiment");
+        }
         if (field_ids) {
             d::child_list_t<d::Value> ids;
             for (const auto &field : schema) {
@@ -297,7 +308,7 @@ struct ParquetOutputWriter::Impl {
             const auto &io=*fingerprints->trace;
             LogRecord record("worker","shuffle_writer","DEBUG","shuffle_writer_timing");
             record.field("message","").field("output_path",files.front().string())
-                .field("buffered",uint64_t(buffered)).field("buckets",uint64_t(buckets.size()))
+                .field("experiment",experiment).field("buffered",uint64_t(buffered)).field("buckets",uint64_t(buckets.size()))
                 .field("validation_ns",validation_ns).field("hash_ns",hash_ns).field("partition_ns",partition_ns)
                 .field("slice_ns",slice_ns).field("open_ns",open_ns).field("sink_ns",sink_ns)
                 .field("combine_ns",combine_ns).field("finalize_ns",finalize_ns)
@@ -305,6 +316,7 @@ struct ParquetOutputWriter::Impl {
                 .field("write_ns",io.write_ns.load()).field("write_calls",io.write_calls.load())
                 .field("write_bytes",io.write_bytes.load()).field("ordered_wait_ns",io.ordered_wait_ns.load())
                 .field("fingerprint_ns",io.fingerprint_ns.load()).field("close_ns",io.close_ns.load())
+                .field("store_append_ns",io.store_append_ns.load()).field("store_seal_ns",io.store_seal_ns.load())
                 .field("sync_ns",io.sync_ns.load()).field("sync_calls",io.sync_calls.load());
             emit_log(std::cout,std::move(record));
         });
@@ -314,8 +326,8 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container, bool omit_empty,std::shared_ptr<BlockSinkFactory> output_store)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty,std::move(output_store))) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets, PartitionWriteMode mode, std::vector<size_t> hash_columns, std::optional<std::filesystem::path> container, bool omit_empty,std::shared_ptr<BlockSinkFactory> output_store,bool shuffle_output)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty,std::move(output_store),shuffle_output)) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }

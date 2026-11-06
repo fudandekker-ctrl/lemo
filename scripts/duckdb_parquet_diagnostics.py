@@ -1,0 +1,98 @@
+"""Build/verify an isolated, opt-in diagnostic copy of the pinned DuckDB source."""
+import hashlib
+import json
+import pathlib
+import shutil
+import subprocess
+import tarfile
+import os
+import ctypes
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PATCH = ROOT / 'patches/duckdb/0001-parquet-diagnostics.patch'
+OPTIONS_PATCH = ROOT / 'patches/duckdb/0002-shuffle-parquet-options.patch'
+
+
+def sha(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def identity():
+    return {'patch_sha256': sha(PATCH), 'recipe_sha256': sha(__file__), 'options_patch_sha256': sha(OPTIONS_PATCH),
+            'build_type': 'Release', 'kind': 'parquet-diagnostics-and-opt-in-shuffle-options'}
+
+
+def verify(root, library):
+    try:
+        receipt = json.loads((pathlib.Path(root) / 'parquet-diagnostics.json').read_text())
+        root = pathlib.Path(root)
+        manifest = root / 'parquet-source-manifest.json'
+        return (receipt['identity'] == identity() and receipt['library_sha256'] == sha(root / library)
+                and receipt['source_manifest_sha256'] == sha(manifest)
+                and all(sha(root / 'diagnostic-source' / name) == value
+                        for name, value in json.loads(manifest.read_text()).items()))
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def build(root, library, jobs):
+    from bootstrap_duckdb import VERSION, SOURCE_SHA256
+    root = pathlib.Path(root)
+    if verify(root, library):
+        return
+    if (root / 'parquet-diagnostics.json').exists():
+        raise RuntimeError('Diagnostic dependency changed; retain it and use a fresh destination')
+    archive = root / ('v' + VERSION + '-source.tar.gz')
+    if sha(archive) != SOURCE_SHA256:
+        raise RuntimeError('Diagnostic source archive checksum mismatch')
+    source = root / 'diagnostic-source'
+    marker = source / '.cspark-parquet-patch'
+    if not marker.exists():
+        if source.exists():
+            raise RuntimeError('Incomplete diagnostic source retained; choose a fresh destination')
+        source.mkdir()
+        with tarfile.open(archive) as bundle:
+            prefix = 'duckdb-' + VERSION + '/'
+            for member in bundle:
+                if not member.isfile() or not member.name.startswith(prefix):
+                    continue
+                relative = pathlib.PurePosixPath(member.name[len(prefix):])
+                if relative.is_absolute() or '..' in relative.parts:
+                    raise RuntimeError('Unsafe diagnostic source path')
+                target = source / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(bundle.extractfile(member).read())
+        subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(PATCH)], cwd=source, check=True)
+        subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(OPTIONS_PATCH)], cwd=source, check=True)
+        marker.write_text(sha(PATCH))
+        manifest = {str(path.relative_to(source)): sha(path) for path in source.rglob('*') if path.is_file()}
+        (root / 'parquet-source-manifest.json').write_text(json.dumps(manifest, sort_keys=True))
+    if marker.read_text() != sha(PATCH):
+        raise RuntimeError('Diagnostic source patch differs; choose a fresh destination')
+    manifest_path = root / 'parquet-source-manifest.json'
+    if not all(sha(source / name) == value for name, value in json.loads(manifest_path.read_text()).items()):
+        raise RuntimeError('Diagnostic source content differs; preserve it and choose a fresh destination')
+    build_dir = root / 'diagnostic-build'
+    with tarfile.open(archive) as bundle:
+        commit = bundle.pax_headers['comment']
+    environment = dict(os.environ, CCACHE_BASEDIR=str(root))
+    command = ['cmake', '-S', str(source), '-B', str(build_dir), '-G', 'Ninja',
+               '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_UNITTESTS=OFF', '-DBUILD_SHELL=OFF',
+               '-DDUCKDB_EXPLICIT_VERSION=v' + VERSION, '-DGIT_COMMIT_HASH=' + commit]
+    if shutil.which('ccache'):
+        command += ['-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache']
+    subprocess.run(command, env=environment, check=True)
+    subprocess.run(['cmake', '--build', str(build_dir), '--target', 'duckdb', '--parallel', str(jobs)],
+                   env=environment, check=True)
+    output = build_dir / 'src' / library
+    handle = ctypes.CDLL(str(output))
+    handle.duckdb_library_version.restype = ctypes.c_char_p
+    if handle.duckdb_library_version().decode() != 'v' + VERSION:
+        raise RuntimeError('Diagnostic library version differs from pinned release')
+    shutil.copy2(output, root / library)
+    (root / 'parquet-diagnostics.json').write_text(json.dumps({
+        'identity': identity(), 'source_sha256': SOURCE_SHA256,
+        'upstream_commit': commit, 'library_version': 'v' + VERSION,
+        'source_manifest_sha256': sha(manifest_path),
+        'library_sha256': sha(root / library), 'configure': command,
+        'scope': 'Default execution unchanged; trace-only independent statistics, Bloom or dictionary experiments'}, indent=2) + '\n')

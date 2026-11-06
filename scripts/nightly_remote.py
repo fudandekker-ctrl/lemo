@@ -43,6 +43,8 @@ def site_config(path=None):
         raise ValueError('invalid host/user')
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',v) for v in site['images'].values()):
         raise ValueError('images must use immutable IDs')
+    if site.get('grpc_prefix') and (not re.fullmatch(r'/[A-Za-z0-9_./-]+',site['grpc_prefix']) or '..' in Path(site['grpc_prefix']).parts):
+        raise ValueError('unsafe read-only gRPC prefix')
     if len(set(site['ports'].values())) != len(site['ports']) or any(type(p)!=int or not 1024<p<65536 for p in site['ports'].values()):
         raise ValueError('ports must be distinct unprivileged ports')
     resources = site['resources']
@@ -98,6 +100,22 @@ class Remote:
 def java_mounts(site):
     return [(site['java'],'/java',True),
             (site['java_tzdb'],'/usr/share/javazi-1.8/tzdb.dat',True)]
+
+
+def resource_helper(site, source, request):
+    command=['python3','-u','-c',source,json.dumps(request)]
+    image=site.get('resource_helper_image')
+    if image:
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}',image):
+            raise ValueError('resource helper image must use an immutable ID')
+        # The same host PID identity, network observations, registry and flock
+        # remain authoritative; the container supplies only Python's runtime.
+        command=['docker','run','--rm','-i','--pid=host','--network=host',
+                 '--mount','type=bind,src='+site['remote_parent']+',dst='+site['remote_parent'],
+                 '--mount','type=bind,src=/usr/bin/docker,dst=/usr/bin/docker,readonly',
+                 '--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
+                 image,*command]
+    return command
 
 
 def preflight(site):
@@ -265,7 +283,7 @@ class Deployment:
             source=(Path(__file__).parent/'nightly_resources.py').read_text()
             request={'action':'launch','remote_parent':self.site['remote_parent'],
                      'run_id':self.run_id,'command':[*command,image,*args]}
-            self.remote.run(['python3','-u','-c',source,json.dumps(request)],timeout=120)
+            self.remote.run(resource_helper(self.site,source,request),timeout=120)
         else:
             self.docker(*command,image,*args)
         return name
@@ -357,7 +375,8 @@ class Deployment:
         # not worktree files; the archive is the sole filesystem snapshot.
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site),network='none')
+                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site)+
+                          ([(self.site['grpc_prefix'],'/grpc-install',True)] if self.site.get('grpc_prefix') else []),network='none')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
@@ -370,6 +389,10 @@ class Deployment:
                  '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
                  '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
+        if config.get('duckdb_parquet_diagnostics'):
+            command += ['--duckdb-parquet-diagnostics']
+        if self.site.get('grpc_prefix'):
+            command += ['--grpc-prefix','/grpc-install']
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.
@@ -398,6 +421,7 @@ class Deployment:
         env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000'}
         if config.get('mode') == 'cspark-trace':
             env['CSPARK_QUERY_TRACE'] = '1'
+            env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
         master=config['nightly']['environment']['host']+':'+str(s['ports']['master'])
@@ -522,7 +546,7 @@ class ResourceLease:
     def acquire(self,progress):
         source=(Path(__file__).parent/'nightly_resources.py').read_text()
         command=[*self.remote.prefix,'ssh',*self.remote.options,self.remote.target,
-                 shlex.join(['python3','-u','-c',source,json.dumps(self.request)])]
+                 shlex.join(resource_helper(self.site,source,self.request))]
         self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE,env=self.remote.environment)
         while True:
@@ -586,8 +610,10 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False):
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None):
     root=Path(root).resolve()
+    if parquet_experiment is not None and (not trace_queries or not parquet_diagnostics or parquet_experiment not in ('baseline','no-bloom','no-dictionary','no-statistics')):
+        raise ValueError('Parquet experiments require diagnostic trace artifacts')
     if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on','off')):
         raise ValueError('Runtime filter override requires trace mode and on/off')
     budgets={key:value for key,value in (('memory',shuffle_memory_bytes),('disk',shuffle_disk_bytes)) if value is not None}
@@ -598,6 +624,10 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     site=site_config(site_path)
     try:
         selected = None if prepare_only else prepared_input(root, prepared)
+        if selected:
+            prepared_config=read(selected[0]/'nightly-config.json')
+            if bool(prepared_config.get('duckdb_parquet_diagnostics')) != parquet_diagnostics:
+                raise ValueError('Prepared DuckDB diagnostic mode differs; prepare/select a matching artifact')
         # Execution traces queue first: another valid lock owner may still be
         # using the fixed ports. Read-only checks never acquire a host lock.
         facts=preflight(site) if check_only else None
@@ -626,6 +656,8 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
             write(directory/'host-preflight.json',facts)
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
+            config['duckdb_parquet_diagnostics']=parquet_diagnostics
+            if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
             config['nightly']['resources']['allocation']=site['_allocation']
             validate_config(config)
             if cspark_once:

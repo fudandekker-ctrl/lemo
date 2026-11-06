@@ -1,4 +1,7 @@
 #include "cspark/worker/block_store.hpp"
+#include "cspark/common/query_trace.h"
+#include "cspark/common/async_log.hpp"
+#include "cspark/common/log_record.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -22,6 +25,16 @@ namespace cspark {
 namespace fs=std::filesystem;
 namespace {
 constexpr uint64_t page_bytes=65536;
+struct StoreTrace {
+    const bool enabled=cspark_query_trace_enabled();
+    uint64_t copy_ns=0, copy_bytes=0, page_ns=0, owner_wait_ns=0,
+        disk_budget_ns=0, disk_write_ns=0, disk_write_bytes=0, disk_open_ns=0;
+    uint64_t now() const {
+        return enabled?static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()):0;
+    }
+    void add(uint64_t &counter,uint64_t begin) {if(enabled)counter+=now()-begin;}
+};
 struct Budget {
     mutable std::mutex mutex;
     uint64_t capacity=0,used=0;
@@ -92,9 +105,14 @@ struct Disk {
         if(fd>=0)::close(fd);
         budget->retire(path,charged);
     }
-    void append(const void *source,uint64_t bytes) {
+    void append(const void *source,uint64_t bytes,StoreTrace *trace=nullptr) {
+        const auto budget_begin=trace?trace->now():0;
         if(sealed || !budget->reserve(bytes))throw std::runtime_error("Shuffle spill budget exhausted or sealed");
-        charged+=bytes;write_all(fd,source,bytes);
+        if(trace)trace->add(trace->disk_budget_ns,budget_begin);
+        charged+=bytes;
+        const auto write_begin=trace?trace->now():0;
+        write_all(fd,source,bytes);
+        if(trace && trace->enabled){trace->add(trace->disk_write_ns,write_begin);trace->disk_write_bytes+=bytes;}
     }
     void seal() {
         if(sealed)return;
@@ -252,6 +270,8 @@ struct ShuffleBlockStore::Impl {
         bool sealed_=false;
         bool failed_=false;
         fs::path directory_;
+        std::string hint_;
+        StoreTrace trace_;
         bool page() {
             if(!memory_->pages.empty() && memory_->pages.back()->used<page_bytes)return true;
             if(!owner_->memory->reserve(page_bytes))return false;
@@ -262,23 +282,33 @@ struct ShuffleBlockStore::Impl {
             return true;
         }
     public:
-        Sink(std::shared_ptr<Impl> owner,fs::path directory):owner_(std::move(owner)),directory_(std::move(directory)) {}
+        Sink(std::shared_ptr<Impl> owner,fs::path directory,std::string hint):owner_(std::move(owner)),directory_(std::move(directory)),hint_(std::move(hint)) {}
         void append_impl(const void *source,uint64_t bytes) {
+            const auto owner_begin=trace_.now();
             {std::lock_guard<std::mutex> lock(owner_->mutex);
+             trace_.add(trace_.owner_wait_ns,owner_begin);
              if(owner_->stopping)throw std::runtime_error("Shuffle store stopping");}
             if(sealed_ || failed_ || bytes>uint64_t(INT64_MAX)-bytes_ || (bytes && !source))
                 throw std::invalid_argument("invalid Shuffle block append");
             auto data=static_cast<const char *>(source);
             while(bytes) {
-                if(!disk_ && !page()) {
+                bool available=true;
+                if(!disk_) {
+                    const auto page_begin=trace_.now();available=page();trace_.add(trace_.page_ns,page_begin);
+                }
+                if(!disk_ && !available) {
                     {std::lock_guard<std::mutex> lock(owner_->mutex);owner_->requested=true;owner_->changed.notify_all();}
+                    const auto open_begin=trace_.now();
                     disk_=std::make_shared<Disk>(owner_->next_path(directory_),owner_->disk);
-                    for(const auto &part:memory_->pages)disk_->append(part->data.data(),part->used);
+                    trace_.add(trace_.disk_open_ns,open_begin);
+                    for(const auto &part:memory_->pages)disk_->append(part->data.data(),part->used,&trace_);
                     memory_.reset();
                 }
-                if(disk_){disk_->append(data,bytes);bytes_+=bytes;return;}
+                if(disk_){disk_->append(data,bytes,&trace_);bytes_+=bytes;return;}
                 auto &part=*memory_->pages.back();const auto count=std::min<uint64_t>(bytes,page_bytes-part.used);
+                const auto copy_begin=trace_.now();
                 std::memcpy(part.data.data()+part.used,data,static_cast<size_t>(count));
+                trace_.add(trace_.copy_ns,copy_begin);if(trace_.enabled)trace_.copy_bytes+=count;
                 part.used+=count;bytes_+=count;data+=count;bytes-=count;
             }
         }
@@ -290,7 +320,17 @@ struct ShuffleBlockStore::Impl {
             if(sealed_ || failed_)throw std::logic_error("Shuffle sink sealed or failed");
             if(disk_)disk_->seal();
             auto buffer=std::make_shared<StoredBuffer>(memory_,disk_,bytes_,directory_);
-            owner_->ready(buffer);sealed_=true;memory_.reset();disk_.reset();return buffer;
+            owner_->ready(buffer);sealed_=true;memory_.reset();disk_.reset();
+            if(trace_.enabled)capture_log([&] {
+                LogRecord record("worker","shuffle_store","DEBUG","shuffle_store_timing");
+                record.field("message","").field("output_path",hint_).field("bytes",bytes_)
+                    .field("copy_ns",trace_.copy_ns).field("copy_bytes",trace_.copy_bytes)
+                    .field("page_ns",trace_.page_ns).field("owner_wait_ns",trace_.owner_wait_ns)
+                    .field("disk_budget_ns",trace_.disk_budget_ns).field("disk_write_ns",trace_.disk_write_ns)
+                    .field("disk_write_bytes",trace_.disk_write_bytes).field("disk_open_ns",trace_.disk_open_ns);
+                emit_log(std::cout,std::move(record));
+            });
+            return buffer;
         }
     };
     class ScopedFactory final : public BlockSinkFactory {
@@ -298,13 +338,13 @@ struct ShuffleBlockStore::Impl {
         fs::path directory_;
     public:
         ScopedFactory(std::shared_ptr<Impl> owner,fs::path directory):owner_(std::move(owner)),directory_(std::move(directory)) {}
-        std::unique_ptr<BlockSink> create(const std::string &) override {return std::make_unique<Sink>(owner_,directory_);}
+        std::unique_ptr<BlockSink> create(const std::string &hint) override {return std::make_unique<Sink>(owner_,directory_,hint);}
     };
 };
 ShuffleBlockStore::ShuffleBlockStore(fs::path root,uint64_t memory,uint64_t disk)
     :impl_(std::make_shared<Impl>(std::move(root),memory,disk)) {}
 ShuffleBlockStore::~ShuffleBlockStore(){impl_->stop();}
-std::unique_ptr<BlockSink> ShuffleBlockStore::create(const std::string &){return std::make_unique<Impl::Sink>(impl_,impl_->root);}
+std::unique_ptr<BlockSink> ShuffleBlockStore::create(const std::string &hint){return std::make_unique<Impl::Sink>(impl_,impl_->root,hint);}
 std::shared_ptr<BlockSinkFactory> ShuffleBlockStore::scoped(const fs::path &directory) {
     fs::create_directories(directory);return std::make_shared<Impl::ScopedFactory>(impl_,directory);
 }
