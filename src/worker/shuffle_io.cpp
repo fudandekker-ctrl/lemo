@@ -401,17 +401,20 @@ std::vector<std::optional<BroadcastObjectLease>> BroadcastInputCache::acquire_ma
     std::exception_ptr failure,launch_failure;
     const auto check=[&] {if(stopped)throw Cancelled();check_cancelled();};
     const auto parent=current_rpc_trace_parent();
-    std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size()));
+    const auto run=[&] {
+        RpcTraceContext trace(parent);
+        try {
+            for(;;) {
+                check();const auto index=next.fetch_add(1);if(index>=result.size())break;
+                result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
+            }
+        } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
+    };
+    std::vector<std::thread> workers;workers.reserve(std::min<size_t>(4,result.size())-1);
     try {
-        for(size_t worker=0;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back([&] {
-            RpcTraceContext trace(parent);
-            try {
-                for(;;) {
-                    check();const auto index=next.fetch_add(1);if(index>=result.size())break;
-                    result[index]=acquire(task,task.broadcasts[index],budget,memory,check,context,local);
-                }
-            } catch(...) {if(!stopped.exchange(true))failure=std::current_exception();}
-        });
+        // The caller already waits for the group; let it acquire one lane.
+        for(size_t worker=1;worker<std::min<size_t>(4,result.size());++worker)workers.emplace_back(run);
+        run();
     } catch(...) {launch_failure=std::current_exception();stopped=true;}
     for(auto &worker:workers)worker.join();
     check_cancelled();

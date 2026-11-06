@@ -350,22 +350,59 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
     auto old=cache.acquire(task,object,budget,memory,[]{});require(bool(old),"destroy crossed materialization versions");
     old.reset();reloaded.reset();require(cache.release_query("object-query") && memory->used()==0,"query did not release broadcasts");
     {
-        BroadcastInputCache parallel(directory/"broadcast-parallel",0);
-        auto parallel_task=task;auto another=object;another.id=std::string(64,'b');
-        another.version=broadcast_version(parallel_task,another);parallel_task.broadcasts={object,another};
-        std::atomic<unsigned> entered{0};
-        const auto together=[&](const ShuffleReadRequest &request,const std::function<void()> &check) {
-            ++entered;const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-            while(entered<2) {
-                check();require(std::chrono::steady_clock::now()<deadline,"broadcast objects were prepared serially");
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // A barrier makes every bounded acquisition lane observable, including
+        // the waiting caller. Resolver calls precede each object's loader.
+        for(const size_t count:{size_t(2),size_t(4),size_t(8)}) {
+            BroadcastInputCache parallel(directory/("broadcast-parallel-"+std::to_string(count)),0);
+            auto parallel_task=task;
+            parallel_task.broadcasts.clear();
+            for(size_t i=0;i<count;++i) {
+                auto next=object;next.id=std::string(64,char('a'+i));
+                next.version=broadcast_version(parallel_task,next);parallel_task.broadcasts.push_back(next);
             }
-            return borrow_local_shuffle_input(producer,request,check);
-        };
-        auto joined=parallel.acquire_many(parallel_task,budget,memory,[]{},{},together);
-        require(joined.size()==2 && joined[0] && joined[1] && joined[0]->blocks[0].local && joined[1]->blocks[0].local,
-            "parallel broadcast preparation lost local leases");
-        joined.clear();require(parallel.release_query("object-query"),"parallel object preparation retained readers");
+            std::atomic<unsigned> entered{0};
+            std::mutex lanes_mutex;std::set<std::thread::id> lanes;
+            const auto caller=std::this_thread::get_id();
+            const auto together=[&](const ShuffleReadRequest &request,const std::function<void()> &check) {
+                {std::lock_guard<std::mutex> lock(lanes_mutex);lanes.insert(std::this_thread::get_id());}
+                ++entered;const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                while(entered<std::min<size_t>(4,count)) {
+                    check();require(std::chrono::steady_clock::now()<deadline,"broadcast objects were prepared serially");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                return borrow_local_shuffle_input(producer,request,check);
+            };
+            auto joined=parallel.acquire_many(parallel_task,budget,memory,[]{},{},together);
+            require(joined.size()==count && lanes.size()==std::min<size_t>(4,count) && lanes.count(caller),
+                "broadcast group lost caller participation or bounded acquisition lanes");
+            for(size_t i=0;i<count;++i)require(joined[i] && joined[i]->blocks[0].local,
+                "parallel broadcast preparation lost local leases");
+            joined.clear();require(parallel.release_query("object-query"),"parallel object preparation retained readers");
+        }
+        for(const bool cancel:{false,true}) {
+            BroadcastInputCache failing(directory/(cancel?"broadcast-group-cancel":"broadcast-group-failure"),0);
+            auto group=task;auto another=object;another.id=std::string(64,'b');
+            another.version=broadcast_version(group,another);group.broadcasts={object,another};
+            std::atomic<unsigned> entered{0},active{0};std::atomic<bool> cancelled{false};
+            const auto check=[&] {if(cancelled)throw Cancelled();};
+            const auto fail=[&](const ShuffleReadRequest &,const std::function<void()> &poll) -> std::shared_ptr<worker_detail::ShuffleInputBlock> {
+                struct Guard {std::atomic<unsigned> &active;~Guard(){--active;}} guard{active};
+                ++active;++entered;
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                while(entered<2) {
+                    poll();require(std::chrono::steady_clock::now()<deadline,"failing broadcast group was serialized");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if(cancel){cancelled=true;throw Cancelled();}
+                throw std::runtime_error("broadcast resolver failure");
+            };
+            bool failed=false;
+            try {failing.acquire_many(group,budget,memory,check,{},fail);}
+            catch(const Cancelled &){failed=cancel;}
+            catch(const std::runtime_error &error){failed=!cancel && std::string(error.what())=="broadcast resolver failure";}
+            require(failed && active==0 && entered==2,"broadcast group lost failure/cancellation or returned before draining");
+            require(failing.release_query("object-query"),"failed broadcast group retained readers");
+        }
         producer.publish_segments({{"local-payload",payload,0,proof.bytes,{},proof.sha256}});
         auto local_task=task;local_task.files[0].key="local-payload";
         auto local_object=object;local_object.version=broadcast_version(local_task,local_object);
