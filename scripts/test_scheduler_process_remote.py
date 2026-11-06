@@ -59,12 +59,16 @@ class ProcessScheduler(unittest.TestCase):
                     '--mount','type=bind,src=/proc,dst=/host-proc,readonly',
                     '--mount','type=bind,src=/sys/fs/cgroup,dst=/host-cgroup,readonly',
                     '-e','CSPARK_BENCH_WORKER_MEMORY='+os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),
+                    '-e','CSPARK_SCHEDULER_ROUNDS='+os.environ.get('CSPARK_SCHEDULER_ROUNDS','3'),
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
                     '--mount','type=bind,src='+site['grpc_archives']+',dst=/grpc-cache,readonly',
                     '-e','CSPARK_WORKER_THREADS=1','-e','CSPARK_WORKER_SLOTS=1','-e','CSPARK_WORKER_MEMORY_BYTES=64000000',
                     '-w','/work',site['images']['build'],'sleep','infinity'])
             started = True
-            command = ['python3','scripts/run_tests.py','--tests','cluster_registry',
+            checks=['cluster_registry','master_control','master_result_progress','master_batch_finalization',
+                    'master_busy_admission','master_offer_alignment','master_result_prepublication',
+                    'transport_channel_cache','transport_endpoint_reuse','transport_lifecycle_burst','module_boundaries']
+            command = ['python3','scripts/run_tests.py','--tests',*checks,
                        '--prepare-target','cspark','--prepare-target','cluster_service_fixture',
                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg',
                        '--cache-from','/grpc-cache','--build-jobs','8','--jobs','1','--prepare-timeout','3600']
@@ -76,6 +80,14 @@ class ProcessScheduler(unittest.TestCase):
                     (out/(label+'.log')).write_text(str(error))
                     raise
                 (out/(label+'.log')).write_text(text)
+            verify=[arg for index,arg in enumerate(command) if arg!='--prepare-target' and (index==0 or command[index-1]!='--prepare-target')]
+            verify+=['--execute-only','--report-dir','runs/scheduler-process-validation']
+            print('REMOTE validating integrated scheduler/transport behavior',flush=True)
+            try:
+                (out/'validation.log').write_text(docker(['exec',name,*verify],timeout=600))
+            finally:
+                raw=remote.run(['cat',base+'/source/runs/scheduler-process-validation/report.json'],check=False)
+                if raw:(out/'native-validation.json').write_text(raw)
             docker(['exec',name,'/work/build/test-runner/cluster_service_fixture','--prepare-scale-source','/state/scale-long.parquet'],timeout=120)
             docker(['update','--cpus','16',name])
             docker(['run','-d','--name',master_name,'--label','cspark.scheduler-process='+tag,

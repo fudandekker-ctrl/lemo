@@ -27,8 +27,10 @@ def percentile(values,q):
 
 
 def main():
+    rounds=int(os.environ.get('CSPARK_SCHEDULER_ROUNDS','3'))
+    if not 1 <= rounds <= 3: raise ValueError('CSPARK_SCHEDULER_ROUNDS must be 1..3')
     processes=[];logs=[];samples=[];stop=threading.Event();phase={'name':'startup'}
-    result={'passed':False,'task_count':1024,'long_parquet_rows_per_task':10000000,'rounds':[],
+    result={'passed':False,'task_count':1024,'long_parquet_rows_per_task':10000000,'rounds':[],'measured_rounds_per_workload':rounds,
             'topology':'one Linux host, separate master/Worker CPU quotas, real production C++ Worker processes',
             'master_cpu_quota':2,'worker_group_cpu_quota':16,'worker_memory_limit':os.environ.get('CSPARK_BENCH_WORKER_MEMORY'),'slots_per_worker':1}
     def save():
@@ -169,7 +171,7 @@ def main():
             phase['name']='idle-'+str(count);time.sleep(15)
             run(count,'short',0,16)
             run(count,'long',0,16)
-            for repeat in range(1,4):
+            for repeat in range(1,rounds+1):
                 order=('short','long') if (repeat+(count==1000))%2 else ('long','short')
                 for kind in order:run(count,kind,repeat)
         result['passed']=all(x['state']=='succeeded' and x['result_checked'] for x in result['rounds'])
