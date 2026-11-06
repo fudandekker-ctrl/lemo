@@ -15,6 +15,7 @@ struct SharedResourceOffers {
         return worker.endpoint.str() + "|" + worker.incarnation + "|" + worker.registration;
     }
     explicit SharedResourceOffers(std::vector<SchedulingCandidate> snapshot) : candidates(std::move(snapshot)) {
+        indexed.reserve(candidates.size());
         for (size_t i = 0; i < candidates.size(); ++i) indexed.emplace(key(candidates[i].worker), i);
     }
     std::vector<SchedulingCandidate> candidates;

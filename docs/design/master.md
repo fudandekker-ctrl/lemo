@@ -381,6 +381,8 @@ flowchart LR
 
 本地构建补证中，`sizeof(optional<size_t>)=16`、`sizeof(size_t)=8`；8192个节点时，此对齐数组的元素表示从128KiB降为64KiB。此数只包含单个数组的元素，不包含候选、原占用副本、身份map、分配器及vector对象，也不是RSS或32个查询同时持有的峰值。`master_offer_alignment` 在计时区外打印两种类型宽度；原1/8/32查询与1024/8192节点的身份/占用断言及无阈值时间样本保留，不把元素缩小或单轮耗时差异作为SQL吞吐提升证据。固定Spark v4.0.1的resourceOffers和bulk offers反序测试仍只支持轮次资源视图及身份/容量不随候选顺序混淆的约束；本次索引标记是C++私有临时表示适配，未迁移上游策略或运行其套件。
 
+共享身份索引在插入前按候选数预留哈希表容量，避免构造期间随逐项插入反复扩容；不缓存跨轮状态，完整身份键、首次插入语义和查询对齐规则不变。该C++容器适配只针对每资源域、每轮的派生索引构造，不能消除逐查询本地候选、身份字符串及对齐数组成本，也不代表SQL吞吐收益。`master_offer_alignment` 保留1024/8192个成员、1/8/32个查询、反向顺序、旧registration及跨轮变化的现有断言和无阈值计时；未增加生产热路径观测计数。
+
 共享身份索引采用同一轮资源快照的生命周期；该派生索引只用于将查询本地节点顺序对齐到共享候选，成员有效性和容量仍由原所有者判断。每资源域的索引持有到本轮结束，多资源域时会同时保留这些派生索引；未测量其RSS或容量，不宣称内存收益。固定 Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.resourceOffers/resourceOfferSingleTaskSet` 在 TaskSet 循环外创建 availableCpus/availableResources，并在后续选择中扣减；`TaskSchedulerImplSuite` 的 bulk offers 顺序反转断言证明候选顺序不能替代节点身份。这里采用轮次共享派生资源视图并保留逐查询资格判断，增加的是 cspark 完整注册身份对齐索引，不迁移 Spark 随机 offers、本地性或 Executor 权威；上游套件未运行。
 
 
