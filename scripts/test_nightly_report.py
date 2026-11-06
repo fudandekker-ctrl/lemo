@@ -23,6 +23,7 @@ class NightlyReport(unittest.TestCase):
                 self.assertEqual(events,['allocated'])
                 events.append('preflight')
                 raise RuntimeError('fixture environment failure')
+            write(root/'nightly-config.json', {})
             with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.ResourceLease',return_value=lease), patch('nightly_remote.preflight',side_effect=preflight):
                 with self.assertRaisesRegex(RuntimeError,'fixture environment failure'):
                     workflow(root,trace_queries=[72])
@@ -495,11 +496,26 @@ class SelectedTrace(unittest.TestCase):
             spans.append(dict(event='shuffle_writer_timing', output_path='/tasks/q' +
                               'execution72'.encode().hex() + '-stage-1-task-0-attempt-0/output.tmp/port-0.parquet',
                               hash_ns=100, sink_ns=1000, write_ns=50))
+            output_path = spans[-1]['output_path']
+            spans.extend([dict(event='parquet_internal_timing', output_path=output_path, buffer_ns=200, prepare_ns=600, compress_ns=150),
+                          dict(event='shuffle_store_timing', output_path=output_path, copy_ns=20, disk_write_ns=30)])
+            spans.extend([dict(event='shuffle_input_link', query_id='execution72', input_path='cspark-shuffle://fixture/1.parquet'),
+                          dict(event='parquet_reader_timing', input_path='cspark-shuffle://fixture/1.parquet', reader_id=1, stats_checks=4, bloom_rejects=1),
+                          dict(event='shuffle_input_io', input_path='cspark-shuffle://fixture/1.parquet', handle_id=1, read_bytes=256),
+                          dict(event='parquet_reader_timing', input_path='cspark-shuffle://foreign/1.parquet', reader_id=2, stats_checks=999)])
             log = root / 'cspark-nightly-fixture-control.log'
             log.write_text('\n'.join(json.dumps(r) for r in spans + spans))
             report = render_trace(root)
             self.assertEqual(report['span_count'], 3)
             self.assertEqual(report['queries'][0]['writer_breakdown'][0]['hash_ns'], 100)
+            self.assertEqual(len(report['queries'][0]['parquet_breakdown']), 1)
+            self.assertEqual(report['queries'][0]['parquet_breakdown'][0]['compress_ns'], 150)
+            self.assertEqual(report['queries'][0]['store_breakdown'][0]['disk_write_ns'], 30)
+            self.assertEqual(len(report['queries'][0]['reader_breakdown']), 1)
+            self.assertEqual(report['queries'][0]['reader_breakdown'][0]['stats_checks'], 4)
+            self.assertEqual(report['queries'][0]['input_io'][0]['read_bytes'], 256)
+            self.assertFalse(report['queries'][1]['reader_breakdown'])
+            self.assertFalse(report['queries'][1]['store_breakdown'])
             self.assertFalse(report['queries'][1]['writer_breakdown'])
             self.assertEqual(report['queries'][0]['linked_tasks'], 1)
             self.assertTrue(report['queries'][0]['task_link_coverage_complete'])
@@ -611,6 +627,19 @@ class DynamicResources(unittest.TestCase):
 
 class ResourceLeaseProcesses(unittest.TestCase):
     """Real helper processes and file locks; fake host probes, never Docker/SSH."""
+    def test_container_runtime_keeps_host_resource_authority(self):
+        from nightly_remote import resource_helper
+        from nightly_resources import tcp_listeners
+        site={'remote_parent':'/mnt/fixture','resource_helper_image':'sha256:'+'a'*64}
+        command=resource_helper(site,'source',{'run_id':'fixture'})
+        self.assertIn('--pid=host',command)
+        self.assertIn('--network=host',command)
+        self.assertIn('type=bind,src=/mnt/fixture,dst=/mnt/fixture',command)
+        self.assertEqual(command[-3:-1],['-c','source'])
+        self.assertEqual(tcp_listeners('header\n0: 00000000:7D00 00000000:0000 0A\n1: 00000000:7D01 00000000:7D02 01'),[32000])
+        self.assertEqual(tcp_listeners('header\n0: 00000000000000000000000000000000:7D03 0:0 0A'),[32003])
+        with self.assertRaises(ValueError):resource_helper(dict(site,resource_helper_image='latest'),'source',{})
+
     def test_shared_admission_exclusive_wait_and_orphan_retention(self):
         import subprocess
         import sys

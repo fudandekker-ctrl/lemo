@@ -1111,5 +1111,32 @@ emit('start');time.sleep(.3);emit('end')
             self.assertEqual(registered[name].get('PROCESSORS', 1), min(cost, 2))
 
 
+class ParquetDiagnosticProvenance(unittest.TestCase):
+    def test_patch_recipe_library_and_source_are_all_checked(self):
+        import duckdb_parquet_diagnostics as diagnostic
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'diagnostic-source').mkdir()
+            source = root / 'diagnostic-source/source.cpp'
+            source.write_text('original')
+            library = root / 'libduckdb.so'
+            library.write_bytes(b'library')
+            manifest = root / 'parquet-source-manifest.json'
+            manifest.write_text(json.dumps({'source.cpp': diagnostic.sha(source)}))
+            receipt = {'identity': diagnostic.identity(), 'library_sha256': diagnostic.sha(library),
+                       'source_manifest_sha256': diagnostic.sha(manifest)}
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertTrue(diagnostic.verify(root, library.name))
+            source.write_text('changed')
+            self.assertFalse(diagnostic.verify(root, library.name))
+            source.write_text('original')
+            library.write_bytes(b'changed')
+            self.assertFalse(diagnostic.verify(root, library.name))
+            library.write_bytes(b'library')
+            receipt['identity']['patch_sha256'] = 'changed'
+            (root / 'parquet-diagnostics.json').write_text(json.dumps(receipt))
+            self.assertFalse(diagnostic.verify(root, library.name))
+
+
 if __name__ == '__main__':
     unittest.main()

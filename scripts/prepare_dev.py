@@ -17,6 +17,7 @@ from test_environment import default_jobs
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
+    parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
     parser.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto')
     parser.add_argument('--dependency-cache', type=Path)
@@ -38,6 +39,8 @@ def main(argv=None):
                '--build-type', args.build_type, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
+    if args.duckdb_parquet_diagnostics:
+        command += ['--duckdb-parquet-diagnostics']
     for name in ('dependency_cache', 'dependency_archive', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
