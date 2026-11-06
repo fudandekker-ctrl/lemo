@@ -64,6 +64,68 @@ void work_pool_startup_contracts() {
             "pool startup failure lost its original error or left live threads");
     }
 }
+// Real streams on one channel: activity on one download must not extend
+// another download's idle deadline (transport's per-stream contract).
+class TimeoutDownloadService : public wire::Transport::Service {
+public:
+    std::atomic<unsigned> cancelled{0};
+    grpc::Status Download(grpc::ServerContext *context, const wire::ArtifactRequest *request,
+        grpc::ServerWriter<wire::ArtifactChunk> *writer) override {
+        wire::ArtifactChunk chunk;chunk.set_data("x");
+        if(request->key()=="progress") {
+            for(unsigned i=0;i<12;++i) {
+                if(!writer->Write(chunk))return grpc::Status::CANCELLED;
+                std::this_thread::sleep_for(75ms);
+            }
+            return grpc::Status::OK;
+        }
+        if(request->key()=="partial")writer->Write(chunk);
+        const auto limit=std::chrono::steady_clock::now()+5s;
+        while(!context->IsCancelled() && std::chrono::steady_clock::now()<limit)
+            std::this_thread::sleep_for(1ms);
+        if(context->IsCancelled())++cancelled;
+        return grpc::Status::CANCELLED;
+    }
+};
+void download_timeout_contracts(const fs::path &root) {
+    TimeoutDownloadService service;
+    grpc::ServerBuilder builder;int port=0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+    builder.RegisterService(&service);
+    auto server=builder.BuildAndStart();check(bool(server),"timeout fixture failed to start");
+    struct Stop { grpc::Server &server;~Stop(){server.Shutdown();server.Wait();} } stop{*server};
+    const Endpoint endpoint{"127.0.0.1",static_cast<uint16_t>(port)};
+    auto flowing=std::async(std::launch::async,[&] {
+        RpcClient(endpoint,400).download("progress",12,root/"timeout-progress");
+    });
+    std::vector<std::future<void>> stalled;
+    for(unsigned i=0;i<16;++i)stalled.push_back(std::async(std::launch::async,[&,i] {
+        const auto path=root/("timeout-idle-"+std::to_string(i));
+        bool expired=false;
+        try {RpcClient(endpoint,400).download(i%2?"partial":"idle",12,path);}
+        catch(const NetworkError &error) {
+            const std::string detail=error.what();
+            expired=detail.find("watchdog_expired=1")!=std::string::npos &&
+                detail.find(i%2?"received=1 ":"received=0 ")!=std::string::npos;
+        }
+        check(expired && !fs::exists(path),"idle stream did not expire independently or published partial bytes");
+    }));
+    for(auto &call:stalled)call.get();
+    flowing.get();
+    check(fs::file_size(root/"timeout-progress")==12,"progress was treated as a whole-stream deadline");
+    wait_for([&]{return service.cancelled==16;});
+    check(!has_download_staging(root),"timeout left a private staging file");
+    // Cancellation from a consumer must preserve its original exception and
+    // drain the timer before its stack-owned ClientContext is destroyed.
+    bool cancelled=false;
+    try {RpcClient(endpoint,400).download("progress",12,root/"timeout-cancel",{},
+        [](const char *,size_t){throw std::logic_error("consumer-cancel");});}
+    catch(const NetworkError &){throw std::runtime_error("consumer error became a network timeout");}
+    catch(const std::logic_error &error){cancelled=std::string(error.what())=="consumer-cancel";}
+    check(cancelled && !fs::exists(root/"timeout-cancel") && !has_download_staging(root),
+        "consumer cancellation lost its exception or staging cleanup");
+    std::cerr<<"PASS shared download timers: 16 idle/partial streams, independent progress, cancellation cleanup\n";
+}
 class NotificationService : public wire::Cluster::CallbackService {
     NetworkServer &server_;
 public:
@@ -275,6 +337,7 @@ int main(int argc,char **argv) {
         }
         check(argc==1,"unknown transport test arguments");
         work_pool_startup_contracts();
+        download_timeout_contracts(root);
         std::ostringstream trace;
         struct TraceCapture {
             std::streambuf *previous;
