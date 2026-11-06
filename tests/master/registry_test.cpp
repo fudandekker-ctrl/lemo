@@ -4,6 +4,7 @@
 #include "../rpc_fixture.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/transport/server.hpp"
+#include "cspark/transport/grpc.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/registry.hpp"
@@ -28,6 +29,49 @@ namespace fs=std::filesystem;
 using namespace cspark;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class F> void rejects(F action) { try { action(); } catch (const std::exception &) { return; } throw std::runtime_error("invalid action accepted"); }
+void member_channel_ownership() {
+    const auto capacity=rpc_channel_cache_capacity();
+    struct Restore {size_t capacity;~Restore(){configure_rpc_channel_cache(capacity);}} restore{capacity};
+    configure_rpc_channel_cache(1);
+    const auto churn=[] {
+        for(unsigned i=0;i<4;++i)(void)transport_detail::channel_for({"registry-transient-"+std::to_string(i),1});
+    };
+    const Endpoint endpoint{"registry-owned-peer",1};
+    std::weak_ptr<grpc::Channel> retained;
+    {
+        ClusterRegistry registry(500,100,[](const Endpoint &,const std::string &) {
+            WorkerInventory value;value.worker_id="channel-owner";value.duckdb_version="v2.0.0";
+            value.hash_semantics="duckdb_hash_2_0_0";value.resource_revision=1;
+            value.slots=value.resource_config.slots;value.threads=value.resource_config.threads;
+            value.memory_bytes=value.resource_config.memory_bytes;return value;
+        });
+        registry.register_worker("channel-owner","first",endpoint);
+        retained=transport_detail::channel_for(endpoint);
+        churn();check(retained.lock()==transport_detail::channel_for(endpoint),"live member lost retained channel");
+        registry.register_worker("channel-owner","replacement",endpoint);
+        registry.drain("channel-owner",true);churn();
+        check(retained.lock()==transport_detail::channel_for(endpoint),"replacement or drain retired live peer channel");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while(registry.members().front().state!="lost") {
+            check(std::chrono::steady_clock::now()<deadline,"member channel expiry fixture deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        churn();check(retained.expired(),"expired member retained channel in lost history");
+        registry.register_worker("channel-owner","reentry",endpoint);
+        retained=transport_detail::channel_for(endpoint);churn();
+        check(!retained.expired(),"reentered member did not retain channel");
+    }
+    churn();check(retained.expired(),"Registry destruction leaked peer ownership");
+    std::weak_ptr<grpc::Channel> rejected;
+    {
+        ClusterRegistry registry(500,100,[&](const Endpoint &peer,const std::string &) {
+            rejected=transport_detail::channel_for(peer);
+            WorkerInventory value;value.worker_id="wrong-worker";return value;
+        });
+        rejects([&]{registry.register_worker("channel-owner","rejected",endpoint);});
+        churn();check(rejected.expired(),"failed registration leaked provisional channel owner");
+    }
+}
 void stale_resource_inventory(const fs::path &root) {
     WorkerInventory old;
     old.worker_id="ordered-resource-worker";old.duckdb_version="v2.0.0";
@@ -545,6 +589,7 @@ int main(int argc,char **argv) {
         worker_status_outbox(root/"status-outbox");
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
         stale_resource_inventory(root/"stale-resource-inventory");
+        member_channel_ownership();
         registration_cleanup(root/"reentry-cleanup");
         completed_capacity();
         concurrent_registration(root/"registration-race");

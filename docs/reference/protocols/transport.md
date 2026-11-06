@@ -28,7 +28,13 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 
 ## 客户端生命周期与超时
 
-进程内按 endpoint 和 control/lifecycle/data 分域缓存 channel，默认最多保留 128 项，最近最少使用条目被驱逐；在途调用持有自己的引用。启动前通过环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 设置容量，范围 1..131072；非法值明确拒绝。嵌入式调用方可在首次使用前调用 `configure_rpc_channel_cache`，默认仍为 128。普通控制、生命周期和数据各占一个缓存项，LRU 淘汰只释放缓存引用，不中断仍持有 channel 的调用；后续访问可能重新建立连接。channel 的连接建立、多路复用、流控和重连由 gRPC 管理，缓存数量不是底层 socket 总数或全局在途请求上限。
+进程内按 endpoint 和 control/lifecycle/data 分域复用 channel，每个对端每域至多一个缓存句柄，按需创建，不预先打开全部连接。`retain_rpc_peer` 返回拥有该对端的共享引用：只要仍有持有者，其各域的 channel 不参与临时 LRU 淘汰。Registry 在反向注册核验前取得临时引用，核验成功后随有效成员记录持有；失败或过期核验释放临时引用，成员失联、替换端点及 Registry 销毁释放原引用。相同端点的新代先取得引用再交接旧代，draining/updating/reconciling 的有效成员仍保留；该引用不授予成员身份、Task 派发或容量资格。当前自动接入的是 Registry 的有效 Worker，其他角色可按既有拥有期显式持有；未持有引用的 Shuffle、CLI 或其他临时访问仍受 LRU 预算，不声称所有角色都已按成员接入。
+
+最后一个对端持有者离开时，其已有 channel 转入有界临时 LRU；默认最多保留 128 个未持有的 channel，环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 与 `configure_rpc_channel_cache` 配置这个预算，范围仍为 1..131072，非法值拒绝。它不再是整个集群 channel 的总容量：缓存项上界为至多三倍持有对端数，加临时预算，另有在途调用保有的已退出缓存引用；Registry 本身仍按原成员数上限治理，传输层不维护第二份成员表。域未使用不创建 channel；连接数、FD、channel 句柄数和 RPC 准入额度分别计量，保留更多健康对端可能保留更多底层连接，不据此宣称内存/FD 开销不变。
+
+缓存元数据只在全局短锁下查找、移交引用与 O(1) LRU 更新/驱逐；channel 创建在各对端/域独立锁下进行，同一项并发创建返回同一缓存句柄，不同项不共用建连临界区。gRPC 对象的退出引用在缓存全局锁外销毁。在途调用持有自己的 channel/stub 引用，不会被 LRU 淘汰或成员引用释放中断；成员/incarnation/registration 围栏仍由原业务层核对。channel 的连接建立、多路复用、流控、空闲连接处理和故障重连交给固定 gRPC，不通过 channel 缓存自行重放请求或恢复任务。
+
+源码依据为 Spark v4.0.1 [TransportClientFactory.createClient/close](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java#L143)、[TransportChannelHandler](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/server/TransportChannelHandler.java#L139) 与 [TransportClientFactorySuite](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/test/java/org/apache/spark/network/client/TransportClientFactorySuite.java#L117) 的同对端串行/并发复用、不同对端、失活替换、factory 关闭及可选空闲关闭断言。采用按对端保留、有界每域池和分项创建锁；cspark 使用成员拥有引用加临时 LRU，保留一个 gRPC HTTP/2 channel/域，不复制 Netty、随机多连接池、Spark 的空闲超时策略或 fast-fail 重试窗口。gRPC 逻辑 channel 在连接失活后仍由框架重连，因此不照搬 Netty client.isActive 的句柄替换。未执行 Spark 上游测试。
 
 缓存在原互斥锁下用双向链表维护最近使用顺序，命中只移动节点，淘汰从最旧节点取键；键仍由 `std::map` 索引，查找/删除为 O(log C)，不再为每个淘汰项扫描 C 个缓存条目。容量降低保持原惰性行为：命中不清退，下一次未命中按新容量逐项清退。每个缓存项增加一个链表节点及键副本，不将结构成本减少外推为实际吞吐收益。实现对照固定 DuckDB **v2.0.0**（提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`）的 `common/lru_cache.hpp::SharedLruCache::Get/EvictIfNeeded` 与 `test/common/test_lru_cache.cpp` 的 LRU ordering、批量淘汰断言；仅采用命中 splice、最旧项淘汰和共享引用存活约束，保留项目容量、索引、锁和 gRPC 生命周期，不链接其缓存实现。上游测试未运行；`transport_rpc` 检查分域、命中刷新、缩容及淘汰后旧引用仍可真实调用。
 

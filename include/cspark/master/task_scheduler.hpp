@@ -92,6 +92,8 @@ private:
     };
     std::optional<PipelineSnapshot> pipeline_snapshot(size_t task_set_limit);
 
+    friend struct test::BatchFinalizationProbe;
+    friend struct test::ResultProgressProbe;
     TaskSchedulerQuery(std::string query, NetworkOptions options,
         SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
@@ -105,6 +107,10 @@ private:
     void resource_offers(SharedResourceOffers *shared = nullptr);
     void announce_pending();
     void withdraw(TaskSetManager &manager);
+    void wait_for_result(TaskSetManager &manager, size_t index, bool confirm);
+    void cancel_result_wait(TaskSetManager &manager, size_t index, bool confirm);
+    void clear_result_waiters(TaskSetManager &manager);
+    void wake_result_waiters();
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {},
         std::optional<TaskFailure> failure = {});
@@ -148,6 +154,10 @@ private:
     bool preparation_busy_ = false, validation_busy_ = false;
     static constexpr size_t preparation_limit_ = 2, result_read_limit_ = 2;
     size_t preparations_ = 0, result_reads_ = 0;
+    // Control-owner-only, at most one entry per Task/phase. Entries are removed
+    // before the owning manager is erased; background completions never use them.
+    TaskSetManager::ResultWaitQueue result_read_waiters_, result_confirm_waiters_;
+    std::chrono::steady_clock::time_point result_pool_retry_;
     static constexpr size_t submission_limit_ = 2, dispatch_pipeline_limit_ = 4;
     size_t submissions_ = 0, dispatch_pending_ = 0;
     std::vector<std::future<void>> background_;

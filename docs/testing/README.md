@@ -73,6 +73,8 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ## 当前回归基线与待恢复入口（2026-11-04）
 
+`transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：[channel 修复制品报告](../../runs/peer-channel-fix-20261106/report.json) 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见[原始代码对照](../../runs/peer-channel-fix-20261106/original-rpc-control/report.json)。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
+
 `pg_native_query_counts` 已在 `34630fa3` 上复核通过（5 分区、2 个 Worker），报告为 `runs/test-runner/20261104T041935Z-b47ac85b/report.json`。旧浮点 STRUCT 复合键记录不再列作当前已复现的失败；此结果只覆盖现有 counts 场景，不外推任意内部 STRUCT 的传输或分发资格。
 
 `hdfs_bridge` 的阻塞范围读取消问题在 2026-11-04 单独修复：停止桥接时关闭在途 socket 及监听入口，串行化 accept/close，并显式恢复已接收 socket 的阻塞模式。原绑定实现与新绑定实现均复现原 10 秒超时；macOS 上仅 shutdown 监听 socket 返回 ENOTCONN，仍允许后续连接等待。修复以原期限和故障场景复验，不放宽断言。结果证据见本次交付报告，不外推真实 HDFS 集群或其他平台。

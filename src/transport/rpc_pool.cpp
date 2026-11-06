@@ -1,7 +1,9 @@
 #include "cspark/transport/rpc_trace.hpp"
 #include "grpc_detail.hpp"
 #include "cspark/transport/client.hpp"
+#include <array>
 #include <list>
+#include <unordered_map>
 
 namespace cspark::transport_detail {
 namespace {
@@ -33,13 +35,60 @@ size_t configured_capacity() {
         throw std::invalid_argument("CSPARK_RPC_CHANNEL_CACHE_CAPACITY must be 1..131072");
     return value;
 }
-std::atomic<size_t> &cache_capacity() {
-    static std::atomic<size_t> value{configured_capacity()};
-    return value;
-}
-struct Entry {
+const std::array<const char *, 3> domains{{"/control", "/lifecycle", "/data"}};
+struct ChannelSlot {
+    std::mutex mutex;
     std::shared_ptr<grpc::Channel> channel;
-    std::list<std::string>::iterator recency;
+};
+struct Entry {
+    std::shared_ptr<ChannelSlot> slot;
+    std::list<std::string>::iterator position;
+    bool retained;
+};
+struct ChannelCache {
+    std::mutex mutex;
+    size_t capacity = configured_capacity();
+    std::unordered_map<std::string, size_t> peers;
+    std::unordered_map<std::string, Entry> entries;
+    // Keep one list node per entry, moving it allocation-free on owner release.
+    std::list<std::string> idle, owned;
+    std::shared_ptr<ChannelSlot> evict_one() {
+        auto found = entries.find(idle.front());
+        auto retired = std::move(found->second.slot);
+        entries.erase(found); idle.pop_front();
+        return retired;
+    }
+};
+std::shared_ptr<ChannelCache> channel_cache() {
+    static auto state = std::make_shared<ChannelCache>();
+    return state;
+}
+struct PeerOwner {
+    std::shared_ptr<ChannelCache> state;
+    std::string peer;
+    std::array<std::string, 3> keys;
+    bool installed = false;
+    ~PeerOwner() {
+        if (!installed) return;
+        // At most three entries become unowned here. Do not allocate or destroy
+        // gRPC channels while holding the cache's global metadata lock.
+        std::array<std::shared_ptr<ChannelSlot>, 3> retired;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            auto found = state->peers.find(peer);
+            if (--found->second) return;
+            state->peers.erase(found);
+            for (const auto &key : keys) {
+                auto entry = state->entries.find(key);
+                if (entry == state->entries.end()) continue;
+                auto &value = entry->second;
+                state->idle.splice(state->idle.end(), state->owned, value.position);
+                value.retained = false;
+            }
+            for (size_t i = 0; state->idle.size() > state->capacity; ++i)
+                retired[i] = state->evict_one();
+        }
+    }
 };
 }
 std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
@@ -57,21 +106,32 @@ std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
 }
 void check_rpc_status(const grpc::Status &status) { check_status(status, true); }
 std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
-    static std::mutex mutex;
-    static std::list<std::string> recency; // Oldest first, newest last.
-    static std::map<std::string, Entry> channels;
-    std::lock_guard<std::mutex> lock(mutex);
-    const auto key = endpoint.str() + (data ? "/data" : lifecycle ? "/lifecycle" : "/control");
-    auto found = channels.find(key);
-    if (found != channels.end()) {
-        recency.splice(recency.end(), recency, found->second.recency);
-        return found->second.channel;
+    const auto state = channel_cache();
+    const auto peer = endpoint.str();
+    const auto key = peer + (data ? domains[2] : lifecycle ? domains[1] : domains[0]);
+    std::shared_ptr<ChannelSlot> slot, retired;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        auto found = state->entries.find(key);
+        if (found != state->entries.end()) {
+            slot = found->second.slot;
+            if (!found->second.retained)
+                state->idle.splice(state->idle.end(), state->idle, found->second.position);
+        } else {
+            slot = std::make_shared<ChannelSlot>();
+            const bool retained = state->peers.count(peer);
+            auto &list = retained ? state->owned : state->idle;
+            auto position = list.insert(list.end(), key);
+            try { state->entries.emplace(key, Entry{slot, position, retained}); }
+            catch (...) { list.erase(position); throw; }
+            if (state->idle.size() > state->capacity) retired = state->evict_one();
+        }
     }
-    // Eviction drops only the cache reference: active calls retain their stub.
-    while (channels.size() >= cache_capacity().load()) {
-        channels.erase(recency.front());
-        recency.pop_front();
-    }
+    retired.reset();
+    // Spark TransportClientFactory serializes creation per peer/pool slot,
+    // never across all peers. gRPC reconnects through this persistent handle.
+    std::lock_guard<std::mutex> lock(slot->mutex);
+    if (slot->channel) return slot->channel;
     grpc::ChannelArguments arguments;
     arguments.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
     arguments.SetInt(GRPC_ARG_MAX_RECEIVE_MESSAGE_LENGTH, static_cast<int>(metadata_limit + 1024));
@@ -80,15 +140,8 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
     arguments.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
-    auto channel = traced_channel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments);
-    recency.push_back(key);
-    try {
-        channels.emplace(key, Entry{channel, std::prev(recency.end())});
-    } catch (...) {
-        recency.pop_back();
-        throw;
-    }
-    return channel;
+    slot->channel = traced_channel(peer, grpc::InsecureChannelCredentials(), arguments);
+    return slot->channel;
 }
 std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data) {
     return wire::Transport::NewStub(channel_for(endpoint, data, false));
@@ -106,7 +159,34 @@ void unary(const Endpoint &endpoint, int timeout_ms,
 namespace cspark {
 void configure_rpc_channel_cache(size_t capacity) {
     if (!capacity || capacity > 131072) throw std::invalid_argument("RPC channel cache capacity must be 1..131072");
-    transport_detail::cache_capacity().store(capacity);
+    const auto state = transport_detail::channel_cache();
+    std::vector<std::shared_ptr<transport_detail::ChannelSlot>> retired;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->idle.size() > capacity) retired.reserve(state->idle.size() - capacity);
+        state->capacity = capacity;
+        while (state->idle.size() > capacity) retired.push_back(state->evict_one());
+    }
 }
-size_t rpc_channel_cache_capacity() { return transport_detail::cache_capacity().load(); }
+size_t rpc_channel_cache_capacity() {
+    const auto state = transport_detail::channel_cache();
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->capacity;
+}
+std::shared_ptr<void> retain_rpc_peer(const Endpoint &endpoint) {
+    auto owner = std::make_shared<transport_detail::PeerOwner>();
+    owner->state = transport_detail::channel_cache(); owner->peer = endpoint.str();
+    for (size_t i = 0; i < owner->keys.size(); ++i) owner->keys[i] = owner->peer + transport_detail::domains[i];
+    {
+        std::lock_guard<std::mutex> lock(owner->state->mutex);
+        ++owner->state->peers[owner->peer]; owner->installed = true;
+        for (const auto &key : owner->keys) {
+            auto found = owner->state->entries.find(key);
+            if (found == owner->state->entries.end() || found->second.retained) continue;
+            owner->state->owned.splice(owner->state->owned.end(), owner->state->idle, found->second.position);
+            found->second.retained = true;
+        }
+    }
+    return owner;
+}
 } // namespace cspark

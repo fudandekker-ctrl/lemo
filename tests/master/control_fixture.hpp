@@ -57,3 +57,7 @@ void busy_admission_rpc(const std::filesystem::path &root);
 void remote_result_cost(const std::filesystem::path &root);
 
 void offer_alignment_contracts();
+void dispatch_timing_contract();
+void batch_finalization_probe();
+
+void result_progress_probe();
