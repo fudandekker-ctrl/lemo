@@ -35,7 +35,6 @@
 | Task 输入预取线程创建成本 | [Shuffle 输入准备](../design/distributed-execution.md#shuffle-prefetch-thread-creation) |
 | 封存前数据接管与失败收尾 | [内部事务](../design/internal-transactions.md#write-preseal-ownership) |
 | Writer 与外围资源额度 | [Worker](../design/worker.md#writer-output-budget) |
-| Busy 时的目标与预留 | [master 调度](../design/master.md#busy-target-reservation) |
 | 槽位均衡与计算成本差异 | [master 调度](../design/master.md#placement-bias) |
 | 调度等待诊断与本地额度 | [master 调度](../design/master.md#scheduling-wait-diagnostics) |
 | 查询调度公平性 | [master 调度](../design/master.md#query-scheduling-fairness) |

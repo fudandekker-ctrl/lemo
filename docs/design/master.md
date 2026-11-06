@@ -171,7 +171,7 @@ DAG 状态转换提供提交就绪工作和消费 TaskSet/Worker 失效事件的
 
 TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不要求拆成独立服务。常驻 master 使用一个全局任务调度宿主管理各查询的活跃任务集；查询调用者提交就绪 TaskSet、消费所属事件，不自行派发任务。TaskSet 接纳时即登记就绪资格；资源分配按查询接纳优先级、Stage ID 排序，不依赖查询上下文插入顺序或 Task 的全局入队次序。测试后端也通过同一共享宿主推进，不再提供同步调用者驱动的调度模式；不提供 master 重启后的旧查询恢复。
 
-托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按原 WorkerBusy 策略处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
+托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按[Busy 接纳策略](#busy-target-reservation)处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
 
 托管且通告主动状态能力的 Worker 在排队、运行及终态变化时唤醒注册通道，合并、批量发送带单调序号的通知，确认后才删除；发送或确认丢失时重发同一通知，不重提业务 Task。master 接收端只核对当前注册关系并交给查询调度邮箱，TaskSetManager 按完整 Attempt 身份接收，重复、迟到及已退休身份不重建状态。运行/排队期间不查询 Worker 状态；终态通知到达后，异步取一次完整结果/错误元信息并复用验收、选择及失败分类。Worker 的通知不是已选输出权威。 接收线程只写独立状态邮箱，不等待查询状态锁；按完整发送方注册身份和 Attempt 合并单调通知，每查询最多4096条，满时返回可重试 Busy，Worker 保留原批次重发。控制线程每轮至多消费256条，再按现有轮次/注册/Attempt 围栏接收，不能以邮箱身份代替有效输出验收。取消后的退休任务仍等待目标注册关系上的终态确认或原有失联/截止边界，不能因取消已发送而释放未知预留。
 
@@ -336,16 +336,30 @@ flowchart LR
 
 实现入口为 [全局宿主与候选映射](../../src/master/scheduling/task_scheduler.cpp)、[TaskSetManager](../../src/master/scheduling/task_set_manager.cpp)、[放置算法](../../src/master/scheduling/scheduling.cpp)、[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp)、[Registry](../../src/master/cluster/registry.cpp) 和 [Worker 接收](../../src/worker/server.cpp)。FifoTaskQueue 保存 ticket、摘要和诊断，顺序裁决在全局宿主；队列不持有工作定义或另一份资源权威。
 
+<a id="busy-target-reservation"></a>
+#### 明确未接纳后的 Busy 重选
+
+`NetworkClient::SubmitCall` 只有在此前没有已发送但回复未知的请求时才把WorkerBusy或本地未获派发资格归为“未接纳”(outcome 1)；一次发送结果未知后，即使重试收到Busy或无法取得派发资格也返回“未知”(outcome 2)。TaskSetManager只为前者释放旧Worker完整endpoint/incarnation/registration下的预留并撤销旧发送资格；未知分支沿原失效/退役及Registry围栏，不据Busy推断旧Attempt停止。
+
+明确未接纳的Attempt没有实际执行，因此重选移动其待接纳Worker绑定，沿用同一未使用身份和历史项，不额外消耗执行重试预算；一旦接纳成功绑定即固定。旧目标的完成回复已消费，目标快照重建前清除旧回复/状态索引，新绑定重新核验能力、注册及DispatchFence；状态通知仍核对完整Worker身份，旧目标迟到通知不能选择结果。所有曾预留的精确身份仍保留在查询清理集合中。
+
+重选保持第一次预留时的接纳截止时间，不修改原waiting_since或在重选后重置期限。保留50ms重试间隔；优先选择另一个有可用槽位、兼容Task协议并可取得发送额度的目标，只有原目标可用时允许重试原目标，不全局拉黑Busy节点。没有合适目标时只等待原期限，不保证无饥饿或绕过资源额度。
+
+默认流水线复用与Worker无关的准备快照，回到未预留队列前先取得原准备额度，再交还旧发送额度；准备预算已满时继续保留旧发送额度/预留并按原期限重试，不能把已展开请求停放为未计账内存。兼容prepare_attempt路径保存准备前模板，每次换目标重新执行目标核验与准备，避免累积旧目标修改。取消/TaskSet退休沿原关闭派发门、排空future及清理责任退出，不新增执行阶段或公共协议。
+
+固定上游核对为Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [TaskSetManager.handleFailedTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala) 的copiesRunning、addPendingTask与按countTowardsTaskFailures计数，以及 [TaskSetManagerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala) 的TaskKilled不计失败、仍可推进断言：采用明确退出原运行记账后重新进入候选、非执行失败不消耗执行失败额度的约束。Spark没有本项目的同名Busy RPC/结果未知分类；cspark保留显式未接纳证明、未执行身份的待接纳重绑定、50ms和原截止时间，不复制Spark失败分类、Task ID分配或Executor生命周期。上游套件未运行。
+
+`master_busy_admission` 在真实TaskScheduler宿主下覆盖默认流水线和兼容准备的替代节点、单节点、持续Busy期限、未知后Busy、旧目标迟到状态与取消，并覆盖准备额度已满后的交接、单发送额度和首次预留前等待已消耗时间的期限回归；受控双Worker RPC夹具验证真实客户端分类与重选/精确释放。该夹具不执行计算，真实计算与成员/恢复交接由既有network_cluster及master专项承接；不能由受控期限断言推导真实集群利用率或任意RPC的固定退出时延。
+
 #### 分配路径问题与验证边界
 
-以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、Busy、候选构造与查询公平四项在 `3416356d` 静态复核；目标绑定及等待诊断也按同一基线核对。主 owner 为本节，均待核实或讨论，没有运行容量、公平性或操作演练。
+以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、候选构造与查询公平三项在 `3416356d` 静态复核；目标绑定及等待诊断也按同一基线核对。主 owner 为本节，均待核实或讨论，没有运行容量、公平性或操作演练。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
 | <a id="placement-bias"></a>槽位均衡不等于计算成本均衡 | 放置按occupied/slots排序，同负载轮转，发送压力仅有50ms均衡等待；未知Task成本、持续发送阻塞和不同Task耗时仍可能产生拖尾 | 用实际输入、CPU与Task完成时间判断；槽位比例不能当作实时CPU/内存测量或跨Stage均衡证明 |
-| <a id="busy-target-reservation"></a>Busy 后保持目标（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的 Busy 分支保留原目标、预留与发送额度，50ms 后重试；已存在 admission deadline，不能描述为无限等待。保留额度也防止饱和发送端积累更多预留 | 验证容量信息滞后、持续 Busy 且其他节点空闲时的等待；再讨论重选条件，保持未知提交的围栏，不隐式释放仍可能运行的 Attempt |
-| <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢或 Busy 时仍占原预留；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
-| 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及 Busy 重试仍持有预留和发送额度 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
+| <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢、提交未知或准备额度不足的Busy仍占原预留；明确未接纳且完成额度交接后按上述规则重选；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
+| 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及未能回队的Busy重试仍持有预留和发送额度；明确未接纳后的重选见上节 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
 | <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；部分减少） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 每资源域每轮共享 offers，但可放置查询仍各自创建身份索引、候选和 shared-index 数组。[放置选择](../../src/master/scheduling/scheduling.cpp) 仍遍历可用候选 A，按原起点轮转后对兼容候选 K 使用原整数负载比例比较器检查有序；已满足原顺序时直接使用，否则执行原稳定排序。结构成本分别为 O(A + K) 和 O(A + K log K)，没有缓存候选、改变同负载次序、兼容/发送就绪判断或权威预留。[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp) 仍持 mutex 覆盖选择和预留；Registry 仍核对完整身份与容量。无 pending/额度提前退出、轮次预算及失败选择退出保持；不据此认定实际锁竞争或全局瓶颈 | `scheduler_offers` 用独立的精确负载比例与轮转距离顺序核对等负载、混合/有序负载、兼容与发送过滤、均衡等待和预留拒绝；并测64/1024/8192个候选、固定32次调用、一次预热及五个原始样本。仅计已有 batch 上的 reserve_worker，候选为合成描述，不含 Registry、FIFO 锁等待、查询候选对齐、RPC 或 SQL。父问题仍需固定工作量改变活跃查询数，观察候选构造/对齐和真实竞争；既有 `scheduler_scale_test` 仍只注册一个endpoint，10000是Task数，不能作万节点证明 |
 | <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
 

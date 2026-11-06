@@ -1,7 +1,8 @@
 #pragma once
 // Each control-plane group owns its original calls and independent fixture directories.
 void run_control_group(const fs::path &root, const std::string &group) {
-    if (group == "pipeline") {
+    if (group == "busy") { busy_admission_contracts(); busy_admission_rpc(root/"busy-rpc"); }
+    else if (group == "pipeline") {
         dispatch_budget_contract();
         dispatch_pipeline_contract(root/"pipeline");
         cancelled_pipeline_preparation();
