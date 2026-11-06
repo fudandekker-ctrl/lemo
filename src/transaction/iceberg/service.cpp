@@ -714,37 +714,37 @@ struct Service::Impl : wire::Metadata::CallbackService {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalogs";
             const auto value=execute(call);for(const auto &item:value.catalogs)*response->add_catalogs()=protobuf::to_wire(item);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeCatalog(grpc::CallbackServerContext *context,const wire::MetadataName *request,wire::MetadataCatalogDescription *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalog-describe";call.name=request->name();
             const auto value=execute(call);*response=protobuf::to_wire(value.catalog);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ListNamespaces(grpc::CallbackServerContext *context,const wire::MetadataName *request,wire::NamespacesResponse *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="namespaces";call.name=request->name();
             const auto value=execute(call);for(const auto &item:value.namespaces)*response->add_namespaces()=protobuf::to_wire(item);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeNamespace(grpc::CallbackServerContext *context,const wire::MetadataNamespaceRequest *request,wire::MetadataNamespace *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="namespace-describe";call.name=request->catalog();call.ns=request->ns();
             const auto value=execute(call);*response=protobuf::to_wire(value.database);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ListTables(grpc::CallbackServerContext *context,const wire::MetadataNamespaceRequest *request,wire::TablesResponse *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="tables";call.name=request->catalog();call.ns=request->ns();
             const auto value=execute(call);for(const auto &item:value.tables)*response->add_tables()=protobuf::to_wire(item);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeTable(grpc::CallbackServerContext *context,const wire::MetadataTable *request,wire::MetadataTableDescription *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="table-describe";call.table=protobuf::from_wire(*request);
             const auto value=execute(call);*response=protobuf::to_wire(value.table);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeTableVersion(grpc::CallbackServerContext *context,const wire::MetadataDescribeVersionRequest *request,wire::MetadataTableDescription *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
@@ -752,13 +752,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(!request->metadata_uri().empty(),"missing description metadata URI");
             Command call;call.action="table-describe";call.table=protobuf::from_wire(request->table());call.root=request->metadata_uri();
             *response=protobuf::to_wire(execute(call).table);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *TableExists(grpc::CallbackServerContext *context,const wire::MetadataTable *request,wire::BoolResponse *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="table-exists";call.table=protobuf::from_wire(*request);
             const auto value=execute(call);response->set_value(value.exists);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CreateCatalog(grpc::CallbackServerContext *context,const wire::MetadataCatalogOperation *request,wire::Empty *) override {
         return rpc_server->dispatch(context,[this,request] {checked([&] {
@@ -806,79 +806,79 @@ struct Service::Impl : wire::Metadata::CallbackService {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalog-attach";call.operation=request->operation();call.name=request->name();call.connector=request->connector();call.root=request->root();
             const auto value=execute(call);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DetachCatalog(grpc::CallbackServerContext *context,const wire::MetadataDetachRequest *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalog-detach";call.operation=request->operation();call.name=request->name();
             const auto value=execute(call);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RefreshCatalog(grpc::CallbackServerContext *context,const wire::MetadataName *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalog-refresh";call.name=request->name();
             const auto value=execute(call);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CreateTable(grpc::CallbackServerContext *context,const wire::MetadataCreateRequest *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="create";call.table=protobuf::from_wire(request->table());call.operation=request->operation();for(const auto &field:request->schema())call.schema.push_back(protobuf::from_wire(field));
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();call.revision=request->revision();
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="commit-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();
             (void)execute(call);
-        });},true);
+        });},RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *AbortReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="abort-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();
             (void)execute(call);
-        });},true);
+        });},RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *SealWrite(grpc::CallbackServerContext *context,const wire::MetadataSealRequest *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="seal";call.write=protobuf::from_wire(request->write());for(const auto &file:request->files())call.files.push_back(protobuf::from_wire(file));
             const auto value=execute(call);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *BeginWrite(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Empty *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CommitWrite(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="commit";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *WriteStatus(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Ack *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="status";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);response->set_state(value.state);
-        });},false);
+        });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *AbortWrite(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Ack *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="abort";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);response->set_state(value.state);
-        });},true);
+        });},RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *ReclaimWrite(grpc::CallbackServerContext *context,const wire::MetadataWrite *request,wire::Ack *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="reclaim";call.write=protobuf::from_wire(*request);
             const auto value=execute(call);response->set_state(value.state);
-        });},false);
+        });},RpcDispatch::Control);
     }
 
 };

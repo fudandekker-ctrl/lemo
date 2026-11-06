@@ -8,6 +8,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import grpc
+
 from membership_wire_load import Load, quote
 
 
@@ -50,6 +52,21 @@ class MembershipWire(unittest.IsolatedAsyncioTestCase):
                     node['reconnect'] = True
                     self.assertEqual(await load.rpc(node, heartbeat(node['registration'])), 'accepted')
                     self.assertEqual(await load.rpc(node, heartbeat('stale-registration')), 'reregister')
+                    from grpc_transport import method_descriptor, message_class
+                    descriptor = method_descriptor('Cluster', 'HeartbeatReport')
+                    operation = node['channel'].unary_unary('/cspark.wire.Cluster/HeartbeatReport',
+                        request_serializer=message_class(descriptor.input_type).SerializeToString,
+                        response_deserializer=message_class(descriptor.output_type).FromString)
+                    invalid = load.messages.HeartbeatReportRequest(worker_id=node['id'],
+                        incarnation=node['inc'], registration=node['registration'],
+                        inventory=load.inventory_value(node))
+                    invalid.inventory.worker_id = 'wrong-inventory-owner'
+                    with self.assertRaises(grpc.aio.AioRpcError) as failure:
+                        await operation(invalid, timeout=1)
+                    self.assertEqual(failure.exception.code(), grpc.StatusCode.INVALID_ARGUMENT)
+                    invalid.inventory.CopyFrom(load.inventory_value(node))
+                    invalid.incarnation = 'stale-incarnation'
+                    self.assertEqual((await operation(invalid, timeout=1)).state, 'reregister')
                     self.assertEqual(await load.rpc(node, heartbeat(node['registration'])), 'accepted')
                 finally:
                     if task is not None:
