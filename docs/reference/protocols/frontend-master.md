@@ -14,6 +14,7 @@
 | SubmitWritePlan | submission_version=1、operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding | QuerySubmission.query_id |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
+| WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
 | QueryArtifact | request_id | state、detail、key、bytes、sha256 |
 | CancelQuery / ReleaseQuery | request_id | accepted/terminal 或 released |
 | WriteResult | request_id | operation、table_id、metadata、rows、revision |
@@ -461,10 +462,14 @@ master 使用 4 工作线程、最多 64 排队作业的独立取数池。正常
 
 ## 消费租约、终态与写入
 
-PG 的 QueryStatus 在原查询身份上，对短暂通信错误及登记锁 Busy 使用固定 10 秒连续失败预算和可取消退避（50ms 至最多 250ms）；单次 RPC 仍为原配置截止，默认 500ms。成功响应由 master 接受续租，Busy 不续租，已过期/释放消费者不能复活；明确失败、取消或永久错误不重试。预算耗尽报告状态未知的 08006，写入继续保守分类为 08007，不扩大 Submit、写入或取数重放范围。状态读取只做无等待快照；计划描述、执行器取消及已结束线程 join 在查询登记锁外。
+PG 执行期间通过 WaitQuery 在原查询身份上等待终态；Portal 结果挂起期间保留即时 QueryStatus 续租。两者对短暂通信错误及登记锁 Busy 使用固定10秒连续失败预算和可取消退避（50ms至最多250ms）；单次 RPC 保留原配置截止，默认500ms。前端等待窗口为本次 RPC 预算的一半、最多1000ms；服务端进一步限制为消费租约的三分之一，窗口到期返回当前状态，重新发起观察才再次续租。没有执行完成后的25ms固定发现间隔。
+
+WaitQuery 在登记锁下原子检查终态并接纳等待者，成功接纳时续租；Busy、取消前未接纳、过期或已释放请求不续租。未到终态时使用独立有界集合（全服务128项、每查询4项）及一个共享事件/期限线程，不占普通控制工作池，也不为每次等待创建线程。客户端使用普通控制类别，避免在途长等待耗尽取消/释放的生命周期额度。完成、失败及已确认取消通知原等待集合；仅接受取消请求而执行者尚未退出时仍返回 running。取消等待 RPC 只移除观察，不取消查询；客户端超时或断线按原 ID 重观察，不重提查询。终态回复在原状态锁下取得快照，网络交付在锁外完成；先完成后登记也立即返回。停服结束等待，返回通信不可用，不据此声明执行已回滚。取消、期限、释放和停服均退出等待集合；等待本身不持续续租。超时仍表示观察结果未知。
+
+成功接纳由 master 接受续租，已过期/释放消费者不能复活；明确失败、取消或永久错误不重试。连续通信失败预算耗尽报告状态未知的08006，写入继续保守分类为08007，不扩大 Submit、写入或取数重放范围。QueryStatus 只做无等待快照；计划描述、执行器取消及已结束线程 join 保持在查询登记锁外。
 
 <a id="consumer-submit-documentation-drift"></a>
-类型化提交起即有消费租约，默认 30 秒。QueryStatus/QueryArtifact、OpenResult、FetchBatch 等后续操作在原查询身份上续租；frontend 在等待和 Portal 挂起时也须定期查询状态。Submit 创建新查询，不能用作原查询的续租；重发提交、回复丢失及释放后的身份处理统一遵循[提交身份合同](#query-submission-identity)。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。
+类型化提交起即有消费租约，默认 30 秒。WaitQuery、QueryStatus/QueryArtifact、OpenResult、FetchBatch 等后续操作在原查询身份上续租；frontend 等待执行时有界重发 WaitQuery，Portal 挂起时定期 QueryStatus 续租。Submit 创建新查询，不能用作原查询的续租；重发提交、回复丢失及释放后的身份处理统一遵循[提交身份合同](#query-submission-identity)。后台默认每 250ms 检查失联消费者，先围栏操作/取消执行，再锁外关闭游标并等待清理。
 
 
 写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。

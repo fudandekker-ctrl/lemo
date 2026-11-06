@@ -40,6 +40,13 @@ QueryStatus ClusterClient::query_status(const std::string &id) {
     auto value=protobuf::from_wire(call<wire::QueryStatus>(query_id(id),&wire::Cluster::Stub::QueryStatus));
     wire_text::require(value.id==id,"query status identity mismatch");return value;
 }
+QueryStatus ClusterClient::wait_query(const std::string &id,uint32_t wait_ms) {
+    wire_text::require(wait_ms>0 && wait_ms<=1000,"query wait must be 1..1000ms");
+    wire::WaitQueryRequest request;request.set_request_id(id);request.set_wait_ms(wait_ms);
+    // Deferred observations have their own server admission and use control
+    // channels so outstanding waits cannot exhaust cancellation/renewal permits.
+    return protobuf::from_wire(call<wire::QueryStatus>(request,&wire::Cluster::Stub::WaitQuery));
+}
 wire::QueryArtifact ClusterClient::query_artifact(const std::string &id) {return call<wire::QueryArtifact>(query_id(id),&wire::Cluster::Stub::QueryArtifact);}
 bool ClusterClient::cancel_query(const std::string &id) {
     const auto state=call<wire::Ack>(query_id(id),&wire::Cluster::Stub::CancelQuery, transport_detail::RpcClass::Lifecycle).state();

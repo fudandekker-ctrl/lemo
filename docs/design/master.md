@@ -191,6 +191,8 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 查询调用上下文的接纳上限与 Worker 槽位分别管理。常驻入口不把固定少量同步执行线程作为整个集群的查询推进上限；调用上下文仍可以承担编译、等待事件、最终结果和表交接。现有发布与恢复格式保持，Query 终态交接见下一节。
 
+QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 cspark 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
+
 ### 异步工作与有效输出的交接
 
 后台线程只返回固定请求/Worker 身份的回复或验收候选；任务状态仍由调度所有者推进。完成通知只是唤醒，不能以通知先后替代结果就绪与身份校验。
@@ -221,6 +223,10 @@ cluster 模式下，结果文件的生命周期由 master 控制，包括保留�
 这是已确定的目标职责，不是当前能力声明。现有 `QueryResultDelivery::LocalFile/RemotePartitions` 表示结果交付形态，不等同于上述数据存储模式；当前 RemotePartitions 仍依赖 Worker 结果保留和租约。以下终态交接描述当前实现；其租约成本的处理状态见[过渡实现记录](#remote-result-prepublication-rpcs)。
 
 ### QueryService 与 Coordinator 的执行终态交接
+
+查询终态等待由 QueryService 维护有界观察集合，终态快照、登记与消费续租沿原查询锁裁决；完成信号只唤醒观察者，不取得执行或输出选择权。取消观察与取消查询分别退出，断线按原身份重观察，未收到 Submit 回复时仍不能新建身份重放。等待窗口、准入、续租和错误边界统一见[frontend–master 协议](../reference/protocols/frontend-master.md#消费租约终态与写入)。一个共享事件/期限线程完成等待回复，gRPC OnCancel 只通知共享信号，OnDone 释放 reactor；停服先结束观察，再等待原执行者排空。
+
+此交接采用 Spark **v4.0.1** [JobWaiter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/JobWaiter.scala) 的 Promise/Future 成功、失败完成及异步取消原则，核对 [DAGSchedulerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的任务成功、失败和取消断言。cspark 跨 PG/Master 进程，适配为有界延迟回复而非 Driver 内 Future；保留原消费租约和状态权威。核对固定 gRPC **1.76.0** 的 `server_callback.h::ServerUnaryReactor`、`server_context.h::IsCancelled` 和 `client_callback_end2end_test.cc` 的 CancelRpcBeforeStart/UnaryReactor：请求对象保留到完成，取消后仍 Finish，OnDone 后销毁。未运行上游测试。
 
 QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 的执行终态分开。Coordinator 的取消接受与结果发布使用同一个串行裁决边界：取消先被接受则阻止成功发布；发布或失败先终结执行则拒绝后续取消。QueryService 必须使用取消返回值，不能因收到取消请求就改写执行结果。
 
