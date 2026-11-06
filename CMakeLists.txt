@@ -663,6 +663,10 @@ if(BUILD_TESTING)
   target_link_libraries(union_partition_traversal_test PRIVATE cspark_entry)
   add_test(NAME union_partition_traversal COMMAND union_partition_traversal_test)
   set_tests_properties(union_partition_traversal PROPERTIES TIMEOUT 30)
+  add_executable(topn_offset_cost_test tests/native_planning/topn_offset_cost_test.cpp)
+  target_link_libraries(topn_offset_cost_test PRIVATE cspark_entry)
+  add_test(NAME topn_offset_cost COMMAND topn_offset_cost_test)
+  set_tests_properties(topn_offset_cost PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
   add_executable(native_physical_pipeline_test tests/native_planning/physical_pipeline_test.cpp)
   target_link_libraries(native_physical_pipeline_test PRIVATE cspark_entry)
   add_test(NAME native_join_choice_audit COMMAND native_physical_pipeline_test --join-choice-audit "${CMAKE_SOURCE_DIR}/runs/join-choice-audit")
@@ -759,7 +763,7 @@ if(BUILD_TESTING)
     hdfs_test aggregate_contract_fixture scan_test s3_write_test
     stage_statistics_test dataset_test pg_gateway_test native_query_test
     consumption_test plan_service_test typed_execution_test
-    native_analysis_test native_physical_pipeline_test task_test scheduler_test
+    native_analysis_test native_physical_pipeline_test topn_offset_cost_test task_test scheduler_test
     network_test
   )
     if(TARGET ${fixture_user})

@@ -167,6 +167,7 @@ Nightly 完整观测默认只预览；明确要求保留后才进入测试文档
 | Worker 原生绑定、表达式、执行与输出 | 按输入/计算/输出/Shuffle 分别选 `worker_input_binding` / `worker_execution` / `worker_output_contract` / `worker_shuffle_contract`，输入预算选`worker_input_budget`，受管输出页/spill/FD选择`worker_output_contract` / `block_store_descriptors`，按实现加 `native_plan` / `executor` / `worker_node` | 对应 SQL 专项、跨分区/跨 chunk 与错误路径；输出契约变化加真实网络交接、恢复或表写入 |
 | 调度、资源预留、选中输出、Shuffle 失效 | 对应 `master_control` / `cluster_registry` / `scheduler_retry` / `worker_resources` | 共享调度或输出选择应覆盖`network_concurrent_recovery`的运行中失效/补算场景，受管输出再选`network_managed_recovery`的选中spill丢失/重算/目录回收；`network_cluster` 覆盖内存状态与提交回复丢失 |
 | 内存查询状态、取消及结果生命周期 | 对应 `master_control` / `consumption` / `result_cursor` / `result_stream` | `network_cluster`、`cluster_service` 及受影响的 resident 生命周期；不选择旧查询重启恢复入口 |
+| 深OFFSET候选规模 | `topn_offset_cost`：真实同进程Worker、固定3000行、分区/offset/优化开关矩阵、候选统计及结果算术/原生参考 | 候选字节不等于网络或资源峰值；单次execute耗时不构成性能收益，正式PG及排序合同由原有专项承接 |
 | 多输入Shuffle调用线程参与 | `worker_input_budget`：文件/内存、并发通道、输入身份、取消/回调错误及额度归还；`worker_multi_fetch_cost`：回环小块成本样本 | `worker_shuffle_contract`、`worker_node`、`native_fragment_network` 承接异步预取、广播与真实交接；不等于SQL性能或整体活性证明 |
 | 多查询候选身份对齐 | `master_offer_alignment`：真实宿主、合成成员、顺序/注册/可用性/占用断言及无阈值原始时间样本 | `master_control` / `master_control_recovery` 承接共享容量、成员与失败交接；不等于物理万机或SQL性能验证 |
 | 远端结果发布前租约等待 | `master_result_prepublication`：真实控制链路、合成Worker元信息，固定声明总量、文件数/owner/受控延迟与原始样本 | 不执行payload/SQL或完整ResultStore生命周期，不设性能通过门槛；真实消费交接由 `consumption` 等承接 |

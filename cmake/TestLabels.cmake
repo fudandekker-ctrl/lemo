@@ -18,6 +18,7 @@ cspark_label_tests(ut
   task_protocol log_record
 )
 cspark_label_tests(it
+  topn_offset_cost
   native_runtime_filter
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors
   native_join_choice_audit
@@ -123,6 +124,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  topn_offset_cost
   runtime_filter_contract native_runtime_filter
   native_join_choice_audit
   physical_optimizer

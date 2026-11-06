@@ -230,13 +230,19 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
 
-分类：静态风险；状态：待测量；主 owner：本节。`4bada02f` 静态复核 [build_distributed_topn](../../src/native_planning/physical.cpp) 及 ordering 测试的分布候选/offset 断言；未运行性能实验。
+分类：算法候选规模的条件风险；状态：真实计算交接下已补证，替代执行图待决策（L3，接收人待分配，未派单）。主 owner 为本节。此项未关闭，未修改生产选型、默认值或执行算法。
 
-每分区最多保留 `N + offset` 行再 Gather。P 个足够大的分区可产生 `P × (N + offset)` 候选，少量最终结果不代表少量候选传输或最终端处理。局部/全局分工和溢出校验符合现行合同，最终集中本身不是错误，没有证据将本项列为错算或实测回退。最小下一步是确认大 OFFSET 业务需求，测量候选行数、字节、最终端资源与墙钟；有规模瓶颈依据后再讨论策略，保持排序/peer、最终 offset 只应用一次和可选优化关闭的合法路径。
+每分区最多保留 `N + offset` 行再 Gather；足够大的 P 个输入分区可产生 `P × (N + offset)` 候选，受实际输入行数上限约束。全局 OFFSET 只能应用一次，不能直接把局部保留缩成N或让各分区先跳offset。例如3个分区按 `id % 3` 分布全局0..2999，各自先跳100行会从id=300附近开始，无法得到全局 OFFSET 100 要求的100..104。现有行为符合两阶段TopN合同，不将候选放大直接列为错算。
 
-实际读取 Spark **v4.0.1** `limit.scala::TakeOrderedAndProjectExec.doExecute/executeCollect`：分区内 `takeOrdered(limit)`、SinglePartition Shuffle、最终 `takeOrdered` 后丢弃 offset；Spark 的 limit 在该节点包含 offset，本项目用 N 与 offset 显式相加。读取 `TakeOrderedAndProjectSuite` 的空输入、多分区、投影、局部排序和非确定投影比较。固定 DuckDB **v2.0.0**（归档摘要同上）的 `topn_optimizer.cpp::TopN::CanOptimize`、`physical_top_n.cpp::TopNHeap` 构造及 `Combine`，`test_top_n.test` 与 `test_top_n_nulls_first.test` 的 OFFSET、越界/大 LIMIT、NULL 多向排序。采用两阶段候选和原生本地堆，不移植 Spark JVM/序列化或修改 DuckDB 算子；Task 失败、取消、重试、发布沿已有生命周期。上游套件未执行，动态过滤/扫描剪枝没有新增分布式实现。
+`topn_offset_cost` 固定3000行、BIGINT唯一排序键和128字符payload，在两个同进程真实 WorkerServer、真实编译/Stage/Shuffle/结果交接上运行。输入分区为1/3/6，LIMIT固定5，OFFSET为0/100/1000/4000/10000，分别执行 DistributedTopN 开关两路；总计30种条件。结果对照固定DuckDB直接查询，并用独立的ID顺序及切片算术检查offset只应用一次。启用且选中局部TopN的条件要求候选数等于各输入分区的 `min(分区行数,N+offset)` 之和；关闭或内核选择其他合法家族时标为NA，不把其他阶段数据当局部TopN候选。
 
-项目入口为 `pg_distributed_topn`（三文件、双 Worker、具名查询及开关两路）、`native_physical_ordering`（冻结计算/候选边界及必要 Gather）、codec/Task 版本与伪造合同拒绝测试；没有性能或物理多机结论。
+在3分区、OFFSET为0/100/1000时，选中候选实际为15/315/3000行，而最终都返回5行；对应 `stored_bytes` 约3.4/16.9/136.9KB。6分区的候选为30/630/3000行。OFFSET 4000超过输入总数时返回0行，局部TopN仍可物化全部3000行。此处字节是选中候选编码大小，不是网络传输总量、磁盘峰值或最终端内存；同Worker借读、压缩和元信息开销仍各自存在。数据生成、编译、注册宿主构造及参考查询/结果校验不在记录的execute耗时内；各条件只执行一次，不用墙钟样本推导稳定性能或SQL回退。未测试真实深分页业务规模、跨进程/物理多机或最终端资源峰值。
+
+实际读取 Spark **v4.0.1** `limit.scala::TakeOrderedAndProjectExec.doExecute/executeCollect`：局部takeOrdered、SinglePartition汇集、最终takeOrdered后丢弃offset；Spark的limit在该节点已包含offset，本项目显式相加。读取 `TakeOrderedAndProjectSuite` 的空输入、多分区、投影及非确定投影比较。固定 DuckDB **v2.0.0** 的 `topn_optimizer.cpp::TopN::CanOptimize`、`physical_top_n.cpp::TopNHeap` 构造/Combine，以及 `test_top_n.test`、`test_top_n_nulls_first.test` 的OFFSET与越界/NULL排序：堆容量包含limit+offset，较大slice可由固定内核选择全排序。这些是当前候选策略的依据，不证明其在所有深分页负载下最优；未执行上游套件。
+
+最小优化候选（尚未批准或实现）：仅对已支持全局Range排序及常量LIMIT/OFFSET的计划，先作为显式对照复用 RangeSort 与既有 Count/Prefix/Apply 分区前缀切片，再接有界LIMIT，使最终Gather不必消费每个分区的完整深offset前缀；不引入新的本地计算内核或逐行编码。`physical_offset.inc` 当前只为OFFSET-only选择该前缀链，`build_distributed_limit` 仍保留局部N+offset候选；关闭DistributedTopN不等于已支持此替代方案。该候选会增加排序/元信息阶段和可能的全量Range Shuffle，未证明总成本更低，必须保留全局顺序、完整输入域、取消/失败重算及开关关闭时的合法路径。
+
+下一步需先确认是否开展上述替代执行图的对照实现，以及实际深分页规模与希望降低的资源边界，再讨论准入策略；不能依据3000行样本制定默认阈值，也不能使用估计行数跳过语义要求的数据。没有新业务证据或明确实施授权时，不重复自动选取本项。项目现有 `pg_distributed_topn`、`native_physical_ordering` 和codec/Task伪造拒绝测试保留；本次补证不代替完整排序/失败边界验证。 最终回归中新增30条件、`native_physical_ordering`、模块边界和文档检查通过；`pg_distributed_topn` 在既有 `deferred_case` 的 `top-n=off` 完整排序路径失败：`CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END ... ORDER BY id LIMIT 2` 对未选中的字符串载荷触发转换错误。该路径仍需核查有限消费与可失败投影的交接；此次未改生产实现，不能宣称PG排序回归全通过，也不顺带修改该机制。
 
 ### 分区窗口的完整组分布
 
