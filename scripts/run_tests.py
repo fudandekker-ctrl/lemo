@@ -222,6 +222,7 @@ def parser():
     result.add_argument('--render-cspark-once', type=Path, help='Render existing cspark single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
     result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on cspark with oracle; no Spark or archive')
+    result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
     result.add_argument('--tpcds-cspark-once', action='store_true', help='SF10 Q01-Q99 once on cspark with oracle; no Spark, no nightly archive')
@@ -609,7 +610,7 @@ class Runner:
             workflow(self.root, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
                      build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
-                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes)
+                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
@@ -730,6 +731,8 @@ def main(argv=None):
         except (OSError, ValueError, KeyError) as error:
             print(str(error), file=sys.stderr)
             return 2
+    if args.trace_runtime_filter and not args.tpcds_trace:
+        print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:
         if not args.tpcds_trace or any(value is not None and not 0 <= value <= 2**63-1
                 for value in (args.trace_shuffle_memory_bytes, args.trace_shuffle_disk_bytes)):

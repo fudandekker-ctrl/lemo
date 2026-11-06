@@ -331,3 +331,7 @@ trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle
 `shuffle_format_experiment`是本地隔离的格式对照：同一128MiB输出内存store、磁盘预算0、同一RPC及接收文件、固定DuckDB2.0.0，比较Parquet与原生DataChunk序列化后直接扫描。两类120,000行数据，各一对预热及四对交替样本；记录生产编码、传输、SQL消费和总时间，另用完整EXCEPT ALL双向验证行袋。它不注册生产格式协议、不执行TPC-DS，也不证明任意类型/聚合状态或生产容量。通过统一入口 `python3 scripts/run_tests.py --tests shuffle_format_experiment --list` 选择和执行；原始`FORMAT_SAMPLE`保留在CTest日志内。
 
 trace模式在既有主机锁上最多等待600秒，等待中持续显示状态，取得锁前不部署或启动SQL；trace执行的端口/环境预检在取锁后完成，防止把合法锁持有者的端口判作环境故障。只读--check-only不取锁，仍报告检查当时的环境。标准nightly仍对锁占用立即失败。预检与取锁之间若被其他任务抢占，等待同一把锁，不接管或清理其他任务的容器。取消/异常仍沿原锁进程关闭和清理路径退出。
+
+### 跨 Stage 多跳过滤对照
+
+选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/distributed-execution.md#8-shuffle)。

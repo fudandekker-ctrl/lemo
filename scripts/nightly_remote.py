@@ -393,7 +393,8 @@ class Deployment:
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
         master=config['nightly']['environment']['host']+':'+str(s['ports']['master'])
-        args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe','on','--task-timeout-ms','300000','--admission-timeout-ms','300000']
+        args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe',('off' if config.get('runtime_filter') is not None else 'on'),'--task-timeout-ms','300000','--admission-timeout-ms','300000']
+        if config.get('runtime_filter') is not None:args+=['--native-optimizer-rule','runtime-filter='+config['runtime_filter']]
         for table in read(self.directory/'run.json')['manifest']['tables']:
             for f in table['files']:args+=['--shared-table',table['name']+'=/work/dataset/'+f['file']]
         control=self.launch('control',s['images']['cspark'],args,r['control_cpus'],r['control_memory'],mounts,env,1001)
@@ -509,8 +510,10 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None):
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None):
     root=Path(root).resolve()
+    if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on','off')):
+        raise ValueError('Runtime filter override requires trace mode and on/off')
     budgets={key:value for key,value in (('memory',shuffle_memory_bytes),('disk',shuffle_disk_bytes)) if value is not None}
     if budgets and (not trace_queries or any(not isinstance(v,int) or not 0<=v<=2**63-1 for v in budgets.values())):
         raise ValueError('Shuffle output budget overrides require trace mode and unsigned INT64 budgets')
@@ -557,6 +560,13 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
             if trace_queries:
                 config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=trace_queries, trace=True)
                 config['shuffle_output_budgets']=budgets
+            if runtime_filter is not None:
+                config['runtime_filter']=runtime_filter
+                config['nightly']['procedure']=[
+                    'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
+                    'same read-only data and SQL pins; prepared Release artifact; startup and oracle excluded from SQL timing',
+                    'AQE off; runtime-filter='+runtime_filter+'; original Shuffle encoding and resource budgets',
+                    'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
             write(directory/'nightly-config.json',config)
             if prepare_only:
                 progress.update('显式构建与打包；不执行 SQL')
