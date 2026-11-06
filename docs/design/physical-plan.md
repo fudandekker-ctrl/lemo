@@ -1266,11 +1266,14 @@ Stage lowering 完整校验后，将 opaque `ExecutionPlanValidation` 随 `Lower
 普通分组Complete/Partial/Merge/Final保留已满足完整有序组键、全部键可见的输入普通Hash；Partial在未知输入或键序/类型/比较域不匹配时保持Unknown。全局无组聚合仍Single，GroupingSets不借用普通组证明。完整分布事实与可选省Exchange选择分开，普通分组聚合可作为同元组消费者。旧单键54/56证明保持原合同，复合元组使用[格式62/Task73](../reference/protocols/task.md#task73复合聚合分布证明)。状态计算、内存和spill继续归DuckDB，未新增阶段或计算中间编码。
 
 <a id="union-shared-domain-traversal"></a>
-### Union 共享分区判断的重复遍历风险
+### Union 共享分区域搜索
 
-- 分类：静态风险；状态：待核实；主 owner：物理分区展开。B3局部静态核查基线 `f44d239b`。性质为规划实现/性能，实际影响等级待定；未确认错算或实测规划退化。 处理层级：L2专项分析；接收人待分配，需取得下述最小取证后再判断是否具备修复条件；未派单。
-- 依据：`src/plan/physical_rdd.cpp::shared_union_partition_domain` 的局部递归 `shared` 对父子partition向量相同的输入继续搜索，没有按OutputRef记忆访问结果。若无SharedBoundary命中、又存在多条窄依赖路径汇合到同一上游子图，则该子图按路径重复遍历；depth>128只约束单条路径，不是总访问预算。Union各输入及图校验还可能重复调用该判断。此处不同于运行期多查询offers重建成本，不复用其问题身份。
-- 反证与可达性：Exchange和已拼接Union会截断搜索，SharedBoundary命中提前返回；普通链是线性遍历。生产共享CTE可能直接经过SharedBoundary，因此不能凭一般DAG形状认定生产查询已触发。尚未构造受支持生产入口的汇合窄依赖样例，或测量访问次数/CPU；图容量上限也限制了独立节点规模。
-- 最小下一步：先核对原生lowering能否生成上述形态，再对相同节点数的链与汇合DAG独立计数，观察总访问是否随路径数明显放大；若生产始终被Exchange/SharedBoundary截断，则收窄或排除该风险。未授权时只列取证，不直接添加缓存或修改分区判定。
+`shared_union_partition_domain` 在单次判定内按 `(OutputRef, depth)` 记忆已完成的布尔搜索结果，避免多条窄依赖路径在相同深度重复展开同一上游子图。缓存只属于当前不可变准备计划/分区图的本次调用，不跨查询、不同Union或图校验调用共享，不成为分区属性或执行状态权威。最多保留每个输出引用129个深度状态；相同引用在不同深度仍独立判断，不能让超过深度预算的否定结果覆盖短路径可达的SharedBoundary。额外内存与记忆状态数成正比。
 
-B3本次其他覆盖：已读 `physical_partition_reads` 的Cartesian商/余数配对、Union偏移映射和缺席分支空读取，图验证对完整分区域及必要属性的核对；`physical_stages.cpp` 按原input port展开来源/父输出。`physical_contract_test.cpp::union_contract` 包含非连续父分区ID、跨分支隔离和篡改marker拒绝断言，仅静态阅读，未运行；不据此声明所有融合/复用/空输入组合验证完毕。
+保留原条件：SharedBoundary命中为真，Exchange及已拼接Union截断，只有父子partition向量完全相同时才沿窄依赖继续搜索；`depth>128` 返回假。最外层仍核对输入完整包含域及直接Exchange，分类结果决定沿用同ID分区或按输入顺序拼接，不修改行袋、分区ID、读取端口或Task编译。每个搜索状态最多展开一次，状态数受输出数与既有深度界限约束；不把这一结构界限表述成规划/SQL墙钟收益。
+
+生产可达性由带来源行的ProjectSet整数生成器证明：`build_seeded_generator_slices` 的多个分支复用同一seed输入并汇合到Union，不必先经过SharedBoundary或Exchange。`union_partition_traversal` 通过真实NativeQuery构造、固定DuckDB规划、物理准备与RDD展开生成八分支样例，仅在测试宿主编译的RDD源码中统计节点查询；将必须的最外层输入检查与递归搜索分开计量。该样例限制相同深度的重复展开，另用独立最短路径参考核对深度128/129、长短路径及输入顺序、Exchange截断和关闭生成器切片的合法路径。未测量CPU、分配开销或真实业务收益。
+
+固定上游依据为Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler.getMissingParentStages](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 及 [DAGSchedulerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的“getShuffleDependenciesAndResourceProfiles correctly returns only direct shuffle parents”：沿窄依赖搜索、Shuffle边界截断并用visited避免共享上游重复展开。cspark保留自己的SharedBoundary、分区域和128深度合同，因此按输出引用和深度记忆结果，而非直接复制仅按RDD身份的visited集合；不迁入Spark调度器或改变运行期行为，上游套件未运行。
+
+`native_physical_layout_contract` 保留Union顺序拼接、非连续父分区ID、重复输入、分支隔离、Schema映射和篡改marker拒绝；`native_physical_pipeline` 与 `pg_distributed_generators` 分别承接原生执行区域和真实PG/双Worker生成器交接。验证范围不等于全部融合、复用或物理多机组合。
