@@ -46,6 +46,10 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 文件使用独立 channel 和无进展超时：连接等待及连续未收到 chunk 超过原 timeout_ms 时取消流，不把短 RPC timeout 当成大文件的整体完成期限。每块检查调用方取消；文件系统调用本身不保证可中断。底层流控不替代暂存预算或 artifact reader 租约。
 
+每条下载流用固定 gRPC 的 callback `Alarm` 登记到共享 EventEngine，不再创建本次下载专用 watchdog 线程。计时从 `read_artifact` 建立 context 后开始，覆盖 channel/stub 获取与连接、响应头等待；每次收到 chunk 在调用消费回调前更新该流的单调时钟期限。每流最多一个未完成 Alarm，进度更新不逐块排队新定时任务；原期限触发时复核最新进度，尚未到期则续设。超时仍只 `TryCancel` 本流，其他流的活跃流量不会延长期限；错误诊断保留 `watchdog_expired` 字段。退出先在同一流的锁下停止续设、取消 Alarm 并等待终态回调放弃 context，再销毁 RPC 上下文；不在计时回调执行用户消费或文件操作。续设失败取消本流并把原异常交回读取方，不能从 gRPC 回调逸出。
+
+机制依据为固定 gRPC 1.76.0 `src/cpp/common/alarm.cc` 的共享 `EventEngine::RunAfter/Cancel`、`include/grpcpp/alarm.h` 的 Set/Cancel 顺序约束，以及 `test/cpp/common/alarm_test.cc` 的 CallbackCancellation、CallbackCancellationLocked、CallbackSetDestruction、CallbackSetInCallback。对照 Spark 4.0.1 `TransportClientFactory` 的共享 EventLoopGroup、`TransportContext` 的 IdleStateHandler 与 `TransportChannelHandler::userEventTriggered`；采用共享定时调度，保留本项目逐流无进展语义，不采用连接级 ALL_IDLE/关闭整个 channel，也不引入 Netty。上游测试未运行；本项目 `transport_rpc` 覆盖同 channel 的16条停滞/部分传输超时、并行长流持续进度、消费异常与暂存清理、连接尚未就绪时取消、最后一块消费期间超时且不发布未成功结束的流；不据此声称物理多机或峰值容量已验证。
+
 运行时对象按需创建，PG postmaster 不初始化 gRPC，backend 在 fork 后首次使用时建立自己的对象。已经初始化 gRPC 的进程不支持继续 fork 后在未 exec 的子进程调用 gRPC；不得把旧自研池的任意 fork 隔离承诺套用到新框架。PG 原有 C ABI、辅助线程、完成通知和信号归属保持。
 
 ## 服务端资源与关闭
