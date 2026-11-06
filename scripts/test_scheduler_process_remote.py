@@ -81,12 +81,13 @@ class ProcessScheduler(unittest.TestCase):
                     raise
                 (out/(label+'.log')).write_text(text)
             verify=[arg for index,arg in enumerate(command) if arg!='--prepare-target' and (index==0 or command[index-1]!='--prepare-target')]
-            verify+=['--execute-only','--report-dir','runs/scheduler-process-validation']
+            native_report='runs/scheduler-process-validation-'+tag
+            verify+=['--execute-only','--report-dir',native_report]
             print('REMOTE validating integrated scheduler/transport behavior',flush=True)
             try:
                 (out/'validation.log').write_text(docker(['exec',name,*verify],timeout=600))
             finally:
-                raw=remote.run(['cat',base+'/source/runs/scheduler-process-validation/report.json'],check=False)
+                raw=remote.run(['cat',base+'/source/'+native_report+'/report.json'],check=False)
                 if raw:(out/'native-validation.json').write_text(raw)
             docker(['exec',name,'/work/build/test-runner/cluster_service_fixture','--prepare-scale-source','/state/scale-long.parquet'],timeout=120)
             docker(['update','--cpus','16',name])

@@ -380,7 +380,7 @@ CSPARK_SCHEDULER_PROCESS_REMOTE=1 python3 scripts/run_tests.py --tests scheduler
 
 测试宿主复用生产 ClusterQueryService/Registry/TaskScheduler，独立 Master 容器限 2 CPU、4 GiB；Worker 组默认限 16 CPU、32 GiB、120000 个进程/线程；可用 `CSPARK_SCHEDULER_MEMORY=64g` 选择更大内存上限，对比两种规模时保持一致，另列资源受压系列。100 与 1000 均为真实独立 C++ Worker，每 Worker 单槽、单计算线程、64 MB DuckDB 预算。Worker 使用默认心跳；测试服务通过 `CSPARK_SCALE_MEMBERSHIP` 选择 60 秒成员租约和生产默认 NetworkOptions，原有 service fixture 场景不受影响。
 
-两种规模每轮均为 1024 个独立 Task，默认短/长各三轮并交替顺序，另各有 16 Task 预热。显式设置 `CSPARK_SCHEDULER_ROUNDS=1` 可只做每规模每负载一轮功能/性能抽查，报告记录轮数，单轮不作为稳定性能收益证明；上限3，不改变任务数、失败断言或单轮期限。测试构建/Worker容器移除DAC_OVERRIDE与DAC_READ_SEARCH能力，使root用户下的权限拒绝夹具仍能形成真实删除失败，不改变宿主权限或源目录归属。准备后通过远端runner执行选定的调度、结果依赖、Busy、共享offer、传输与成员聚焦检查，原始报告保存为 `native-validation.json`，再启动规模抽查。短任务扫描固定单行，长任务扫描固定 1000 万行 Parquet，以取模过滤返回同样一行；通过原生绑定、片段和生产 Worker 执行，不含跨 Task 全局算子。结果检查每轮行数及值，失败轮次保留原状态，不计等价成功吞吐。全部 Worker 位于同一远端宿主，CPU 总配额相同，因此总耗时包含计算竞争，不能直接解释成纯调度成本或物理千机成绩。
+两种规模每轮均为 1024 个独立 Task，默认短/长各三轮并交替顺序，另各有 16 Task 预热。显式设置 `CSPARK_SCHEDULER_ROUNDS=1` 可只做每规模每负载一轮功能/性能抽查，报告记录轮数，单轮不作为稳定性能收益证明；上限3，不改变任务数、失败断言或单轮期限。测试构建/Worker容器移除DAC_OVERRIDE与DAC_READ_SEARCH能力，使root用户下的权限拒绝夹具仍能形成真实删除失败，不改变宿主权限或源目录归属。准备后通过远端runner执行选定的调度、结果依赖、Busy、共享offer、传输与成员聚焦检查，远端验证目录随本次tag唯一化，原始报告复制为 `native-validation.json`，再启动规模抽查；续建不覆盖旧检查结果。短任务扫描固定单行，长任务扫描固定 1000 万行 Parquet，以取模过滤返回同样一行；通过原生绑定、片段和生产 Worker 执行，不含跨 Task 全局算子。结果检查每轮行数及值，失败轮次保留原状态，不计等价成功吞吐。全部 Worker 位于同一远端宿主，CPU 总配额相同，因此总耗时包含计算竞争，不能直接解释成纯调度成本或物理千机成绩。
 
 现有 `dispatch` 日志表示资源预留/派发选择，不表示网络发送完成。报告的派发速度为首末 dispatch 跨度中的记录速度；就绪等待来自 `wait_ns`；`reserve_to_master_ack_ms` 从 dispatch 到 Master 的 `running` 状态，表示 Master 观察到提交接纳，不能当作 Worker 实际开始计算的精确延迟。Master CPU 为请求提交前至观察终态的进程 CPU 时间差，RSS 每 0.5 秒采样，包含同期间心跳及日志工作；进程 HWM 单列为累计值。准备、组群、预热、结果下载/校验和清理不混入单轮测量。
 
