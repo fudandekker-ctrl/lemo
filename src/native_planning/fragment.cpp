@@ -708,7 +708,8 @@ NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan 
     require(result.shared_references.size() == source.shared_references.size(), "native shared copy lost reference");
     return result;
 }
-NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement) {
+NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::SQLStatement> statement,
+    const std::function<void(d::unique_ptr<d::LogicalOperator> &, d::Binder &)> &prepare) {
     check_version();
 
     require(statement && statement->type == d::StatementType::SELECT_STATEMENT,
@@ -719,6 +720,11 @@ NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::
         { StartupTrace timing("master","native.binder"); planner.CreatePlan(std::move(statement)); }
 
         require(planner.properties.bound_all_parameters && planner.plan, "native query has unresolved parameters");
+        if (prepare) {
+            prepare(planner.plan, *planner.binder);
+            planner.plan->ResolveOperatorTypes();
+            d::Planner::VerifyPlan(*connection.context, planner.plan);
+        }
         { StartupTrace timing("master","native.optimizer"); planner.Optimize(); }
         { StartupTrace timing("master","native.resolve_types"); planner.plan->ResolveOperatorTypes(); }
         { StartupTrace timing("master","native.fragment_validate"); validate_fragment(*planner.plan); }

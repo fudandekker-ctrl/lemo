@@ -559,7 +559,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             try {*response->mutable_batch()=*cursor->fetch_batch_shared(request->sequence());}
             catch(const ResultFetchError &e) {response->mutable_error()->set_sqlstate(e.sqlstate);response->mutable_error()->set_message(e.what());}
             catch(const Cancelled &e) {response->mutable_error()->set_sqlstate("57014");response->mutable_error()->set_message(e.what());}
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
         const wire::CloseWorkerResultRequest *request,wire::Ack *response) override {
@@ -567,7 +567,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             require(request->incarnation()==session && valid_key(request->key()) && valid_key(request->cursor_id()),"invalid result close identity");
             results->close_reader(request->key(),request->cursor_id());
             response->set_state("closed");
-        },true);
+        },RpcDispatch::Lifecycle);
     }
 
     grpc::ServerUnaryReactor *SubmitTask(grpc::CallbackServerContext *context,
@@ -593,7 +593,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 emit_log(std::cout,std::move(record));
             });
             response->set_state(value.state);
-        }, false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *TaskStatus(grpc::CallbackServerContext *context,
         const wire::TaskRequest *request, wire::RemoteStatus *response) override {
@@ -603,7 +603,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.identity=protobuf::from_wire(request->identity());
             const auto value=handle(Operation::Status,call);
             *response=protobuf::to_wire(value.status);
-        }, false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CancelTask(grpc::CallbackServerContext *context,
         const wire::TaskRequest *request, wire::Ack *response) override {
@@ -613,7 +613,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.identity=protobuf::from_wire(request->identity());
             const auto value=handle(Operation::Cancel,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *BroadcastLifecycle(grpc::CallbackServerContext *context,
         const wire::BroadcastLifecycleRequest *request, wire::Ack *response) override {
@@ -621,7 +621,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             Request call;call.incarnation=request->incarnation();call.query=request->query_id();
             call.key=request->id();call.digest=request->version();call.lease_action=request->destroy()?"destroy":"unpersist";
             const auto value=handle(Operation::BroadcastLifecycle,call);response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
         const wire::QueryRequest *request, wire::Ack *response) override {
@@ -631,7 +631,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.query=request->query_id();
             const auto value=handle(Operation::CloseQuery,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *Capacity(grpc::CallbackServerContext *context,
         const wire::WorkerSession *request, wire::WorkerCapacity *response) override {
@@ -641,7 +641,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
             const auto value=handle(Operation::Capacity,call);
             *response=protobuf::to_wire(value.capacity);
-        }, false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *Inventory(grpc::CallbackServerContext *context,
         const wire::WorkerSession *request, wire::WorkerInventory *response) override {
@@ -651,7 +651,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
             const auto value=handle(Operation::Inventory,call);
             *response=protobuf::to_wire(value.inventory);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *Resources(grpc::CallbackServerContext *context,
         const wire::WorkerSession *request, wire::WorkerResourceStatus *response) override {
@@ -661,7 +661,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
 
             const auto value=handle(Operation::Resources,call);
             *response=protobuf::to_wire(value.resources);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *ConfigureResources(grpc::CallbackServerContext *context,
         const wire::ConfigureResourcesRequest *request, wire::WorkerResourceStatus *response) override {
@@ -671,7 +671,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.revision=request->expected_revision(); call.request_id=request->request_id(); call.config=protobuf::from_wire(request->config());
             const auto value=handle(Operation::Resources,call);
             *response=protobuf::to_wire(value.resources);
-        }, false);
+        },RpcDispatch::Control);
     }
 
     grpc::ServerUnaryReactor *OutputMetadata(grpc::CallbackServerContext *context,
@@ -682,7 +682,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.manifest=protobuf::from_wire(request->result());
             const auto value=handle(Operation::OutputMetadata,call);
             for (const auto &hash:value.hashes)response->add_sha256(hash);
-        }, false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RetainResult(grpc::CallbackServerContext *context,
         const wire::RetainResultRequest *request, wire::Ack *response) override {
@@ -692,7 +692,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="hold"; call.manifest=protobuf::from_wire(request->result()); call.output=request->output(); call.digest=request->sha256(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *RenewResult(grpc::CallbackServerContext *context,
         const wire::ResultLeaseRequest *request, wire::Ack *response) override {
@@ -702,7 +702,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="renew"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *ReleaseResult(grpc::CallbackServerContext *context,
         const wire::ResultLeaseRequest *request, wire::Ack *response) override {
@@ -712,7 +712,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="release"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *RenewResults(grpc::CallbackServerContext *context,
         const wire::ResultLeaseRequest *request, wire::Ack *response) override {
@@ -722,7 +722,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="renew_query"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *ReleaseResults(grpc::CallbackServerContext *context,
         const wire::ResultLeaseRequest *request, wire::Ack *response) override {
@@ -732,7 +732,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.lease_action="release_query"; call.key=request->key(); call.query=request->query_id(); call.lease_ms=request->lease_ms();
             const auto value=handle(Operation::ResultLease,call);
             response->set_state(value.state);
-        }, true);
+        },RpcDispatch::Lifecycle);
     }
 
     void execute(const std::shared_ptr<AttemptReceipt> &entry) {

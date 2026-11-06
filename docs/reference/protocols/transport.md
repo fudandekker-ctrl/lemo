@@ -30,6 +30,8 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 
 进程内按 endpoint 和 control/lifecycle/data 分域缓存 channel，默认最多保留 128 项，最近最少使用条目被驱逐；在途调用持有自己的引用。启动前通过环境变量 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY` 设置容量，范围 1..131072；非法值明确拒绝。嵌入式调用方可在首次使用前调用 `configure_rpc_channel_cache`，默认仍为 128。普通控制、生命周期和数据各占一个缓存项，LRU 淘汰只释放缓存引用，不中断仍持有 channel 的调用；后续访问可能重新建立连接。channel 的连接建立、多路复用、流控和重连由 gRPC 管理，缓存数量不是底层 socket 总数或全局在途请求上限。
 
+缓存在原互斥锁下用双向链表维护最近使用顺序，命中只移动节点，淘汰从最旧节点取键；键由 `std::unordered_map` 索引，查找/删除平均为O(1)、最坏为O(C)，不再为每个淘汰项扫描 C 个缓存条目。容量降低保持原惰性行为：命中不清退，下一次未命中按新容量逐项清退。每个缓存项持有链表节点及键副本，哈希桶可能保留先前扩容后的规模；条目上限不代表字节预算，不将索引调整外推为RSS或吞吐收益。实现对照固定 DuckDB **v2.0.0**（提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`）的 `common/lru_cache.hpp::SharedLruCache::Get/EvictIfNeeded` 与 `test/common/test_lru_cache.cpp` 的 LRU ordering、批量淘汰断言；采用哈希索引、命中 splice、最旧项淘汰和共享引用存活约束，保留项目条目容量、键副本、锁和 gRPC 生命周期，不引入上游按payload字节计账，不链接其缓存实现。上游测试未运行；`transport_rpc` 与独立 `transport_channel_cache` 共用分域、命中刷新、缩容及淘汰后旧引用仍可真实调用的断言。后者在构造channel后，按128/1024/4096项缓存、相同键序列、每样本65536次命中、一次预热及五个样本记录局部调用耗时；计时包括键格式化、锁、索引和共享引用，不发起RPC或连接，不设性能门槛，不能作为实际端点重连或多机吞吐证据。
+
 控制调用从入口设置总 deadline，覆盖 channel 获取、连接就绪等待与 RPC。客户端按 endpoint 和普通控制/生命周期类别分别准入：每端点普通控制最多 128 项、生命周期最多 32 项，每类全进程最多 4096 项；额度满立即返回 WorkerBusy，请求尚未发送，不阻塞等待额度。这些是调用数量保护上限，不是内存字节预算或已验证容量。普通同步适配入口使用控制类别；取消、关闭、结果续租/释放及 Worker 注册/心跳/状态通知显式使用生命周期类别和独立 channel，避免普通控制的额度或 HTTP/2 stream 饱和挡住生命周期请求。
 
 托管调度的 SubmitTask、TaskStatus、CancelTask，以及 Worker 注册、HeartbeatReport、TaskStatusUpdates 使用固定 gRPC 的原生 callback unary API。请求、响应、ClientContext、stub 和准入许可由每次调用的共享状态持有到终态回调；等待远端不占用通信工作池线程。gRPC 异步等待连接就绪，不另建无界 Outbox；完成回调只交付回复和唤醒所有者。注册线程分别推进最多一个心跳/注册调用和一个通知批次，心跳等待不阻止通知发送，通知回执按原注册关系应用。
@@ -38,16 +40,22 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 文件使用独立 channel 和无进展超时：连接等待及连续未收到 chunk 超过原 timeout_ms 时取消流，不把短 RPC timeout 当成大文件的整体完成期限。每块检查调用方取消；文件系统调用本身不保证可中断。底层流控不替代暂存预算或 artifact reader 租约。
 
+每条下载流用固定 gRPC 的 callback `Alarm` 登记到共享 EventEngine，不再创建本次下载专用 watchdog 线程。计时从 `read_artifact` 建立 context 后开始，覆盖 channel/stub 获取与连接、响应头等待；每次收到 chunk 在调用消费回调前更新该流的单调时钟期限。每流最多一个未完成 Alarm，进度更新不逐块排队新定时任务；原期限触发时复核最新进度，尚未到期则续设。超时仍只 `TryCancel` 本流，其他流的活跃流量不会延长期限；错误诊断保留 `watchdog_expired` 字段。退出先在同一流的锁下停止续设、取消 Alarm 并等待终态回调放弃 context，再销毁 RPC 上下文；不在计时回调执行用户消费或文件操作。续设失败取消本流并把原异常交回读取方，不能从 gRPC 回调逸出。
+
+机制依据为固定 gRPC 1.76.0 `src/cpp/common/alarm.cc` 的共享 `EventEngine::RunAfter/Cancel`、`include/grpcpp/alarm.h` 的 Set/Cancel 顺序约束，以及 `test/cpp/common/alarm_test.cc` 的 CallbackCancellation、CallbackCancellationLocked、CallbackSetDestruction、CallbackSetInCallback。对照 Spark 4.0.1 `TransportClientFactory` 的共享 EventLoopGroup、`TransportContext` 的 IdleStateHandler 与 `TransportChannelHandler::userEventTriggered`；采用共享定时调度，保留本项目逐流无进展语义，不采用连接级 ALL_IDLE/关闭整个 channel，也不引入 Netty。上游测试未运行；本项目 `transport_rpc` 覆盖同 channel 的16条停滞/部分传输超时、并行长流持续进度、消费异常与暂存清理、连接尚未就绪时取消、最后一块消费期间超时且不发布未成功结束的流；不据此声称物理多机或峰值容量已验证。
+
 运行时对象按需创建，PG postmaster 不初始化 gRPC，backend 在 fork 后首次使用时建立自己的对象。已经初始化 gRPC 的进程不支持继续 fork 后在未 exec 的子进程调用 gRPC；不得把旧自研池的任意 fork 隔离承诺套用到新框架。PG 原有 C ABI、辅助线程、完成通知和信号归属保持。
 
 ## 服务端资源与关闭
 
 服务使用 callback API；回调不执行阻塞角色操作或文件读取。只读取进程身份且不做锁等待/IO 的 health 在 callback 内直接返回；普通角色控制操作进入 6 线程、32 排队作业的工作池；成员上报、状态通知、取消、消费续租等生命周期操作使用独立 2 线程、32 排队作业的工作池；文件读取进入独立 4 线程、32 排队读取作业的工作池，终结清理优先排队且不被拒绝（每个已准入流最多一项），每个流仅一个 write 在途，write 完成后调度下一次读取。文件流最多接纳 36 个，超额明确拒绝。每 HTTP/2 连接最多 128 个并发 stream；该参数不等价于全服务连接或请求总上限。
 
-服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
+服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。Master 另启用心跳报告专用池，固定默认1线程/32排队，由 `heartbeat_threads` / `heartbeat_pending_limit` 配置；其他角色默认 `heartbeat_threads=0` 不创建该池，向未配置的心跳类别派发属于服务组装错误并返回 INTERNAL。`RpcDispatch::Control/Lifecycle/Heartbeat` 显式选择服务端工作类别，只有 `HeartbeatReport` 进入心跳池；旧 `Heartbeat` 的回查仍走普通控制池。状态通知、取消和关闭仍走原生命周期池，不占心跳执行或排队份额；心跳池自身满时仍在执行handler前返回 RESOURCE_EXHAUSTED。这些配置为有界默认值，不是容量校准；Registry共享锁等剩余边界见[master问题](../../design/master.md#lifecycle-burst-budget)。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
 
-控制、生命周期和文件工作池共用内部 `transport_detail::WorkPool`。构造中部分线程创建失败时，先在锁内标记停止、唤醒等待线程，再在锁外 join 已创建的线程，最后保留原异常交给构造调用方；不能让仍可 join 的线程在异常展开时被直接析构。正常关闭仍排空已接纳作业，队列容量、文件终结清理优先级和角色状态权威不变。`transport_rpc` 通过内部 launcher 在第一个及后续线程创建点注入资源错误，检查原错误和线程退出；生产调用使用普通 `std::thread`，没有运行时故障开关。
+控制、生命周期、已启用的心跳和文件工作池共用内部 `transport_detail::WorkPool`。构造中部分线程创建失败时，先在锁内标记停止、唤醒等待线程，再在锁外 join 已创建的线程，最后保留原异常交给构造调用方；不能让仍可 join 的线程在异常展开时被直接析构。停服仍取消gRPC请求，`join` 同时等待已启用的心跳池退出；取消尚未执行的请求跳过handler，不进行续租。正常关闭仍排空已接纳作业，队列容量、文件终结清理优先级和角色状态权威不变。`transport_rpc` 通过内部 launcher 在第一个及后续线程创建点注入资源错误，检查原错误和线程退出；生产调用使用普通 `std::thread`，没有运行时故障开关。
 
+
+心跳隔离依据固定 Spark **v4.0.1**（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `HeartbeatReceiver` / `CoarseGrainedSchedulerBackend.DriverEndpoint` 的 `IsolatedThreadSafeRpcEndpoint`，以及 `Dispatcher.registerRpcEndpoint` / `DedicatedMessageLoop` 的独立消息执行资源；`RpcEnvSuite` 的 `isolated endpoints` 检查阻塞endpoint不阻止另一endpoint回复，`HeartbeatReceiverSuite` 检查正常心跳、未注册/移除后的重新注册和到期。cspark 采用有界专用执行池，不引入JVM/Netty或无界消息队列；完整注册/inventory/资源版本校验、原子续租及ACK仍由Registry处理，不采用提前确认。`transport_lifecycle_burst` 使用受控handler检查状态积压下心跳推进、反向隔离、心跳自身队满、排队取消和停服排空；真实成员协议和Worker重试由 `membership_wire` / `cluster_registry` 覆盖，受控池测试不证明生产锁等待或万级容量。上游测试未运行。
 异常依据核对 LLVM libc++ `llvmorg-18.1.8` 的 `libcxx/src/thread.cpp::thread::~thread/join` 与 `thread.thread.destr/dtor.pass.cpp`：未 join/detach 的线程析构会 terminate，上游测试明确观察该行为。采用本项目 `AsyncWorkPool` 已有的停止、唤醒及 join 收尾模式，不引入新线程运行时，也不将该测试解释为 gRPC 内核或所有角色线程的启动失败覆盖；未运行上游套件。
 
 `publish_batch` 的整文件与 `publish_segments` 的整文件/区间/逻辑段映射混合批次先验证全部文件、逻辑覆盖、物理边界与 key，再在同一锁内检查冲突并登记，任一项失败不发布整个批次；该原子性不代表持久事务提交。远端长度不匹配返回 NetworkError，本地目标路径错误保持文件系统错误分类。

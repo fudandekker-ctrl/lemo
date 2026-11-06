@@ -8,6 +8,19 @@
 #include <sstream>
 
 namespace cspark {
+// Per-resource-domain, per-host-round derived lookup. Candidate identities never
+// change within a round; occupied counts remain mutable and Registry still reserves.
+struct SharedResourceOffers {
+    static std::string key(const SchedulingWorker &worker) {
+        return worker.endpoint.str() + "|" + worker.incarnation + "|" + worker.registration;
+    }
+    explicit SharedResourceOffers(std::vector<SchedulingCandidate> snapshot) : candidates(std::move(snapshot)) {
+        indexed.reserve(candidates.size());
+        for (size_t i = 0; i < candidates.size(); ++i) indexed.emplace(key(candidates[i].worker), i);
+    }
+    std::vector<SchedulingCandidate> candidates;
+    std::unordered_map<std::string, size_t> indexed;
+};
 std::optional<TaskSchedulerQuery::PipelineSnapshot> TaskSchedulerQuery::pipeline_snapshot(size_t limit) {
     std::unique_lock<std::recursive_mutex> lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return {};
@@ -277,28 +290,25 @@ bool TaskSchedulerQuery::can_place() const {
     if(callbacks_.prepare_task)return dispatch_budget_->can_send(query_);
     return !preparation_busy_ && preparations_<preparation_limit_ && dispatch_pending_<dispatch_pipeline_limit_;
 }
-void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *shared) {
+void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
     if (stopped_ || detached_ || failure_ || !can_place()) return;
 
     std::vector<uint32_t> occupied(backend_->workers().size(), 0);
     for (const auto &entry : task_sets_) for (const auto &active : entry.second->active_by_node_)
         occupied.at(active.first) += active.second;
-    std::vector<SchedulingCandidate> snapshot;
-    if (!shared && scheduling_.offers) { snapshot = scheduling_.offers(); shared = &snapshot; }
-    const auto key = [](const SchedulingWorker &worker) {
-        return worker.endpoint.str() + "|" + worker.incarnation + "|" + worker.registration;
-    };
-    std::unordered_map<std::string, size_t> indexed;
-    if (shared) for (size_t i = 0; i < shared->size(); ++i) indexed.emplace(key((*shared)[i].worker), i);
+    std::optional<SharedResourceOffers> snapshot;
+    if (!shared && scheduling_.offers) { snapshot.emplace(scheduling_.offers()); shared = &*snapshot; }
     auto candidates = resource_candidates(occupied);
-    std::vector<std::optional<size_t>> shared_indices(candidates.size());
+    // An index is always less than its vector size, so SIZE_MAX cannot match.
+    constexpr size_t unmatched = std::numeric_limits<size_t>::max();
+    std::vector<size_t> shared_indices(candidates.size(), unmatched);
     for (size_t n = 0; n < candidates.size(); ++n) {
         auto &candidate = candidates[n];
-        const auto found = indexed.find(key(candidate.worker));
         if (shared) {
-            candidate.available = candidate.available && found != indexed.end() && (*shared)[found->second].available;
-            if (found != indexed.end()) {
-                candidate.occupied = std::max(candidate.occupied, (*shared)[found->second].occupied);
+            const auto found = shared->indexed.find(SharedResourceOffers::key(candidate.worker));
+            candidate.available = candidate.available && found != shared->indexed.end() && shared->candidates[found->second].available;
+            if (found != shared->indexed.end()) {
+                candidate.occupied = std::max(candidate.occupied, shared->candidates[found->second].occupied);
                 shared_indices[n] = found->second;
             }
         }
@@ -322,8 +332,8 @@ void TaskSchedulerQuery::resource_offers(std::vector<SchedulingCandidate> *share
         }
     } catch (...) { admitting_ = false; throw; }
     admitting_ = false;
-    if (shared) for (size_t n = 0; n < shared_indices.size(); ++n) if (shared_indices[n])
-        (*shared)[*shared_indices[n]].occupied += occupied[n] - before[n];
+    if (shared) for (size_t n = 0; n < shared_indices.size(); ++n) if (shared_indices[n] != unmatched)
+        shared->candidates[shared_indices[n]].occupied += occupied[n] - before[n];
     work_stats_.maximum_turn_steps = std::max<uint64_t>(work_stats_.maximum_turn_steps,
         size_t(256) - turn_budget_);
     announce_pending();
@@ -596,7 +606,7 @@ void TaskSchedulerImpl::run() {
         }
         // Progress every query before spending this round's released capacity.
         // A completed sibling awaiting DAG acknowledgement retains its priority.
-        std::unordered_map<const void *, std::vector<SchedulingCandidate>> resource_pools;
+        std::unordered_map<const void *, SharedResourceOffers> resource_pools;
         for (auto &query : queries) {
             std::unique_lock<std::recursive_mutex> lock(query->mutex_, std::try_to_lock);
             if (!lock || !query->initialized_ || query->detached_ || query->stopped_ || query->failure_ ||
@@ -606,7 +616,7 @@ void TaskSchedulerImpl::run() {
                 })) continue;
             try {
                 auto &hooks = query->scheduling_;
-                std::vector<SchedulingCandidate> *offers = nullptr;
+                SharedResourceOffers *offers = nullptr;
                 if (hooks.resource_domain && hooks.offers) {
                     auto found = resource_pools.find(hooks.resource_domain);
                     if (found == resource_pools.end())

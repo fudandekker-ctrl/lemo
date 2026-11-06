@@ -88,6 +88,148 @@ void status_polling_contract() {
     catch(const std::runtime_error &error){expired=std::string(error.what())=="planning fixture status deadline";}
     check(expired,"persistent busy did not preserve the status deadline");
 }
+struct QueryWaitGate {
+    std::mutex mutex;std::condition_variable changed;size_t entered=0;bool opened=false;
+    void open(){std::lock_guard<std::mutex> guard(mutex);opened=true;changed.notify_all();}
+    void await(size_t count) {
+        std::unique_lock<std::mutex> guard(mutex);
+        check(changed.wait_for(guard,std::chrono::seconds(5),[&]{return entered>=count;}),"wait fixture planner did not enter");
+    }
+    CompiledQuery plan(const NativeQuery &,uint32_t,const std::string &,const PlanningCheck &check_cancelled) {
+        {std::unique_lock<std::mutex> guard(mutex);++entered;changed.notify_all();changed.wait(guard,[&]{return opened;});}
+        check_cancelled();throw ClusterQueryError("22012","wait fixture authoritative failure");
+    }
+};
+struct PendingQueryWait {
+    std::mutex mutex;std::condition_variable changed;grpc::ClientContext *context=nullptr;bool cancelled=false;
+    wire::QueryStatus response;std::future<grpc::Status> reply;
+    PendingQueryWait(const Endpoint &endpoint,const std::string &id,int timeout=3000) {
+        reply=std::async(std::launch::async,[this,endpoint,id,timeout] {
+            auto stub=wire::Cluster::NewStub(transport_detail::channel_for(endpoint));
+            wire::WaitQueryRequest request;request.set_request_id(id);request.set_wait_ms(1000);
+            const auto deadline=std::chrono::system_clock::now()+std::chrono::milliseconds(timeout);
+            for(;;) {
+                grpc::ClientContext call;call.set_deadline(deadline);
+                {std::lock_guard<std::mutex> guard(mutex);
+                    if(cancelled)return grpc::Status(grpc::StatusCode::CANCELLED,"fixture cancelled");
+                    context=&call;}
+                auto result=stub->WaitQuery(&call,request,&response);
+                std::unique_lock<std::mutex> guard(mutex);context=nullptr;
+                if(result.error_code()!=grpc::StatusCode::RESOURCE_EXHAUSTED ||
+                    std::chrono::system_clock::now()>=deadline)return result;
+                changed.wait_for(guard,std::chrono::milliseconds(1),[&]{return cancelled;});
+            }
+        });
+    }
+    void cancel(){std::lock_guard<std::mutex> guard(mutex);cancelled=true;if(context)context->TryCancel();changed.notify_all();}
+    ~PendingQueryWait(){cancel();if(reply.valid())reply.wait();}
+    grpc::Status get() {
+        check(reply.wait_for(std::chrono::seconds(5))==std::future_status::ready,"query wait did not finish");return reply.get();
+    }
+};
+void query_wait_contract(const fs::path &root,const fs::path &file) {
+    const auto query=test::scan_query_fixture("wait",TableDefinition({file},{{1,"k",{TypeKind::BigInt},false}}));
+    const auto rejects_wait=[](ClusterClient &client,const std::string &id) {
+        bool rejected=false;
+        try {(void)query_status_until([&]{return client.wait_query(id,1000);},
+            std::chrono::steady_clock::now()+std::chrono::seconds(5));}
+        catch(const RpcStatusError &error){rejected=error.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT;}
+        check(rejected,"expired/released query did not return permanent wait rejection");
+    };
+    for(bool expire:{false,true}) {
+        QueryWaitGate gate;
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/(expire?"expired":"renewed"),{},5000,
+            [&](const auto &q,auto p,const auto &r,const auto &c){return gate.plan(q,p,r,c);},QueryConsumptionOptions{150,10});
+        struct Open {QueryWaitGate &gate;~Open(){gate.open();}} open{gate};
+        ClusterClient client(service.endpoint(),1000);
+        const auto id=client.submit_plan(1,"reader",query);gate.await(1);
+        // Reissuing bounded waits must keep the original query alive beyond its
+        // lease, even though no status-poll keepalive runs concurrently.
+        const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(450);
+        do {
+            const auto value=query_status_until([&]{return client.wait_query(id,1000);},std::chrono::steady_clock::now()+std::chrono::seconds(5));
+            check(value.id==id && value.state=="running","bounded wait changed identity, expired or reported a terminal state");
+        } while(std::chrono::steady_clock::now()<until);
+        {
+            PendingQueryWait lost(service.endpoint(),id,5);
+            check(!lost.get().ok(),"short-deadline observation unexpectedly delivered");
+        }
+        const auto observed=query_status_until([&]{return client.query_status(id);},std::chrono::steady_clock::now()+std::chrono::seconds(5));
+        check(observed.state=="running","lost wait reply cancelled the query");
+        if(expire) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(350));
+            rejects_wait(client,id); // A cancelled RPC must not keep renewing forever.
+            gate.open();
+        } else {
+            gate.open();
+            auto value=query_status_until([&]{return client.wait_query(id,1000);},std::chrono::steady_clock::now()+std::chrono::seconds(5));
+            check(value.id==id && value.state=="failed" && value.sqlstate=="22012","wait lost authoritative failure");
+            value=query_status_until([&]{return client.wait_query(id,1000);},std::chrono::steady_clock::now()+std::chrono::seconds(5)); // Completion before waiter registration.
+            check(value.state=="failed" && value.sqlstate=="22012","terminal-before-wait was lost");
+            client.release_query(id);rejects_wait(client,id);
+        }
+    }
+    {
+        QueryWaitGate gate;
+        auto service=std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/"admission",NetworkOptions{},5000,
+            [&](const auto &q,auto p,const auto &r,const auto &c){return gate.plan(q,p,r,c);});
+        struct Open {QueryWaitGate &gate;~Open(){gate.open();}} open{gate};
+        const auto endpoint=service->endpoint();ClusterClient client(endpoint,1000);
+        std::vector<std::string> ids;std::vector<std::unique_ptr<PendingQueryWait>> pending;
+        for(size_t q=0;q<4;++q) {
+            ids.push_back(client.submit_plan(1,"reader",query));gate.await(q+1);
+            for(size_t i=0;i<4;++i)pending.push_back(std::make_unique<PendingQueryWait>(endpoint,ids.back()));
+            // Wait until all four slots are admitted. The fifth call must be
+            // rejected without execution or an unbounded queue.
+            bool busy=false;
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!busy) {
+                try {(void)client.wait_query(ids.back(),1);}
+                catch(const WorkerBusy &error){busy=std::string(error.what()).find("query wait admission full")!=std::string::npos;}
+                check(std::chrono::steady_clock::now()<deadline,"query wait admission did not become bounded");
+            }
+        }
+        // Sixteen deferred observations exceed the twelve ordinary control
+        // threads. Diagnostics must still run while all waits are pending.
+        check(!client.diagnostics().empty(),"deferred observations blocked control dispatch");
+        for(auto &wait:pending)check(wait->reply.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready,
+            "wait returned before terminal state or bounded window");
+        for(auto &wait:pending)wait->cancel();
+        for(auto &wait:pending)check(!wait->get().ok(),"cancelled observation reported success");
+        pending.clear();
+        auto value=query_status_until([&]{return client.query_status(ids[0]);},std::chrono::steady_clock::now()+std::chrono::seconds(5));
+        check(value.state=="running","cancelling wait cancelled execution");
+        // Slots returned after cancellation must accept a fresh observation.
+        auto wait=std::make_unique<PendingQueryWait>(endpoint,ids[0]);
+        client.cancel_query(ids[0]);
+        check(wait->reply.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready,
+            "cancel request was mistaken for query termination");
+        gate.open();
+        check(wait->get().ok() && wait->response.state()=="cancelled" && wait->response.sqlstate()=="57014",
+            "confirmed query cancellation was not delivered");
+    }
+    {
+        QueryWaitGate gate;
+        auto service=std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/"shutdown",NetworkOptions{},5000,
+            [&](const auto &q,auto p,const auto &r,const auto &c){return gate.plan(q,p,r,c);});
+        struct Open {QueryWaitGate &gate;~Open(){gate.open();}} open{gate};
+        ClusterClient client(service->endpoint(),1000);const auto id=client.submit_plan(1,"reader",query);gate.await(1);
+        std::vector<std::unique_ptr<PendingQueryWait>> waits;
+        for(size_t i=0;i<4;++i)waits.push_back(std::make_unique<PendingQueryWait>(service->endpoint(),id));
+        bool full=false;const auto admitted_by=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!full) {
+            try {(void)client.wait_query(id,1);}
+            catch(const WorkerBusy &error){full=std::string(error.what()).find("query wait admission full")!=std::string::npos;}
+            check(std::chrono::steady_clock::now()<admitted_by,"shutdown fixture waits not admitted");
+        }
+        // Shutdown must finish observations before waiting for a blocked planner.
+        struct Stop {
+            QueryWaitGate &gate;std::thread thread;
+            ~Stop(){gate.open();if(thread.joinable())thread.join();}
+        } stop{gate,std::thread([owned=std::move(service)]() mutable {owned.reset();})};
+        for(auto &wait:waits) {const auto status=wait->get();check(!status.ok(),"stopping service reported query success");}
+    }
+}
 void fixed_source_reuse_contract(const fs::path &file) {
     const Schema schema{{1,"k",{TypeKind::BigInt},false}};
     for (bool pinned : {false,true}) {
@@ -135,6 +277,79 @@ void fixed_source_reuse_contract(const fs::path &file) {
             check(rejected,"source reuse accepted an incompatible snapshot");
         }
     }
+}
+// Exercise the production dispatch loop with every caller held in planning.
+// Entry order is only asserted when a single slot is returned: OS thread start
+// order is not the FIFO admission order for concurrently available slots.
+void query_admission_contract(const fs::path &root,const fs::path &file) {
+    constexpr size_t limit=64;
+    std::mutex mutex;std::condition_variable changed;
+    std::vector<bool> entered(limit+4,false),released(limit+4,false);
+    size_t active=0,peak=0;bool open_all=false;
+    const auto query=test::scan_query_fixture("admission",TableDefinition({file},{{1,"k",{TypeKind::BigInt},false}}));
+    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root,{},5000,
+        [&](const NativeQuery &,uint32_t,const std::string &principal,const PlanningCheck &check_cancelled)->CompiledQuery {
+            const auto index=static_cast<size_t>(std::stoul(principal));
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                entered.at(index)=true;++active;peak=std::max(peak,active);changed.notify_all();
+                changed.wait(lock,[&]{return open_all || released.at(index);});
+                --active;
+            }
+            check_cancelled();
+            throw std::runtime_error("admission fixture planning completed");
+        });
+    // Open before service destruction, including after any assertion failure.
+    struct OpenGate {
+        std::mutex &mutex;std::condition_variable &changed;bool &open_all;
+        ~OpenGate(){std::lock_guard<std::mutex> lock(mutex);open_all=true;changed.notify_all();}
+    } gate{mutex,changed,open_all};
+    ClusterClient client(service.endpoint(),1000);
+    std::vector<std::string> ids;
+    const auto submit=[&](size_t index) {ids.push_back(client.submit_plan(1,std::to_string(index),query));};
+    const auto await_entry=[&](size_t index) {
+        std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock,std::chrono::seconds(5),[&]{return entered.at(index);}),
+            "admission did not wake for queued work or returned capacity");
+    };
+    const auto release=[&](size_t index) {
+        std::lock_guard<std::mutex> lock(mutex);released.at(index)=true;changed.notify_all();
+    };
+    for(size_t i=0;i<limit;++i){submit(i);await_entry(i);}
+    for(size_t i=limit;i<limit+3;++i)submit(i);
+    for(size_t i=limit;i<limit+3;++i) {
+        const auto status=query_status_until([&]{return client.query_status(ids.at(i));},
+            std::chrono::steady_clock::now()+std::chrono::seconds(5));
+        check(status.state=="queued","query bypassed the caller admission limit");
+    }
+    client.cancel_query(ids.at(limit+1));
+    const auto cancelled=query_status_until([&]{return client.wait_query(ids.at(limit+1),500);},
+        std::chrono::steady_clock::now()+std::chrono::seconds(5));
+    check(cancelled.state=="cancelled" && cancelled.sqlstate=="57014","queued cancellation was not immediately observable");
+    release(0);await_entry(limit);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(!entered.at(limit+1) && !entered.at(limit+2) && active==limit && peak==limit,
+            "admission changed FIFO, started a cancelled query or exceeded the caller limit");
+    }
+    release(1);await_entry(limit+2);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(!entered.at(limit+1) && active==limit && peak==limit,
+            "cancelled queue entry consumed capacity or changed the caller limit");
+        open_all=true;changed.notify_all();
+    }
+    for(const auto &id:ids) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            const auto status=query_status_until([&]{return client.query_status(id);},deadline);
+            if(status.state=="failed" || status.state=="cancelled")break;
+            check(std::chrono::steady_clock::now()<deadline,"admission caller did not finish");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    // Reenter after the burst has drained; teardown also wakes an idle dispatcher.
+    submit(limit+3);await_entry(limit+3);
 }
 void planning_cancellation_contract(const fs::path &root, const fs::path &file) {
     const Schema schema{{1,"k",{TypeKind::BigInt},false}};
@@ -214,6 +429,8 @@ int main() {
         db.query("COPY (SELECT a::BIGINT user_id,b::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7)) t(a,b)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
         const auto planning_source=root/"planning-source.parquet";
         db.query("COPY (SELECT 1::BIGINT k) TO "+sql_string(planning_source.string())+" (FORMAT PARQUET)");
+        query_admission_contract(root/"query-admission",planning_source);
+        query_wait_contract(root/"query-wait",planning_source);
         status_polling_contract();
         fixed_source_reuse_contract(planning_source);
         planning_cancellation_contract(root/"planning-cancellation",planning_source);
@@ -368,7 +585,7 @@ int main() {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             for(;;) {
                 try {
-                    const auto status=test_rpc::query_status(call("query_status "+quote(id)));
+                    const auto status=ClusterClient(client.endpoint(),1000).wait_query(client.query_id(id),500);
                     if(status.state=="succeeded" || status.state=="failed" || status.state=="cancelled")return status;
                 } catch (const WorkerBusy &) {
                     // Registry contention is a retryable observation, not a Query failure.

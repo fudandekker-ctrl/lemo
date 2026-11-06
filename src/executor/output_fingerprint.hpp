@@ -14,7 +14,7 @@ namespace cspark::executor_detail {
 struct OutputWriteTrace {
     bool enabled = cspark_query_trace_enabled();
     std::atomic<uint64_t> write_ns{0}, write_calls{0}, write_bytes{0}, ordered_wait_ns{0},
-        fingerprint_ns{0}, close_ns{0}, sync_ns{0}, sync_calls{0};
+        fingerprint_ns{0}, close_ns{0}, sync_ns{0}, sync_calls{0}, store_append_ns{0}, store_seal_ns{0};
     uint64_t now() const {
         return enabled ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count()) : 0;
@@ -67,7 +67,11 @@ public:
                 state->trace->add(state->trace->close_ns,closed_begin);
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (!state->aborted) {
-                    if(state->sink){state->payload=state->sink->seal();state->sink.reset();}
+                    if(state->sink){
+                        const auto seal_begin=state->trace->now();
+                        state->payload=state->sink->seal();state->sink.reset();
+                        state->trace->add(state->trace->store_seal_ns,seal_begin);
+                    }
                     const auto hash_begin=state->trace->now();
                     state->receipt = state->stream.finish();
                     state->trace->add(state->trace->fingerprint_ns,hash_begin);
@@ -161,7 +165,11 @@ public:
                     }
                     container.bytes+=static_cast<uint64_t>(bytes);
                 }
-                if(state.sink)state.sink->append(data,static_cast<uint64_t>(bytes));
+                if(state.sink) {
+                    const auto store_begin=state.trace->now();
+                    state.sink->append(data,static_cast<uint64_t>(bytes));
+                    state.trace->add(state.trace->store_append_ns,store_begin);
+                }
                 else if(state.container) {
                     const auto io_begin=state.trace->now();
                     local_->Write(*handle.inner,data,bytes,physical);

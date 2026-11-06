@@ -127,7 +127,7 @@ CompiledQuery compile_physical(NativePhysicalBuild build, const NativePlanningOp
     };
     const auto filter=options.optimizer.rules.find(NativeOptimizerRule::RuntimeFilter);
     ExecutionPreparationFactory preparation_factory;
-    if(filter!=options.optimizer.rules.end() && filter->second) {
+    if(filter==options.optimizer.rules.end() || filter->second) {
         physical::RuntimeFilterOptions policy;policy.enabled=true;
         policy.build_has_filter=[&](const auto &node) {
             return native_scan_filter_has_predicate(*session,node,query);

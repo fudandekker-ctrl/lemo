@@ -3,6 +3,7 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <algorithm>
+#include "cspark/common/log_record.hpp"
 
 namespace cspark {
 namespace d=duckdb;
@@ -53,12 +54,15 @@ bool native_scan_filter_has_predicate(NativePlanningSession &session,const physi
     return filtered;
 }
 bool native_scan_filter_path_proven(NativePlanningSession &session,const physical::PhysicalNode &node,physical::ValueId) {
+    std::string reason;
     const auto safe_expression=[&](const auto &self,const d::Expression &expression)->bool {
-        const auto kind=expression.GetExpressionClass();
-        if(kind==d::ExpressionClass::BOUND_COLUMN_REF || kind==d::ExpressionClass::BOUND_CONSTANT)return true;
-        if(!d::BoundComparisonExpression::IsComparison(expression) && kind!=d::ExpressionClass::BOUND_CONJUNCTION)return false;
-        const auto &type=expression.GetReturnType();
-        if(type!=d::LogicalType::BOOLEAN)return false;
+        // Use the engine's evaluation contract for residual expressions.
+        // Field lineage is independently proved by the owned plan; accepting
+        // a pure residual does not turn a computed key into a direct column.
+        if(expression.CanThrow() || expression.IsVolatile() || !expression.IsConsistent()) {
+            reason="unsafe expression flags: throw="+std::to_string(expression.CanThrow())+
+                " volatile="+std::to_string(expression.IsVolatile())+" inconsistent="+std::to_string(!expression.IsConsistent());return false;
+        }
         bool safe=true;d::ExpressionIterator::EnumerateChildren(expression,[&](const auto &child){safe=safe && self(self,child);});
         return safe;
     };
@@ -69,13 +73,13 @@ bool native_scan_filter_path_proven(NativePlanningSession &session,const physica
         case d::LogicalOperatorType::LOGICAL_FILTER:break;
         case d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
             const auto &join=op.Cast<d::LogicalComparisonJoin>();
-            if(join.join_type!=d::JoinType::INNER)return false;
+            if(join.join_type!=d::JoinType::INNER && join.join_type!=d::JoinType::LEFT && join.join_type!=d::JoinType::RIGHT)return false;
             for(const auto &condition:join.conditions)
-                if(!condition.IsComparison() || condition.GetComparisonType()!=d::ExpressionType::COMPARE_EQUAL ||
+                if(!condition.IsComparison() ||
                     !safe_expression(safe_expression,condition.GetLHS()) || !safe_expression(safe_expression,condition.GetRHS()))return false;
             break;
         }
-        default:return false;
+        default:reason="evaluation barrier: "+op.GetName();return false;
         }
         for(const auto &expression:op.expressions)if(!safe_expression(safe_expression,*expression))return false;
         for(auto &child:op.children)if(!self(self,*child))return false;
@@ -84,7 +88,11 @@ bool native_scan_filter_path_proven(NativePlanningSession &session,const physica
     if(node.description().regions.empty())return false;
     for(const auto &ref:node.description().regions) {
         auto plan=session.copy_region(ref);
-        if(!plan.root || !inspect(inspect,*plan.root))return false;
+        if(!plan.root || !inspect(inspect,*plan.root)) {
+            capture_log([&] {LogRecord record("master","runtime_filter","DEBUG","runtime_filter_path_rejected");
+                record.field("node",node.id().value).field("reason",reason);emit_log(std::clog,std::move(record));});
+            return false;
+        }
     }
     return true;
 }

@@ -95,7 +95,7 @@ class TerminalWorker {
                 } catch(const Cancelled &error) {
                     response->mutable_error()->set_sqlstate("57014");response->mutable_error()->set_message(error.what());
                 }
-            },false);
+            },RpcDispatch::Control);
         }
         grpc::ServerUnaryReactor *CloseResult(grpc::CallbackServerContext *context,
             const wire::CloseWorkerResultRequest *request,wire::Ack *response) override {
@@ -103,7 +103,7 @@ class TerminalWorker {
                 check(owner_.results_ && request->incarnation()==owner_.incarnation() &&
                     wire_text::valid_key(request->key()) && wire_text::valid_key(request->cursor_id()),"invalid result close identity");
                 owner_.results_->close_reader(request->key(),request->cursor_id());response->set_state("closed");
-            },true);
+            },RpcDispatch::Lifecycle);
         }
     private:
         TerminalWorker &owner_;

@@ -1,6 +1,8 @@
 #include "cspark/transport/rpc_trace.hpp"
 #include "grpc_detail.hpp"
 #include "cspark/transport/client.hpp"
+#include <list>
+#include <unordered_map>
 
 namespace cspark::transport_detail {
 namespace {
@@ -38,7 +40,7 @@ std::atomic<size_t> &cache_capacity() {
 }
 struct Entry {
     std::shared_ptr<grpc::Channel> channel;
-    std::chrono::steady_clock::time_point used;
+    std::list<std::string>::iterator recency;
 };
 }
 std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
@@ -57,20 +59,19 @@ std::shared_ptr<void> admit_rpc(const Endpoint &endpoint, RpcClass kind) {
 void check_rpc_status(const grpc::Status &status) { check_status(status, true); }
 std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, bool lifecycle) {
     static std::mutex mutex;
-    static std::map<std::string, Entry> channels;
+    static std::list<std::string> recency; // Oldest first, newest last.
+    static std::unordered_map<std::string, Entry> channels;
     std::lock_guard<std::mutex> lock(mutex);
     const auto key = endpoint.str() + (data ? "/data" : lifecycle ? "/lifecycle" : "/control");
     auto found = channels.find(key);
     if (found != channels.end()) {
-        found->second.used = std::chrono::steady_clock::now();
+        recency.splice(recency.end(), recency, found->second.recency);
         return found->second.channel;
     }
     // Eviction drops only the cache reference: active calls retain their stub.
     while (channels.size() >= cache_capacity().load()) {
-        auto oldest = std::min_element(channels.begin(), channels.end(), [](const auto &a, const auto &b) {
-            return a.second.used < b.second.used;
-        });
-            channels.erase(oldest);
+        channels.erase(recency.front());
+        recency.pop_front();
     }
     grpc::ChannelArguments arguments;
     arguments.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
@@ -81,7 +82,13 @@ std::shared_ptr<grpc::Channel> channel_for(const Endpoint &endpoint, bool data, 
     arguments.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 100);
     arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 1000);
     auto channel = traced_channel(endpoint.str(), grpc::InsecureChannelCredentials(), arguments);
-    channels.emplace(key, Entry{channel, std::chrono::steady_clock::now()});
+    recency.push_back(key);
+    try {
+        channels.emplace(key, Entry{channel, std::prev(recency.end())});
+    } catch (...) {
+        recency.pop_back();
+        throw;
+    }
     return channel;
 }
 std::shared_ptr<wire::Transport::Stub> stub_for(const Endpoint &endpoint, bool data) {

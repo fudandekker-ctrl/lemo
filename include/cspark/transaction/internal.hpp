@@ -22,13 +22,26 @@ class InternalTransaction {
 public:
     InternalTransaction(CatalogClient &, std::filesystem::path warehouse);
     void prepare(const InternalWrite &);
+    // Publication entry: failed prepare/seal requests durable abandonment; never wraps commit.
+    void prepare_for_commit(const InternalWrite &);
     void seal(const std::string &operation);
     CatalogSnapshot commit(const std::string &operation);
     std::optional<WriteState> status(const std::string &operation);
     void abort(const std::string &operation);
     uint64_t reclaim(const std::string &operation);
 private:
+    void prepare_impl(const InternalWrite &, bool abandon_failure);
     CatalogClient &catalog_;
     std::filesystem::path warehouse_;
+};
+// One host per warehouse; only explicit durable abandonment requests are scanned.
+class InternalTransactionCleanup {
+public:
+    InternalTransactionCleanup(Endpoint, std::filesystem::path warehouse);
+    ~InternalTransactionCleanup();
+    void wake();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 } // namespace cspark

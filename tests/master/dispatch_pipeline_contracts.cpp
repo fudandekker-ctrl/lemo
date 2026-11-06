@@ -1,4 +1,6 @@
 #include "control_fixture.hpp"
+#include "cspark/master/registry.hpp"
+#include "cspark/common/cancellation.hpp"
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -211,4 +213,102 @@ void cancelled_pipeline_preparation() {
     check(draining,"detach did not drain accepted producer");
     check(!reserved && !replies->sends && query->poll().empty(),"cancelled preparation reserved, sent or selected work");
     std::cout << "PASS pipeline cancellation: producer drained without reservation or late submission\n";
+}
+
+void target_binding_reservation_contract() {
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        WorkerInventory inventory;
+        inventory.worker_id="binding-worker";inventory.duckdb_version="v2.0.0";
+        inventory.hash_semantics="duckdb_hash_2_0_0";inventory.slots=1;
+        ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;});
+        registry.register_worker(inventory.worker_id,"binding-instance",{"logical-binding-worker",1});
+        auto resources=registry.scheduling();
+        const auto worker=resources.discover().at(0);
+        TaskSchedulerImpl owner;AsyncGate validation;
+        std::atomic<bool> cancelled{false};
+        std::atomic<unsigned> main_sends{0},peer_sends{0};
+        class BindingBackend final : public AsyncBackend {
+            std::atomic<unsigned> &sends_;
+        public:
+            BindingBackend(const SchedulingWorker &worker,std::atomic<unsigned> &sends):sends_(sends) {
+                nodes={SchedulingNode{worker.endpoint,worker.incarnation,true,1,worker.registration}};
+            }
+            void submit(size_t,const RemoteTask &) override {++sends_;}
+        };
+        const auto callbacks=[&](bool main) {
+            NetworkSchedulingCallbacks hooks;
+            hooks.check_cancelled=[&,main]{if(main && cancelled)throw Cancelled();};
+            hooks.submit_fenced=[](const auto &send){send();};
+            hooks.acquire_dispatch=[]{return std::make_shared<int>(1);};
+            hooks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
+            hooks.validate_worker=[&,main](const auto &,const auto &) {
+                if(!main)return;
+                validation.wait();
+                if(cancelled)throw Cancelled();
+                if(scenario==1)throw WorkerCapabilityError("binding capability rejected");
+            };
+            hooks.event=[](const auto &){};
+            hooks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+            hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+            return hooks;
+        };
+        auto main=owner.create_query("binding-main",{},resources,callbacks(true),std::make_unique<BindingBackend>(worker,main_sends));
+        struct Release {AsyncGate &gate;~Release(){gate.open();}} release{validation};
+        const auto wait=[](const auto &predicate) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!predicate()) {
+                check(std::chrono::steady_clock::now()<deadline,"target binding observation deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        main->initialize();main->submit_tasks({1,1},{simulated_task("binding-main",1,0)});
+        wait([&]{return validation.entered.load();});
+        auto peer=owner.create_query("binding-peer",{},resources,callbacks(false),std::make_unique<BindingBackend>(worker,peer_sends));
+        peer->initialize();peer->submit_tasks({1,1},{simulated_task("binding-peer",1,0)});
+        wait([&]{return owner.diagnostics().find("query \"binding-peer\" unprepared=0 preparing=0 ready=1")!=std::string::npos;});
+        const auto member=registry.members().at(0);
+        check(member.reserved==1 && member.occupied==1 && member.inventory.active_attempts.empty() && !main_sends && !peer_sends,
+            "slow target validation did not retain the sole slot before Submit");
+        check(owner.diagnostics().find(" sends=1 sends_limit=")!=std::string::npos,
+            "slow target validation did not retain its send credit");
+        uint32_t before_close_reserved=0;
+        const auto close_main=[&] {
+            main->detach();
+            before_close_reserved=registry.members().at(0).reserved;
+            check(main->close_query(worker),"binding query close was not confirmed");
+            resources.finish_query(worker,"binding-main",true);
+        };
+        if(scenario==2) {
+            cancelled=true;main->abandon(true);
+            auto detached=std::async(std::launch::async,[&]{main->detach();});
+            const bool draining=detached.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready;
+            const bool retained=registry.members().at(0).reserved==1;
+            validation.open();detached.get();
+            check(retained && draining && !main_sends,"cancelled target validation was not drained or sent late");
+            close_main();
+        } else validation.open();
+        bool main_done=scenario==2,peer_done=false,rejected=false;
+        wait([&] {
+            if(!main_done)try {
+                for(const auto &event:main->poll()) {
+                    check(event.kind==TaskSetEventKind::Completed,"binding query failed unexpectedly");main_done=true;
+                }
+            } catch(const std::exception &error) {
+                check(scenario==1 && std::string(error.what()).find("binding capability rejected")!=std::string::npos,
+                    "target validation lost its capability error");
+                rejected=true;main_done=true;close_main();
+            }
+            if(!peer_done)for(const auto &event:peer->poll()) {
+                check(event.kind==TaskSetEventKind::Completed,"peer failed after binding released capacity");peer_done=true;
+            }
+            return main_done && peer_done;
+        });
+        main->detach();peer->detach();
+        check(main_sends==(scenario==0?1u:0u) && peer_sends==1 && rejected==(scenario==1),
+            "target binding changed send/rejection outcomes");
+        const auto released=registry.members().at(0);
+        check(!released.reserved && !released.occupied,"target binding leaked Registry capacity");
+        std::cout<<"TARGET_BINDING scenario="<<scenario<<" held_reserved=1 held_occupied=1 held_sends=1 inventory_active=0 peer_ready=1 main_submits="
+            <<main_sends<<" peer_submits="<<peer_sends<<" before_close_reserved="<<before_close_reserved<<" final_reserved="<<released.reserved<<'\n';
+    }
 }

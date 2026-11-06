@@ -25,6 +25,11 @@ public:
         uint32_t tries = 0, failures = 0;
         size_t node = 0, history_index = 0;
         bool active = false, submitted = false, cancel_sent = false;
+        // A definite no-admission reply may rebind this still-unexecuted
+        // Attempt; its original admission deadline and retry budget remain.
+        bool reselecting = false;
+        std::optional<SchedulingWorker> rejected_worker;
+        std::shared_ptr<const RemoteTask> admission_template;
         bool submission_started = false; // true until a definite no-admission reply
         std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();

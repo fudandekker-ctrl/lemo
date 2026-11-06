@@ -1,0 +1,109 @@
+--- /dev/null
++++ b/extension/parquet/include/parquet_diagnostic.hpp
+@@ -0,0 +1,33 @@
++#pragma once
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <cstdio>
++#include <sstream>
++#include <ctime>
++namespace duckdb {
++struct ParquetDiagnostic {
++    const bool enabled=[] {const auto v=std::getenv("CSPARK_QUERY_TRACE");return v && std::strcmp(v,"1")==0;}();
++    std::atomic<uint64_t> buffer_ns{0}, prepare_ns{0}, prepare_cpu_ns{0}, flush_ns{0}, flush_lock_ns{0}, compress_ns{0};
++    static uint64_t Now() {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
++    static uint64_t Cpu() {struct timespec ts{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0?uint64_t(ts.tv_sec)*1000000000ULL+ts.tv_nsec:0;}
++    void Emit(const std::string &path) {
++        if(!enabled)return;
++        std::ostringstream out;out << "{\"event\":\"parquet_internal_timing\",\"output_path\":\"";
++        for(unsigned char c:path){if(c=='"'||c=='\\')out<<'\\';if(c<32){const char hex[]="0123456789abcdef";out<<"\\u00"<<hex[c>>4]<<hex[c&15];}else out<<c;}
++        out << "\",\"buffer_ns\":" << buffer_ns.load() << ",\"prepare_ns\":" << prepare_ns.load()
++            << ",\"prepare_cpu_ns\":" << prepare_cpu_ns.load() << ",\"flush_ns\":" << flush_ns.load()
++            << ",\"flush_lock_ns\":" << flush_lock_ns.load() << ",\"compress_ns\":" << compress_ns.load() << "}";
++        const auto line=out.str();std::fprintf(stderr,"%s\n",line.c_str());
++    }
++};
++struct ParquetDiagnosticTimer {
++    ParquetDiagnostic &trace;std::atomic<uint64_t> &counter;std::atomic<uint64_t> *cpu;
++    uint64_t start=0,cpu_start=0;
++    ParquetDiagnosticTimer(ParquetDiagnostic &t,std::atomic<uint64_t> &c,std::atomic<uint64_t> *p=nullptr):trace(t),counter(c),cpu(p) {
++        if(trace.enabled){start=ParquetDiagnostic::Now();if(cpu)cpu_start=ParquetDiagnostic::Cpu();}
++    }
++    ~ParquetDiagnosticTimer(){if(trace.enabled){counter.fetch_add(ParquetDiagnostic::Now()-start,std::memory_order_relaxed);if(cpu)cpu->fetch_add(ParquetDiagnostic::Cpu()-cpu_start,std::memory_order_relaxed);}}
++};
++}
+--- a/extension/parquet/include/parquet_writer.hpp
++++ b/extension/parquet/include/parquet_writer.hpp
+@@ -9,6 +9,7 @@
+ #pragma once
+ 
+ #include <stdint.h>
++#include "parquet_diagnostic.hpp"
+ #include <atomic>
+ #include <memory>
+ #include <mutex>
+@@ -191,6 +192,7 @@
+ 
+ class ParquetWriter {
+ public:
++	ParquetDiagnostic diagnostic;
+ 	ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWriterOptions &&options,
+ 	              const vector<pair<string, string>> &kv_metadata);
+ 	~ParquetWriter();
+--- a/extension/parquet/parquet_extension.cpp
++++ b/extension/parquet/parquet_extension.cpp
+@@ -443,7 +443,10 @@
+ 	auto &local_state = lstate.Cast<ParquetWriteLocalState>();
+ 
+ 	// append data to the local (buffered) chunk collection
+-	local_state.buffer.Append(local_state.append_state, input);
++	{
++		ParquetDiagnosticTimer timer(global_state.writer->diagnostic, global_state.writer->diagnostic.buffer_ns);
++		local_state.buffer.Append(local_state.append_state, input);
++	}
+ 
+ 	if (local_state.buffer.Count() >= bind_data.row_group_size ||
+ 	    local_state.buffer.SizeInBytes() >= bind_data.row_group_size_bytes) {
+--- a/extension/parquet/parquet_writer.cpp
++++ b/extension/parquet/parquet_writer.cpp
+@@ -707,6 +707,7 @@
+ 
+ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRowGroup &result,
+                                     unique_ptr<ParquetWriteTransformData> &transform_data) {
++	ParquetDiagnosticTimer timer(diagnostic, diagnostic.prepare_ns, &diagnostic.prepare_cpu_ns);
+ 	AnalyzeSchema(raw_buffer, column_writers);
+ 
+ 	bool requires_transform = false;
+@@ -845,9 +846,12 @@
+ }
+ 
+ void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
++	ParquetDiagnosticTimer timer(diagnostic, diagnostic.flush_ns);
+ 	auto batch_guard = writer->StartBatch();
+ 	{
++		const auto lock_begin=diagnostic.enabled?ParquetDiagnostic::Now():0;
+ 		lock_guard<mutex> glock(lock);
++		if(diagnostic.enabled)diagnostic.flush_lock_ns.fetch_add(ParquetDiagnostic::Now()-lock_begin,std::memory_order_relaxed);
+ 		auto &row_group = prepared.row_group;
+ 		auto &states = prepared.states;
+ 		if (states.empty()) {
+@@ -1497,6 +1501,7 @@
+ 	// flush to disk
+ 	writer->Close();
+ 	writer.reset();
++	diagnostic.Emit(options.file_name);
+ }
+ 
+ GeoParquetFileMetadata &ParquetWriter::GetGeoParquetData() {
+--- a/extension/parquet/column_writer.cpp
++++ b/extension/parquet/column_writer.cpp
+@@ -171,6 +171,7 @@
+ 
+ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
+                                 AllocatedData &compressed_buf) {
++	ParquetDiagnosticTimer timer(writer.diagnostic, writer.diagnostic.compress_ns);
+ 	switch (writer.GetCodec()) {
+ 	case CompressionCodec::UNCOMPRESSED:
+ 		compressed_size = temp_writer.GetPosition();

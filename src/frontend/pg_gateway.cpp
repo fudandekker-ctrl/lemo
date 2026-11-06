@@ -169,7 +169,7 @@ struct Session {
         if(auto *relations=bound_relations(plan))for(auto &r:*relations)bind(r.table,r.definition.schema,r.definition.snapshot);
         if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
     }
-    QueryStatus status() {
+    QueryStatus status(bool wait_terminal=false) {
         // QueryStatus is an idempotent observation/renewal of this identity.
         // A missed response says nothing about the remote execution outcome.
         // Bound consecutive communication failure independently of SQL runtime;
@@ -184,7 +184,7 @@ struct Session {
             if(remaining<=0)throw NetworkError("QueryStatus unavailable for 10000ms; execution status unknown; last transport error: "+last_transport_error);
             try {
                 ClusterClient probe(client.endpoint(),static_cast<int>(std::min<int64_t>(client.timeout_ms(),remaining)));
-                auto s=probe.query_status(id);
+                auto s=wait_terminal?probe.wait_query(id,static_cast<uint32_t>(std::min(1000,std::max(1,probe.timeout_ms()/2)))):probe.query_status(id);
                 require(s.id==id,"query status identity");
                 if(s.state=="failed" || s.state=="cancelled")
                     throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);
@@ -217,7 +217,7 @@ struct Session {
         }
         {
 
-            for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
+            while(status(true).state!="succeeded") {}
         }
         if(statement.insert_target){
             auto result=call([&]{return client.write_result(id);});

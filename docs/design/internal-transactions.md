@@ -60,7 +60,7 @@ overwrite 和 create 继续严格 OCC。append 只对 Catalog 明确返回的 he
 
 每次 seal/commit 最多进行 8 次自动刷新；commit 使用 10ms 起、320ms 封顶的指数退避。一个 operation 最多持久化 64 个刷新轮次，耗尽后保留 Prepared，返回冲突供人工确认/放弃。prepare 对尚未登记就已过期的 append 基准也允许一轮刷新。所有候选仍受完整文件集合/引用/元信息大小上限约束；超过上限明确失败，不无限重试。
 
-任何网络、存储错误或提交结果未知都不触发换轮、自动放弃或删除；重新使用原 operation 查询/重放，先确认回执和当前 payload，再继续。仅 head CAS 冲突可刷新，Schema、身份、引用、数据校验及其他冲突不能借刷新绕过。status/abort/reclaim 只解析当前候选，不应用未完成的后继切换。已终止请求不能因后继日志复活。
+手工事务 API 的网络、存储错误，以及生产入口进入 commit 后的结果未知，都不触发换轮、自动放弃或删除；生产提交前失败的放弃收尾另见[交接合同](#write-preseal-ownership)。重新使用原 operation 查询/重放，先确认回执和当前 payload，再继续。仅 head CAS 冲突可刷新，Schema、身份、引用、数据校验及其他冲突不能借刷新绕过。status/abort/reclaim 只解析当前候选，不应用未完成的后继切换。已终止请求不能因后继日志复活。
 
 ## 计算交接与业务可见性的边界
 
@@ -89,7 +89,7 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 先从 Catalog 固定一个 revision，校验自有元信息中的 table ID、名称、revision 和 Schema，再交给计算层精确文件集合与 SourceSnapshot。历史快照永久保留；overwrite 不删除旧文件，故固定读者不需要额外租约才能保住本期拥有的历史文件。外部人为修改/删除 warehouse 不在保证范围。
 
-不做已提交快照过期、数据 GC 或全仓库 orphan 扫描。显式 reclaim 只接受已确认 Aborted 的操作，使用 Catalog 既有引用索引和永久围栏，再核对操作目录、文件大小及 SHA-256 后删除获确认的文件。日志、锁、未确认预留及 staging 保留。已提交、未知或被历史快照引用的对象不能删除。数据不立即自动回收是有意的保守边界，不声明空间自动收敛。
+不做已提交快照过期、数据 GC 或全仓库 orphan 扫描。显式 reclaim 只接受已确认 Aborted 的操作，使用 Catalog 既有引用索引和永久围栏，再核对操作目录、文件大小及 SHA-256 后删除获确认的文件。日志、锁、未确认预留及 staging 保留。已提交、未知或被历史快照引用的对象不能删除。生产提交前失败已持久登记放弃请求时，由[事务后台收尾](#write-preseal-ownership)确认 Aborted 后调用同一 reclaim；其余对象不自动回收，不声明全仓库空间自动收敛。
 
 ## 当前边界
 
@@ -110,10 +110,17 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 <a id="write-preseal-ownership"></a>
 ### 封存前数据接管与失败收尾
 
-- 分类：静态风险；状态：待核实；主 owner：内部事务，计算层只承担既有选中输出交接。 在 `4bada02f` 再次静态核对 `prepare/seal_locked` 与交接入口，未运行崩溃/清理测试；不改变前述条件风险的分类。
-- 触发与依据：`prepare` 持久化 operation 和临时源路径，`seal_locked` 才逐文件发布事务拥有的数据。两者之间崩溃或 seal 部分失败时，若未复制的源随查询/旧会话清理而消失，Prepared 操作可能无法继续完成。
-- 现有保护与边界：已发布持久副本可在恢复时复用；缺少副本和原输入时明确拒绝，不重跑计算。已提交数据受原持久回执及引用保护，尚未确认本项导致已提交数据损坏。已补核正常Query release和消费过期的目录清理路径；其余调用方与崩溃交错未穷尽，不能写成必现泄漏或损坏。
-- 交接补证（`f44d239b`，E3局部静态核查）：`Coordinator::finish_table` 将选中输出复制到查询目录的 `table-output`，仅设置进程内交接标记；`cluster.cpp` 的写入 publication 回调顺序调用 `tx.prepare→tx.seal→tx.commit`，异常按原 operation 报未确认。`QueryService::release` 在执行终态后删除 `root/query_id`，消费过期也走该释放路径。因此 seal 在全部持久副本形成前失败、且随后发生 Query release/过期清理时，未复制源有具体的删除路径；不是仅凭崩溃推测源会丢失。原 operation、已确认持久副本及 Catalog 证据不由该目录清理删除。
-- 性质与影响：生命周期设计/实现归因仍待讨论，影响为恢复可用性；若未复制源被清理导致该次操作无法 resume，条件影响可按 S2 评估，实际频率及规模待定。未确认已提交数据损坏或重复写入，不评为 S0/S1 数据损失。
-- 反证与证据界限：`InternalTransaction::commit` 优先查询原 operation 的持久提交回执，只有明确版本冲突才做有限 append refresh；`reclaim` 要求确认 Aborted 并核对所属目录和指纹。`tests/transaction/internal_test.cpp` 有 prepare后删除源、commit拒绝再abort的断言，以及prepare-only不被当作已发布回收的断言；本次只读，未运行。尚未核对全部Catalog底层原子性、真实RPC丢回复交错或跨进程清理实验，E3不标为全面完成。
-- 最小下一步与验证：核对临时源清理和恢复调用链，再确定事务接管时点、无法继续时的确认/放弃/回收责任；覆盖 prepare 后退出、部分复制失败、原源缺失和显式放弃。不能通过无限保留计算会话解决，也不能将提交未知当作可回滚。
+生产 INSERT 在提交前调用 `InternalTransaction::prepare_for_commit`，内部仍依次 prepare、seal，不提前改变数据接管点。prepare 固定 operation 与原请求并登记 Prepared；seal 逐文件发布、核验持久副本，最后封存完整引用。`Coordinator::finish_table` 的 `table-output` 仍在查询目录内，QueryService release 可以删除未完成接管的源，因此 Prepared 本身不保证脱离原源继续恢复。
+
+失败与收尾的边界如下：
+
+- 只有原请求日志已匹配并持久化之后，prepare 的登记/刷新失败或 seal 失败才写入持久的 `abandon.txt`。身份、Schema 等先验校验失败不允许放弃同 ID 下的其他请求。该文件是收尾请求，不是事务终态权威；持久化失败记录 `abandon_request_unconfirmed`，不能声称已安排可靠收尾。
+- 提交开始后的异常不登记放弃请求。原身份的 commit/回执确认规则不变；网络错误保留结果未知，不因 SQL 失败、超时、Query 清理或 master 重启自动 abort 未标记的 Prepared。
+- 配置内部表的 master 拥有一个事务侧后台收尾器，失败触发唤醒，启动立即扫描，并定期检查 warehouse 中的持久请求。后台先通过原 Catalog 接口确认 Aborted，再调用原 reclaim；网络、校验或删除失败保留请求供后续重试，只有回收完成后删除请求并同步目录。已提交状态直接撤销收尾请求，不回收任何已提交文件。并发提交与 abort 仍由 Catalog 的原子终态裁决。
+- SQL 失败路径只登记请求并唤醒，不同步删除文件。事务侧承担确认、文件回收及重试，QueryService 不等待收尾完成，也不延长查询目录保留。退出时收尾器停止并 join；尚未完成的持久请求由下一次启动接续。
+
+这是“失败选择放弃”的策略：一旦 Catalog 确认 Aborted，原操作永久不能续作，即使原源后来恢复。手工 `prepare/seal/commit` API 保持显式恢复语义；没有失败标记的旧 Prepared、进程在登记失败前退出、或持久化请求本身失败，不属于自动放弃集合，仍须按原身份查证/恢复/显式放弃。没有新增 Prepared 无源续作保证、全目录超时 GC 或 master 查询恢复机制。
+
+`internal_transaction` 使用真实 Catalog RPC、内部事务和 Parquet 验证 prepare-only/部分 seal 与源保留/清理四种交错：首副本完成后第二源不可读使 seal 失败；保留所需源可续作，源清理后明确拒绝且表头不变；只有 Aborted 才回收，成功提交的旧回执不依赖源存活。自动收尾场景覆盖后台启动前落盘、真实回收校验失败保留责任、其他操作继续、无唤醒的周期重试、请求身份拒绝、日志落盘后的 prepare 冲突、已提交回执优先于迟到收尾请求，以及 commit 网络异常不登记放弃和重新启动不误清理。源目录删除模拟 Query release 的物理效果，重建的是事务对象/收尾宿主，未模拟进程断电、真实 QueryService 清理交错或已提交成功回复丢失；不据此承诺任意存储下的固定退出时延。正式 PG 内部写入入口由 `pg_internal` 承接。
+
+对照固定 Apache Iceberg **1.10.0** 的 `SnapshotProducer.commit/cleanAll` 与 `TestFastAppend.testFailure`：明确可清理失败与 `CommitStateUnknownException` 分开，未知提交不直接清理。采用失败分类与所有权清理约束；其 manifest 清理不直接替代本项目的 Catalog abort、引用和文件围栏，持久失败请求及后台收尾是本地 warehouse 适配。已读取上述源码及测试，未运行上游套件。

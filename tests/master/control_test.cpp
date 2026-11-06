@@ -4,6 +4,7 @@
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/registry.hpp"
 #include "cspark/master/dag_scheduler.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "cspark/master/scheduling.hpp"
@@ -1236,8 +1237,8 @@ void registered_capability_submission(const fs::path &root) {
 void coordinator_dispatch(const fs::path &root) {
     fs::create_directories(root);
     AsyncGate gate;
-    std::atomic<unsigned> sends{0}, reservations{0}, maximum{0}, releases{0};
-    std::set<std::string> held;
+    std::atomic<unsigned> sends{0}, reservations{0}, maximum{0}, releases{0}, entered_releases{0};
+    std::set<std::string> held,entered;
     std::mutex ledger;
     NetworkServer worker({"127.0.0.1", 0}, "127.0.0.1", root / "worker");
     NativeWorkerFixture rpc_fixture(worker,[&](uint8_t command, const std::string &payload) -> RpcResponse {
@@ -1246,6 +1247,7 @@ void coordinator_dispatch(const fs::path &root) {
             in >> std::quoted(incarnation); std::getline(in, separator);
             const auto task = decode_remote_task({std::istreambuf_iterator<char>(in), {}});
             check(incarnation == worker.incarnation() && !task.spec.identity.query_id.empty(), "invalid real dispatch request");
+            {std::lock_guard<std::mutex> lock(ledger);entered.insert(remote_task_key(task.spec.identity));}
             ++sends; gate.wait(); return {0, "accepted"};
         }
         if (command == worker_rpc::status_command) return {0, "running 1 \"\" \"\""};
@@ -1265,7 +1267,9 @@ void coordinator_dispatch(const fs::path &root) {
         maximum = std::max(maximum.load(), reservations.load()); return true;
     };
     hooks.release = [&](const auto &, const TaskIdentity &id) {
-        std::lock_guard<std::mutex> lock(ledger); held.erase(remote_task_key(id)); ++releases;
+        std::lock_guard<std::mutex> lock(ledger);
+        if(entered.count(remote_task_key(id)))++entered_releases;
+        held.erase(remote_task_key(id)); ++releases;
     };
     hooks.accept = [](const auto &, const auto &publish) { publish(); return true; };
     hooks.finish_query = [&](const auto &, const auto &, bool closed) {
@@ -1285,7 +1289,16 @@ void coordinator_dispatch(const fs::path &root) {
         try { coordinator.execute(plan); return false; } catch (const Cancelled &) { return true; }
     });
     std::future<bool> first_cancel, second_cancel;
-    struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
+    struct Release {
+        AsyncGate &gate;NetworkCoordinator &coordinator;std::future<bool> &execution;
+        ~Release() {
+            gate.open();
+            // On an assertion failure the fake Worker reports running forever.
+            // Cancel before the future destructor joins so the original error
+            // reaches the test report instead of being hidden by a timeout.
+            if(execution.valid())try {coordinator.request_cancel();}catch(...){}
+        }
+    } release{gate,coordinator,execution};
     const auto wait = [](const auto &predicate) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!predicate()) {
@@ -1308,7 +1321,12 @@ void coordinator_dispatch(const fs::path &root) {
     auto peer = owner->create_query("dispatch-peer", {}, {},cspark::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
     peer->initialize(); peer->submit_tasks({1, 1}, {simulated_task("dispatch-peer", 1, 0)});
     wait([&] { return selected.load(); }); peer->detach();
-    check(sends == 2 && maximum <= 2 && releases == 0, "blocked dispatch exceeded local permits or released remote occupancy");
+    std::cerr<<"dispatch observed sends="<<sends<<" maximum="<<maximum<<" releases="<<releases<<" entered_releases="<<entered_releases<<'\n';
+    // A definite pre-admission Busy can release a reservation before its RPC
+    // enters this fixture. Once entered, occupancy is possible until close;
+    // neither cancellation nor queued work may release those reservations.
+    check(sends == 2 && maximum <= 2 && entered_releases == 0,
+        "blocked dispatch exceeded local permits or released possible remote occupancy");
     first_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
     second_cancel = std::async(std::launch::async, [&] { return coordinator.request_cancel(); });
     check(first_cancel.wait_for(std::chrono::milliseconds(30)) == std::future_status::timeout &&
@@ -1316,7 +1334,8 @@ void coordinator_dispatch(const fs::path &root) {
         "Coordinator cancellation returned before admitted RPCs finished");
     gate.open();
     check(first_cancel.get() && second_cancel.get() && execution.get(), "Coordinator lost cancellation outcome");
-    check(sends == 2 && maximum <= 2 && releases == 0, "cancellation launched queued work or released unknown attempts");
+    check(sends == 2 && maximum <= 2 && entered_releases == 0,
+        "cancellation launched queued work or released unknown attempts");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(), "confirmed query close failed to reconcile occupancy"); }
 }
 // Exercise the actual Coordinator callback composition, rather than opting in
@@ -1766,6 +1785,59 @@ void detached_readiness(const fs::path &root) {
     check(pending == 0, "detached live context retained FIFO readiness");
     query->detach();
     rejects([&] { query->submit_tasks({2, 1}, {simulated_task("detach-ready", 2, 0)}); });
+}
+void query_lock_progress() {
+    std::atomic<unsigned> older_sends{0},younger_sends{0};
+    WorkerInventory inventory;
+    inventory.worker_id="lock-worker";inventory.duckdb_version="v2.0.0";
+    inventory.hash_semantics="duckdb_hash_2_0_0";inventory.slots=1;
+    ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;});
+    registry.register_worker(inventory.worker_id,"instance",{"127.0.0.1",1});
+    auto resources=registry.scheduling();const auto worker=resources.discover().at(0);
+    FifoTaskQueue fifo;TaskSchedulerImpl owner;
+    class CountingBackend final : public AsyncBackend {
+        std::atomic<unsigned> &sends_;
+    public:
+        CountingBackend(const SchedulingWorker &worker,std::atomic<unsigned> &sends):sends_(sends) {
+            nodes={SchedulingNode{worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,
+                true,false,worker.task_status_updates,worker.task_protocol,worker.worker_id,worker.scan_preparation_protocol}};
+        }
+        void submit(size_t,const RemoteTask &) override {++sends_;}
+    };
+    const auto create=[&](const std::string &id,std::atomic<unsigned> &sends) {
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &send){send();};
+        callbacks.event=[](const auto &){};
+        callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+        callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+        return owner.create_query(id,{},fifo.scheduling(fifo.admit(id),resources),cspark::test::with_dispatch(callbacks),
+            std::make_unique<CountingBackend>(worker,sends));
+    };
+    const auto complete=[](const std::shared_ptr<TaskSchedulerQuery> &query) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            for(const auto &event:query->poll()) {
+                check(event.kind==TaskSetEventKind::Completed,"query lock fixture failed");return;
+            }
+            check(std::chrono::steady_clock::now()<deadline,"query did not progress across state lock contention");
+        }
+    };
+    auto older=create("lock-older",older_sends);
+    auto held=older->lock_state();older->initialize();
+    older->submit_tasks({1,1},{simulated_task("lock-older",1,0)});
+    auto younger=create("lock-younger",younger_sends);younger->initialize();
+    younger->submit_tasks({1,1},{simulated_task("lock-younger",1,0)});
+    complete(younger);
+    check(!older_sends && younger_sends==1,"busy older query blocked its younger peer or dispatched under the held state lock");
+    const auto peer_done=registry.members().at(0);
+    check(!peer_done.reserved && !peer_done.occupied,"completed peer retained the sole Worker slot");
+    held.unlock();complete(older);
+    older->detach();younger->detach();
+    const auto finished=registry.members().at(0);
+    check(older_sends==1 && younger_sends==1 && !finished.reserved && !finished.occupied,
+        "unlocked older query failed to progress or leaked Registry capacity");
+    std::cout<<"QUERY_LOCK_PROGRESS older_submits_while_locked=0 younger_completions_while_locked=1 older_completions_after_unlock=1 final_reserved="
+        <<finished.reserved<<" final_occupied="<<finished.occupied<<'\n';
 }
 void taskset_offers(const fs::path &root) {
     // Register the younger context first, submit Stage 9 before Stage 2, and
@@ -2328,14 +2400,73 @@ void detached_status_progress() {
         "detached I/O blocked status delivery, sibling progress, or callback fencing");
     first->detach();second->detach();
 }
+
+void busy_admission_rpc(const fs::path &root) {
+    NetworkServer first({"127.0.0.1",0},"127.0.0.1",root/"a"),second({"127.0.0.1",0},"127.0.0.1",root/"b");
+    std::atomic<unsigned> rejected{0},accepted{0},released{0};
+    const auto task=simulated_task("busy-rpc",1,0);
+    NativeWorkerFixture a(first,[&](uint8_t command,const std::string &) -> RpcResponse {
+        if(command==worker_rpc::submit_command){++rejected;return {3,"test definite Busy"};}
+        return {1,"unexpected first Worker command"};
+    });
+    NativeWorkerFixture b(second,[&](uint8_t command,const std::string &payload) -> RpcResponse {
+        if(command==worker_rpc::submit_command) {
+            std::istringstream input(payload);std::string incarnation;input>>std::quoted(incarnation)>>std::ws;
+            const auto received=decode_remote_task(std::string(std::istreambuf_iterator<char>(input),{}));
+            check(received.spec.identity==task.spec.identity && received.registration=="rpc-b","RPC re-selection changed pending identity/session");
+            ++accepted;return {0,"accepted"};
+        }
+        if(command==worker_rpc::status_command) {
+            ResultManifest result{task.spec.identity,{{0,fs::path("/objects")/(remote_task_key(task.spec.identity)+"-port-0-part-0"),1,100}}};
+            std::ostringstream output;output<<"succeeded 1 "<<std::quoted("")<<' '<<std::quoted(encode_result_manifest(result));return {0,output.str()};
+        }
+        return {1,"unexpected second Worker command"};
+    });
+    first.start();second.start();
+    std::vector<SchedulingWorker> workers{{first.endpoint(),first.incarnation(),"rpc-a",1,false,WorkerInventory{}.task_protocol},
+        {second.endpoint(),second.incarnation(),"rpc-b",1,false,WorkerInventory{}.task_protocol}};
+    std::mutex mutex;std::map<std::string,std::string> ledger;
+    SchedulingHooks resources;resources.resource_domain=&ledger;
+    resources.discover=[&]{return workers;};resources.valid=[](const auto &){return true;};
+    resources.accept=[](const auto &,const auto &apply){apply();return true;};resources.finish_query=[](const auto &,const auto &,bool){};
+    resources.reserve=[&](const auto &worker,const auto &identity) {
+        std::lock_guard<std::mutex> lock(mutex);return ledger.emplace(remote_task_key(identity),worker.endpoint.str()).second;
+    };
+    resources.release=[&](const auto &worker,const auto &identity) {
+        std::lock_guard<std::mutex> lock(mutex);auto found=ledger.find(remote_task_key(identity));
+        check(found!=ledger.end() && found->second==worker.endpoint.str(),"RPC release lost exact binding");
+        ledger.erase(found);++released;
+    };
+    resources.offers=[&] {
+        std::lock_guard<std::mutex> lock(mutex);std::vector<SchedulingCandidate> offers;
+        for(const auto &worker:workers) {
+            uint32_t occupied=0;for(const auto &entry:ledger)if(entry.second==worker.endpoint.str())++occupied;
+            offers.push_back({worker,true,occupied});
+        }
+        return offers;
+    };
+    NetworkSchedulingCallbacks callbacks;callbacks.check_cancelled=[]{};
+    callbacks.submit_fenced=[](const auto &send){send();};callbacks.acquire_dispatch=[] {return std::make_shared<int>(1);};
+    callbacks.prepare_task=[](RemoteTask request){return make_remote_task_snapshot(std::move(request));};callbacks.event=[](const auto &){};
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+    callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[]{}};};
+    NetworkOptions options;options.max_attempts=1;options.admission_timeout_ms=2000;
+    TaskSchedulerImpl owner;auto query=owner.create_query("busy-rpc",options,resources,callbacks);
+    query->initialize();query->submit_tasks({1,1},{task});
+    bool completed=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    while(!completed && std::chrono::steady_clock::now()<until)
+        for(const auto &event:query->poll()){check(event.kind==TaskSetEventKind::Completed,"Busy RPC query failed");completed=true;}
+    check(completed && rejected==1 && accepted==1 && released==2,"Busy RPC did not release and reselect exactly once");
+    query->detach();check(ledger.empty(),"Busy RPC reservation leaked");
+}
 #include "control_scenario_groups.hpp"
 
 int main(int argc,char **argv) {
     std::string group = "scheduling";
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
-    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline\n"; return 1; }
-    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline") {
+    else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment\n"; return 1; }
+    if (group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));

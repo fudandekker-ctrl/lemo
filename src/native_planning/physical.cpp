@@ -3206,8 +3206,13 @@ NativePhysicalBuild build_native_physical_query(const NativeQuery &query, const 
     statement->node = [&] { StartupTrace timing("master","native.build_ast");
         return native_query_detail::build_query(*state.connection, query); }();
 
+    // Preserve finite payload evaluation before optional optimizer passes can
+    // insert compressed-key projection layers between Order and its payload.
     state.logical = [&] { StartupTrace timing("master","native.logical_plan");
-        return plan_native_query(*state.connection, std::move(statement)); }();
+        return plan_native_query(*state.connection, std::move(statement),
+        [&](d::unique_ptr<d::LogicalOperator> &root, d::Binder &binder) {
+            state.defer_topn_payload(root, binder);
+        }); }();
     if (state.independent_grouping_sets) {
         StartupTrace timing("master","native.grouping_rewrite");
         state.connection->context->RunFunctionInTransaction([&] {

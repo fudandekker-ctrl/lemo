@@ -11,6 +11,12 @@
 namespace cspark {
 namespace worker_detail {struct ShuffleInputBlock; class ShuffleInputStore;}
 class NetworkServer;
+struct ShuffleReadRequest;
+struct ShuffleReadExecutionStats {
+    size_t threads=0, queued=0, running=0, capacity=0;
+    size_t batches=0, batch_share=0, owner_share=0;
+    size_t max_batch_admitted=0, max_owner_admitted=0;
+};
 enum class MaterializedShuffleMode { Direct, Consolidated };
 // Explicit Worker storage policy, independent of Exchange partition semantics.
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value);
@@ -54,7 +60,10 @@ struct ShuffleStagingReservation {
 };
 class ShuffleReadBudget {
 public:
-    explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4, uint32_t reads_per_owner = 2);
+    explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4, uint32_t reads_per_owner = 2,
+        size_t pending_reads = 256);
+    ~ShuffleReadBudget();
+    ShuffleReadExecutionStats execution_stats();
     std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
     // Prefer complete Task residency with one nonblocking admission. On miss,
     // wait only for the original bounded window; never hold a partial upgrade.
@@ -64,6 +73,13 @@ public:
     std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled);
 private:
+    friend class ShuffleReader;
+    struct Executor;
+    Executor &executor();
+    std::shared_ptr<void> execute_reads(const std::vector<ShuffleReadRequest> &requests,
+        const std::function<void()> &check_cancelled,
+        const std::function<void(uint32_t,bool)> &finished,bool retain_read);
+    std::shared_ptr<void> try_reserve_read_locked(const std::string &owner);
     std::shared_ptr<void> reserve_staging_for(uint64_t bytes, bool wait, const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read_for(std::string owner, const std::function<void()> &check_cancelled);
     std::mutex mutex_;
@@ -72,6 +88,9 @@ private:
     uint32_t read_limit_, reading_ = 0;
     uint32_t owner_limit_;
     std::map<std::string,uint32_t> owner_reads_;
+    size_t pending_reads_;
+    std::mutex executor_init_;
+    std::unique_ptr<Executor> executor_;
 };
 struct ShuffleReadRequest {
     uint32_t input;
@@ -150,9 +169,9 @@ public:
     std::shared_ptr<void> fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
         const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr,
         const std::string &expected_sha256 = {}) const;
-    // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
-    // A single request runs on the calling thread; larger batches use up to
-    // four readers. All readers join before returning/throwing; first failure retains input ID.
+    // Submit to the budget owner's shared bounded executor (Worker-wide in production).
+    // Each batch runs at most four reads; quota waits stay queued, outside readers.
+    // All admitted work drains before returning/throwing; first failure retains input ID.
     // finished(index, succeeded) can run concurrently; caller
     // synchronizes its metrics and accounts bytes only for successful files.
     void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,

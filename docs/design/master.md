@@ -129,8 +129,8 @@ Backend 的旧成员退出活跃派发后先交接一次成员失效事件，由
 | 问题或风险 | 源码事实及影响 | 后续应取得的证据 |
 |---|---|---|
 | 单点锁和剩余全表工作 | Registry 使用共享 mutex；offers 遍历成员，inventory 核对单节点的活动及预留，大量到期在锁内批量处理。版本快照只消除无变化时的重复成员重建 | 当前 gRPC 下混合心跳、资源变化、调度与批量过期时的锁等待、CPU 和控制 RPC 尾延迟 |
-| 万级端点下的 channel 复用 | channel 缓存默认 128 项；超过容量后淘汰可能导致重复建连。扩大容量后，当前淘汰用 min_element 在线性扫描期间持有全局缓存锁 | 实际访问端点数、命中/重建频率，以及不同容量下的内存、FD 和锁开销；容量值不能直接当成 socket 数 |
-| 生命周期突发处理余量 | master 放大普通控制池，但心跳/状态通知等生命周期池仍使用默认独立预算；注册核验另有限额。普通控制池容量不代表续租吞吐 | 同时恢复和状态通知突发下的限流次数、重试分布与成员误失联情况；核对 CPU、线程和队列是否足够 |
+| 万级端点下的 channel 复用 | channel 缓存默认 128 项；超过容量后淘汰可能导致重复建连。淘汰用最近使用链表定位最旧项，私有哈希索引使键查找/删除平均为O(1)、最坏为O(C)，原锁、惰性缩容及在途引用保持；局部命中计量不证明真实访问分布下的重建成本；机制与验证边界见[传输合同](../reference/protocols/transport.md) | 实际访问端点数、命中/重建频率，以及不同容量下的内存、FD 和锁开销；容量值不能直接当成 socket 数 |
+| <a id="lifecycle-burst-budget"></a>心跳处理容量与共享锁余量（保留容量验证） | Master的普通控制池为12线程/1024排队；状态通知、取消和关闭保持2线程/32排队生命周期池，`HeartbeatReport` 独立1线程/32排队，配置与固定Spark依据见[transport合同](../reference/protocols/transport.md#服务端资源与关闭)。`transport_lifecycle_burst` 在状态池2个运行/32排队时核对心跳仍可回复；独立小心跳池满时仍有界拒绝且生命周期操作可推进，停服等待已开始handler退出，已取消排队请求不执行。注册核验仍另有限额，旧 `Heartbeat` 回查仍使用普通池；不提前ACK或改变Registry校验、资源更新和续租权威 | 专用池隔离排队和执行资源，不能隔离Registry共享锁、网络或进程CPU。仍需真实报告处理时长、通知/恢复突发、队满频次和lease余量数据，再校准配额；受控handler不证明真实成员误失联已消除。未实现严格公平、物理多机或万级容量保证 |
 | 退休成员的真实持有 | 控制线程安全点只回收失效交接完成且无 Task/future 持有的节点；尚未完成的操作仍保留旧项 | 当前 gRPC 下长查询、多在途操作和反复重入的持有数量、排空时间及内存；聚焦测试不等于万机长期容量证明 |
 | 当前传输的规模证明缺口 | 历史两机 12000 模拟成员结果使用旧传输；逻辑成员测试不建立同等数量的连接，membership_wire 仅为小规模 gRPC 协议交互 | 匹配当前制品的 gRPC 分级加入、稳态、过期重入与重连风暴证据；再按实际目标补业务负载和长期观察 |
 
@@ -171,7 +171,7 @@ DAG 状态转换提供提交就绪工作和消费 TaskSet/Worker 失效事件的
 
 TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不要求拆成独立服务。常驻 master 使用一个全局任务调度宿主管理各查询的活跃任务集；查询调用者提交就绪 TaskSet、消费所属事件，不自行派发任务。TaskSet 接纳时即登记就绪资格；资源分配按查询接纳优先级、Stage ID 排序，不依赖查询上下文插入顺序或 Task 的全局入队次序。测试后端也通过同一共享宿主推进，不再提供同步调用者驱动的调度模式；不提供 master 重启后的旧查询恢复。
 
-托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按原 WorkerBusy 策略处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
+托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按[Busy 接纳策略](#busy-target-reservation)处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
 
 托管且通告主动状态能力的 Worker 在排队、运行及终态变化时唤醒注册通道，合并、批量发送带单调序号的通知，确认后才删除；发送或确认丢失时重发同一通知，不重提业务 Task。master 接收端只核对当前注册关系并交给查询调度邮箱，TaskSetManager 按完整 Attempt 身份接收，重复、迟到及已退休身份不重建状态。运行/排队期间不查询 Worker 状态；终态通知到达后，异步取一次完整结果/错误元信息并复用验收、选择及失败分类。Worker 的通知不是已选输出权威。 接收线程只写独立状态邮箱，不等待查询状态锁；按完整发送方注册身份和 Attempt 合并单调通知，每查询最多4096条，满时返回可重试 Busy，Worker 保留原批次重发。控制线程每轮至多消费256条，再按现有轮次/注册/Attempt 围栏接收，不能以邮箱身份代替有效输出验收。取消后的退休任务仍等待目标注册关系上的终态确认或原有失联/截止边界，不能因取消已发送而释放未知预留。
 
@@ -191,6 +191,8 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 
 查询调用上下文的接纳上限与 Worker 槽位分别管理。常驻入口不把固定少量同步执行线程作为整个集群的查询推进上限；调用上下文仍可以承担编译、等待事件、最终结果和表交接。现有发布与恢复格式保持，Query 终态交接见下一节。
 
+QueryService 按 FIFO 接纳查询调用上下文，同时最多保留64个；已有排队查询且上下文容量可用时连续推进。仅在没有可推进工作时按条件等待，入队、调用者退出和停服唤醒；调用者完成标志与等待谓词使用同一互斥量同步，锁外 join 后归还上下文容量。取消的排队查询跳过，不进入规划。此处采用 Spark **v4.0.1** 的 [EventLoop](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/util/EventLoop.scala) 的空队列阻塞、积压连续消费与显式停止唤醒原则；核对了 [EventLoopSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala) 的顺序投递、多线程投递及重复停止断言。保留 cspark 的有界接纳、查询调用线程和原有关闭排空，不采用上游无界队列或 JVM 线程中断；未运行上游测试。
+
 ### 异步工作与有效输出的交接
 
 后台线程只返回固定请求/Worker 身份的回复或验收候选；任务状态仍由调度所有者推进。完成通知只是唤醒，不能以通知先后替代结果就绪与身份校验。
@@ -206,7 +208,25 @@ TaskSetManager 将成功、失败、FetchFailed、取消和退役的本地 Attem
 调度状态锁、取消终态锁和 Registry 锁各保护自己的状态；不得在 master 全局控制路径等待长 RPC 或来源准备。现有注册围栏中的选中回调是短临界交接，不能随意扩展为网络/存储操作。来源持有的退出还须遵守[元信息生命周期](metadata.md#从绑定到执行的生命周期)，不由 detach 推导已经释放。
 
 <a id="432-queryservice-与-coordinator-的执行终态交接"></a>
+<a id="result-storage-modes"></a>
+### 结果存储模式与生命周期（目标设计，尚未实现）
+
+local / cluster 按数据的存储位置划分，不按 master / Worker 是否同机划分：
+
+| 模式 | 数据位置及用途 | 查询结果的目标交接 |
+|---|---|---|
+| local | 数据位于本地，作为测试模式 | 使用本地结果存储验证计算与交付行为 |
+| cluster | 数据位于远端存储，例如 HDFS；查询结果统一存放在 HDFS | Worker 将结果文件写到固定的结果存储位置，再将文件元信息交给 master |
+
+cluster 模式下，结果文件的生命周期由 master 控制，包括保留、释放、清理及失败遗留文件收尾；Worker 负责按约定位置写出结果，不以 Worker 本地结果租约作为 HDFS 文件生命周期的权威。固定位置下的路径组织、写完后的完整性/发布确认、保留期限及故障收尾细则在实现前具体设计，不在此预定新协议。
+
+这是已确定的目标职责，不是当前能力声明。现有 `QueryResultDelivery::LocalFile/RemotePartitions` 表示结果交付形态，不等同于上述数据存储模式；当前 RemotePartitions 仍依赖 Worker 结果保留和租约。以下终态交接描述当前实现；其租约成本的处理状态见[过渡实现记录](#remote-result-prepublication-rpcs)。
+
 ### QueryService 与 Coordinator 的执行终态交接
+
+查询终态等待由 QueryService 维护有界观察集合，终态快照、登记与消费续租沿原查询锁裁决；完成信号只唤醒观察者，不取得执行或输出选择权。取消观察与取消查询分别退出，断线按原身份重观察，未收到 Submit 回复时仍不能新建身份重放。等待窗口、准入、续租和错误边界统一见[frontend–master 协议](../reference/protocols/frontend-master.md#消费租约终态与写入)。一个共享事件/期限线程完成等待回复，gRPC OnCancel 只通知共享信号，OnDone 释放 reactor；停服先结束观察，再等待原执行者排空。
+
+此交接采用 Spark **v4.0.1** [JobWaiter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/JobWaiter.scala) 的 Promise/Future 成功、失败完成及异步取消原则，核对 [DAGSchedulerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala) 的任务成功、失败和取消断言。cspark 跨 PG/Master 进程，适配为有界延迟回复而非 Driver 内 Future；保留原消费租约和状态权威。核对固定 gRPC **1.76.0** 的 `server_callback.h::ServerUnaryReactor`、`server_context.h::IsCancelled` 和 `client_callback_end2end_test.cc` 的 CancelRpcBeforeStart/UnaryReactor：请求对象保留到完成，取消后仍 Finish，OnDone 后销毁。未运行上游测试。
 
 QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 的执行终态分开。Coordinator 的取消接受与结果发布使用同一个串行裁决边界：取消先被接受则阻止成功发布；发布或失败先终结执行则拒绝后续取消。QueryService 必须使用取消返回值，不能因收到取消请求就改写执行结果。
 
@@ -232,12 +252,13 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。
 
 <a id="remote-result-prepublication-rpcs"></a>
-### 远端结果发布前的串行租约 RPC 成本
+### 远端结果发布前的串行租约 RPC（过渡实现，暂不修复）
 
-- 分类：静态风险（性能/资源）；状态：逐文件串行调用成本已静态确认，实际性能影响尚未测量；基线 `39c32873`，主 owner 为 Coordinator 到 QueryService 的结果交付。
-- 生产路径：SubmitCursorPlan 选择 RemotePartitions，DAG 完成后 [Coordinator::prepare_result_files](../../src/master/query/coordinator.cpp) 按结果端口逐文件同步 RetainResult，全部成功后再逐文件同步 RenewResult，最后 finish_remote_partitioned 发布清单；QueryService 在 execute_result 返回后才设置 succeeded。正常成功准备 F 个所选结果文件时有 F 次 retain 加 F 次 renew，同查询内不重叠、不按 owner 合并；交付延迟包含这些调用依次完成的时间，未量化网络、排队或服务执行各自占比。
-- 反证与边界：发布前续租确认是既有租约合同，不是可直接删除的无用检查。发布后 QueryService 已按 owner/incarnation 去重并通过有界池调用 renew_results，但不消除上述准备路径。RPC channel 已缓存，hold 可命中已验证 artifact 回执，不能说每次新建连接或重新哈希整个文件。仅适用于远端结果交付；低 F、低延迟时可能不重要，有结果文件数、清单字节和 Worker 保留额度上限，不推断所有查询或全局锁阻塞。
-- 最小下一步：通过正式 runner 固定结果总量、owner 数和网络条件，改变 F，分别观察 DAG 完成到 retain、renew、succeeded 的阶段时间；再固定 F 改 owner 数。先核实占比，再讨论现有 owner 续租或有界并发的适配；必须保留发布裁决、取消、精确 producer 失败修复、未知回复及临时持有释放合同。已读结果保留和独立续租断言，未运行，尚无发布前文件规模的测量证据。
+此项按用户决定暂缓，不继续实施 RPC 并发化或其他局部优化，不纳入后续自动选题；这不代表成本已消除或修复完成。后续方向以[结果存储模式与 master 生命周期](#result-storage-modes)为准。只有用户重新指定此项，或目标存储交接落地后出现新的适用证据，才重新评估；已讨论的共享4在途执行器不再作为待批准的实现方案。
+
+当前 RemotePartitions 在 `Coordinator::prepare_result_files` 对 F 个选中文件依次执行 F 次 retain 和 F 次 renew，全部完成后发布结果。`master_result_prepublication` 通过真实控制链路和回环 gRPC、合成 Worker 元信息，确认受控延迟下的串行等待放大；该场景不执行 SQL、payload 或 ResultStore，不证明生产业务占比。已有补证保留，不因暂缓改写为通过性能验收。
+
+现阶段继续保留逐 key 确认、取消及未知持有清理。现有 `ResultStore::renew_query` 只检查当前仍存在的查询条目，不能代替全部选中 key 的发布前存在性证明；不借记录目标设计删除现有安全检查。cluster 目标改用 HDFS 结果存储及 master 生命周期时，应重新设计并验证完整交接，而非把 Worker 本地结果租约当成最终机制。
 
 ### 查询结束的 Backend 交接
 
@@ -336,18 +357,44 @@ flowchart LR
 
 实现入口为 [全局宿主与候选映射](../../src/master/scheduling/task_scheduler.cpp)、[TaskSetManager](../../src/master/scheduling/task_set_manager.cpp)、[放置算法](../../src/master/scheduling/scheduling.cpp)、[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp)、[Registry](../../src/master/cluster/registry.cpp) 和 [Worker 接收](../../src/worker/server.cpp)。FifoTaskQueue 保存 ticket、摘要和诊断，顺序裁决在全局宿主；队列不持有工作定义或另一份资源权威。
 
+<a id="busy-target-reservation"></a>
+#### 明确未接纳后的 Busy 重选
+
+`NetworkClient::SubmitCall` 只有在此前没有已发送但回复未知的请求时才把WorkerBusy或本地未获派发资格归为“未接纳”(outcome 1)；一次发送结果未知后，即使重试收到Busy或无法取得派发资格也返回“未知”(outcome 2)。TaskSetManager只为前者释放旧Worker完整endpoint/incarnation/registration下的预留并撤销旧发送资格；未知分支沿原失效/退役及Registry围栏，不据Busy推断旧Attempt停止。
+
+明确未接纳的Attempt没有实际执行，因此重选移动其待接纳Worker绑定，沿用同一未使用身份和历史项，不额外消耗执行重试预算；一旦接纳成功绑定即固定。旧目标的完成回复已消费，目标快照重建前清除旧回复/状态索引，新绑定重新核验能力、注册及DispatchFence；状态通知仍核对完整Worker身份，旧目标迟到通知不能选择结果。所有曾预留的精确身份仍保留在查询清理集合中。
+
+重选保持第一次预留时的接纳截止时间，不修改原waiting_since或在重选后重置期限。保留50ms重试间隔；优先选择另一个有可用槽位、兼容Task协议并可取得发送额度的目标，只有原目标可用时允许重试原目标，不全局拉黑Busy节点。没有合适目标时只等待原期限，不保证无饥饿或绕过资源额度。
+
+默认流水线复用与Worker无关的准备快照，回到未预留队列前先取得原准备额度，再交还旧发送额度；准备预算已满时继续保留旧发送额度/预留并按原期限重试，不能把已展开请求停放为未计账内存。兼容prepare_attempt路径保存准备前模板，每次换目标重新执行目标核验与准备，避免累积旧目标修改。取消/TaskSet退休沿原关闭派发门、排空future及清理责任退出，不新增执行阶段或公共协议。
+
+固定上游核对为Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [TaskSetManager.handleFailedTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala) 的copiesRunning、addPendingTask与按countTowardsTaskFailures计数，以及 [TaskSetManagerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala) 的TaskKilled不计失败、仍可推进断言：采用明确退出原运行记账后重新进入候选、非执行失败不消耗执行失败额度的约束。Spark没有本项目的同名Busy RPC/结果未知分类；cspark保留显式未接纳证明、未执行身份的待接纳重绑定、50ms和原截止时间，不复制Spark失败分类、Task ID分配或Executor生命周期。上游套件未运行。
+
+`master_busy_admission` 在真实TaskScheduler宿主下覆盖默认流水线和兼容准备的替代节点、单节点、持续Busy期限、未知后Busy、旧目标迟到状态与取消，并覆盖准备额度已满后的交接、单发送额度和首次预留前等待已消耗时间的期限回归；受控双Worker RPC夹具验证真实客户端分类与重选/精确释放。该夹具不执行计算，真实计算与成员/恢复交接由既有network_cluster及master专项承接；不能由受控期限断言推导真实集群利用率或任意RPC的固定退出时延。
+
 #### 分配路径问题与验证边界
 
-以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 下表放置起点、Busy、候选构造与查询公平四项在 `3416356d` 静态复核；目标绑定及等待诊断也按同一基线核对。主 owner 为本节，均待核实或讨论，没有运行容量、公平性或操作演练。
+以下为静态代码风险和未实现策略，不是已经复现的性能故障，也不据此改变资源或恢复权威。 放置起点及等待诊断沿 `3416356d` 静态边界解释；目标绑定、查询锁争用与候选处理的局部取证见对应行。主 owner 为本节，尚无物理容量、公平性或操作演练结论。
 
 | 问题与限制 | 代码依据及可能影响 | 所需验证 |
 |---|---|---|
 | <a id="placement-bias"></a>槽位均衡不等于计算成本均衡 | 放置按occupied/slots排序，同负载轮转，发送压力仅有50ms均衡等待；未知Task成本、持续发送阻塞和不同Task耗时仍可能产生拖尾 | 用实际输入、CPU与Task完成时间判断；槽位比例不能当作实时CPU/内存测量或跨Stage均衡证明 |
-| <a id="busy-target-reservation"></a>Busy 后保持目标（静态风险；待核实） | [TaskSetManager](../../src/master/scheduling/task_set_manager.cpp) 的 Busy 分支保留原目标、预留与发送额度，50ms 后重试；已存在 admission deadline，不能描述为无限等待。保留额度也防止饱和发送端积累更多预留 | 验证容量信息滞后、持续 Busy 且其他节点空闲时的等待；再讨论重选条件，保持未知提交的围栏，不隐式释放仍可能运行的 Attempt |
-| <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；待核实） | `TaskSetManager::produce` 在预留前准备；`advance` 成功预留后才在发送池执行 `validate_worker` 与目标快照绑定，接收后归还发送额度。目标检查慢或 Busy 时仍占原预留；退役先排空 future，未发送/明确拒绝才直接归还，未知提交保留 Registry 预留。`dispatch_pipeline_contracts` 的慢准备不预留、发送限额及取消排空断言是反证，不证明慢目标检查下的利用率 | 分别观察独立准备、目标绑定、发送等待与 Worker 执行，核对池饱和、能力拒绝及取消时的槽位持有和释放；不能把本地额度释放当作远端终止，也不能只用总槽位推导吞吐。本次只读断言，未运行 |
-| 目标绑定持有槽位 | 主路径独立准备不预留；目标能力核验及 Busy 重试仍持有预留和发送额度 | 慢来源、能力拒绝和池饱和下的预留时长、空槽及吞吐；不能只用槽位总数推导吞吐 |
-| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（静态风险；部分减少） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 每资源域每轮共享 offers，但可放置查询仍各自创建身份索引、候选和 shared-index 数组。[放置选择](../../src/master/scheduling/scheduling.cpp) 仍遍历可用候选 A，按原起点轮转后对兼容候选 K 使用原整数负载比例比较器检查有序；已满足原顺序时直接使用，否则执行原稳定排序。结构成本分别为 O(A + K) 和 O(A + K log K)，没有缓存候选、改变同负载次序、兼容/发送就绪判断或权威预留。[FIFO 包装](../../src/master/scheduling/fifo_queue.cpp) 仍持 mutex 覆盖选择和预留；Registry 仍核对完整身份与容量。无 pending/额度提前退出、轮次预算及失败选择退出保持；不据此认定实际锁竞争或全局瓶颈 | `scheduler_offers` 用独立的精确负载比例与轮转距离顺序核对等负载、混合/有序负载、兼容与发送过滤、均衡等待和预留拒绝；并测64/1024/8192个候选、固定32次调用、一次预热及五个原始样本。仅计已有 batch 上的 reserve_worker，候选为合成描述，不含 Registry、FIFO 锁等待、查询候选对齐、RPC 或 SQL。父问题仍需固定工作量改变活跃查询数，观察候选构造/对齐和真实竞争；既有 `scheduler_scale_test` 仍只注册一个endpoint，10000是Task数，不能作万节点证明 |
-| <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；待核实） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按 priority 排序并以 try-lock 跳过繁忙查询；各查询先推进再花费资源，有每轮预算与在途限制，但没有严格公平或无饥饿保证 | 验证持续竞争、长短查询混合及查询锁繁忙下的等待分布；不能将局部推进和顺序断言外推为等待上界 |
+| <a id="target-binding-reservation"></a>目标绑定持有槽位（静态风险；受控取证，L2专项分析） | `TaskSetManager::produce` 在预留前准备；`advance` 取得Registry预留和发送额度后，才在发送池执行 `validate_worker` 与目标快照绑定。`Coordinator` 的远端结果能力缓存未命中时，该回调同步读取目标inventory；慢检查可在尚无Submit时持有槽位和发送额度。同Worker其他查询的独立准备仍可完成，但唯一槽位被占时无法派发。提交未知或不能回队的Busy仍须持有原预留；明确未接纳且完成额度交接后才重选 | `master_dispatch_pipeline` 使用真实TaskScheduler/Registry、一个逻辑Worker和单槽位，在目标检查屏障上核对预留/占用各1、发送额度1、空活动inventory、尚无Submit和peer就绪，并覆盖正常返回、能力拒绝、取消排空、明确CloseQuery确认后的释放及peer随后完成/最终额度归零。Inventory及后端为受控夹具，不建立真实Worker或RPC；不能从这些断言推导实际等待时长、吞吐下降或成员容量。剩余取证与最小方案见下文；接收人待分配，未派单 |
+| <a id="offer-candidate-rebuild"></a>多查询候选处理成本（部分减少，保留剩余测量） | [TaskSchedulerQuery::resource_offers](../../src/master/scheduling/task_scheduler.cpp) 的共享 offers 和完整 endpoint/incarnation/registration 身份索引按资源域每宿主轮次构造一次；查询顺序变化只做查找，不再重复建立同一索引。每查询仍构造本地候选及 shared-index 数组，并按原语义取本地/共享占用最大值、回写本轮占用增量。查询内对齐数组用普通size_t索引与最大值未匹配标记，索引0仍有效；标记不可能是合法容器下标。索引随轮次销毁，不跨轮缓存成员或成为资源权威；没有 resource_domain 的私有 offers 仍各自构造。放置选择保留有序检测/必要稳定排序、兼容/就绪过滤、同负载轮转和 Registry 原子预留；FIFO 锁边界不变 | `master_offer_alignment` 在真实调度宿主、合成1024/8192个成员描述和1/8/32个查询上观察共享快照构造至所有查询候选对齐后的跨度；每组合一次预热、五个原始样本。反向节点顺序、旧 registration、跨轮注册变化、可用性及占用核对均通过；place_offers 返回未选择，不执行预留/RPC/SQL。此补证不证明物理节点容量或实际 FIFO 锁竞争；本地候选构造和真实工作负载影响仍保留在父问题，既有 scheduler_scale_test 的10000是Task数而非节点数 |
+| <a id="query-scheduling-fairness"></a>查询调度公平性（静态风险；受控取证，L2专项分析） | [TaskSchedulerImpl::run](../../src/master/scheduling/task_scheduler.cpp) 按priority排序，推进和放置两轮都以try-lock跳过状态锁繁忙的查询；因此先后顺序只作用于当轮能取得锁且可推进的上下文，不是所有已接纳查询的严格全局FIFO。`master_control` 使用真实调度宿主/Registry、FIFO ticket与一个逻辑Worker单槽位，持有较早查询状态锁时较晚查询完成且前者尚无Submit；解锁后较早查询完成，两者预留/占用归零。后端和结果为夹具，不执行真实RPC/SQL | 未测量真实锁持有时间、繁忙跳过频次、长短查询持续竞争和等待分布；有限场景不证明等待上界或持续饥饿。下一步先定位生产调用方持锁跨度，评估缩短持锁范围的最小候选；只有可取得锁的就绪查询仍长期等待时，才讨论老化或轮转策略，不把阻塞调度线程作为修复。接收人待分配，未派单 |
+
+
+目标绑定取证的预期依据是现有[派发与预留合同](#task-placement)：目标检查与发送属于已接纳Attempt的异步交接，取消先围栏并排空；调度器能够证明未发送时可沿既有出口释放；不能证明时仍保持占用，明确CloseQuery确认后归还Registry预留。新屏障只暂停 `validate_worker`，不把预留前的慢准备或Worker执行当作目标检查；peer就绪和发送计数用于区分准备停顿与容量阻塞；取消/拒绝退出后、CloseQuery确认前的预留数作为观察值打印，不把保守保留冻结为必须行为。该验证补强不修改生产状态机或以“应当无预留”重写合同。
+
+本项继续按L2保留真实影响取证：记录冷/热能力缓存、涉及Worker数、inventory延迟、槽位持有及peer等待的关联，核对能力拒绝和取消后的清理。最小修复候选是复用注册/续租已取得的同身份能力信息，减少占槽位段的重复inventory读取；实施前须确定能力快照的身份/有效期、变更及失效交接，可能涉及SchedulingWorker或Registry的能力读取合同，需另行讨论。直接把同步RPC搬进调度控制线程、提前归还仍在检查的Attempt，或将本地发送额度释放视为远端终止，都不作为兼容替代。没有真实RPC成本和命中分布证据前，不引入新预检阶段或能力缓存机制。
+
+固定Spark v4.0.1 `TaskSchedulerImpl.resourceOffers/resourceOfferSingleTaskSet` 及 `TaskSchedulerImplSuite` 的bulk offers反序与CPU不足断言，提供资源视图、资格和剩余容量的约束；所读函数中的Task构造与CPU扣减是本地调度步骤，不能替代cspark额外的目标inventory检查。这里仅补齐cspark现有异步绑定、取消排空和Registry预留的受控交接证据，未迁移上游调度策略，未运行上游套件。
+
+本地构建补证中，`sizeof(optional<size_t>)=16`、`sizeof(size_t)=8`；8192个节点时，此对齐数组的元素表示从128KiB降为64KiB。此数只包含单个数组的元素，不包含候选、原占用副本、身份map、分配器及vector对象，也不是RSS或32个查询同时持有的峰值。`master_offer_alignment` 在计时区外打印两种类型宽度；原1/8/32查询与1024/8192节点的身份/占用断言及无阈值时间样本保留，不把元素缩小或单轮耗时差异作为SQL吞吐提升证据。固定Spark v4.0.1的resourceOffers和bulk offers反序测试仍只支持轮次资源视图及身份/容量不随候选顺序混淆的约束；本次索引标记是C++私有临时表示适配，未迁移上游策略或运行其套件。
+
+共享身份索引在插入前按候选数预留哈希表容量，避免构造期间随逐项插入反复扩容；不缓存跨轮状态，完整身份键、首次插入语义和查询对齐规则不变。该C++容器适配只针对每资源域、每轮的派生索引构造，不能消除逐查询本地候选、身份字符串及对齐数组成本，也不代表SQL吞吐收益。`master_offer_alignment` 保留1024/8192个成员、1/8/32个查询、反向顺序、旧registration及跨轮变化的现有断言和无阈值计时；未增加生产热路径观测计数。
+
+共享身份索引采用同一轮资源快照的生命周期；该派生索引只用于将查询本地节点顺序对齐到共享候选，成员有效性和容量仍由原所有者判断。每资源域的索引持有到本轮结束，多资源域时会同时保留这些派生索引；未测量其RSS或容量，不宣称内存收益。固定 Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.resourceOffers/resourceOfferSingleTaskSet` 在 TaskSet 循环外创建 availableCpus/availableResources，并在后续选择中扣减；`TaskSchedulerImplSuite` 的 bulk offers 顺序反转断言证明候选顺序不能替代节点身份。这里采用轮次共享派生资源视图并保留逐查询资格判断，增加的是 cspark 完整注册身份对齐索引，不迁移 Spark 随机 offers、本地性或 Executor 权威；上游套件未运行。
 
 
 有序候选检查的固定上游核对为 Spark **v4.0.1** 的 `TaskSchedulerImpl.scala::resourceOffers/shuffleOffers` 和 `TaskSchedulerImplSuite.scala` 的 “Locality should be used for bulk offers even with delay scheduling off”：批次候选顺序与Task资格、可用容量分别处理，测试固定/反转offer顺序检验选择。Spark实际随机打乱offers，并不提供本项目的occupied/slots排序或有序快路径；本次保留cspark现有确定性负载比例与轮转合同，只在同一个纯比较器已证明有序时省去重复稳定排序，不移植Spark随机策略、本地性或资源画像。上游测试未运行，微测量只说明所测局部调用成本，不证明SQL或集群吞吐收益。

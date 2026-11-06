@@ -18,6 +18,9 @@ import time
 import uuid
 import threading
 import html
+import copy
+
+from nightly_resources import cpu_list, memory_bytes
 
 from nightly_report import preview, read, write, validate_config
 from nightly_compare import assemble
@@ -40,12 +43,14 @@ def site_config(path=None):
         raise ValueError('invalid host/user')
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',v) for v in site['images'].values()):
         raise ValueError('images must use immutable IDs')
+    if site.get('grpc_prefix') and (not re.fullmatch(r'/[A-Za-z0-9_./-]+',site['grpc_prefix']) or '..' in Path(site['grpc_prefix']).parts):
+        raise ValueError('unsafe read-only gRPC prefix')
     if len(set(site['ports'].values())) != len(site['ports']) or any(type(p)!=int or not 1024<p<65536 for p in site['ports'].values()):
         raise ValueError('ports must be distinct unprivileged ports')
     resources = site['resources']
     for cpus in [resources['control_cpus'],resources['spark_worker_cpus'],*resources['worker_cpus']]:
-        if not re.fullmatch(r'\d+-\d+',cpus):
-            raise ValueError('CPU ranges required')
+        if not cpu_list(cpus):
+            raise ValueError('CPU lists required')
     return site
 
 
@@ -97,6 +102,22 @@ def java_mounts(site):
             (site['java_tzdb'],'/usr/share/javazi-1.8/tzdb.dat',True)]
 
 
+def resource_helper(site, source, request):
+    command=['python3','-u','-c',source,json.dumps(request)]
+    image=site.get('resource_helper_image')
+    if image:
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}',image):
+            raise ValueError('resource helper image must use an immutable ID')
+        # The same host PID identity, network observations, registry and flock
+        # remain authoritative; the container supplies only Python's runtime.
+        command=['docker','run','--rm','-i','--pid=host','--network=host',
+                 '--mount','type=bind,src='+site['remote_parent']+',dst='+site['remote_parent'],
+                 '--mount','type=bind,src=/usr/bin/docker,dst=/usr/bin/docker,readonly',
+                 '--mount','type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock',
+                 image,*command]
+    return command
+
+
 def preflight(site):
     remote=Remote(site)
     expected=read(ROOT/'scripts/nightly/dataset.json')
@@ -127,12 +148,10 @@ def preflight(site):
         data=json.loads(remote.run(['docker','image','inspect',image]))[0]
         if data['Id']!=image or data['Architecture']!='amd64':raise ValueError('runtime image differs')
     memory=remote.run(['cat','/proc/meminfo'])
-    available=int(re.search(r'^MemAvailable:\s+(\d+)',memory,re.M)[1])*1024
     loads=remote.run(['cat','/proc/loadavg']).split()
-    if available<site['minimum_available_gib']*1024**3 or float(loads[1])>site['maximum_load5']:
-        raise ValueError('host is busy: insufficient memory or elevated five-minute load; do not lower workload to pass')
+    # Capacity is reserved atomically by admission, not inferred from host load.
     sockets=remote.run(['ss','-lnt'])
-    for port in site['ports'].values():
+    for port in (site['ports'].values() if site.get('_allocation') else []):
         if re.search(r':'+str(port)+r'\s',sockets):raise ValueError('nightly port already occupied: '+str(port))
     # These dependencies are mounted read-only; the remote runner proves provenance.
     remote.run(['test','-f',site['dependencies']+'/duckdb/libduckdb.so'])
@@ -141,7 +160,7 @@ def preflight(site):
            'memory':memory,'load':loads,
            'disk':remote.run(['df','-Pk',site['remote_parent']]),'spark_release':release,
            'spark_jars_sha256':jars,'dataset_sha256':site['dataset_manifest_sha256']}
-    print('Nightly remote preflight OK: data, images, fixed archives, capacity and ports; no containers/SQL started',flush=True)
+    print('Nightly remote preflight OK: data, images, fixed archives and allocated ports; no containers/SQL started',flush=True)
     return facts
 
 
@@ -210,7 +229,7 @@ def snapshot(root,directory):
 
 def make_config(root,site,directory,run_id,source_sha,facts):
     manifest=read(root/'scripts/nightly/dataset.json')
-    metadata={'time':facts['time'],'series':'sf10-single-host-16-slots-v1',
+    metadata={'time':facts['time'],'series':'sf10-single-host-dynamic-resources-v2',
               'environment':{'host':site['host'],'topology':'single host, two Workers, two Spark Executors','images':site['images'],
                   'cpu_model':re.search(r'^Model name:\s+(.+)',facts['hardware'],re.M)[1],
                   'logical_cpus':int(re.search(r'^CPU\(s\):\s+(\d+)',facts['hardware'],re.M)[1]),
@@ -249,9 +268,9 @@ class Deployment:
 
     def launch(self,role,image,args,cpus,memory,mounts,env=None,user=None,network='host'):
         name='cspark-nightly-'+self.run_id+'-'+role
-        start,end=map(int,cpus.split('-'))
+        count=len(cpu_list(cpus))
         command=['run','-d','--name',name,'--label','cspark.nightly='+self.run_id,
-                 '--network',network,'--cpuset-cpus',cpus,'--cpus',str(end-start+1),
+                 '--network',network,'--cpuset-cpus',cpus,'--cpus',str(count),
                  '--memory',memory,'--memory-swap',memory,'--pids-limit','2048',
                  '--log-opt','max-size=20m','--log-opt','max-file=2']
         for src,dst,ro in mounts:
@@ -260,7 +279,13 @@ class Deployment:
         if user:command+=['--user',str(user)]
         self.owned.append(name)
         write(self.directory/'owned.json',self.owned)
-        self.docker(*command,image,*args)
+        if self.site.get('_allocation'):
+            source=(Path(__file__).parent/'nightly_resources.py').read_text()
+            request={'action':'launch','remote_parent':self.site['remote_parent'],
+                     'run_id':self.run_id,'command':[*command,image,*args]}
+            self.remote.run(resource_helper(self.site,source,request),timeout=120)
+        else:
+            self.docker(*command,image,*args)
         return name
 
     def wait(self,filename,seconds,containers):
@@ -334,9 +359,10 @@ class Deployment:
         for file in ('source.tar.gz','source.bundle','source-manifest.json'):
             self.remote.upload(self.directory/file,base+'/'+file)
         self.remote.run(['tar','-xzf',base+'/source.tar.gz','-C',base+'/source'],timeout=300)
-        # The host-wide nightly lock protects this dedicated incremental workspace.
+        # Resource admission serializes preparation for this checkout identity.
         # Image identity separates compiler/toolchain caches; runner still verifies pins.
-        workspace = self.site['remote_parent']+'/cspark-nightly-build-'+self.site['images']['build'].split(':')[1]
+        workspace = (self.site['remote_parent']+'/cspark-nightly-build-'+self.site['images']['build'].split(':')[1]
+                     + '-' + hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16])
         sync_script = inspect.getsource(sync_build_source)+chr(10)+'sync_build_source(*__import__("sys").argv[1:])'+chr(10)
         marker = json.dumps({'owner':'cspark-nightly-build','version':1})
         setup = ('if mkdir '+shlex.quote(workspace)+'; then printf %s '+shlex.quote(marker)+
@@ -349,7 +375,8 @@ class Deployment:
         # not worktree files; the archive is the sole filesystem snapshot.
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],self.site['build_memory'],
-                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site),network='none')
+                          [(base,'/work',False),(base,'/snapshot',True),(workspace+'/source','/work/source',False),(workspace,'/build-cache',False),(self.site['dependencies'],'/deps',True),(self.site['grpc_archives'],'/grpc-cache',True),(self.site['pg_archive'],'/pg-source.tar.bz2',True),(self.site['spark'],'/spark',True)]+java_mounts(self.site)+
+                          ([(self.site['grpc_prefix'],'/grpc-install',True)] if self.site.get('grpc_prefix') else []),network='none')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
@@ -362,6 +389,10 @@ class Deployment:
                  '--duckdb-root','/deps/duckdb','--cache-from','/grpc-cache',
                  '--pg-source-archive','/pg-source.tar.bz2','--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
+        if config.get('duckdb_parquet_diagnostics'):
+            command += ['--duckdb-parquet-diagnostics']
+        if self.site.get('grpc_prefix'):
+            command += ['--grpc-prefix','/grpc-install']
         self.build_step(build, [*command, '--phase'], 'all')
 
         # Compare remote snapshot identity with the sending checkout before packaging.
@@ -390,10 +421,12 @@ class Deployment:
         env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000'}
         if config.get('mode') == 'cspark-trace':
             env['CSPARK_QUERY_TRACE'] = '1'
+            env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
         master=config['nightly']['environment']['host']+':'+str(s['ports']['master'])
-        args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe','on','--task-timeout-ms','300000','--admission-timeout-ms','300000']
+        args=['/work/release/bin/cspark','coordinator-serve',master,'/work/results/master','--frontend-role','bench','--aqe',('off' if config.get('runtime_filter') is not None else 'on'),'--task-timeout-ms','300000','--admission-timeout-ms','300000']
+        if config.get('runtime_filter') is not None:args+=['--native-optimizer-rule','runtime-filter='+config['runtime_filter']]
         for table in read(self.directory/'run.json')['manifest']['tables']:
             for f in table['files']:args+=['--shared-table',table['name']+'=/work/dataset/'+f['file']]
         control=self.launch('control',s['images']['cspark'],args,r['control_cpus'],r['control_memory'],mounts,env,1001)
@@ -488,6 +521,74 @@ class Progress:
         self.thread.join()
 
 
+class ResourceLease:
+    def __init__(self,remote,site,root,run_id,prepare,once,exclusive):
+        self.remote=remote
+        self.site=copy.deepcopy(site)
+        self.process=None
+        r=site['resources']
+        control=len(cpu_list(r['control_cpus']))
+        workers=[len(cpu_list(c)) for c in r['worker_cpus']]
+        execution=max(sum(workers),len(cpu_list(r['spark_worker_cpus'])))
+        memory=(memory_bytes(site['build_memory']) if prepare else
+                max(sum(memory_bytes(r['worker_memory']) for _ in workers)+memory_bytes(r['control_memory'])
+                    +(0 if once else memory_bytes(r['spark_worker_memory'])+memory_bytes(r['control_memory'])),
+                    memory_bytes('48g')))
+        self.control=control
+        self.workers=workers
+        self.request={'run_id':run_id,'host':site['host'],'remote_parent':site['remote_parent'],
+                      'exclusive':exclusive,'cpu_count':control if prepare else control+execution,
+                      'memory':memory,'disk':memory_bytes(site.get('minimum_run_disk','32g')),
+                      'host_reserve':memory_bytes(site.get('host_memory_reserve','16g')),
+                      'port_names':list(site['ports']), 'wait_seconds':site.get('resource_wait_seconds',600),
+                      'build_key':hashlib.sha256(str(root).encode()).hexdigest() if prepare else None}
+
+    def acquire(self,progress):
+        source=(Path(__file__).parent/'nightly_resources.py').read_text()
+        command=[*self.remote.prefix,'ssh',*self.remote.options,self.remote.target,
+                 shlex.join(resource_helper(self.site,source,self.request))]
+        self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE,env=self.remote.environment)
+        while True:
+            line=self.process.stdout.readline()
+            if not line:
+                error=self.process.stderr.read().decode(errors='replace')
+                raise RuntimeError('remote resource admission failed: '+error[-2000:])
+            event=json.loads(line)
+            if 'allocated' not in event:
+                progress.update('等待远端资源：'+event.get('waiting','资源不足'))
+                continue
+            allocation=event['allocated']
+            site=self.site
+            site['_allocation']=allocation
+            site['ports']=allocation['ports']
+            cpus=allocation['cpus']
+            fmt=lambda values: ','.join(map(str,values))
+            site['resources']['control_cpus']=fmt(cpus[:self.control])
+            if not self.request['build_key']:
+                remaining=cpus[self.control:]
+                offset=0
+                groups=[]
+                for count in self.workers:
+                    groups.append(fmt(remaining[offset:offset+count]));offset+=count
+                site['resources']['worker_cpus']=groups
+                site['resources']['spark_worker_cpus']=fmt(remaining)
+            return site
+
+    def close(self):
+        if self.process is None:
+            return
+        if self.process.stdin:
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            self.process.wait(timeout=15)
+        if self.process.stdout:self.process.stdout.close()
+        if self.process.stderr:self.process.stderr.close()
+
+
 def prepared_input(root, path=None):
     pointer = Path(path) if path else root/'runs/nightly/prepared.json'
     if not pointer.exists():
@@ -509,8 +610,12 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None):
+def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None):
     root=Path(root).resolve()
+    if parquet_experiment is not None and (not trace_queries or not parquet_diagnostics or parquet_experiment not in ('baseline','no-bloom','no-dictionary','no-statistics')):
+        raise ValueError('Parquet experiments require diagnostic trace artifacts')
+    if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on','off')):
+        raise ValueError('Runtime filter override requires trace mode and on/off')
     budgets={key:value for key,value in (('memory',shuffle_memory_bytes),('disk',shuffle_disk_bytes)) if value is not None}
     if budgets and (not trace_queries or any(not isinstance(v,int) or not 0<=v<=2**63-1 for v in budgets.values())):
         raise ValueError('Shuffle output budget overrides require trace mode and unsigned INT64 budgets')
@@ -519,9 +624,13 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     site=site_config(site_path)
     try:
         selected = None if prepare_only else prepared_input(root, prepared)
+        if selected:
+            prepared_config=read(selected[0]/'nightly-config.json')
+            if bool(prepared_config.get('duckdb_parquet_diagnostics')) != parquet_diagnostics:
+                raise ValueError('Prepared DuckDB diagnostic mode differs; prepare/select a matching artifact')
         # Execution traces queue first: another valid lock owner may still be
         # using the fixed ports. Read-only checks never acquire a host lock.
-        facts=None if trace_queries and not check_only else preflight(site)
+        facts=preflight(site) if check_only else None
     except Exception as error:
         failed = root/'runs/nightly'/('failed-'+uuid.uuid4().hex[:12])
         failed.mkdir(parents=True, exist_ok=False)
@@ -534,29 +643,35 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     directory.mkdir(parents=True,exist_ok=False)
     deployment=Deployment(site,directory,run_id)
     remote=deployment.remote
-    # Trace experiments may queue behind another owner's build/run; retain the
-    # same host lock rather than repeatedly racing after expensive preflight.
-    # Standard nightly remains fail-fast. No SQL starts before LOCKED.
-    lock_policy=['-w','600'] if trace_queries else ['-n']
-    lock_cmd=[*remote.prefix,'ssh',*remote.options,remote.target,shlex.join(['flock',*lock_policy,site['remote_parent']+'/cspark-nightly-'+site['host']+'.lock','sh','-c','echo LOCKED; cat >/dev/null'])]
-    lock=subprocess.Popen(lock_cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=remote.environment)
+    lease=ResourceLease(remote,site,root,run_id,prepare_only,cspark_once or bool(trace_queries),exclusive)
     with Progress(directory) as progress:
         deployment.progress = progress
         try:
-            if trace_queries:progress.update('等待主机锁（最多600秒）；尚未启动SQL')
-            if lock.stdout.readline().strip()!=b'LOCKED':raise RuntimeError('another nightly owns this host')
-            if facts is None:
-                progress.update('已取得主机锁，执行环境预检；尚未启动SQL')
-                facts=preflight(site)
+            progress.update('动态申请远端资源：' + ('性能独占' if exclusive else '共享验证'))
+            site=lease.acquire(progress)
+            deployment.site=site
+            write(directory/'resource-allocation.json',site['_allocation'])
+            progress.update('资源已分配，执行环境预检；尚未启动 SQL')
+            facts=preflight(site)
             write(directory/'host-preflight.json',facts)
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
+            config['duckdb_parquet_diagnostics']=parquet_diagnostics
+            if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
+            config['nightly']['resources']['allocation']=site['_allocation']
             validate_config(config)
             if cspark_once:
                 config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0], spark_baseline=str(Path(spark_baseline).resolve()))
             if trace_queries:
                 config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=trace_queries, trace=True)
                 config['shuffle_output_budgets']=budgets
+            if runtime_filter is not None:
+                config['runtime_filter']=runtime_filter
+                config['nightly']['procedure']=[
+                    'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
+                    'same read-only data and SQL pins; prepared Release artifact; startup and oracle excluded from SQL timing',
+                    'AQE off; runtime-filter='+runtime_filter+'; original Shuffle encoding and resource budgets',
+                    'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
             write(directory/'nightly-config.json',config)
             if prepare_only:
                 progress.update('显式构建与打包；不执行 SQL')
@@ -608,9 +723,7 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
         finally:
             if not deployment.cleanup():
                 progress.update('已结束；清理异常，请查看 cleanup.json', terminal=True)
-            if lock.stdin:lock.stdin.close()
-            try:lock.wait(timeout=15)
-            except subprocess.TimeoutExpired:lock.terminate();lock.wait(timeout=15)
+            lease.close()
     if trace_queries:
         from tpcds_trace import render_trace
         render_trace(directory)

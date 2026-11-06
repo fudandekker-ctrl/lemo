@@ -40,6 +40,15 @@ def validate_config(config):
     return metadata
 
 
+def resource_signature(resources):
+    """Compare workload allocation, not process identities or admission bookkeeping."""
+    result=dict(resources)
+    allocation=result.pop('allocation',None)
+    if allocation is not None:
+        result['admission']={k:allocation[k] for k in ('exclusive','cpus')}
+    return result
+
+
 def preview(directory, config):
     metadata = validate_config(config)
     directory = Path(directory)
@@ -108,8 +117,12 @@ def render(report):
     result = lambda v: '一致' if v is True else '差异' if v is False else '未验证'
     functionality = table(['SQL', 'cspark 执行', 'Spark SQL 执行', 'cspark / oracle', 'Spark / oracle', 'Spark 结果'],
                           [[r['query'], '成功' if r['cspark']['success'] else '失败', '成功' if r['spark']['success'] else '失败', result(r['oracle_checks']), result(r.get('spark_oracle_checks')), result(r['checks'])] for r in rows])
+    allocation=report['metadata'].get('resources',{}).get('allocation')
+    shared=allocation is not None and not allocation['exclusive']
     performance = table(['SQL', 'cspark 秒', 'Spark SQL 秒', '差值 秒', 'cspark / Spark', '比较资格'],
-                        [[r['query'], '%.3f'%r['cspark']['seconds'], '%.3f'%r['spark']['seconds'], '%.3f'%(r['cspark']['seconds']-r['spark']['seconds']), '%.3f×'%(r['cspark']['seconds']/r['spark']['seconds']) if r['spark']['seconds'] else '—', ('复用基线参考' if report.get('spark_reused') else '可比') if r['checks'] is True and r['cspark']['success'] and r['spark']['success'] else '仅尝试耗时'] for r in rows])
+                        [[r['query'], '%.3f'%r['cspark']['seconds'], '%.3f'%r['spark']['seconds'], '%.3f'%(r['cspark']['seconds']-r['spark']['seconds']), '%.3f×'%(r['cspark']['seconds']/r['spark']['seconds']) if r['spark']['seconds'] else '—', ('共享环境参考' if shared else '复用基线参考' if report.get('spark_reused') else '可比') if r['checks'] is True and r['cspark']['success'] and r['spark']['success'] else '仅尝试耗时'] for r in rows])
+    if shared:
+        performance='<p>共享资源验证：耗时仅供参考，不作为性能提升或退化证据。</p>'+performance
     metadata = dict(report['metadata'])
     metadata['源码快照 SHA-256'] = report.get('source_sha256') or '未提供'
     info = table(['项目', '记录'], [[esc(k), '<pre>'+esc(json.dumps(v,ensure_ascii=False,indent=2))+'</pre>' if isinstance(v,(dict,list)) else esc(v)] for k,v in metadata.items() if k != 'cohorts'])
@@ -156,7 +169,9 @@ def render_history(records):
         return confirmed + (' · %d 条未验证' % unknown if unknown else '')
     def series_key(report):
         meta = report['metadata']
-        return json.dumps({k: meta[k] for k in ('series', 'environment', 'resources', 'dataset', 'procedure', 'cohorts')}, sort_keys=True, ensure_ascii=False)
+        comparable={k:meta[k] for k in ('series','environment','resources','dataset','procedure','cohorts')}
+        comparable['resources']=resource_signature(comparable['resources'])
+        return json.dumps(comparable,sort_keys=True,ensure_ascii=False)
     def report_url(ident, report):
         return esc(report.get('report_url', ident + '/index.html'))
     def sampling(report):
@@ -314,9 +329,11 @@ def preview_cspark_once(directory, baseline):
         raise ValueError('single-round observation is incomplete or its commit differs')
     if config.get('mode') != 'cspark-single-round' or config.get('rounds') != [0]:
         raise ValueError('expected one actual cspark round')
-    for key in ('dataset', 'resources', 'cohorts'):
+    for key in ('dataset', 'cohorts'):
         if config['nightly'][key] != previous['nightly'][key]:
             raise ValueError('Spark baseline differs: '+key)
+    if resource_signature(config['nightly']['resources']) != resource_signature(previous['nightly']['resources']):
+        raise ValueError('Spark baseline differs: resources')
     for key in ('host', 'images'):
         if config['nightly']['environment'][key] != previous['nightly']['environment'][key]:
             raise ValueError('Spark baseline environment differs: '+key)

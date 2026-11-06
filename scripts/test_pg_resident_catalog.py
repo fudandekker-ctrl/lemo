@@ -34,7 +34,7 @@ class Proxy:
         assert len(body)<=1024*1024
         response=forward(upstream,request,timeout=5)
         if request.service=='Transport':return response
-        kinds={'DescribeNative':'describe_native','ExplainPlan':'explain_plan','ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
+        kinds={'DescribeNative':'describe_native','ExplainPlan':'explain_plan','ReadContext':'read_context','SubmitCursorPlan':'submit_cursor_plan','SubmitWritePlan':'submit_write_plan','QueryStatus':'query_status','WaitQuery':'wait_query','OpenResult':'open_result','FetchBatch':'fetch_batch','CloseResult':'close_result','CancelQuery':'cancel','ReleaseQuery':'release','WriteResult':'write_result'}
         kind=kinds[request.method]
         pending=kind=='fetch_batch' and response.HasField('pending')
         payload=b'fixture-pending' if pending else response.SerializeToString(deterministic=True)
@@ -120,10 +120,16 @@ def main():
         mark=proxy.arm('submit_cursor_plan');_,errors,_,_=client.query('SELECT SUM(amount) AS total FROM business.lake')
         assert errors and errors[0]['C']=='08006',errors
         submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==1,submits
-        assert not proxy.matching(mark,'query_status') and not proxy.matching(mark,'cancel') and not proxy.matching(mark,'release')
+        assert not proxy.matching(mark,'wait_query') and not proxy.matching(mark,'query_status') and not proxy.matching(mark,'cancel') and not proxy.matching(mark,'release')
         empty_registry()
         # An explicit retry is a new query and can complete normally.
         assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
+        # A lost terminal observation reuses the original query ID; it must
+        # neither cancel nor resubmit the execution whose reply was lost.
+        mark=proxy.arm('wait_query');assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
+        observations=proxy.matching(mark,'wait_query')
+        assert len(observations)>=2 and observations[0][1]==observations[1][1],observations
+        assert len(proxy.matching(mark,'submit_cursor_plan'))==1
         # Lost Fetch response retries the same cursor/sequence, never skips rows.
         mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
         batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'fixture-pending')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]

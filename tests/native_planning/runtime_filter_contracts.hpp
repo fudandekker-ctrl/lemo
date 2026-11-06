@@ -167,6 +167,12 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         options.auto_broadcast_threshold_bytes=1024;
         auto plan=compile_native_query(query,tables,3,options);
         check(bool(plan.preparation)==enabled,"runtime filter switch did not independently install the plugin");
+        if(enabled && !unavailable) {
+            auto defaults=options;defaults.optimizer.rules.erase(NativeOptimizerRule::RuntimeFilter);
+            auto default_plan=compile_native_query(query,tables,3,defaults);
+            check(bool(default_plan.preparation),"default runtime filter did not install preparation");
+            check(graph_contract(default_plan)==graph_contract(plan),"default runtime filter changed the business graph");
+        }
         size_t bound_domains=0;
         if(enabled) {
             class Observed final : public ExecutionPreparation {
@@ -222,4 +228,123 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
         else check(produced<unfiltered_rows,"runtime filter did not reduce rows before the first Shuffle");
         std::cout<<"runtime_filter mode="<<mode<<" raw_scan_rows="<<produced<<" base_rows="<<unfiltered_rows<<'\n';
     }
+    // A different key leaves the bridge: seed.k -> bridge.k, then bridge.v
+    // -> fact.k. All names and values are unrelated to any benchmark query.
+    {
+        TableCatalog chain;
+        const std::vector<std::pair<std::string,std::string>> data={
+            {"fact_a","(10,100),(10,101),(11,102),(20,103),(30,104),(99,105),(NULL,106)"},
+            {"fact_b","(10,200),(10,201),(11,202),(20,203),(30,204),(99,205),(NULL,206)"},
+            {"bridge","(1,10),(1,11),(2,20),(NULL,30),(3,40)"},
+            {"seed","(1,1),(1,1),(2,0),(NULL,1)"}};
+        for(const auto &entry:data) {
+            const auto path=root/(entry.first+"-chain.parquet");
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES "+entry.second+") t(k,v)) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+            auto table=tables.at("r");table.files={path};table.file_statistics.clear();table.file_row_groups.clear();
+            table.statistics=TableStatistics{0,entry.first.find("fact")==0?128ULL*1024*1024:(entry.first=="bridge"?2ULL*1024*1024:240ULL)};
+            table.statistics->rows_known=false;chain.emplace(entry.first,std::move(table));
+        }
+        auto chained=test::join_query_fixture(chain,"fact_a","fact_b");
+        auto &body=chained.native_blocks.front();
+        for(const auto &name:{"bridge","seed"}) {
+            const uint32_t id=static_cast<uint32_t>(body.inputs.size()+1);
+            const auto &table=chain.at(name);
+            chained.relational->relations.push_back({id,name,name,TableDefinition({},table.schema)});
+            body.inputs.push_back({id,0,name,table.schema});
+            const uint32_t left=body.join_root;
+            body.joins.push_back({id,0,0,NativeJoinKind::Inner,{}});
+            const uint32_t right=static_cast<uint32_t>(body.joins.size());
+            const auto condition=id==3?test::join_key_fixture(test::query_column(chained,1,"k"),test::query_column(chained,3,"v")):
+                test::join_key_fixture(test::query_column(chained,3,"k"),test::query_column(chained,4,"k"));
+            body.joins.push_back({0,left,right,NativeJoinKind::Inner,condition});body.join_root=static_cast<uint32_t>(body.joins.size());
+        }
+        body.filter=comparison_expression("=",test::query_column(chained,4,"v"),integer_expression(1));
+        test::query_outputs(chained,{{"k",test::query_column(chained,1,"k")},{"a",test::query_column(chained,1,"v")},{"b",test::query_column(chained,2,"v")}});
+        const auto scan=[&](const std::string &name){return "read_parquet("+sql_string(chain.at(name).files.front().string())+")";};
+        auto expected=rows(db,"SELECT a.k,a.v,b.v FROM "+scan("fact_a")+" a JOIN "+scan("fact_b")+" b ON a.k=b.k JOIN "+scan("bridge")+" c ON a.k=c.v JOIN "+scan("seed")+" s ON c.k=s.k WHERE s.v=1");
+        std::sort(expected.begin(),expected.end());
+        std::vector<uint64_t> produced;
+        for(bool enabled:{false,true}) {
+            NativePlanningOptions options;options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            options.optimizer.rules[NativeOptimizerRule::RuntimeFilter]=enabled;options.auto_broadcast_threshold_bytes=8*1024*1024;
+            auto plan=compile_native_query(chained,chain,3,options);
+            check(!enabled || bool(plan.preparation),"two-hop filter was not installed");
+            uint32_t source_stage=0;
+            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &in:task.inputs)
+                if(in.uri==chain.at("fact_a").files.front().string() || in.uri=="file://"+chain.at("fact_a").files.front().string())source_stage=stage.id;
+            check(source_stage!=0,"two-hop fact source Stage missing");
+            const auto job=root/(enabled?"chain-on":"chain-off");
+            {NetworkOptions network;network.aqe_enabled=false;test::RegisteredCoordinator coordinator(job,{first.endpoint(),second.endpoint()},network);
+                const auto path=coordinator.execute(plan);auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(path.string())+")");
+                std::sort(actual.begin(),actual.end());check(actual==expected,"two-hop propagation changed duplicate/NULL semantics");}
+            std::ifstream input(job/"materializations.log");std::string line;uint64_t count=0;bool found=false;
+            const std::regex pattern("rows ([0-9]+)");
+            while(std::getline(input,line))if(line.find(R"("event":"materialization_ready")")!=std::string::npos &&
+                line.find(std::string(R"("stage_id":)")+std::to_string(source_stage)+",")!=std::string::npos) {
+                found=true;for(std::sregex_iterator it(line.begin(),line.end(),pattern),end;it!=end;++it)count+=std::stoull((*it)[1]);
+            }
+            check(found,"two-hop source materialization counters missing");produced.push_back(count);
+        }
+        check(produced[1]<produced[0],"second-hop key did not reduce fact rows before Shuffle");
+        std::cout<<"runtime_filter two-hop source_rows="<<produced[0]<<" -> "<<produced[1]<<'\n';
+
+        // A throwing residual belongs to the producer branch. Reading key
+        // lineage through it must not authorize pruning that branch, but may
+        // still restrict a separate peer source below a later safe Inner Join.
+        auto origin_tables=chain;origin_tables.at("bridge").statistics=TableStatistics{0,240};
+        origin_tables.at("bridge").statistics->rows_known=false;
+        const auto origin_file=root/"origin-fact.parquet";
+        db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (100,1),(101,1),(102,2),(103,NULL)) t(k,v)) TO "+sql_string(origin_file.string())+" (FORMAT PARQUET)");
+        origin_tables.at("fact_a").files={origin_file};
+        auto origin=test::join_query_fixture(origin_tables,"fact_a","bridge");
+        auto &origin_body=origin.native_blocks.front();
+        origin_body.joins.back().condition=boolean_expression(ExpressionKind::And,{
+            test::join_key_fixture(test::query_column(origin,1,"v"),test::query_column(origin,2,"k")),
+            comparison_expression(">",arithmetic_expression(ExpressionKind::Add,test::query_column(origin,1,"k"),integer_expression(1)),test::query_column(origin,2,"v"))});
+        const auto &peer=origin_tables.at("fact_b");
+        origin.relational->relations.push_back({3,"fact_b","peer",TableDefinition({},peer.schema)});
+        origin_body.inputs.push_back({3,0,"peer",peer.schema});
+        origin_body.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+        origin_body.joins.push_back({0,3,4,NativeJoinKind::Inner,test::join_key_fixture(test::query_column(origin,2,"v"),test::query_column(origin,3,"k"))});
+        origin_body.join_root=5;
+        origin_body.filter=comparison_expression("=",test::query_column(origin,2,"k"),integer_expression(1));
+        test::query_outputs(origin,{{"k",test::query_column(origin,3,"k")},{"a",test::query_column(origin,1,"v")},{"b",test::query_column(origin,3,"v")}});
+        NativePlanningOptions options;options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+        options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+        options.optimizer.rules[NativeOptimizerRule::RuntimeFilter]=true;options.auto_broadcast_threshold_bytes=1024;
+        auto plan=compile_native_query(origin,origin_tables,3,options);
+        check(bool(plan.preparation),"producer expression incorrectly blocked safe peer filtering");
+        auto reference=rows(db,"SELECT b.k,a.v,b.v FROM read_parquet("+sql_string(origin_file.string())+") a JOIN "+scan("bridge")+" c ON a.v=c.k AND a.k+1>c.v JOIN "+scan("fact_b")+" b ON c.v=b.k WHERE c.k=1");
+        std::sort(reference.begin(),reference.end());
+        auto fused_options=options;fused_options.auto_broadcast_threshold_bytes=512ULL*1024*1024;
+        auto fused=compile_native_query(origin,origin_tables,3,fused_options);
+        check(!fused.preparation,"non-materialized throwing producer authorized peer pruning");
+        {NetworkOptions network;network.aqe_enabled=false;test::RegisteredCoordinator coordinator(root/"origin-barrier",{first.endpoint(),second.endpoint()},network);
+            const auto path=coordinator.execute(plan);auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(path.string())+")");
+            std::sort(actual.begin(),actual.end());check(actual==reference,"read-only key lineage changed producer evaluation results");}
+
+        // An empty restricted peer must not suppress an actual overflow in
+        // the separately materialized producer. The producer-only SQL is an
+        // independent expected-error witness; whole-query engine reordering
+        // is deliberately not used as the exception-order oracle.
+        const auto overflow_file=root/"origin-overflow.parquet",miss_file=root/"peer-miss.parquet";
+        db.query("COPY (SELECT 9223372036854775807::BIGINT k,1::BIGINT v) TO "+sql_string(overflow_file.string())+" (FORMAT PARQUET)");
+        db.query("COPY (SELECT 99::BIGINT k,200::BIGINT v) TO "+sql_string(miss_file.string())+" (FORMAT PARQUET)");
+        auto errors=origin_tables;errors.at("fact_a").files={overflow_file};errors.at("fact_b").files={miss_file};
+        const auto is_overflow=[](const std::string &text){return text.find("Overflow")!=std::string::npos || text.find("overflow")!=std::string::npos;};
+        bool producer_failed=false;
+        try {db.query("SELECT a.k+1 FROM read_parquet("+sql_string(overflow_file.string())+") a JOIN "+scan("bridge")+" c ON a.v=c.k WHERE c.k=1");}
+        catch(const std::exception &error){producer_failed=is_overflow(error.what());}
+        check(producer_failed,"producer-only overflow witness did not fail");
+        for(bool enabled:{false,true}) {
+            auto error_options=options;error_options.optimizer.rules[NativeOptimizerRule::RuntimeFilter]=enabled;
+            auto error_plan=compile_native_query(origin,errors,3,error_options);
+            bool failed=false;
+            {NetworkOptions network;network.aqe_enabled=false;test::RegisteredCoordinator coordinator(root/(enabled?"origin-error-on":"origin-error-off"),{first.endpoint(),second.endpoint()},network);
+                try {(void)coordinator.execute(error_plan);}catch(const std::exception &error){failed=is_overflow(error.what());}}
+            check(failed,"empty peer suppressed independently materialized producer overflow");
+        }
+    }
+
 }
