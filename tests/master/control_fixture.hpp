@@ -52,3 +52,5 @@ void cancelled_pipeline_preparation();
 
 void busy_admission_contracts();
 void busy_admission_rpc(const std::filesystem::path &root);
+
+void remote_result_cost(const std::filesystem::path &root);

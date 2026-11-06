@@ -234,10 +234,14 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 <a id="remote-result-prepublication-rpcs"></a>
 ### 远端结果发布前的串行租约 RPC 成本
 
-- 分类：静态风险（性能/资源）；状态：逐文件串行调用成本已静态确认，实际性能影响尚未测量；基线 `39c32873`，主 owner 为 Coordinator 到 QueryService 的结果交付。
-- 生产路径：SubmitCursorPlan 选择 RemotePartitions，DAG 完成后 [Coordinator::prepare_result_files](../../src/master/query/coordinator.cpp) 按结果端口逐文件同步 RetainResult，全部成功后再逐文件同步 RenewResult，最后 finish_remote_partitioned 发布清单；QueryService 在 execute_result 返回后才设置 succeeded。正常成功准备 F 个所选结果文件时有 F 次 retain 加 F 次 renew，同查询内不重叠、不按 owner 合并；交付延迟包含这些调用依次完成的时间，未量化网络、排队或服务执行各自占比。
-- 反证与边界：发布前续租确认是既有租约合同，不是可直接删除的无用检查。发布后 QueryService 已按 owner/incarnation 去重并通过有界池调用 renew_results，但不消除上述准备路径。RPC channel 已缓存，hold 可命中已验证 artifact 回执，不能说每次新建连接或重新哈希整个文件。仅适用于远端结果交付；低 F、低延迟时可能不重要，有结果文件数、清单字节和 Worker 保留额度上限，不推断所有查询或全局锁阻塞。
-- 最小下一步：通过正式 runner 固定结果总量、owner 数和网络条件，改变 F，分别观察 DAG 完成到 retain、renew、succeeded 的阶段时间；再固定 F 改 owner 数。先核实占比，再讨论现有 owner 续租或有界并发的适配；必须保留发布裁决、取消、精确 producer 失败修复、未知回复及临时持有释放合同。已读结果保留和独立续租断言，未运行，尚无发布前文件规模的测量证据。
+- 分类：性能/资源条件风险；状态：受控 RPC 等待放大已复现，真实业务占比未测；并发额度及宿主方案待确认（L3，接收人待分配，未派单）。生产源码核对为 `eceb61dd`；主 owner 为 Coordinator 到 QueryService 的结果交付，尚未修改生产策略或关闭此项。
+- 生产路径：SubmitCursorPlan 选择 RemotePartitions，DAG 完成后 `Coordinator::prepare_result_files` 按选中文件同步 RetainResult，全部成功后再逐文件 RenewResult，最后发布清单；QueryService 在 execute_result 返回后才设置 succeeded。F 个文件执行 F 次 retain 加 F 次 renew，同查询内不重叠；channel 缓存不能消除这段串行等待。
+- `master_result_prepublication` 经真实 Coordinator、TaskScheduler、NetworkClient 与回环 gRPC 运行；Worker 返回合成选中元信息，不执行 SQL、payload、ResultStore 或真实存储读取。清单固定总量1024字节、声明16行，改变 F=1/4/16 及 owner=1/4，并记录0/5ms受控 handler 延迟。各组合先进行一轮进程/代码路径预热，再保留五个原始样本；每个样本新建端点与 Coordinator，不声称连接热缓存。检查选中 producer/owner、逐 key 次数、总声明字节及 retain 全部完成后再续租；在途峰值仅观察，不设必须串行的断言或墙钟门槛。
+- 测量边界为首个 retain handler 开始到最后一个 renew handler 结束，并单独记录两阶段跨度、实际 handler 耗时累计和 Coordinator execute 总耗时。5ms条件下单owner的跨度中位数为14.5/55.1/230.9ms（F=1/4/16），相应范围13.6–15.0/53.4–59.5/221.2–240.2ms；16文件4owner为243.3ms（228.5–254.4ms）。所有观测在途峰值为1。0ms对照为2.9/6.1/20.6ms；sleep 实际耗时另计，不能把5ms配置当作精确网络 RTT。此证据确认受控条件下等待随调用数累加，增加owner没有产生重叠；不证明生产网络占比、SQL吞吐、跨机容量或优化收益，execute 总耗时也不归为全部租约成本。
+- 不能直接用现有 `renew_results(query)` 替代逐 key 确认：`ResultStore::renew_query` 只检查当前表中仍存在的本查询条目且至少存在一个；若选中key已被移除但其他key仍有效，批量调用不证明缺失key存在，而 `renew(key)` 会拒绝。发布后按owner续租不具备发布前精确选中集合的证明，不能删掉原确认步骤。
+- 最小方案候选（未批准或实现）：保留逐key协议、精确producer和“全部retain后再renew”的两阶段屏障，用master拥有的共享有界执行器让独立RPC重叠。候选上限为全局4个在途、有限队列；额度应与发布后保活续租分开，不能直接占用现有续租池造成保活饥饿，也不按Query新建无界线程。Coordinator单线程按原顺序登记尝试持有并管理future，工作线程仅处理不可变请求/返回值；错误或取消停止新增，先排空全部已接纳调用再释放临时持有，保留未知回复的清理责任。NetworkError仍返回精确失败producer给DAG修复，永久错误不能变成重算，发布前保留原取消裁决。需确认执行器的预算和归属，再做跨查询池满、取消、未知回复、失败身份及完整结果测试，并以同口径样本比较；不能把本轮合成元信息测量当作完整生命周期验收。
+- 反证与边界：低文件数、低延迟时可能不重要；有清单、文件数和Worker保留额度上限，不推断所有查询或全局锁阻塞。首个handler之前的准备、连接和DAG时间不在租约跨度内；真实 QueryService succeeded、数据正确性和真实负载占比仍需后续取证。本次原问题仅由静态结构推进到条件影响补证，不授权新增批量确认协议、移除租约检查或改变恢复权威。
+- 方案依据已核对固定 Spark **v4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BlockManagerMasterEndpoint.removeRdd/removeBroadcast`、共享 ask 执行器与 Future.sequence，以及 `BlockManagerSuite` 的 SPARK-32091 活跃/丢失Executor失败、blocking remove断言：独立远端请求可以异步提交并在返回前汇合，失败裁决须保留。Spark没有本项目的RetainResult租约协议；其100线程cached pool、Executor丢失后的错误忽略及删除语义不适用于此处，4在途/有限队列是待确认的本项目预算，不能直接照搬；未运行上游套件。
 
 ### 查询结束的 Backend 交接
 
