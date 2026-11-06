@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <set>
 #include <thread>
 #include <unistd.h>
 
@@ -145,8 +146,8 @@ int main() {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             const auto check=[&]{if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("prefetch retained whole-Task barrier");};
             const auto digest=fingerprint_local_file(file).sha256;
-            // A single request needs no nested worker: fetch_many already
-            // blocks its caller, which is the background loader in production.
+            // Single requests use the same persistent Worker readers as larger groups;
+            // the calling loader only waits for the verified completion.
             for(bool in_memory:{false,true}) {
                 auto store=std::make_shared<worker_detail::ShuffleInputStore>(5,"single-fetch");
                 ShuffleReadRequest request{11,{fast.endpoint(),"block",5},directory/"single-copy",digest};
@@ -157,7 +158,7 @@ int main() {
                     require(input==11 && success,"single fetch changed completion identity");
                     ++callbacks;same_thread=std::this_thread::get_id()==caller;
                 });
-                require(callbacks==1 && same_thread,"single fetch created a nested download thread");
+                require(callbacks==1 && !same_thread,"single fetch bypassed the shared read executor");
                 if(in_memory)require(std::string(request.memory->memory.get(),5)=="ready","single memory fetch changed payload");
                 else require(fingerprint_local_file(request.destination).sha256==digest,"single file fetch changed payload");
                 callbacks=0;bool cancelled=false;
@@ -181,6 +182,66 @@ int main() {
                 // Construction must return while the loader waits for quota.
                 permit.reset();single.wait(12);single.finish();
                 require(std::string(request.memory->memory.get(),5)=="ready","single prefetch lost verified memory input");
+            }
+            {
+                // More blocked inputs than the old four task-local readers must
+                // not prevent a later, eligible owner from using free quota.
+                std::vector<ShuffleReadRequest> requests;
+                for(uint32_t i=20;i<25;++i)requests.push_back({i,{slow.endpoint(),"block",5},directory/("queued-"+std::to_string(i)),digest});
+                requests.push_back({25,{fast.endpoint(),"block",5},directory/"bypassed",digest});
+                {
+                    ShufflePrefetch routing(requests,reads,check);routing.wait(25);
+                    while(reads.execution_stats().running){check();std::this_thread::yield();}
+                    const auto stats=reads.execution_stats();
+                    require(stats.threads==2 && !stats.running && stats.queued==5,
+                        "quota wait occupied a reader or bypassed bounded pending work");
+                    for(uint32_t i=20;i<25;++i)require(!std::filesystem::exists(directory/("queued-"+std::to_string(i))),
+                        "owner quota was bypassed by a shared reader");
+                } // Cancel while the owner permit remains held: queue must drain.
+                require(!reads.execution_stats().queued && !reads.execution_stats().running,
+                    "cancelled group retained shared queued/running work");
+                // Exceptions after admission must drain all borrowed request/
+                // callback references before the calling stack is released.
+                requests.back().destination=directory/"callback-bad-alloc";
+                bool failed=false;
+                try {ShuffleReader{}.fetch_many(requests,reads,check,[](uint32_t,bool){throw std::bad_alloc();});}
+                catch(const std::bad_alloc &){failed=true;}
+                require(failed && !reads.execution_stats().queued && !reads.execution_stats().running,
+                    "callback allocation failure escaped without draining its batch");
+                const auto caller=std::this_thread::get_id();failed=false;
+                try {
+                    ShuffleReader{}.fetch_many({{26,{fast.endpoint(),"block",5},directory/"check-bad-alloc",digest}},reads,[&] {
+                        check();if(std::this_thread::get_id()!=caller)throw std::bad_alloc();
+                    },{});
+                } catch(const std::bad_alloc &){failed=true;}
+                require(failed && !std::filesystem::exists(directory/"check-bad-alloc") &&
+                    !reads.execution_stats().queued && !reads.execution_stats().running,
+                    "reader exception terminated execution or left admitted work");
+                std::set<std::thread::id> readers;
+                for(uint32_t i=0;i<8;++i) {
+                    ShuffleReader{}.fetch_many({{i,{fast.endpoint(),"block",5},directory/("reuse-"+std::to_string(i)),digest}},reads,check,
+                        [&](uint32_t,bool success){require(success,"reuse fetch failed");readers.insert(std::this_thread::get_id());});
+                }
+                require(!readers.empty() && readers.size()<=2 && reads.execution_stats().threads==2,
+                    "consecutive groups did not reuse fixed reader threads");
+            }
+            {
+                ShuffleReadBudget bounded(100,2,1,2);
+                auto occupied=bounded.reserve_read(slow.endpoint(),check);
+                {
+                    ShufflePrefetch pending({{30,{slow.endpoint(),"block",5},directory/"bounded-a",digest},
+                        {31,{slow.endpoint(),"block",5},directory/"bounded-b",digest},
+                        {32,{slow.endpoint(),"block",5},directory/"bounded-c",digest}},bounded,check);
+                    while(bounded.execution_stats().queued!=2){check();std::this_thread::yield();}
+                    const auto stats=bounded.execution_stats();
+                    require(stats.capacity==2 && stats.threads==2 && !stats.running,
+                        "full shared queue consumed reader threads or exceeded its bound");
+                }
+                require(!bounded.execution_stats().queued && !bounded.execution_stats().running,
+                    "queue admission wait ignored cancellation");
+                occupied.reset();
+                ShuffleReader{}.fetch_many({{33,{fast.endpoint(),"block",5},directory/"bounded-reuse",digest}},bounded,check,{});
+                require(std::filesystem::file_size(directory/"bounded-reuse")==5,"cancelled full queue could not be reused");
             }
             ShufflePrefetch prefetch({{0,{fast.endpoint(),"block",5},directory/"fast-copy",digest},
                 {1,{slow.endpoint(),"block",5},directory/"slow-copy",digest}},reads,check);

@@ -485,15 +485,19 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 参考源码：[Spark Dependency](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala)、[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[ShufflePartitionSpec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala)、[DuckDB LogicalPlanStatement](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/parser/statement/logical_plan_statement.hpp)、[逻辑计划绑定](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/binder/statement/bind_logical_plan.cpp)、[ClientContext](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/client_context.cpp)、[PendingQueryResult](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/pending_query_result.cpp)。
 
 <a id="shuffle-prefetch-thread-creation"></a>
-## Task 输入预取的单请求执行与剩余线程成本
+## Task 输入读取的共享执行器与剩余线程成本
 
-`ShuffleReader::fetch_many` 对单个请求直接在调用线程运行原有 guarded fetch；正常生产调用者仍是 `ShufflePrefetch` 或广播缓存的后台 loader，因此构造、按块就绪、取消和析构排空仍为异步路径。文件和内存接收共用原有全局/owner 许可、主备地址、完整字节和摘要校验，保留输入 ID、完成回调异常及首个失败传播。空组不启动下载线程，仍检查取消；两个及以上请求保持最多四条下载线程并 join。`finished` 对单请求在调用线程执行，对多请求仍可能并发。
+每个 Worker 的 `ShuffleReadBudget` 懒初始化一个共享有界读取执行器，线程数等于既有全局读取上限（生产默认4），一个输入组同时最多运行4项。`fetch_many` 的文件/内存请求与带预算的单文件 `fetch`（包括磁盘窗口）共用此入口，不再按请求组新建下载线程。全局及每 owner 的读取许可仍由原预算拥有，在同一锁下联合、非阻塞地取得；额度不满足的请求留在待办集合，读取线程选择其他已入队且可执行的 owner。没有可执行请求时线程空闲等待额度归还、新请求或取消通知，不进入阻塞式 reserve_read。所有回调在预算锁外执行。
 
-固定源码依据：Spark **v4.0.1** 的 `ShuffleBlockFetcherIterator.scala::fetchUpToMaxBytes/sendRequest/cleanup` 及 `ShuffleBlockFetcherIteratorSuite.scala` 的全局在途字节、每地址块数限制和远端失败断言，说明并发额度、失败身份与清理必须保留；Spark 的 Netty 异步传输不直接对应本项目同步 C++ RPC，不移植其事件队列。另读固定 DuckDB **v2.0.0** 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `parallel/task_executor.cpp::DrainTasks/CancelAndDrain`：等待方可直接执行工作，出错或取消后仍排空；并查看 `test/sql/parallelism/async_task_schedule_pool.test` 的 I/O 池与单计算线程断言。这里只适配等待方执行单项工作的方式，不接入 DuckDB 调度器、改变其计算线程或建立新池；上游测试未运行。
+执行器至多接纳256项（含排队、运行及待备用地址重试），预算构造可显式设置有限容量；队满时只有调用者等待入队并检查取消，不丢弃选中输入、不占读取线程，也不持有部分读取额度。这个界限不包含调用者原有输入描述、loader、文件句柄或进程总线程数，不能当作容量校准结论；绕行限于已入队的可执行请求，不承诺任意饱和工作负载的公平性。主地址失败先归还该地址的全局/owner联合许可，再将同一输入的备用地址放回原有界集合；读线程不等待备用地址额度。单文件 fetch 的成功许可仍交还调用方，覆盖其既有验证持有期；批量读取在完整字节及摘要校验后归还许可再交付完成回调。输入身份、摘要、主备选择及首个失败分类保持。
 
-`worker_input_budget` 检查单请求文件/内存的完成线程、完整内容、取消不报告成功、完成回调抛错后归还许可，以及后台单输入在许可占用时构造返回、许可释放后完成；既有多输入按块就绪、析构取消与失败身份断言保持。`worker_shuffle_contract` 承接主备、摘要、部分传输取消和广播缓存消费者；`native_fragment_network` 观察真实 Worker 交接。
+队列存储在首次启动读取线程前按容量预分配，已接纳作业与主备重排不再分配队列节点；入队异常仍进入同组失败/排空出口，额度准入和 trace 建立异常也归属相应输入组，不逃出读取线程。取消或首个失败围栏同组新入队，移除未运行作业并等待已经运行的读取、校验和完成回调退出；返回前不会遗留引用调用方状态的作业。可选扫描输入包装同步保留借用块的 read_at 及其原有租约，ManagedBuffer 不因没有磁盘路径而被误作普通文件。原有内存/磁盘窗口、广播缓存和暂存清理所有者继续负责：先排空读取，再删除文件，删除确认后才归还暂存额度。单输入完成回调现在也在共享读取线程执行，调用方仍须同步其状态；空组不初始化执行器，仍检查取消。后台预取、按块就绪与 Task 发布前 finish 校验不变。
 
-剩余问题分类：静态风险（性能/资源）；线程创建结构成本已确认，实际性能影响尚未测量。单请求 Task 从 loader 加下载线程两次创建减为一次 loader 创建；多请求组仍新建 `1+min(4,R)` 条线程，许可内等待并不复用线程。槽位、内存准入、本地借读、去重和广播缓存限制适用范围，不能称线程无界或已泄漏。父问题保留短 Task 吞吐及多输入创建成本的测量；最小下一步仍为固定字节与正确结果，经正式 runner 对连续短 Task 及多输入分别观察准备、CPU、吞吐和线程创建。不据结构变化宣称端到端提速，不授权线程池或许可/取消合同变更。
+固定源码依据：Spark **v4.0.1**（提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的 fetchUpToMaxBytes/sendRequest/cleanup、[TransportClientFactory](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportClientFactory.java) 的共享 EventLoopGroup，以及 [ShuffleBlockFetcherIteratorSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的全局字节/每地址块数限制、远端失败与提前结束释放断言。采用额度不足延后、其他地址继续推进、共享执行资源及取消后清理的约束；cspark 保留同步 C++ gRPC、原预算/选中输入与暂存所有者，不迁入 Netty/JVM、无界结果队列或第二份输出权威。上游测试未运行。
+
+`worker_input_budget` 观察慢 owner 绕行、共享线程复用、有界队满取消与原有按块就绪；`worker_shuffle_contract` 承接主备、摘要、部分传输取消和广播缓存消费者；`native_fragment_network` 观察真实 Worker 交接。测试通过范围以 runner 报告为准，源码结构不证明端到端提速。
+
+剩余问题分类：静态风险（性能/资源），实际收益尚未测量。预取、广播对象准备和磁盘窗口仍有原有 loader，逐下载无进展 watchdog 仍创建自己的线程；这些不计入共享读取执行器的线程上限。共享超时管理与短 Task/多输入性能测量是独立后续范围，当前不声明 Worker 总线程数已有硬上限。
 
 <a id="shuffle-bucket-chunk-wrapper-cost"></a>
 ## Shuffle 活跃桶切片的批次内包装复用

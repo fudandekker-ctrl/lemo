@@ -1,5 +1,7 @@
 #include "execution_fixture.hpp"
 #include "../../src/worker/shuffle_inputs.hpp"
+#include "../../src/worker/shuffle_input_filesystem.hpp"
+#include "../../src/worker/scan_preparation.hpp"
 
 namespace cspark::test::worker_contracts {
 namespace {
@@ -823,11 +825,46 @@ void reader_contract(const std::filesystem::path &directory) {
         !has_download_staging(interrupted.parent_path()), "cancelled partial transfer leaked a file");
 }
 
+void managed_scan_input_contract(DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    const auto file=directory/"managed-scan-keys.parquet";
+    executor.query("COPY (SELECT 42::BIGINT k) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    std::ifstream source(file,std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(source)),{});
+    const auto proof=fingerprint_local_file(file);
+    NetworkServer producer({"127.0.0.1",0},"127.0.0.1",directory/"managed-scan-source");
+    producer.publish_buffer("keys",std::make_shared<MemoryManagedBuffer>(bytes),proof.sha256);producer.start();
+    const Schema schema{{1,"k",{TypeKind::BigInt},false}};
+    const TableDefinition table({file},schema);
+    RemoteTask task;task.spec.identity={"managed-scan",2,0,0};
+    task.spec.native_fragment=test::fixed_task_fragment(test::scan_query_fixture("probe",table),{{"probe",table}});
+    ScanKeyDomain domain;domain.target_port=task.spec.native_fragment->sources.front().port;domain.schema=schema;
+    domain.blocks.push_back({{"managed-scan",1,0,0},producer.incarnation(),0,0,
+        {producer.endpoint(),"keys",proof.bytes,{},{},InputOrigin::ExchangeOutput},proof.sha256});
+    task.scan_keys={domain};
+    auto memory=std::make_shared<worker_detail::ShuffleInputStore>(0,"managed-scan-input");
+    auto runtime=std::make_shared<worker_detail::ShuffleTaskInputs>(memory);
+    BroadcastInputCache cache(directory/"managed-scan-cache",0);ShuffleReadBudget budget(1024);
+    worker_detail::prepare_optional_scan_inputs(task,cache,budget,runtime,[]{},{},
+        [&](const auto &request,const auto &check){return borrow_local_shuffle_input(producer,request,check);});
+    require(runtime->scan_keys.size()==1 && runtime->scan_keys.front().locations.size()==1,
+        "managed local scan key preparation was silently skipped");
+    auto adapter=worker_detail::shuffle_input_file_system(memory);
+    auto handle=adapter->OpenFile(runtime->scan_keys.front().locations.front(),duckdb::FileFlags::FILE_FLAGS_READ);
+    char magic[4];handle->Read(magic,4,0);
+    require(std::string(magic,4)=="PAR1" && !producer.erase_artifacts("keys"),
+        "optional scan wrapper lost its managed read adapter or artifact lease");
+    handle.reset();runtime.reset();
+    require(cache.release_query("managed-scan") && producer.erase_artifacts("keys"),
+        "managed scan input did not drain its original local reader");
+    producer.stop();producer.join();
+}
+
 void shuffle_contract(const std::filesystem::path &directory) {
     using namespace cspark;
     namespace fs = std::filesystem;
     const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
     DuckDBExecutor executor(instance);
+    managed_scan_input_contract(executor,directory);
     broadcast_object_contract(directory);
     reader_contract(directory);
     asynchronous_query_close_contract(executor,directory);
