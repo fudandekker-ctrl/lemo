@@ -26,12 +26,15 @@ struct ConnectionStats {
     uint64_t requests = 0;
     size_t active = 0, active_files = 0;
 };
+enum class RpcDispatch { Control, Lifecycle, Heartbeat };
 struct ServerOptions {
     size_t connection_limit = 128, pending_limit = 32;
     unsigned rpc_threads = 6;
     unsigned lifecycle_threads = 2;
     size_t lifecycle_pending_limit = 32;
     size_t artifact_read_bytes = 1024*1024; // Bounded disk read; wire messages remain <=64 KiB.
+    unsigned heartbeat_threads = 0; // Opt in only for roles serving heartbeat reports.
+    size_t heartbeat_pending_limit = 32;
 };
 // gRPC transport with separate bounded control and artifact work pools. Handlers must be installed before start().
 struct ArtifactPublication {
@@ -78,7 +81,7 @@ public:
     // sender of a revoked key exits (success or failure). Cleanup may retry here.
     void set_artifact_drained_handler(std::function<void(const std::string &)> handler);
     void add_service(grpc::Service *service);
-    grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context, std::function<void()> work, bool lifecycle = false);
+    grpc::ServerUnaryReactor *dispatch(grpc::CallbackServerContext *context, std::function<void()> work, RpcDispatch kind = RpcDispatch::Control);
     void start();
     void stop();
     void join();

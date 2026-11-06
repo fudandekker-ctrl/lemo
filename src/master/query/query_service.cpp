@@ -225,8 +225,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             cleanup_pool=std::make_unique<AsyncWorkPool>(2,64);
             fs::create_directory(root/".query-logs");
             scheduling_events=AsyncLogFile(log_root/"scheduling.log",0,{},8*1024*1024);
-            server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
-                ServerOptions{32768,1024,12});
+            ServerOptions rpc_options{32768,1024,12};
+            rpc_options.heartbeat_threads=1;
+            server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",rpc_options);
             server->add_service(this);
             callers.reserve(64);
             dispatcher=std::thread([this] { dispatch(); });
@@ -774,7 +775,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->submission_version()==1,"unsupported query submission version");
             Request call;call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
             const auto value=handle("submit_plan",call);response->set_query_id(value.id);
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *SubmitCursorPlan(grpc::CallbackServerContext *context,
         const wire::SubmitPlanRequest *request, wire::QuerySubmission *response) override {
@@ -783,7 +784,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->submission_version()==1,"unsupported query submission version");
             Request call;call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->plan());
             const auto value=handle("submit_cursor_plan",call);response->set_query_id(value.id);
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *SubmitWritePlan(grpc::CallbackServerContext *context,
         const wire::SubmitWritePlanRequest *request, wire::QuerySubmission *response) override {
@@ -792,7 +793,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->submission_version()==1,"unsupported query submission version");
             Request call;call.operation=request->operation_id();call.partitions=request->partitions();call.principal=request->principal();call.plan=protobuf::from_wire(request->query());call.target=protobuf::from_wire(request->target());
             const auto value=handle("submit_write_plan",call);response->set_query_id(value.id);
-        },false);
+        },RpcDispatch::Control);
     }
     template<class Reply,class Action>
     static void metadata_reply(Reply *response,Action action) {
@@ -821,7 +822,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(result.size()<=512*1024,"native analysis response too large");
                 response->set_result(std::move(result));
             });
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ExplainPlan(grpc::CallbackServerContext *context,
         const wire::PlanExplanationRequest *request,wire::PlanExplanationResponse *response) override {
@@ -840,7 +841,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
                 response->set_description(description);
             });
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ReadContext(grpc::CallbackServerContext *context,
         const wire::ReadContextRequest *request, wire::ReadContextResponse *response) override {
@@ -848,7 +849,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.principal=request->principal();call.names={request->sources().begin(),request->sources().end()};
             const auto value=handle("read_context",call);*response=value.context;
-        },false);
+        },RpcDispatch::Control);
     }
     static bool terminal(const Query &q) {
         return q.state=="succeeded" || q.state=="failed" || q.state=="cancelled";
@@ -945,7 +946,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();
             const auto value=handle("status",call);*response=value.artifact;
-        },true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *CancelQuery(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::Ack *response) override {
@@ -953,7 +954,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();
             const auto value=handle("cancel",call);response->set_state(value.state);
-        },true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *ReleaseQuery(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::Ack *response) override {
@@ -961,7 +962,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();
             const auto value=handle("release",call);response->set_state(value.state);
-        },true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *WriteResult(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::WriteResult *response) override {
@@ -969,7 +970,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();
             const auto value=handle("write_result",call);*response=value.write;
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *OpenResult(grpc::CallbackServerContext *context,
         const wire::OpenResultRequest *request, wire::ResultDescriptor *response) override {
@@ -977,7 +978,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();call.cursor=request->cursor_id();call.limits={request->limits().rows(),request->limits().bytes()};
             const auto value=handle("open_result",call);*response=value.descriptor;
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *FetchBatch(grpc::CallbackServerContext *context,
         const wire::FetchBatchRequest *request, wire::FetchBatchResponse *response) override {
@@ -1016,7 +1017,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.id=request->request_id();call.cursor=request->cursor_id();
             const auto value=handle("close_result",call);response->set_state(value.state);
-        },true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *Diagnostics(grpc::CallbackServerContext *context,
         const wire::Empty *request, wire::DiagnosticResponse *response) override {
@@ -1024,7 +1025,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;
             const auto value=handle("diagnostics",call);*response=value.diagnostics;
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *Sources(grpc::CallbackServerContext *context,
         const wire::Empty *request, wire::SourcesResponse *response) override {
@@ -1032,7 +1033,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;
             const auto value=handle("sources",call);*response=value.sources;
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *Observe(grpc::CallbackServerContext *context,
         const wire::Empty *request, wire::ObservationsResponse *response) override {
@@ -1040,31 +1041,31 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;
             const auto value=handle("observe",call);*response=value.observations;
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *RegisterWorker(grpc::CallbackServerContext *context,
         const wire::WorkerRegistrationRequest *request, wire::WorkerRegistrationResponse *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");response->set_registration(registry.register_worker(request->worker_id(),request->incarnation(),protobuf::from_wire(request->endpoint())));response->set_lease_ms(registry.lease_ms());
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *Heartbeat(grpc::CallbackServerContext *context,
         const wire::HeartbeatRequest *request, wire::Ack *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");registry.heartbeat(request->worker_id(),request->incarnation(),request->registration());response->set_state("accepted");
-        },false);
+        },RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *context,
         const wire::HeartbeatReportRequest *request, wire::Ack *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");response->set_state(registry.heartbeat_report(request->worker_id(),request->incarnation(),request->registration(),protobuf::from_wire(request->inventory()))?"accepted":"reregister");
-        },true);
+        },RpcDispatch::Heartbeat);
     }
     grpc::ServerUnaryReactor *DrainWorker(grpc::CallbackServerContext *context,
         const wire::DrainWorkerRequest *request, wire::Ack *response) override {
         return server->dispatch(context,[this,request,response] {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");identity(request->worker_id());registry.drain(request->worker_id(),request->enabled());response->set_state("accepted");
-        },true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
         const wire::TaskStatusUpdatesRequest *request, wire::Ack *response) override {
@@ -1075,7 +1076,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             for (const auto &update:updates) rpc_task_trace_link(update.trace_parent,update.identity.query_id,update.identity.stage_id,update.identity.task_id,update.identity.attempt_id,update.state);
             const auto worker=registry.task_status_sender(request->worker_id(),request->incarnation(),request->registration());
             task_scheduler->status_updates(worker,updates);response->set_state("accepted");
-        },true);
+        },RpcDispatch::Lifecycle);
     }
     grpc::ServerUnaryReactor *Members(grpc::CallbackServerContext *context,
         const wire::Empty *request, wire::MembersResponse *response) override {
@@ -1086,7 +1087,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 m->set_state(member.state);m->set_slots(member.worker.slots);m->set_threads(member.inventory.threads);
                 m->set_memory_bytes(member.inventory.memory_bytes);m->set_reserved(member.reserved);m->set_occupied(member.occupied);
             }
-        },false);
+        },RpcDispatch::Control);
     }
     // Observation only: callers cancelled before dispatch never enter execute_query.
 

@@ -182,6 +182,7 @@ void lifecycle_burst_contract(const fs::path &root) {
     std::mutex mutex;std::condition_variable changed;bool release=false;
     std::atomic<unsigned> entered{0},accepted{0},rejected{0},heartbeats{0};
     ServerOptions options{32768,1024,12}; // Production master; lifecycle defaults stay 2/32.
+    options.heartbeat_threads=1;
     NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
     class BurstService final : public wire::Cluster::CallbackService {
         NetworkServer &server_;
@@ -191,11 +192,11 @@ void lifecycle_burst_contract(const fs::path &root) {
             :server_(server),status_(std::move(status)),heartbeat_(std::move(heartbeat)){server.add_service(this);}
         grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
             const wire::TaskStatusUpdatesRequest *,wire::Ack *response) override {
-            return server_.dispatch(context,[this,response]{status_();response->set_state("accepted");},true);
+            return server_.dispatch(context,[this,response]{status_();response->set_state("accepted");},RpcDispatch::Lifecycle);
         }
         grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *context,
             const wire::HeartbeatReportRequest *,wire::Ack *response) override {
-            return server_.dispatch(context,[this,response]{heartbeat_();response->set_state("accepted");},true);
+            return server_.dispatch(context,[this,response]{heartbeat_();response->set_state("accepted");},RpcDispatch::Heartbeat);
         }
     } service(server,[&] {
         ++entered;std::unique_lock<std::mutex> lock(mutex);
@@ -226,16 +227,91 @@ void lifecycle_burst_contract(const fs::path &root) {
         return stub->HeartbeatReport(&context,request,&response);
     };
     const auto full=heartbeat();
-    check(full.error_code()==grpc::StatusCode::RESOURCE_EXHAUSTED && !heartbeats && entered==2,
-        "full lifecycle pool did not reject heartbeat before its handler");
+    check(full.ok() && heartbeats==1 && entered==2,
+        "full lifecycle pool blocked the isolated heartbeat handler");
     // Stats enters the ordinary control pool; Health alone would not test it.
     (void)RpcClient(server.endpoint(),1000).stats();
     check(RpcClient(server.endpoint(),1000).health()==server.incarnation(),"lifecycle burst blocked health");
     unblock();for(auto &caller:callers)caller.get();
     check(accepted==34 && rejected==6 && entered==34,"lifecycle queue lost work or exceeded its 2+32 bound");
-    check(heartbeat().ok() && heartbeats==1,"heartbeat did not recover after lifecycle backlog drained");
+    check(heartbeat().ok() && heartbeats==2,"heartbeat did not recover after lifecycle backlog drained");
     std::cout<<"LIFECYCLE_BURST running=2 queued=32 accepted="<<accepted<<" rejected="<<rejected
-        <<" heartbeat_rejected=1 control_progress=1 heartbeat_recovered="<<heartbeats<<'\n';
+        <<" heartbeat_isolated=1 control_progress=1 heartbeat_recovered="<<heartbeats<<'\n';
+}
+void heartbeat_overload_and_shutdown(const fs::path &root) {
+    // A disabled heartbeat pool must not invalidate a smaller existing server.
+    {
+        ServerOptions limits;limits.connection_limit=1;limits.pending_limit=1;limits.lifecycle_pending_limit=1;
+        NetworkServer disabled({"127.0.0.1",0},"127.0.0.1",root/"disabled",limits);
+    }
+    for(const auto invalid : {size_t(0),size_t(129)}) {
+        ServerOptions limits;limits.heartbeat_threads=1;limits.heartbeat_pending_limit=invalid;
+        bool rejected=false;
+        try {NetworkServer bad({"127.0.0.1",0},"127.0.0.1",root/"invalid",limits);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected,"enabled heartbeat pool accepted an invalid queue bound");
+    }
+    std::mutex mutex;std::condition_variable changed;bool release=false;
+    std::atomic<unsigned> entered{0},finished{0},rejected{0};
+    ServerOptions options;options.heartbeat_threads=1;options.heartbeat_pending_limit=2;
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
+    class Service final : public wire::Cluster::CallbackService {
+        NetworkServer &server_;std::function<void()> heartbeat_;
+    public:
+        Service(NetworkServer &server,std::function<void()> heartbeat)
+            :server_(server),heartbeat_(std::move(heartbeat)){server.add_service(this);}
+        grpc::ServerUnaryReactor *HeartbeatReport(grpc::CallbackServerContext *context,
+            const wire::HeartbeatReportRequest *,wire::Ack *response) override {
+            return server_.dispatch(context,[this,response]{heartbeat_();response->set_state("accepted");},RpcDispatch::Heartbeat);
+        }
+        grpc::ServerUnaryReactor *TaskStatusUpdates(grpc::CallbackServerContext *context,
+            const wire::TaskStatusUpdatesRequest *,wire::Ack *response) override {
+            return server_.dispatch(context,[response]{response->set_state("accepted");},RpcDispatch::Lifecycle);
+        }
+    } service(server,[&] {
+        ++entered;std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock,5s,[&]{return release;}),"heartbeat shutdown gate expired");++finished;
+    });
+    server.start();
+    struct Shutdown {NetworkServer &server;~Shutdown(){server.stop();server.join();}} shutdown{server};
+    auto stub=wire::Cluster::NewStub(transport_detail::channel_for(server.endpoint(),false,true));
+    std::vector<std::shared_ptr<grpc::ClientContext>> contexts;
+    std::vector<std::future<grpc::Status>> calls;
+    std::future<void> stopping;
+    const auto unblock=[&]{{std::lock_guard<std::mutex> lock(mutex);release=true;}changed.notify_all();};
+    struct Release {std::function<void()> action;~Release(){action();}} cleanup{unblock};
+    const auto call=[&] {
+        auto context=std::make_shared<grpc::ClientContext>();
+        context->set_deadline(std::chrono::system_clock::now()+10s);contexts.push_back(context);
+        calls.push_back(std::async(std::launch::async,[&,context] {
+            wire::HeartbeatReportRequest request;wire::Ack response;
+            const auto status=stub->HeartbeatReport(context.get(),request,&response);
+            if(status.error_code()==grpc::StatusCode::RESOURCE_EXHAUSTED)++rejected;
+            return status;
+        }));
+    };
+    call();wait_for([&]{return entered==1;});
+    for(unsigned i=0;i<3;++i)call();
+    wait_for([&]{return rejected==1;});
+    grpc::ClientContext lifecycle;lifecycle.set_deadline(std::chrono::system_clock::now()+1s);
+    wire::TaskStatusUpdatesRequest request;wire::Ack response;
+    check(stub->TaskStatusUpdates(&lifecycle,request,&response).ok(),"heartbeat overload blocked lifecycle work");
+    size_t cancelled=0;
+    for(size_t i=1;i<calls.size();++i)if(calls[i].wait_for(0ms)!=std::future_status::ready) {
+        contexts[i]->TryCancel();cancelled=i;break;
+    }
+    check(cancelled>0,"heartbeat queue did not retain bounded pending work");
+    check(calls[cancelled].get().error_code()==grpc::StatusCode::CANCELLED,"queued heartbeat cancellation changed status");
+    std::promise<void> stop_started;auto started=stop_started.get_future();
+    stopping=std::async(std::launch::async,[&]{stop_started.set_value();server.stop();server.join();});
+    started.wait();
+    check(stopping.wait_for(30ms)==std::future_status::timeout && !finished,
+        "server join returned before its heartbeat handler exited");
+    unblock();stopping.get();
+    for(auto &result:calls)if(result.valid())(void)result.get();
+    check(entered==1 && finished==1 && rejected==1 && !server.connection_stats().active,
+        "shutdown ran a cancelled heartbeat or failed to drain the heartbeat pool");
+    std::cout<<"HEARTBEAT_POOL running=1 queued=2 rejected=1 lifecycle_progress=1 cancelled_queued=1 shutdown_drained=1\n";
 }
 void channel_cache_contracts(const Endpoint &endpoint,const std::string &incarnation) {
     check(rpc_channel_cache_capacity()==128,"default channel cache capacity changed");
@@ -318,7 +394,7 @@ public:
                 rpc_task_trace_link(update.trace_parent(),id.query_id,id.stage_id,id.task_id,id.attempt_id,update.state());
             }
             response->set_state("accepted");
-        },true);
+        },RpcDispatch::Lifecycle);
     }
 };
 class HeldService : public wire::Worker::CallbackService {
@@ -515,7 +591,8 @@ int main(int argc,char **argv) {
             replacement.stop();replacement.join();fs::remove_all(root);return 0;
         }
         if(argc==2 && std::string(argv[1])=="--lifecycle-burst-only") {
-            lifecycle_burst_contract(root/"lifecycle-burst");fs::remove_all(root);return 0;
+            lifecycle_burst_contract(root/"lifecycle-burst");
+            heartbeat_overload_and_shutdown(root/"heartbeat-stop");fs::remove_all(root);return 0;
         }
         if(argc==2 && std::string(argv[1])=="--channel-cache-only") {
             NetworkServer server({"127.0.0.1",0},"127.0.0.1",root/"cache");server.start();
