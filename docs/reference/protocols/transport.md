@@ -50,7 +50,7 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 服务使用 callback API；回调不执行阻塞角色操作或文件读取。只读取进程身份且不做锁等待/IO 的 health 在 callback 内直接返回；普通角色控制操作进入 6 线程、32 排队作业的工作池；成员上报、状态通知、取消、消费续租等生命周期操作使用独立 2 线程、32 排队作业的工作池；文件读取进入独立 4 线程、32 排队读取作业的工作池，终结清理优先排队且不被拒绝（每个已准入流最多一项），每个流仅一个 write 在途，write 完成后调度下一次读取。文件流最多接纳 36 个，超额明确拒绝。每 HTTP/2 连接最多 128 个并发 stream；该参数不等价于全服务连接或请求总上限。
 
-服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
+服务可通过 `ServerOptions` 配置连接额度、普通控制线程和排队数，默认分别为 128、6、32；生命周期池使用 `lifecycle_threads` / `lifecycle_pending_limit`，默认 2 / 32。生命周期池自身也可能被同类请求占满；隔离普通控制池不提供池内公平或心跳保留份额，受控突发及剩余验证边界见[master问题](../../design/master.md#lifecycle-burst-budget)。成员管理 master 使用 32768、12、1024；连接额度使用固定 gRPC 的 `GRPC_ARG_MAX_ALLOWED_INCOMING_CONNECTIONS`，listen backlog 由框架和操作系统管理，不保留旧 TCP 的显式 backlog 参数。
 
 控制、生命周期和文件工作池共用内部 `transport_detail::WorkPool`。构造中部分线程创建失败时，先在锁内标记停止、唤醒等待线程，再在锁外 join 已创建的线程，最后保留原异常交给构造调用方；不能让仍可 join 的线程在异常展开时被直接析构。正常关闭仍排空已接纳作业，队列容量、文件终结清理优先级和角色状态权威不变。`transport_rpc` 通过内部 launcher 在第一个及后续线程创建点注入资源错误，检查原错误和线程退出；生产调用使用普通 `std::thread`，没有运行时故障开关。
 

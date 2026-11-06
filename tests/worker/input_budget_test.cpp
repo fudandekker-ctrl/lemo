@@ -235,6 +235,9 @@ int main(int argc,char **argv) {
             {
                 ShuffleReadBudget bounded(100,2,1,2);
                 auto occupied=bounded.reserve_read(slow.endpoint(),check);
+                std::promise<void> admission_started;auto admission=admission_started.get_future();
+                std::atomic<unsigned> admission_checks{0};
+                std::future<void> eligible; // Join before destroying its callback state.
                 {
                     ShufflePrefetch pending({{30,{slow.endpoint(),"block",5},directory/"bounded-a",digest},
                         {31,{slow.endpoint(),"block",5},directory/"bounded-b",digest},
@@ -243,7 +246,26 @@ int main(int argc,char **argv) {
                     const auto stats=bounded.execution_stats();
                     require(stats.capacity==2 && stats.threads==2 && !stats.running,
                         "full shared queue consumed reader threads or exceeded its bound");
-                }
+                    eligible=std::async(std::launch::async,[&] {
+                        ShuffleReader{}.fetch_many({{34,{fast.endpoint(),"block",5},directory/"admission-peer",digest}},bounded,[&] {
+                            check();if(++admission_checks==2)admission_started.set_value();
+                        },{});
+                    });
+                    while(admission.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
+                        check();std::this_thread::yield();
+                    }
+                    // Observe admission head-of-line waiting without freezing it
+                    // as a required scheduling policy. Improvements may report 0.
+                    const bool blocked=eligible.wait_for(std::chrono::milliseconds(20))!=std::future_status::ready;
+                    const auto observed=bounded.execution_stats();
+                    std::cout<<"SHUFFLE_ADMISSION blocked="<<blocked<<" queued="<<observed.queued
+                        <<" running="<<observed.running<<" threads="<<observed.threads
+                        <<" capacity="<<observed.capacity<<" held_slow_permit=1\n";
+                } // Cancel the blocked group before waiting for the eligible peer.
+                eligible.get();
+                {std::ifstream in(directory/"admission-peer");
+                    require(std::string(std::istreambuf_iterator<char>(in),{})=="ready",
+                        "eligible owner did not progress after blocked admission drained");}
                 require(!bounded.execution_stats().queued && !bounded.execution_stats().running,
                     "queue admission wait ignored cancellation");
                 occupied.reset();
