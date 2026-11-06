@@ -300,6 +300,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `worker_input_binding` | IT：多文件输入、空/重复/NULL 行袋、坏 Schema 与范围输入绑定 | 生产片段绑定和 DuckDB，不启动集群 |
 | `worker_execution` | IT：原生片段到 DuckDB 的表达式、窗口、子查询和融合计算 | 默认执行计算组，不再隐式包含输入、Writer、Shuffle 全组 |
 | `worker_output_contract` / `partitioned_output_types` | IT：Immediate 完整输出合同与 Buffered 类型输出分别归属 | 共享构造 helper，原值比较、数据规模和发布/取消反例保留 |
+| `worker_publication_cleanup` | IT：测试宿主编译真实Worker源码，固定发布/执行退出/删除交错，通过RPC观察槽位、回执、通知、文件与暂存lease | 故障仅在测试翻译单元；端口finish失败、rename后取消、原子批量发布冲突、慢删除/删除重试及后续任务推进；真实读者/文件系统错误由`worker_shuffle_contract`补充 |
 | `worker_shuffle_contract` | IT：真实下载、镜像、摘要、缓存、读租约、取消清理和 typed 计时 RPC | 包含普通 Shuffle 摘要反例一次；删除原大包对同一函数的重复调用 |
 | `native_physical_contract` | UT：原生类型/宽度与统计估计、闭合求值/完整输入、seed、公开结果合同 | 默认 core，仅使用 plan/准备/lowering 模块及受控 fragment 回调，不启动 Worker |
 | `native_physical_layout_contract` | UT：Union 各分支/重复输入、Narrow 隔离、输入/输出列映射 | `--group layout`，原非法端口/列身份/Schema/布局拒绝保留 |

@@ -246,6 +246,14 @@ if(BUILD_TESTING)
   add_test(NAME worker_output_contract COMMAND worker_execution_test --case output)
   add_test(NAME worker_shuffle_contract COMMAND worker_execution_test --case shuffle)
   set_tests_properties(worker_input_binding worker_output_contract worker_shuffle_contract PROPERTIES TIMEOUT 30)
+  # Fault boundaries exist only in this test host, which compiles the production
+  # server/artifact/fragment sources instead of extracting those static objects.
+  add_executable(worker_publication_cleanup_test tests/worker/publication_cleanup_test.cpp
+    tests/worker/publication_cleanup_server.cpp tests/worker/publication_cleanup_artifacts.cpp
+    tests/worker/publication_cleanup_fragment.cpp)
+  target_link_libraries(worker_publication_cleanup_test PRIVATE cspark_worker cspark_entry)
+  add_test(NAME worker_publication_cleanup COMMAND worker_publication_cleanup_test)
+  set_tests_properties(worker_publication_cleanup PROPERTIES TIMEOUT 60)
   add_executable(shuffle_io_measurement_test tests/worker/shuffle_io_measurement_test.cpp)
   target_link_libraries(shuffle_io_measurement_test PRIVATE cspark_worker)
   add_test(NAME shuffle_io_measurement COMMAND shuffle_io_measurement_test)
