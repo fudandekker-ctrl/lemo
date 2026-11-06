@@ -1076,6 +1076,9 @@ print(json.dumps(result))
                 ('deferred_case','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 2',None),
                 ('deferred_nested','SELECT v FROM (SELECT id,CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items) q ORDER BY id LIMIT 2',None),
                 ('deferred_computed_key','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id+1 LIMIT 2',None),
+                ('deferred_reordered','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v,id+10 AS n FROM business.items ORDER BY id LIMIT 2',None),
+                ('deferred_desc','SELECT CASE WHEN id>=21 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id DESC LIMIT 2',None),
+                ('deferred_empty','SELECT CASE WHEN id<0 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items WHERE id<0 ORDER BY id LIMIT 2',None),
                 ('deferred_case_zero','SELECT CASE WHEN id<0 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 0',None),
                 ('deferred_case_offset','SELECT CASE WHEN id<3 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 2 OFFSET 1',None),
                 ('hidden_decimal_aggregate','SELECT id%5 AS k FROM business.items GROUP BY id%5 ORDER BY CAST(SUM(amount) AS numeric(38,0)) DESC,id%5 LIMIT 3 OFFSET 1',None),
@@ -1085,14 +1088,29 @@ print(json.dumps(result))
                 ('ties','SELECT label FROM business.items ORDER BY label NULLS FIRST OFFSET 2 ROWS FETCH FIRST 2 ROWS WITH TIES',
                  'SELECT label FROM (SELECT label,row_number() OVER (ORDER BY label NULLS FIRST) AS rn,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items) q WHERE rn>2 AND r<=4 ORDER BY label NULLS FIRST'),
             ]
+            # Payload deferral must not hide errors in selected rows or keys.
+            for name,sql in [
+                ('selected_case_error','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 3'),
+                ('order_case_error','SELECT id FROM business.items ORDER BY CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END LIMIT 2'),
+            ]:
+                _,errors,_,_=client.query(sql)
+                assert errors and 'Could not convert string' in errors[0]['M'],(name,errors)
+                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                for mode in ['on','off','sort','sort_off']:
+                    options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
+                    if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
+                    try:execute_native(root/(name+'-'+mode),options)
+                    except RuntimeError as error:assert 'Could not convert string' in str(error),(name,mode,error)
+                    else:raise AssertionError((name,mode,'required evaluation error was hidden'))
+                    print('PASS distributed-topn '+name+' '+mode,flush=True)
             records=[];executions=set();workers=set()
             for name,sql,reference in scenarios:
                 record=native_oracle(sql,ordered=True,reference=reference)
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                 oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
-                for mode in (['on','off','sort'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
-                    options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode=='sort' else mode)]
-                    if mode=='sort':options+=['--native-optimizer-rule','top-n=off']
+                for mode in (['on','off','sort','sort_off'] if name.startswith(('deferred_','hidden_wide_')) else ['on','off']):
+                    options=['--native-query',saved,'--partitions','3','--aqe','off','--native-optimizer-rule','distributed-topn='+('on' if mode in ('on','sort') else 'off')]
+                    if mode in ('sort','sort_off'):options+=['--native-optimizer-rule','top-n=off']
                     described=explain_native(options);(root/(name+'-'+mode+'-plan.txt')).write_text(described)
                     output=execute_native(root/(name+'-'+mode),options)
                     result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
@@ -1110,20 +1128,6 @@ print(json.dumps(result))
                         assert source_stage is not None,described
                         executions.add((handle,source_stage))
                 records.append(record);print('PASS distributed-topn '+name,flush=True)
-            # Payload deferral must not hide errors in selected rows or keys.
-            for name,sql in [
-                ('selected_case_error','SELECT CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END AS v FROM business.items ORDER BY id LIMIT 3'),
-                ('order_case_error','SELECT id FROM business.items ORDER BY CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END LIMIT 2'),
-            ]:
-                _,errors,_,_=client.query(sql)
-                assert errors and 'Could not convert string' in errors[0]['M'],(name,errors)
-                saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
-                for mode in ['on','off','sort']:
-                    options=['--native-query',saved,'--partitions','3','--native-optimizer-rule','distributed-topn='+('on' if mode=='sort' else mode)]
-                    if mode=='sort':options+=['--native-optimizer-rule','top-n=off']
-                    try:execute_native(root/(name+'-'+mode),options)
-                    except RuntimeError as error:assert 'Could not convert string' in str(error),(name,mode,error)
-                    else:raise AssertionError((name,mode,'required evaluation error was hidden'))
             deadline=time.monotonic()+5
             while len(workers)<2:
                 for log in root.glob('worker-policy-*.log'):

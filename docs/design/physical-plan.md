@@ -227,6 +227,13 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 内部宽值或聚合状态载荷继续使用现有 codec，不按信封字节排序；排序键须携带完整的 decoded_type 证明；仅 HUGEINT/UHUGEINT 私有键可在还原整数后排序，AggregateState 和其他私有类型仍拒绝。字段映射、复用、冻结计算和片段输入同时核对该证明，编码端再与冻结计算类型核对，不按自由文本类型名授权。局部 codec TopN 使用独立格式32/Task42：只允许单来源 RowLocal 输入、固定身份的等宽直接列/pack 输出投影、零 offset 和真实有限 TopN，拒绝重排/丢列/任意输出计算；普通局部及全局 TopN 保持格式5原有边界。WITH TIES 保留现有排名和 peers 路径，不能用固定 N 个候选截断并列；有限消费与可失败投影仍沿既有需求闭合证明，不将未证明的闭合域强拆成局部任务。
 
+有限消费的载荷后置在原生绑定完成后、DuckDB优化前先执行，并在优化后保留既有准备检查。原先只在优化后处理相邻投影：关闭内核 `top-n` 时，排序键压缩在 `Order` 两侧插入窄整数压缩/还原投影，下层CASE载荷被中间投影遮住，导致未被最终LIMIT选中的行也执行字符串转整数并报错。现在复用同一键依赖/载荷拆分，将非键载荷留在完整排序和最终LIMIT/OFFSET之后；仍在同一Binder身份分配域内核验计划，不新增Stage种类、协议或本地计算内核。可失败排序键及选中行的载荷错误继续传播，易变表达式、相关引用和子查询保留既有保守条件。
+
+本次实际核对固定 DuckDB **v2.0.0** `CompressedMaterialization::CompressOrder/CreateProjections` 的键压缩投影、`LimitPushdown::CanOptimize/Optimize` 及 `test/optimizer/limit_pushdown.test` 的投影转置、递归LIMIT/OFFSET与易变序列边界，另核对 Spark **v4.0.1** `TakeOrderedAndProjectExec` 在最终选择/offset后执行载荷投影的顺序。采用同一行域内后置投影和键先求值约束；项目把PG有限消费语义的必要准备放在可选优化之前，不依赖上游小LIMIT优化阈值或关闭键压缩。未运行上游测试。`pg_distributed_topn` 在分布TopN开/关及内核TopN关闭的两路组合上覆盖直接/嵌套/计算隐藏键、多载荷、倒序、空输入、零LIMIT、OFFSET与应报错行；不把本修复等同于深OFFSET候选规模优化。
+
+<a id="with-ties-range-field-identity"></a>
+独立的WITH TIES路径存在已复现缺陷：状态为待专项核查（L2，接收人待分配，未派单）。排名/Filter后的最终Range排序报 `retained output field identity differs: key=0 expected=1 actual=0`。关闭本次新准备调用、恢复原物理构建代码的对照仍复现同错，且该树没有本次后置准备处理的Limit/TopN节点；本轮转换错误的载荷结果与必要错误传播验证已通过，但不改WITH TIES机制、不删除其断言，也不宣称整个PG TopN专项通过。下一步由规划/片段适配核对最终Range排序的隐藏键保留、重复字段绑定与输出列裁剪，取得字段身份不一致的具体交接证据及最小方案后再进入L1修复。
+
 <a id="topn-offset-amplification"></a>
 #### 大 OFFSET 候选规模
 
@@ -242,7 +249,7 @@ MARK 保留完整 build 的 NULL/空集状态，SINGLE 和 Scalar 保留多行�
 
 最小优化候选（尚未批准或实现）：仅对已支持全局Range排序及常量LIMIT/OFFSET的计划，先作为显式对照复用 RangeSort 与既有 Count/Prefix/Apply 分区前缀切片，再接有界LIMIT，使最终Gather不必消费每个分区的完整深offset前缀；不引入新的本地计算内核或逐行编码。`physical_offset.inc` 当前只为OFFSET-only选择该前缀链，`build_distributed_limit` 仍保留局部N+offset候选；关闭DistributedTopN不等于已支持此替代方案。该候选会增加排序/元信息阶段和可能的全量Range Shuffle，未证明总成本更低，必须保留全局顺序、完整输入域、取消/失败重算及开关关闭时的合法路径。
 
-下一步需先确认是否开展上述替代执行图的对照实现，以及实际深分页规模与希望降低的资源边界，再讨论准入策略；不能依据3000行样本制定默认阈值，也不能使用估计行数跳过语义要求的数据。没有新业务证据或明确实施授权时，不重复自动选取本项。项目现有 `pg_distributed_topn`、`native_physical_ordering` 和codec/Task伪造拒绝测试保留；本次补证不代替完整排序/失败边界验证。 最终回归中新增30条件、`native_physical_ordering`、模块边界和文档检查通过；`pg_distributed_topn` 在既有 `deferred_case` 的 `top-n=off` 完整排序路径失败：`CASE WHEN id<2 THEN id ELSE CAST(label AS INTEGER) END ... ORDER BY id LIMIT 2` 对未选中的字符串载荷触发转换错误。该路径仍需核查有限消费与可失败投影的交接；此次未改生产实现，不能宣称PG排序回归全通过，也不顺带修改该机制。
+下一步需先确认是否开展上述替代执行图的对照实现，以及实际深分页规模与希望降低的资源边界，再讨论准入策略；不能依据3000行样本制定默认阈值，也不能使用估计行数跳过语义要求的数据。没有新业务证据或明确实施授权时，不重复自动选取本项。项目现有 `pg_distributed_topn`、`native_physical_ordering` 和codec/Task伪造拒绝测试保留；本次补证不代替完整排序/失败边界验证。
 
 ### 分区窗口的完整组分布
 
