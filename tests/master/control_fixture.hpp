@@ -49,6 +49,7 @@ cspark::RemoteTask simulated_task(const std::string &query, uint32_t stage, uint
 void dispatch_budget_contract();
 void dispatch_pipeline_contract(const std::filesystem::path &root);
 void cancelled_pipeline_preparation();
+void target_binding_reservation_contract();
 
 void busy_admission_contracts();
 void busy_admission_rpc(const std::filesystem::path &root);
