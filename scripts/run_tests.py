@@ -38,6 +38,7 @@ AUXILIARY = {
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
     'native_query_oracle': ('tooling', 'test_native_query_oracle.py'),
+    'console_ui': ('ut', 'test_console_ui.py'),
     'http_observer': ('tooling', 'test_http_observer.py'),
     'profile_summary': ('tooling', 'test_profile_summary.py'),
     'hudi_oracle_session': ('tooling', 'test_hudi_oracle_session.py'),
@@ -268,6 +269,21 @@ def parser():
     result.add_argument('--metadata-compiler')
     result.add_argument('--metadata-build-dir', type=Path, help='Checkout-owned service build directory; dependency packages stay independent')
     return result
+
+
+def console_ui_tool():
+    executable=shutil.which('node')
+    if executable is None:
+        raise EnvironmentError('console_ui requires Node.js 18+ on PATH (test-only tool)')
+    try:
+        result=subprocess.run([executable,'--version'],capture_output=True,text=True,check=True,timeout=5)
+    except (OSError,subprocess.SubprocessError) as error:
+        raise EnvironmentError('Cannot verify console_ui Node.js test tool: '+str(error)) from error
+    version=result.stdout.strip()
+    match=re.fullmatch(r'v(\d+)\.\d+\.\d+',version)
+    if not match or int(match[1])<18:
+        raise EnvironmentError('console_ui requires Node.js 18+; found '+repr(version))
+    return {'path':str(Path(executable).resolve()),'version':version}
 
 
 class Runner:
@@ -595,6 +611,8 @@ class Runner:
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes)
             return 0
+        if 'console_ui' in selection['auxiliary']:
+            self.report['console_ui_node']=console_ui_tool()
         environment = Environment(self.root, self.args, self.command)
         needs_engine = bool(selection['main'] or selection['metadata'])
         if self.args.check_only:

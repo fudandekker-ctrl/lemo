@@ -19,7 +19,7 @@ function notify(text) {$('notice').hidden=!text;$('notice').textContent=text;}
 async function api(path, options={}) {
   const response = await fetch(path,{cache:'no-store',...options});
   const body = await response.json();
-  if(!response.ok)throw new Error(body.error || '请求失败');
+  if(!response.ok){const error=new Error(body.error || '请求失败');error.status=response.status;throw error;}
   return body;
 }
 function setView(view) {
@@ -152,7 +152,7 @@ function queryEmpty(title,description,spinner=false) {return `<div class="empty-
 function renderResult(q) {
   if(q.result) {
     const r=q.result;
-    return `<div class="result-toolbar"><span>${h(r.row_count)} 行 · ${r.columns.length} 列 · ${bytes(r.bytes)}${r.truncated?' · 仅预览前 100 行':''}</span><a href="/api/queries/${q.id}/result" download>↓ 下载完整 CSV</a></div><div class="table-wrap"><table><thead><tr><th>#</th>${r.columns.map(c=>`<th>${h(c.name)}<small>${h(c.type)}</small></th>`).join('')}</tr></thead><tbody>${r.rows.map((row,i)=>`<tr><td>${i+1}</td>${row.map(v=>`<td class="${v===null?'null':''}" title="${h(v===null?'NULL':v)}">${h(v===null?'NULL':typeof v==='boolean'?String(v):v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${r.rows.length?'':'<div class="loading-note">查询成功，结果为空。</div>'}<div class="result-toolbar"><span>整数与 NUMERIC 精确展示 · 未指定排序时行序未定义</span><span>${r.truncated?'结果已截断':'已展示全部结果'}</span></div>`;
+    return `<div class="result-toolbar"><span>${h(r.row_count)} 行 · ${r.columns.length} 列 · ${bytes(r.bytes)}${r.truncated?' · 仅预览前 100 行':''}</span><a href="/api/queries/${q.id}/result" download>↓ 下载完整 CSV</a></div><div class="table-wrap"><table><thead><tr><th>#</th>${r.columns.map(c=>`<th>${h(c.name)}<small>${h(c.type)}</small></th>`).join('')}</tr></thead><tbody>${r.rows.map((row,i)=>`<tr><td>${i+1}</td>${row.map(v=>`<td class="${v===null?'null':''}" title="${h(v===null?'NULL':v)}">${h(v===null?'NULL':typeof v==='boolean'?String(v):v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${r.rows.length?'':'<div class="loading-note">查询成功，结果为空。</div>'}<div class="result-toolbar"><span>整数与 NUMERIC 精确展示 · 未指定排序时行序未定义${q.expires_at?' · 结果保留至 '+h(clock(q.expires_at)):''}</span><span>${r.truncated?'结果已截断':'已展示全部结果'}</span></div>`;
   }
   if(q.status==='failed'||q.status==='interrupted')return `<div class="error-panel"><h3>${h(labels[q.status])}</h3><pre>${h(q.error)}</pre><p class="muted">没有发布成功结果。任务日志保留完整执行信息。</p></div>`;
   if(q.mode==='execute'&&q.status==='succeeded'&&!q.result)return `<div class="error-panel"><h3>查询已完成，结果预览不可用</h3><pre>${h(q.preview_error || '无法读取预览')}</pre><a class="button secondary" href="/api/queries/${q.id}/result" download>下载完整 CSV</a></div>`;
@@ -216,18 +216,26 @@ async function submit(mode) {
 async function poll() {
   if(polling)return;
   polling=true;
+  const selectedAtPollStart=selected;
   try{
     const next=await api('/api/state');
     if(state && state.session!==next.session){selected=null;detail=null;inspectedExecution=null;executionDetail=null;executionVersion++;inspectedTable='';$('table-info').innerHTML='';$('execution-info').innerHTML='';lastDetail='';schemaReady=false;selectedSource='';currentBinding=null;resolveVersion++;renderDetail();}
     state={...next,catalogs:next.catalogs || []};
+    if(selected&&selected===selectedAtPollStart&&!state.queries.some(q=>q.id===selected)){selected=null;detail=null;lastDetail='';renderDetail();notify('查询记录已过期，结果已停止保留。');}
     if(connectionLost){notify('');connectionLost=false;}
     renderSchema();renderMetrics();renderWorkers();renderHistory();renderExecutions();renderRoles();
     if(activeView==='tables')renderTables();
     if(inspectedExecution){const id=inspectedExecution,version=executionVersion;const q=await api('/api/executions/'+id);if(id===inspectedExecution&&version===executionVersion){executionDetail=q;renderExecution();}}
     $('refresh-label').textContent='每 2 秒刷新';
     if(selected){
-      const id=selected;const q=await api('/api/queries/'+id);
-      if(selected===id){const serialized=JSON.stringify(q);if(serialized!==lastDetail || busy(q.status)){detail=q;lastDetail=serialized;renderDetail();}}
+      const id=selected;
+      try{
+        const q=await api('/api/queries/'+id);
+        if(selected===id){const serialized=JSON.stringify(q);if(serialized!==lastDetail || busy(q.status)){detail=q;lastDetail=serialized;renderDetail();}}
+      }catch(error){
+        if(error.status!==404)throw error;
+        if(selected===id){selected=null;detail=null;lastDetail='';renderDetail();notify('查询记录已过期，结果已停止保留。');}
+      }
     }
   }catch(error){connectionLost=true;$('refresh-label').textContent='连接已断开';notify('无法连接本地控制台：'+error.message+'。请检查启动服务的终端。');}
   finally{polling=false;}

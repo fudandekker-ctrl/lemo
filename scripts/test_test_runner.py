@@ -23,6 +23,28 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_console_ui_node_is_a_selected_versioned_test_tool(self):
+        with patch.object(runner.shutil,'which',return_value=None):
+            with self.assertRaisesRegex(runner.EnvironmentError,r'18\+'):
+                runner.console_ui_tool()
+        for version,accepted in [('v16.20.2',False),('unknown',False),('v18.0.0',True),('v22.22.2',True)]:
+            with self.subTest(version=version),patch.object(runner.shutil,'which',return_value='/mock/node'), \
+                    patch.object(runner.subprocess,'run',return_value=subprocess.CompletedProcess([],0,version+'\n','')):
+                if accepted:self.assertEqual(runner.console_ui_tool()['version'],version)
+                else:
+                    with self.assertRaisesRegex(runner.EnvironmentError,r'18\+'):
+                        runner.console_ui_tool()
+        with patch.object(runner.shutil,'which',return_value='/mock/node'), \
+                patch.object(runner.subprocess,'run',side_effect=subprocess.TimeoutExpired('node',5)):
+            with self.assertRaisesRegex(runner.EnvironmentError,'Cannot verify'):
+                runner.console_ui_tool()
+
+    def test_console_ui_list_does_not_require_the_test_tool(self):
+        root=Path(__file__).resolve().parents[1]
+        args=runner.parser().parse_args(['--tests','console_ui','--list'])
+        with patch.object(runner.shutil,'which',return_value=None),contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.Runner(root,args).run(),0)
+
     def test_selected_trace_rejects_invalid_modes_before_remote_work(self):
         for args in (['--tpcds-trace', '0'], ['--tpcds-trace', '72', '72'],
                      ['--tpcds-trace', '100'], ['--tpcds-trace', '72', '--nightly'],

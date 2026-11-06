@@ -2,12 +2,15 @@
 """Local Web bridge to independently deployed resident cspark services."""
 import argparse
 import csv
+from contextlib import contextmanager
+import math
+import os
+import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
 import signal
-import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
@@ -15,6 +18,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from diagnostics import parse_plan, attempts
+from retention import SessionWorkspace
 from resident import Catalog, PgLibrary, observations, members, source_catalogs, process_info
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -40,13 +44,19 @@ class Console:
             raise ValueError('Web master must match the resident frontend deployment')
         self.pg=PgLibrary(self.config['install'])
         self.catalog=Catalog(opts.catalog)
-        base=ROOT/'runs/console';base.mkdir(parents=True,exist_ok=True)
-        self.root=Path(tempfile.mkdtemp(prefix='resident-',dir=base))
+        self.workspace=SessionWorkspace(opts.workspace_root)
+        self.root=self.workspace.root
+        self.retention_seconds=opts.result_retention_seconds
+        self.cleanup_interval=opts.cleanup_interval_seconds
+        self.cleanup_event=threading.Event();self.cleanup_error=''
+        self.retiring={};self.downloads=0
         self.started=time.time();self.closed=threading.Event();self.lock=threading.RLock()
         self.jobs={};self.query_threads=[];self.cancels={};self.gate=threading.Semaphore(2)
         self.workers=[];self.services=[];self.catalogs=[];self.mappings=[];self.executions=[];self.source_catalogs=[]
         self.errors={};self.sampler=threading.Thread(target=self._sample_loop,daemon=True)
         self.sampler.start()
+        self.cleaner=threading.Thread(target=self._cleanup_loop,name="console-cleaner",daemon=True)
+        self.cleaner.start()
 
     def _frontend(self):
         connection=self.pg.connect(self.config)
@@ -113,7 +123,7 @@ class Console:
             self.closed.wait(2)
 
     def summary(self,job):
-        return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid')}
+        return {k:v for k,v in job.items() if k not in ('folder','preview','compile_plan','backend_pid','_deadline','_readers')}
 
     def state(self):
         with self.lock:
@@ -128,8 +138,10 @@ class Console:
             return {'session':self.root.name,'workspace':str(self.root),'demo':False,'pg_available':True,
                     'catalog_pg_available':True,'tables':[],'catalogs':tables,'workers':list(self.workers),
                     'worker_count':len(self.workers),'started_at':self.started,'services':list(self.services),
-                    'processes':[],'queries':[self.summary(j) for j in reversed(list(self.jobs.values()))],
-                    'executions':executions,'errors':dict(self.errors),'resident':True,'history_limit':16}
+                    'processes':[],'queries':[self.summary(j) for j in reversed(list(self.jobs.values()))
+                                 if j.get('_deadline',float('inf'))>time.monotonic()],
+                    'executions':executions,'errors':{**self.errors,**({'cleanup':self.cleanup_error} if self.cleanup_error else {})},
+                    'resident':True,'history_limit':16,'result_retention_seconds':self.retention_seconds}
 
     def resolve_table(self,request):
         source=request.get('table')
@@ -168,9 +180,13 @@ class Console:
     def _set(self,job,**values):
         with self.lock:
             job.update(values)
+            if values.get('status') in ('succeeded','failed','interrupted'):
+                job['_deadline']=time.monotonic()+self.retention_seconds
+                job['expires_at']=job['finished_at']+self.retention_seconds
             temporary=job['folder']/'query.json.tmp'
             temporary.write_text(json.dumps(self.summary(job),ensure_ascii=False))
             temporary.replace(job['folder']/'query.json')
+        if values.get('status') in ('succeeded','failed','interrupted'):self.cleanup_event.set()
 
     def _associate(self,job):
         try:
@@ -235,7 +251,8 @@ class Console:
                 self._set(job,**terminal)
 
     def _execution(self,q):
-        own=next((j for j in self.jobs.values() if j.get('execution_id')==q['id']),None)
+        own=next((j for j in self.jobs.values() if j.get('execution_id')==q['id'] and
+                  j.get('_deadline',float('inf'))>time.monotonic()),None)
         if own:own['execution_id']=q['id']
         return {**q,'mode':'execute','sql':own['sql'] if own else '外部 frontend 查询（SQL 文本未采集）',
                 'sql_query_id':own['id'] if own else None,'frontend':'pg','partitions':own['partitions'] if own else None,
@@ -253,7 +270,8 @@ class Console:
     def detail(self,identity):
         with self.lock:
             job=self.jobs.get(identity)
-            if not job:raise KeyError(identity)
+            if self.closed.is_set() or not job or job.get('_deadline',float('inf'))<=time.monotonic():
+                self.cleanup_event.set();raise KeyError(identity)
             result=self.summary(job)
             result.update(plan=job['compile_plan'],plan_origin='preview',stages=[],attempts=[],events='',logs='',
                           result=None,stage_statistics='',workspace=str(job['folder']))
@@ -266,21 +284,75 @@ class Console:
                 result['result']=json.loads((job['folder']/'result.json').read_text())
             return result
 
-    def result_path(self,identity):
+    @contextmanager
+    def result_file(self,identity):
         with self.lock:
             job=self.jobs.get(identity)
-            if not job or job['status']!='succeeded' or job['mode']!='execute':raise KeyError(identity)
-            return job['folder']/'result.csv'
+            if (self.closed.is_set() or not job or job['status']!='succeeded' or job['mode']!='execute' or
+                    job.get('_deadline',float('inf'))<=time.monotonic()):
+                self.cleanup_event.set()
+                raise KeyError(identity)
+            job['_readers']=job.get('_readers',0)+1;self.downloads+=1
+        stream=None
+        try:
+            stream=(job['folder']/'result.csv').open('rb')
+            yield stream,os.fstat(stream.fileno()).st_size
+        finally:
+            try:
+                if stream:stream.close()
+            finally:
+                with self.lock:
+                    job['_readers']-=1;self.downloads-=1
+                self.cleanup_event.set()
+
+    def _retire_completed(self,now):
+        with self.lock:
+            for identity,job in list(self.jobs.items()):
+                if job.get('_deadline',float('inf'))<=now:
+                    self.retiring[identity]=self.jobs.pop(identity)
+            self.query_threads[:]=[thread for thread in self.query_threads if thread.is_alive()]
+            candidates=[(identity,job) for identity,job in self.retiring.items() if not job.get('_readers',0)]
+        errors=[]
+        for identity,job in candidates:
+            try:
+                shutil.rmtree(job['folder'])
+            except FileNotFoundError as error:
+                if job['folder'].exists():
+                    errors.append(str(error)[:256]);continue
+            except Exception as error:
+                errors.append(str(error)[:256]);continue
+            with self.lock:self.retiring.pop(identity,None)
+        return errors
+
+    def _cleanup_loop(self):
+        next_sweep=0
+        while True:
+            self.cleanup_event.clear()
+            errors=[]
+            try:
+                now=time.monotonic()
+                errors.extend(self._retire_completed(now))
+                if now>=next_sweep:
+                    errors.extend(self.workspace.collect_stale());next_sweep=now+self.cleanup_interval
+                with self.lock:
+                    idle=not self.query_threads and not self.downloads
+                if self.closed.is_set() and idle:
+                    self.workspace.remove()
+                    return
+            except Exception as error:errors.append(str(error)[:256])
+            with self.lock:self.cleanup_error='; '.join(errors)[:512]
+            self.cleanup_event.wait(self.cleanup_interval)
 
     def close(self):
-        self.closed.set()
+        self.closed.set();self.cleanup_event.set()
         with self.lock:
+            threads=tuple(self.query_threads)
             for cancel in self.cancels.values():
                 if cancel:
                     import ctypes
                     buffer=ctypes.create_string_buffer(256)
                     self.pg.lib.PQcancel(cancel,buffer,256)
-        for thread in self.query_threads:thread.join(timeout=5)
+        for thread in threads:thread.join(timeout=5)
         self.sampler.join(timeout=10)
 class Handler(BaseHTTPRequestHandler):
     server_version = 'cspark-console/1'
@@ -316,15 +388,14 @@ class Handler(BaseHTTPRequestHandler):
             elif re.fullmatch(r'/api/executions/[A-Za-z0-9_-]{1,80}',path):
                 self._send(200,self.server.app.execution_detail(path.rsplit('/',1)[1]))
             elif re.fullmatch(r'/api/queries/[0-9a-f]{32}/result',path):
-                result = self.server.app.result_path(path.split('/')[3])
-                self.send_response(200)
-                self.send_header('Content-Type','text/csv; charset=utf-8')
-                self.send_header('Content-Disposition','attachment; filename="result.csv"')
-                self.send_header('Content-Length',str(result.stat().st_size))
-                self.send_header('X-Content-Type-Options','nosniff')
-                self.end_headers()
-                with result.open('rb') as f:
-                    while chunk:=f.read(65536):
+                with self.server.app.result_file(path.split('/')[3]) as (result,size):
+                    self.send_response(200)
+                    self.send_header('Content-Type','text/csv; charset=utf-8')
+                    self.send_header('Content-Disposition','attachment; filename="result.csv"')
+                    self.send_header('Content-Length',str(size))
+                    self.send_header('X-Content-Type-Options','nosniff')
+                    self.end_headers()
+                    while chunk:=result.read(65536):
                         self.wfile.write(chunk)
             elif path in ('/','/app.js','/style.css'):
                 name, kind = {'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),
@@ -366,6 +437,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500,{'error':str(error)})
 
 
+def positive_seconds(value):
+    seconds=float(value)
+    if not math.isfinite(seconds) or seconds<=0:raise argparse.ArgumentTypeError('must be finite and positive')
+    return seconds
+
+
 def options(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--frontend-dir',required=True,type=Path,help='Existing resident frontend deployment')
@@ -373,6 +450,9 @@ def options(argv=None):
     parser.add_argument('--master',help='Must match the frontend deployment; defaults to its master')
     parser.add_argument('--port',type=int,default=18765)
     parser.add_argument('--ready-file',type=Path)
+    parser.add_argument('--workspace-root',type=Path,default=ROOT/'runs/console')
+    parser.add_argument('--result-retention-seconds',type=positive_seconds,default=3600)
+    parser.add_argument('--cleanup-interval-seconds',type=positive_seconds,default=30)
     return parser.parse_args(argv)
 
 

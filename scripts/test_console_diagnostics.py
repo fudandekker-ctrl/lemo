@@ -20,6 +20,8 @@ class DiagnosticContracts(unittest.TestCase):
         console=Console.__new__(Console)
         console.root=Path(directory);console.closed=threading.Event();console.lock=threading.RLock()
         console.jobs={};console.query_threads=[];console.cancels={};console.config={}
+        console.retention_seconds=3600;console.cleanup_interval=30;console.cleanup_event=threading.Event()
+        console.cleanup_error='';console.retiring={};console.downloads=0
         console.gate=threading.Semaphore(2);console.pg=Mock()
         console.pg.connect.return_value.query.return_value=[['plan']]
         console.pg.connect.return_value.execute.return_value=[([{'name':'n'}],[['1']])]
@@ -35,7 +37,8 @@ class DiagnosticContracts(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
                 self.assertEqual(console.jobs[result['id']]['status'],'succeeded')
                 self.assertEqual(len(console.query_threads),1)
-                self.assertTrue(console.result_path(result['id']).is_file())
+                with console.result_file(result['id']) as (stream,size):
+                    self.assertGreater(size,0);self.assertTrue(stream.read())
             self.assertEqual(len(console.jobs),24)
             self.assertEqual(len(list(console.root.glob('*/query.json'))),24)
             self.assertEqual(len(list(console.root.glob('*/result.csv'))),24)
@@ -184,5 +187,7 @@ class DiagnosticContracts(unittest.TestCase):
         self.assertNotIn('files',layout)
         self.assertNotIn('record_count',layout)
 
+
+from test_console_retention import RetentionContracts
 
 if __name__=='__main__':unittest.main()
